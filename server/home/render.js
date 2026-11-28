@@ -291,8 +291,9 @@ const CSS = `
 .home-chips>li>a:hover,.home-chips>li>a:focus-visible{border-color:var(--accent,#3b82f6);outline:0}
 .home-chips.soon>li>a{color:var(--text-secondary,#a8b3c4);border-style:dashed}
 .home-more{margin:14px 0 0;font-size:13.5px}.home-more a{font-weight:600;color:var(--accent-light,#60a5fa);text-decoration:none}
-.now>h2{display:flex;align-items:center;gap:10px}.now-dot{width:10px;height:10px;border-radius:50%;background:var(--live-red,#ef4444);box-shadow:0 0 0 0 rgba(239,68,68,.6);animation:now-pulse 2s infinite}
-@keyframes now-pulse{70%{box-shadow:0 0 0 10px rgba(239,68,68,0)}100%{box-shadow:0 0 0 0 rgba(239,68,68,0)}}
+.now>h2{display:flex;align-items:center;gap:10px}.now-dot{position:relative;width:10px;height:10px;border-radius:50%;background:var(--live-red,#ef4444)}
+.now-dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:rgba(239,68,68,.6);pointer-events:none;animation:now-pulse 2s infinite}
+@keyframes now-pulse{0%{transform:scale(1);opacity:1}70%,100%{transform:scale(3);opacity:0}}
 .now-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));margin-top:14px}
 .now-col{display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:16px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-secondary,#111826);min-width:0}
 .now-col h3{font-size:12px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:var(--text-muted,#7d8aa0);margin:0}
