@@ -302,7 +302,7 @@ const CSS = `
 .now-stream img,.now-noimg{width:100%;aspect-ratio:16/9;height:auto;object-fit:cover;border-radius:10px;background:var(--bg-hover,#1c2a44);display:grid;place-items:center;font-size:26px;color:var(--accent-light,#60a5fa)}
 .now-stream b{font-size:14px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.now-stream small{color:var(--text-secondary,#a8b3c4);font-size:12.5px}
 .now-stream:hover b,.now-list a:hover b{color:var(--accent-light,#60a5fa)}
-.now-badge{position:absolute;top:8px;left:8px;display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:#dc2626;color:#fff;font-size:11px;font-weight:800;letter-spacing:.4px}
+.now-badge{position:absolute;top:8px;left:8px;display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:#dc2626;color:#fff;font-size:12px;font-weight:800;letter-spacing:.4px}
 .now-badge i{width:6px;height:6px;border-radius:50%;background:#fff}
 .now-empty .now-noimg{border:1px dashed var(--border-light,#2c3d5c);background:transparent}
 .now-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
@@ -382,7 +382,7 @@ const CSS = `
 .pop-t b{font-size:14.5px;line-height:1.3;overflow-wrap:anywhere}
 .pop-t small{font-size:12.5px;line-height:1.35;color:var(--text-secondary,#a8b3c4)}
 .pop-n{display:grid;justify-items:end;gap:0;font-size:14px;font-weight:750;font-variant-numeric:tabular-nums;color:var(--text-primary,#e6edf7);white-space:nowrap}
-.pop-n small{font-size:11px;font-weight:500;color:var(--text-muted,#7d8aa0)}
+.pop-n small{font-size:12px;font-weight:500;color:var(--text-muted,#7d8aa0)}
 .pop-n.is-up{display:inline-flex;align-items:center;gap:5px;color:var(--success,#22c55e)}
 .pop-n.is-up i{font-size:12px}
 @media (min-width:861px){
@@ -403,7 +403,7 @@ const CSS = `
 .net-num a{display:flex;flex-direction:column;gap:1px;padding:10px 12px;border-radius:12px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-primary,#0a0f1c);color:inherit;text-decoration:none;height:100%}
 .net-num a:hover,.net-num a:focus-visible{border-color:var(--accent,#3b82f6);outline:0}
 .net-num b{font-size:24px;font-weight:800;letter-spacing:-.5px;line-height:1.15;color:var(--text-primary,#e6edf7)}
-.net-num span{font-size:12.5px;color:var(--text-secondary,#a8b3c4);line-height:1.35}.net-num small{display:block;color:var(--text-muted,#7d8aa0);font-size:11.5px}
+.net-num span{font-size:12.5px;color:var(--text-secondary,#a8b3c4);line-height:1.35}.net-num small{display:block;color:var(--text-muted,#7d8aa0);font-size:12px}
 .faq-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));margin-top:4px}
 .faq-item{padding:16px 18px;border-radius:16px;border:1px solid var(--border,rgba(255,255,255,.08));background:var(--bg-secondary,#101828)}
 .faq-item h3{font-size:15.5px;margin:0 0 6px;line-height:1.35}.faq-item p{margin:0;color:var(--text-secondary,#a8b3c4);font-size:14px;line-height:1.55}
