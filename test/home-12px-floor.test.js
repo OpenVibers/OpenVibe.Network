@@ -10,4 +10,8 @@ const small = html.split('\n').filter((ln) => !(/cs-soon/.test(ln) && /text\{/.t
     .match(/font-size:\s*(?:(?:[0-9]|1[01])(?:\.\d+)?px|0?\.[0-6]\d*rem)/g) || [];
 assert.deepStrictEqual(small, [], `no CSS size under 12 px on the home: ${small.join(', ')}`);
 assert.ok(/\.intent-n\{[^}]*font-size:12px/.test(html), 'the visit counts are 12 px');
+// The renderer's own sections (Right now, the popular list, the network's numbers): words at 12 px; an icon (i) may be smaller.
+const render = fs.readFileSync(path.join(__dirname, '..', 'server', 'home', 'render.js'), 'utf8');
+const words = (render.match(/[a-zA-Z0-9_.> -]{0,60}\{[^}]*font-size:(?:[0-9]|1[01])(?:\.\d+)?px/g) || []).filter((r) => !/ i\{/.test(r));
+assert.deepStrictEqual(words, [], `the renderer's words are 12 px or more: ${words.join(' | ')}`);
 console.log('home-12px-floor: every word on the home is at least 12 px');
