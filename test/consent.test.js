@@ -249,8 +249,10 @@ const outbox = async (subjectId) => (await db.prepare('SELECT envelope FROM netw
         await consent.choose({ subject: gone.subject_id }, 'ai.train', { on: true, text_version: current, adult: true, kinds: ['clips'] });
         const delId = `del_${ids.ulid()}`;
         await db.prepare(`INSERT INTO account_deletions (id, user_id, subject, status, requested_at, delete_after) VALUES (?, ?, ?, 'scheduled', ?, ?)`)
-            .run(delId, gone.id, gone.subject_id, '2026-10-30T12:00:00.000Z', '2026-11-29T12:00:00.000Z');
-        await accountData.erase(db, await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(delId), { now: Date.parse('2026-11-29T12:00:00Z') });
+            .run(delId, gone.id, gone.subject_id, new Date(Date.now() - 30 * 86_400_000).toISOString(), new Date().toISOString());
+        // The erase runs after the choice above (a revoke before its grant is refused by the table's check): fixed dates
+        // here failed from 2026-11-29 12:00 on, when the choice's real time passed them.
+        await accountData.erase(db, await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(delId), { now: Date.now() + 1000 });
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM consents WHERE subject = ? AND revoked_at IS NULL').get(gone.subject_id)).n, 0, 'no active row after deletion');
         const kept = await db.prepare('SELECT revoked_by FROM consents WHERE subject = ?').get(gone.subject_id);
         assert.ok(kept, 'the row is kept as proof');
