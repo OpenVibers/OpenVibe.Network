@@ -1262,19 +1262,32 @@ function showMfaChallenge() {
 }
 
 // Native conditional UI and the explicit button complete the existing SSO continuation.
+// Its states (plan §Y.1 A11, 11-29): the button waits visibly while the browser asks for the passkey, and every outcome
+// is said in plain words (networkPasskeys.explain) where the page shows its messages; a cancelled or missing passkey
+// hands the person back to the username field. Before, the text went into a hidden message box: nothing showed.
 async function signInWithPasskey(conditional = false) {
     const call = async (path, body) => {
         const res = await fetch(API_BASE + '/api/auth/passkeys/' + path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Passkey sign-in failed');
+        let data = {};
+        try { data = await res.json(); } catch { /* a proxy's error page */ }
+        if (!res.ok) { const e = new Error(data.error || 'Passkey sign-in failed'); e.status = res.status; throw e; }
         return data;
     };
+    const button = conditional ? null : document.getElementById('passkey-btn');
+    const label = button && button.textContent;
+    if (button) { button.disabled = true; button.setAttribute('aria-busy', 'true'); button.textContent = 'Waiting for your passkey…'; }
     try {
         const data = await networkPasskeys.authenticate(call, 'login', conditional);
         localStorage.setItem('ov_token', data.token); setAuthCookie(data.token); saveAccount(data.user, data.token);
         await guardScheduledDeletion(data.token, () => finishSignIn(data));
     } catch (err) {
-        if (!conditional) document.getElementById('login-msg').textContent = err.message;
+        const text = conditional ? null : networkPasskeys.explain(err, 'login');
+        if (text) {
+            showMsg('login-msg', text, 'error');
+            if (err && err.name === 'NotAllowedError') document.querySelector('#login-form [name="username"]')?.focus();
+        }
+    } finally {
+        if (button) { button.disabled = false; button.removeAttribute('aria-busy'); button.textContent = label; }
     }
 }
 if (window.PublicKeyCredential) {
