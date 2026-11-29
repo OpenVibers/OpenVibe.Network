@@ -12,13 +12,18 @@ async function loadPasskeySettings() {
         const call = (path, body) => apiFetch('/api/auth/passkeys/' + path, { method: 'POST', body: JSON.stringify(body) });
         const credentials = () => ({ password: form.elements.password.value, code: form.elements.code.value, proof });
         const clear = () => { proof = undefined; form.elements.password.value = ''; form.elements.code.value = ''; };
-        root.querySelector('[data-verify]').onclick = async () => {
+        // Waiting and every outcome in plain words (plan §Y.1 A11): networkPasskeys.explain.
+        const busy = (button, text) => { const was = button.textContent; button.disabled = true; button.setAttribute('aria-busy', 'true'); button.textContent = text; return () => { button.disabled = false; button.removeAttribute('aria-busy'); button.textContent = was; }; };
+        const say = (err, purpose) => { const text = networkPasskeys.explain(err, purpose); if (text) status.textContent = text; };
+        root.querySelector('[data-verify]').onclick = async (e) => {
+            const done = busy(e.currentTarget, 'Waiting for your passkey…');
             try { proof = (await networkPasskeys.authenticate(call, 'reauth')).proof; status.textContent = 'Passkey verified for one change.'; }
-            catch (err) { status.textContent = err.message; }
+            catch (err) { say(err, 'reauth'); }
+            finally { done(); }
         };
         form.querySelector('[type="submit"]').hidden = !state.available;
         form.onsubmit = async e => {
-            e.preventDefault(); const button = form.querySelector('[type="submit"]'); button.disabled = true;
+            e.preventDefault(); const done = busy(form.querySelector('[type="submit"]'), 'Waiting for your passkey…');
             try {
                 const result = await networkPasskeys.register(call, credentials(), form.elements.name.value);
                 await loadPasskeySettings();
@@ -27,8 +32,8 @@ async function loadPasskeySettings() {
                     const note = document.createElement('p'); note.textContent = 'Save these recovery codes now. Each works once; they will not be shown again.';
                     root.append(note, codes);
                 }
-            } catch (err) { status.textContent = err.message; }
-            finally { clear(); button.disabled = false; }
+            } catch (err) { say(err, 'register'); }
+            finally { clear(); done(); }
         };
         for (const key of state.keys) {
             const row = document.createElement('p');
@@ -37,7 +42,7 @@ async function loadPasskeySettings() {
             remove.onclick = async () => {
                 remove.disabled = true;
                 try { await call('remove', { ...credentials(), id: key.id }); await loadPasskeySettings(); }
-                catch (err) { status.textContent = err.message; }
+                catch (err) { say(err, 'reauth'); }
                 finally { clear(); remove.disabled = false; }
             };
             row.append(remove); root.querySelector('[data-keys]').append(row);
