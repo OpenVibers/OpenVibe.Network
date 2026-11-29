@@ -20,7 +20,7 @@ const { createServiceProxies } = require('../server/admin/service-proxies');
     const server = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
     const base = `http://127.0.0.1:${server.address().port}/api/admin/tools-workers`;
     const id = 'wrk_' + '1'.repeat(24);
-    const owner = process.env.OWNER_USERNAME || 'goosely';
+    const owner = process.env.OWNER_USERNAME || 'alex';
     async function call(p, method = 'GET', who = owner, origin = 'https://openvibe.network') {
         return fetch(base + p, { method, headers: { 'x-test-user': who, origin, 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify({ draining: true }) });
     }

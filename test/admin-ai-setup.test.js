@@ -45,7 +45,7 @@ function upstream() {
     const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
     const base = `http://127.0.0.1:${server.address().port}`;
 
-    const owner = { id: 1, role: 'admin', username: 'goosely', is_owner: true };
+    const owner = { id: 1, role: 'admin', username: 'alex', is_owner: true };
     const admin = { id: 2, role: 'admin', username: 'someone', is_owner: false };
     async function call(who, method, p, body) {
         const headers = { 'content-type': 'application/json' };

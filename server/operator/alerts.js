@@ -30,7 +30,7 @@ const STATUS_URL = 'https://openvibe.network/status';
 function ensureTables(db) { /* the schema is migrations/NNNN_*.sql (plan T2); nothing is created at runtime */ }
 
 async function operatorUserIds(db, env = process.env) {
-    const names = new Set([(env.OWNER_USERNAME || 'goosely').toLowerCase()]);
+    const names = new Set([(env.OWNER_USERNAME || 'alex').toLowerCase()]);
     for (const n of String(env.OPERATOR_ALERT_USERNAMES || '').split(',')) if (n.trim()) names.add(n.trim().toLowerCase());
     const q = db.prepare('SELECT id FROM users WHERE lower(username) = ?');
     return (await Promise.all([...names].map(async (n) => await q.get(n)))).filter(Boolean).map((u) => u.id);

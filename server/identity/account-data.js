@@ -334,7 +334,7 @@ async function scheduleDeletion(db, user, claims, confirmUsername, { now = Date.
     assertPerson(user);
     const open = await db.prepare("SELECT * FROM account_deletions WHERE user_id = ? AND status = 'scheduled'").get(user.id);
     if (open) return { status: 200, body: deletionView(open) };
-    const owner = (process.env.OWNER_USERNAME || 'goosely').toLowerCase();
+    const owner = (process.env.OWNER_USERNAME || 'alex').toLowerCase();
     if (String(user.username || '').toLowerCase() === owner) throw new AccountDataError(403, 'deletion.owner', "the owner's account cannot be deleted here");
     const authTime = Number(claims && claims.auth_time);
     if (!Number.isFinite(authTime) || now / 1000 - authTime > FRESH_SIGN_IN_S) {

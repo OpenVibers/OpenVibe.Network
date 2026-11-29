@@ -17,7 +17,7 @@ const log = console.log; console.log = () => {};
 const db = getDb();
 console.log = log;
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
-await db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (1, 'goosely', 'x', 'admin'), (2, 'adminb', 'x', 'admin')").run();
+await db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (1, 'alex', 'x', 'admin'), (2, 'adminb', 'x', 'admin')").run();
 const SUB = 'sub_01M3D4CMQ6JX9ZR8SS34M1FTC4', EVT = 'evt_01M3D4GT16WXDXGZYRE97JRTKS';
 
 (async () => {

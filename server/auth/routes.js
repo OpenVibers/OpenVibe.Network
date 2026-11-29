@@ -100,7 +100,7 @@ function sanitizeUser(user) {
     const { password_hash, token_valid_after, ...safe } = user;
     // Owner = the configured owner account (OpenVibe owner). Not a DB column —
     // derived here so the client can gate owner-only areas (Deploy, SSH, secrets).
-    const OWNER = (process.env.OWNER_USERNAME || 'goosely').toLowerCase();
+    const OWNER = (process.env.OWNER_USERNAME || 'alex').toLowerCase();
     safe.is_owner = !!(safe.username && safe.username.toLowerCase() === OWNER);
     return safe;
 }
