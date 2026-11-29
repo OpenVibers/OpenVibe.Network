@@ -111,6 +111,8 @@ const INSTANCES = [
         assert.ok(r.text.includes('id="pf-wearing"') && /pf-worn r-legendary[\s\S]*Royal Crown/.test(r.text), 'the crown is in the showcase');
         assert.ok(r.text.includes('Member since') && r.text.includes('October 2026'));
         assert.ok(/<span class="pf-stat-k">Rarest<\/span><span class="pf-stat-v">Legendary<\/span>/.test(r.text));
+        // A phone: the stats are two even columns, an odd last one across both (11-29: ragged tiles left a third of the row empty).
+        assert.ok(/@media \(max-width:560px\)\{[^@]*\.pf-stats\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}[^@]*\.pf-stats li:last-child:nth-child\(odd\)\{grid-column:1\/-1\}/.test(r.text), 'two even columns on a phone');
         assert.ok(r.text.includes('<span class="pf-count">4</span>'), 'four items');
         assert.ok(r.text.includes('"@type":"ProfilePage"') && r.text.includes('<link rel="canonical" href="https://openvibe.network/@Ana">'), 'profiles live on openvibe.network');
         assert.ok(r.text.includes('--pf-color:#ff0066'));
