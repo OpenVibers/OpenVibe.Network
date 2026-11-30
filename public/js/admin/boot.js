@@ -29,6 +29,7 @@ const tabLoaders = {
     email: loadEmail,
     audit: loadAudit,
     modlog: () => loadModLog(true),
+    activity: () => loadActivity(true),
     grants: () => loadGrants(),
     themes: () => loadThemeReview(),
     checklist: () => loadOperatorChecklist(),

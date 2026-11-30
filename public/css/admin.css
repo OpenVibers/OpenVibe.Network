@@ -15,6 +15,19 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 .page{max-width:1200px;margin:0 auto;padding:20px}
 .page-title{display:flex;align-items:center;gap:12px;margin-bottom:24px}
 .page-title h1{font-size:22px;font-weight:800}
+/* Activity (plan §K.2): one list by time, its three views as chips. */
+.activity-views{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.activity-view{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border-radius:999px;border:1px solid var(--border);background:var(--bg-secondary);color:var(--text-secondary);font:inherit;font-size:14px;font-weight:700;cursor:pointer}
+.activity-view i{font-size:18px}
+.activity-view.is-on{border-color:var(--accent);color:var(--text-primary);background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.activity-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.activity-row{display:grid;grid-template-columns:4.5rem minmax(0,1fr) auto;gap:4px 12px;align-items:baseline;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card,var(--bg-secondary))}
+.activity-when{font-size:12px;color:var(--text-secondary);white-space:nowrap}
+.activity-what{min-width:0;overflow-wrap:anywhere;font-size:14px;line-height:1.4}
+.activity-from{font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);white-space:nowrap;text-transform:capitalize}
+@media (max-width:560px){.activity-row{grid-template-columns:minmax(0,1fr) auto}.activity-what{grid-column:1 / -1;grid-row:2}}
+.activity-state{margin:12px 0 0}
+.activity-more{height:1px}
 /* A count on a tab (plan §K.3: how many publications wait for review); red once the oldest has waited a week. */
 .tab-count{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 6px;margin-left:4px;border-radius:999px;font-size:12px;font-weight:800;line-height:20px;background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent)}
 .tab-count.is-old{background:color-mix(in srgb,var(--danger,#ef4444) 18%,transparent);color:var(--danger,#f87171)}

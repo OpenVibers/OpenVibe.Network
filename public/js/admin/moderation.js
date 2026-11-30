@@ -516,6 +516,114 @@ function auditDetails(e) {
 }
 let auditSignins = false;
 
+/* ── Activity (plan §K.2): Network's account changes and every service's moderation as one list, newest first ── */
+
+/** A log time as epoch ms. The audit's "YYYY-MM-DD HH:MM:SS" is UTC with no zone (read as local time it was off by the
+ * viewer's offset); the moderation log's is ISO. */
+function actTime(s) {
+    const v = String(s || '');
+    const t = Date.parse(/^\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d(\.\d+)?)?$/.test(v) ? v.replace(' ', 'T') + 'Z' : v);
+    return Number.isFinite(t) ? t : 0;
+}
+
+const _act = { audit: null, mod: null, seq: 0, busy: false, observer: null };
+const _actSource = (kind) => ({ kind, buf: [], done: false, failed: false, offset: 0, before: null });
+
+/** Tops up one log's buffer with its next page (both logs come newest first). A log that fails ends; the other goes on. */
+async function _actFill(src) {
+    if (src.done || src.buf.length) return;
+    try {
+        if (src.kind === 'audit') {
+            const data = await api(`/api/admin/audit?limit=50&offset=${src.offset}&signins=0`);
+            const rows = data.entries || [];
+            src.offset += rows.length;
+            if (rows.length < 50) src.done = true;
+            src.buf.push(...rows.map((e) => ({ at: actTime(e.created_at), from: 'Network', text: auditSentence(e) })));
+        } else {
+            const q = new URLSearchParams({ limit: '50' });
+            if (src.before) q.set('before', String(src.before));
+            const data = await api(`/api/v1/staff/moderation-audit?${q}`);
+            const rows = data.items || [];
+            src.before = data.next || null;
+            if (!src.before) src.done = true;
+            // The badge names the service, so the sentence leaves out its "on <service>".
+            src.buf.push(...rows.map((e) => ({ at: actTime(e.occurred_at), from: String(e.service || 'a service'), text: modlogSentence({ ...e, service: '' }) })));
+        }
+    } catch {
+        src.done = true;
+        src.failed = true;
+    }
+}
+
+/** The next entry across both logs, newest first. */
+async function _actNext() {
+    await Promise.all([_actFill(_act.audit), _actFill(_act.mod)]);
+    const a = _act.audit.buf[0], m = _act.mod.buf[0];
+    if (!a && !m) return null;
+    return !m || (a && a.at >= m.at) ? _act.audit.buf.shift() : _act.mod.buf.shift();
+}
+
+function _actRow(e) {
+    const li = document.createElement('li');
+    li.className = 'activity-row';
+    const when = document.createElement('time');
+    when.className = 'activity-when';
+    if (e.at) { const d = new Date(e.at); when.dateTime = d.toISOString(); when.title = d.toLocaleString(); when.textContent = timeAgo(d.toISOString()); } else when.textContent = '-';
+    const what = document.createElement('span');
+    what.className = 'activity-what';
+    what.textContent = e.text;
+    const from = document.createElement('span');
+    from.className = 'activity-from';
+    from.textContent = e.from;
+    li.append(when, what, from);
+    return li;
+}
+
+/** Everything: 40 entries at a time; the next 40 come as the end of the list nears. */
+async function loadActivity(reset) {
+    const list = document.getElementById('activity-list');
+    const state = document.getElementById('activity-state');
+    const more = document.getElementById('activity-more');
+    if (!list || !state || !more) return;
+    if (reset || !_act.audit) {
+        _act.seq += 1;
+        _act.audit = _actSource('audit');
+        _act.mod = _actSource('mod');
+        _act.busy = false;
+        list.replaceChildren();
+        state.textContent = 'Loading…';
+    }
+    if (_act.busy) return;
+    _act.busy = true;
+    const seq = _act.seq;
+    try {
+        const batch = document.createDocumentFragment();
+        for (let n = 0; n < 40; n += 1) {
+            const e = await _actNext();
+            if (seq !== _act.seq) return;
+            if (!e) break;
+            batch.appendChild(_actRow(e));
+        }
+        list.appendChild(batch);
+        const end = _act.audit.done && _act.mod.done && !_act.audit.buf.length && !_act.mod.buf.length;
+        const failed = [_act.audit.failed ? 'account changes' : '', _act.mod.failed ? 'the moderation log' : ''].filter(Boolean);
+        state.textContent = failed.length ? `Could not load ${failed.join(' or ')}; the rest is shown.`
+            : end ? (list.children.length ? "That's everything." : 'Nothing has been recorded yet.') : '';
+        more.hidden = end;
+        if (!end && typeof IntersectionObserver === 'function') {
+            if (!_act.observer) {
+                _act.observer = new IntersectionObserver((seen) => {
+                    if (seen.some((x) => x.isIntersecting) && currentTab === 'activity') loadActivity(false);
+                }, { rootMargin: '400px 0px' });
+            }
+            _act.observer.disconnect();
+            _act.observer.observe(more);
+        }
+    } finally {
+        if (seq === _act.seq) _act.busy = false;
+    }
+}
+
 async function loadAudit() {
     const c = document.getElementById('audit-content');
     const pager = document.getElementById('audit-pager');
@@ -532,7 +640,7 @@ async function loadAudit() {
                     const raw = auditDetails(e);
                     return `
                     <tr>
-                        <td style="white-space:nowrap;font-size:12px">${e.created_at ? timeAgo(e.created_at) : '-'}</td>
+                        <td style="white-space:nowrap;font-size:12px">${e.created_at ? timeAgo(new Date(actTime(e.created_at)).toISOString()) : '-'}</td>
                         <td>${esc(auditSentence(e))}${raw ? `<details style="margin-top:4px"><summary class="muted" style="font-size:12px;cursor:pointer">Details</summary><code style="font-size:12px;word-break:break-all">${esc(raw)}</code></details>` : ''}</td>
                     </tr>`;
                 }).join('')}</tbody>

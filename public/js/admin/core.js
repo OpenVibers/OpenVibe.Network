@@ -137,6 +137,8 @@ let currentTab = 'dashboard';
 // 'setup' is the owner's checklist of keys and accounts (js/admin/setup.js); its API answers 403 to anyone else too.
 // The owner's alone (2026-11-13: Notifications too, "we don't want admins to be able to do this"). Email is open to
 // admins as a read-only view of its delivery numbers; its settings and changes are the owner's (server/admin/routes.js).
+// Activity's three views (plan §K.2) share one tab: Everything, Moderation, Account changes.
+const ACTIVITY_VIEWS = new Set(['activity', 'modlog', 'audit']);
 const OWNER_ONLY_TABS = new Set(['guide', 'setup', 'ai-setup', 'domains', 'payments', 'cashouts', 'storage', 'notifications', 'settings', 'grants', 'eventsops']);
 
 function showTab(id, btn) {
@@ -144,7 +146,12 @@ function showTab(id, btn) {
     // Owner-only tabs (secrets / money / infra) — bounce non-owners to dashboard.
     if (OWNER_ONLY_TABS.has(id) && currentUser && !currentUser.is_owner) id = 'dashboard';
     currentTab = id;
-    btn = btn || _tabButton(id);
+    btn = btn || _tabButton(id) || (ACTIVITY_VIEWS.has(id) ? _tabButton('activity') : null);
+    document.querySelectorAll('.activity-view').forEach((b) => {
+        const on = b.dataset.view === id;
+        b.classList.toggle('is-on', on);
+        b.setAttribute('aria-pressed', String(on));
+    });
     document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
     document.querySelectorAll('#main-tabs .admin-tab-btn').forEach(b => b.classList.remove('active'));
     document.getElementById('sec-' + id)?.classList.add('active');
