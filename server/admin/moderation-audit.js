@@ -113,6 +113,18 @@ function createModerationAudit(db) {
         const rows = await db.prepare(`SELECT * FROM moderation_audit ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`).all(...args, n + 1);
         const more = rows.length > n;
         const items = rows.slice(0, n).map((r) => ({ ...r, details: (() => { try { return JSON.parse(r.details); } catch { return {}; } })() }));
+        // Who did it and to whom, by name (plan §K.2, readable activity; 11-29: the log showed usr_… ids): the people
+        // Network knows, in one lookup. An id that is not a person here keeps no name.
+        const subjects = [...new Set(items.flatMap((r) => [r.actor_subject, r.target_subject]).filter((s) => /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(s || ''))))];
+        const names = new Map();
+        if (subjects.length) {
+            const found = await db.prepare(`SELECT subject_id, username FROM users WHERE subject_id IN (${subjects.map(() => '?').join(', ')})`).all(...subjects);
+            for (const u of found) names.set(u.subject_id, u.username);
+        }
+        for (const r of items) {
+            r.actor_name = names.get(r.actor_subject) || null;
+            r.target_name = names.get(r.target_subject) || null;
+        }
         return { items, next: more && items.length ? items[items.length - 1].id : null };
     }
 
