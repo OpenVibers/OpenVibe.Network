@@ -383,6 +383,14 @@ async function revokeGrant(client, capability) {
     try { await api('/api/admin/grants/revoke', { method: 'POST', body: { client_id: client, capability, reason } }); loadGrants(); }
     catch (err) { alert(err.message || 'Revoke failed'); }
 }
+/** A moderation entry as a sentence (plan §K.2): "alex banned @someone on live: spam". Names come from the API. */
+function modlogSentence(e) {
+    const who = e.actor_name ? e.actor_name : (e.actor_subject ? 'Staff' : 'The system');
+    const what = String(e.action || 'acted').replace(/[._]+/g, ' ').trim();
+    const target = e.target_name ? `@${e.target_name}` : [e.target_type, e.target_id].filter(Boolean).join(' ') || 'something';
+    return `${who} ${what} ${target}${e.service ? ` on ${e.service}` : ''}${e.reason ? `: ${e.reason}` : ''}`;
+}
+
 async function loadModLog(reset) {
     const c = document.getElementById('modlog-content');
     const more = document.getElementById('modlog-more');
@@ -395,9 +403,9 @@ async function loadModLog(reset) {
         const items = data.items || [];
         const rowsHtml = items.map(e => `
             <tr>
-                <td style="white-space:nowrap;font-size:11px" title="${esc(e.occurred_at)}">${e.occurred_at ? timeAgo(e.occurred_at) : '-'}</td>
+                <td style="white-space:nowrap;font-size:12px" title="${esc(e.occurred_at)}">${e.occurred_at ? timeAgo(e.occurred_at) : '-'}</td>
                 <td><span class="badge badge-info">${esc(e.service)}</span></td>
-                <td><strong>${esc(e.action)}</strong>${e.scope ? `<div class="muted" style="font-size:11px">${esc(e.scope)}</div>` : ''}</td>
+                <td>${esc(modlogSentence(e))}${e.scope ? `<div class="muted" style="font-size:12px">${esc(e.scope)}</div>` : ''}</td>
                 <td style="font-size:11px"><code>${esc(e.actor_subject || '-')}</code></td>
                 <td style="font-size:11px">${esc(e.target_type || '')} <code>${esc(e.target_id || '-')}</code>${e.target_subject && e.target_subject !== e.target_id ? `<div class="muted">${esc(e.target_subject)}</div>` : ''}</td>
                 <td style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.reason || '')}">${esc(e.reason || '-')}</td>

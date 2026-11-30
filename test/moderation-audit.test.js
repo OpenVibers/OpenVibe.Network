@@ -58,6 +58,11 @@ const ev = (type, payload, actor = { type: 'user', id: MOD }) => ({ event_id: id
     assert.strictEqual((await audit.list({ service: 'space' })).items.length, 1);
     assert.strictEqual((await audit.list({ actor: MOD })).items.length, 5, 'tips carries no moderator identity');
     assert.strictEqual((await audit.list({ target: TARGET })).items.length, 5);
+    // Readable (plan §K.2, 11-29): the people Network knows come back by name; an id it does not know keeps none.
+    await db.prepare("INSERT INTO users (username, password_hash, subject_id, role) VALUES ('modname', 'x', ?, 'global_mod')").run(MOD);
+    const named = (await audit.list({ service: 'community' })).items[0];
+    assert.strictEqual(named.actor_name, 'modname', 'the moderator by name');
+    assert.strictEqual(named.target_name, null, 'a person Network does not have keeps no name');
     const page = await audit.list({ limit: 2 });
     assert.strictEqual(page.items.length, 2);
     assert.strictEqual((await audit.list({ limit: 2, before: page.next })).items.length, 2, 'paged by id');
