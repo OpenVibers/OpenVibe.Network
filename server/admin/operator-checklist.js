@@ -16,7 +16,7 @@ const cache = require('openvibe-shared/cache-policy');
  */
 const AREAS = [
     { area: 'People', items: [
-        { item: 'Users: find, view, change', where: [{ kind: 'tab', tab: 'users' }], service: 'network' },
+        { item: 'Users: find, view, change', where: [{ kind: 'tab', tab: 'users', note: 'the owner only (Network #1212)' }], service: 'network' },
         { item: 'Roles and staff', where: [{ kind: 'tab', tab: 'moderators' }, { kind: 'tab', tab: 'grants', note: 'service principals (owner)' }], service: 'network' },
         { item: 'Bans (accounts, IPs, networks)', where: [{ kind: 'tab', tab: 'bans' }, { kind: 'url', url: 'https://openvibe.live/admin', note: 'Live bans and IP ranges' }], service: 'network' },
         { item: 'Search across the network', where: [{ kind: 'url', url: 'https://search.openvibe.network/' }], service: 'search' },
