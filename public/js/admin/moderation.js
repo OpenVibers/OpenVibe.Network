@@ -7,34 +7,80 @@
 // ═══════════════════════════════════════════════════════════════
 // Streams (via openvibelive proxy)
 // ═══════════════════════════════════════════════════════════════
+/** A stream's picture on Live: a Live path (/api/thumbnails/…) or a Media link; anything else draws the letter card. */
+function streamThumb(s) {
+    const u = String(s.thumbnail_url || '');
+    if (/^\/[^/]/.test(u)) return 'https://openvibe.live' + u;
+    if (/^https:\/\/openvibe\.(live|media)\//.test(u)) return u;
+    return '';
+}
+
+/** The live streams as cards (plan §K.12): the picture with how many watch, the title, who and since when, Watch,
+ * and End broadcast for the owner only. Built as nodes: titles and names are people's text. */
 async function loadStreams() {
     // 11-28: #902 put the ban cards here by mistake ("bans is not defined" whenever someone was live); the live
-    // streams' own table is back, and the cards are in loadBans.
+    // streams are back here, and the ban cards are in loadBans.
     const c = document.getElementById('streams-content');
     c.innerHTML = '<div class="loading">Loading...</div>';
     try {
         const data = await api('/api/admin/streamer/streams');
         const streams = data.streams || [];
         if (!streams.length) { c.innerHTML = '<p class="muted">No streams are live. Return when someone starts broadcasting.</p>'; return; }
-        c.innerHTML = `
-            <table class="admin-table">
-                <thead><tr>
-                    <th>Title</th><th>Streamer</th><th>Protocol</th><th>Viewers</th><th>Started</th><th>Actions</th>
-                </tr></thead>
-                <tbody>${streams.map(s => `
-                    <tr>
-                        <td>${esc(s.title || 'Untitled')}</td>
-                        <td><strong>${esc(s.username || '-')}</strong></td>
-                        <td><span class="badge badge-info">${esc(s.protocol)}</span></td>
-                        <td>${s.viewer_count || 0}</td>
-                        <td>${s.started_at ? timeAgo(s.started_at) : '-'}</td>
-                        <td>
-                            ${currentUser && currentUser.is_owner ? `<button class="btn btn-sm btn-danger" onclick="endStream('${s.id}')"><i class="fa-solid fa-power-off"></i> End broadcast</button><span class="admin-help">Disconnects viewers; the streamer must restart to resume.</span>` : '<span class="muted">Only the owner ends a broadcast</span>'}
-                        </td>
-                    </tr>
-                `).join('')}</tbody>
-            </table>`;
-        adminTableCards(c);
+        const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+        const icon = (name) => { const i = document.createElement('i'); i.className = `fa-solid fa-${name}`; return i; };
+        const list = el('ul', 'stream-cards');
+        for (const s of streams) {
+            const name = String(s.username || '');
+            const watch = name ? `https://openvibe.live/${encodeURIComponent(name)}` : '';
+            const card = el('li', 'stream-card');
+            const pic = el(watch ? 'a' : 'div', 'stream-card-pic');
+            if (watch) { pic.href = watch; pic.target = '_blank'; pic.rel = 'noopener'; pic.setAttribute('aria-label', `Watch ${name}`); }
+            const src = streamThumb(s);
+            if (src) {
+                const img = el('img');
+                img.src = src; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async';
+                img.addEventListener('error', () => { img.remove(); pic.classList.add('is-empty'); });
+                pic.appendChild(img);
+            } else pic.classList.add('is-empty');
+            pic.appendChild(el('span', 'stream-card-letter', (s.display_name || name || '?').trim().charAt(0).toUpperCase()));
+            const n = Number(s.viewer_count) || 0;
+            const pill = el('span', 'stream-card-live', `Live · ${n} watching`);
+            pic.appendChild(pill);
+            if (s.protocol) pic.appendChild(el('span', 'stream-card-proto', String(s.protocol).toUpperCase()));
+            card.appendChild(pic);
+            const body = el('div', 'stream-card-body');
+            body.appendChild(el('b', 'stream-card-title', s.title || 'Untitled'));
+            const meta = el('div', 'stream-card-meta muted');
+            if (name) {
+                const who = el('a', 'stream-card-who', `@${name}`);
+                who.href = `https://openvibe.network/@${encodeURIComponent(name)}`;
+                who.setAttribute('data-ov-user', name);
+                meta.appendChild(who);
+            }
+            if (s.started_at) meta.appendChild(el('span', '', `${name ? ' · ' : ''}started ${timeAgo(s.started_at)}`));
+            body.appendChild(meta);
+            const acts = el('div', 'stream-card-acts');
+            if (watch) {
+                const w = el('a', 'btn btn-sm btn-outline');
+                w.href = watch; w.target = '_blank'; w.rel = 'noopener';
+                w.append(icon('arrow-up-right-from-square'), ' Watch');
+                acts.appendChild(w);
+            }
+            if (currentUser && currentUser.is_owner) {
+                const end = el('button', 'btn btn-sm btn-danger');
+                end.type = 'button';
+                end.append(icon('power-off'), ' End broadcast');
+                end.addEventListener('click', () => endStream(s.id));
+                acts.appendChild(end);
+            }
+            body.appendChild(acts);
+            body.appendChild(el('p', 'admin-help', currentUser && currentUser.is_owner
+                ? 'End broadcast disconnects viewers; the streamer must restart to resume.'
+                : 'Only the owner ends a broadcast.'));
+            card.appendChild(body);
+            list.appendChild(card);
+        }
+        c.replaceChildren(el('p', 'stream-count muted', `${streams.length} live now`), list);
     } catch (e) { c.innerHTML = `<p class="muted">Error: ${esc(e.message)}</p>`; }
 }
 
