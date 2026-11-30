@@ -40,7 +40,7 @@ function validStep(secret, code, now) {
 async function allowed(db, user) {
     try { keys(); } catch { return false; }
     const flag = await db.getSetting('mfa_enrollment');
-    return flag === 'all' || ((flag === 'pilot' || process.env.NETWORK_MFA_PILOT === '1') && ['ovprobe_merge_keep', (process.env.OWNER_USERNAME || 'goosely').toLowerCase()].includes(user.username.toLowerCase()));
+    return flag === 'all' || ((flag === 'pilot' || process.env.NETWORK_MFA_PILOT === '1') && ['ovprobe_merge_keep', (process.env.OWNER_USERNAME || 'alex').toLowerCase()].includes(user.username.toLowerCase()));
 }
 async function factor(db, userId, lock = false) {
     return db.prepare(`SELECT * FROM user_mfa WHERE user_id = ?${lock ? ' FOR UPDATE' : ''}`).get(userId);

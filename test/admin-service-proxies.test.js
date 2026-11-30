@@ -65,7 +65,7 @@ function upstream(name) {
     try {
         // ── Lifting a site-wide ban is the owner's (2026-11-13) ──────────
         {
-            const ownerUser = { id: 9, role: 'admin', username: process.env.OWNER_USERNAME || 'goosely' };
+            const ownerUser = { id: 9, role: 'admin', username: process.env.OWNER_USERNAME || 'alex' };
             const adminNamed = { id: 1, role: 'admin', username: 'someadmin' };
             reset();
             let u = await call(adminNamed, 'DELETE', '/api/admin/streamer/users/5/ban');

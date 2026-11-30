@@ -88,7 +88,7 @@ assert.deepStrictEqual([ev.payload.change, ev.payload.actor_subject, ev.actor.ty
 // Routes: owner only.
 (async () => {
     const { createStaffApi } = require('../server/admin/staff-api');
-    await db.prepare("INSERT INTO users (id, username, password_hash, role, subject_id) VALUES (1, 'goosely', 'x', 'admin', ?), (2, 'mod', 'x', 'global_mod', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPR'), (3, 'someone', 'x', 'user', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPS')").run(OWNER);
+    await db.prepare("INSERT INTO users (id, username, password_hash, role, subject_id) VALUES (1, 'alex', 'x', 'admin', ?), (2, 'mod', 'x', 'global_mod', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPR'), (3, 'someone', 'x', 'user', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPS')").run(OWNER);
     let as = 1;
     const requireAuth = async (req, res, next) => { req.user = await db.prepare('SELECT * FROM users WHERE id = ?').get(as); next(); };
     const app = express();
@@ -112,7 +112,7 @@ assert.deepStrictEqual([ev.payload.change, ev.payload.actor_subject, ev.actor.ty
     r = await call('GET', '/api/v1/staff/capabilities');
     assert.strictEqual(r.body.role, 'global_mod'); assert.ok(r.body.capabilities.includes('staff.moderation.logs'));
     r = await call('GET', '/api/v1/staff/moderators?service=chat');
-    assert.deepStrictEqual(r.body.staff.map((s) => [s.username, s.role]).sort(), [['goosely', 'owner'], ['mod', 'global_mod']]);
+    assert.deepStrictEqual(r.body.staff.map((s) => [s.username, s.role]).sort(), [['alex', 'owner'], ['mod', 'global_mod']]);
     as = 3;
     assert.deepStrictEqual((await call('GET', '/api/v1/staff/capabilities')).body.capabilities, []);
     assert.strictEqual((await call('GET', '/api/v1/staff/moderators')).status, 403, 'not staff');

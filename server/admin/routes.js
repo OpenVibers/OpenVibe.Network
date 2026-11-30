@@ -748,7 +748,7 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
             if (!validRoles.includes(role)) return res.status(400).json({ ok: false, error: 'Invalid role' });
             // Only the network owner may grant/revoke the ADMIN role. Regular admins can
             // still manage streamers / global mods / users, but not other admins.
-            const OWNER = (process.env.OWNER_USERNAME || 'goosely').toLowerCase();
+            const OWNER = (process.env.OWNER_USERNAME || 'alex').toLowerCase();
             const isOwner = req.user && String(req.user.username || '').toLowerCase() === OWNER;
             const target = await db.prepare('SELECT role FROM users WHERE id = ?').get(req.params.id);
             if (!isOwner && (role === 'admin' || (target && target.role === 'admin'))) {

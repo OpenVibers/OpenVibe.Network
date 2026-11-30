@@ -4,14 +4,14 @@
 // Owner guard + secret-key detection for openvibe.network.
 //
 // Owner = the configured OpenVibe owner account (OWNER_USERNAME,
-// default 'goosely'). Admins run the network day-to-day but must NOT be
+// default 'alex', goosely until 2026-11-29). Admins run the network day-to-day but must NOT be
 // able to view or change API keys / payment credentials / other secrets.
 // This module centralises that rule so every secret-touching route uses
 // the same definition (mirrors OpenVibe.Live's server/auth/permissions.js).
 // ═══════════════════════════════════════════════════════════════
 
 function ownerName() {
-    return (process.env.OWNER_USERNAME || 'goosely').toLowerCase();
+    return (process.env.OWNER_USERNAME || 'alex').toLowerCase();
 }
 
 function isOwner(user) {

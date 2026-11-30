@@ -22,10 +22,10 @@ await profile.ensureSchema(db);
 await profile.drain(db);
 await db.prepare('DELETE FROM network_event_outbox').run();
 
-delete process.env.OWNER_USERNAME;   // the default owner, 'goosely'
+delete process.env.OWNER_USERNAME;   // the default owner, 'alex'
 const OWNER = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
 const MIA = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPB';
-await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role) VALUES (1, 'goosely', 'x', ?, 'admin')").run(OWNER);
+await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role) VALUES (1, 'alex', 'x', ?, 'admin')").run(OWNER);
 await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role) VALUES (2, 'mia', 'x', ?, 'user')").run(MIA);
 await profile.drain(db);
 await db.prepare('DELETE FROM network_event_outbox').run();
