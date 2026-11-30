@@ -728,3 +728,15 @@ html[data-ov-motion="off"] .bc-icons [role="radio"] { transition: none; }
 /* The Team tab (js/admin/team.js, plan §AD.19): the shared session surface, given the height it needs. */
 #sec-team .team-host { position: relative; height: min(78vh, 900px); min-height: 520px; border: 1px solid var(--border, rgba(255,255,255,.1)); border-radius: 16px; overflow: hidden; }
 @media (max-width: 600px) { #sec-team .team-host { height: calc(100dvh - 140px); min-height: 0; border-radius: 12px; } }
+/* A phone: every section at once (11-29: thirty tabs in a strip that shows three, paged with arrows). The button opens
+   a sheet with the sections this person may open, as a grid of icon and name; the strip stays for a computer. */
+.admin-sections-btn{display:none;margin-left:auto}
+@media (max-width:700px){.admin-sections-btn{display:inline-flex;align-items:center;gap:6px;min-height:44px}}
+.admin-sections{margin:auto;border:1px solid var(--border);border-radius:16px;background:var(--bg-card);color:var(--text-primary);padding:16px;width:min(560px,calc(100vw - 32px));max-height:calc(100dvh - 64px)}
+.admin-sections::backdrop{background:rgba(0,0,0,.55)}
+.admin-sections-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;font-size:16px}
+.admin-sections-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;overflow-y:auto}
+.admin-sections-item{display:flex;align-items:center;gap:10px;min-height:48px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-secondary);color:inherit;text-align:left;font:inherit;font-size:14px;cursor:pointer}
+.admin-sections-item i{width:20px;text-align:center;color:var(--accent)}
+.admin-sections-item.is-active{border-color:var(--accent)}
+.admin-sections-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
