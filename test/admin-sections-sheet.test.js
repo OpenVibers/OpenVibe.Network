@@ -19,6 +19,7 @@ assert.match(css, /\.admin-sections\{margin:auto;/, 'the sheet sits in the middl
 // Built from the strip: a hidden tab (owner-only for another admin) is never listed.
 const fn = boot.slice(boot.indexOf('function openAdminSections'), boot.indexOf("document.addEventListener('DOMContentLoaded', () => {\n    const open"));
 assert.match(fn, /if \(getComputedStyle\(tab\)\.display === 'none' \|\| tab\.hidden\) return;/, 'hidden tabs stay out');
-assert.match(fn, /name\.textContent = tab\.textContent\.trim\(\);/, 'names are text, never markup');
+assert.match(fn, /name\.textContent = \[\.\.\.tab\.childNodes\]\.filter\(\(n\) => n\.nodeType === 3\)/, 'names are the tab\'s own text, never markup');
+assert.match(fn, /copy\.removeAttribute\('id'\);/, 'a count comes along as its own badge, with no second id');
 assert.match(fn, /tab\.click\(\);/, 'a tap opens that tab');
 console.log('admin sections: every section a person can open, from a phone');

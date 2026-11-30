@@ -141,8 +141,15 @@ function openAdminSections() {
         const ico = tab.querySelector('i');
         if (ico) item.appendChild(ico.cloneNode(true));
         const name = document.createElement('span');
-        name.textContent = tab.textContent.trim();
+        // The tab's own words (its text, not a count beside it); a count comes along as its own badge.
+        name.textContent = [...tab.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
         item.appendChild(name);
+        const count = tab.querySelector('.tab-count');
+        if (count && !count.hidden) {
+            const copy = count.cloneNode(true);
+            copy.removeAttribute('id');
+            item.appendChild(copy);
+        }
         item.addEventListener('click', () => {
             if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
             tab.click();
