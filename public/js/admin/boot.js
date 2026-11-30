@@ -100,7 +100,6 @@ async function init() {
     }
 }
 
-init();
 
 /**
  * The Sections sheet (a phone): every tab this person may open, as a grid; a tap opens it and brings it into the strip.
@@ -138,3 +137,5 @@ document.addEventListener('DOMContentLoaded', () => {
     if (close && dlg) close.addEventListener('click', () => { if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open'); });
     if (dlg) dlg.addEventListener('click', (e) => { if (e.target === dlg && typeof dlg.close === 'function') dlg.close(); });
 });
+
+init();
