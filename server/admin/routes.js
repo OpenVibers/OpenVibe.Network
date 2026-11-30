@@ -611,7 +611,9 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
     // User Management
     // ═══════════════════════════════════════════════════════
 
-    router.get('/users', async (req, res) => {
+    // The Users tab is the owner's only (plan §K.12, the owner 11-13: "admins don't search people or see their details"):
+    // listing and searching people (with their emails) answers 403 to other admins. Roles and bans stay with staff.
+    router.get('/users', requireOwner, async (req, res) => {
         try {
             const limit = Math.min(parseInt(req.query.limit) || 50, 200);
             const offset = parseInt(req.query.offset) || 0;
