@@ -906,9 +906,13 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
         try {
             const limit = Math.min(parseInt(req.query.limit) || 50, 500);
             const offset = parseInt(req.query.offset) || 0;
+            // Sign-ins are most of the log (12,549 of ~12,700 rows on 11-29) and hid every change: ?signins=0 leaves
+            // them out, so a page of 50 is 50 changes (plan §K.2, readable activity).
+            const quiet = req.query.signins === '0';
             const rows = await db.prepare(`
                 SELECT a.*, u.username FROM audit_log a
                 LEFT JOIN users u ON u.id = a.user_id
+                ${quiet ? "WHERE a.action NOT IN ('signin_started', 'signin')" : ''}
                 ORDER BY a.created_at DESC LIMIT ? OFFSET ?
             `).all(limit, offset);
             // Historical rows may hold secret values in `details` (older registry/

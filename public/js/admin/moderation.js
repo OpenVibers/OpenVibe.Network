@@ -417,25 +417,71 @@ async function loadModLog(reset) {
     }
 }
 
+/**
+ * One audit entry as a sentence people read (plan §K.2: "readable sentences"; 11-29: the tab showed codes such as
+ * user_rename beside raw JSON, under 12,549 sign-ins). Unknown actions read as their words. Email addresses in the
+ * details are never shown.
+ */
+const ROLE_WORDS = { user: 'a member', streamer: 'a streamer', global_mod: 'a global moderator', admin: 'an admin' };
+function auditSentence(e) {
+    let d = {};
+    try { d = e.details ? JSON.parse(e.details) : {}; } catch { d = {}; }
+    if (!d || typeof d !== 'object') d = {};
+    const who = e.username || 'Someone';
+    const target = d.targetUsername || (d.targetId ? `account #${d.targetId}` : 'an account');
+    const app = d.client_id ? ` (${d.client_id})` : '';
+    switch (e.action) {
+        case 'signin_started': return `${who} started signing in`;
+        case 'signin': return `${who} signed in${d.provider ? ` with ${d.provider}` : ''}${d.outcome && d.outcome !== 'ok' ? ` (${d.outcome})` : ''}`;
+        case 'user_rename': return d.from && d.to ? `${who} renamed @${d.from} to @${d.to}` : `${who} renamed ${target}`;
+        case 'user_role_change': return `${who} made ${target} ${ROLE_WORDS[d.role] || d.role || 'something else'}`;
+        case 'user_ban': return `${who} banned ${target}${d.reason ? `: ${d.reason}` : ''}`;
+        case 'user_unban': return `${who} lifted the ban on ${target}`;
+        case 'user_sign_out': return `${who} ended ${target}'s sessions on every device`;
+        case 'sign_out_everywhere': return `${who} signed out on every device`;
+        case 'user_email_change': return `${who} changed the email address of ${target}`;
+        case 'user_password_reset_sent': return `${who} sent ${target} a password reset`;
+        case 'avatar_change': return `${who} changed their picture`;
+        case 'adult.confirmed': return `${who} confirmed they are an adult`;
+        case 'setting_update': return `${who} changed the setting ${d.key || ''}`.trim();
+        case 'ai_config_change': return `${who} changed the AI setup${d.service ? ` for ${d.service}` : ''}${d.key ? ` (${d.key})` : ''}`;
+        case 'email_config_update': case 'ses_config_update': return `${who} changed how email is sent`;
+        case 'broadcast_notification': return `${who} sent everyone a notice${d.title ? `: "${d.title}"` : ''}${d.recipients != null ? ` (${d.recipients} people)` : ''}`;
+        case 'oauth_refresh_revoked': return `${who} ended an app's session${app}`;
+        case 'oauth_refresh_reuse': return `A reused app sign-in was caught and its session ended${app}`;
+        case 'run_token_issued': return `${who} issued a run token${app}`;
+        case 'url_registry_update': return `${who} changed the address of ${d.key || 'a service'}`;
+        case 'url_registry_refresh_all': case 'url_registry_refresh_request': return `${who} refreshed the service addresses`;
+        default: return `${who}: ${String(e.action || 'a change').replace(/[._]+/g, ' ')}`;
+    }
+}
+/** The raw details for staff who need them, with email addresses masked. */
+function auditDetails(e) {
+    if (!e.details || e.details === '{}') return '';
+    return String(e.details).replace(/[^\s"@,]+@[^\s"@,]+\.[A-Za-z]{2,}/g, '[email]');
+}
+let auditSignins = false;
+
 async function loadAudit() {
     const c = document.getElementById('audit-content');
     const pager = document.getElementById('audit-pager');
     c.innerHTML = '<div class="loading">Loading...</div>';
     try {
-        const data = await api(`/api/admin/audit?limit=50&offset=${auditOffset}`);
+        const data = await api(`/api/admin/audit?limit=50&offset=${auditOffset}${auditSignins ? '' : '&signins=0'}`);
         const entries = data.entries || [];
-        if (!entries.length) { c.innerHTML = '<p class="muted">No administrative changes recorded here. Return after a settings or account change.</p>'; pager.innerHTML = ''; return; }
-        c.innerHTML = `
-            <table class="admin-table" data-title-col="2">
-                <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Details</th></tr></thead>
-                <tbody>${entries.map(e => `
+        const toggle = `<label class="admin-filter" style="display:inline-flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" ${auditSignins ? 'checked' : ''} onchange="auditSignins=this.checked;auditOffset=0;loadAudit()"> Show sign-ins</label>`;
+        if (!entries.length) { c.innerHTML = toggle + '<p class="muted">No administrative changes recorded here. Return after a settings or account change.</p>'; pager.innerHTML = ''; return; }
+        c.innerHTML = toggle + `
+            <table class="admin-table" data-title-col="1">
+                <thead><tr><th>When</th><th>What happened</th></tr></thead>
+                <tbody>${entries.map(e => {
+                    const raw = auditDetails(e);
+                    return `
                     <tr>
-                        <td style="white-space:nowrap;font-size:11px">${e.created_at ? timeAgo(e.created_at) : '-'}</td>
-                        <td><strong>${esc(e.username || e.user_id || '-')}</strong></td>
-                        <td><span class="badge badge-info">${esc(e.action)}</span></td>
-                        <td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.details || '')}">${esc(e.details || '-')}</td>
-                    </tr>
-                `).join('')}</tbody>
+                        <td style="white-space:nowrap;font-size:12px">${e.created_at ? timeAgo(e.created_at) : '-'}</td>
+                        <td>${esc(auditSentence(e))}${raw ? `<details style="margin-top:4px"><summary class="muted" style="font-size:12px;cursor:pointer">Details</summary><code style="font-size:12px;word-break:break-all">${esc(raw)}</code></details>` : ''}</td>
+                    </tr>`;
+                }).join('')}</tbody>
             </table>`;
         adminTableCards(c);
 
