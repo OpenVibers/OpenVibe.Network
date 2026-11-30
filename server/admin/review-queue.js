@@ -264,6 +264,26 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
         }
     });
 
+    // How many wait and how old the oldest is, for the admin panel's Review queue tab (plan §K.3: the queue held 191,
+    // the oldest 49 days old, and nobody was told). Gathered like the page, with the reviewer's own token; a JSON
+    // answer, so someone who is not editorial staff gets a 403 to read, not the staff-only page.
+    router.get('/count', requireAuth, async (req, res, next) => {
+        if (!editorial(req)) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage required' });
+        try {
+            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env });
+            const oldest = got.items.length ? Date.parse(got.items[0].createdAt) : NaN;
+            res.set('Cache-Control', 'no-store').json({
+                total: got.items.length,
+                counts: got.counts,
+                oldest_at: Number.isFinite(oldest) ? new Date(oldest).toISOString() : null,
+                oldest_days: Number.isFinite(oldest) ? Math.max(0, Math.floor((now() - oldest) / 86400000)) : null,
+                unreachable: got.errors.map((e) => e.site),
+            });
+        } catch (err) {
+            next(err);
+        }
+    });
+
     router.post('/action', ...guard, form, async (req, res, next) => {
         try {
             const key = (req.app.locals && req.app.locals.privateKey) || privateKey;
