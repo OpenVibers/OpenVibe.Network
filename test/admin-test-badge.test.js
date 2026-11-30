@@ -18,7 +18,8 @@ const { getDb } = require('../server/db/database');
 
     const OWNER = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
     const PROBE = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPB';
-    await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role, is_test) VALUES (1, 'goosely', 'x', ?, 'admin', 0)").run(OWNER);
+    await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role, is_test) VALUES (1, 'alex', 'x', ?, 'admin', 0)").run(OWNER);
+    await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role, is_test) VALUES (4, 'anadmin', 'x', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPY', 'admin', 0)").run();
     await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role, is_test) VALUES (2, 'ovprobe_probe', 'x', ?, 'user', 1)").run(PROBE);
     await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role, is_test) VALUES (3, 'mira', 'x', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPZ', 'user', 0)").run();
 
@@ -42,6 +43,26 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual(Number(mira.is_test), 0, 'and says which are not');
     } finally {
         await new Promise((r) => server.close(r));
+    }
+
+    // Plan §K.12 (the owner, 11-13): the Users tab is the owner's only; another admin is refused the list and its search.
+    {
+        const other = await db.prepare('SELECT * FROM users WHERE id = 4').get();
+        const app2 = express();
+        app2.use(express.json());
+        // routes.js keeps one router per process (production builds it once): a fresh copy for this second app.
+        delete require.cache[require.resolve('../server/admin/routes')];
+        app2.use('/api/admin', require('../server/admin/routes')(db, {}, {}, (req, res, next) => { req.user = other; next(); }));
+        const server2 = http.createServer(app2);
+        await new Promise((r) => server2.listen(0, '127.0.0.1', r));
+        try {
+            const res2 = await fetch(`http://127.0.0.1:${server2.address().port}/api/admin/users?search=mira`);
+            assert.strictEqual(res2.status, 403, `an admin who is not the owner cannot list or search people (got ${res2.status}: ${(await res2.text()).slice(0, 120)}; user ${JSON.stringify(other && other.username)})`);
+        } finally {
+            await new Promise((r) => server2.close(r));
+        }
+        const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'admin.html'), 'utf8');
+        assert.ok(html.includes(`<button class="admin-tab-btn owner-only" onclick="showTab('users',this)">`), 'the Users tab shows only to the owner');
     }
 
     // The badge itself: the admin table and the account's own page.
