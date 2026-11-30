@@ -15,6 +15,9 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 .page{max-width:1200px;margin:0 auto;padding:20px}
 .page-title{display:flex;align-items:center;gap:12px;margin-bottom:24px}
 .page-title h1{font-size:22px;font-weight:800}
+/* A count on a tab (plan §K.3: how many publications wait for review); red once the oldest has waited a week. */
+.tab-count{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 6px;margin-left:4px;border-radius:999px;font-size:12px;font-weight:800;line-height:20px;background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent)}
+.tab-count.is-old{background:color-mix(in srgb,var(--danger,#ef4444) 18%,transparent);color:var(--danger,#f87171)}
 .page-title .badge{font-size: 12px;padding:3px 10px;border-radius:4px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;background:rgba(231,76,60,0.15);color:#e74c3c}
 
 /* Section tabs */
@@ -739,7 +742,8 @@ html[data-ov-motion="off"] .bc-icons [role="radio"] { transition: none; }
 .admin-sections-item{display:flex;align-items:center;gap:10px;min-height:48px;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-secondary);color:inherit;text-align:left;font:inherit;font-size:14px;cursor:pointer}
 .admin-sections-item i{width:20px;text-align:center;color:var(--accent)}
 .admin-sections-item.is-active{border-color:var(--accent)}
-.admin-sections-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.admin-sections-item span{min-width:0;overflow:hidden;line-height:1.25;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+.admin-sections-item .tab-count{flex:none;margin-left:auto;overflow:visible}
 /* Live streams as cards (plan §K.12, 11-29): the picture first with how many watch, then the title, who, Watch and
    (owner only) End broadcast. One column on a phone, as many 300 px cards as fit on a computer. */
 .stream-count{margin:0 0 10px}

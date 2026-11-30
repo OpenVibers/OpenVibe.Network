@@ -72,6 +72,20 @@ const item = (id, kind, createdAt, extra = {}) => ({
     const csrfOf = (text) => (text.match(/name="csrf" value="([^"]+)"/) || [])[1];
 
     try {
+        // The count for the panel's tab (plan §K.3): every item, the oldest first; editorial staff only.
+        const cnt = await fetch(`${base}/admin/review/count`, { headers: auth() });
+        assert.strictEqual(cnt.status, 200);
+        assert.strictEqual(cnt.headers.get('cache-control'), 'no-store');
+        const c = await cnt.json();
+        assert.strictEqual(c.total, Object.values(c.counts).reduce((a, b) => a + b, 0), 'the total is the sites added up');
+        assert.ok(c.total >= 5, 'every site counted');
+        assert.strictEqual(c.oldest_at, '2026-09-29T00:00:00.000Z', 'the oldest item');
+        assert.ok(Number.isInteger(c.oldest_days) && c.oldest_days >= 0);
+        assert.deepStrictEqual(c.unreachable, []);
+        const notStaff = await fetch(`${base}/admin/review/count`, { headers: auth({ caps: [] }) });
+        assert.strictEqual(notStaff.status, 403, 'someone who is not editorial staff gets no count');
+        assert.match(notStaff.headers.get('content-type') || '', /json/);
+
         let r = await page();
         assert.strictEqual(r.status, 200, r.text.slice(0, 300));
         assert.ok(r.text.includes('OpenVibe.Wiki') && r.text.includes('OpenVibe.Blog') && r.text.includes('OpenVibe.News') && r.text.includes('OpenVibe.Trade'));

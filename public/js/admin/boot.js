@@ -84,6 +84,29 @@ async function _bootAdmin() {
     initMainTabsOverflow();
     // Open the tab from the URL slug (or restore the last-visited location).
     routeFromUrl();
+    loadReviewCount();
+}
+
+/**
+ * How many publications wait for review, on the Review queue tab (plan §K.3): reviewers see it each time they open
+ * the panel. Red once the oldest has waited a week. Someone who is not editorial staff gets a 403 and no count.
+ */
+async function loadReviewCount() {
+    const badge = document.getElementById('review-count');
+    if (!badge) return;
+    try {
+        const r = await api('/admin/review/count');
+        const n = Number(r && r.total) || 0;
+        if (!n) { badge.hidden = true; return; }
+        const days = Number(r.oldest_days);
+        const old = Number.isFinite(days) && days >= 7;
+        badge.textContent = n > 999 ? '999+' : String(n);
+        const say = `${n} waiting for review${Number.isFinite(days) && days > 0 ? `, the oldest for ${days} day${days === 1 ? '' : 's'}` : ''}`;
+        badge.title = say;
+        badge.setAttribute('aria-label', say);
+        badge.classList.toggle('is-old', old);
+        badge.hidden = false;
+    } catch { badge.hidden = true; }
 }
 
 async function init() {
@@ -118,8 +141,15 @@ function openAdminSections() {
         const ico = tab.querySelector('i');
         if (ico) item.appendChild(ico.cloneNode(true));
         const name = document.createElement('span');
-        name.textContent = tab.textContent.trim();
+        // The tab's own words (its text, not a count beside it); a count comes along as its own badge.
+        name.textContent = [...tab.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
         item.appendChild(name);
+        const count = tab.querySelector('.tab-count');
+        if (count && !count.hidden) {
+            const copy = count.cloneNode(true);
+            copy.removeAttribute('id');
+            item.appendChild(copy);
+        }
         item.addEventListener('click', () => {
             if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
             tab.click();
