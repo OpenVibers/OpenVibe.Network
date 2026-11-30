@@ -101,3 +101,40 @@ async function init() {
 }
 
 init();
+
+/**
+ * The Sections sheet (a phone): every tab this person may open, as a grid; a tap opens it and brings it into the strip.
+ * Built from the strip itself, so an owner-only tab another admin cannot see never shows here either.
+ */
+function openAdminSections() {
+    const dlg = document.getElementById('admin-sections');
+    const grid = document.getElementById('admin-sections-grid');
+    if (!dlg || !grid) return;
+    grid.replaceChildren();
+    document.querySelectorAll('#main-tabs .admin-tab-btn').forEach((tab) => {
+        if (getComputedStyle(tab).display === 'none' || tab.hidden) return;
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'admin-sections-item' + (tab.classList.contains('active') ? ' is-active' : '');
+        const ico = tab.querySelector('i');
+        if (ico) item.appendChild(ico.cloneNode(true));
+        const name = document.createElement('span');
+        name.textContent = tab.textContent.trim();
+        item.appendChild(name);
+        item.addEventListener('click', () => {
+            if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open');
+            tab.click();
+            try { tab.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch { /* an old browser */ }
+        });
+        grid.appendChild(item);
+    });
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+}
+document.addEventListener('DOMContentLoaded', () => {
+    const open = document.getElementById('admin-sections-btn');
+    const close = document.getElementById('admin-sections-close');
+    const dlg = document.getElementById('admin-sections');
+    if (open) open.addEventListener('click', openAdminSections);
+    if (close && dlg) close.addEventListener('click', () => { if (typeof dlg.close === 'function') dlg.close(); else dlg.removeAttribute('open'); });
+    if (dlg) dlg.addEventListener('click', (e) => { if (e.target === dlg && typeof dlg.close === 'function') dlg.close(); });
+});

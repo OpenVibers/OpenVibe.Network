@@ -41,7 +41,12 @@
     <div class="page-title">
         <h1><i class="fa-solid fa-shield-halved" style="color:var(--accent)"></i> Admin Panel</h1>
         <span class="badge" id="admin-role-badge">ADMIN</span>
+        <button type="button" class="btn btn-sm btn-outline admin-sections-btn" id="admin-sections-btn" aria-haspopup="dialog"><i class="fa-solid fa-table-cells-large"></i> Sections</button>
     </div>
+    <dialog class="admin-sections" id="admin-sections" aria-labelledby="admin-sections-title">
+        <div class="admin-sections-head"><b id="admin-sections-title">Sections</b><button type="button" class="btn btn-sm btn-outline" id="admin-sections-close">Close</button></div>
+        <div class="admin-sections-grid" id="admin-sections-grid"></div>
+    </dialog>
 
     <div class="section-tabs-shell">
         <button class="tabs-scroll-btn" id="main-tabs-left" onclick="scrollMainTabs(-1)" title="Scroll left" aria-label="Scroll left">
