@@ -740,3 +740,22 @@ html[data-ov-motion="off"] .bc-icons [role="radio"] { transition: none; }
 .admin-sections-item i{width:20px;text-align:center;color:var(--accent)}
 .admin-sections-item.is-active{border-color:var(--accent)}
 .admin-sections-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Live streams as cards (plan §K.12, 11-29): the picture first with how many watch, then the title, who, Watch and
+   (owner only) End broadcast. One column on a phone, as many 300 px cards as fit on a computer. */
+.stream-count{margin:0 0 10px}
+.stream-cards{list-style:none;margin:0;padding:0;display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+.stream-card{display:grid;border:1px solid var(--border);border-radius:14px;overflow:hidden;background:var(--bg-card,var(--bg-secondary));min-width:0}
+.stream-card-pic{position:relative;display:block;aspect-ratio:16/9;max-width:100%;background:var(--bg-secondary);overflow:hidden}
+.stream-card-pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.stream-card-letter{position:absolute;inset:0;display:none;place-items:center;font-size:44px;font-weight:800;color:var(--accent)}
+.stream-card-pic.is-empty .stream-card-letter{display:grid}
+.stream-card-live{position:absolute;left:8px;top:8px;display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(0,0,0,.62);color:#fff}
+.stream-card-live::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--danger,#ef4444)}
+.stream-card-proto{position:absolute;right:8px;top:8px;padding:3px 8px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(0,0,0,.62);color:#fff}
+.stream-card-body{display:grid;gap:6px;padding:12px 14px 14px;min-width:0}
+.stream-card-title{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stream-card-meta{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stream-card-who{font-weight:700;color:var(--text-primary);text-decoration:none}
+.stream-card-who:hover{text-decoration:underline}
+.stream-card-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.stream-card-acts .btn{min-height:44px;display:inline-flex;align-items:center;gap:6px}
