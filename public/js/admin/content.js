@@ -62,6 +62,10 @@ async function deleteAllPasteForks() {
 // ═══════════════════════════════════════════════════════════════
 // Storage (via openvibelive proxy)
 // ═══════════════════════════════════════════════════════════════
+/** Deleting from storage is the owner's alone (plan §K.10, the owner 11-13; Live refuses it to other staff): admins
+ * see every recording, the owner gets the boxes and the delete. */
+function storageOwner() { return Boolean(currentUser && currentUser.is_owner); }
+
 async function loadStorage() {
     const c = document.getElementById('storage-content');
     c.innerHTML = '<div class="loading"><span class="ov-mark" data-state="busy" data-size="16" data-tone="ink" aria-hidden="true"></span> Analyzing storage...</div>';
@@ -125,10 +129,12 @@ async function loadStorage() {
                         <option value="date">Newest recording first</option>
                         <option value="duration">Longest recording first</option>
                     </select>
-                    <button class="btn btn-sm btn-danger" id="vod-bulk-btn" disabled onclick="bulkDeleteVods()"><i class="fa-solid fa-trash-can"></i> Permanently delete selected</button>
+                    ${storageOwner() ? '<button class="btn btn-sm btn-danger" id="vod-bulk-btn" disabled onclick="bulkDeleteVods()"><i class="fa-solid fa-trash-can"></i> Permanently delete selected</button>' : ''}
                 </div>
             </div>
-            <p class="admin-intro" style="margin:0 0 4px">These are saved stream recordings, also called VODs. Select recordings only when you intend to permanently delete them; recovery requires a separate backup.</p>
+            <p class="admin-intro" style="margin:0 0 4px">${storageOwner()
+                ? 'These are saved stream recordings, also called VODs. Select recordings only when you intend to permanently delete them; recovery requires a separate backup.'
+                : 'These are saved stream recordings, also called VODs. You can see them all; only the owner deletes them.'}</p>
             <p class="admin-filter-hint" id="help-vod-sort" style="margin:0 0 12px">Largest file first is the default; choose newest or longest to find recordings by age or duration.</p>
             <div id="vod-table"><div class="loading">Loading VODs...</div></div>
         `;
@@ -285,12 +291,12 @@ async function loadVodTable(preset) {
         c.innerHTML = `
             <table class="admin-table">
                 <thead><tr>
-                    <th style="width:32px"><input type="checkbox" aria-label="Select all recordings for permanent deletion" onchange="toggleAllVods(this.checked)" style="cursor:pointer"></th>
+                    ${storageOwner() ? '<th style="width:32px"><input type="checkbox" aria-label="Select all recordings for permanent deletion" onchange="toggleAllVods(this.checked)" style="cursor:pointer"></th>' : ''}
                     <th>Title</th><th>User</th><th style="text-align:right">Size</th><th style="text-align:right">Duration</th><th>Date</th>
                 </tr></thead>
                 <tbody>${vods.map(v => `
                     <tr>
-                        <td><input type="checkbox" aria-label="Select this recording for permanent deletion" class="vod-cb" value="${v.id}" onchange="updateVodSelection()" style="cursor:pointer"></td>
+                        ${storageOwner() ? `<td><input type="checkbox" aria-label="Select this recording for permanent deletion" class="vod-cb" value="${esc(String(v.id))}" onchange="updateVodSelection()" style="cursor:pointer"></td>` : ''}
                         <td class="vod-title" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.title||'')}">${esc(v.title || '(untitled)')}</td>
                         <td>${esc(v.username || names.get(String(v.user_id)) || (v.user_id ? 'User #' + v.user_id : 'Unknown'))}</td>
                         <td style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums">${fmtBytes(v.diskSize || v.file_size || 0)}</td>
