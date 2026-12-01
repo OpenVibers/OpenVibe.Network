@@ -347,6 +347,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const live = await getJson(`${urls.live}/api/streams`);
         const onAir = new Map();
         const liveIds = new Set();
+        const airing = [];
         for (const s of (Array.isArray(live.streams) ? live.streams : [])) {
             const id = Number(s && s.id), channel = clean(s && s.username, 64);
             const started = sqlFrom(s && s.started_at);
@@ -354,16 +355,27 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             if (!onAir.has(channel.toLowerCase())) onAir.set(channel.toLowerCase(), []);
             onAir.get(channel.toLowerCase()).push(Date.parse(started));
             liveIds.add(String(id));
+            airing.push({ s, id, channel, started });
+        }
+        // Every stream a person has live (plan §I.10): two at once are two cards, each opening its own stream
+        // (/@name/<slot>, Live's channelPath); one stream keeps the plain /@name.
+        const liveBase = pub('live', 'https://openvibe.live');
+        for (const { s, id, channel, started } of airing) {
             const name = clean(s.display_name || channel, 80);
             const who = await personOf(channel);
+            const slot = clean(s.managed_stream_slug, 64) || (Number.isSafeInteger(Number(s.managed_stream_id)) && Number(s.managed_stream_id) > 0 ? String(Number(s.managed_stream_id)) : '');
+            const several = onAir.get(channel.toLowerCase()).length > 1;
+            const url = `${liveBase}/@${encodeURIComponent(channel)}${several && /^[A-Za-z0-9_.-]{1,64}$/.test(slot) ? `/${encodeURIComponent(slot)}` : ''}`;
             const r = await store.upsertLiveItem(db, { source_service: 'live', source_type: 'stream', source_id: String(id), kind: 'live',
-                title: `${name} went live: ${clean(s.title, 160) || 'a stream'}`, url: `${pub('live', 'https://openvibe.live')}/@${encodeURIComponent(channel)}`,
+                title: `${name} went live: ${clean(s.title, 160) || 'a stream'}`, url,
                 site: 'live', site_name: 'Live', actor_name: name, actor_subject: who, origin: 'user',
-                occurred_at: started, live_now: true });
+                occurred_at: started, live_now: true }, { onAir: liveIds });
             if (r.created) created++;
+            // A reconnect kept the broadcast's first item: that item is the one on air now.
+            liveIds.add(String(r.item.source_id));
             const shot = typeof s.thumbnail_url === 'string' && /^\/api\/thumbnails\/[A-Za-z0-9._-]{1,120}$/.test(s.thumbnail_url)
-                ? `${pub('live', 'https://openvibe.live')}${s.thumbnail_url}` : https(s.thumbnail_url);
-            await db.prepare("UPDATE feed_items SET live_now = true, picture_url = COALESCE(?, picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(shot || null, String(r.item.source_id));
+                ? `${liveBase}${s.thumbnail_url}` : https(s.thumbnail_url);
+            await db.prepare("UPDATE feed_items SET live_now = true, url = ?, picture_url = COALESCE(?, picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(url, shot || null, String(r.item.source_id));
         }
         // Anything no longer on Live's list is a past broadcast, not "live now".
         const onAirRows = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'live' AND source_type = 'stream' AND live_now = true").all();

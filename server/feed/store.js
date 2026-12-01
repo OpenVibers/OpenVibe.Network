@@ -9,7 +9,8 @@
  *
  * Live is the exception: a dropped connection starts a new Live session (a new stream id) but it is
  * the same broadcast. upsertLiveItem keeps one item for the same person (or channel URL) and title
- * within six hours and moves its time to the newest start.
+ * within six hours and moves its time to the newest start. A stream still on air is never "the same
+ * broadcast" as another one: one person with two streams live at once has two items (plan §I.10).
  *
  * Privacy is a property of the row: only 'public' or 'followers' exists here. listItems() never
  * returns a followers item to anyone but its author or a follower, and never returns a test
@@ -96,7 +97,7 @@ async function upsertItem(db, it) {
 }
 
 /** A live.stream.started item: one row per broadcast, not per reconnect. → { item, created } */
-async function upsertLiveItem(db, it) {
+async function upsertLiveItem(db, it, { onAir = null } = {}) {
     const key = [it.source_service, it.source_type, String(it.source_id)];
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
@@ -113,6 +114,8 @@ async function upsertLiveItem(db, it) {
                         AND title = ? AND url = ? ORDER BY occurred_at DESC, id DESC`).all(it.title, it.url);
             let prior = null; let priorAt = -Infinity;
             for (const c of candidates) {
+                // Another stream that is live right now is a second broadcast, not the one this reconnected.
+                if (onAir && onAir.has(String(c.source_id)) && String(c.source_id) !== String(it.source_id)) continue;
                 const t = ms(c.occurred_at);
                 if (Number.isFinite(t) && t <= at && at - t <= LIVE_WINDOW_MS && t > priorAt) { prior = c; priorAt = t; }
             }
