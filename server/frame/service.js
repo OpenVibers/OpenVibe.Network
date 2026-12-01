@@ -519,15 +519,29 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         if (liveAt && nowMs - liveAt < 30_000) return liveValue;
         const d = await getJson(`${svcUrl('live', 'http://127.0.0.1:3000')}/api/streams`);
         const streams = d && Array.isArray(d.streams) ? d.streams.filter(publicLive) : null;
+        // One person with two streams live at once (plan §I.10): both are listed, each opening its own stream
+        // (/@name/<slot>) and named by its title beside the person; one stream keeps the plain /@name.
+        const perName = new Map();
+        for (const st of streams || []) { const k = String(st.username || '').toLowerCase(); perName.set(k, (perName.get(k) || 0) + 1); }
+        const slotOf = (st) => {
+            const slug = String(st.managed_stream_slug || '');
+            if (/^[A-Za-z0-9_.-]{1,64}$/.test(slug)) return slug;
+            const id = Number(st.managed_stream_id);
+            return Number.isSafeInteger(id) && id > 0 ? String(id) : '';
+        };
+        const oneLine = (v) => String(v || '').replace(/\s+/g, ' ').trim();
         liveValue = streams ? {
             channels: streams.length,
             watching: streams.reduce((a, st) => a + viewersOf(st), 0),
             list: streams.filter((st) => /^[A-Za-z0-9_-]{1,40}$/.test(String(st.username || ''))).slice(0, 8).map((st) => {
                 const avatar = /^https:\/\//i.test(String(st.avatar_url || '')) ? String(st.avatar_url).slice(0, 500) : null;
+                const several = perName.get(String(st.username).toLowerCase()) > 1;
+                const slot = several ? slotOf(st) : '';
+                const person = oneLine(st.display_name || st.username || st.title) || st.username;
                 return {
                     username: String(st.username),
-                    name: String(st.display_name || st.username || st.title || '').replace(/\s+/g, ' ').trim().slice(0, 100) || st.username,
-                    url: `https://openvibe.live/@${encodeURIComponent(st.username)}`,
+                    name: (several && oneLine(st.title) ? `${person}: ${oneLine(st.title)}` : person).slice(0, 100),
+                    url: `https://openvibe.live/@${encodeURIComponent(st.username)}${slot ? `/${encodeURIComponent(slot)}` : ''}`,
                     viewers: viewersOf(st),
                     ...(avatar ? { avatar } : {}),
                 };

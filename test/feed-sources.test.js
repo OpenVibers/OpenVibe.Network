@@ -93,6 +93,30 @@ function fakeFetch(routes) {
     // The preview the feed plays in view (register #691): a recording's from Media; none where Live sent none.
     assert.strictEqual((await rows()).find((r) => r.source_type === 'recording' && r.source_id === 'r1').preview_url, 'https://openvibe.media/p/vod-r1-preview.mp4');
     assert.strictEqual((await rows()).find((r) => r.source_type === 'clip' && r.source_id === 'c1').preview_url, null);
+    // Every stream a person has live (plan §I.10): alex's second stream, same title, at the same time, is a second card,
+    // not a reconnect of the first; each opens its own stream. The first stream then ends: alex's other card is the plain
+    // /@alex again, and a later reconnect (a new id, the same title, the old one gone) still keeps one card.
+    const liveRows = async () => (await rows()).filter((r) => r.source_service === 'live' && r.source_type === 'stream');
+    let two = make({ '/api/streams': { streams: [
+        { id: 9, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:55:00', managed_stream_id: 265 },
+        { id: 10, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:56:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
+    ] }, '/api/content/feed': { items: [], next: null } });
+    await two.publicContent();
+    let onAirNow = (await liveRows()).filter((r) => r.live_now === true).sort((a, b) => Number(a.source_id) - Number(b.source_id));
+    assert.deepStrictEqual(onAirNow.map((r) => [r.source_id, r.url]), [['9', 'https://live.test/@alex/265'], ['10', 'https://live.test/@alex/robot']], 'two streams, two cards, two addresses');
+    two = make({ '/api/streams': { streams: [
+        { id: 10, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:56:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
+    ] }, '/api/content/feed': { items: [], next: null } });
+    await two.publicContent();
+    onAirNow = (await liveRows()).filter((r) => r.live_now === true);
+    assert.deepStrictEqual(onAirNow.map((r) => [r.source_id, r.url]), [['10', 'https://live.test/@alex']], 'one stream left: the plain address');
+    two = make({ '/api/streams': { streams: [
+        { id: 11, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:59:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
+    ] }, '/api/content/feed': { items: [], next: null } });
+    const before11 = (await liveRows()).length;
+    await two.publicContent();
+    assert.strictEqual((await liveRows()).length, before11, 'a reconnect (new id, same title, the old one gone) keeps one card');
+    assert.deepStrictEqual((await liveRows()).filter((r) => r.live_now === true).map((r) => r.source_id), ['10'], 'and that card is the one on air');
     await src.rundownEpisodes();
     assert.ok((await rows()).some((r) => r.kind === 'rundown'));
 

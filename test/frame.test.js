@@ -150,7 +150,9 @@ for (let i = 0; i < 6; i++) await ins.run(1, 'tools', 'dns');
     {
         const liveList = http.createServer((req, res) => {
             res.setHeader('content-type', 'application/json');
-            res.end(JSON.stringify(req.url === '/api/streams' ? { streams: [{ id: 1, viewer_count: 3, total_viewer_count: 5 }, { id: 2, viewer_count: 2 }] } : {}));
+            res.end(JSON.stringify(req.url === '/api/streams' ? { streams: [{ id: 1, viewer_count: 3, total_viewer_count: 5, username: 'ada', display_name: 'Ada', title: 'Morning drive', managed_stream_id: 265 },
+                { id: 2, viewer_count: 2, username: 'ada', display_name: 'Ada', title: 'The robot', managed_stream_slug: 'robot', managed_stream_id: 266 },
+                { id: 3, viewer_count: 0, username: 'bo', title: 'Hi' }] } : {}));
         });
         await new Promise(r => liveList.listen(0, '127.0.0.1', r));
         const pulseSvc = await createFrameService(db, { services: { live: { internalUrl: `http://127.0.0.1:${liveList.address().port}` } } }, null);
@@ -162,11 +164,13 @@ for (let i = 0; i < 6; i++) await ins.run(1, 'tools', 'dns');
         assert.equal(r.headers.get('access-control-allow-origin'), '*');
         assert.match(r.headers.get('cache-control'), /max-age=30/);
         const j = await r.json();
-        assert.deepStrictEqual([j.live_now, j.watching, j.sites], [2, 7, LISTED.filter((s) => s.status === 'open').length], 'the one open-place count (sites plus Pics and Download)');
+        assert.deepStrictEqual([j.live_now, j.watching, j.sites], [3, 7, LISTED.filter((s) => s.status === 'open').length], 'the one open-place count (sites plus Pics and Download)');
         assert.ok(j.views_7d > 0 && j.updated, 'last week\'s views from the ranking');
+        assert.deepStrictEqual(j.live.map((c) => [c.name, c.url]), [['Ada: Morning drive', 'https://openvibe.live/@ada/265'], ['Ada: The robot', 'https://openvibe.live/@ada/robot'], ['bo', 'https://openvibe.live/@bo']],
+            'every stream a person has live, each its own address and named by its title; one stream keeps the plain /@name');
         liveList.close();
         const down = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/frame/pulse`)).json();
-        assert.equal(down.live_now, 2, 'answered from the last read for 30 s');
+        assert.equal(down.live_now, 3, 'answered from the last read for 30 s');
         srv.close();
     }
     live.close(); ai.close();
