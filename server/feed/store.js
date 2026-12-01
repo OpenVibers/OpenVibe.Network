@@ -40,7 +40,21 @@ const countsJson = (v) => {
 };
 
 /** → { item, created } */
+// A title that is only a file name or a bare code ("1000012166", "IMG_2041.jpg", "22845-00") says nothing on a card
+// (plan §I.2, the owner 11-13). The card leads with the start of its text instead, or a plain line for its kind.
+const FILE_TITLE = /^(?:(?:img|vid|pxl|dsc|dscn|screenshot|photo|video|image|mvimg|signal|wp)[-_ ]?)?[0-9][0-9_ .-]{4,}(?:\.[a-z0-9]{2,4})?$|\.(?:jpe?g|png|gif|webp|mp4|mov|heic|webm|avif)$/i;
+const KIND_TITLE = { deal: 'A deal', video: 'A video', picture: 'A picture', photo: 'A picture', post: 'A post', thread: 'A new thread', clip: 'A clip' };
+function readableTitle(it) {
+    const title = String(it.title || '').trim();
+    if (!title || !FILE_TITLE.test(title)) return it.title;
+    const text = String(it.text || '').replace(/\s+/g, ' ').trim();
+    if (text && !FILE_TITLE.test(text)) return text.length > 80 ? `${text.slice(0, 79).replace(/\s+\S*$/, '')}…` : text;
+    if (it.kind === 'deal' && it.store_name) return `A deal at ${String(it.store_name).slice(0, 60)}`;
+    return KIND_TITLE[it.kind] || 'A new post';
+}
+
 async function upsertItem(db, it) {
+    it = { ...it, title: readableTitle(it) };
     const at = iso(it.occurred_at) || new Date().toISOString();
     const key = [it.source_service, it.source_type, String(it.source_id)];
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
@@ -267,4 +281,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { isItemDiscussionUrl, upsertItem, upsertLiveItem, removeItem, removeMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };
+module.exports = { readableTitle, isItemDiscussionUrl, upsertItem, upsertLiveItem, removeItem, removeMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };
