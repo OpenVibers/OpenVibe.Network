@@ -52,6 +52,10 @@ const envelope = (type, payload, over = {}) => ({
     assert.deepStrictEqual(eventToItems(envelope('space.deploy.activated', { site_id: 'sit_1', site: 'Bad Name!', deploy_id: 'dpl_3', rollback: false })).items, [], 'no address, no card');
     assert.deepStrictEqual(eventToItems(envelope('live.stream.started', { channel: { username: 'alex', url: 'https://openvibe.live/@alex' } }, { visibility: 'internal' })).items, [], 'a non-public event never enters the feed');
     assert.deepStrictEqual(eventToItems(envelope('wiki.page.deleted', { page_id: 'w1' })).remove[0], { service: 'wiki', type: 'post', id: 'w1' });
+    // A live card carries the stream's live frame (12-01, plan §I.2: 5 of 27 had a picture); no stream id, no picture.
+    const golive = eventToItems(envelope('live.stream.started', { stream_id: 3149, channel: { username: 'alex', url: 'https://openvibe.live/@alex' } })).items[0];
+    assert.strictEqual(golive.picture_url, 'https://openvibe.live/api/thumbnails/stream-3149-live.jpg');
+    assert.strictEqual(eventToItems(envelope('live.stream.started', { channel: { username: 'alex', url: 'https://openvibe.live/@alex' } })).items[0].picture_url, undefined);
 
     // ── grouping: a run becomes one card, work per hour ──────
     const card = (over) => cardOf({ source_service: 'live', source_type: 'recording', source_id: over.id || 'r', kind: 'video', title: over.title || 'Recording', text: '', url: over.url || 'https://openvibe.video/watch?v=1', site: 'live', site_name: 'Live', actor_subject: over.subject || A, counts: {}, occurred_at: over.at || iso(now), media_ratio: null }, { name: 'Alex', avatar: null });

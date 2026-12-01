@@ -91,9 +91,15 @@ function eventToItems(event) {
         if (!url) return { items: [], remove: [] };
         const who = userOf(channel.subject) || actor;
         const name = clean(channel.display_name || channel.username, 80) || 'A channel';
+        // The stream's own picture (plan §I.2 "thumbnails on live cards"; 12-01: 5 of 27 stream cards had one): Live's
+        // stable address for whatever that stream's live frame is now (media-proxy/thumbnails.js stream-<id>-live.jpg).
+        // A card whose picture does not answer (the frame not taken yet, or cleared an hour after the end) shows the
+        // site's art instead (Shared ov-home.js).
+        const sid = Number(p.stream_id);
+        const thumb = Number.isSafeInteger(sid) && sid > 0 ? `https://openvibe.live/api/thumbnails/stream-${sid}-live.jpg` : null;
         return { items: [item({ service: 'live', type: 'stream', id: idOf(event, p, 'stream_id') || String(channel.username || 'live'), kind: 'live',
             title: p.title ? `${name} went live: ${clean(p.title, 160)}` : `${name} went live`, url,
-            subject: who, at: p.started_at || at, live_now: true })], remove: [] };
+            subject: who, at: p.started_at || at, live_now: true, ...(thumb ? { media: { thumb } } : {}) })], remove: [] };
     }
     if (type === 'mediahub.video.published') {
         const url = urlOf(p);
