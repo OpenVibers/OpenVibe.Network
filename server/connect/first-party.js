@@ -31,6 +31,9 @@ const FIRST_PARTY = Object.freeze({
     finance: Object.freeze({ name: 'OpenVibe Finance', services: ['finance'], blurb: 'Read your accounts, months, bills, goals and what-ifs, as you. It never moves money.' }),
     // Tools checks its own audience (openvibe.tools), not the Network sign-in's (Tools #414, 11-18).
     tools: Object.freeze({ name: 'OpenVibe Tools', services: ['tools'], audience: ['openvibe.tools'], blurb: 'Run the tools that need you, your own made tools and your automations, as you, paid from your allowance.' }),
+    // Bot's /mcp (OpenVibe.Bot #575, 12-01; plan §H2 stage 3): an agent writes, replays and (asking first) uses the crowd
+    // mixers of the person's own robots.
+    bot: Object.freeze({ name: 'OpenVibe Bot', services: ['bot'], blurb: 'Write, replay and use the crowd mixers of your own robots, as you. Using one asks you first.' }),
 });
 const isFirstParty = (app) => Object.prototype.hasOwnProperty.call(FIRST_PARTY, String(app || ''));
 const TTL_SEC = 600;
