@@ -32,7 +32,8 @@ a { color: var(--accent, #3b82f6); }
 
 /* ── The three cards ── */
 .w-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-@media (max-width: 899px) { .w-cards { grid-template-columns: minmax(0, 1fr); } }
+.w-cards.is-one { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); } /* one currency: Vibes and OpenCoins */
+@media (max-width: 899px) { .w-cards, .w-cards.is-one { grid-template-columns: minmax(0, 1fr); } }
 
 .w-card {
     position: relative; display: flex; flex-direction: column; min-width: 0;

@@ -162,7 +162,7 @@
             a.href = LIVE_VIBES;
             a.target = '_blank';
             a.rel = 'noopener';
-            a.append(W.el('b', null, `${M.vibes(p.bits)} Vibes`), W.el('small', null, dollarsCents(p.price_cents)));
+            a.append(W.el('b', null, `${M.vibesAt(p.bits, ctx && ctx.scale)} Vibes`), W.el('small', null, dollarsCents(p.price_cents)));
             box.appendChild(a);
         }
         const min = rates && rates.min_purchase_bits;
@@ -184,7 +184,14 @@
             canBuy: options.canBuy !== false,
             onDone: options.onDone,
             onAddMoney: options.onAddMoney,
+            scale: options.scale === 2 ? 2 : 0,
         };
+        // One currency (D13): with no Balance, Vibes come with a card only, and the sheet says what a Vibe is.
+        sheet.querySelector('#w-tab-balance').hidden = options.withBalance === false;
+        sheet.querySelector('.w-tabs').hidden = options.withBalance === false;
+        sheet.querySelector('.w-sheet-lede').textContent = ctx.scale === 2
+            ? 'Your money on OpenVibe: 1.00 Vibes is $1.00, spent on tips, cheers, memberships and apps. Bought, never earned.'
+            : 'For tips, cheers and fun stuff. Bought in whole Vibes, never earned.';
         renderPacks(rates);
         const costEl = sheet.querySelector('#w-vibes-cost');
         const state = sheet.querySelector('#w-vibes-state');
