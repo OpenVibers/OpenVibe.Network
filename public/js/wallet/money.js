@@ -8,6 +8,7 @@
  *   OVWalletMoney.dollarsToNano("12.40")      → "12400000000" (null when not a valid dollar amount)
  *   OVWalletMoney.priceNano(vibes, perUsd)    → "250000000" (the exact cost, rounded up to the nano)
  *   OVWalletMoney.vibes(1250)                 → "1,250"
+ *   OVWalletMoney.vibesAt(5600, 2)            → "56.00" (at par, one currency; scale 0 is whole Vibes)
  * Usable in the page (window.OVWalletMoney) and in Node's tests (module.exports).
  */
 (function (root, factory) {
@@ -69,6 +70,18 @@
         return (((v * NANO) + rate - 1n) / rate).toString();
     }
 
+    /**
+     * Vibes at their scale (D13, one currency): at par Billing says scale 2 and 5,600 of its units read 56.00, the
+     * dollars they are worth; before that, scale 0, whole Vibes. Integer arithmetic only.
+     */
+    function vibesAt(n, scale) {
+        const v = Number(n);
+        if (!Number.isSafeInteger(v)) return '—';
+        if (Number(scale) !== 2) return vibes(v);
+        const a = Math.abs(v);
+        return `${v < 0 ? '-' : ''}${group(Math.floor(a / 100))}.${String(a % 100).padStart(2, '0')}`;
+    }
+
     /** A whole amount a person typed: 1,250 → 1250; anything else null. */
     function whole(raw) {
         const s = String(raw == null ? '' : raw).trim().replace(/,/g, '');
@@ -77,5 +90,5 @@
         return Number.isSafeInteger(n) && n > 0 ? n : null;
     }
 
-    return { money, signedMoney, dollarsToNano, priceNano, whole, vibes };
+    return { money, signedMoney, dollarsToNano, priceNano, whole, vibes, vibesAt };
 }));

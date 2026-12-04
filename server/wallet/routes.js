@@ -440,7 +440,9 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
         }
 
         if (vibes && vibes.status === 200 && vibes.body && Number.isFinite(Number(vibes.body.credit))) {
-            out.vibes = { credit: Number(vibes.body.credit), payable: Number(vibes.body.payable) || 0, bits_per_usd: Number(vibes.body.bits_per_usd) || (priceList ? priceList.bits_per_usd : 100) };
+            // scale (Billing 12-04, D13): 2 at par, when 1.00 Vibes is a dollar and the page shows units / 100.
+            out.vibes = { credit: Number(vibes.body.credit), payable: Number(vibes.body.payable) || 0, bits_per_usd: Number(vibes.body.bits_per_usd) || (priceList ? priceList.bits_per_usd : 100),
+                scale: Number(vibes.body.scale) === 2 ? 2 : 0 };
             out.state.vibes = 'open';
         } else if (vibes && vibes.status === 409) {
             out.state.vibes = 'not_authoritative';

@@ -133,7 +133,7 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
             }
             if (url.pathname === '/api/me/vibes') {
                 if (vibesMode === 'not_authoritative') { res.statusCode = 409; return res.end(JSON.stringify({ code: 'billing.not_authoritative' })); }
-                return res.end(JSON.stringify({ subject: { type: 'user', id: subject }, currency: 'vibes-bits', credit: 1250, payable: 0, bits_per_usd: 100 }));
+                return res.end(JSON.stringify({ subject: { type: 'user', id: subject }, currency: 'vibes-bits', credit: 1250, payable: 0, bits_per_usd: 100, ...(vibesMode === 'par' ? { scale: 2 } : {}) }));
             }
             if (url.pathname === `/api/me/vibes/charges/${VCH}`) {
                 if (chargeMode === 'missing') { res.statusCode = 404; return res.end(JSON.stringify({ error: 'billing.charge_not_found' })); }
@@ -204,6 +204,12 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
         activityMode = 'missing';
 
         // A not-open Balance, a Vibes ledger Billing has not taken over yet: the page still draws.
+        // One currency (D13): at par Billing says scale 2 and the wallet shows 1,250 units as 12.50 Vibes.
+        assert.strictEqual(w.body.vibes.scale, 0, 'before par, whole Vibes');
+        vibesMode = 'par';
+        assert.strictEqual((await call('GET', '/api/wallet')).body.vibes.scale, 2);
+        const M = require('../public/js/wallet/money.js');
+        assert.deepStrictEqual([M.vibesAt(1250, 2), M.vibesAt(123456, 2), M.vibesAt(5, 2), M.vibesAt(1250, 0), M.vibesAt(-75, 2)], ['12.50', '1,234.56', '0.05', '1,250', '-0.75']);
         balanceMode = 'closed'; vibesMode = 'not_authoritative';
         const closed = await call('GET', '/api/wallet');
         assert.strictEqual(closed.status, 200);
@@ -289,7 +295,9 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
         assert.match(walletHtml, />Add money</);
         assert.match(walletHtml, />Move to a project</);
         assert.match(walletHtml, />Get Vibes</);
-        assert.match(walletHtml, /Earned by watching and chatting/);
+        assert.match(walletHtml, /Rewards for watching and chatting, not money/, "OpenCoins say they are not money (one currency, D13)");
+        assert.match(walletHtml, /id="w-vibes-line"/);
+        assert.match(walletHtml, /id="w-projects-sec"/);
         assert.match(walletHtml, /Where each works/);
         assert.ok(!/Credits/i.test(walletHtml + payHtml), 'the public word is Balance, never Credits');
         assert.ok(!/\bEarn(ing)? Vibes\b/i.test(walletHtml + payHtml + sheets + payJs), 'Vibes are bought and spent, never earned');
@@ -298,7 +306,11 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
         assert.match(payJs, /W\.httpsUrl\(c\.returnUrl\)/, 'the return URL is https and never arbitrary');
         assert.match(css, /max-width: 420px/, 'the pay card is 420 px at most');
         assert.match(css, /\.w-cards \{ display: grid; grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/, 'three cards in a row');
-        assert.match(css, /@media \(max-width: 899px\) \{ \.w-cards \{ grid-template-columns: minmax\(0, 1fr\); \}/, 'they stack on a phone');
+        assert.match(css, /@media \(max-width: 899px\) \{ \.w-cards, \.w-cards\.is-one \{ grid-template-columns: minmax\(0, 1fr\); \}/, 'they stack on a phone');
+        assert.match(css, /\.w-cards\.is-one \{ grid-template-columns: minmax\(0, 2fr\) minmax\(0, 1fr\); \}/, 'one currency: Vibes wide, OpenCoins beside it');
+        assert.match(pageJs, /document\.querySelector\('\.w-card--balance'\)\.hidden = one;/, 'no Balance card while Balance is not open');
+        assert.match(pageJs, /M\.vibesAt\(vibesCount\(\), scale\(\)\)/, 'Vibes at their scale');
+        assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'wallet', 'sheets.js'), 'utf8'), /M\.vibesAt\(p\.bits, ctx && ctx\.scale\)/, 'packs at their scale');
         assert.match(css, /min-height: 44px/, 'tap targets reach 44 px');
         assert.ok(!/w-project-id/.test(pageJs), 'project rows do not print the raw project id');
         assert.match(pageJs, /w-project-ext/, 'the project name links out with a small arrow');

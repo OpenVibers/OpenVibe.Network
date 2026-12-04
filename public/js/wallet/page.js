@@ -56,6 +56,15 @@
 
     function balanceOpen() { return !!(DATA && DATA.state && DATA.state.balance === 'open' && DATA.balance); }
 
+    /** Vibes' scale: 2 at par (one currency, from 2026-12-11), 0 before. */
+    function scale() { return DATA && DATA.vibes && DATA.vibes.scale === 2 ? 2 : 0; }
+
+    /**
+     * One currency (D13): while Balance is not open, the wallet has one money card, Vibes, and no Balance card,
+     * project Balances or Balance wording. When Balance opens before Billing joins the two, both cards show.
+     */
+    function oneCurrency() { return !!(DATA && DATA.state && DATA.state.balance !== 'open'); }
+
     function vibesCount() {
         return DATA && DATA.vibes && Number.isFinite(Number(DATA.vibes.credit)) ? Number(DATA.vibes.credit) : 0;
     }
@@ -73,10 +82,16 @@
             note('w-balance-note', '');
         }
 
-        $('w-vibes-amount').textContent = DATA && DATA.state.vibes === 'open' ? M.vibes(vibesCount()) : (DATA && DATA.state.vibes === 'closed' ? M.vibes(0) : '—');
+        $('w-vibes-amount').textContent = DATA && DATA.state.vibes === 'open' ? M.vibesAt(vibesCount(), scale()) : (DATA && DATA.state.vibes === 'closed' ? M.vibesAt(0, scale()) : '—');
+        $('w-vibes-line').textContent = scale() === 2 ? 'Your money on OpenVibe: 1.00 Vibes is $1.00. For tips, cheers, memberships and apps.' : 'For tips, cheers and fun stuff';
         note('w-vibes-note', DATA && DATA.state.vibes === 'not_authoritative' ? "Vibes aren't in this wallet until Billing takes them over." :
             DATA && DATA.state.vibes === 'unavailable' ? "Your Vibes couldn't load." :
-                DATA && !vibesOpen() ? "Vibes aren't open yet. When they are, Get Vibes buys them, or moves dollars from your Balance." : '', 'quiet');
+                DATA && !vibesOpen() ? (oneCurrency() ? "Vibes aren't open yet. When they are, Get Vibes buys them." : "Vibes aren't open yet. When they are, Get Vibes buys them, or moves dollars from your Balance.") : '', 'quiet');
+        const one = oneCurrency();
+        document.querySelector('.w-card--balance').hidden = one;
+        $('w-projects-sec').hidden = one;
+        $('w-cards').classList.toggle('is-one', one);
+        $('w-activity-sub').textContent = one ? 'Every movement in your Vibes.' : 'Every movement in your Balance and Vibes.';
 
         $('w-coins-amount').textContent = DATA ? M.vibes(DATA.opencoins) : '—';
     }
@@ -165,7 +180,7 @@
         for (const part of parts) {
             const signed = part.kind === 'balance'
                 ? M.signedMoney(part.amount)
-                : { sign: Number(part.amount) < 0 ? '−' : '+', text: M.vibes(Math.abs(Number(part.amount))) };
+                : { sign: Number(part.amount) < 0 ? '−' : '+', text: M.vibesAt(Math.abs(Number(part.amount)), scale()) };
             const line = W.el('span', `w-act-part ${signed.sign === '+' ? 'is-pos' : 'is-neg'}`);
             line.append(document.createTextNode(`${signed.sign}${signed.text}`));
             if (part.kind === 'vibes') line.appendChild(W.el('small', null, 'Vibes'));
@@ -344,6 +359,8 @@
             bitsPerUsd: DATA && DATA.vibes && DATA.vibes.bits_per_usd ? DATA.vibes.bits_per_usd : (rates && rates.bits_per_usd),
             balanceNano: personal ? String(personal.available_nano_usd) : null,
             canBuy: !!(DATA && DATA.state.vibes === 'open'),
+            scale: scale(),
+            withBalance: !oneCurrency(),
             onDone: () => load(),
         });
     }
