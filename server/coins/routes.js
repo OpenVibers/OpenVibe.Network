@@ -19,16 +19,21 @@ module.exports = function createCoinsRoutes(db, requireAuth, opts = {}) {
     const router = express.Router();
     const billingUrl = String(opts.billingUrl || (config.services && config.services.billing && config.services.billing.internalUrl) || '').replace(/\/+$/, '');
 
-    /** The person's Vibes (OpenVibe.Billing's spendable balance), asked with their own token; null when Billing can't say. */
+    /**
+     * The person's Vibes (OpenVibe.Billing's spendable balance), asked with their own token, and the scale they read at
+     * (12-04, one currency: 2 at par, so 400 reads 4.00); { vibes: null } when Billing can't say.
+     */
     async function vibesOf(req) {
         const auth = req.headers.authorization;
-        if (!billingUrl || !auth || !/^Bearer /i.test(auth)) return null;
+        if (!billingUrl || !auth || !/^Bearer /i.test(auth)) return { vibes: null };
         try {
             const r = await fetch(`${billingUrl}/api/me/vibes`, { headers: { Authorization: auth }, signal: AbortSignal.timeout(VIBES_TIMEOUT_MS) });
-            if (!r.ok) return null;
-            const v = Number((await r.json()).credit);
-            return Number.isFinite(v) ? v : null;
-        } catch { return null; }
+            if (!r.ok) return { vibes: null };
+            const j = await r.json();
+            const v = Number(j.credit);
+            if (!Number.isFinite(v)) return { vibes: null };
+            return { vibes: v, ...([0, 2].includes(Number(j.scale)) ? { vibes_scale: Number(j.scale) } : {}) };
+        } catch { return { vibes: null }; }
     }
 
     // ── GET /api/coins/me[?with=vibes] ───────────────────────
@@ -39,7 +44,7 @@ module.exports = function createCoinsRoutes(db, requireAuth, opts = {}) {
         const balance = await wallet.getBalance(db, req.user.id);
         if (req.query.with !== 'vibes') return res.json({ balance });
         res.set('Cache-Control', 'private, no-store');
-        res.json({ balance, vibes: await vibesOf(req) });
+        res.json({ balance, ...await vibesOf(req) });
     });
 
     // ── GET /api/coins/me/changes?currency=opencoins&since=<id>&limit=100 ──

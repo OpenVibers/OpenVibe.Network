@@ -15,7 +15,7 @@ const createCoinsRoutes = require('../server/coins/routes');
         if (mode === 'down') { res.statusCode = 503; return res.end('{}'); }
         if (mode === 'slow') return setTimeout(() => res.end('{"credit":1}'), 2600);
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ credit: 1250, currency: 'vibes' }));
+        res.end(JSON.stringify({ credit: 1250, currency: 'vibes', ...(mode === 'par' ? { scale: 2 } : {}) }));
     });
     await new Promise((r) => billing.listen(0, '127.0.0.1', r));
     const requireAuth = (req, res, next) => { req.user = { id: 987654 }; next(); };
@@ -33,6 +33,7 @@ const createCoinsRoutes = require('../server/coins/routes');
     ({ r, d } = await get('?with=vibes'));
     assert.strictEqual(typeof d.balance, 'number');
     assert.strictEqual(d.vibes, 1250);
+    assert.ok(!('vibes_scale' in d), 'no scale from Billing: none passed on');
     assert.deepStrictEqual(asked[0], { url: '/api/me/vibes', auth: 'Bearer user-token' }, "Billing is asked with the person's own token");
     assert.match(r.headers.get('cache-control'), /private, no-store/);
 
@@ -43,6 +44,11 @@ const createCoinsRoutes = require('../server/coins/routes');
     ({ d } = await get('?with=vibes', {}));
     assert.strictEqual(d.vibes, null, 'no bearer token (a cookie session): Billing is not asked');
     assert.strictEqual(asked.length, 2);
+
+    // At par (12-04, one currency) Billing says Vibes read at scale 2: the menu shows 1,250 of them as 12.50.
+    mode = 'par';
+    ({ d } = await get('?with=vibes'));
+    assert.deepStrictEqual([d.vibes, d.vibes_scale], [1250, 2]);
 
     mode = 'slow';
     const t0 = Date.now();
