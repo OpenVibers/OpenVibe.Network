@@ -49,7 +49,7 @@ async function loadDashboard() {
                 <div><strong>Application memory in use:</strong> ${fmtBytes(mem?.heapUsed)}</div>
                 <div><strong>Application memory allocated:</strong> ${fmtBytes(mem?.heapTotal)}</div>
                 <div><strong>Total process memory:</strong> ${fmtBytes(mem?.rss)}</div>
-                <div><strong>Email:</strong> ${th.ses_enabled ? '<span style="color:var(--success-text, var(--success))">Email sending is enabled.</span>' : '<span style="color:var(--text-muted)">Email sending is turned off.</span>'}</div>
+                <div><strong>Email:</strong> ${(th.email_enabled ?? th.ses_enabled) ? '<span style="color:var(--success-text, var(--success))">Email sending is enabled.</span>' : '<span style="color:var(--text-muted)">Email sending is turned off.</span>'}</div>
             </div>
         `;
     } else {
