@@ -1334,7 +1334,7 @@ function serveShared(req, res, next) {
         return res.sendFile(social.path(name));
     }
     if (!sharedFiles.isBrowserFile(name)) return next();
-    if (!sharedRev.has(name)) sharedRev.set(name, require('crypto').createHash('sha256').update(fs.readFileSync(sharedFiles.path(name))).digest('hex').slice(0, 12));
+    if (!sharedRev.has(name)) sharedRev.set(name, require('./shared-rev').rev(name));
     res.setHeader('Access-Control-Allow-Origin', '*');
     // Override helmet's same-origin policies so other domains can load these scripts
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');

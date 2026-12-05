@@ -33,6 +33,21 @@ const { bootServer } = require('./helpers/boot-server');
             assert.strictEqual(r.cache, cache.assetHeaders(file, { hashed: false }));
         }
 
+        // The pages link every shared file at its hash (server/shared-rev.js), so a visit asks for nothing it already
+        // has: the home and the raw pages carry ?v=<hash> on /shared/ links, and each such link answers immutable.
+        for (const p of ['/', '/my']) {
+            const page = await get(p);
+            if (page.status !== 200) continue;
+            const links = [...page.body.matchAll(/(?:src|href)="(\/shared\/[^"]+)"/g)].map((m) => m[1]);
+            assert.ok(links.length > 0, `${p} links shared files`);
+            const bare = links.filter((u) => !/\?v=[0-9a-f]{12}$/.test(u) && /\.(js|css)$/.test(u));
+            assert.deepStrictEqual(bare, [], `${p}: every shared script and stylesheet carries its hash`);
+            for (const u of links.filter((x) => /\.(js|css)\?v=/.test(x)).slice(0, 4)) {
+                const r = await get(u);
+                assert.strictEqual(r.cache, cache.IMMUTABLE, `${u} is immutable`);
+            }
+        }
+
         // Crawl files are documents: the HTML policy at the same max-age.
         for (const p of ['/robots.txt', '/sitemap.xml', '/llms.txt']) {
             const r = await get(p);
