@@ -16,7 +16,8 @@ const { createUpdatesRoutes } = require('../server/updates/routes');
 activity.setEnabled(false);
 activity._set({ live: [], pastes: [], posts: [] });
 
-const SCRIPT = '<script src="/shared/boost.js" data-main="#main" defer></script>';
+// The link carries the file's content hash (server/shared-rev.js), so it is cached for good.
+const SCRIPT = /<script src="\/shared\/boost\.js\?v=[0-9a-f]{12}" data-main="#main" defer><\/script>/g;
 const count = (s, needle) => s.split(needle).length - 1;
 function boosted(html, page, releaseId) {
     assert.ok(html.includes(`<meta name="ov-boost" content="network@${releaseId}">`), `${page}: the release marker`);
@@ -24,7 +25,7 @@ function boosted(html, page, releaseId) {
     assert.ok(html.indexOf('name="ov-boost"') < html.indexOf('</head>'), `${page}: the marker is in <head>`);
     assert.strictEqual(count(html, 'id="main"'), 1, `${page}: one #main`);
     assert.strictEqual(count(html, SCRIPT), 1, `${page}: boost.js once`);
-    assert.ok(html.indexOf(SCRIPT) > html.indexOf('</main>') && html.indexOf(SCRIPT) < html.indexOf('</body>'), `${page}: boost.js after #main, before </body>`);
+    assert.ok(html.search(SCRIPT) > html.indexOf("</main>") && html.search(SCRIPT) < html.indexOf("</body>"), `${page}: boost.js after #main, before </body>`);
 }
 
 (async () => {
@@ -79,6 +80,7 @@ function boosted(html, page, releaseId) {
     const ecosystem = { current: () => [], lastPollAt: () => null, pollMs: 60000, releaseHealthSince: () => null };
     const feed = { entries: [{ service: 'wiki', sha: 'a'.repeat(40), short: 'aaaaaaa', subject: 'x', deployed_at: '2026-10-13T07:00:00.000Z', url: 'https://github.com/OpenVibers/OpenVibe.Wiki/commit/aaa' }], posts: [] };
     const app = express();
+    app.use(require('../server/shared-rev').middleware());   // as server/index.js mounts it, first
     app.use(createStatusRoutes({ ecosystem, release }));
     app.use(createUpdatesRoutes({ release, fetchImpl: async () => ({ ok: true, json: async () => feed }), log: null }).router);
     const srv = http.createServer(app);

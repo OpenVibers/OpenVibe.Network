@@ -21,6 +21,8 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
 /** The marker replaced by the inline script. A page without the marker is left alone. */
 function apply(html) {
+    // Links to openvibe-shared files carry their content hash, so they are cached for good (server/shared-rev.js).
+    html = require('./shared-rev').stamp(html);
     if (typeof html !== 'string' || !html.includes(MARK)) return html;
     return html.replace(MARK, () => tag());
 }

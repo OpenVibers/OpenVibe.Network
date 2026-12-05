@@ -107,7 +107,7 @@ assert.ok(!/class="hero-badge"/.test(html), 'no pill above the headline (wasted 
 assert.ok(!/streams live now/.test(html), 'a number that reads zero is left out');
 assert.ok(!html.includes('<!--OV:'), 'no placeholder left behind');
 // Below the hero every section is the shared showcase kit (plan T11), with its stylesheet, one h1 and an AI summary.
-assert.ok(html.includes('<link rel="stylesheet" href="/shared/showcase.css">'), 'the kit stylesheet is linked');
+assert.match(html, /<link rel="stylesheet" href="\/shared\/showcase\.css\?v=[0-9a-f]{12}">/, 'the kit stylesheet is linked, at its content hash');
 for (const id of ['network', 'tools', 'account', 'developers']) assert.ok(new RegExp(`<section class="sc-sec[^"]*" id="${id}"`).test(html), `the ${id} section is a showcase section`);
 assert.strictEqual(html.includes('<section class="sc-sec" id="soon"'), sites.some((s) => s.status === 'soon'), 'an "Opening next" section only while a site is still to open (none since Tips and VIP, contracts 0.200.0)');
 assert.ok(!/class="home-(sec|card|grid|fams|fam|dev)\b/.test(html), 'no hand-built section markup is left');
