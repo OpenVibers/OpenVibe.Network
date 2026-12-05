@@ -328,7 +328,11 @@ app.use(corsGuard.denied);
 // spend this budget: at 120 the fifth account page within 20 s got 429s and "Couldn't load your account" (2026-10-17).
 // Sign-in, account actions, pairing and the other sensitive routes keep their own, stricter limits below.
 app.use('/api/', rateLimit({ windowMs: 60_000, max: 600 }));
-app.use('/api/auth/', rateLimit({ windowMs: 15 * 60_000, max: 30, skipSuccessfulRequests: true }));
+// Failed sign-in attempts, 30 per 15 minutes. Asking who you are (GET /api/auth/me) or renewing a token is not a
+// sign-in attempt: every open tab whose token ran out answers 401 there, and counting those locked the owner's phone
+// out of loading their own account (2026-12-05).
+app.use('/api/auth/', rateLimit({ windowMs: 15 * 60_000, max: 30, skipSuccessfulRequests: true,
+    skip: (req) => req.method === 'GET' || req.method === 'OPTIONS' || req.path === '/refresh' }));
 
 // ── Database ─────────────────────────────────────────────────
 const db = await initDb();
@@ -502,7 +506,11 @@ app.locals.qrSignin = qrSignin;
 app.use('/api/v1/staff/moderation-audit', requireAuth, moderationAudit.router());
 // The shared composer (composer.prefs@1, composer.mention@1): a person's settings on every site, revision-checked,
 // and the @ menu (people they follow first, then public people; OpenVibe Git repositories; first-party sites).
-app.use('/api/v1', rateLimit({ windowMs: 60_000, max: 240 }), require('./composer/routes').createRouter({ db, requireAuth, selfToken, config }));
+// Its 240-a-minute limit is the composer's own (/me/composer, /mentions): mounted on all of /api/v1 it counted every
+// account read too, and an account page on a phone with many OpenVibe tabs open ran out (the owner, 2026-12-05).
+const composerLimit = rateLimit({ windowMs: 60_000, max: 240 });
+app.use(['/api/v1/me/composer', '/api/v1/mentions'], composerLimit);
+app.use('/api/v1', require('./composer/routes').createRouter({ db, requireAuth, selfToken, config }));
 // Sharing (design 2026-11-06): what is shared with this person, the share picker's suggestions and
 // the @name check it uses (server/sharing/routes.js).
 app.use('/api/v1', require('./sharing/routes').createSharingApi({ ...sharing, requireAuth }));

@@ -139,7 +139,18 @@ async function apiFetch(path, opts = {}) {
     // once saw for good. openvibe.link sent /api/v1/me/nodes/* to openvibe.network with a 301 until 11-12; a browser
     // that saw it still went there without this host's session, so the machine switches read 401 ("Sign in again")
     // two days after nginx was fixed (11-14). A cached redirect is not followed in no-store mode.
-    const res = await fetchWithTimeout(API + path, { cache: 'no-store', ...opts, headers, credentials: API_CREDENTIALS });
+    // A read that the connection dropped, or that came back 429 or 5xx, is tried once more after a short pause: a phone on
+    // a weak signal with many OpenVibe tabs open lost the whole account page to one failed request (the owner, 12-05).
+    const read = !opts.method || /^(GET|HEAD)$/i.test(opts.method);
+    let res;
+    try {
+        res = await fetchWithTimeout(API + path, { cache: 'no-store', ...opts, headers, credentials: API_CREDENTIALS });
+        if (read && (res.status === 429 || res.status >= 500)) throw Object.assign(new Error('retry'), { retry: true });
+    } catch (e) {
+        if (!read || !(e.network || e.retry)) throw e;
+        await new Promise((r) => setTimeout(r, 600 + Math.random() * 900));
+        res = await fetchWithTimeout(API + path, { cache: 'no-store', ...opts, headers, credentials: API_CREDENTIALS });
+    }
     // Sliding sessions: the server hands back a renewed token when the old one is due.
     try { const fresh = res.headers.get('X-OV-Token'); if (fresh) { localStorage.setItem('ov_token', fresh); document.cookie = `ov_token=${fresh};path=/;max-age=${60*60*24*90};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`; } } catch { /* */ }
     let data = {};
