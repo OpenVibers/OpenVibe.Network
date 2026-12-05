@@ -12,7 +12,7 @@
 // settings here (Live#303 removed the old credential settings).
 const PAYMENT_GROUPS = [
     { title: 'General', keys: ['payments_enabled', 'bucks_per_usd', 'bucks_min_purchase_bucks', 'sub_price_usd', 'sub_streamer_share_pct', 'sub_site_route_fee_pct'] },
-    { title: 'Ways to pay', keys: ['stripe_enabled', 'paypal_enabled', 'ccbill_enabled', 'crypto_enabled'] },
+    { title: 'Ways to pay', keys: ['stripe_enabled', 'paypal_enabled', 'crypto_enabled'] },
 ];
 // Where providers send payments (OpenVibe.Billing server/api/webhooks.js) and the variables Billing reads
 // (its server/config.js), set in /etc/openvibe/billing.env on the host.
@@ -20,7 +20,6 @@ const BILLING_URL = 'https://billing.openvibe.network';
 const BILLING_PROVIDERS = [
     { name: 'Stripe', webhook: '/webhooks/stripe', env: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'] },
     { name: 'PayPal', webhook: '/webhooks/paypal', env: ['PAYPAL_CLIENT_ID', 'PAYPAL_CLIENT_SECRET', 'PAYPAL_WEBHOOK_ID', 'PAYPAL_MODE'] },
-    { name: 'CCBill', webhook: '/webhooks/ccbill?secret=<CCBILL_WEBHOOK_SECRET>', env: ['CCBILL_WEBHOOK_SECRET', 'CCBILL_CLIENT_ACCOUNT', 'CCBILL_SUBACCOUNT', 'CCBILL_FLEXFORM_ID', 'CCBILL_SALT'] },
     { name: 'Crypto (NOWPayments)', webhook: '/webhooks/nowpayments', env: ['NOWPAYMENTS_API_KEY', 'NOWPAYMENTS_IPN_SECRET'] },
     { name: 'PowerChat', webhook: '/webhooks/powerchat', env: ['POWERCHAT_WEBHOOK_SECRET', 'POWERCHAT_SITE_USERNAME'] },
 ];

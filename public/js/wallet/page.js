@@ -299,7 +299,7 @@
         // Only the providers that answer with a hosted checkout are offered here; PowerChat is finished in the
         // product that started the tip, not in a wallet dialog.
         const providers = DATA && DATA.rates && DATA.rates.providers ? DATA.rates.providers : null;
-        const labels = { stripe: 'A card (Stripe)', paypal: 'PayPal', ccbill: 'CCBill', nowpayments: 'Crypto (NOWPayments)' };
+        const labels = { stripe: 'A card (Stripe)', paypal: 'PayPal', nowpayments: 'Crypto (NOWPayments)' };
         const select = $('w-add-provider');
         select.replaceChildren();
         for (const key of Object.keys(labels)) {

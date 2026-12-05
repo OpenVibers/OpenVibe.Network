@@ -153,8 +153,9 @@ function upstream(name) {
         'paypal_client_id', 'stripe_secret_key', 'stripe_publishable_key', 'ccbill_flexform_id', 'crypto_api_key']) {
         assert.ok(!payments.includes(`'${key}'`), `the Payments form no longer saves ${key} into Live's settings (Billing reads its environment)`);
     }
-    for (const hook of ['stripe', 'paypal', 'ccbill', 'nowpayments', 'powerchat']) assert.ok(payments.includes(`'/webhooks/${hook}`), `Billing's ${hook} webhook is shown`);
+    for (const hook of ['stripe', 'paypal', 'nowpayments', 'powerchat']) assert.ok(payments.includes(`'/webhooks/${hook}`), `Billing's ${hook} webhook is shown`);
     assert.ok(payments.includes("'https://billing.openvibe.network'"), 'webhooks are on Billing\'s origin');
+    assert.ok(!/ccbill/i.test(payments + read('js/wallet/page.js') + read('wallet.html')), 'CCBill is gone (owner, 12-05)');
     const content = read('js/admin/content.js');
     assert.ok(!/paste_(max|cooldown|anon|image|screenshot)/.test(content), 'the Pastes tab saves no paste_* settings nobody reads');
     assert.ok(content.includes("/api/admin/streamer-pastes/config"), 'the Pastes tab shows Community\'s limits');
