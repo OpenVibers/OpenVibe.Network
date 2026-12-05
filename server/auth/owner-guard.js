@@ -28,7 +28,7 @@ function requireOwner(req, res, next) {
 // A settings/registry key is "sensitive" if its name looks like a credential.
 const SENSITIVE_RE = /(api[_-]?key|secret|token|password|client_id|client_secret|service_account|private[_-]?key|access[_-]?key|webhook_secret)/i;
 const SENSITIVE_PREFIXES = [
-    'ai_', 'stripe_', 'paypal_', 'ccbill_', 'crypto_', 'tts_',
+    'ai_', 'stripe_', 'paypal_', 'crypto_', 'tts_',
     'ses_', 'aws_', 's3_', 'b2_', 'backblaze', 'smtp_',
     'deploy_cloudflare', 'discord_bot', 'discord_oauth', 'resend_', 'net.',
 ];

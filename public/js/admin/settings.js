@@ -136,10 +136,6 @@ const ADMIN_SETTING_COPY = {
         "Offer PayPal payments",
         "Offers PayPal at checkout when purchases are enabled and Billing has a working provider; the default is off. Turn it off to remove this payment option; existing payments are not refunded."
     ],
-    "ccbill_enabled": [
-        "Offer CCBill payments",
-        "Offers CCBill at checkout when purchases are enabled and Billing has a working provider; the default is off. Turn it off to remove this payment option; existing payments are not refunded."
-    ],
     "crypto_enabled": [
         "Offer cryptocurrency payments",
         "Offers cryptocurrency at checkout when purchases are enabled and Billing has a working provider; the default is off. Turn it off to remove this payment option; existing payments are not refunded."
@@ -230,10 +226,6 @@ const ADMIN_LIVE_DEFAULTS = {
     "ai_viewers_max_roster": "12",
     "bucks_min_purchase_bucks": "100",
     "bucks_per_usd": "100",
-    "ccbill_client_account": "",
-    "ccbill_enabled": "false",
-    "ccbill_flexform_id": "",
-    "ccbill_subaccount": "",
     "chat_slowmode_seconds": "0",
     "coins_per_minute": "10",
     "crypto_enabled": "false",
@@ -516,7 +508,7 @@ const ADMIN_SETTINGS_GROUP_INTROS = {
 };
 const STREAMER_SETTINGS_GROUPS = [
     { title: 'Site & General', icon: 'fa-sliders', test: k => /^(site_|motd$|registration_open$|require_email$|nsfw_enabled$)/.test(k) },
-    { title: 'Payment Processors', icon: 'fa-credit-card', test: k => /^(payments_|bucks_|sub_|paypal_|stripe_|ccbill_|crypto_|min_cashout)/.test(k) },
+    { title: 'Payment Processors', icon: 'fa-credit-card', test: k => /^(payments_|bucks_|sub_|paypal_|stripe_|crypto_|min_cashout)/.test(k) },
     { title: 'Kick / Twitch / YouTube', icon: 'fa-plug', test: k => /^(twitch_|kick_|google_client)/.test(k) },
     { title: 'AI Config', icon: 'fa-robot', test: k => /^ai_/.test(k) },
     { title: 'Cloud TTS', icon: 'fa-volume-high', test: k => /^tts_/.test(k) },
