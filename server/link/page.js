@@ -186,6 +186,16 @@ ${CSS}
 <p class="np-cta">${kit.button({ href: '#install', label: 'Install Link', kind: 'primary' })} ${kit.button({ href: `${DOCS}/install.md`, label: 'The install guide', kind: 'quiet' })}</p>
 </header>
 
+<!-- 2026-12-05 (the owner on connect.openvibe.link: "feels so disconnected … all our subdomains for openvibe.link should
+     all be kind of like interconnected better … actually have all the tools available"): every Link tool in one row
+     under the heading, whichever Link address it lives on, and for a signed-in person their machines right here. -->
+<nav class="np-tools" aria-label="Link tools">${TOOLS.map(([href, icon, label]) => `<a class="np-tool" href="${href}">${glyphs.svg(icon, { size: 20 })}<span>${label}</span></a>`).join('')}</nav>
+<section class="np-you" id="you" aria-labelledby="h-you" hidden>
+<div class="np-you-h"><h2 id="h-you">Your Link now</h2><p class="np-fine" data-you-count></p></div>
+<ul class="np-you-list" data-you-list></ul>
+<p class="np-you-empty np-fine" data-you-empty hidden>No machines yet. <a href="/pair">Pair a computer</a>: you get one command to run on it, and it shows up here.</p>
+</section>
+
 <section class="np-sec" aria-labelledby="h-does"><h2 id="h-does">What it does today</h2>
 <div class="np-grid">${does}</div>
 </section>
@@ -256,6 +266,7 @@ ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact'
 <script src="/shared/navbar.js" defer></script>
 ${require('../boost').SCRIPT}
 <script src="/shared/kit-web.js" defer></script>
+<script src="/link-home.js" defer></script>
 <script type="module" src="/send.js"></script>
 <script src="/egress-settings.js" defer></script>
 <script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:'https://openvibe.network',sessionUrl:'/auth/me',loginUrl:'/auth/login?next={path}',logoutUrl:'/auth/logout?next={url}',silentLogin:'/auth/login?silent=1&next={url}',links:${JSON.stringify(pageLinks.LINK)}});}catch(e){}});</script>
@@ -263,7 +274,41 @@ ${require('../boost').SCRIPT}
 </html>`;
 }
 
+// Every Link tool, wherever it lives: openvibe.link's own pages and connect.openvibe.link's shares.
+const TOOLS = [
+    ['/machines', 'computer', 'Your machines'],
+    ['/pair', 'phone', 'Pair a computer'],
+    ['/add-computer', 'plus-circle', 'Add a computer'],
+    ['#send', 'send', 'Send a file'],
+    ['https://connect.openvibe.link/', 'share', 'Share a port'],
+    ['#browsing', 'globe', 'Your internet address'],
+    ['#install', 'download', 'Install'],
+];
+
 const CSS = `
+.np-tools{display:flex;gap:8px;margin:22px 0 0;padding:2px 0 6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;position:relative}
+.np-tools::-webkit-scrollbar{display:none}
+.np-tool{flex:none;display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 14px 0 12px;border:1px solid var(--border,#1f2d47);border-radius:999px;background:var(--bg-card,#0f1729);color:var(--text-primary,#e6edf7);font-weight:700;font-size:.9rem;text-decoration:none;transition:border-color .15s,background-color .15s,transform .12s}
+.np-tool svg{width:20px;height:20px;color:var(--accent-light,var(--accent,#60a5fa))}
+.np-tool:hover,.np-tool:focus-visible{border-color:var(--accent,#3b82f6);background:color-mix(in srgb,var(--accent,#3b82f6) 10%,var(--bg-card,#0f1729));outline:0}
+.np-tool:active{transform:scale(.97)}
+@media (min-width:900px){.np-tools{flex-wrap:wrap;overflow:visible}}
+.np-you{margin-top:28px;padding:16px;border:1px solid var(--border,#1f2d47);border-radius:18px;background:var(--bg-card,#0f1729);animation:np-you-in .35s cubic-bezier(.2,.8,.2,1) both}
+@keyframes np-you-in{from{opacity:0;translate:0 calc(8px * var(--ov-move,1))}to{opacity:1;translate:0 0}}
+html[data-ov-motion="off"] .np-you{animation:none}
+.np-you-h{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 10px}
+.np-you-h h2{margin:0;font-size:1.1rem}
+.np-you-h p{margin:0}
+.np-you-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.np-you-list a{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:12px;min-height:56px;padding:10px 12px;border-radius:14px;background:var(--bg-primary,#0b1220);border:1px solid var(--border,#1f2d47);color:inherit;text-decoration:none}
+.np-you-list a:hover,.np-you-list a:focus-visible{border-color:var(--accent,#3b82f6);outline:0}
+.np-you-ic{grid-row:1/span 2;position:relative;display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:color-mix(in srgb,var(--accent,#3b82f6) 12%,transparent);color:var(--accent-light,var(--accent,#60a5fa))}
+.np-you-ic svg{width:22px;height:22px}
+.np-you-dot{position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;border:2px solid var(--bg-primary,#0b1220);background:var(--text-muted,#7386a3)}
+.np-you-dot.is-on{background:#22c55e}
+.np-you-list b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.np-you-list small{color:var(--text-secondary,#96a7c2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.np-you-empty{margin:0}
 .np{max-width:1000px;margin:0 auto;padding:32px 20px 72px}
 .np h1{margin:0 0 12px;font-size:clamp(1.7rem,5vw,2.6rem);letter-spacing:-.02em;line-height:1.12}
 .np-lede{margin:0 0 18px;max-width:760px;color:var(--text-secondary,#96a7c2);line-height:1.65;font-size:1.03rem}
