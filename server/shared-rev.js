@@ -33,4 +33,16 @@ function stamp(html) {
     });
 }
 
-module.exports = { rev, stamp };
+/** Express middleware: every HTML string a response sends is stamped, whoever rendered it. */
+function middleware() {
+    return (req, res, next) => {
+        const send = res.send.bind(res);
+        res.send = (body) => {
+            if (typeof body === 'string' && body.includes('/shared/') && /html/i.test(String(res.get('Content-Type') || 'text/html'))) body = stamp(body);
+            return send(body);
+        };
+        next();
+    };
+}
+
+module.exports = { rev, stamp, middleware };

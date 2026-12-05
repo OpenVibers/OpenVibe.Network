@@ -43,6 +43,10 @@ const { signToken } = require('./auth/routes');
 const ready = (async () => {
 
 const app = express();
+// Every HTML page Network sends links openvibe-shared files at their content hash (server/shared-rev.js): bare links
+// were asked again every five minutes, and boost.js swaps pages only when their script sets match, so all pages are
+// stamped the same way, here, whoever rendered them.
+app.use(require('./shared-rev').middleware());
 // Times leave with their zone (openvibe.design rule 148): the SQLite-era text columns are UTC.
 app.use(require('./iso-times').isoJsonTimes);
 // GET /openapi.json (SEO-3): this service's public API as OpenAPI 3.1, generated from the contracts
