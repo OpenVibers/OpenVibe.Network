@@ -175,8 +175,11 @@ function createEcosystemRegistry({ issuer, internalOverrides = {}, fetchImpl = g
         // "released undefined" (the status page, 2026-11-02).
         if (exp.state === 'library') { health.set(m.id, { status: 'not-running', reason: exp.release ? `library, released ${exp.release}` : 'library, installed by the services that use it', checked_at: at() }); return; }
         if (exp.state === 'repository') { health.set(m.id, { status: 'not-running', reason: 'repository, nothing to run', checked_at: at() }); return; }
-        const readyPath = m.ready || readyPaths[m.id] || null;
-        const healthPath = m.health || healthPaths[m.id] || null;
+        // A service Network knows only through its own config (OV_<ID>_INTERNAL_URL) and whose manifest names no paths
+        // answers the house defaults (12-05: Computer, Locker and Studio showed "unknown" with /api/ready in place).
+        const fromEnv = Object.prototype.hasOwnProperty.call(internalOverrides, m.id);
+        const readyPath = m.ready || readyPaths[m.id] || (fromEnv ? '/api/ready' : null);
+        const healthPath = m.health || healthPaths[m.id] || (fromEnv ? '/api/health' : null);
         if (!healthPath && !readyPath && !(m.domains || []).length) { health.set(m.id, { status: 'not-running', reason: 'no runtime', checked_at: at() }); return; }
         if (!base) { health.set(m.id, { status: 'unknown', reason: 'no internal address known to Network', checked_at: at() }); return; }
         if (!readyPath && !healthPath) { health.set(m.id, { status: 'unknown', reason: 'no health or readiness path in its manifest', checked_at: at() }); return; }
