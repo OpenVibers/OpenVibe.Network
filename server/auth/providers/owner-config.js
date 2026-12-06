@@ -66,9 +66,14 @@ function capture() {
 }
 
 /** Dispatch one /internal/config request in process. `pathName` is the full path the proxy would have fetched. */
-async function local(app, req, pathName, { method = 'GET', body = null } = {}) {
+async function local(app, req, pathName, { method = 'GET', body = null, fresh = false } = {}) {
     const routes = await handlersFor(app, req);
     const fake = Object.create(req);
+    // X-OV-Fresh is the proxy's word after its own fresh-sign-in check, never a header the browser sent (a browser's
+    // own x-ov-fresh is dropped; the token's auth_time is still checked by requireFresh).
+    fake.headers = Object.assign({}, req.headers);
+    delete fake.headers['x-ov-fresh'];
+    if (fresh) fake.headers['x-ov-fresh'] = '1';
     fake.url = String(pathName);
     fake.method = String(method).toUpperCase();
     fake.body = body === null ? undefined : body;

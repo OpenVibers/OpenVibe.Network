@@ -68,5 +68,23 @@ const barText = () => bar.children.map(textOf).join('');
     assert.strictEqual(calls[0].body.value, 'pk1_sentinel_value');
     assert.ok(toasts.some(([m]) => m === '2 saved'), 'one toast for the pass');
     assert.ok(!stored.some((v) => v.includes('sentinel')), 'a waiting key is never written to storage');
-    console.log('admin setup confirm queue: refused saves wait in memory, one confirmation saves them all: passed');
+    // One row still refused as not fresh (2026-12-06: it stopped the whole pass silently): the rest save, it waits, and
+    // the page says so.
+    mode = 'fresh';
+    await S.setupSave(li, row, { type: 'password', value: 'pk1_second', focus() {} }, { disabled: false, textContent: 'Save' });
+    await S.setupSave(li, row2, { type: 'password', value: 'sk1_second', focus() {} }, { disabled: false, textContent: 'Save' });
+    const realApi = ctx.api;
+    ctx.api = async (url, opts) => {
+        calls.push({ url, body: opts && opts.body });
+        if (/\/secrets\/api_key$/.test(url)) throw Object.assign(new Error('Confirm it\'s you'), { status: 403, body: { code: 'config.fresh_required' } });
+        return { ok: true };
+    };
+    vm.runInContext('api = globalThis.api;', ctx);
+    toasts.length = 0; calls.length = 0;
+    await S.setupSaveQueued();
+    assert.strictEqual(calls.length, 2, 'the row after a refused one is still tried');
+    assert.strictEqual(S.SETUP_QUEUE.size, 1, 'only the refused row waits');
+    assert.ok(toasts.some(([m]) => /Still waiting for you to confirm: Porkbun API key/.test(m)), 'and the page says what still waits');
+    ctx.api = realApi;
+    console.log('admin setup confirm queue: refused saves wait in memory, one confirmation saves them all, a refused row never stops the rest: passed');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -513,8 +513,15 @@ function jar() {
         oc = await ownerConfig.local(app, ownerReq, '/internal/config/network.signin/secrets/google.client_secret', { method: 'PUT', body: { value: 'rotated-secret', reason: 'rotate' } });
         assert.strictEqual(oc.status, 403, 'a secret write without a fresh sign-in is refused');
         assert.strictEqual(oc.answer.code, 'config.fresh_required');
+        // the browser's own x-ov-fresh never counts: only the proxy's word (`fresh`, after its isFresh check)
         oc = await ownerConfig.local(app, { ...ownerReq, headers: { 'x-ov-fresh': '1' } }, '/internal/config/network.signin/secrets/google.client_secret', { method: 'PUT', body: { value: 'rotated-secret', reason: 'rotate' } });
+        assert.strictEqual(oc.status, 403, 'a header the browser sent is not the proxy saying fresh');
+        oc = await ownerConfig.local(app, ownerReq, '/internal/config/network.signin/secrets/google.client_secret', { method: 'PUT', body: { value: 'rotated-secret', reason: 'rotate' }, fresh: true });
         assert.ok(oc.status >= 200 && oc.status < 300, JSON.stringify(oc.answer));
+        // and a fresh flag over a stale sign-in is still refused
+        const stale = { ...ownerReq, tokenClaims: { auth_time: Math.floor(Date.now() / 1000) - 3600 } };
+        const staleOut = await ownerConfig.local(app, stale, '/internal/config/network.signin/secrets/google.client_secret', { method: 'PUT', body: { value: 'x-secret', reason: 'rotate' }, fresh: true });
+        assert.strictEqual(staleOut.status, 403, 'fresh needs a sign-in within the window too');
         assert.ok(!JSON.stringify(oc.answer).includes('rotated-secret'), 'the answer names the marker, never the secret');
         // Setup's Test on the provider row reads the provider's own service, and never a token exchange.
         const callsBeforeTest = calls.length;
