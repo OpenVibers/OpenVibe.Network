@@ -63,6 +63,10 @@ const TEST_TIMEOUT_MS = 20000;   // the service gives its tester 15 s; this leav
 const TEST_MESSAGE_MAX = 300;
 const FRESH_S = 10 * 60;
 const WRITES_PER_HOUR = 60;
+// A key test changes nothing but asks a provider: its own allowance, not the settings-change one (12-06: one run of all
+// 86 Setup tests used up the hour's 60 changes and nine tests answered "Too many settings changes").
+const TESTS_PER_HOUR = 300;
+const isKeyTest = (req) => req.method === 'POST' && /^\/[^/]+\/[^/]+\/test\/[^/]+\/?$/.test(req.path);
 const KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/;
 const NAMESPACE_RE = /^[a-z][a-z0-9-]{1,39}(\.[a-z0-9_-]+)+$/;
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -284,6 +288,7 @@ function createAiConfigProxy(opts = {}) {
     const log = opts.log || console;
     const now = opts.now || (() => Date.now());
     const writesPerHour = opts.writesPerHour || Number(process.env.AI_CONFIG_WRITES_PER_HOUR) || WRITES_PER_HOUR;
+    const testsPerHour = opts.testsPerHour || Number(process.env.AI_CONFIG_TESTS_PER_HOUR) || TESTS_PER_HOUR;
     const { state, callService, serviceNamespaces } = createServiceCaller(opts);
 
     // Owner only on every route, even if a caller mounts this router without its own guard.
@@ -296,9 +301,18 @@ function createAiConfigProxy(opts = {}) {
         limit: writesPerHour,
         standardHeaders: true,
         legacyHeaders: false,
-        skip: (req) => !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method),
+        skip: (req) => !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || isKeyTest(req),
         keyGenerator: (req) => `ai-config:${req.user && req.user.id != null ? req.user.id : req.ip}`,
         handler: (_req, res) => send(res, 429, { ok: false, error: 'Too many settings changes this hour. Try again later.', code: 'config.rate_limited' }),
+    }));
+    r.use(rateLimit({
+        windowMs: 60 * 60 * 1000,
+        limit: testsPerHour,
+        standardHeaders: true,
+        legacyHeaders: false,
+        skip: (req) => !isKeyTest(req),
+        keyGenerator: (req) => `ai-config-test:${req.user && req.user.id != null ? req.user.id : req.ip}`,
+        handler: (_req, res) => send(res, 429, { ok: false, error: 'Too many key tests this hour. Try again later.', code: 'config.test_rate_limited' }),
     }));
 
     function send(res, status, body) {
