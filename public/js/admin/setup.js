@@ -457,7 +457,7 @@ function setupConfirmAll() {
 
 async function setupSaveQueued() {
     const items = [...SETUP_QUEUE.entries()];
-    const saved = [], failed = [];
+    const saved = [], failed = [], waiting = [];
     for (const [id, q] of items) {
         try {
             if (q.secret !== undefined) await api(setupConfigPath(q.row) + '/secrets/' + encodeURIComponent(q.row.key), { method: 'PUT', body: { value: q.secret, reason: 'Entered on Setup (confirmed in one pass)' } });
@@ -465,14 +465,18 @@ async function setupSaveQueued() {
             SETUP_QUEUE.delete(id);
             saved.push(q.row.title);
         } catch (err) {
-            if (err && err.body && err.body.code === 'config.fresh_required') break; // the sign-in did not take: keep the rest
+            // this one was refused as not fresh: it stays waiting for the next confirmation, and the rest still go
+            // (2026-12-06: one refused row first in the queue stopped the whole pass, and nothing said so)
+            if (err && err.body && err.body.code === 'config.fresh_required') { waiting.push(q.row.title); continue; }
             SETUP_QUEUE.delete(id);
             failed.push(q.row.title + ' (' + (err.message || 'not saved') + ')');
         }
     }
     if (saved.length) toast((saved.length === 1 ? saved[0] + ' saved' : saved.length + ' saved') + (failed.length ? '' : ''), 'success');
     if (failed.length) toast('Not saved: ' + failed.join('; '), 'error');
+    if (waiting.length) toast('Still waiting for you to confirm: ' + waiting.join(', '), 'error');
     await loadSetup();
+    if (waiting.length) setupQueueShow(false);
 }
 
 function setupShowResult(li, text, tone) {

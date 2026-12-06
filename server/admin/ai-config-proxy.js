@@ -205,7 +205,9 @@ function createServiceCaller(opts = {}) {
         // `network.config.manage` (it uses its own admin routes), so the same handlers answer in process instead of
         // over a hop. Nothing changes in the shapes below.
         if (service === 'network') {
-            const out = await require('../auth/providers/owner-config').local(req.app, req, pathName, { method, body });
+            // `fresh` goes along exactly as X-OV-Fresh goes to a remote service (2026-12-06: it was left out, so every
+            // Network secret — the sign-in apps' client secrets — was refused as not fresh, and Setup's queue stopped on it)
+            const out = await require('../auth/providers/owner-config').local(req.app, req, pathName, { method, body, fresh });
             return { status: out.status, answer: secret ? redact(out.answer, secret) : out.answer };
         }
         const entry = st.services && st.services[service];
