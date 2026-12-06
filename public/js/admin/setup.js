@@ -55,7 +55,11 @@ function setupStateLine(row) {
         if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.';
         return row.required_for ? 'Needed for ' + setupFor(row.required_for) + '.' : 'Nothing waits on it; do it when you can.';
     }
-    if (row.state === 'needed') return 'Needed for ' + setupFor(row.required_for) + '.';
+    if (row.state === 'needed') {
+        // one option of a group stands for all of them (12-06): any one of the others does the same job
+        const or = row.alternatives ? ' Or any one of the ' + (row.alternatives === 1 ? 'other option' : row.alternatives + ' other options') + ' in this group.' : '';
+        return 'Needed for ' + setupFor(row.required_for) + '.' + or;
+    }
     if (row.state === 'optional') return '';   // the Optional chip says it (12-05: "Not set. Nothing waits on it." on 120 rows)
     const parts = [];
     if (row.pinned) parts.push('From the server\'s settings file' + (row.pin_env ? ' (' + row.pin_env + ')' : ''));
