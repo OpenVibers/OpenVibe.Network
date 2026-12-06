@@ -304,6 +304,9 @@ function summary(service, namespace, extra = {}) {
         }
         assert.ok(limited, 'the owner is rate-limited after the allowance');
         assert.strictEqual(limited.body.code, 'config.rate_limited');
+        // a key test changes nothing: it is not counted as a settings change, so it still runs once changes are limited
+        const tested = await ownerCall('POST', '/api/admin/ai/config/ai/ai.exchange/test/routing', {});
+        assert.notStrictEqual(tested.body && tested.body.code, 'config.rate_limited', 'a key test is not a settings change');
 
         out('ai config proxy: all checks passed');
     } finally {
