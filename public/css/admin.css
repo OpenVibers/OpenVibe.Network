@@ -1,5 +1,13 @@
 
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+/* The reset above takes a modal <dialog>'s automatic margins, which is what centres it: every admin dialog opened in the
+   top-left corner (12-05, the AI key dialog). Give them back, and a calm entrance that follows the motion setting. */
+dialog[open]{margin:auto;inset:0}
+dialog[open]:modal{animation:adm-dlg-in .18s cubic-bezier(.2,.8,.2,1)}
+dialog[open]:modal::backdrop{animation:adm-dlg-fade .18s ease-out}
+@keyframes adm-dlg-in{from{opacity:0;transform:translateY(calc(10px * var(--ov-move,1))) scale(.985)}}
+@keyframes adm-dlg-fade{from{opacity:0}}
+html[data-ov-motion="off"] dialog[open]:modal,html[data-ov-motion="off"] dialog[open]:modal::backdrop{animation:none}
 :root{
     --bg:var(--bg-primary,#0d0d14);--bg-secondary:#151520;--bg-card:#1a1a26;--bg-input:#1c1c28;--bg-tertiary:#222233;
     --border:#2a2a3a;--border-focus:#8b5cf6;
