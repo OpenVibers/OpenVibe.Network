@@ -946,6 +946,9 @@ function paiKeyState(p) {
 function paiHealth(p) {
     const h = p && p.health;
     if (!h || !h.state) return null;
+    // A provider that has never been called has a closed circuit, which said "Working" next to "Key: Not set" (12-05, the
+    // owner: "all confusing"): health is only shown for a provider that can actually be called.
+    if (p.status !== 'active' || p.credentials === 'missing') return null;
     if (h.state === 'closed') return { tone: 'ok', text: 'Health: Working' };
     if (h.state === 'half_open') return { tone: 'muted', text: 'Health: Testing again' };
     if (h.state === 'open') {
@@ -990,8 +993,12 @@ function paiRenderProviders() {
         box.innerHTML = '<p class="muted">No providers yet. Add DeepSeek to start: press Add provider above.</p>';
         return;
     }
-    const subscription = PAI.providers.filter((p) => p.billing_profile === 'subscription');
-    const other = PAI.providers.filter((p) => p.billing_profile !== 'subscription');
+    // Usable first, then the ones that need a key, then the switched-off ones (12-05: 78 providers in key order put
+    // switched-off local models and keyless ones at the top).
+    const rank = (p) => (p.status !== 'active' ? 2 : p.credentials === 'missing' ? 1 : 0);
+    const ordered = PAI.providers.map((p, i) => [p, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((x) => x[0]);
+    const subscription = ordered.filter((p) => p.billing_profile === 'subscription');
+    const other = ordered.filter((p) => p.billing_profile !== 'subscription');
     box.innerHTML = paiFold(other, paiProviderRow)
         + (subscription.length ? '<h4 class="pai-subhead">On a plan with a monthly fee (Claude, Codex, …)</h4>' + paiFold(subscription, paiProviderRow) : '');
 }

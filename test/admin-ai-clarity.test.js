@@ -40,9 +40,12 @@ assert.deepStrictEqual({ ...P.PAI_ACCESS_LABEL }, {
 assert.match(P.paiKeyState({ secret_ref: 'vault:deepseek', credentials: 'configured', auth_mode: 'bearer', base_url: 'https://api.deepseek.com' }).text, /^Key: Entered here, locked/);
 assert.strictEqual(P.paiKeyState({ secret_ref: 'env:DEEPSEEK_API_KEY', credentials: 'configured', auth_mode: 'bearer' }).text, 'Key: From the server\'s settings file (DEEPSEEK_API_KEY)');
 assert.strictEqual(P.paiKeyState({ secret_ref: null, credentials: 'missing', auth_mode: 'bearer' }).text, 'Key: Not set');
-assert.strictEqual(P.paiHealth({ health: { state: 'closed' } }).text, 'Health: Working');
-assert.strictEqual(P.paiHealth({ health: { state: 'half_open' } }).text, 'Health: Testing again');
-assert.match(P.paiHealth({ health: { state: 'open', consecutive_failures: 5, opened_at: Date.UTC(2026, 10, 7, 14, 4) } }).text, /^Health: Paused after 5 errors; tries again at \d{1,2}[:.]\d{2}/);
+assert.strictEqual(P.paiHealth({ status: 'active', health: { state: 'closed' } }).text, 'Health: Working');
+assert.strictEqual(P.paiHealth({ status: 'active', health: { state: 'half_open' } }).text, 'Health: Testing again');
+// 12-05: no "Working" for a provider that cannot be called (no key, or switched off)
+assert.strictEqual(P.paiHealth({ status: 'active', credentials: 'missing', health: { state: 'closed' } }), null);
+assert.strictEqual(P.paiHealth({ status: 'disabled', health: { state: 'closed' } }), null);
+assert.match(P.paiHealth({ status: 'active', health: { state: 'open', consecutive_failures: 5, opened_at: Date.UTC(2026, 10, 7, 14, 4) } }).text, /^Health: Paused after 5 errors; tries again at \d{1,2}[:.]\d{2}/);
 const row = P.paiProviderRow({ key: 'openrouter', display_name: 'OpenRouter', base_url: 'https://openrouter.ai', secret_ref: 'env:X', credentials: 'configured', auth_mode: 'bearer', billing_profile: 'metered', provider_access: 'UNVERIFIED', status: 'active', health: { state: 'closed' } });
 assert.ok(!/circuit|half.open|Sealed|vault|BYOK|Metered/i.test(row.replace(/data-act="[^"]*"/g, '')), 'no internal word is shown on a provider row');
 
