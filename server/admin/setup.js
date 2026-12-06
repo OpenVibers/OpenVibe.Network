@@ -144,6 +144,31 @@ function isSecretKey(ns, key, prop) {
     return typeof prop['x-bind'] === 'string' || prop.writeOnly === true || /(^|[._-])(api_?key|key|token|secret|password)$/i.test(key);
 }
 
+/**
+ * Namespaces whose features are alternatives for one job: one connected option is enough, so the others are optional,
+ * not "needed" (12-05, the owner on the Setup list: "so much is not enabled … all confusing": with Amazon SES sending,
+ * Brevo, Mailgun, Postmark, SendGrid and SMTP were all "needed"; with Stripe and PayPal connected, so were Coinbase,
+ * Lemon Squeezy and Paddle). A feature already started (one of its keys set) stays needed until it is complete.
+ */
+const ALTERNATIVES = new Set(['mail.sending', 'billing.payments', 'connect.signin_apps', 'domains.registrars', 'ai.gpus', 'ai.servers',
+    'host.data_sources', 'chat.apps', 'chat.voices']);
+function settleAlternatives(rows) {
+    const started = new Set();   // "ns|feature" with a key set
+    const covered = new Set();   // ns with a connected feature
+    for (const r of rows) {
+        if (r.kind !== 'key' || !ALTERNATIVES.has(r.namespace) || !r.required_for) continue;
+        if (r.set) started.add(`${r.namespace}|${r.required_for}`);
+        if (r.set && r.state === 'connected') covered.add(r.namespace);
+    }
+    for (const r of rows) {
+        if (r.kind !== 'key' || r.state !== 'needed' || !ALTERNATIVES.has(r.namespace)) continue;
+        if (started.has(`${r.namespace}|${r.required_for}`) || !covered.has(r.namespace)) continue;
+        r.state = 'optional';
+        r.alternative = true;
+    }
+    return rows;
+}
+
 /** One key row from a field with x-owner-input. */
 function keyRow(service, ns, key, prop, tests) {
     const owner = prop['x-owner-input'];
@@ -280,6 +305,7 @@ function createSetupRoutes(opts = {}) {
                     note: !a.answered || !a.namespaces.length ? `${label(a.service)} has not published settings yet.` : (count ? null : `${label(a.service)} asks nothing of you yet.`),
                 });
             }
+            settleAlternatives(rows);
             const values = store.get();
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key]));
             send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach });
@@ -317,4 +343,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
