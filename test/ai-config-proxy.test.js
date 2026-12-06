@@ -199,6 +199,7 @@ function summary(service, namespace, extra = {}) {
         assert.match(note.message, /ai\.exchange/);
         assert.match(note.message, /paid_requests/);
         assert.match(note.message, new RegExp(`@${OWNER}`));
+        assert.strictEqual(note.title, 'Paid requests changed (a guarded setting)', 'the title says what changed, in words (12-05)');
 
         // ── A fresh secret write: forwarded once, audited, alerted, and never stored or logged ──
         r = await ownerCall('PUT', '/api/admin/ai/config/ai/ai.exchange/secrets/provider_key', { value: SECRET, reason: 'rotate' });
@@ -209,6 +210,8 @@ function summary(service, namespace, extra = {}) {
         assert.strictEqual(secretCall.headers['x-ov-fresh'], '1');
         assert.strictEqual(secretCall.body.value, SECRET, 'the service gets the value once');
         assert.strictEqual((await w.db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND type = 'OPERATOR_ALERT'").get(owner.id)).n, 2, 'the secret write raises another alert');
+        const titles = (await w.db.prepare("SELECT title FROM notifications WHERE user_id = ? AND type = 'OPERATOR_ALERT'").all(owner.id)).map((x) => x.title);
+        assert.ok(titles.includes('Provider key saved'), `the secret write says what changed, in words: ${titles.join(' | ')}`);
         const secretAudit = JSON.parse((await w.db.prepare("SELECT details FROM audit_log WHERE user_id = ? AND action = 'ai_config_change' ORDER BY id DESC LIMIT 1").get(owner.id)).details);
         assert.deepStrictEqual({ service: secretAudit.service, namespace: secretAudit.namespace, key: secretAudit.key, action: secretAudit.action }, { service: 'ai', namespace: 'ai.exchange', key: 'provider_key', action: 'secret.put' });
         assert.ok(!JSON.stringify(secretAudit).includes(SECRET));

@@ -41,6 +41,14 @@ function setupWhen(iso) {
     try { return timeAgo(iso); } catch { return ''; }
 }
 
+/** "2026-12-06" → "Dec 6" (this year) or "Dec 6, 2025". */
+function setupDay(d) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ''));
+    if (!m) return String(d || '');
+    const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m[2] - 1];
+    return mon + ' ' + (+m[3]) + (+m[1] === new Date().getFullYear() ? '' : ', ' + m[1]);
+}
+
 /** The state line in words: what waits, what failed, what is set. */
 function setupStateLine(row) {
     if (row.kind === 'task') {
@@ -48,17 +56,17 @@ function setupStateLine(row) {
         return row.required_for ? 'Needed for ' + setupFor(row.required_for) + '.' : 'Nothing waits on it; do it when you can.';
     }
     if (row.state === 'needed') return 'Needed for ' + setupFor(row.required_for) + '.';
-    if (row.state === 'optional') return 'Not set. Nothing waits on it.';
+    if (row.state === 'optional') return '';   // the Optional chip says it (12-05: "Not set. Nothing waits on it." on 120 rows)
     const parts = [];
     if (row.pinned) parts.push('From the server\'s settings file' + (row.pin_env ? ' (' + row.pin_env + ')' : ''));
-    else if (row.secret) parts.push('Entered here, locked' + (row.hint ? ' · ••••' + row.hint : '') + (row.set_at ? ' · set ' + row.set_at : ''));
+    else if (row.secret) parts.push((row.hint ? '••••' + row.hint : 'Locked') + (row.set_at ? ' · set ' + setupDay(row.set_at) : ''));
     else if (typeof row.value === 'boolean') parts.push(row.value ? 'On' : 'Off');
     else if (row.value !== null && row.value !== undefined) parts.push('Set to ' + (row.unit === 'nano_usd' ? '$' + paiUsd(row.value) : String(row.value)));
     else parts.push('Set');
-    if (row.state === 'not_working' && row.last_test) parts.push('the last test failed ' + setupWhen(row.last_test.at) + ': ' + row.last_test.message);
-    else if (row.last_test && row.last_test.passed) parts.push('the last test passed ' + setupWhen(row.last_test.at));
+    if (row.state === 'not_working' && row.last_test) parts.push('test failed ' + setupWhen(row.last_test.at) + ': ' + row.last_test.message);
+    else if (row.last_test && row.last_test.passed) parts.push('test passed ' + setupWhen(row.last_test.at));
     else if (row.testable) parts.push('not tested yet');
-    return parts.join('; ') + '.';
+    return parts.join(' · ');
 }
 
 async function loadSetup() {
@@ -158,25 +166,33 @@ function setupRowHtml(row) {
     // A task is Done; a key or account is Connected; a plain setting (a switch, a cap, an id) is only Set: a switch
     // that is Off is not "connected" to anything.
     const stateLabel = row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
-    const where = row.get_it_at
-        ? '<p class="setup-where"><a href="' + esc(row.get_it_at) + '" target="_blank" rel="noopener noreferrer">' + (row.kind === 'task' ? 'Where to do it' : 'Where to get it') + ' <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>' + (row.get_it_how ? ' <span>' + esc(row.get_it_how) + '</span>' : '') + '</p>'
-        : (row.get_it_how ? '<p class="setup-where"><span>' + esc(row.get_it_how) + '</span></p>' : '');
-    // What it does first, then why (the state line says what waits on it), then the details (11-14, the owner: "way
-    // better descriptions on what the purpose is, what it does, why I should set it up").
+    // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
+    // way to get it only while it is missing, and the long description and the ids folded under "More".
+    const unset = row.state === 'needed' || row.state === 'optional' || (row.kind === 'task' && !row.done);
+    const host = (() => { try { return new URL(row.get_it_at).host.replace(/^www\./, ''); } catch { return ''; } })();
+    const getIt = row.get_it_at
+        ? '<a class="setup-get" href="' + esc(row.get_it_at) + '" target="_blank" rel="noopener noreferrer">' + (row.kind === 'task' ? 'Do it at ' : 'Get it at ') + esc(host || 'the site') + ' <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>'
+        : '';
+    const how = row.get_it_how ? '<span class="setup-how">' + esc(row.get_it_how) + '</span>' : '';
     const purpose = row.unlocks || row.description || '';
     const about = row.unlocks && row.description && row.description !== row.unlocks ? row.description : '';
-    const from = row.kind === 'task'
-        ? 'Kept by OpenVibe.Network'
+    const ids = row.kind === 'task' ? 'Kept by OpenVibe.Network'
         : esc(row.service_name) + ' <code>' + esc(row.namespace) + '</code> <code>' + esc(row.key) + '</code>';
+    const line = setupStateLine(row);
+    const more = (about || (!unset && (getIt || how)) || ids)
+        ? '<details class="setup-more"><summary>More</summary>'
+            + (about ? '<p class="setup-what">' + esc(about) + '</p>' : '')
+            + (!unset && (getIt || how) ? '<p class="setup-where">' + getIt + how + '</p>' : '')
+            + '<p class="setup-from">' + ids + '</p></details>'
+        : '';
     return '<li class="setup-row is-' + esc(row.state) + '" data-setup-row data-id="' + esc(row.id) + '">'
         + '<div class="setup-row-main">'
         + '<div class="setup-row-title"><strong>' + esc(row.title) + '</strong> <span class="setup-state is-' + st.tone + '">' + esc(stateLabel) + '</span>'
         + (row.danger ? ' <span class="pai-chip-danger">Money</span>' : '') + '</div>'
-        + (purpose ? '<p class="setup-purpose"><span class="setup-label">' + (row.kind === 'task' ? 'Why' : 'What it does') + '</span>' + esc(purpose) + '</p>' : '')
-        + '<p class="setup-state-line is-' + st.tone + '">' + esc(setupStateLine(row)) + '</p>'
-        + (about ? '<p class="setup-what">' + esc(about) + '</p>' : '')
-        + where
-        + '<p class="setup-from">' + from + '</p>'
+        + (purpose ? '<p class="setup-purpose">' + esc(purpose) + '</p>' : '')
+        + (line ? '<p class="setup-state-line is-' + st.tone + '">' + esc(line) + '</p>' : '')
+        + (unset && (getIt || how) ? '<p class="setup-where">' + getIt + how + '</p>' : '')
+        + more
         + '</div>'
         + '<div class="setup-row-actions" data-setup-actions></div>'
         + '<p class="setup-result" data-setup-result role="status" hidden></p>'
@@ -238,8 +254,8 @@ function setupAttachControls(li) {
     input.spellcheck = false;
     if (row.secret) {
         input.type = 'password';
-        label.textContent = row.set ? 'Replace it (write-only)' : 'Paste it here (write-only)';
-        input.placeholder = row.set ? 'A new value replaces the old one' : 'Paste the value';
+        label.textContent = row.set ? 'Replace' : 'Paste it here';
+        input.placeholder = row.set ? 'A new value replaces the old one' : 'Locked once saved, never shown again';
     } else if (row.type === 'boolean') {
         input.type = 'checkbox';
         input.checked = row.value === true;
