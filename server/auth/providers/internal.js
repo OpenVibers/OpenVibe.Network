@@ -56,6 +56,32 @@ function createInternalConfig({ log = console } = {}) {
     return r;
 }
 
+// The keys themselves, not only the service (12-06: a wrong id or secret still showed "passed", because the test only
+// reached the sign-in page): a token request with a code that cannot exist. Providers check the client before the code,
+// so "invalid_client" means the id or secret is wrong, and an answer about the code (invalid_grant, GitHub's
+// bad_verification_code, Twitch's "Invalid authorization code") means they are right. Nothing is granted: there is no code.
+const CLIENT_REFUSED = /invalid_client|incorrect_client_credentials|unauthorized_client|invalid client/i;
+const CODE_REFUSED = /invalid_grant|bad_verification_code|authorization code|invalid code|invalid "code"|redirect_uri/i;
+
+async function checkClient(fetchImpl, p, tokenEndpoint, values, baseUrl) {
+    const clientId = String(values.client_id || '');
+    const clientSecret = String(values.client_secret || '');
+    if (!clientId || !clientSecret || !/^https:\/\//.test(String(tokenEndpoint || ''))) return null;
+    const form = new URLSearchParams({ grant_type: 'authorization_code', code: 'openvibe-setup-check-not-a-code', redirect_uri: `${baseUrl}/api/auth/connect/${p.id}/callback` });
+    const headers = { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' };
+    if ((p.authMethod || 'client_secret_post') === 'client_secret_basic') headers.authorization = require('./oauth2').basicAuth(clientId, clientSecret);
+    else { form.set('client_id', clientId); form.set('client_secret', clientSecret); }
+    const res = await fetchImpl(tokenEndpoint, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(8000), redirect: 'error' });
+    const text = (await res.text().catch(() => '')).slice(0, 2000);
+    let j = {};
+    try { j = JSON.parse(text) || {}; } catch { j = {}; }
+    const said = [j.error, j.error_description, j.message].filter((x) => typeof x === 'string').join(' ');
+    const code = typeof j.error === 'string' ? ` (${j.error.slice(0, 40)})` : '';
+    if (CLIENT_REFUSED.test(said) || res.status === 401) return { ok: false, message: `${p.name} refused the client id or secret${code}.` };
+    if (CODE_REFUSED.test(said)) return { ok: true, message: `${p.name} accepted the client id and secret (a test code was refused, as it should be).` };
+    return { ok: false, message: `${p.name}'s token service answered HTTP ${res.status}${code}: the keys could not be confirmed.` };
+}
+
 /** One line for the owner's Setup row: what the provider's own site answers with the stored keys. */
 async function testProvider({ db, baseUrl, providerId, fetch: fetchImpl = globalThis.fetch }) {
     const p = presets.BY_ID.get(providerId);
@@ -69,11 +95,19 @@ async function testProvider({ db, baseUrl, providerId, fetch: fetchImpl = global
         if (p.kind === 'oidc' || p.kind === 'apple') {
             const res = await fetchImpl(`${p.issuer || p.discoveryIssuer}/.well-known/openid-configuration`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(6000), redirect: 'error' });
             if (!res.ok) return { ok: false, message: `${p.name}'s discovery document answered HTTP ${res.status}.` };
+            if (p.kind === 'oidc' && !p.issuerTemplate) {
+                const meta = await res.json().catch(() => ({}));
+                const checked = await checkClient(fetchImpl, p, meta && meta.token_endpoint, configNs.valuesOf(store, providerId), baseUrl);
+                if (checked) return checked;
+            }
             return { ok: true, message: `${p.name} answered: its sign-in service is reachable.` };
         }
         if (p.kind === 'oauth2') {
             const res = await fetchImpl(p.authorize, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000) });
-            return res.status < 500 ? { ok: true, message: `${p.name}'s sign-in page answered HTTP ${res.status}.` } : { ok: false, message: `${p.name}'s sign-in page answered HTTP ${res.status}.` };
+            if (res.status >= 500) return { ok: false, message: `${p.name}'s sign-in page answered HTTP ${res.status}.` };
+            const checked = p.token ? await checkClient(fetchImpl, p, p.token, configNs.valuesOf(store, providerId), baseUrl) : null;
+            if (checked) return checked;
+            return { ok: true, message: `${p.name}'s sign-in page answered HTTP ${res.status}.` };
         }
         const res = await fetchImpl(p.endpoint, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000) });
         return res.status < 500 ? { ok: true, message: `Steam's OpenID endpoint answered HTTP ${res.status}.` } : { ok: false, message: `Steam's OpenID endpoint answered HTTP ${res.status}.` };
@@ -82,4 +116,4 @@ async function testProvider({ db, baseUrl, providerId, fetch: fetchImpl = global
     }
 }
 
-module.exports = { createInternalConfig, testProvider };
+module.exports = { createInternalConfig, testProvider, checkClient };

@@ -32,8 +32,9 @@ async function handlersFor(app, req) {
         requireAdmin: (_q, _s, next) => next(),
         actor: (q) => (q.user && q.user.subject_id ? { type: 'user', id: String(q.user.subject_id) } : null),
         requireFresh: (q) => String((q.headers && q.headers['x-ov-fresh']) || '') === '1' && isFreshSignIn(q.tokenClaims),
-        // Setup's Test on a provider's row: one cheap read of that provider's own sign-in service (server/auth/providers/
-        // internal.js), never a token exchange and never a value echoed back.
+        // Setup's Test on a provider's row: one cheap read of that provider's own sign-in service, then a token request with
+        // a code that cannot exist, which proves the id and secret (server/auth/providers/internal.js). Nothing is granted
+        // and no value is echoed back.
         test: async ({ namespace, key: testKey }) => {
             if (namespace !== configNs.NAMESPACE) return null;
             const providerId = String(testKey).split('.')[0];
