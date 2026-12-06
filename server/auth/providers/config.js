@@ -37,7 +37,8 @@ function schemaFor(baseUrl) {
             const secret = SECRET_FIELDS.has(field);
             // Test sits on the one row that stands for the app: its client id (Steam's Web API key is the only row a
             // keyless provider has). The tester reads every stored value of the provider, never just this one.
-            const testable = field === 'client_id' || (p.kind === 'openid2' && field === 'api_key');
+            // the secret row runs the same test, which now checks the id and secret together (12-06)
+            const testable = field === 'client_id' || field === 'client_secret' || (p.kind === 'openid2' && field === 'api_key');
             properties[`${p.id}.${field}`] = {
                 type: 'string',
                 title: `${p.name} ${TITLES[field] || field}`,

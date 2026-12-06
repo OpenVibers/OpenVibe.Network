@@ -147,7 +147,7 @@ const REVIEWED = {
     // issuer; no request value names a host, every call refuses redirects (except the two owner "Test" reads, which
     // use redirect: manual and only look at the status), and each has a 6-15 s timeout.
     'server/auth/providers/index.js fetch': [1, 'the token endpoint from the provider preset or its discovery document'],
-    'server/auth/providers/internal.js fetch': [3, 'Setup\'s Test on a provider row: the fixed discovery, authorize or OpenID endpoint'],
+    'server/auth/providers/internal.js fetch': [4, 'Setup\'s Test on a provider row: the fixed discovery, authorize or OpenID endpoint, and the token endpoint of the preset or its discovery document (a code that cannot exist)'],
     'server/auth/providers/oauth2.js fetch': [3, 'the fixed token, profile and emails endpoints of an OAuth2 preset'],
     'server/auth/providers/oidc.js fetch': [2, 'discovery and JWKS from the fixed issuer (Microsoft\'s common tenant)'],
     'server/auth/providers/openid2.js fetch': [2, 'Steam\'s fixed OpenID endpoint and GetPlayerSummaries'],

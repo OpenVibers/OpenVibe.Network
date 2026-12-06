@@ -523,13 +523,27 @@ function jar() {
         const staleOut = await ownerConfig.local(app, stale, '/internal/config/network.signin/secrets/google.client_secret', { method: 'PUT', body: { value: 'x-secret', reason: 'rotate' }, fresh: true });
         assert.strictEqual(staleOut.status, 403, 'fresh needs a sign-in within the window too');
         assert.ok(!JSON.stringify(oc.answer).includes('rotated-secret'), 'the answer names the marker, never the secret');
-        // Setup's Test on the provider row reads the provider's own service, and never a token exchange.
-        const callsBeforeTest = calls.length;
+        // Setup's Test on the provider row reads the provider's own service, then proves the client id and secret with a
+        // token request whose code cannot exist (12-06): Google refuses the code (invalid_grant) when the keys are right
+        // and the client (invalid_client) when they are wrong. No real code is ever sent and nothing is granted.
+        const tokenAsks = [];
+        let keysRight = true;
+        routes.set('https://accounts.google.com/token', (href, opts) => {
+            const form = new URLSearchParams(String(opts.body || ''));
+            tokenAsks.push(form.get('code'));
+            if (!keysRight) return { status: 401, body: { error: 'invalid_client', error_description: 'The OAuth client was not found.' } };
+            return { status: 400, body: { error: 'invalid_grant', error_description: 'Malformed auth code.' } };
+        });
         oc = await ownerConfig.local(app, ownerReq, '/internal/config/network.signin/test/google.client_id', { method: 'POST', body: {} });
         assert.strictEqual(oc.status, 200, JSON.stringify(oc.answer));
-        assert.strictEqual(oc.answer.ok, true, 'Google answers its discovery document');
-        assert.match(oc.answer.message, /Google answered/, 'in one line');
-        assert.ok(calls.slice(callsBeforeTest).every((x) => !/\/token$/.test(new URL(x.url, 'http://x').pathname)), 'a test never exchanges a code or a token');
+        assert.strictEqual(oc.answer.ok, true, 'Google accepts the client id and secret');
+        assert.match(oc.answer.message, /accepted the client id and secret/, 'in one line');
+        assert.deepStrictEqual(tokenAsks, ['openvibe-setup-check-not-a-code'], 'only the code that cannot exist, never a real one');
+        keysRight = false;
+        oc = await ownerConfig.local(app, ownerReq, '/internal/config/network.signin/test/google.client_secret', { method: 'POST', body: {} });
+        assert.strictEqual(oc.answer.ok, false, 'wrong keys are refused');
+        assert.match(oc.answer.message, /refused the client id or secret \(invalid_client\)/);
+        assert.ok(!JSON.stringify(oc.answer).includes('rotated-secret'), 'the answer never carries the secret');
 
         // ── The Discord alias still works ──
         c.clear();
