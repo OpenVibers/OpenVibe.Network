@@ -47,7 +47,7 @@ const guide = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'admin'
 const setupJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'admin', 'setup.js'), 'utf8');
 assert.ok(guide.includes('setupRowsInto(ol, g)') && guide.includes("addEventListener('ov-setup-changed'"));
 assert.ok(setupJs.includes("new CustomEvent('ov-setup-changed')") && setupJs.includes('function setupRowsInto('));
-assert.ok(setupJs.includes('<span class="setup-label">'), 'a row leads with what it does');
+assert.ok(setupJs.includes('<p class="setup-purpose">') && !setupJs.includes('What it does'), 'a row leads with what it does, without a label (12-05)');
 
 // The server side: a switch with a default is set by it; Connect is asked for with its own audience.
 const server = fs.readFileSync(path.join(__dirname, '..', 'server', 'admin', 'setup.js'), 'utf8');

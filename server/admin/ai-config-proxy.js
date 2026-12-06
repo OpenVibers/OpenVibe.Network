@@ -79,6 +79,11 @@ class ProxyError extends Error {
     }
 }
 
+/** "porkbun_secret_api_key" → "Porkbun secret API key" (a setting's key, in words; acronyms kept). */
+const ACRONYMS = { api: 'API', id: 'ID', url: 'URL', ip: 'IP', dns: 'DNS', ssh: 'SSH', tts: 'TTS', ai: 'AI', oauth: 'OAuth', smtp: 'SMTP',
+    ses: 'SES', gpu: 'GPU', aws: 'AWS', sms: 'SMS', dnssec: 'DNSSEC', totp: 'TOTP', otp: 'OTP', csam: 'CSAM', dmca: 'DMCA', ncmec: 'NCMEC' };
+const keyWords = (key) => String(key || 'a setting').split(/[._-]+/).filter(Boolean)
+    .map((w, i) => ACRONYMS[w.toLowerCase()] || (i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w)).join(' ');
 const label = (service) => LABELS[service] || `OpenVibe.${String(service || '').replace(/^./, (c) => c.toUpperCase())}`;
 const jsonType = (type) => /^application\/([a-z.+-]+\+)?json\b/i.test(String(type || ''));
 
@@ -350,14 +355,20 @@ function createAiConfigProxy(opts = {}) {
         const who = req.user && req.user.username ? req.user.username : String((req.user && req.user.subject_id) || 'owner');
         const list = [...new Set((keys || []).filter(Boolean))];
         const message = `${label(service)} · ${namespace} · ${list.join(', ')} · ${action} by @${who}`.slice(0, 500);
+        // Words a person reads (12-05, the owner on "Ai settings changed: open vibe.domains"): what changed and how, then
+        // where and who. Every service's settings come through here, not only AI's.
+        const what = list.length === 1 ? keyWords(list[0]) : `${list.length} settings`;
+        const verb = { 'secret.put': 'saved', 'secret.delete': 'removed', 'config.danger_change': 'changed (a guarded setting)' }[action] || 'changed';
+        const title = `${what} ${verb}`.replace(/^./, (c) => c.toUpperCase()).slice(0, 120);
+        const summary = `${label(service)} · by @${who}`;
         let users = [];
         try { users = await alerts.operatorUserIds(st.db); } catch { users = []; }
         for (const uid of users) {
             try {
                 await st.notificationService.create({
                     user_id: uid, type: 'OPERATOR_ALERT', category: 'admin', service: 'network', priority: 'high',
-                    icon: '⚠️', silent: false, title: `AI settings changed: ${label(service)}`.slice(0, 120), message,
-                    rich_content: { kind: 'ai_config_change', service, namespace, keys: list, action, actor: req.user && req.user.subject_id || null },
+                    icon: '⚠️', silent: false, title, message: `${summary} · ${namespace} · ${list.join(', ')}`.slice(0, 500),
+                    rich_content: { kind: 'ai_config_change', title, summary, service, namespace, keys: list, action, actor: req.user && req.user.subject_id || null },
                 });
             } catch (err) {
                 log.warn(`[AiConfig] operator alert failed: ${err.message}`);
@@ -743,7 +754,7 @@ function createAiConfigProxy(opts = {}) {
     return r;
 }
 
-module.exports = {
+module.exports = { keyWords,
     createAiConfigProxy, createServiceCaller, SERVICES, LABELS, label, FRESH_S, WRITES_PER_HOUR, signInUrl, isFresh, dangerOf,
     normaliseSummary, secretMarkers, triedDigest, sanitizeProvider, redact, ProxyError,
 };

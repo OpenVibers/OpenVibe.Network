@@ -29,13 +29,13 @@ assert.strictEqual(S.setupSummary({ needed: 1, not_working: 0, connected: 4, opt
 const key = { kind: 'key', secret: true, testable: true };
 assert.strictEqual(S.setupStateLine({ ...key, state: 'needed', required_for: 'Card payments' }), 'Needed for card payments.');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'needed', required_for: 'GPUs for rent' }), 'Needed for GPUs for rent.', 'an acronym keeps its capitals');
-assert.strictEqual(S.setupStateLine({ ...key, state: 'optional' }), 'Not set. Nothing waits on it.');
+assert.strictEqual(S.setupStateLine({ ...key, state: 'optional' }), '', 'optional says nothing: the chip says it (12-05)');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'not_working', set: true, hint: 'WXYZ', set_at: '2026-11-07', last_test: { passed: false, message: 'Telegram answered 401', at: 'x' } }),
-    'Entered here, locked · ••••WXYZ · set 2026-11-07; the last test failed 5m ago: Telegram answered 401.');
-assert.strictEqual(S.setupStateLine({ ...key, state: 'connected', set: true, hint: 'a1b2', last_test: null }), 'Entered here, locked · ••••a1b2; not tested yet.');
-assert.strictEqual(S.setupStateLine({ kind: 'key', state: 'connected', set: true, pinned: true, pin_env: 'NPM_TOKEN', secret: true, last_test: null }), 'From the server\'s settings file (NPM_TOKEN).');
-assert.strictEqual(S.setupStateLine({ kind: 'key', state: 'connected', set: true, value: false, type: 'boolean' }), 'Off.', 'a switch says on or off, not true or false');
-assert.strictEqual(S.setupStateLine({ kind: 'key', state: 'connected', set: true, value: 2500000000, unit: 'nano_usd' }), 'Set to $2.5.');
+    '••••WXYZ · set Nov 7 · test failed 5m ago: Telegram answered 401');
+assert.strictEqual(S.setupStateLine({ ...key, state: 'connected', set: true, hint: 'a1b2', last_test: null }), '••••a1b2 · not tested yet');
+assert.strictEqual(S.setupStateLine({ kind: 'key', state: 'connected', set: true, pinned: true, pin_env: 'NPM_TOKEN', secret: true, last_test: null }), 'From the server\'s settings file (NPM_TOKEN)');
+assert.strictEqual(S.setupStateLine({ kind: 'key', state: 'connected', set: true, value: false, type: 'boolean' }), 'Off', 'a switch says on or off, not true or false');
+assert.strictEqual(S.setupStateLine({ kind: 'key', state: 'connected', set: true, value: 2500000000, unit: 'nano_usd' }), 'Set to $2.5');
 assert.strictEqual(S.setupStateLine({ kind: 'task', state: 'connected', done: { at: '2026-11-07', by: 'goosely' } }), 'Done on 2026-11-07 by @goosely.');
 assert.strictEqual(S.setupStateLine({ kind: 'task', state: 'needed', required_for: 'Safe harbour for what people upload' }), 'Needed for safe harbour for what people upload.');
 assert.ok(!/undefined|null|true|false/.test(S.setupStateLine({ ...key, state: 'connected', set: true, last_test: { passed: true, at: 'x', message: 'ok' } })));
