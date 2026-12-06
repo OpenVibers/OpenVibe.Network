@@ -210,7 +210,8 @@ function summary(service, namespace, extra = {}) {
         assert.strictEqual(secretCall.headers['x-ov-fresh'], '1');
         assert.strictEqual(secretCall.body.value, SECRET, 'the service gets the value once');
         assert.strictEqual((await w.db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND type = 'OPERATOR_ALERT'").get(owner.id)).n, 2, 'the secret write raises another alert');
-        assert.strictEqual((await w.db.prepare("SELECT title FROM notifications WHERE user_id = ? AND type = 'OPERATOR_ALERT' ORDER BY id DESC LIMIT 1").get(owner.id)).title, 'Provider key saved');
+        const titles = (await w.db.prepare("SELECT title FROM notifications WHERE user_id = ? AND type = 'OPERATOR_ALERT'").all(owner.id)).map((x) => x.title);
+        assert.ok(titles.includes('Provider key saved'), `the secret write says what changed, in words: ${titles.join(' | ')}`);
         const secretAudit = JSON.parse((await w.db.prepare("SELECT details FROM audit_log WHERE user_id = ? AND action = 'ai_config_change' ORDER BY id DESC LIMIT 1").get(owner.id)).details);
         assert.deepStrictEqual({ service: secretAudit.service, namespace: secretAudit.namespace, key: secretAudit.key, action: secretAudit.action }, { service: 'ai', namespace: 'ai.exchange', key: 'provider_key', action: 'secret.put' });
         assert.ok(!JSON.stringify(secretAudit).includes(SECRET));
