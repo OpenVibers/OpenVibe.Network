@@ -166,6 +166,29 @@ function settleAlternatives(rows) {
         r.state = 'optional';
         r.alternative = true;
     }
+    // Nothing in the group connected or started yet: ONE option is what the job needs, not every one (12-06: with no
+    // GPU provider yet, all 15 GPU keys and 10 server clouds said "needed", 25 of the 31 things that "needed" the owner).
+    // The first provider key stays needed and names how many others would do; the rest wait as optional alternatives,
+    // and a limit or setting of the group (a monthly cap) only matters once a provider is there.
+    const providerKey = (r) => r.secret || /(^|_)(api_)?(key|token|secret)$/.test(String(r.key || ''));
+    const open = new Map();
+    for (const r of rows) {
+        if (r.kind !== 'key' || r.state !== 'needed' || !ALTERNATIVES.has(r.namespace)) continue;
+        if (covered.has(r.namespace) || [...started].some((x) => x.startsWith(`${r.namespace}|`))) continue;
+        if (!open.has(r.namespace)) open.set(r.namespace, []);
+        open.get(r.namespace).push(r);
+    }
+    for (const group of open.values()) {
+        const keys = group.filter(providerKey);
+        const lead = keys[0];
+        if (!lead || keys.length < 2) continue;
+        lead.alternatives = keys.length - 1;
+        for (const r of group) {
+            if (r === lead) continue;
+            r.state = 'optional';
+            r.alternative = true;
+        }
+    }
     return rows;
 }
 
