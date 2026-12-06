@@ -16,6 +16,17 @@ const SETUP_STATE = {
     optional: { label: 'Optional', tone: 'muted' },
 };
 const SETUP_SIGN_IN = '/login?reauth=1&return=%2Fadmin%23setup';
+// Prepare, then confirm (12-06, the owner: "Confirm it's you" is his alone). A save the server refuses for want of a fresh
+// sign-in waits here, in this page's memory only (never stored, never sent anywhere else), until the owner confirms once
+// in a small sign-in window: then every waiting row is saved in one pass. An agent fills rows and presses Save; the owner
+// presses one button. Reloading the page drops what waits (a key is never kept past the page).
+const SETUP_QUEUE = new Map();
+const SETUP_CONFIRM_URL = '/login?reauth=1&return=%2Fadmin%23reauth-done';
+// The sign-in window comes back to /admin#reauth-done: tell the page that opened it, and close.
+if (location.hash === '#reauth-done' && window.opener && window.opener !== window) {
+    try { window.opener.postMessage({ type: 'ov-reauth-done' }, location.origin); } catch { /* the opener went away */ }
+    window.close();
+}
 
 function setupPlural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
@@ -162,6 +173,11 @@ function setupRender(root) {
     for (const li of root.querySelectorAll('[data-setup-row]')) setupAttachControls(li);
     setupBalances(root);
     root.onclick = setupClick;
+    setupQueueShow(false);
+    for (const id of SETUP_QUEUE.keys()) {
+        const li = root.querySelector('[data-setup-row][data-id="' + CSS.escape(id) + '"]');
+        if (li) setupShowResult(li, 'Ready. It saves when you confirm it\'s you (the bar at the top).', 'muted');
+    }
     if (window.OVForms && window.OVForms.enhance) window.OVForms.enhance(root);
 }
 
@@ -387,15 +403,76 @@ function setupAgentNotice(li, row, grant) {
 
 function setupFresh(err) {
     if (!(err && err.status === 403 && err.body && err.body.code === 'config.fresh_required')) return false;
-    const el = document.getElementById('setup-fresh');
-    if (el) {
-        const link = el.querySelector('a.btn');
-        // The proxy's link returns to the AI tab; Setup's returns here.
-        if (link && err.body.sign_in_url) link.href = String(err.body.sign_in_url).replace(/%2Fadmin%23ai$/i, '%2Fadmin%23setup');
-        el.hidden = false;
-        el.scrollIntoView({ block: 'nearest' });
-    }
+    setupQueueShow(true);
     return true;
+}
+
+/** The "waiting for you" bar: what waits, and one button that confirms and saves them all. */
+function setupQueueShow(scroll) {
+    const el = document.getElementById('setup-fresh');
+    if (!el) return;
+    const n = SETUP_QUEUE.size;
+    el.replaceChildren();
+    const icon = document.createElement('i');
+    icon.className = 'fa-solid fa-lock';
+    icon.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('span');
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'btn btn-primary';
+    const goIcon = document.createElement('i');
+    goIcon.className = 'fa-solid fa-user-check';
+    goIcon.setAttribute('aria-hidden', 'true');
+    const goWords = document.createElement('span');
+    if (n) {
+        const names = [...SETUP_QUEUE.values()].map((q) => q.row.title);
+        text.textContent = (n === 1 ? '1 change is ready: ' : n + ' changes are ready: ') + names.join(', ') + '. Confirm it\'s you to save ' + (n === 1 ? 'it.' : 'them all.');
+        goWords.textContent = n === 1 ? 'Confirm and save' : 'Confirm and save all ' + n;
+    } else {
+        text.textContent = 'Confirm it\'s you to change keys and money settings.';
+        goWords.textContent = 'Confirm it\'s you';
+    }
+    go.append(goIcon, ' ', goWords);
+    go.addEventListener('click', setupConfirmAll);
+    el.append(icon, ' ', text, ' ', go);
+    el.hidden = !(n || scroll);
+    if (scroll) el.scrollIntoView({ block: 'nearest' });
+}
+
+/** Sign in again in a small window (this page and what waits in it stay), then save everything that waits. */
+function setupConfirmAll() {
+    const w = window.open(SETUP_CONFIRM_URL, 'ov-confirm', 'popup,width=480,height=680');
+    if (!w) { location.href = SETUP_SIGN_IN; return; } // no windows allowed: the plain way (what waits is dropped)
+    const done = async () => {
+        window.removeEventListener('message', onMsg);
+        clearInterval(shut);
+        try { token = localStorage.getItem('ov_token') || token; } catch { /* keep the old one */ }
+        await setupSaveQueued();
+    };
+    const onMsg = (ev) => { if (ev.origin === location.origin && ev.data && ev.data.type === 'ov-reauth-done') done(); };
+    window.addEventListener('message', onMsg);
+    // closed without signing in: nothing is saved, and the queue stays for the next try
+    const shut = setInterval(() => { if (w.closed) { clearInterval(shut); window.removeEventListener('message', onMsg); } }, 800);
+}
+
+async function setupSaveQueued() {
+    const items = [...SETUP_QUEUE.entries()];
+    const saved = [], failed = [];
+    for (const [id, q] of items) {
+        try {
+            if (q.secret !== undefined) await api(setupConfigPath(q.row) + '/secrets/' + encodeURIComponent(q.row.key), { method: 'PUT', body: { value: q.secret, reason: 'Entered on Setup (confirmed in one pass)' } });
+            else await api(setupConfigPath(q.row), { method: 'POST', body: q.body });
+            SETUP_QUEUE.delete(id);
+            saved.push(q.row.title);
+        } catch (err) {
+            if (err && err.body && err.body.code === 'config.fresh_required') break; // the sign-in did not take: keep the rest
+            SETUP_QUEUE.delete(id);
+            failed.push(q.row.title + ' (' + (err.message || 'not saved') + ')');
+        }
+    }
+    if (saved.length) toast((saved.length === 1 ? saved[0] + ' saved' : saved.length + ' saved') + (failed.length ? '' : ''), 'success');
+    if (failed.length) toast('Not saved: ' + failed.join('; '), 'error');
+    await loadSetup();
 }
 
 function setupShowResult(li, text, tone) {
@@ -434,18 +511,24 @@ async function setupSave(li, row, input, button) {
     button.disabled = true;
     const was = button.textContent;
     button.textContent = 'Saving…';
+    const value = isSecret ? input.value : undefined;
     try {
         if (isSecret) {
-            const value = input.value;
             input.value = '';
             await api(setupConfigPath(row) + '/secrets/' + encodeURIComponent(row.key), { method: 'PUT', body: { value, reason: 'Entered on Setup' } });
         } else {
             await api(setupConfigPath(row), { method: 'POST', body });
         }
+        SETUP_QUEUE.delete(row.id);
         toast(row.title + ' saved', 'success');
         await loadSetup();
     } catch (err) {
-        if (!setupFresh(err)) setupShowResult(li, err.message || 'It was not saved.', 'bad');
+        if (setupFresh(err)) {
+            // ready, waiting for the owner's one confirmation (memory only)
+            SETUP_QUEUE.set(row.id, isSecret ? { row, secret: value } : { row, body });
+            setupQueueShow(true);
+            setupShowResult(li, 'Ready. It saves when you confirm it\'s you (the bar at the top).', 'muted');
+        } else setupShowResult(li, err.message || 'It was not saved.', 'bad');
         button.disabled = false;
         button.textContent = was;
     } finally {
