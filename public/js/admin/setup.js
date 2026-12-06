@@ -416,14 +416,19 @@ function setupQueueShow(scroll) {
     const go = document.createElement('button');
     go.type = 'button';
     go.className = 'btn btn-primary';
+    const goIcon = document.createElement('i');
+    goIcon.className = 'fa-solid fa-user-check';
+    goIcon.setAttribute('aria-hidden', 'true');
+    const goWords = document.createElement('span');
     if (n) {
         const names = [...SETUP_QUEUE.values()].map((q) => q.row.title);
         text.textContent = (n === 1 ? '1 change is ready: ' : n + ' changes are ready: ') + names.join(', ') + '. Confirm it\'s you to save ' + (n === 1 ? 'it.' : 'them all.');
-        go.textContent = n === 1 ? 'Confirm and save' : 'Confirm and save all ' + n;
+        goWords.textContent = n === 1 ? 'Confirm and save' : 'Confirm and save all ' + n;
     } else {
         text.textContent = 'Confirm it\'s you to change keys and money settings.';
-        go.textContent = 'Confirm it\'s you';
+        goWords.textContent = 'Confirm it\'s you';
     }
+    go.append(goIcon, ' ', goWords);
     go.addEventListener('click', setupConfirmAll);
     el.append(icon, ' ', text, ' ', go);
     el.hidden = !(n || scroll);

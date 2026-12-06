@@ -37,7 +37,8 @@ vm.createContext(ctx);
 vm.runInContext('let token = "old";\n' + read('glossary.js') + '\n' + read('ai.js') + '\n' + read('setup.js')
     + '\n;globalThis.__s = { setupSave, setupSaveQueued, SETUP_QUEUE };', ctx);
 const S = ctx.__s;
-const barText = () => bar.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+const textOf = (c) => (typeof c === 'string' ? c : (c.textContent || '') + (c.children || []).map(textOf).join(''));
+const barText = () => bar.children.map(textOf).join('');
 
 (async () => {
     const result = el();
