@@ -851,6 +851,8 @@ app.get('/api/v1/me/try-next', rateLimit({ windowMs: 60_000, max: 60 }), require
 // OpenVibeBot (Sources' crawler, ADR 0007): the page its user agent links to, and the same facts as /bot.json.
 app.use(require('./bot/page').createBotPage({ release }));
 // What shipped network-wide: the changelog proxy every site's widget reads, and /updates.
+// Our own links to OpenVibe's places elsewhere, each with its own preview picture: /go/twitch, /go/discord …
+app.use(require('./go/links').createGoLinks().router);
 app.use(require('./updates/routes').createUpdatesRoutes({ blogUrl: process.env.OV_BLOG_INTERNAL_URL || 'http://127.0.0.1:4810', release }).router);
 
 app.get('/api/.well-known/jwks', (_req, res) => {
