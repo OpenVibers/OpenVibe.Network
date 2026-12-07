@@ -71,6 +71,9 @@ async function checkClient(fetchImpl, p, tokenEndpoint, values, baseUrl) {
     const headers = { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' };
     if ((p.authMethod || 'client_secret_post') === 'client_secret_basic') headers.authorization = require('./oauth2').basicAuth(clientId, clientSecret);
     else { form.set('client_id', clientId); form.set('client_secret', clientSecret); }
+    // A provider whose answer to a made-up code says nothing about the keys (Kick): an app token, which belongs to nobody and is thrown away.
+    const appToken = p.keyCheck === 'client_credentials';
+    if (appToken) { form.set('grant_type', 'client_credentials'); form.delete('code'); form.delete('redirect_uri'); }
     const res = await fetchImpl(tokenEndpoint, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(8000), redirect: 'error' });
     const text = (await res.text().catch(() => '')).slice(0, 2000);
     let j = {};
@@ -78,6 +81,7 @@ async function checkClient(fetchImpl, p, tokenEndpoint, values, baseUrl) {
     const said = [j.error, j.error_description, j.message].filter((x) => typeof x === 'string').join(' ');
     const code = typeof j.error === 'string' ? ` (${j.error.slice(0, 40)})` : '';
     if (CLIENT_REFUSED.test(said) || res.status === 401) return { ok: false, message: `${p.name} refused the client id or secret${code}.` };
+    if (appToken && res.status === 200 && typeof j.access_token === 'string') return { ok: true, message: `${p.name} accepted the client id and secret.` };
     if (CODE_REFUSED.test(said)) return { ok: true, message: `${p.name} accepted the client id and secret (a test code was refused, as it should be).` };
     return { ok: false, message: `${p.name}'s token service answered HTTP ${res.status}${code}: the keys could not be confirmed.` };
 }
