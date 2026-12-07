@@ -1114,6 +1114,8 @@ function paiProviderDialog(provider) {
             pool_key: String(data.get('pool_key') || '').trim() || null,
             priority: Number(data.get('priority') || 100),
             default_model: String(data.get('default_model') || '').trim() || null,
+            // the AI service reads the access at the top level (2026-12-06: sent only in metadata, Save changed nothing)
+            provider_access: data.get('provider_access') || 'UNVERIFIED',
             metadata: { ...(p.metadata || {}), provider_access: data.get('provider_access') },
         };
         if (editing && p.base_url && body.base_url !== p.base_url && String(p.secret_ref || '').startsWith('vault:')) {

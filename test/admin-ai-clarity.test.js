@@ -49,6 +49,11 @@ assert.match(P.paiHealth({ status: 'active', health: { state: 'open', consecutiv
 const row = P.paiProviderRow({ key: 'openrouter', display_name: 'OpenRouter', base_url: 'https://openrouter.ai', secret_ref: 'env:X', credentials: 'configured', auth_mode: 'bearer', billing_profile: 'metered', provider_access: 'UNVERIFIED', status: 'active', health: { state: 'closed' } });
 assert.ok(!/circuit|half.open|Sealed|vault|BYOK|Metered/i.test(row.replace(/data-act="[^"]*"/g, '')), 'no internal word is shown on a provider row');
 
+// Saving a provider sends its access where the AI service reads it (12-06: only inside metadata, so Save closed the form and
+// changed nothing)
+const submitBody = src.slice(src.indexOf("form.addEventListener('submit'"), src.indexOf("paiApi('/providers/' + encodeURIComponent(p.key)"));
+assert.ok(/\n\s*provider_access: data\.get\('provider_access'\)/.test(submitBody), 'provider_access is sent at the top level');
+
 // ── Titles, keys, choices ──
 const n = {
     service: 'ai', namespace: 'ai.exchange', revision: 3, pins: [],
