@@ -956,6 +956,8 @@ const DEFAULT_GRANTS = [
     // Report publishes its Rundown topic pages to OpenVibe.Search as report.index_document.* (contracts 0.275.0,
     // through its own outbox and openvibe-publishing/search-feed).
     ['report', 'events.event.publish', 'openvibe.events', []],
+    // Sharing a report with a person: the sheet turns an @name into an account, as Blog's and News' do.
+    ['report', 'identity.subject.resolve', SELF_AUDIENCE, []],
     // OpenVibe.Design's Arena runs Vision's UI check (contracts 0.235.0 vision.ui.check, first-party). Vision 0.1.0's
     // source still labels the route's guard vision.ui_check; its service must use the contract id before Arena calls it.
     ['design', 'vision.ui.check', 'openvibe.vision', []],
