@@ -207,6 +207,7 @@ const PROVIDERS = [
             return { id: u.user_id, name: u.name, avatar: u.profile_picture, email: u.email };
         },
         emailUnverified: true,               // Kick sends no email_verified: the address is contact, never proof
+        keyCheck: 'client_credentials',      // Kick answers a made-up code with an empty 400, whatever the keys; an app token says it (internal.js)
     },
     // ── 9. X: OAuth 2.0 with PKCE mandatory; the profile is one metered read ──
     {

@@ -35,6 +35,16 @@ const answer = (status, body) => async (url, init) => {
     assert.match(answer.last.init.headers.authorization, /^Basic /, 'client_secret_basic sends the keys in the header');
     assert.ok(!String(answer.last.init.body).includes('client_secret'), 'and not in the form');
 
+    // Kick answers a made-up code with an empty 400, right keys or not: its own preset asks for an app token instead
+    const kick = require('../server/auth/providers/presets').BY_ID.get('kick');
+    const good = await checkClient(answer(200, { access_token: 'app-token-sentinel', token_type: 'Bearer', expires_in: 100 }), kick, kick.token, vals, base);
+    assert.equal(good.ok, true);
+    assert.ok(!good.message.includes('sentinel'), 'neither the keys nor the token are in the answer');
+    const form = new URLSearchParams(String(answer.last.init.body));
+    assert.deepEqual([form.get('grant_type'), form.has('code'), form.has('redirect_uri')], ['client_credentials', false, false]);
+    assert.equal((await checkClient(answer(401, { error: 'invalid_client', error_description: 'Client authentication failed' }), kick, kick.token, vals, base)).ok, false);
+    assert.equal((await checkClient(answer(400, {}), kick, kick.token, vals, base)).ok, false, 'an empty 400 proves nothing');
+
     // an unknown answer is not a pass; no secret or no https endpoint means no check (the reachability answer stands)
     assert.equal((await checkClient(answer(500, {}), google, 'https://oauth2.googleapis.com/token', vals, base)).ok, false);
     assert.equal(await checkClient(answer(200, {}), google, 'https://oauth2.googleapis.com/token', { client_id: 'x' }, base), null);
