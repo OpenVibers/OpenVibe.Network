@@ -21,7 +21,10 @@ const cache = require('openvibe-shared/cache-policy');
         assert.ok(robots.type.startsWith('text/plain'), `/robots.txt is text/plain (got ${robots.type})`);
         assert.ok(/^User-agent: \*/m.test(robots.body), 'robots.txt has the default group');
         assert.ok(/^Allow: \/$/m.test(robots.body), 'robots.txt allows the root');
-        assert.ok(!robots.body.includes('Disallow:'), 'robots.txt allows all paths and crawlers');
+        // Every crawler, every page. Only sign-in may be kept out (openvibe-shared 4.368.0 does): those addresses hold nothing to read,
+        // and crawlers made 13,000 visits to them in nine days (2026-12-06).
+        const kept = [...robots.body.matchAll(/^Disallow:\s*(.*)$/gm)].map((m) => m[1].trim());
+        assert.deepStrictEqual(kept.filter((path) => !['/auth/', '/oauth/'].includes(path)), [], 'robots.txt allows every crawler on every page; only sign-in is kept out');
         for (const bot of seo.AI_AND_SEARCH_BOTS) assert.ok(robots.body.includes(`User-agent: ${bot}`), `robots.txt names ${bot}`);
         assert.ok(robots.body.includes('Sitemap: https://openvibe.network/sitemap.xml'), 'robots.txt points at the sitemap');
         // A directive, or a comment (Shared 4.13's content-signals note says what the site allows in words).
