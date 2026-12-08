@@ -117,7 +117,13 @@ function jar() {
     routes.set('https://api.github.com/user', () => oauthProfiles.github.profile);
     routes.set('https://id.kick.com/oauth/token', () => oauthProfiles.kick.token);
     routes.set('https://api.kick.com/public/v1/users', () => oauthProfiles.kick.profile);
-    routes.set('https://api.x.com/2/oauth2/token', () => oauthProfiles.x.token);
+    // like the real X (measured 12-07): PKCE is required, and a confidential client's secret in the form is refused
+    routes.set('https://api.x.com/2/oauth2/token', (href, opts) => {
+        const form = new URLSearchParams(String(opts.body || ''));
+        if (!form.get('code_verifier')) return { status: 400, body: { error: 'invalid_request', error_description: 'Missing required parameter [code_verifier].' } };
+        if (form.has('client_secret')) return { status: 400, body: { error: 'unauthorized_client', error_description: 'Missing valid authorization header' } };
+        return oauthProfiles.x.token;
+    });
     routes.set('https://api.x.com/2/users/me', () => oauthProfiles.x.profile);
     // Steam's check_authentication: a POST answers is_valid:true; a summary read answers a player.
     let steamValid = 'true';

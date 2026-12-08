@@ -217,7 +217,7 @@ const PROVIDERS = [
         profile: 'https://api.x.com/2/users/me?user.fields=profile_image_url,verified',
         scopes: ['users.read', 'tweet.read', 'offline.access'],
         pkce: 'required',
-        authMethod: 'client_secret_post',
+        authMethod: 'basic_with_secret',     // a confidential client (Web App) must send its secret as Basic; a public one only its id (12-07)
         fields: ['client_id', 'client_secret'],
         optionalFields: ['client_secret'],   // a public client with PKCE is the normal shape
         icon: { brand: 'x' },

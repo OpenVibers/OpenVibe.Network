@@ -69,7 +69,7 @@ async function checkClient(fetchImpl, p, tokenEndpoint, values, baseUrl) {
     if (!clientId || !clientSecret || !/^https:\/\//.test(String(tokenEndpoint || ''))) return null;
     const form = new URLSearchParams({ grant_type: 'authorization_code', code: 'openvibe-setup-check-not-a-code', redirect_uri: `${baseUrl}/api/auth/connect/${p.id}/callback` });
     const headers = { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' };
-    if ((p.authMethod || 'client_secret_post') === 'client_secret_basic') headers.authorization = require('./oauth2').basicAuth(clientId, clientSecret);
+    if (['client_secret_basic', 'basic_with_secret'].includes(p.authMethod || 'client_secret_post')) headers.authorization = require('./oauth2').basicAuth(clientId, clientSecret);
     else { form.set('client_id', clientId); form.set('client_secret', clientSecret); }
     // A provider whose answer to a made-up code says nothing about the keys (Kick): an app token, which belongs to nobody and is thrown away.
     const appToken = p.keyCheck === 'client_credentials';

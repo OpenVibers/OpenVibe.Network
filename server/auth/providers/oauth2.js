@@ -22,7 +22,9 @@ function tokenRequest({ provider, values, form }) {
     const body = new URLSearchParams(form);
     const headers = { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' };
     const method = provider.authMethod || 'client_secret_post';
-    if (method === 'client_secret_basic') {
+    // 'basic_with_secret': a confidential client (it has a secret) sends it in the header, a public one its id in the form
+    // (12-07 X: confidential clients must use Basic; in the form X answers unauthorized_client)
+    if (method === 'client_secret_basic' || (method === 'basic_with_secret' && values.client_secret)) {
         headers.authorization = basicAuth(values.client_id, values.client_secret || '');
     } else {
         body.set('client_id', values.client_id);
