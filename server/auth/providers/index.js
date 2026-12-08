@@ -146,7 +146,8 @@ function createRegistry({ config = {}, fetch: fetchImpl = globalThis.fetch, log 
         const form = new URLSearchParams({ grant_type: 'authorization_code', code: String(merged.code || ''), redirect_uri: redirectUri });
         if (verifier) form.set('code_verifier', verifier);
         const headers = { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' };
-        if ((p.authMethod || 'client_secret_post') === 'client_secret_basic') {
+        const method = p.authMethod || 'client_secret_post';
+        if (method === 'client_secret_basic' || (method === 'basic_with_secret' && clientSecret)) {   // X's confidential clients (12-07)
             headers.authorization = oauth2.basicAuth(clientId, clientSecret);
         } else {
             form.set('client_id', clientId);

@@ -50,7 +50,9 @@ const answer = (status, body) => async (url, init) => {
     const x = require('../server/auth/providers/presets').BY_ID.get('x');
     r = await checkClient(answer(400, { error: 'invalid_request', error_description: 'Value passed for the authorization code was invalid.' }), x, x.token, vals, base);
     assert.equal(r.ok, true, r.message);
+    assert.match(answer.last.init.headers.authorization || '', /^Basic /, 'X with a secret: the keys go in the Basic header (12-07: in the form X said unauthorized_client)');
     const xf = new URLSearchParams(String(answer.last.init.body));
+    assert.ok(!xf.has('client_secret'), 'and the secret is not in the form');
     assert.ok((xf.get('code_verifier') || '').length >= 43, 'a PKCE provider gets a code_verifier of at least 43 characters');
     assert.equal((await checkClient(answer(400, { error: 'invalid_client', error_description: 'Value passed for the client id was invalid.' }), x, x.token, vals, base)).ok, false);
     assert.equal((await checkClient(answer(400, { error: 'invalid_request', error_description: 'Missing required parameter [code_verifier].' }), x, x.token, vals, base)).ok, false, 'a missing verifier proves nothing');
