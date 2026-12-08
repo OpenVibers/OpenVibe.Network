@@ -45,6 +45,18 @@ const answer = (status, body) => async (url, init) => {
     assert.equal((await checkClient(answer(401, { error: 'invalid_client', error_description: 'Client authentication failed' }), kick, kick.token, vals, base)).ok, false);
     assert.equal((await checkClient(answer(400, {}), kick, kick.token, vals, base)).ok, false, 'an empty 400 proves nothing');
 
+    // X requires PKCE: without a verifier it answers "Missing required parameter [code_verifier]" whatever the keys (12-07).
+    // The check sends one, so X's answer is about the keys (invalid_client) or the made-up code (the keys are right).
+    const x = require('../server/auth/providers/presets').BY_ID.get('x');
+    r = await checkClient(answer(400, { error: 'invalid_request', error_description: 'Value passed for the authorization code was invalid.' }), x, x.token, vals, base);
+    assert.equal(r.ok, true, r.message);
+    const xf = new URLSearchParams(String(answer.last.init.body));
+    assert.ok((xf.get('code_verifier') || '').length >= 43, 'a PKCE provider gets a code_verifier of at least 43 characters');
+    assert.equal((await checkClient(answer(400, { error: 'invalid_client', error_description: 'Value passed for the client id was invalid.' }), x, x.token, vals, base)).ok, false);
+    assert.equal((await checkClient(answer(400, { error: 'invalid_request', error_description: 'Missing required parameter [code_verifier].' }), x, x.token, vals, base)).ok, false, 'a missing verifier proves nothing');
+    await checkClient(answer(200, { error: 'bad_verification_code' }), gh, gh.token, vals, base);
+    assert.ok(!new URLSearchParams(String(answer.last.init.body)).has('code_verifier'), 'no verifier for a provider without PKCE');
+
     // an unknown answer is not a pass; no secret or no https endpoint means no check (the reachability answer stands)
     assert.equal((await checkClient(answer(500, {}), google, 'https://oauth2.googleapis.com/token', vals, base)).ok, false);
     assert.equal(await checkClient(answer(200, {}), google, 'https://oauth2.googleapis.com/token', { client_id: 'x' }, base), null);

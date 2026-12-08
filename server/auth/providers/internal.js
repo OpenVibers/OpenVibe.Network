@@ -74,6 +74,9 @@ async function checkClient(fetchImpl, p, tokenEndpoint, values, baseUrl) {
     // A provider whose answer to a made-up code says nothing about the keys (Kick): an app token, which belongs to nobody and is thrown away.
     const appToken = p.keyCheck === 'client_credentials';
     if (appToken) { form.set('grant_type', 'client_credentials'); form.delete('code'); form.delete('redirect_uri'); }
+    // A provider that requires PKCE answers a request without a verifier "Missing required parameter [code_verifier]",
+    // whatever the keys (12-07 X: right keys showed "could not be confirmed"). With one, it judges the keys first.
+    else if (p.pkce) form.set('code_verifier', 'openvibe-setup-check-verifier-not-a-real-one-0000');
     const res = await fetchImpl(tokenEndpoint, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(8000), redirect: 'error' });
     const text = (await res.text().catch(() => '')).slice(0, 2000);
     let j = {};
