@@ -156,7 +156,10 @@ function showTab(id, btn) {
     document.querySelectorAll('#main-tabs .admin-tab-btn').forEach(b => b.classList.remove('active'));
     document.getElementById('sec-' + id)?.classList.add('active');
     btn?.classList.add('active');
-    btn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    centerActiveTab(true);
+    // Again once the phone layout has settled: opened straight from /admin/email the strip was not laid out yet and the
+    // tab stayed off screen (UI note #313, Codex 12-09: Email at x499-577 in a strip of x66-324).
+    setTimeout(() => centerActiveTab(false), 350);
     setTimeout(checkMainTabsOverflow, 180);
     tabLoaders[id]?.();
     _syncAdminUrl();
@@ -167,6 +170,16 @@ function showTab(id, btn) {
    /admin/analytics/openvibelive?last=12h. On load a slug wins; otherwise the
    last-visited location is restored from localStorage. */
 let _applyingRoute = false;
+
+/** Scrolls the tab strip (only the strip, never the page) so the active tab sits in its middle. */
+function centerActiveTab(smooth) {
+    const strip = document.getElementById('main-tabs');
+    const b = strip && strip.querySelector('.admin-tab-btn.active');
+    if (!strip || !b || strip.scrollWidth <= strip.clientWidth) return;
+    const sr = strip.getBoundingClientRect(), br = b.getBoundingClientRect();
+    strip.scrollBy({ left: (br.left + br.width / 2) - (sr.left + sr.width / 2), behavior: smooth ? 'smooth' : 'auto' });
+}
+if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('load', () => centerActiveTab(false));
 
 function _tabButton(id) {
     return [...document.querySelectorAll('#main-tabs .admin-tab-btn')]

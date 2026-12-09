@@ -397,7 +397,7 @@
     </div>
 
     <!-- Service grants (WS-D task 3): what each service principal may do, owner-only and audited -->
-    <div class="section admin-clarity" id="sec-grants">
+    <div class="section admin-clarity admin-cards" id="sec-grants">
         <p class="admin-intro">These permissions let one OpenVibe service call another. Add one only for a required integration; revoke it to stop that access, or grant it again to restore access.</p>
         <p class="muted" style="margin:0 0 10px">What each service may ask other services for. Tokens carry a change within 5 minutes. Every change needs a reason, is audited below and is announced as <code>network.principal_grant.changed</code>. Defaults come from the code.</p>
         <form id="grant-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:12px" onsubmit="event.preventDefault(); submitGrant()">
@@ -418,7 +418,7 @@
     </div>
 
     <!-- Event deliveries (WS-F task 3): OpenVibe.Events' dead-letter queue and replays -->
-    <div class="section admin-clarity" id="sec-eventsops">
+    <div class="section admin-clarity admin-cards" id="sec-eventsops">
         <p class="admin-intro">These are event messages that have not reached a subscribed service. Fix the delivery problem before retrying; replay sends another delivery and cannot be recalled once sent.</p>
         <p class="muted" style="margin:0 0 10px">Deliveries OpenVibe.Events could not make. A dead delivery stopped retrying; replay it once its consumer is fixed. Replays are audited.</p>
         <div class="admin-filter-bar">
