@@ -181,6 +181,22 @@ const ITD = 'itd_01JZ00000000000000000000B1';
     assert.strictEqual(r.status, 502, 'a service that does not answer is a failure, never an empty wallet');
     assert.match(d.error, /did not answer/);
 
+    // Behind the allow-list (production echoes an allowed Origin with credentials before the relay runs), a refusal
+    // keeps that Origin: '*' over it made the browser drop the answer, and the sheet said "could not be reached" (12-09).
+    const echoing = express();
+    echoing.use((req, res, next) => { const o = req.get('origin'); if (o) res.set({ 'Access-Control-Allow-Origin': o, 'Access-Control-Allow-Credentials': 'true' }); next(); });
+    echoing.use('/api/frame', svc.router);
+    const server2 = echoing.listen(0, '127.0.0.1');
+    await new Promise((ok) => server2.once('listening', ok));
+    const base2 = `http://127.0.0.1:${server2.address().port}/api/frame`;
+    r = await fetch(`${base2}/wallet/api/v1/me/wallet`, { headers: { Origin: 'https://openvibe.chat' } });
+    assert.strictEqual(r.status, 401);
+    assert.strictEqual(r.headers.get('access-control-allow-origin'), 'https://openvibe.chat', 'a refusal keeps the echoed Origin');
+    assert.match((await r.json()).error, /sign in/, 'and its words reach the page');
+    r = await fetch(`${base2}/wallet/api/v1/me/wallet`);
+    assert.strictEqual(r.headers.get('access-control-allow-origin'), '*', 'without an Origin: any site may ask');
+    server2.close();
+
     server.close(); inventory.close(); network.close();
     console.log('frame wallet: fixed paths, bearer only, no cache, 8 KB bodies, statuses back, bad ids and foreign paths refused');
     process.exit(0);
