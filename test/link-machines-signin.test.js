@@ -87,6 +87,11 @@ const tokenFor = (id, name) => jwt.sign({ sub: id, id, username: name }, keys.pr
     assert.strictEqual(r.status, 302);
     assert.ok(r.headers.location.startsWith('/auth/login?silent=1'), 'a bad ticket falls through to silent sign-in');
 
+    // /send is the home page's Send card (plan 8.2, 12-09: it fell through to a 404 on openvibe.network).
+    r = await get('/send');
+    assert.strictEqual(r.status, 302);
+    assert.strictEqual(r.headers.location, 'https://openvibe.link/#send', '/send opens the Send card');
+
     // /pair lands on the hub with the intent in the query; other hosts fall through.
     r = await get('/pair');
     assert.strictEqual(r.status, 302);
