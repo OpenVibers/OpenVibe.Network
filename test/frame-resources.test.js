@@ -24,7 +24,7 @@ const AUTH = 'Bearer tok_abcdefghijklmnopqrstuvwxyz';
             { id: 'openrouter', status: 'failed' }, { provider: 'Bad Provider!' },
         ] });
         if (u.pathname === '/api/v1/me/key-apps') return reply(200, { apps: [{ subject: 'usr_x', service: 'actor', provider: 'anthropic' }, { service: 'actor', provider: '<x>' }, { service: 'codes', provider: '*' }, { service: 'actor', provider: 'openrouter' }] });
-        if (u.pathname === '/api/v1/me/wallet') return billingUp ? reply(200, { balances: { balance: { amount: '1234', scale: 2, currency: 'USD', purpose: 'For the AI API, the Exchange and pro products' } } }) : reply(503, {});
+        if (u.pathname === '/api/v1/me/wallet') return billingUp ? reply(200, { balances: { vibes: { label: 'Vibes', amount: '484', currency: 'vibes-bits', scale: 2 }, balance: { amount: '1234', scale: 9, currency: 'USD', purpose: 'Real money for AI and paid features.' } } }) : reply(503, {});
         return reply(404, {});
     };
     const svcUrl = (name, fallback) => ({ ai: 'http://ai.test', billing: 'http://billing.test' }[name] || fallback);
@@ -45,7 +45,8 @@ const AUTH = 'Bearer tok_abcdefghijklmnopqrstuvwxyz';
     assert.deepStrictEqual(got.body.keys, [{ provider: 'anthropic', status: 'ok', checked_at: '2026-11-17T03:00:00Z' }, { provider: 'openrouter', status: 'failed', checked_at: null }], 'names and states only');
     assert.ok(!JSON.stringify(got.body).includes('secret') && !JSON.stringify(got.body).includes('AbCd') && !JSON.stringify(got.body).includes('work account'), 'no key, hint or account name');
     assert.deepStrictEqual(got.body.key_apps, [{ service: 'actor', providers: ['anthropic', 'openrouter'] }, { service: 'codes', providers: ['*'] }], 'one row per service, as AI\'s rows group');
-    assert.deepStrictEqual(got.body.balance, { amount: '1234', scale: 2, currency: 'USD', purpose: 'For the AI API, the Exchange and pro products' });
+    // D13 (12-09): what pays past the free AI is the person's Vibes (Billing #409), never the separate Balance.
+    assert.deepStrictEqual(got.body.balance, { amount: '484', scale: 2, currency: 'vibes', purpose: 'Your Vibes pay for AI past the free allowance, by the cent (1.00 Vibes is $1).' });
     assert.deepStrictEqual(got.body.partial, []);
     // The road, in the one order (openvibe-sdk/agents/roads): 38,000 left covers an agent turn, so the free AI takes it.
     assert.deepStrictEqual([got.body.road.agent.road, got.body.road.agent.need, got.body.road.chat.road], ['free', 12000, 'free']);
