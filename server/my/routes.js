@@ -35,6 +35,9 @@ const PAGE = path.join(__dirname, '..', '..', 'public', 'my.html');
 const MEMORY_PAGE = 'https://openvibe.codes/memory';
 // The hub's public, indexable pages (index, follow), the only ones in openvibe.my/sitemap.xml.
 const PUBLIC_PAGES = ['/inventory'];
+// The same robots.txt every OpenVibe site writes (openvibe-shared seo: its content signals and the crawlers it names,
+// all allowed), naming openvibe.my's own sitemap.
+const MY_ROBOTS = require('openvibe-shared/seo').robotsTxt({ sitemaps: [`https://${MY_HOST}/sitemap.xml`] });
 
 /** The request's host, lowercased, without the port. */
 function hostOf(req) {
@@ -229,8 +232,7 @@ async function createMyRoutes({ db, config = require('../config'), sso, pagePath
         // openvibe.my's own robots.txt and sitemap (12-09, Search Console: it answered Network's, so My had none). Every
         // bot may crawl; the sitemap lists only the hub's public, indexable pages, never a person's own (noindex) ones.
         if (p === '/robots.txt') {
-            return res.type('text/plain').set('Cache-Control', 'public, max-age=3600')
-                .send(`User-agent: *\nAllow: /\n\nSitemap: https://${MY_HOST}/sitemap.xml\n`);
+            return res.type('text/plain').set('Cache-Control', 'public, max-age=3600').send(MY_ROBOTS);
         }
         if (p === '/sitemap.xml') {
             const urls = PUBLIC_PAGES.map((u) => `  <url><loc>https://${MY_HOST}${u}</loc></url>`).join('\n');

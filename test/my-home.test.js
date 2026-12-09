@@ -93,6 +93,8 @@ const MY = 'openvibe.my';
             assert.strictEqual(robots.status, 200);
             assert.match(robots.body, /User-agent: \*\nAllow: \//);
             assert.match(robots.body, /Sitemap: https:\/\/openvibe\.my\/sitemap\.xml/, 'it names its own sitemap');
+            assert.match(robots.body, /Content-Signal:/, "Network's content signals and crawler rules stay");
+            assert.ok(!/openvibe\.network\/sitemap/.test(robots.body), "and not Network's sitemap");
             const map = await get('/sitemap.xml', 'openvibe.my');
             assert.strictEqual(map.status, 200);
             assert.match(String(map.headers['content-type']), /xml/);
