@@ -40,7 +40,9 @@ function hubHtml() {
         .replace('<body>', () => '<body class="link-hub">')
         .replace(/<title>[^<]*<\/title>/, () => '<title>Your machines - OpenVibe Link</title>')
         .replace('<h1 id="user-name">Loading...</h1>', () => '<p class="me-name" id="user-name">Loading...</p>')
-        .replace(/<h3>(<span class="icon"><i class="fa-solid fa-laptop"><\/i><\/span> Your machines)<\/h3>/, (m, inner) => `<h1 class="mc-title">${inner}</h1>`);
+        .replace(/<h3>(<span class="icon"><i class="fa-solid fa-laptop"><\/i><\/span> Your machines)<\/h3>/, (m, inner) => `<h1 class="mc-title">${inner}</h1>`)
+        // The Link tool strip above the machines (plan 8.4): the same row as the home page's, this page marked.
+        .replace(/(<div class="card">\s*<div class="mc-top">)/, (m) => `${require('./strip').linkStrip('machines')}\n${m}`);
     hubCache = { mtimeMs, html };
     return html;
 }

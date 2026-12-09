@@ -180,6 +180,7 @@ ${CSS}
 <body>
 <div id="navbar-mount"></div>
 <main class="np" id="main">
+${require('./strip').linkStrip('home')}
 <header class="np-head">
 <h1>Your machines, connected</h1>
 <p class="np-lede">Link runs on your computer, server or phone. Your agents use it only as far as you allow, and you choose what, if anything, it offers the network.</p>
