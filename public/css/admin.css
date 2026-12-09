@@ -798,3 +798,12 @@ html[data-ov-motion="off"] .bc-icons [role="radio"] { transition: none; }
 .setup-more[open]>summary::before{transform:rotate(45deg)}
 .setup-more>summary:hover{color:var(--text-secondary)}
 html[data-ov-motion="off"] .setup-more>summary::before{transition:none}
+
+/* Phone fixes from the admin review (12-09). A card's cells wrap whatever their inline width or nowrap said (the
+   deliveries' reason was a 320 px nowrap line, UI note #312); the grant form stacks its fields instead of lining them up
+   at the bottom of uneven help texts, which left 130 px of blank above Capability (UI note #309). */
+@media(max-width:700px){
+    .admin-cards .admin-table td{white-space:normal!important;max-width:none!important;text-overflow:clip!important}
+    #grant-form{flex-direction:column;align-items:stretch!important}
+    #grant-form label,#grant-form .admin-field,#grant-form input{width:100%!important;max-width:100%;box-sizing:border-box}
+}

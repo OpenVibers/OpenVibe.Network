@@ -21,6 +21,16 @@ assert.ok(css.includes('.admin-cards .admin-table td.admin-cell-check'), 'a row 
 assert.ok(/\.admin-cards \.admin-table td\.admin-cell-check input\[type=checkbox\]\{width:24px!important/.test(css), 'the checkbox is a 24 px box');
 assert.ok(css.includes('.admin-cards .admin-table td.admin-cell-title{order:-1}'), 'the title comes first in the card');
 assert.ok(/function adminTableCards\(root\)/.test(core), 'the helper marks the cells');
+// The admin review of 12-09 (UI notes #307 #309 #312 #313): Grants and Event deliveries are card tables too, a card's
+// cells wrap whatever their inline nowrap said, the grant form stacks on a phone, the active tab is centred again once
+// the phone layout settles, and the Rundown pictures are rows that wrap (no five-column table).
+assert.ok(html.includes('class="section admin-clarity admin-cards" id="sec-grants"') && html.includes('class="section admin-clarity admin-cards" id="sec-eventsops"'), 'grants and deliveries are card sections');
+assert.ok(/adminTableCards\(document\.getElementById\('grants-content'\)\)/.test(moderation) && /adminTableCards\(c\);\n\s*\} catch \(err\) \{\n\s*c\.innerHTML = `<p class="muted">Deliveries/.test(moderation), 'both mark their cells');
+assert.ok(/\.admin-cards \.admin-table td\{white-space:normal!important;max-width:none!important/.test(css), 'card cells wrap');
+assert.ok(/#grant-form\{flex-direction:column;align-items:stretch!important\}/.test(css), 'the grant form stacks on a phone');
+assert.ok(/function centerActiveTab\(smooth\)/.test(core) && /setTimeout\(\(\) => centerActiveTab\(false\), 350\)/.test(core), 'the active tab is centred once the layout settles');
+const ai = read('public/js/admin/ai.js');
+assert.ok(!/<th style="text-align:left">Picture<\/th>/.test(ai) && /<ul aria-label="Episode pictures"/.test(ai), 'the pictures are rows, not a wide table');
 assert.ok(/td\.dataset\.label = heads\[i\]/.test(core) || /if \(!td\.dataset\.label && heads\[i\]\) td\.dataset\.label = heads\[i\]/.test(core), 'the label comes from the table header');
 assert.ok(core.includes("td.classList.add('admin-cell-title')") && core.includes("td.classList.add('admin-cell-check')"), 'the title and the checkbox cell are marked');
 for (const sec of ['users', 'bans', 'storage', 'email', 'audit', 'modlog']) {
