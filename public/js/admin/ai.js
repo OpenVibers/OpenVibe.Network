@@ -1249,6 +1249,8 @@ function paiFillCards(group, list, empty, sectionTitle) {
     const showGroups = groups.size > 1;
     const single = list.length === 1;
     box.innerHTML = [...groups.entries()].map(([name, items]) => (showGroups ? '<h4 class="pai-group">' + esc(name) + '</h4>' : '') + items.map((n) => paiCard(n, { hideTitle: single && (n.schema && n.schema.title) === sectionTitle })).join('')).join('');
+    // What each card showed when drawn: a setting never saved and not touched since is not sent (paiChanged's drawn).
+    for (const c of box.querySelectorAll('[data-pai-card]')) { try { const r = paiCollect(c); if (r && !r.error) c.__paiDrawn = r.values; } catch (e) { /* drawn without a snapshot: compared as before */ } }
 }
 
 /** A field folds under Advanced settings when its schema says x-advanced, or when it is raw JSON (an object with no
@@ -1487,9 +1489,11 @@ function paiCollect(card) {
  * unticked box (false), an empty nullable (null), an empty text (''). Those are not changes (12-09, Codex: saving only
  * "List every model by name" also sent the untouched Charge Credits switches, which asked for a money confirmation
  * and the owner's step-up). Compared with the schema's default where it has one. An object drawn as a form keeps the
- * members it did not draw.
+ * members it did not draw. A setting never saved that still reads what the card showed when it was drawn (drawn) is
+ * not a change either (12-09, Codex: the GPU card's money box showed $0 for a never-set allowance, so saving only the
+ * margin asked to confirm "Storage and network allowance per hour ($0)").
  */
-function paiChanged(values, saved, props) {
+function paiChanged(values, saved, props, drawn = null) {
     const changed = {};
     const blank = (v) => v === false || v === null || v === '' || (Array.isArray(v) && !v.length) || (v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
     for (const [key, value] of Object.entries(values)) {
@@ -1498,6 +1502,7 @@ function paiChanged(values, saved, props) {
         if (before === undefined) {
             const p = props[key] || {};
             if ('default' in p ? JSON.stringify(next) === JSON.stringify(p.default) : blank(next)) continue;
+            if (drawn && Object.prototype.hasOwnProperty.call(drawn, key) && JSON.stringify(drawn[key]) === JSON.stringify(value)) continue;
         }
         if (JSON.stringify(next) !== JSON.stringify(before)) changed[key] = next;
     }
@@ -1508,7 +1513,7 @@ async function paiSaveCard(card, n) {
     const collected = paiCollect(card);
     if (collected.error) return toast(collected.error, 'error');
     const props = (n.schema && n.schema.properties) || {};
-    const changed = paiChanged(collected.values, n.values || {}, props);
+    const changed = paiChanged(collected.values, n.values || {}, props, card.__paiDrawn || null);
     if (!Object.keys(changed).length) return toast('Nothing to save', 'info');
     const danger = Object.keys(changed).filter((key) => props[key] && props[key]['x-danger']);
     if (danger.length) {

@@ -36,4 +36,12 @@ assert.deepStrictEqual(JSON.parse(JSON.stringify(paiChanged({ credits: false }, 
 assert.deepStrictEqual(JSON.parse(JSON.stringify(paiChanged({ strategy: 'cheapest' }, {}, props))), { strategy: 'cheapest' });
 // An object form keeps the members it did not draw.
 assert.deepStrictEqual(JSON.parse(JSON.stringify(paiChanged({ limits: { a: 2 } }, { limits: { a: 1, b: 3 } }, {}))), { limits: { a: 2, b: 3 } });
+// 12-09, Codex: the GPU card drew a never-set money allowance as 0; saving only the margin asked to confirm "$0".
+// What the card showed when drawn, still showing, is not a change; the margin is; a real edit of the allowance is.
+const gpuProps = { extra_hourly_nano: { type: 'integer', 'x-danger': true }, markup_percent: { type: 'integer' } };
+const drawn = { extra_hourly_nano: 0, markup_percent: 0 };
+assert.deepStrictEqual(JSON.parse(JSON.stringify(paiChanged({ extra_hourly_nano: 0, markup_percent: 5 }, {}, gpuProps, drawn))), { markup_percent: 5 }, 'only the margin');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(paiChanged({ extra_hourly_nano: 2000000, markup_percent: 5 }, {}, gpuProps, drawn))), { extra_hourly_nano: 2000000, markup_percent: 5 }, 'an edited allowance is a change');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(paiChanged({ extra_hourly_nano: 0 }, { extra_hourly_nano: 7 }, gpuProps, drawn))), { extra_hourly_nano: 0 }, 'a saved value compares with what was saved');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(paiChanged({ extra_hourly_nano: 0, markup_percent: 5 }, {}, gpuProps))), { extra_hourly_nano: 0, markup_percent: 5 }, 'without a snapshot, as before');
 console.log('admin-ai-save-changes: an untouched default is not a change; a real change is');
