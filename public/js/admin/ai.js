@@ -1421,6 +1421,9 @@ function paiReadControl(control, label) {
     const type = control.dataset.type;
     if (type === 'boolean') return { value: control.checked };
     if (control.dataset.nullable === '1' && control.value === '') return { value: null };
+    // A number left empty is unset, not an error (12-08: a blank Top-up fee or a blank "How fast results change the
+    // order" refused every Save of its card, so the credits testers list could never be saved). It stays as it is.
+    if ((type === 'integer' || type === 'number' || type === 'nano_usd') && String(control.value).trim() === '') return { unset: true };
     if (type === 'nano_usd') {
         const parsed = paiParseUsd(control.value);
         return parsed.error ? { error: label + ': ' + parsed.error } : { value: parsed.nano };
@@ -1459,6 +1462,7 @@ function paiCollect(card) {
                 const child = control.dataset.key.slice(key.length + 1);
                 const read = paiReadControl(control, label.trim() + ' · ' + child);
                 if (read.error) return { error: read.error };
+                if (read.unset) continue;
                 out[child] = read.value;
             }
             values[key] = out;
@@ -1472,6 +1476,7 @@ function paiCollect(card) {
         if (!control) continue;
         const read = paiReadControl(control, label.trim());
         if (read.error) return { error: read.error };
+        if (read.unset) continue;
         values[key] = read.value;
     }
     return { values };
