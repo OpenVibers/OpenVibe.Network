@@ -1482,18 +1482,34 @@ function paiCollect(card) {
     return { values };
 }
 
+/**
+ * The settings a Save really changes. A setting never saved reads as missing, while its control shows the default: an
+ * unticked box (false), an empty nullable (null), an empty text (''). Those are not changes (12-09, Codex: saving only
+ * "List every model by name" also sent the untouched Charge Credits switches, which asked for a money confirmation
+ * and the owner's step-up). Compared with the schema's default where it has one. An object drawn as a form keeps the
+ * members it did not draw.
+ */
+function paiChanged(values, saved, props) {
+    const changed = {};
+    const blank = (v) => v === false || v === null || v === '' || (Array.isArray(v) && !v.length) || (v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
+    for (const [key, value] of Object.entries(values)) {
+        const before = saved[key];
+        const next = value && typeof value === 'object' && !Array.isArray(value) && before && typeof before === 'object' && !Array.isArray(before) ? { ...before, ...value } : value;
+        if (before === undefined) {
+            const p = props[key] || {};
+            if ('default' in p ? JSON.stringify(next) === JSON.stringify(p.default) : blank(next)) continue;
+        }
+        if (JSON.stringify(next) !== JSON.stringify(before)) changed[key] = next;
+    }
+    return changed;
+}
+
 async function paiSaveCard(card, n) {
     const collected = paiCollect(card);
     if (collected.error) return toast(collected.error, 'error');
-    const changed = {};
-    for (const [key, value] of Object.entries(collected.values)) {
-        const before = n.values ? n.values[key] : undefined;
-        // An object drawn as a form keeps the members it did not draw.
-        const next = value && typeof value === 'object' && !Array.isArray(value) && before && typeof before === 'object' && !Array.isArray(before) ? { ...before, ...value } : value;
-        if (JSON.stringify(next) !== JSON.stringify(before)) changed[key] = next;
-    }
-    if (!Object.keys(changed).length) return toast('Nothing to save', 'info');
     const props = (n.schema && n.schema.properties) || {};
+    const changed = paiChanged(collected.values, n.values || {}, props);
+    if (!Object.keys(changed).length) return toast('Nothing to save', 'info');
     const danger = Object.keys(changed).filter((key) => props[key] && props[key]['x-danger']);
     if (danger.length) {
         const lines = danger.map((key) => (props[key].title || paiHumanize(key)) + ': ' + (props[key].description || 'This takes effect at once.') + ' It will be ' + (typeof changed[key] === 'boolean' ? (changed[key] ? 'on' : 'off') : (props[key]['x-unit'] === 'nano_usd' ? '$' + paiUsd(changed[key]) : JSON.stringify(changed[key]))) + '.');
