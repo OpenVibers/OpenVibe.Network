@@ -63,6 +63,11 @@ const tokenFor = (id, name) => jwt.sign({ sub: id, id, username: name }, keys.pr
     assert.ok(r.body.includes('<title>Your machines - OpenVibe Link</title>'), 'titled for Link');
     assert.strictEqual((r.body.match(/<h1[\s>]/g) || []).length, 1, 'one h1');
     assert.ok(/<h1 class="mc-title">[^]*?Your machines<\/h1>/.test(r.body), 'and it is the machines heading');
+    // The Link tool strip (plan 8.4, 12-09): the same row of tools as the home page, this page marked, above the machines.
+    assert.ok(/<nav class="lk-strip" aria-label="Link tools">/.test(r.body), 'the hub has the Link tool strip');
+    assert.ok(/<a class="lk-strip-a is-on" href="\/machines"[^>]*aria-current="page">/.test(r.body), 'with Your machines marked');
+    assert.ok(r.body.indexOf('class="lk-strip"') < r.body.indexOf('class="mc-top"'), 'above the machines');
+    for (const href of ['/pair', '/#send', '/#browsing', '/#install']) assert.ok(r.body.includes(`href="${href}"`), `the strip links ${href}`);
     const spareRow = await db.prepare('SELECT used FROM handoff_tickets WHERE ticket_hash = ?').get(hashTicket(spare));
     assert.strictEqual(spareRow.used, 0, 'no silent account switch: the ticket stays unused');
 
