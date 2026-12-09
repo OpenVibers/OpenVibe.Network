@@ -325,6 +325,12 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
         assert.match(css, /@media \(max-width: 899px\) \{ \.w-cards, \.w-cards\.is-one \{ grid-template-columns: minmax\(0, 1fr\); \}/, 'they stack on a phone');
         assert.match(css, /\.w-cards\.is-one \{ grid-template-columns: minmax\(0, 2fr\) minmax\(0, 1fr\); \}/, 'one currency: Vibes wide, OpenCoins beside it');
         assert.match(pageJs, /document\.querySelector\('\.w-card--balance'\)\.hidden = one;/, 'no Balance card while Balance is not open');
+        // From the first paint, before page.js reads the settings (12-09, UI note #286: the Balance card, Add money, Move to
+        // a project, the Balance filter and Your projects flashed while the wallet loaded).
+        assert.match(walletHtml, /<section class="w-card w-card--balance" aria-labelledby="w-balance-h" hidden>/, 'the Balance card starts hidden');
+        assert.match(walletHtml, /<section class="w-sec" id="w-projects-sec" aria-labelledby="w-projects-h" hidden>/, 'Your projects starts hidden');
+        assert.match(walletHtml, /data-filter="balance" aria-pressed="false" hidden>Balance</, 'the Balance filter starts hidden');
+        assert.match(walletHtml, /<div class="w-cards is-one" id="w-cards">/, 'the cards start in their one-currency layout');
         assert.match(pageJs, /M\.vibesAt\(vibesCount\(\), scale\(\)\)/, 'Vibes at their scale');
         assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'wallet', 'sheets.js'), 'utf8'), /M\.vibesAt\(p\.bits, ctx && ctx\.scale\)/, 'packs at their scale');
         assert.match(css, /min-height: 44px/, 'tap targets reach 44 px');

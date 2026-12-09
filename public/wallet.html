@@ -37,8 +37,10 @@
 
     <p class="w-banner" id="w-banner" role="status" aria-live="polite" hidden></p>
 
-    <div class="w-cards" id="w-cards">
-        <section class="w-card w-card--balance" aria-labelledby="w-balance-h">
+    <div class="w-cards is-one" id="w-cards">
+        <!-- Vibes are the Balance (D13): the Balance card, its activity filter and the projects list start hidden, so a first
+             paint never shows them before page.js reads the settings (12-09, UI note #286: they flashed). -->
+        <section class="w-card w-card--balance" aria-labelledby="w-balance-h" hidden>
             <div class="w-card-top">
                 <h2 id="w-balance-h">Balance</h2>
                 <span class="w-mark w-mark--balance" aria-hidden="true">$</span>
@@ -90,7 +92,7 @@
         </section>
     </div>
 
-    <section class="w-sec" id="w-projects-sec" aria-labelledby="w-projects-h">
+    <section class="w-sec" id="w-projects-sec" aria-labelledby="w-projects-h" hidden>
         <div class="w-sec-head">
             <div>
                 <h2 id="w-projects-h">Your projects</h2>
@@ -109,7 +111,7 @@
             </div>
             <div class="w-chips" role="group" aria-label="Filter activity">
                 <button type="button" class="w-chip" data-filter="all" aria-pressed="true">All</button>
-                <button type="button" class="w-chip" data-filter="balance" aria-pressed="false">Balance</button>
+                <button type="button" class="w-chip" data-filter="balance" aria-pressed="false" hidden>Balance</button>
                 <button type="button" class="w-chip" data-filter="vibes" aria-pressed="false">Vibes</button>
             </div>
         </div>
