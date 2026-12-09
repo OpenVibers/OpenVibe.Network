@@ -91,7 +91,11 @@ function routes(requireAuth) {
         const db = req.app.locals.db;
         const u = await db.prepare('SELECT email, email_verified, email_verified_at, email_bounced_at, email_bounce_reason FROM users WHERE id = ?').get(req.user.id) || {};
         const recent = (await db.prepare("SELECT MAX(created_at) AS t FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-3 minutes')").get(req.user.id))?.t || null;
+        // No main address, but addresses on the Email addresses card (account_emails): the page names them instead of
+        // saying the account has none (12-09, UI note #284).
+        const addresses = u.email ? [] : await db.prepare('SELECT email, verified FROM account_emails WHERE user_id = ? ORDER BY is_primary DESC, verified DESC, id ASC LIMIT 5').all(req.user.id).catch(() => []);
         res.json({
+            addresses: addresses.map((a) => ({ email: a.email, verified: !!a.verified })),
             ok: true,
             email: u.email || null,
             verified: !!u.email_verified,
