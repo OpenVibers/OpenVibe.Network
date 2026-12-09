@@ -11,7 +11,8 @@ const mod = read('public/js/admin/moderation.js');
 assert.ok(/const owner = !!\(typeof currentUser !== 'undefined' && currentUser && currentUser\.is_owner\);/.test(mod), 'the owner is known on the page');
 assert.ok(/<li class="ban-card">/.test(mod) && /data-ov-user="\$\{esc\(u\)\}"/.test(mod), 'each ban is a card with a name that opens the person\'s card');
 assert.ok(/No reason was written\./.test(mod), 'a ban without a reason says so');
-assert.ok(/\$\{owner\s*\?\s*`<button[^`]*unbanStreamer/.test(mod) && /Only the owner can lift it/.test(mod), 'only the owner gets the button');
+// 12-09 (UI note #308): the owner's button lifts that ban by its id (liftBan), or by the account on an older Live.
+assert.ok(/\$\{owner\s*\?\s*\(?[\s\S]{0,80}`<button[^`]*(?:liftBan|unbanStreamer)/.test(mod) && /Only the owner can lift it/.test(mod), 'only the owner gets the button');
 
 const core = read('public/js/admin/core.js');
 assert.ok(/function adminSwitches\(\)/.test(core) && /c\.setAttribute\('role', 'switch'\)/.test(core) && /c\.closest\('table, \[data-ov-native\]'\)/.test(core), 'a lone checkbox becomes the switch; a table\'s stays a checkbox');
