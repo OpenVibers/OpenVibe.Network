@@ -33,6 +33,8 @@ const HUB_PATHS = new Set(require('../not-found').ACCOUNT_HUB_PATHS.filter((p) =
 const BOT_RE = /bot|crawl|spider|slurp|archiver|headless|preview|facebookexternalhit|embedly|gptbot|chatgpt-user|oai-searchbot|claude|anthropic|perplexity|ccbot|google-extended|applebot|amazonbot|meta-external|bytespider|youbot|cohere-ai|diffbot|yandex|baiduspider|petalbot|ahrefs|semrush/i;
 const PAGE = path.join(__dirname, '..', '..', 'public', 'my.html');
 const MEMORY_PAGE = 'https://openvibe.codes/memory';
+// The hub's public, indexable pages (index, follow), the only ones in openvibe.my/sitemap.xml.
+const PUBLIC_PAGES = ['/inventory'];
 
 /** The request's host, lowercased, without the port. */
 function hostOf(req) {
@@ -224,6 +226,17 @@ async function createMyRoutes({ db, config = require('../config'), sso, pagePath
             return res.redirect(302, `https://openvibe.network${req.originalUrl}`);
         }
         if (p === '/' || HUB_PATHS.has(p)) return serveApp(req, res);
+        // openvibe.my's own robots.txt and sitemap (12-09, Search Console: it answered Network's, so My had none). Every
+        // bot may crawl; the sitemap lists only the hub's public, indexable pages, never a person's own (noindex) ones.
+        if (p === '/robots.txt') {
+            return res.type('text/plain').set('Cache-Control', 'public, max-age=3600')
+                .send(`User-agent: *\nAllow: /\n\nSitemap: https://${MY_HOST}/sitemap.xml\n`);
+        }
+        if (p === '/sitemap.xml') {
+            const urls = PUBLIC_PAGES.map((u) => `  <url><loc>https://${MY_HOST}${u}</loc></url>`).join('\n');
+            return res.type('application/xml').set('Cache-Control', 'public, max-age=3600')
+                .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);
+        }
         return next();
     }
 
