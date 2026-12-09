@@ -9,7 +9,7 @@
  *     allowance: { tier, unlimited, tokens, used, left, resets_at } | null       OpenVibe.AI's free tier today
  *     keys:      [{ provider, status, checked_at }]                               their own keys (names and states only)
  *     key_apps:  [{ service, providers }]                                          which services may use those keys
- *     balance:   { amount, scale, currency, purpose } | null                       Billing's Balance (USD, for AI)
+ *     balance:   { amount, scale, currency: 'vibes', purpose } | null              your Vibes (D13: they pay for AI)
  *     road:      { agent, chat, code }                                              what takes the next turn in each mode
  *     harnesses: [{ agent, name, machines, signed_in, windows: [{ name, pct, resets_at }] }]
  *                                                                                  the coding agents on their computers
@@ -96,8 +96,11 @@ function createResources({ svcUrl = (n, f) => f, fetchImpl = globalThis.fetch, c
             partial,
         };
         body.harnesses = harnessesOf(machines.status === 'fulfilled' ? machines.value : []);
-        const b = wallet.status === 'fulfilled' && wallet.value && wallet.value.balances && wallet.value.balances.balance;
-        if (b) body.balance = { amount: clip(b.amount, 30), scale: num(b.scale) || 0, currency: clip(b.currency, 8) || 'USD', purpose: clip(b.purpose, 200) || null };
+        // D13 (12-09): Vibes are the Balance (Billing #409 holds AI from your Vibes), so "what pays past the free AI" is your
+        // Vibes: Billing's vibes entry, at its scale (2 from 12-11: 1.00 Vibes is $1). `balance` keeps its name for the
+        // Shared builds already out, which draw it as dollars, the same value at par.
+        const v = wallet.status === 'fulfilled' && wallet.value && wallet.value.balances && wallet.value.balances.vibes;
+        if (v) body.balance = { amount: clip(v.amount, 30), scale: num(v.scale) || 0, currency: 'vibes', purpose: 'Your Vibes pay for AI past the free allowance, by the cent (1.00 Vibes is $1).' };
         // What takes the next turn, in the one order (openvibe-sdk/agents/roads): a key counts for the services AI says may
         // use it; a computer counts when it is online and may run something.
         const facts = {
