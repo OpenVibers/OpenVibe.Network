@@ -911,6 +911,9 @@ const DEFAULT_GRANTS = [
     ['exchange', 'bench.round.create', 'openvibe.bench', []],
     ['exchange', 'bench.judgement.cast', 'openvibe.bench', []],
     ['exchange', 'bench.board.read', 'openvibe.bench', []],
+    // Codes publishes a finished benchmark task's scores to Bench (Compare's /api/v1/runs) as a verified run
+    // (Codes server/domain/bench-publisher.js asks for audience openvibe.bench, scope bench.run.publish; plan 7.10).
+    ['codes', 'bench.run.publish', 'openvibe.bench', []],
     // The evaluation loop (compare-arena-ecosystem.md, Contracts 0.422.0): Codes records its races (tests, then the merge)
     // and Run records the Arena's race plays as bench.match@1 at Bench's POST /api/v1/matches.
     ...['codes', 'run'].map((svc) => [svc, 'bench.judgement.cast', 'openvibe.bench', []]),
