@@ -137,21 +137,49 @@ async function loadBans() {
         // Each ban is a card (the owner, 11-13: on a phone the table scrolled who and why out of sight): who, as a name
         // that opens their card; the reason; who banned them and when; how long; and, for the owner, lifting it.
         const when = (t) => (t ? `${timeAgo(t)}` : '');
-        const nameTag = (u, id) => u
-            ? `<a class="ban-who" href="https://openvibe.network/@${encodeURIComponent(u)}" data-ov-user="${esc(u)}">@${esc(u)}</a>`
-            : `<span class="ban-who muted">user ${esc(String(id))}</span>`;
-        c.innerHTML = `<p class="muted ban-count">${bans.length === 1 ? '1 person is' : `${bans.length} people are`} banned across the site.</p>
+        const nameTag = (u) => `<a class="ban-who" href="https://openvibe.network/@${encodeURIComponent(u)}" data-ov-user="${esc(u)}">@${esc(u)}</a>`;
+        // Who a ban is on, in words (UI note #308, Codex 12-09: 15 of 28 read "user null"): an account by its name, a
+        // network address by its last part only, a guest, or an account since deleted. Live answers kind and
+        // address_hint; an older Live answers banned_username, and its raw address is never shown.
+        const kindOf = (b) => b.kind || (b.user_id ? 'account' : b.anon_id ? 'guest' : b.ip_address ? 'address' : 'deleted');
+        const who = (b) => {
+            const u = b.username || b.banned_username;
+            if (u) return nameTag(u);
+            const k = kindOf(b);
+            if (k === 'address') return `<span class="ban-who">A network address${b.address_hint ? ` ending ${esc(String(b.address_hint).replace(/^…:?/, ''))}` : ''}</span>`;
+            if (k === 'guest') return '<span class="ban-who">A guest (not signed in)</span>';
+            if (k === 'deleted') return '<span class="ban-who muted">An account since deleted</span>';
+            return `<span class="ban-who muted">Account ${esc(String(b.user_id))}</span>`;
+        };
+        const channelOf = (b) => (b.scope === 'channel' || b.stream_id)
+            ? `<span class="ban-where">On ${b.channel_username ? nameTag(b.channel_username) + '\'s channel' : 'one channel'}${b.stream_title ? ` · ${esc(b.stream_title)}` : ''}</span>`
+            : '<span class="ban-where">Across the site</span>';
+        const siteWide = bans.filter((b) => !(b.scope === 'channel' || b.stream_id)).length;
+        const onChannels = bans.length - siteWide;
+        c.innerHTML = `<p class="muted ban-count">${siteWide === 1 ? '1 ban' : `${siteWide} bans`} across the site${onChannels ? `, ${onChannels === 1 ? '1' : onChannels} on single channels` : ''}.</p>
             <ul class="ban-list">${bans.map((b) => `
                 <li class="ban-card">
-                    <div class="ban-top">${nameTag(b.username, b.user_id)}<span class="ban-len ${b.expires_at ? '' : 'is-perm'}">${b.expires_at ? `until ${esc(new Date(b.expires_at).toLocaleDateString())}` : 'Permanent'}</span></div>
+                    <div class="ban-top">${who(b)}<span class="ban-len ${b.expires_at ? '' : 'is-perm'}">${b.expires_at ? `until ${esc(new Date(b.expires_at).toLocaleDateString())}` : 'Permanent'}</span></div>
+                    <div class="ban-meta muted">${channelOf(b)}</div>
                     <p class="ban-reason">${b.reason ? esc(b.reason) : '<span class="muted">No reason was written.</span>'}</p>
                     <div class="ban-meta muted">Banned ${b.banned_by_username ? `by ${nameTag(b.banned_by_username)}` : ''} ${esc(when(b.created_at))}</div>
                     <div class="ban-act">${owner
-                        ? `<button class="btn btn-sm btn-outline" onclick="unbanStreamer('${esc(String(b.user_id))}')"><i class="fa-solid fa-user-check"></i> Allow access again</button>`
+                        ? (b.id != null
+                            ? `<button class="btn btn-sm btn-outline" onclick="liftBan('${esc(String(b.id))}')"><i class="fa-solid fa-user-check"></i> Allow access again</button>`
+                            : `<button class="btn btn-sm btn-outline" onclick="unbanStreamer('${esc(String(b.user_id))}')"><i class="fa-solid fa-user-check"></i> Allow access again</button>`)
                         : '<span class="muted ban-owner" title="Only the owner can lift a site-wide ban">Only the owner can lift it</span>'}</div>
                 </li>`).join('')}</ul>`;
         if (window.OVUser && typeof window.OVUser.bind === 'function') { try { window.OVUser.bind(c); } catch (e) { /* the card is optional */ } }
     } catch (e) { c.innerHTML = `<p class="muted">Error: ${esc(e.message)}</p>`; }
+}
+
+/** Lifts one ban by its id (Live DELETE /api/mod/ban/:id; a site-wide one by the owner): an address or a guest has no account to unban. */
+async function liftBan(banId) {
+    try {
+        await api(`/api/admin/streamer-mod/ban/${encodeURIComponent(banId)}`, { method: 'DELETE' });
+        toast('Ban lifted', 'success');
+        loadBans();
+    } catch (e) { toast(e.message, 'error'); }
 }
 
 async function unbanStreamer(userId) {
