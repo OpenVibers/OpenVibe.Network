@@ -351,6 +351,21 @@
         }
     }
 
+    async function paintMember() {
+        const amount = $('w-member-amount');
+        const line = $('w-member-line');
+        if (!amount) return;
+        try {
+            const out = await W.api('/api/wallet/membership');
+            const m = out && out.membership;
+            if (m) {
+                amount.textContent = m.plan === 'pro' ? 'Pro' : 'Plus';
+                line.textContent = `${m.status === 'cancelled' ? 'Ends' : 'Renews'} ${new Date(m.period_end).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+                $('w-member-open').textContent = 'Manage';
+            }
+        } catch { /* the card keeps its offer */ }
+    }
+
     function openVibes() {
         const rates = DATA && DATA.rates ? DATA.rates : null;
         const personal = DATA && DATA.balance && DATA.balance.personal;
@@ -409,6 +424,10 @@
             openTransfer(null);
         });
         $('w-get-vibes').addEventListener('click', openVibes);
+        // Membership (12-08): the card says the plan; the sheet joins, switches or stops renewing.
+        const memberBtn = $('w-member-open');
+        if (memberBtn && window.OVWalletMembership) memberBtn.addEventListener('click', () => window.OVWalletMembership.open({ onDone: () => { load(); paintMember(); }, onGetVibes: openVibes }));
+        paintMember();
     }
 
     (async function start() {

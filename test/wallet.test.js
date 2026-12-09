@@ -143,6 +143,10 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
             if (url.pathname === `/api/me/vibes/charges/${VCH}/cancel`) return res.end(JSON.stringify({ charge: { id: VCH, status: 'cancelled' } }));
             if (url.pathname === '/api/me/balance/transfers') { res.statusCode = 201; return res.end(JSON.stringify({ transfer_id: 'btr_1', amount_nano_usd: '5000000000' })); }
             if (url.pathname === '/api/me/vibes/from-balance') { res.statusCode = 201; return res.end(JSON.stringify({ vibes: 1000, price_nano_usd: '10000000000', vibes_credit: 2250 })); }
+            // Membership (12-08): Billing's person routes, as the real ones answer.
+            if (url.pathname === '/api/me/membership' && req.method === 'GET') return res.end(JSON.stringify({ membership: null, plans: [{ plan: 'plus', price_cents: 499, vibes: 4.99, per: 'month', perks: ['Restream to 5 places'] }, { plan: 'pro', price_cents: 1000, vibes: 10, per: 'month', perks: ['Everything in Plus'] }], credit_bits: 2250 }));
+            if (url.pathname === '/api/me/membership' && req.method === 'POST') { res.statusCode = 201; return res.end(JSON.stringify({ membership: { plan: 'plus', status: 'active', active: true } })); }
+            if (url.pathname === '/api/me/membership/cancel') return res.end(JSON.stringify({ membership: { plan: 'plus', status: 'cancelled', active: true } }));
             if (url.pathname === '/api/me/credits/topups') { res.statusCode = 201; return res.end(JSON.stringify({ intent: { id: 'pi_1' }, checkout_url: 'https://checkout.stripe.example/abc' })); }
             res.statusCode = 404;
             res.end(JSON.stringify({ error: 'billing.not_found' }));
@@ -236,6 +240,18 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
         const vibes = await call('POST', '/api/wallet/vibes/from-balance', { body: { vibes: 1000, idempotency_key: KEY(2) } });
         assert.strictEqual(vibes.status, 201);
         assert.deepStrictEqual(JSON.parse(asked.find((a) => a.url === '/api/me/vibes/from-balance').body), { vibes: 1000, idempotency_key: KEY(2) });
+
+        // Membership (12-08): the plans pass through, a join carries the plan and the key, a bad plan never reaches Billing.
+        const plans = await call('GET', '/api/wallet/membership');
+        assert.strictEqual(plans.status, 200);
+        assert.deepStrictEqual(plans.body.plans.map((p) => p.plan), ['plus', 'pro']);
+        assert.strictEqual(asked.find((a) => a.url === '/api/me/membership').auth, 'Bearer person-token', 'as the person');
+        assert.strictEqual((await call('POST', '/api/wallet/membership', { body: { plan: 'gold', idempotency_key: KEY(5) } })).status, 422);
+        assert.strictEqual((await call('POST', '/api/wallet/membership', { body: { plan: 'plus' } })).status, 422, 'a key is required');
+        const joined = await call('POST', '/api/wallet/membership', { body: { plan: 'plus', idempotency_key: KEY(6) } });
+        assert.strictEqual(joined.status, 201);
+        assert.deepStrictEqual(JSON.parse(asked.filter((a) => a.url === '/api/me/membership').pop().body), { plan: 'plus', idempotency_key: KEY(6) });
+        assert.strictEqual((await call('POST', '/api/wallet/membership/cancel', { body: {} })).status, 200);
 
         const topup = await call('POST', '/api/wallet/topups', { body: { provider: 'stripe', amount_cents: 2000 } });
         assert.strictEqual(topup.status, 201);
