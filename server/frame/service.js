@@ -928,7 +928,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             const path = upstreamPath(req);
             if (!path) return res.status(404).send('{"error":"not found"}');
             const auth = bearer || fromCookie;
-            if ((path.startsWith('/api/v1/me/') || path.startsWith('/api/wallet/changes')) && !auth) return res.status(401).send('{"error":"sign in to open your wallet"}');
+            if ((path.startsWith('/api/v1/me/') || path.startsWith('/api/wallet/changes')) && !auth) return res.status(401).send(path.startsWith('/api/v1/me/saved') ? '{"error":"sign in to save"}' : '{"error":"sign in to open your wallet"}');
             const fallback = service === 'billing' ? 'http://127.0.0.1:4600' : service === 'network' ? config.internalUrl || 'http://127.0.0.1:4000' : 'http://127.0.0.1:5030';
             const u = new URL(path, svcUrl(service, fallback));
             if (method === 'GET') {
