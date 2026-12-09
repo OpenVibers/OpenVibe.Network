@@ -327,7 +327,7 @@ app.use(corsGuard.denied);
 // once, and every open OpenVibe tab's navbar (frame, session, unread count) and everyone behind the same home connection
 // spend this budget: at 120 the fifth account page within 20 s got 429s and "Couldn't load your account" (2026-10-17).
 // Sign-in, account actions, pairing and the other sensitive routes keep their own, stricter limits below.
-app.use('/api/', rateLimit({ windowMs: 60_000, max: 600 }));
+app.use('/api/', rateLimit({ windowMs: 60_000, max: 1200 }));
 // Failed sign-in attempts, 30 per 15 minutes. Asking who you are (GET /api/auth/me) or renewing a token is not a
 // sign-in attempt: every open tab whose token ran out answers 401 there, and counting those locked the owner's phone
 // out of loading their own account (2026-12-05).
