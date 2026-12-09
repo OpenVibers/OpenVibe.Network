@@ -577,6 +577,32 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
         } catch { return problem(res, 502, 'billing.unavailable', 'the Vibes purchase is unavailable'); }
     });
 
+    // ── Membership (12-08; the owner's 12-07 §10): the person's membership, both plans at their price, join, cancel ──
+    // Billing's /api/me/membership with the person's own token; Billing charges the Vibes and holds the membership.
+    r.get('/membership', bearerOnly, async (req, res) => {
+        try {
+            const out = await ask(`${billingUrl}/api/me/membership`, { authorization: personToken(req), timeoutMs: 4000 });
+            return relay(res, out, 'the membership is unavailable');
+        } catch { return problem(res, 502, 'billing.unavailable', 'the membership is unavailable'); }
+    });
+    r.post('/membership', bearerOnly, json, async (req, res) => {
+        const b = req.body || {};
+        const plan = String(b.plan || '');
+        if (!['plus', 'pro'].includes(plan)) return problem(res, 422, 'wallet.invalid_plan', 'plan is plus or pro');
+        const key = String(b.idempotency_key || '').trim();
+        if (!KEY_RE.test(key)) return problem(res, 422, 'wallet.invalid_key', 'idempotency_key is 8-128 letters, digits, dot, colon, underscore or dash');
+        try {
+            const out = await ask(`${billingUrl}/api/me/membership`, { authorization: personToken(req), method: 'POST', body: { plan, idempotency_key: key } });
+            return relay(res, out, 'the membership could not be started');
+        } catch { return problem(res, 502, 'billing.unavailable', 'the membership could not be started'); }
+    });
+    r.post('/membership/cancel', bearerOnly, json, async (req, res) => {
+        try {
+            const out = await ask(`${billingUrl}/api/me/membership/cancel`, { authorization: personToken(req), method: 'POST', body: {} });
+            return relay(res, out, 'the membership could not be cancelled');
+        } catch { return problem(res, 502, 'billing.unavailable', 'the membership could not be cancelled'); }
+    });
+
     // ── POST /api/wallet/topups ──────────────────────────────
     r.post('/topups', bearerOnly, json, async (req, res) => {
         const b = req.body || {};

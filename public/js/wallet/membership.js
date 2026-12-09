@@ -1,0 +1,125 @@
+/* openvibe.network/wallet: the Membership sheet (the owner's decision of 2026-12-07 §10, built 12-08).
+ *
+ * Both plans at the person's own price (Billing's price book: the price when you joined is the most you pay), what each
+ * gives, paid in Vibes from this wallet. Join, change plan, or stop the renewal (the membership stays until its period
+ * ends). Every word is set as text; nothing a server sends is put in as markup.
+ */
+(function (root) {
+    'use strict';
+
+    const W = root.OVWallet;
+    if (!W) return;
+
+    let sheet = null;
+    let onDone = null;
+    let onGetVibes = null;
+
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    const dollars = (cents) => `$${(Number(cents) / 100).toFixed(2)}`;
+    const day = (iso) => { try { return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch { return String(iso).slice(0, 10); } };
+    const key = () => `mbr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+    function build() {
+        if (sheet) return sheet;
+        sheet = el('dialog', 'ovk-sheet w-sheet w-member-sheet');
+        sheet.id = 'w-member-sheet';
+        sheet.setAttribute('aria-labelledby', 'w-member-h');
+        const head = el('div', 'ovk-sheet-head');
+        head.appendChild(el('h2', null, 'Membership')).id = 'w-member-h';
+        const close = el('button', 'ovk-icon-btn', '×');
+        close.type = 'button'; close.setAttribute('aria-label', 'Close'); close.title = 'Close';
+        close.addEventListener('click', () => sheet.close());
+        head.appendChild(close);
+        const body = el('div', 'ovk-sheet-body');
+        body.appendChild(el('p', 'w-sheet-lede', 'More room, more places, your look and AI every month. Paid in Vibes; the price when you join is the most you will pay.'));
+        body.appendChild(el('div', 'w-member-now')).id = 'w-member-now';
+        body.appendChild(el('div', 'w-plans')).id = 'w-plans';
+        const state = el('p', 'w-sheet-note');
+        state.id = 'w-member-state'; state.setAttribute('role', 'status'); state.setAttribute('aria-live', 'polite');
+        body.appendChild(state);
+        sheet.appendChild(head);
+        sheet.appendChild(body);
+        document.body.appendChild(sheet);
+        return sheet;
+    }
+
+    function say(text) { const s = sheet.querySelector('#w-member-state'); if (s) s.textContent = text || ''; }
+
+    function render(data) {
+        const now = sheet.querySelector('#w-member-now');
+        const plans = sheet.querySelector('#w-plans');
+        now.replaceChildren(); plans.replaceChildren();
+        const m = data && data.membership;
+        const credit = Number((data && data.credit_bits) || 0);
+        if (m) {
+            const line = el('p', 'w-member-line');
+            line.appendChild(el('b', null, m.plan === 'pro' ? 'Pro' : 'Plus'));
+            line.appendChild(document.createTextNode(m.status === 'cancelled' ? ` · ends ${day(m.period_end)}` : ` · renews ${day(m.period_end)}`));
+            now.appendChild(line);
+            if (m.status === 'active') {
+                const stop = el('button', 'w-quiet', 'Stop renewing');
+                stop.type = 'button';
+                stop.addEventListener('click', () => act('/api/wallet/membership/cancel', {}, 'Stopped. Your membership stays until the end of this period.'));
+                now.appendChild(stop);
+            }
+        }
+        for (const p of (data && data.plans) || []) {
+            const card = el('article', `w-plan${m && m.plan === p.plan ? ' is-mine' : ''}`);
+            card.appendChild(el('h3', null, p.plan === 'pro' ? 'Pro' : 'Plus'));
+            const price = el('p', 'w-plan-price');
+            price.appendChild(el('b', null, dollars(p.price_cents)));
+            price.appendChild(document.createTextNode(` a month · ${Number(p.vibes).toFixed(2)} Vibes`));
+            card.appendChild(price);
+            const list = el('ul', 'w-plan-perks');
+            for (const perk of p.perks || []) list.appendChild(el('li', null, perk));
+            card.appendChild(list);
+            const cost = Math.round(Number(p.vibes) * 100);
+            const mine = m && m.plan === p.plan && m.status === 'active';
+            const go = el('button', `ovk-btn ${mine ? 'ovk-btn--quiet' : 'ovk-btn--primary'} w-sheet-go`, mine ? 'Your plan' : m ? `Switch to ${p.plan === 'pro' ? 'Pro' : 'Plus'}` : `Join ${p.plan === 'pro' ? 'Pro' : 'Plus'}`);
+            go.type = 'button';
+            go.disabled = Boolean(mine);
+            if (!mine && credit < cost) {
+                go.textContent = 'Get Vibes first';
+                go.addEventListener('click', () => { sheet.close(); if (typeof onGetVibes === 'function') onGetVibes(); });
+            } else if (!mine) {
+                go.addEventListener('click', () => act('/api/wallet/membership', { plan: p.plan, idempotency_key: key() }, `Welcome to ${p.plan === 'pro' ? 'Pro' : 'Plus'}.`));
+            }
+            card.appendChild(go);
+            plans.appendChild(card);
+        }
+    }
+
+    async function load() {
+        say('');
+        try {
+            render(await W.api('/api/wallet/membership'));
+        } catch (err) {
+            say(err && err.message ? err.message : 'Membership is not open yet.');
+        }
+    }
+
+    async function act(path, body, done) {
+        for (const b of sheet.querySelectorAll('button')) b.disabled = true;
+        say('One moment…');
+        try {
+            await W.api(path, { method: 'POST', body });
+            say(done);
+            if (typeof onDone === 'function') onDone();
+            await load();
+            say(done);
+        } catch (err) {
+            say(err && err.message ? err.message : 'That did not go through. Nothing was charged.');
+            for (const b of sheet.querySelectorAll('button')) b.disabled = false;
+        }
+    }
+
+    function open(options = {}) {
+        build();
+        onDone = options.onDone || null;
+        onGetVibes = options.onGetVibes || null;
+        if (!sheet.open) sheet.showModal();
+        load();
+    }
+
+    root.OVWalletMembership = { open, close() { if (sheet && sheet.open) sheet.close(); } };
+}(window));

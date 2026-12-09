@@ -250,3 +250,15 @@ html[data-ov-motion=off] *,html[data-ov-motion=off] *::before,html[data-ov-motio
 @media (max-width: 640px) { .w-sheet-lede { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } }
 /* Design rule 201 (the owner, 11-14): a page starts within 12 px of the bar, 8 px on a phone. */
 @media (max-width: 640px) { .w-page { padding-top: 8px; } }
+
+/* Membership (12-08): the two plans side by side on a desktop, stacked on a phone. */
+.w-plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin: 12px 0; }
+.w-plan { border: 1px solid var(--ovk-line, var(--border)); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.w-plan.is-mine { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.w-plan h3 { margin: 0; font-size: 1.05rem; }
+.w-plan-price { margin: 0; color: var(--text-secondary, inherit); }
+.w-plan-price b { font-size: 1.3rem; color: var(--text-primary, inherit); }
+.w-plan-perks { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: .9rem; }
+.w-plan .w-sheet-go { margin-top: auto; min-height: 44px; }
+.w-member-now { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.w-member-line { margin: 0; }
