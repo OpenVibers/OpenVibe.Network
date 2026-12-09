@@ -79,6 +79,8 @@ const DEFAULT_GRANTS = [
     ['media-hub', 'identity.subject.resolve', SELF_AUDIENCE, []],
     // A membership's storage (Plus 100 GB, Pro 250 GB; the owner's 12-07 §10): the drive reads the person's membership.
     ['media-hub', 'billing.entitlement.check', 'openvibe.billing', []],
+    // A member's own addresses (12-07 §10: Plus a short name and one more, Pro up to 10): Mail reads the membership.
+    ['mail', 'billing.entitlement.check', 'openvibe.billing', []],
     // OpenVibe.Inventory (ADR-054) publishes inventory.* through its outbox and subscribes to the account events at boot;
     // Live is the issuer of the live.* kinds (its cosmetics), reads and equips for the people it serves.
     ['inventory', 'events.event.publish', 'openvibe.events', []],
