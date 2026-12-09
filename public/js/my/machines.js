@@ -74,12 +74,14 @@ function mcCard(m) {
     const screen = mcScreenBlock(card, m);
     const links = mcSharesBlock(m);
     const desks = mcDesksBlock(card, m);
+    const jobs = mcJobsBlock(m);
     const ready = (Array.isArray(m.fleet) ? m.fleet : []).filter((a) => a && a.installed && a.signed_in).length;
     card.append(mcTabs(m.id, [
         ['you', 'For you', [forYou], mcCountYou(m)],
         ['others', 'For others', [forOthers], mcCountOthers(m)],
         ['agents', 'Coding apps', [mcAgentsBlock(card, m), ...(m.pools || []).map((pool) => mcPoolBlock(pool))], ready],
         ['screen', 'Screen', [screen, links, desks]],
+        ['jobs', 'Jobs', [jobs.block], 0, jobs.load],
     ].filter(([, , blocks]) => blocks.some(Boolean))));
 
     const acts = mcEl('div', 'mc-acts');
@@ -172,6 +174,7 @@ function mcTabs(machineId, panes) {
     if (!panes.some(([id]) => id === want)) want = panes[0][0];
     const buttons = [];
     const bodies = [];
+    const opened = new Set();
     panes.forEach(([id, label, blocks, count]) => {
         const tabId = `mc-${machineId}-tab-${id}`, paneId = `mc-${machineId}-pane-${id}`;
         const b = mcEl('button', 'mc-tab', [label, count ? mcEl('span', 'mc-tab-n', [String(count)]) : null], { type: 'button', role: 'tab', id: tabId, 'aria-controls': paneId });
@@ -186,6 +189,8 @@ function mcTabs(machineId, panes) {
             buttons[i].tabIndex = on ? 0 : -1;
             bodies[i].hidden = !on;
             if (on && focus) buttons[i].focus();
+            // A pane that reads on demand (its fifth item, the Jobs list) reads the first time it shows.
+            if (on && typeof panes[i][4] === 'function' && !opened.has(pid)) { opened.add(pid); panes[i][4](); }
         });
         try { sessionStorage.setItem(key, id); } catch { /* private mode */ }
     };
@@ -432,6 +437,44 @@ function mcSharesBlock(m) {
     });
     block.append(button, list);
     return block;
+}
+
+/* The jobs that ran on this machine (plan 8.2, Codex's Link hub walk 12-09: the hub had no job history): your own of
+   the last 30 days from Bot, newest first, and how many of other people's ran here (never who or what). Read the first
+   time the tab opens. */
+const MC_JOB_WORDS = { queued: 'Waiting', placed: 'Starting', running: 'Running', succeeded: 'Done', failed: 'Failed', cancelled: 'Cancelled', expired: 'Expired' };
+function mcDuration(ms) {
+    if (!Number.isFinite(ms)) return '';
+    const s = Math.round(ms / 1000);
+    return s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+}
+function mcJobsBlock(m) {
+    const block = mcEl('div', 'mc-jobs');
+    const list = mcEl('ul', 'mc-jobs-list');
+    const note = mcEl('p', 'mc-confirm', ['Reading the jobs…']);
+    block.append(list, note);
+    async function load() {
+        try {
+            const out = await apiFetch(`/api/v1/machines/${encodeURIComponent(m.id)}/jobs`);
+            const jobs = (out && out.jobs) || [];
+            const others = Number(out && out.others) || 0;
+            list.replaceChildren(...jobs.map((j) => {
+                const word = MC_JOB_WORDS[j.state] || j.state;
+                const bits = [j.class, j.created_at ? mcAgo(j.created_at) : '', mcDuration(j.wall_ms), j.state === 'failed' && j.exit_code != null ? `exit ${j.exit_code}` : ''].filter(Boolean);
+                return mcEl('li', `mc-job is-${j.state}`, [mcEl('b', '', [word]), mcEl('small', '', [bits.join(' · ')])]);
+            }));
+            const days = Number(out && out.days) || 30;
+            const words = [];
+            if (!jobs.length) words.push(`No jobs of yours ran here in the last ${days} days.`);
+            if (others) words.push(`${jobs.length ? 'Also ' : ''}${others} ${others === 1 ? 'job' : 'jobs'} for other people ran here in the last ${days} days.`);
+            note.textContent = words.join(' ');
+            note.hidden = !words.length;
+        } catch (e) {
+            note.textContent = e.message || 'The jobs could not be read.';
+            note.hidden = false;
+        }
+    }
+    return { block, load };
 }
 
 /** The desks running on this machine: watched/taken over, stopped, or put on the owner's Live channel. */

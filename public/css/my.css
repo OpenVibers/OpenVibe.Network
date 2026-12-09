@@ -734,6 +734,13 @@ html[data-ov-motion=off] .me-act:hover{transform: none}
 .mc-screen video { width: 100%; max-height: 70vh; border-radius: 10px; background: #000; object-fit: contain; }
 .mc-screen video[hidden] { display: none; }
 .mc-shares-list, .mc-desks-list { display: grid; gap: 6px; }
+.mc-jobs { display: grid; gap: 8px; }
+.mc-jobs-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.mc-job { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-card); }
+.mc-job b { font-size: 13px; }
+.mc-job small { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
+.mc-job.is-failed b { color: var(--danger, #ef4444); }
+.mc-job.is-running b { color: var(--accent, #3b82f6); }
 .mc-share-row, .mc-desk-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-card); }
 .mc-share-row small, .mc-desk-row small { display: block; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .mc-desk-live { flex-basis: 100%; }

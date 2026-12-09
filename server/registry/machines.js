@@ -23,6 +23,7 @@
  *   POST   /api/v1/machines/:id/desks/:desk/stop, /live         → { stopped } / 201 the screen
  *   GET    /api/v1/machines/:id/shares  network.machines.read   → { shares }     (screen links)
  *   DELETE /api/v1/machines/:id/shares/:share                   → { revoked }
+ *   GET    /api/v1/machines/:id/jobs    network.machines.read   → { jobs, others, days }   (plan 8.2: what ran there)
  *   POST   /internal/machines/status    network.link.manage    → 202                        (Bot's report)
  *
  * Who may call: the person, with their own session; or an app holding the capability with the person's
@@ -249,6 +250,7 @@ function createBotClient({ baseUrl, privateKey, issuer, fetchImpl = globalThis.f
         deskStop: (subject, id, desk) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/desks/${encodeURIComponent(desk)}/stop`, {}, subject),
         deskLive: (subject, id, desk) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/desks/${encodeURIComponent(desk)}/live`, {}, subject),
         shares: (subject, id) => call('GET', `/api/v1/machines/${encodeURIComponent(id)}/shares`, null, subject),
+        jobs: (subject, id) => call('GET', `/api/v1/machines/${encodeURIComponent(id)}/jobs`, null, subject),
         revokeShare: (subject, id, share) => call('DELETE', `/api/v1/machines/${encodeURIComponent(id)}/shares/${encodeURIComponent(share)}`, null, subject),
     };
 }
@@ -694,6 +696,27 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
             }];
         });
         res.json({ machine_id: id, shares });
+    }));
+    // The jobs that ran on the machine (plan 8.2, Codex's Link hub walk 12-09: the hub had no job history): the owner's
+    // own from Bot, newest first, and only how many of other people's ran there. Fields Bot did not promise are dropped.
+    const JOB_STATES = new Set(['queued', 'placed', 'running', 'succeeded', 'failed', 'cancelled', 'expired']);
+    hub.get('/:id/jobs', read, ownSession, async (req, res) => await send(res, async () => {
+        res.set('Cache-Control', 'private, no-store');
+        const subject = await subjectOf(req);
+        const id = machineId(req);
+        const out = (await bot.jobs(subject, id)) || {};
+        const when = (v) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : null);
+        const jobs = (Array.isArray(out.jobs) ? out.jobs : []).slice(0, 50).flatMap((j) => {
+            if (!j || !/^job_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(j.id)) || !JOB_STATES.has(j.state)) return [];
+            return [{
+                id: j.id, state: j.state, class: String(j.class || '').slice(0, 40),
+                created_at: when(j.created_at), finished_at: when(j.finished_at),
+                wall_ms: Number.isFinite(j.wall_ms) ? j.wall_ms : null,
+                exit_code: Number.isInteger(j.exit_code) ? j.exit_code : null,
+                exit_reason: typeof j.exit_reason === 'string' ? j.exit_reason.slice(0, 40) : null,
+            }];
+        });
+        res.json({ machine_id: id, days: Number(out.days) || 30, jobs, others: Number.isInteger(out.others) ? out.others : 0 });
     }));
     hub.delete('/:id/shares/:share', manage, ownSession, async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
