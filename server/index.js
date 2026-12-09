@@ -1253,6 +1253,13 @@ function sendPayPage(res) {
     return lookBoot.send(res, 'pay.html');
 }
 app.get('/wallet', (_req, res) => sendWalletPage(res));
+// Saved (plan 10.1): what the person saved on any site; their own, so not cached and not indexed.
+app.get('/saved', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    return lookBoot.send(res, 'saved.html');
+});
+app.get('/saved.html', (req, res) => redirectWithoutHtml(req, res, '/saved'));
 app.get('/wallet.html', (req, res) => redirectWithoutHtml(req, res, '/wallet'));
 // "Shared with me" (design 2026-11-06): everything other people have shared with this person, on
 // every site, in one list. Its own page, in the kit's components and with no styles of its own.

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saved - OpenVibe</title>
+<meta name="theme-color" content="#0d131d">
+<meta name="color-scheme" content="dark light">
+<link rel="apple-touch-icon" href="/assets/logo-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="description" content="What you saved on every OpenVibe site, in one list on every device.">
+<meta name="robots" content="noindex, nofollow">
+<link rel="canonical" href="https://openvibe.network/saved">
+<!--ov:look-boot-->
+<link rel="stylesheet" href="/shared/kit.css">
+<link rel="stylesheet" href="/css/wallet.css">
+<link rel="stylesheet" href="/css/saved.css">
+</head>
+<body>
+<div id="navbar-mount"></div>
+
+<main class="ovk-page ovk-page--wide w-page sv-page" id="saved-page">
+    <header class="w-head">
+        <h1>Saved</h1>
+        <p>What you saved on any OpenVibe site: news briefs, wiki pages, videos and more, here on every device.</p>
+    </header>
+    <nav class="sv-sites" id="sv-sites" aria-label="Sites" hidden></nav>
+    <p class="w-banner" id="sv-state" role="status" aria-live="polite">Loading what you saved…</p>
+    <ol class="sv-list" id="sv-list" aria-label="Saved items"></ol>
+    <div class="sv-end" id="sv-end" aria-hidden="true"></div>
+</main>
+
+<script src="/shared/theme-loader.js" defer></script>
+<script src="/shared/navbar.js" defer></script>
+<script src="/js/account-safety.js" defer></script>
+<script src="/js/wallet/common.js" defer></script>
+<script src="/js/saved.js" defer></script>
+</body>
+</html>
