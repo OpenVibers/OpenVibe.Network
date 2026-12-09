@@ -87,6 +87,19 @@ const MY = 'openvibe.my';
     const locations = [];
 
     try {
+        // openvibe.my's own robots.txt and sitemap (12-09): every bot may crawl, the sitemap lists only public pages.
+        {
+            const robots = await get('/robots.txt', 'openvibe.my');
+            assert.strictEqual(robots.status, 200);
+            assert.match(robots.body, /User-agent: \*\nAllow: \//);
+            assert.match(robots.body, /Sitemap: https:\/\/openvibe\.my\/sitemap\.xml/, 'it names its own sitemap');
+            const map = await get('/sitemap.xml', 'openvibe.my');
+            assert.strictEqual(map.status, 200);
+            assert.match(String(map.headers['content-type']), /xml/);
+            assert.deepStrictEqual([...map.body.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]), ['https://openvibe.my/inventory'], 'only the public pages');
+            const net = await get('/robots.txt', 'openvibe.network');
+            assert.ok(!/openvibe\.my\/sitemap/.test(net.body || ''), "Network's own robots.txt is not this one");
+        }
         // ── Host routing ──
         let r = await get('/my?x=1', 'openvibe.network');
         assert.strictEqual(r.status, 302, '302 while openvibe.my is new: no browser caches the hop');
