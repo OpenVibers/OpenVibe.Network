@@ -63,7 +63,12 @@
      * One currency (D13): while Balance is not open, the wallet has one money card, Vibes, and no Balance card,
      * project Balances or Balance wording. When Balance opens before Billing joins the two, both cards show.
      */
-    function oneCurrency() { return !!(DATA && DATA.state && DATA.state.balance !== 'open'); }
+    // D13 (the owner 12-04; 12-09: "account balance is called vibes basically, they're the same"): one money card, your
+    // Vibes. Since Billing #409 a running call is held from your Vibes; the nano-USD Balance is only that float, never a
+    // second pot to show, so the wallet is one currency whether or not pay-as-you-go is open.
+    function oneCurrency() { return true; }
+    /** Nano-USD as Vibes at par (1.00 Vibes = $1): "0.000104". */
+    const nanoAsVibes = (nano) => String(M.money(nano)).replace('$', '');
 
     function vibesCount() {
         return DATA && DATA.vibes && Number.isFinite(Number(DATA.vibes.credit)) ? Number(DATA.vibes.credit) : 0;
@@ -88,7 +93,13 @@
             DATA && DATA.state.vibes === 'unavailable' ? "Your Vibes couldn't load." :
                 DATA && !vibesOpen() ? (oneCurrency() ? "Vibes aren't open yet. When they are, Get Vibes buys them." : "Vibes aren't open yet. When they are, Get Vibes buys them, or moves dollars from your Balance.") : '', 'quiet');
         const one = oneCurrency();
+        const heldNano = personal ? String(personal.held_nano_usd || '0') : '0';
+        if (one && DATA && DATA.state.vibes === 'open' && /^[1-9][0-9]*$/.test(heldNano)) {
+            note('w-vibes-note', `${nanoAsVibes(heldNano)} Vibes are held for AI and other work running now; what it does not cost comes back.`, 'quiet');
+        }
         document.querySelector('.w-card--balance').hidden = one;
+        const balanceChip = document.querySelector('.w-chip[data-filter="balance"]');
+        if (balanceChip) balanceChip.hidden = one;
         $('w-projects-sec').hidden = one;
         $('w-cards').classList.toggle('is-one', one);
         $('w-activity-sub').textContent = one ? 'Every movement in your Vibes.' : 'Every movement in your Balance and Vibes.';
@@ -150,8 +161,11 @@
     }
 
     function activityParts(row) {
-        if (Array.isArray(row.parts) && row.parts.length) return row.parts;
-        return row.kind ? [{ kind: row.kind, amount: row.amount }] : [];
+        const parts = Array.isArray(row.parts) && row.parts.length ? row.parts : (row.kind ? [{ kind: row.kind, amount: row.amount }] : []);
+        // One currency: a move between your Vibes and the float a call is held from (held, back) is one movement of
+        // Vibes, so its float half is not drawn twice.
+        if (oneCurrency() && parts.some((p) => p.kind === 'vibes') && parts.some((p) => p.kind === 'balance')) return parts.filter((p) => p.kind === 'vibes');
+        return parts;
     }
 
     function activityRow(row) {
@@ -173,17 +187,18 @@
             a.href = url; a.target = '_blank'; a.rel = 'noopener';
             main.appendChild(a);
         } else main.appendChild(W.el('b', 'w-act-label', label));
-        const kindNames = [...new Set(kinds.map((k) => (k === 'vibes' ? 'Vibes' : 'Balance')))];
+        const kindNames = oneCurrency() ? ['Vibes'] : [...new Set(kinds.map((k) => (k === 'vibes' ? 'Vibes' : 'Balance')))];
         const kindName = kindNames.join(' · ');
         main.appendChild(W.el('span', 'w-act-detail', row.detail ? `${kindName} · ${row.detail}` : kindName));
         const amt = W.el('span', `w-act-amt${parts.length > 1 ? ' w-act-amt--stack' : ''}`);
         for (const part of parts) {
+            const money = part.kind === 'balance' ? M.signedMoney(part.amount) : null;
             const signed = part.kind === 'balance'
-                ? M.signedMoney(part.amount)
+                ? (oneCurrency() ? { sign: money.sign, text: money.text.replace('$', '') } : money)
                 : { sign: Number(part.amount) < 0 ? '−' : '+', text: M.vibesAt(Math.abs(Number(part.amount)), scale()) };
             const line = W.el('span', `w-act-part ${signed.sign === '+' ? 'is-pos' : 'is-neg'}`);
             line.append(document.createTextNode(`${signed.sign}${signed.text}`));
-            if (part.kind === 'vibes') line.appendChild(W.el('small', null, 'Vibes'));
+            if (part.kind === 'vibes' || oneCurrency()) line.appendChild(W.el('small', null, 'Vibes'));
             amt.appendChild(line);
         }
         li.append(date, main, amt);
@@ -210,7 +225,7 @@
         const empty = $('w-activity-empty');
         const total = rows.length;
         empty.hidden = total > 0;
-        if (total === 0) empty.textContent = 'No activity yet. Add money or get Vibes and it will show here.';
+        if (total === 0) empty.textContent = (oneCurrency() ? 'No activity yet. Get Vibes and it will show here.' : 'No activity yet. Add money or get Vibes and it will show here.');
         else if (shown === 0) { empty.hidden = false; empty.textContent = filter === 'balance' ? 'No Balance activity yet.' : 'No Vibes activity yet.'; }
         for (const chip of document.querySelectorAll('.w-chip')) chip.setAttribute('aria-pressed', String(chip.dataset.filter === filter));
     }
