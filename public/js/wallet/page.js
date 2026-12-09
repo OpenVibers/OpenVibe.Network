@@ -90,6 +90,7 @@
         $('w-vibes-amount').textContent = DATA && DATA.state.vibes === 'open' ? M.vibesAt(vibesCount(), scale()) : (DATA && DATA.state.vibes === 'closed' ? M.vibesAt(0, scale()) : '—');
         $('w-vibes-line').textContent = scale() === 2 ? 'Your money on OpenVibe: 1.00 Vibes is $1.00. For tips, cheers, memberships and apps.' : 'For tips, cheers and fun stuff';
         note('w-vibes-note', DATA && DATA.state.vibes === 'not_authoritative' ? "Vibes aren't in this wallet until Billing takes them over." :
+            DATA && DATA.state.vibes === 'busy' ? 'Busy for a moment: your Vibes show again in a minute.' :
             DATA && DATA.state.vibes === 'unavailable' ? "Your Vibes couldn't load." :
                 DATA && !vibesOpen() ? (oneCurrency() ? "Vibes aren't open yet. When they are, Get Vibes buys them." : "Vibes aren't open yet. When they are, Get Vibes buys them, or moves dollars from your Balance.") : '', 'quiet');
         const one = oneCurrency();
@@ -112,8 +113,18 @@
 
     // A primary button promises the action works. While a currency is not open, its button is a quiet "Opening soon"
     // that cannot be pressed, and the card's note says why; once it opens, the button is the primary action again.
-    function setAction(id, open, label, closedTitle) {
+    function setAction(id, open, label, closedTitle, failed = false) {
         const btn = $(id);
+        // A read that failed or was refused for a moment (unavailable, busy) is not a closed currency: the button keeps
+        // its words, waits, and says why (UI note #280: a rate limit read as "Opening soon").
+        if (failed && !open) {
+            btn.disabled = true;
+            btn.textContent = label;
+            btn.classList.add('ovk-btn--primary');
+            btn.classList.remove('ovk-btn--quiet');
+            btn.title = 'Your Vibes could not load just now. Try again in a moment.';
+            return;
+        }
         const closed = DATA && DATA.state && !open;
         btn.disabled = !open;
         btn.textContent = closed ? 'Opening soon' : label;
@@ -126,7 +137,7 @@
         const move = $('w-move');
         move.disabled = !balanceOpen();
         move.title = balanceOpen() ? '' : "Balance isn't open yet";
-        setAction('w-get-vibes', vibesOpen(), 'Get Vibes', "Vibes aren't open yet");
+        setAction('w-get-vibes', vibesOpen(), 'Get Vibes', "Vibes aren't open yet", !!(DATA && DATA.state && ['unavailable', 'busy'].includes(DATA.state.vibes)));
     }
 
     function renderProjects() {

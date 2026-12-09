@@ -133,6 +133,7 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
             }
             if (url.pathname === '/api/me/vibes') {
                 if (vibesMode === 'not_authoritative') { res.statusCode = 409; return res.end(JSON.stringify({ code: 'billing.not_authoritative' })); }
+                if (vibesMode === 'busy') { res.statusCode = 429; return res.end(JSON.stringify({ code: 'request.rate_limited', detail: 'billing.vibes.self: at most 120 per minute for each caller' })); }
                 return res.end(JSON.stringify({ subject: { type: 'user', id: subject }, currency: 'vibes-bits', credit: 1250, payable: 0, bits_per_usd: 100, ...(vibesMode === 'par' ? { scale: 2 } : {}) }));
             }
             if (url.pathname === `/api/me/vibes/charges/${VCH}`) {
@@ -221,6 +222,16 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
         assert.strictEqual(closed.body.state.balance, 'closed');
         assert.strictEqual(closed.body.vibes, null);
         assert.strictEqual(closed.body.state.vibes, 'not_authoritative');
+        // A read limit is busy, not closed (UI note #280: it read as "Opening soon" and printed the limiter's words).
+        vibesMode = 'busy';
+        const busy = await call('GET', '/api/wallet');
+        assert.strictEqual(busy.status, 200);
+        assert.strictEqual(busy.body.state.vibes, 'busy');
+        assert.strictEqual(busy.body.vibes, null);
+        const pageSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'wallet', 'page.js'), 'utf8');
+        assert.match(pageSrc, /\['unavailable', 'busy'\]\.includes\(DATA\.state\.vibes\)/, 'a failed or busy read keeps Get Vibes, never "Opening soon"');
+        const commonSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'wallet', 'common.js'), 'utf8');
+        assert.match(commonSrc, /r\.status === 429 \? 'Busy for a moment\. Try again in a minute\.'/, 'a 429 is said in plain words');
         balanceMode = 'ok'; vibesMode = 'ok';
 
         // Writes: validated first, then forwarded with the person's token.
