@@ -68,7 +68,12 @@
         let body = null;
         try { body = await r.json(); } catch { /* a non-JSON refusal */ }
         if (!r.ok) {
-            const err = new Error((body && (body.detail || body.error)) || `Request failed (${r.status})`);
+            // A limit or an outage is said in plain words, never a service's own code or limiter text (12-09, UI note
+            // #280: the Membership sheet printed "billing.vibes.self: at most 30 per minute for each caller").
+            const plain = r.status === 429 ? 'Busy for a moment. Try again in a minute.'
+                : r.status >= 500 ? 'That part of your wallet could not load just now. Try again in a moment.'
+                    : null;
+            const err = new Error(plain || (body && (body.detail || body.error)) || `Request failed (${r.status})`);
             err.status = r.status;
             err.code = body && body.error;
             err.body = body;

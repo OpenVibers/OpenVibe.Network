@@ -446,6 +446,9 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
             out.state.vibes = 'open';
         } else if (vibes && vibes.status === 409) {
             out.state.vibes = 'not_authoritative';
+        } else if (vibes && vibes.status === 429) {
+            // A read limit, not a closed currency: the page says busy, never "Opening soon" (UI note #280).
+            out.state.vibes = 'busy';
         }
 
         return res.json(out);
