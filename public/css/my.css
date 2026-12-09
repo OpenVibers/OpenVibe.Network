@@ -39,6 +39,12 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 }
 .section-tabs button.active{background:var(--bg-card);color:var(--accent-light)}
 .section-tabs :is(button,a):hover:not(.active){color:var(--text)}
+/* Under a computer's width every section stays in view: the tabs wrap onto rows, never a sideways strip that hides
+   Security and Linked services past the edge (12-09, UI note #283; the rule: phone tabs, never cut). */
+@media (max-width:999px){
+    .section-tabs{flex-wrap:wrap;overflow:visible}
+    .section-tabs :is(button,a){display:inline-flex;align-items:center;min-height:40px;padding:8px 12px}
+}
 /* On a computer the tabs stand as a sidebar beside the open section (L43): every setting in view, the page shorter. */
 @media (min-width:1000px){
     .page{max-width:1080px}
