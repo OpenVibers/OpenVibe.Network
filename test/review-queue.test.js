@@ -40,7 +40,7 @@ const item = (id, kind, createdAt, extra = {}) => ({
         // A page the AI editor kept hidden: the queue names which kind of review it had.
         reviewed: { kind: 'ai_editor', decision: 'rejected', by: 'svc:orchestrator', at: '2026-10-02T00:00:00Z', label: "Kept hidden by OpenVibe's AI editor on 2026-10-02" },
     })]);
-    const blog = await upstream('blog', [item('pst_a', 'blog_draft', '2026-10-02T00:00:00Z'), item('pst_b', 'blog_draft', '2026-10-04T00:00:00Z', { reviewed: { kind: 'robot', decision: 'approved', label: 'not a kind' } }), item('pst_c', 'blog_draft', '2026-10-05T00:00:00Z'), item('pst_d', 'blog_draft', '2026-10-06T00:00:00Z'), item('pst_e', 'blog_draft', '2026-10-07T00:00:00Z'), item('pst_f', 'blog_draft', '2026-10-08T00:00:00Z'), item('pst_g', 'blog_draft', '2026-10-09T00:00:00Z')]);
+    const blog = await upstream('blog', [item('pst_a', 'blog_draft', '2026-10-02T00:00:00Z', { state: 'draft' }), item('pst_b', 'blog_draft', '2026-10-04T00:00:00Z', { reviewed: { kind: 'robot', decision: 'approved', label: 'not a kind' } }), item('pst_c', 'blog_draft', '2026-10-05T00:00:00Z'), item('pst_d', 'blog_draft', '2026-10-06T00:00:00Z'), item('pst_e', 'blog_draft', '2026-10-07T00:00:00Z'), item('pst_f', 'blog_draft', '2026-10-08T00:00:00Z'), item('pst_g', 'blog_draft', '2026-10-09T00:00:00Z')]);
     const news = await upstream('news', [item('clu_a', 'ai_brief', '2026-09-30T00:00:00Z')]);
     const trade = await upstream('trade', [item('ins_a', 'company_page', '2026-09-29T00:00:00Z', { ref: 'ACME' })]);
     const env = { OV_WIKI_INTERNAL_URL: wiki.url, OV_BLOG_INTERNAL_URL: blog.url, OV_NEWS_INTERNAL_URL: news.url, OV_TRADE_INTERNAL_URL: trade.url };
@@ -93,6 +93,10 @@ const item = (id, kind, createdAt, extra = {}) => ({
         assert.ok(r.text.includes('last review by the AI editor'), 'the queue shows which kind of review the item had');
         assert.match(r.text, /Kept hidden by OpenVibe(?:&#39;|')s AI editor on 2026-10-02/, 'and what it said');
         assert.ok(!r.text.includes('not a kind'), 'an unknown review kind is ignored, never rendered');
+        // UI note #310 (Codex 12-09): Approve says what it does, beside it; a draft is not published by it.
+        assert.ok(r.text.includes('Approve for search') && !r.text.includes('Approve (indexable)'), 'Approve names what it does');
+        assert.ok(r.text.includes('It does not publish it: it stays a draft.'), 'a draft says approving does not publish it');
+        assert.ok(r.text.includes('Approving lets search engines index it now.'), 'a published item says it is indexable at once');
         assert.ok(r.text.includes('Title clu_a') && r.text.includes('AI brief'));
         assert.ok(r.text.indexOf('More (1)') < r.text.indexOf('Title pst_g'), 'the 7th row is inside the fold');
         assert.strictEqual(r.text.split('Title pst_g').length, 2, 'the folded row appears once');
