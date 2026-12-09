@@ -66,8 +66,10 @@ const SHAPED = {
 
     // The vhost must send /machines and /pair to the app (which signposts them), not the catch-all to Network.
     const vhost = fs.readFileSync(path.join(__dirname, '..', 'deploy', 'nginx', 'parked-domains.conf'), 'utf8');
-    assert.ok(/location ~ \^\/\(\|install\|add-computer\(\/complete\)\?\|machines(?:\(\/\.\*\)\?)?\|pair\|index\\\.md\|send\\\.js\|egress-settings\\\.js\|locker\\\.mjs\|/.test(vhost), 'the vhost passes the add flow, page scripts, machine hub and its old sub-paths, and Locker bundle to Network');
+    assert.ok(/location ~ \^\/\(\|install\|add-computer\(\/complete\)\?\|machines(?:\(\/\.\*\)\?)?\|pair\|send\|index\\\.md\|send\\\.js\|egress-settings\\\.js\|locker\\\.mjs\|/.test(vhost), 'the vhost passes the add flow, page scripts, machine hub and its old sub-paths, and Locker bundle to Network');
     assert.ok(vhost.includes('add-computer(/complete)?'), 'the add-computer return flow reaches Link before the openvibe.network catch-all');
+    // openvibe.link/send (12-09): Network answers it with a redirect to openvibe.my/#send; before, the catch-all sent it to openvibe.network/send.
+    assert.ok(/\|send\|/.test(linkPagesRegexLine(vhost)), 'openvibe.link/send reaches Link');
     // …and release.json, or the page's release watch hits a cross-site redirect and an open tab never updates (11-12).
     assert.ok(/\|release\\\.json\|/.test(linkPagesRegexLine(vhost)), 'openvibe.link answers its own release.json');
     const sendApi = vhost.slice(vhost.indexOf('location ~ ^/api/v1/me/nodes/(send-keys|send)(/.*)?$ {'));
