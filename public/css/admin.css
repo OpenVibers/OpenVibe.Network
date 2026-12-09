@@ -806,6 +806,9 @@ html[data-ov-motion="off"] .setup-more>summary::before{transition:none}
     .admin-cards .admin-table td{white-space:normal!important;max-width:none!important;text-overflow:clip!important}
     #grant-form{flex-direction:column;align-items:stretch!important}
     #grant-form label,#grant-form .admin-field,#grant-form input{width:100%!important;max-width:100%;box-sizing:border-box}
+    /* The field wrapper's flex-basis (220px, meant as a width in a row) became a height in these stacked labels: each
+       field block was 239 px tall, 130 px of it blank (Codex's recheck of #309, 12-09). */
+    #grant-form .admin-field{flex:0 0 auto}
 }
 
 /* A table's buttons keep their words on one line (UI note #311, Codex 12-09: "Ban account" was 80x63, its words on three
