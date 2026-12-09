@@ -388,6 +388,8 @@ button.td-stat:hover span { color: var(--accent-light); }
 .mc-specs{grid-column:1/-1;margin:2px 0 0;font-size:.82rem;color:var(--text-muted);overflow-wrap:anywhere}
 .mc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; }
 .mc-top > div { flex: 1 1 320px; min-width: 0; }
+/* The hub's two actions (plan 8.2, 12-09): Send a file beside Pair a computer, side by side, wrapping on a phone. */
+.mc-top > .mc-top-acts { flex: 0 1 auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .mc-pair { margin: 16px 0 4px; padding: 16px; border-radius: 14px; border: 1px dashed color-mix(in srgb, var(--accent) 50%, var(--border)); background: color-mix(in srgb, var(--accent) 6%, transparent); display: grid; gap: 10px; }
 /* Closed until "Pair a machine": its own display:grid outranked the hidden attribute, so an empty dashed box sat under
    the button (design review, 2026-11-01). */

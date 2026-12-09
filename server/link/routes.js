@@ -225,6 +225,11 @@ function createLinkRoutes({ releaseId, releaseApi = release, db = null, config =
         if (path === '/pair') {
             return res.set('Cache-Control', 'no-store').redirect(302, `${SITE}/machines?pair=1`);
         }
+        // Send a file from the browser (send.js, sealed with Locker) is the home page's #send card: /send fell through to
+        // the host's 301 onto openvibe.network, a 404 (Codex's Link hub walk, plan 8.2, 12-09).
+        if (path === '/send') {
+            return res.set('Cache-Control', 'no-store').redirect(302, `${SITE}/#send`);
+        }
         if (path === '/panel') {
             return res.set('Cache-Control', 'no-store').redirect(302, `${SITE}/machines`);
         }

@@ -518,7 +518,10 @@
                     <p class="mc-count" id="mc-count" aria-live="polite">Loading machines…</p>
                     <p class="muted">Computers and servers paired with your account. They run your Codes jobs, host your desks and serve your own models. Only you can pair one or change what it does.</p>
                 </div>
-                <button class="btn btn-primary" id="mc-pair-btn" type="button" onclick="mcPair()"><i class="fa-solid fa-plus"></i> Pair a computer</button>
+                <div class="mc-top-acts">
+                    <a class="btn btn-outline" href="https://openvibe.link/#send"><i class="fa-solid fa-paper-plane"></i> Send a file</a>
+                    <button class="btn btn-primary" id="mc-pair-btn" type="button" onclick="mcPair()"><i class="fa-solid fa-plus"></i> Pair a computer</button>
+                </div>
             </div>
             <div class="mc-pair" id="mc-pair" hidden></div>
             <p class="mc-status" id="mc-status" role="status"></p>
