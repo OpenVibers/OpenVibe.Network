@@ -921,7 +921,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             const origin = String(req.get('origin') || '');
             const fromCookie = !bearer && cookieToken(req) && !isExtensionOrigin(origin) && (method === 'GET' || origin) ? `Bearer ${cookieToken(req)}` : '';
             res.set({ 'Vary': 'Authorization, Origin, Cookie', 'Cache-Control': 'private, no-store', 'Content-Type': 'application/json; charset=utf-8' });
-            if (!fromCookie) res.set('Access-Control-Allow-Origin', '*');
+            // '*' only where the allow-list echoed no Origin: over an echoed one (sent with credentials) it made the browser
+            // drop every refusal, so a sheet that asked with credentials read "Your wallet could not be reached" instead of
+            // the answer (12-09, Codex on Chat and Codes).
+            if (!fromCookie && !res.get('Access-Control-Allow-Origin')) res.set('Access-Control-Allow-Origin', '*');
             const path = upstreamPath(req);
             if (!path) return res.status(404).send('{"error":"not found"}');
             const auth = bearer || fromCookie;
