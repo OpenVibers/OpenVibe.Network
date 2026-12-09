@@ -12,7 +12,14 @@ async function loadEmailStatus() {
     try {
         const st = await apiFetch('/api/auth/email/status');
         card.style.display = '';
-        if (!st.email) {
+        const listed = !st.email && Array.isArray(st.addresses) ? st.addresses : [];
+        if (listed.length) {
+            // An address on the Email addresses card but no main one (UI note #284): name it and point at the card.
+            const a = listed[0];
+            body.innerHTML = a.verified
+                ? `<p><strong>${esc(a.email)}</strong> is verified, but it is not your main address yet, so go-live emails have nowhere to go. Make it your main address under <a href="#account-emails-card" onclick="document.getElementById('account-emails-card')?.scrollIntoView({block:'start'});return false">Email addresses</a>.</p>`
+                : `<p><strong>${esc(a.email)}</strong> is on your account but not verified yet, so go-live emails can't go to it. Verify it under <a href="#account-emails-card" onclick="document.getElementById('account-emails-card')?.scrollIntoView({block:'start'});return false">Email addresses</a>: we send a link to that address.</p>`;
+        } else if (!st.email) {
             body.innerHTML = `<p>No email address on your account, so you can't receive go-live emails. Add one in <a href="#" onclick="showSection('profile');return false">Profile</a> — we'll send a confirmation link.</p>`;
         } else if (st.bounced) {
             body.innerHTML = `<p><span style="color:var(--danger-text, var(--danger,#ef4444))"><i class="fa-solid fa-triangle-exclamation"></i> Mail to <strong>${esc(st.email)}</strong> is bouncing</span>${st.bounce_reason ? ` (${esc(st.bounce_reason)})` : ''}. Emails are paused until you update the address in <a href="#" onclick="showSection('profile');return false">Profile</a> and confirm it.</p>`;
