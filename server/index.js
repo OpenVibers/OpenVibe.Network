@@ -1346,6 +1346,7 @@ app.get('/openvibe-sw.js', (req, res) => {
 // scripts are not served. A ?v= equal to the file's content hash (navbar.js asks for nav-icons.js
 // that way) is cacheable forever; anything else gets five minutes.
 const sharedRev = new Map();
+const sharedHandler = require('openvibe-shared/serve').handler();
 function serveShared(req, res, next) {
     const name = req.path.slice(1);
     // The share cards (openvibe-shared/social, social/<service>.jpg): the home page's og:image is Network's own card.
@@ -1356,7 +1357,10 @@ function serveShared(req, res, next) {
         res.setHeader('Cache-Control', cache.assetHeaders(name, { hashed }));
         return res.sendFile(social.path(name));
     }
-    if (!sharedFiles.isBrowserFile(name)) return next();
+    // Everything else Shared serves by itself (plan 7.9, 12-09): the tab icons it names in every head
+    // (/shared/favicon/<site>.svg, /shared/favicon.ico), the app icons and the manifests. openvibe.link's head named
+    // /shared/favicon/network.svg and this host answered 404.
+    if (!sharedFiles.isBrowserFile(name)) return sharedHandler(req, res, next);
     if (!sharedRev.has(name)) sharedRev.set(name, require('./shared-rev').rev(name));
     res.setHeader('Access-Control-Allow-Origin', '*');
     // Override helmet's same-origin policies so other domains can load these scripts
