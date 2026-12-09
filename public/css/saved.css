@@ -1,0 +1,12 @@
+/* openvibe.network/saved (plan 10.1): one list, the site chips above it; rows wrap at 320 px, nothing is cut. */
+.sv-sites { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
+.sv-chip { min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--border-light, var(--border, #2c3d5c)); background: var(--bg-card, transparent); color: var(--text-secondary, #9fb0c8); font: inherit; font-size: .9rem; font-weight: 650; cursor: pointer; }
+.sv-chip[aria-pressed="true"] { color: var(--text-primary, #e8ecf3); border-color: var(--accent, #3b82f6); background: color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent); }
+.sv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.sv-item { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border: 1px solid var(--border, #2c3d5c); border-radius: 14px; background: var(--bg-card, var(--bg-secondary, #101828)); }
+.sv-body { flex: 1 1 auto; min-width: 0; display: grid; gap: 4px; }
+.sv-title { font-weight: 700; font-size: 1rem; line-height: 1.35; color: var(--text-primary, #e8ecf3); text-decoration: none; overflow-wrap: anywhere; }
+.sv-title:hover { text-decoration: underline; }
+.sv-meta { margin: 0; color: var(--text-secondary, #9fb0c8); font-size: .84rem; overflow-wrap: anywhere; }
+.sv-remove { flex: none; min-height: 40px; }
+.sv-end { height: 1px; }
