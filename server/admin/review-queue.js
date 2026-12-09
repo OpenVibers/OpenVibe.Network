@@ -121,9 +121,16 @@ function kindOf(kind) { return KIND_LABEL[kind] || kind; }
 
 function actionForms(item, csrf) {
     const base = { csrf, site: item.site, kind: item.kind, id: item.id, revision: item.revision == null ? '' : String(item.revision), ref: item.ref || '', state: item.state || '' };
-    const approve = kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'approved' }, label: 'Approve (indexable)', icon: 'check', kind: 'primary', small: true });
+    // What Approve does, beside it (UI note #310, Codex 12-09: a draft offered "Approve (indexable)" with no word on
+    // whether it publishes). Approving records a person's review: search engines may index the item; a draft stays a
+    // draft until it is published (each product's own review route; publishing is a separate step).
+    const draft = item.state === 'draft' || item.state === 'scheduled';
+    const approve = kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'approved' }, label: draft ? 'Approve for search' : 'Approve for search now', icon: 'check', kind: 'primary', small: true });
     const keep = kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'rejected' }, label: 'Keep hidden', icon: 'ban', kind: 'quiet', small: true });
-    return `<span class="rq-actions">${approve}${keep}</span>`;
+    const what = draft
+        ? 'Approving lets search engines index it once it is published. It does not publish it: it stays a draft.'
+        : 'Approving lets search engines index it now. Keep hidden keeps it out of search.';
+    return `<span class="rq-actions">${approve}${keep}</span><small class="rq-what">${esc(what)}</small>`;
 }
 
 function itemRow(item, csrf) {
@@ -198,6 +205,7 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf))
 .rq .ovk-head{margin-bottom:12px}
 .rq-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .rq-actions form{margin:0}
+.rq-what{display:block;margin-top:6px;max-width:320px;font-size:12px;line-height:1.4;color:var(--ovk-muted,#94a3b8);text-align:right}
 .rq .ovk-row-trail{max-width:100%}
 @media (max-width:599px){
 .rq .ovk-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0;padding:0;overflow:visible;gap:8px}
@@ -209,6 +217,7 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf))
 .rq .ovk-row-top strong a{display:block;overflow-wrap:anywhere}
 .rq .ovk-row-sub>span:first-child{white-space:normal;overflow:visible}
 .rq-actions{justify-content:flex-start}
+.rq-what{max-width:none;text-align:left}
 }
 </style>`,
         body,

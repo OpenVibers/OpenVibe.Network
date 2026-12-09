@@ -807,3 +807,7 @@ html[data-ov-motion="off"] .setup-more>summary::before{transition:none}
     #grant-form{flex-direction:column;align-items:stretch!important}
     #grant-form label,#grant-form .admin-field,#grant-form input{width:100%!important;max-width:100%;box-sizing:border-box}
 }
+
+/* A table's buttons keep their words on one line (UI note #311, Codex 12-09: "Ban account" was 80x63, its words on three
+   lines in the users table). */
+.admin-table .btn{white-space:nowrap}
