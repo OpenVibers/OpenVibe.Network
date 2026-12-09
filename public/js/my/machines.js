@@ -48,7 +48,8 @@ function mcSay(text, bad) {
 
 /** One machine: its state, what it runs, its roles as switches, and Rename / Revoke. */
 function mcCard(m) {
-    const card = mcEl('article', 'mc-card', [], { 'data-machine': m.id });
+    // Addressable (plan 8.6): a share on Connect links its machine here as #machine-<id>.
+    const card = mcEl('article', 'mc-card', [], { 'data-machine': m.id, id: `machine-${m.id}` });
     const dot = mcEl('span', `mc-dot ${m.online ? 'is-on' : ''}`, [], { 'aria-hidden': 'true' });
     const name = mcEl('h4', 'mc-name', [m.name || MC_KIND[m.kind] || 'A machine']);
     const state = mcEl('span', 'mc-state', [m.online ? 'Online' : (m.last_seen_at ? `Offline · seen ${mcAgo(m.last_seen_at)}` : 'Offline')]);
@@ -805,6 +806,9 @@ async function loadMachines() {
         mcNames = new Map(machines.map((m) => [m.id, m.name || MC_KIND[m.kind] || 'A machine']));
         for (const m of machines) m.pools = (pools.pools || []).filter((p) => p.machines.some((x) => x.id === m.id));
         list.replaceChildren(...machines.map(mcCard), ...mcPoolPickers(pools.candidates || []));
+        // A link to one machine (#machine-<id>, from a share on Connect): the cards arrive after the page, so go to it now.
+        const wanted = /^#machine-[A-Za-z0-9_-]{1,80}$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
+        if (wanted && !mcEl._wentTo) { mcEl._wentTo = true; wanted.scrollIntoView({ block: 'start' }); wanted.classList.add('is-linked'); }
         if (typeof loadMachineAccess === 'function') loadMachineAccess().catch(() => {});
     } catch (e) {
         if (count) count.textContent = '';
