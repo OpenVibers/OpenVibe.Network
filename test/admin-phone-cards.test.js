@@ -28,6 +28,7 @@ assert.ok(html.includes('class="section admin-clarity admin-cards" id="sec-grant
 assert.ok(/adminTableCards\(document\.getElementById\('grants-content'\)\)/.test(moderation) && /adminTableCards\(c\);\n\s*\} catch \(err\) \{\n\s*c\.innerHTML = `<p class="muted">Deliveries/.test(moderation), 'both mark their cells');
 assert.ok(/\.admin-cards \.admin-table td\{white-space:normal!important;max-width:none!important/.test(css), 'card cells wrap');
 assert.ok(/#grant-form\{flex-direction:column;align-items:stretch!important\}/.test(css), 'the grant form stacks on a phone');
+assert.ok(/#grant-form \.admin-field\{flex:0 0 auto\}/.test(css), 'its field blocks are as tall as their contents (no 220 px flex-basis as a height)');
 assert.ok(/function centerActiveTab\(smooth\)/.test(core) && /setTimeout\(\(\) => centerActiveTab\(false\), 350\)/.test(core), 'the active tab is centred once the layout settles');
 const ai = read('public/js/admin/ai.js');
 assert.ok(!/<th style="text-align:left">Picture<\/th>/.test(ai) && /<ul aria-label="Episode pictures"/.test(ai), 'the pictures are rows, not a wide table');
