@@ -113,6 +113,13 @@ const botServer = http.createServer(async (req, res) => {
         setFlag(id, 'screen_live', true);
         return answer(201, { machine_id: id, streaming: true, seconds: 1800, until: new Date(Date.now() + 1800000).toISOString(), desk: decodeURIComponent(m[2]), live: { channel_url: 'https://openvibe.live/@ana' } });
     }
+    if (req.method === 'GET' && (m = /^\/api\/v1\/machines\/([^/]+)\/jobs$/.exec(req.url))) {
+        if (!mineOf(decodeURIComponent(m[1]))) return answer(404, { code: 'bot.device_not_found' });
+        return answer(200, { machine_id: decodeURIComponent(m[1]), days: 30, others: 2, jobs: [
+            { id: 'job_01J8Z3V9Q6N1X2Y3Z4A5B6C001', class: 'cpu.small', state: 'failed', provider: 'self', created_at: new Date(Date.now() - 600000).toISOString(), finished_at: new Date().toISOString(), wall_ms: 4200, exit_reason: 'nonzero', exit_code: 2, subject: 'user:usr_someone' },
+            { id: 'not-a-job', state: 'succeeded' },
+        ] });
+    }
     if (req.method === 'GET' && (m = /^\/api\/v1\/machines\/([^/]+)\/shares$/.exec(req.url))) {
         if (!mineOf(decodeURIComponent(m[1]))) return answer(404, { code: 'bot.device_not_found' });
         return answer(200, { machine_id: decodeURIComponent(m[1]), shares: [{ id: 'shr_abc', label: 'Staff room', control: false, desk: 'main', created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86400000).toISOString() }] });
@@ -321,6 +328,13 @@ try {
     const revokeShare = await call('DELETE', `/api/v1/machines/${anaMachine}/shares/shr_abc`, { user: ana });
     assert.deepStrictEqual([revokeShare.status, revokeShare.body.revoked], [200, true]);
     assert.strictEqual(calls.at(-1).url, `/api/v1/machines/${anaMachine}/shares/shr_abc`);
+
+    // The jobs that ran there (plan 8.2): only the fields Bot promised, a malformed row dropped, others only counted.
+    const jobs = await call('GET', `/api/v1/machines/${anaMachine}/jobs`, { user: ana });
+    assert.strictEqual(jobs.status, 200, JSON.stringify(jobs.body));
+    assert.deepStrictEqual(jobs.body.jobs.map((j) => [j.id, j.state, j.class, j.wall_ms, j.exit_code]), [['job_01J8Z3V9Q6N1X2Y3Z4A5B6C001', 'failed', 'cpu.small', 4200, 2]]);
+    assert.strictEqual(jobs.body.others, 2);
+    assert.ok(!JSON.stringify(jobs.body).includes('usr_someone') && !('provider' in jobs.body.jobs[0]), 'nothing Bot did not promise passes');
 
     // The desks: read on demand, stopped, and put on the person's Live channel for 30 minutes.
     const desks = await call('GET', `/api/v1/machines/${anaMachine}/desks`, { user: ana });
