@@ -231,6 +231,9 @@ async function networkPart(db, userId) {
     const followers = await tableExists(db, 'user_follows') ? (await db.prepare("SELECT COUNT(*) AS n FROM user_follows WHERE target_id = ? AND active = 1").get(u.subject_id)).n : 0;
     add('follows.json', { following: follows.rows, followers_count: followers }, follows.truncated);
     add('blocks.json', (await rowsOf(db, 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
+    // Saved, across the network (plan 10.1): what they saved on every site.
+    const saved = await rowsOf(db, 'saved_items', 'user_id = ?', [u.id]);
+    add('saved.json', saved.rows, saved.truncated);
     // Ask 287: who they muted and friended, and the reports they filed. These are the person's own
     // rows; a report about them names them as the target, so it is not their export.
     add('mutes.json', (await rowsOf(db, 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
@@ -378,6 +381,7 @@ async function erase(db, deletion, { now = Date.now() } = {}) {
             'notification_preferences', 'notification_quiet_hours', 'notification_digest_runs', 'user_preferences', 'user_effects', 'push_subscriptions', 'user_history', 'username_history', 'user_profile_changes',
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
         await del('experience_events', `user_id IN ${inU}`, userIds);
+        await del('saved_items', `user_id IN ${inU}`, userIds, 'saved_items');
         await del('person_levels', `user_id IN ${inU}`, userIds);
         await del('chat_app_pending_links', `confirmed_by IN ${inU}`, userIds);
         // Notifications this person sent others stay, without their name or picture.

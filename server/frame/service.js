@@ -992,6 +992,19 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     });
     // Billing: the three balances and the sheet's two checkouts. All personal, all no-store.
     router.get('/wallet/api/v1/me/wallet', walletRelay('billing', 'GET', '/api/v1/me/wallet'));
+    // Saved, across the network (plan 10.1, 12-09): every site's Save button (openvibe-shared ov-save.js) asks here, with
+    // the person's token or their Network cookie, exactly like the wallet (every site's CSP allows openvibe.network).
+    // Only these four; each passes on only its own query names, each value one line and at most 4000 characters.
+    const savedPath = (sub, names) => (req) => {
+        const q = new URLSearchParams();
+        for (const n of names) { const v = String(req.query[n] == null ? '' : req.query[n]); if (v && v.length <= 4000 && !/[\r\n]/.test(v)) q.set(n, v); }
+        const qs = q.toString();
+        return `/api/v1/me/saved${sub}${qs ? `?${qs}` : ''}`;
+    };
+    router.get('/saved', walletRelay('network', 'GET', savedPath('', ['limit', 'before'])));
+    router.get('/saved/state', walletRelay('network', 'GET', savedPath('/state', ['keys'])));
+    router.put('/saved', walletJson, walletRelay('network', 'PUT', '/api/v1/me/saved'));
+    router.delete('/saved', walletRelay('network', 'DELETE', savedPath('', ['site', 'kind', 'id'])));
     // Ask 273: every site reads and marks the same per-currency change window through Network.
     router.get('/wallet/changes', walletRelay('network', 'GET', '/api/wallet/changes'));
     router.put('/wallet/changes/read', walletJson, walletRelay('network', 'PUT', '/api/wallet/changes/read'));
