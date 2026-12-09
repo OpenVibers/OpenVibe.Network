@@ -246,7 +246,8 @@ const DEFAULT_GRANTS = [
     // tool jobs a person owns; Tools#TBD): the two services the sweep found still holding a person's rows without
     // a way to ask for them. Zone subscribes to the account topics at its next boot; Tools already subscribes
     // for the sign-out cutoffs.
-    ...['ai', 'coupons', 'news', 'run', 'search', 'sources', 'events', 'zone', 'tools'].flatMap((svc) => [
+    // Report since 2026-12-09 (a person's agent session reports, their default and share rows; Report#341, plan 7.10).
+    ...['ai', 'coupons', 'news', 'run', 'search', 'sources', 'events', 'zone', 'tools', 'report'].flatMap((svc) => [
         [svc, 'network.account.export.contribute', SELF_AUDIENCE, []],
         [svc, 'network.account.deletion.confirm', SELF_AUDIENCE, []],
     ]),

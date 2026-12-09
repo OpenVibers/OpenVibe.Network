@@ -16,7 +16,7 @@ const principals = require('../server/identity/principals');
 
 const holds = (svc, cap, aud) => principals.DEFAULT_GRANTS.some((g) => g[0] === svc && g[1] === cap && g[2] === aud);
 
-for (const svc of ['ai', 'coupons', 'news', 'run', 'search', 'sources', 'events', 'zone', 'tools']) {
+for (const svc of ['ai', 'coupons', 'news', 'run', 'search', 'sources', 'events', 'zone', 'tools', 'report']) {
     assert.ok(holds(svc, 'network.account.export.contribute', principals.SELF_AUDIENCE), `${svc} answers the account export`);
     assert.ok(holds(svc, 'network.account.deletion.confirm', principals.SELF_AUDIENCE), `${svc} confirms the account deletion`);
 }
