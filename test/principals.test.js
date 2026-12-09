@@ -195,14 +195,15 @@ const server = http.createServer(app);
     t = await token({ client_id: 'cam', client_secret: 'cam-secret', audience: 'openvibe.search' });
     assert.strictEqual(t.status, 400, 'Cam makes nothing public in v1, so no Search grant');
     // OpenVibe.Report (contracts 0.237.0): it quotes Billing and subscribes to live.stream.ended and the frame
-    // beacon. It keeps nothing about people, so it holds neither account export nor deletion.
+    // beacon. Since its agent session reports (Agent Streams S7) it keeps a person's reports and their shares, so it
+    // holds account export and deletion too (Report#341, plan 7.10, 2026-12-09).
     t = await token({ client_id: 'report', client_secret: 'report-secret', audience: 'openvibe.billing' });
     assert.deepStrictEqual(t.body.scope.split(' '), ['billing.balance.read', 'billing.stats.read'], 'Report reads Billing\'s stats and per-subject balance');
     t = await token({ client_id: 'report', client_secret: 'report-secret', audience: 'openvibe.events' });
     // It also publishes its Rundown topic pages to Search as report.index_document.* (contracts 0.275.0).
     assert.deepStrictEqual(t.body.scope.split(' ').sort(), ['events.event.publish', 'events.subscription.manage'], 'Report subscribes to stream-ended and frame beacons, and publishes its topic pages');
     t = await token({ client_id: 'report', client_secret: 'report-secret', audience: 'openvibe.network' });
-    assert.strictEqual(t.body.scope, 'identity.subject.resolve', 'Report turns an @name into an account to share a report, and nothing else: no account export or deletion grant');
+    assert.deepStrictEqual(t.body.scope.split(' ').sort(), ['identity.subject.resolve', 'network.account.deletion.confirm', 'network.account.export.contribute'], 'Report turns an @name into an account to share a report, and answers for its session reports in an account export and deletion');
     await db.prepare("UPDATE oauth_clients SET client_secret = 'design-secret' WHERE client_id = 'design'").run();
     t = await token({ client_id: 'design', client_secret: 'design-secret', audience: 'openvibe.vision' });
     assert.strictEqual(t.status, 200, JSON.stringify(t.body));
