@@ -231,7 +231,12 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
     cursor:pointer;display:none;align-items:center;justify-content:center;
     transition:background var(--ov-dur-2, .2s);line-height:1;
 }
-.account-item:hover .remove-btn{display:flex}
+.account-item:hover .remove-btn,.account-item:focus-within .remove-btn{display:flex}
+/* The account itself is a button (UI note #368): it lays out as the row did, and the row shows its focus. */
+.account-item .account-pick{display:flex;align-items:center;gap:12px;flex:1;min-width:0;margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.account-item .account-pick:focus-visible{outline:none}
+.account-item:has(.account-pick:focus-visible){border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-glow);outline:2px solid var(--accent);outline-offset:2px}
+.account-item .info .name,.account-item .info .detail{display:block}
 .account-item .remove-btn:hover{background:rgba(231,76,60,0.3)}
 
 .chooser-actions{display:flex;flex-direction:column;gap:8px}
