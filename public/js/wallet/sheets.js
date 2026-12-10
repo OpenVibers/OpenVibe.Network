@@ -1,4 +1,4 @@
-/* openvibe.network/wallet — the Get Vibes sheet, shared by /wallet and /pay/:id.
+/* openvibe.network/wallet — the Add Vibes sheet, shared by /wallet and /pay/:id.
  *
  * Two tabs, one sheet: "With a card" is the existing packs flow (OpenVibe.Live's Buy Vibes window, which starts a
  * Billing intent and credits the Vibes here), and "With your Balance" buys Vibes from the person's Balance at the
@@ -33,12 +33,12 @@
         sheet.setAttribute('aria-labelledby', 'w-vibes-h');
         sheet.innerHTML = `
             <div class="ovk-sheet-head">
-                <h2 id="w-vibes-h">Get Vibes</h2>
+                <h2 id="w-vibes-h">Add Vibes</h2>
                 <button type="button" class="ovk-icon-btn" data-close aria-label="Close" title="Close">×</button>
             </div>
             <div class="ovk-sheet-body">
                 <p class="w-sheet-lede">For tips, cheers and fun stuff. Bought in whole Vibes, never earned.</p>
-                <div class="w-tabs" role="tablist" aria-label="How to get Vibes">
+                <div class="w-tabs" role="tablist" aria-label="How to add Vibes">
                     <button type="button" role="tab" class="w-tab" id="w-tab-card" aria-selected="true" aria-controls="w-panel-card" tabindex="0">With a card</button>
                     <button type="button" role="tab" class="w-tab" id="w-tab-balance" aria-selected="false" aria-controls="w-panel-balance" tabindex="-1">With your Balance</button>
                 </div>
@@ -53,7 +53,7 @@
                     </label>
                     <p class="w-cost-line">Costs <b id="w-vibes-cost">—</b> from your Balance</p>
                     <p class="w-sheet-note" id="w-vibes-have"></p>
-                    <button type="button" class="ovk-btn ovk-btn--primary w-sheet-go" id="w-vibes-buy" disabled>Get Vibes</button>
+                    <button type="button" class="ovk-btn ovk-btn--primary w-sheet-go" id="w-vibes-buy" disabled>Add Vibes</button>
                     <p class="w-sheet-note" id="w-vibes-state" role="status" aria-live="polite"></p>
                 </section>
                 <button type="button" class="w-quiet w-sheet-cancel" data-close>Cancel</button>
@@ -108,7 +108,7 @@
         if (!c) {
             costEl.textContent = '—';
             buyBtn.disabled = true;
-            buyBtn.textContent = 'Get Vibes';
+            buyBtn.textContent = 'Add Vibes';
             have.textContent = ctx && ctx.balanceNano != null ? `You have ${M.money(ctx.balanceNano)} in Balance.` : '';
             return;
         }
