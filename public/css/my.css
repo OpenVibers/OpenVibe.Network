@@ -603,6 +603,9 @@ button.td-stat:hover span { color: var(--accent-light); }
 .me-who { display: flex; align-items: center; gap: 20px; min-width: 0; flex: 1 1 320px; }
 .me-face { flex: none; padding: 4px; border-radius: 50%; background: conic-gradient(from 210deg, var(--me), color-mix(in srgb, var(--me) 30%, var(--accent)), var(--me)); box-shadow: 0 10px 30px color-mix(in srgb, var(--me) 35%, transparent); }
 .me-face .avatar { display: block; width: 96px; height: 96px; border-radius: 50%; object-fit: cover; border: 4px solid var(--bg-card); background: var(--bg-card); }
+/* Until profile.js sets its source the face is empty, not a broken image (12-10, UI note #454: src="" read as
+   "1 image did not load" while the page was still loading). It keeps its place, so nothing moves when it arrives. */
+.me-face .avatar:not([src]) { visibility: hidden; }
 .me .info { min-width: 0; flex: 1 1 auto; container-type: inline-size; }
 .me .greeting { font-size: 13px; font-weight: 700; letter-spacing: .04em; color: color-mix(in srgb, var(--me) 55%, var(--text-secondary)); margin-bottom: 2px; }
 .me .greeting:empty, .me .badges:empty { display: none; }
