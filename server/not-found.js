@@ -65,8 +65,12 @@ ${nav}
 </main>
 ${footer}
 <script src="/shared/navbar.js" defer></script>
+<script src="/shared/footer.js" defer></script>
 <script src="/js/account-safety.js" defer></script>
-<script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:location.origin,links:${JSON.stringify(pageLinks.forHost(key))}});}catch(e){}});</script>
+<script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:location.origin,links:${JSON.stringify(pageLinks.forHost(key))}});}catch(e){}
+// The footer started too (12-09, UI note #340): its floor keeps it at the window's bottom on this short page (Shared
+// 4.386.0); without footer.js the server's footer sat mid-screen with 231-429 px of empty page under it.
+try{if(window.OpenVibeFooter&&document.getElementById('ov-footer'))OpenVibeFooter.init({service:'network',variant:'compact',mount:'#ov-footer',structuredData:false});}catch(e){}});</script>
 </body>
 </html>`;
     cached.set(key, html);
