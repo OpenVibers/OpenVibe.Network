@@ -60,6 +60,8 @@ const { ACCOUNT_HUB_PATHS } = require('../server/not-found');
             assert.ok(r.type.startsWith('text/html'), `${p}: the 404 is an HTML page`);
             assert.ok(/<meta name="robots" content="noindex">/.test(r.text) && /noindex/.test(r.robots), `${p}: the 404 page is noindex`);
             assert.ok(r.text.includes('Page not found') && r.text.includes('href="/"'), `${p}: the 404 page says so and links home`);
+            // 12-09 (UI note #340): footer.js is loaded and started, so its floor keeps the footer at the window's bottom.
+            assert.ok(/<script src="\/shared\/footer\.js(?:\?v=[0-9a-f]+)?" defer><\/script>/.test(r.text) && /OpenVibeFooter\.init\(\{service:'network'/.test(r.text), `${p}: the footer is started`);
         }
         for (const p of ['/api/nope', '/api/v2/whatever', '/oauth/nope']) {
             const r = await get(p);
