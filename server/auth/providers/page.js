@@ -46,17 +46,23 @@ function glyph(p, config) {
  */
 function button(p, count, href) {
     const label = count > 1 ? `<span>${esc(p.name)}</span>` : `<span>Sign in with ${esc(p.name)}</span>`;
-    const aria = count > 1 ? ` aria-label="Sign in with ${esc(p.name)}"` : '';
+    const aria = count > 1 ? ` aria-label="Sign in with ${esc(p.name)}" title="${esc(p.name)}"` : '';
     return `<a class="provider-btn" href="${esc(href)}" data-provider="${esc(p.id)}" rel="nofollow"${aria}>${glyph(p, p)}${label}</a>`;
 }
 
-/** The section's inside: the sentence, the buttons, the note and the "or" before the username form. */
+const NOTE = 'New here? Your first sign-in with any of these makes your account.';
+/**
+ * The section's inside (12-10, the owner: the providers above the form were "so cluttered … move it below and improve
+ * it"): it comes after the forms, opened by its own "or continue with"; two or more providers are one row of their
+ * marks, each named for screen readers and on hover; the sentence naming them all is kept for screen readers and search.
+ */
 function inner(providers, hrefFor = (p) => `/api/auth/connect/${encodeURIComponent(p.id)}`) {
     const names = providers.map((p) => p.name);
-    return `<h2 class="providers-head" id="providers-head">Sign in to OpenVibe with ${esc(listNames(names))}</h2>`
-        + `<div class="provider-list">${providers.map((p) => button(p, providers.length, hrefFor(p))).join('')}</div>`
-        + `<p class="providers-note">A first sign-in makes a new OpenVibe account; a provider already linked signs you straight in.</p>`
-        + `<div class="divider providers-or"><span>or use a username</span></div>`;
+    const many = providers.length > 1;
+    return `<div class="divider providers-or"><span>or continue with</span></div>`
+        + `<h2 class="providers-head${many ? ' sr-only' : ''}" id="providers-head">Sign in to OpenVibe with ${esc(listNames(names))}</h2>`
+        + `<div class="provider-list${many ? ' is-marks' : ''}">${providers.map((p) => button(p, providers.length, hrefFor(p))).join('')}</div>`
+        + `<p class="providers-note">${NOTE}</p>`;
 }
 
 function section(providers) {

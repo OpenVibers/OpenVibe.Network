@@ -27,11 +27,21 @@ const three = page.section(['google', 'discord', 'steam'].map(byId));
 assert.ok(three.includes('Sign in to OpenVibe with Google, Discord and Steam'), 'the sentence names them all');
 assert.ok(three.includes('aria-label="Sign in with Google"') && three.includes('<span>Google</span>'), 'a name on the button, the words for screen readers');
 assert.ok(!three.includes('<span>Sign in with Google</span>'), 'the button does not repeat the sentence');
-assert.ok(/<div class="divider providers-or"><span>or use a username<\/span><\/div><\/section>$/.test(three), 'the "or" before the username form is the block\'s own');
+// 12-10 (the owner: "so cluttered … move it below"; "having text twice"): the block opens with its own "or continue
+// with", then a row of marks, then one line; the sentence naming them all is for screen readers.
+assert.ok(/^<section[^>]*><div class="divider providers-or"><span>or continue with<\/span><\/div>/.test(three), 'the block opens with its own "or"');
+assert.ok(three.includes('<h2 class="providers-head sr-only"') && three.includes('<div class="provider-list is-marks">'), 'two or more: a row of marks, the sentence for screen readers');
+assert.ok(three.includes('title="Google"'), 'each mark named on hover');
+assert.ok(three.includes('<p class="providers-note">New here? Your first sign-in with any of these makes your account.</p>'), 'one line under the marks');
+assert.ok(!one.includes('is-marks') && !one.includes('sr-only'), 'one provider keeps its whole sentence on a full button');
+assert.ok(LOGIN_HTML.indexOf('<!--OV:SIGNIN-PROVIDERS-->') > LOGIN_HTML.indexOf('id="panel-reset"'), 'the block is under the forms');
+assert.ok(LOGIN_HTML.indexOf('<!--OV:SIGNIN-PROVIDERS-->') < LOGIN_HTML.indexOf('id="anon-btn"'), 'before Continue as a guest');
+assert.ok(/\.provider-list\.is-marks \.provider-btn\{flex:0 0 auto;width:46px;height:46px/.test(CSS), 'round marks of 46 px');
+assert.ok(!/register-submit">[^<]*<span class="ov-mark"/.test(LOGIN_HTML), 'Create Account wears an arrow, not the OpenVibe mark');
 assert.strictEqual(page.section([]), '', 'no providers, no block (and no "or")');
 
 // The browser renders the same markup.
-for (const bit of ['aria-label="Sign in with ${escapeHtml(p.name)}"', "many ? '' : 'Sign in with '", '<div class="divider providers-or"><span>or use a username</span></div>']) {
+for (const bit of ['aria-label="Sign in with ${escapeHtml(p.name)}"', "many ? '' : 'Sign in with '", '<div class="divider providers-or"><span>or continue with</span></div>', 'is-marks', 'title="${escapeHtml(p.name)}"', 'New here? Your first sign-in with any of these makes your account.']) {
     assert.ok(LOGIN_JS.includes(bit), `login.js renders the same block: ${bit}`);
 }
 

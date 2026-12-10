@@ -1054,11 +1054,12 @@ function renderProviderButtons(list) {
     // The same markup as the server's (server/auth/providers/page.js): one provider says "Sign in with Steam"; two
     // or more sit two to a row and show their names, the full words kept for screen readers.
     const many = list.length > 1;
-    const button = (p) => `<a class="provider-btn" href="${escapeHtml(providerStartUrl(p.id))}" data-provider="${escapeHtml(p.id)}" rel="nofollow"${many ? ` aria-label="Sign in with ${escapeHtml(p.name)}"` : ''}>${providerGlyph(p.id)}<span>${many ? '' : 'Sign in with '}${escapeHtml(p.name)}</span></a>`;
-    el.innerHTML = `<h2 class="providers-head" id="providers-head">Sign in to OpenVibe with ${escapeHtml(sentence)}</h2>
-        <div class="provider-list">${list.map(button).join('')}</div>
-        <p class="providers-note">A first sign-in makes a new OpenVibe account; a provider already linked signs you straight in.</p>
-        <div class="divider providers-or"><span>or use a username</span></div>`;
+    const button = (p) => `<a class="provider-btn" href="${escapeHtml(providerStartUrl(p.id))}" data-provider="${escapeHtml(p.id)}" rel="nofollow"${many ? ` aria-label="Sign in with ${escapeHtml(p.name)}" title="${escapeHtml(p.name)}"` : ''}>${providerGlyph(p.id)}<span>${many ? '' : 'Sign in with '}${escapeHtml(p.name)}</span></a>`;
+    // Under the forms, opened by its own "or continue with"; two or more are a row of marks (12-10, as the server's).
+    el.innerHTML = `<div class="divider providers-or"><span>or continue with</span></div>
+        <h2 class="providers-head${many ? ' sr-only' : ''}" id="providers-head">Sign in to OpenVibe with ${escapeHtml(sentence)}</h2>
+        <div class="provider-list${many ? ' is-marks' : ''}">${list.map(button).join('')}</div>
+        <p class="providers-note">New here? Your first sign-in with any of these makes your account.</p>`;
 }
 const PROVIDER_ERRORS = {
     state_mismatch: 'That sign-in link was not the one this browser started. Please try again.',
