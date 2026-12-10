@@ -566,3 +566,21 @@ async function loadToday() {
         window.scrollTo(0, Math.max(0, y));
     }
 }
+
+// A card reached with Tab comes whole into its strip (12-09, UI note #450, Codex's keyboard walk at 1280:
+// the sixth Continue card showed 84 of its 180 px). The browser's focus scroll moved the strip a few pixels and its
+// mandatory snapping pulled it back to an earlier card. While focus is in a strip it does not snap, and the focused card
+// is brought fully inside (with room for its ring); snapping comes back when focus leaves.
+document.addEventListener('focusin', (e) => {
+    const card = e.target && e.target.closest ? e.target.closest('.td-rail > *') : null;
+    const rail = card && card.parentElement;
+    if (!rail) return;
+    rail.style.scrollSnapType = 'none';
+    const c = card.getBoundingClientRect(), r = rail.getBoundingClientRect(), pad = 6;
+    if (c.left < r.left + pad) rail.scrollLeft -= r.left + pad - c.left;
+    else if (c.right > r.right - pad) rail.scrollLeft += c.right - (r.right - pad);
+});
+document.addEventListener('focusout', (e) => {
+    const rail = e.target && e.target.closest ? e.target.closest('.td-rail') : null;
+    if (rail && !rail.contains(e.relatedTarget)) rail.style.scrollSnapType = '';
+});
