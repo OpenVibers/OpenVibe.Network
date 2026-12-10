@@ -43,7 +43,7 @@ function page() {
     for (const [, id] of HTML.matchAll(/id="((?:td-|me-|page-header|user-greeting|needs-you|today|coins|settings)[a-z-]*)"/g)) ids[id] = new Node('div');
     const shown = [];
     const sandbox = {
-        document: { getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), createTextNode: (t) => Object.assign(new Node('#text'), { _text: String(t) }), querySelector: () => null },
+        document: { addEventListener: () => {}, getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), createTextNode: (t) => Object.assign(new Node('#text'), { _text: String(t) }), querySelector: () => null },
         console, Date, Number, String, Map, Set, Math, JSON, Promise,
         currentUser: { role: 'user' },
         showSection: (id) => shown.push(id),
