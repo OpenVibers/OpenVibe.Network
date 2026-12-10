@@ -81,12 +81,12 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .logo p{font-size:12px;color:var(--text-muted);font-weight:500}
 
 /* Tabs */
-.tab-bar{display:flex;gap:4px;background:var(--bg-input);border-radius:10px;padding:4px;margin-bottom:24px}
+.tab-bar{display:flex;gap:4px;background:var(--bg-input);border-radius:12px;padding:4px;margin-bottom:22px;box-shadow:inset 0 0 0 1px var(--border)}
 .tab-bar button{
     flex:1;padding:8px;border:none;border-radius:8px;font-size:13px;font-weight:600;
     background:transparent;color:var(--text-muted);cursor:pointer;transition:all var(--ov-dur-2, .2s);
 }
-.tab-bar button.active{background:var(--accent-dark);color:#fff;box-shadow:0 2px 8px rgba(139,92,246,0.3)}
+.tab-bar button.active{background:var(--accent-dark);color:#fff;box-shadow:0 4px 14px -6px color-mix(in srgb,var(--accent) 80%,transparent)}
 .tab-bar button:hover:not(.active){color:var(--text)}
 
 /* Forms */
@@ -111,12 +111,20 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
     color:var(--text-muted);cursor:pointer;font-size:14px;padding:4px;
 }
 
+/* 12-10 (the owner: "button style and icon and overall vibe for page needs improvements"): the words and their mark
+   centred together at 48 px, the text in the theme's own colour for its accent (white on a bright teal read poorly),
+   the glow from the theme's accent instead of a fixed purple. */
 .submit-btn{
-    width:100%;padding:14px;border:none;border-radius:10px;font-size:14px;font-weight:700;
-    background:linear-gradient(135deg,var(--accent),var(--accent-dark));color:#fff;cursor:pointer;
-    transition:all var(--ov-dur-2, .2s);position:relative;overflow:hidden;
+    width:100%;min-height:48px;padding:0 18px;border:none;border-radius:12px;font-size:15px;font-weight:800;letter-spacing:.01em;
+    display:flex;align-items:center;justify-content:center;gap:8px;
+    background:linear-gradient(135deg,var(--accent),var(--accent-dark));color:var(--on-accent-strong,var(--on-accent,#fff));cursor:pointer;
+    box-shadow:0 8px 22px -12px color-mix(in srgb,var(--accent) 80%,transparent);
+    transition:transform var(--ov-dur-2, .2s),box-shadow var(--ov-dur-2, .2s),filter var(--ov-dur-2, .2s);position:relative;overflow:hidden;
 }
-.submit-btn:hover{transform:translateY(-1px);box-shadow:0 6px 20px rgba(139,92,246,0.35)}
+.submit-btn i{display:inline-flex;width:18px;height:18px;transition:transform var(--ov-dur-2, .2s)}
+.submit-btn i svg{width:100%;height:100%}
+.submit-btn:hover i{transform:translateX(calc(3px * var(--ov-move,1)))}
+.submit-btn:hover{transform:translateY(-1px);filter:brightness(1.06);box-shadow:0 12px 28px -12px color-mix(in srgb,var(--accent) 90%,transparent)}
 .submit-btn:active{transform:translateY(0)}
 .submit-btn.loading{pointer-events:none;opacity:.7}
 .submit-btn .ripple{
@@ -294,5 +302,12 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .provider-btn i{flex:none;display:inline-flex;width:20px;height:20px;font-size:20px;line-height:1}
 .provider-btn i svg{width:100%;height:100%}
 .providers-note{font-size: 12px;color:var(--text-muted);line-height:1.5;margin-top:10px;text-align:center;text-wrap:balance}
-/* The "or" between the providers and the username form belongs to the providers: it goes when they do. */
-.providers-or{margin:20px 0 18px}
+/* The "or" before the providers belongs to them: it goes when they do. */
+.providers-or{margin:18px 0 14px}
+/* 12-10 (the owner: "so cluttered … move it below and improve it"): two or more providers are one row of their marks
+   under the forms, round, each named for screen readers and on hover; the row wraps and stays centred. */
+.provider-list.is-marks{justify-content:center;gap:8px}
+.provider-list.is-marks .provider-btn{flex:0 0 auto;width:46px;height:46px;min-height:46px;padding:0;gap:0;border-radius:50%}
+.provider-list.is-marks .provider-btn span{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.provider-list.is-marks .provider-btn:hover{transform:translateY(-1px)}
+.provider-list.is-marks .provider-btn i{width:21px;height:21px;font-size:21px}

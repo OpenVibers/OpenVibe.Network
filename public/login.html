@@ -57,8 +57,6 @@
 
         <!-- Provider buttons, rendered on the server so the page stays indexable (server/auth/providers/page.js).
              Each is a plain link to /api/auth/connect/<id>; login.js adds the app's query or the return path. -->
-        <!--OV:SIGNIN-PROVIDERS-->
-
         <!-- Account Chooser (shown when saved accounts exist) -->
         <div class="form-panel" id="panel-chooser">
             <p class="chooser-subtitle" id="chooser-subtitle">Choose an account to continue</p>
@@ -143,7 +141,7 @@
                     <input type="password" name="password_confirm" placeholder="Repeat password" required autocomplete="new-password">
                 </div>
                 <button type="submit" class="submit-btn" id="register-submit">
-                    Create Account <span class="ov-mark" data-size="16" data-static="1"></span>
+                    Create Account <i data-ov-icon="arrow-right" aria-hidden="true"></i>
                 </button>
             </form>
             <a class="back-link" id="register-back" onclick="showChooser()" style="display:none"><i data-ov-icon="arrow-left" aria-hidden="true"></i> Back to saved accounts</a>
@@ -186,6 +184,9 @@
             </form>
             <a class="back-link" id="reset-back" onclick="showAuthForm('login')"><i data-ov-icon="arrow-left" aria-hidden="true"></i> Back to sign in</a>
         </div>
+
+        <!-- Sign in with a provider: under the forms (12-10), server/auth/providers/page.js fills it in. -->
+        <!--OV:SIGNIN-PROVIDERS-->
 
         <div class="divider"><span>or</span></div>
         <button class="anon-btn" id="anon-btn" onclick="continueAnonymous()">
