@@ -1,7 +1,7 @@
 /* openvibe.network/pay/:id — the Vibes Pay sheet (MONEY.md, D12).
  *
  * A centred card, 420 px at most: the app and "on OpenVibe", the item, one large price in whole Vibes, the person's
- * Vibes, one primary button (or Get Vibes when they are short), and a quiet Cancel. It never draws a card form: the
+ * Vibes, one primary button (or Add Vibes when they are short), and a quiet Cancel. It never draws a card form: the
  * Vibes are already bought. Opened as a popup it posts { status } to the opener — only at the origin of the
  * registered return_url — and closes; as a full page it stays and links back to the app.
  */
@@ -214,7 +214,7 @@
         box.appendChild(W.el('p', 'w-pay-have', `You have ${M.vibes(credit)} Vibes`));
         const need = c.amount - credit;
         box.appendChild(W.el('p', 'w-pay-need', `You need ${M.vibes(need)} more Vibes`));
-        const get = W.el('button', 'ovk-btn ovk-btn--primary w-pay-go', 'Get Vibes');
+        const get = W.el('button', 'ovk-btn ovk-btn--primary w-pay-go', 'Add Vibes');
         get.type = 'button';
         get.addEventListener('click', () => S.openVibes({
             rates: wallet && wallet.rates,
@@ -290,7 +290,7 @@
             renderPaid();
         } catch (e) {
             if (e.status === 402) {
-                // Somebody or something moved the Vibes between the read and the pay: show the shortfall and Get Vibes.
+                // Somebody or something moved the Vibes between the read and the pay: show the shortfall and Add Vibes.
                 await refresh();
                 if (state !== 'paid') renderError('You need a few more Vibes for this one.');
                 return;

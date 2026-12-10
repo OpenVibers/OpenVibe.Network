@@ -79,7 +79,7 @@
             go.type = 'button';
             go.disabled = Boolean(mine);
             if (!mine && credit < cost) {
-                go.textContent = 'Get Vibes first';
+                go.textContent = 'Add Vibes first';
                 go.addEventListener('click', () => { sheet.close(); if (typeof onGetVibes === 'function') onGetVibes(); });
             } else if (!mine) {
                 go.addEventListener('click', () => act('/api/wallet/membership', { plan: p.plan, idempotency_key: key() }, `Welcome to ${p.plan === 'pro' ? 'Pro' : 'Plus'}.`));

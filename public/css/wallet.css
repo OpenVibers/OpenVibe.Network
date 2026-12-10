@@ -150,7 +150,7 @@ a { color: var(--accent, #3b82f6); }
     background: var(--bg-secondary, #101828); color: var(--text-secondary, #a8b3c4); font-size: .78rem; line-height: 1.5;
 }
 
-/* ── Sheets (Move to a project, Add money, Get Vibes) ── */
+/* ── Sheets (Move to a project, Add money, Add Vibes) ── */
 .w-sheet { color: var(--text-primary, #e8ecf3); }
 .w-sheet .ovk-sheet-body { display: grid; gap: 12px; }
 .w-sheet .ovk-sheet-head h2 { overflow-wrap: anywhere; }

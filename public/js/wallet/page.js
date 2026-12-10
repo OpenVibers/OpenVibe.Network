@@ -92,7 +92,7 @@
         note('w-vibes-note', DATA && DATA.state.vibes === 'not_authoritative' ? "Vibes aren't in this wallet until Billing takes them over." :
             DATA && DATA.state.vibes === 'busy' ? 'Busy for a moment: your Vibes show again in a minute.' :
             DATA && DATA.state.vibes === 'unavailable' ? "Your Vibes couldn't load." :
-                DATA && !vibesOpen() ? (oneCurrency() ? "Vibes aren't open yet. When they are, Get Vibes buys them." : "Vibes aren't open yet. When they are, Get Vibes buys them, or moves dollars from your Balance.") : '', 'quiet');
+                DATA && !vibesOpen() ? (oneCurrency() ? "Vibes aren't open yet. When they are, Add Vibes buys them." : "Vibes aren't open yet. When they are, Add Vibes buys them, or moves dollars from your Balance.") : '', 'quiet');
         const one = oneCurrency();
         const heldNano = personal ? String(personal.held_nano_usd || '0') : '0';
         if (one && DATA && DATA.state.vibes === 'open' && /^[1-9][0-9]*$/.test(heldNano)) {
@@ -137,7 +137,7 @@
         const move = $('w-move');
         move.disabled = !balanceOpen();
         move.title = balanceOpen() ? '' : "Balance isn't open yet";
-        setAction('w-get-vibes', vibesOpen(), 'Get Vibes', "Vibes aren't open yet", !!(DATA && DATA.state && ['unavailable', 'busy'].includes(DATA.state.vibes)));
+        setAction('w-get-vibes', vibesOpen(), 'Add Vibes', "Vibes aren't open yet", !!(DATA && DATA.state && ['unavailable', 'busy'].includes(DATA.state.vibes)));
     }
 
     function renderProjects() {
@@ -236,7 +236,7 @@
         const empty = $('w-activity-empty');
         const total = rows.length;
         empty.hidden = total > 0;
-        if (total === 0) empty.textContent = (oneCurrency() ? 'No activity yet. Get Vibes and it will show here.' : 'No activity yet. Add money or get Vibes and it will show here.');
+        if (total === 0) empty.textContent = (oneCurrency() ? 'No activity yet. Add Vibes and it will show here.' : 'No activity yet. Add money or add Vibes and it will show here.');
         else if (shown === 0) { empty.hidden = false; empty.textContent = filter === 'balance' ? 'No Balance activity yet.' : 'No Vibes activity yet.'; }
         for (const chip of document.querySelectorAll('.w-chip')) chip.setAttribute('aria-pressed', String(chip.dataset.filter === filter));
     }
