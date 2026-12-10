@@ -20,6 +20,10 @@
 <meta property="og:image:alt" content="OpenVibe.Network: one account for every OpenVibe site">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://openvibe.network/shared/social/network.jpg">
+<!-- The look before first paint (ov-theme-boot), ABOVE the stylesheet: the sign-in wears the person's theme like every
+     other page (12-09, UI note #435). server/auth/providers/page.js puts openvibe-shared's look-boot in the marker;
+     theme-loader.js (deferred, at the end) keeps it in step. No inline script of the page's own (test/page-checks). -->
+<!--ov:look-boot-->
 <link rel="stylesheet" href="/css/login.css">
 <!-- The OpenVibe glyphs draw every fa- icon here (no Font Awesome since 2026-11-01). -->
 <script src="/shared/ov-glyphs.js" defer></script>
@@ -207,5 +211,6 @@
   <script src="/js/account-safety.js" defer></script>
   <script src="/shared/ov-mark.js" async></script>
   <script src="https://openvibe.live/live-notify.js" async></script>
+<script src="/shared/theme-loader.js" defer></script>
 </body>
 </html>

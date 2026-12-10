@@ -70,7 +70,8 @@ function render(src, providers) {
     const description = names.length
         ? `Sign in to OpenVibe with ${listNames(names)} — one account across OpenVibe.Live, OpenVibe.Tools, OpenVibe.Games and OpenVibe.Media.`
         : null;
-    let html = src;
+    // The look before first paint, as on every other page (UI note #435): the person's theme, not a fixed dark one.
+    let html = require('../../look-boot').apply(src);
     if (description) {
         html = html.replace(/(<meta name="description" content=")[^"]*(">)/, `$1${esc(description)}$2`)
             .replace(/(<meta property="og:description" content=")[^"]*(">)/, `$1${esc(description)}$2`);
