@@ -279,6 +279,11 @@ const DEFAULT_GRANTS = [
     // their OpenRestream stream, so its sessions show on openvibe.live through Live's mirror.
     ['openre', 'live.openre.slot.bind', 'openvibe.live', []],
     // Wave 16: Wiki publishes events, attaches Community discussion, cites Sources items, reads its Media.
+    // Wiki (12-10): people's public names in a page's history (it stores only the subject; plan 10.2, UI note #238), and
+    // its sharing notifications, whose token asked for both scopes and was refused ("not granted"), so no share,
+    // access request or transfer ever notified anyone (server/sharing.js, server/identity/names.js).
+    ['wiki', 'identity.subject.resolve', SELF_AUDIENCE, []],
+    ['wiki', 'network.notifications.push', SELF_AUDIENCE, ['wiki']],
     ['wiki', 'events.event.publish', 'openvibe.events', []],
     ['wiki', 'community.comment.write', 'openvibe.community', []],
     ['wiki', 'community.comment.moderate', 'openvibe.community', []],
