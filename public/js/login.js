@@ -357,14 +357,20 @@ function renderChooser() {
         const avatarContent = avatarSrc
             ? `<img src="${escapeHtml(avatarSrc)}" alt="">`
             : '<span class="ov-mark" data-size="28" data-static="1"></span>';
+        // The account is a real button (12-09, Codex's keyboard walk, UI note #368: the row was a div, so Tab went past
+        // every saved account to "Use another account"). Its click bubbles to the row, which signs in; Remove is its own
+        // button beside it, shown while the row has focus as well as on hover.
+        const shown = escapeHtml(account.display_name || account.username);
         item.innerHTML = `
-            <div class="avatar">${avatarContent}</div>
-            <div class="info">
-                <div class="name">${escapeHtml(account.display_name || account.username)}</div>
-                <div class="detail">${escapeHtml(account.username)}${account.email ? ' · ' + escapeHtml(account.email) : ''}</div>
-            </div>
-            <span class="arrow" aria-hidden="true"><i data-ov-icon="arrow-right"></i></span>
-            <button class="remove-btn" title="Remove this saved account" onclick="event.stopPropagation(); removeAccount(${account.id})"><i data-ov-icon="close" aria-hidden="true"></i></button>
+            <button type="button" class="account-pick" aria-label="Continue as ${shown} (${escapeHtml(account.username)})">
+                <span class="avatar">${avatarContent}</span>
+                <span class="info">
+                    <span class="name">${shown}</span>
+                    <span class="detail">${escapeHtml(account.username)}${account.email ? ' · ' + escapeHtml(account.email) : ''}</span>
+                </span>
+                <span class="arrow" aria-hidden="true"><i data-ov-icon="arrow-right"></i></span>
+            </button>
+            <button type="button" class="remove-btn" title="Remove this saved account" aria-label="Remove ${shown} from this device" onclick="event.stopPropagation(); removeAccount(${account.id})"><i data-ov-icon="close" aria-hidden="true"></i></button>
         `;
         const img = item.querySelector('.avatar img');
         if (img) img.addEventListener('error', () => { img.parentElement.innerHTML = `<span class="avatar-initial">${initial}</span>`; }, { once: true });
