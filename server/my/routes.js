@@ -207,6 +207,10 @@ async function createMyRoutes({ db, config = require('../config'), sso, pagePath
             return res.redirect(302, `/auth/login?silent=1&next=${encodeURIComponent(req.originalUrl || '/')}`);
         }
         res.set('Cache-Control', 'no-store');
+        // With look-boot in it, as openvibe.network sends it (12-09, UI note #437: on openvibe.my the marker went out
+        // unfilled, so the first paint was the stylesheet's own dark palette until theme-loader.js caught up).
+        const html = page === path.resolve(PAGE) ? require('../look-boot').page('my.html') : null;
+        if (html) { res.type('html'); return res.send(html); }
         return res.sendFile(page);
     }
 
