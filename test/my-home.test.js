@@ -148,6 +148,9 @@ const MY = 'openvibe.my';
         assert.ok(r.body.includes('id="page-header"') && r.body.includes('class="section-tabs"'), 'the hero and sections stay');
         assert.ok(r.body.includes('<link rel="canonical" href="https://openvibe.my/">'), 'the canonical is openvibe.my');
         assert.strictEqual(r.headers['cache-control'], 'no-store', 'the hub is not cached');
+        // The look before first paint, as openvibe.network sends the page (12-09, UI note #437: the marker went out unfilled).
+        assert.ok(!r.body.includes('<!--ov:look-boot-->') && r.body.indexOf('ov_paint') < r.body.indexOf('/css/my.css'), 'look-boot is in the page, before the stylesheet');
+        assert.match(String(r.headers['content-type']), /^text\/html/, 'sent as a page');
 
         r = await get('/', MY, ['ov_token=already']);
         assert.strictEqual(r.status, 200, 'a session skips the silent redirect');
