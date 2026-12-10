@@ -1,10 +1,12 @@
 
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
-    --bg:#0d0d14;--bg-card:#16161f;--bg-input:#1c1c28;
+    /* The page's short names follow the theme (theme-loader and look-boot set --bg-primary/--text-primary on <html>;
+       12-09, UI note #435: under a light theme the sign-in stayed #0d0d14 with a #16161f card). */
+    --bg:var(--bg-primary,#0d0d14);--bg-card:#16161f;--bg-input:#1c1c28;
     --border:#2a2a3a;--border-focus:#8b5cf6;
     --accent:#3b82f6;--accent-glow:rgba(139,92,246,0.4);--accent-dark:#1d4ed8;
-    --text:#e0e0e0;--text-muted:#8e8ea0;--text-dim:#505060;
+    --text:var(--text-primary,#e0e0e0);--text-muted:#8e8ea0;--text-dim:#505060;
     --live-red:#ef4444;--success:#22c55e;
 }
 html{min-height:100%;background:var(--bg);color:var(--text);font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;overflow-x:hidden;overflow-y:auto}
@@ -95,12 +97,14 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .field{margin-bottom:16px;position:relative}
 .field label{display:block;font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px}
 .field input{
-    width:100%;padding:12px 14px;background:var(--bg-input);border:1px solid var(--border);
+    /* The edge reads at 3:1 on the card and the fill (12-09, UI note #436: --border was 1.28:1 and 1.20:1). */
+    width:100%;padding:12px 14px;background:var(--bg-input);border:1px solid color-mix(in srgb,var(--text-muted) 70%,var(--bg-input));
     border-radius:10px;color:var(--text);font-size:14px;outline:none;
     transition:border-color var(--ov-dur-2, .2s), box-shadow var(--ov-dur-2, .2s);
 }
 .field input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-glow)}
-.field input::placeholder{color:var(--text-dim)}
+/* Placeholders in --text-muted (UI note #436: --text-dim read 2.13:1). */
+.field input::placeholder{color:var(--text-muted)}
 
 .field .toggle-password{
     position:absolute;right:12px;top:30px;background:none;border:none;
