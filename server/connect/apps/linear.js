@@ -5,6 +5,10 @@
  * Linear's personal API keys are made under Settings → Security & access → API. The key goes in the
  * Authorization header as it is (Linear does not use a "Bearer" prefix). The API host is fixed here:
  * api.linear.app.
+ *
+ * Phase 2 (plan 3.5, 12-11): Connect with Linear (OAuth with PKCE, server/connect/oauth.js) when this Network has the
+ * client (LINEAR_OAUTH_CLIENT_ID and LINEAR_OAUTH_CLIENT_SECRET). Its tokens last a day and are sent as "Bearer …";
+ * Connect refreshes them a minute before they run out (linear.app/developers/oauth-2-0-authentication, read 12-11).
  */
 module.exports = {
     key: 'linear',
@@ -13,6 +17,17 @@ module.exports = {
     blurb: 'Issues and projects in your Linear workspace.',
     apiHost: 'api.linear.app',
     docsUrl: 'https://developers.linear.app/docs',
+    oauth: {
+        authorizeUrl: 'https://linear.app/oauth/authorize',
+        tokenUrl: 'https://api.linear.app/oauth/token',
+        tokenBody: 'form',
+        pkce: true,
+        params: { scope: 'read,write', actor: 'user' },
+        valuePrefix: 'Bearer ',
+        clientId: 'linear_oauth_client_id',
+        clientSecret: 'linear_oauth_client_secret',
+        note: 'Linear asks you to let OpenVibe read and write as you. You can remove it in Linear any time.',
+    },
     auth: {
         kind: 'api_key',
         label: 'Personal API key',

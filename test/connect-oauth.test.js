@@ -30,7 +30,7 @@ const { startApp } = require('./helpers/connect-app');
     const person = await subjects.ensureUserSubject(db, await db.prepare('SELECT * FROM users WHERE id = 40').get());
     const other = await subjects.ensureUserSubject(db, await db.prepare('SELECT * FROM users WHERE id = 41').get());
     const config = { baseUrl: 'https://openvibe.network', secrets: { key: crypto.randomBytes(32).toString('base64') } };
-    const env = { NOTION_OAUTH_CLIENT_ID: 'client-id-0123', NOTION_OAUTH_CLIENT_SECRET: 'client-secret-4567' };
+    const env = { NOTION_OAUTH_CLIENT_ID: 'client-id-0123', NOTION_OAUTH_CLIENT_SECRET: 'client-secret-4567', LINEAR_OAUTH_CLIENT_ID: 'lin-client-89', LINEAR_OAUTH_CLIENT_SECRET: 'lin-secret-10' };
 
     let failures = 0;
     const check = async (name, fn) => { try { await fn(); quiet('  ✓', name); } catch (e) { failures++; quiet('  ✗', name, '\n     ', (e.stack || String(e)).split('\n').slice(0, 8).join('\n      ')); } };
@@ -38,7 +38,20 @@ const { startApp } = require('./helpers/connect-app');
     // Notion's token endpoint, faked: it answers the code it issued, and rotates both tokens on a refresh.
     const tokenCalls = [];
     let refreshCount = 0;
+    // Linear's token endpoint, faked: a form with the client in the body and PKCE's verifier; tokens last a day.
+    const linearCalls = [];
+    let linearRefreshes = 0;
+    const linearToken = async (init) => {
+        const body = Object.fromEntries(new URLSearchParams(init.body));
+        linearCalls.push({ type: init.headers['content-type'], body });
+        const ok = (data) => ({ ok: true, status: 200, json: async () => data });
+        if (body.client_id !== 'lin-client-89' || body.client_secret !== 'lin-secret-10') return { ok: false, status: 401, json: async () => ({ error: 'invalid_client' }) };
+        if (body.grant_type === 'authorization_code' && body.code === 'lin-code') return ok({ access_token: 'lin_oauth_1', token_type: 'Bearer', expires_in: 86399, scope: 'read write', refresh_token: 'lin_ref_1' });
+        if (body.grant_type === 'refresh_token' && body.refresh_token === `lin_ref_${linearRefreshes + 1}`) { linearRefreshes++; return ok({ access_token: `lin_oauth_${linearRefreshes + 1}`, expires_in: 86399, refresh_token: `lin_ref_${linearRefreshes + 1}` }); }
+        return { ok: false, status: 400, json: async () => ({ error: 'invalid_grant' }) };
+    };
     const fetchImpl = async (url, init) => {
+        if (url === 'https://api.linear.app/oauth/token') return linearToken(init);
         const body = JSON.parse(init.body);
         tokenCalls.push({ url, auth: init.headers.authorization, body });
         const ok = (data) => ({ ok: true, status: 200, json: async () => data });
@@ -172,6 +185,53 @@ const { startApp } = require('./helpers/connect-app');
             } finally { await fake.stop(); }
         });
 
+        await check('Linear: PKCE and its scopes on the way out; the form, the client and the verifier on the way back', async () => {
+            const res = await get('/apps/linear/oauth/start', { 'x-test-subject': person });
+            const to = new URL(res.headers.get('location'));
+            assert.strictEqual(to.origin + to.pathname, 'https://linear.app/oauth/authorize');
+            assert.strictEqual(to.searchParams.get('scope'), 'read,write');
+            assert.strictEqual(to.searchParams.get('actor'), 'user');
+            assert.strictEqual(to.searchParams.get('code_challenge_method'), 'S256');
+            const challenge = to.searchParams.get('code_challenge');
+            assert.match(challenge, /^[A-Za-z0-9_-]{43}$/);
+            const back = await get(`/apps/oauth/callback?code=lin-code&state=${encodeURIComponent(to.searchParams.get('state'))}`, { cookie: cookieFrom(res) });
+            assert.strictEqual(back.headers.get('location'), '/apps?tab=connected&connected=linear');
+            const call = linearCalls.at(-1);
+            assert.strictEqual(call.type, 'application/x-www-form-urlencoded');
+            assert.strictEqual(call.body.redirect_uri, 'https://openvibe.network/apps/oauth/callback');
+            assert.strictEqual(crypto.createHash('sha256').update(call.body.code_verifier).digest('base64url'), challenge, 'the verifier answers the challenge');
+            assert.strictEqual(await vault.open(db, person, 'linear', 'default', { config }), 'Bearer lin_oauth_1', 'sent as Bearer, unlike a pasted key');
+            const row = (await vault.list(db, person)).find((c) => c.app === 'linear' && c.label === 'oauth.refresh');
+            const at = Date.parse(String(row.scopes.find((x) => x.startsWith('expires:'))).slice(8));
+            assert.ok(Math.abs(at - (Date.now() + 86399000)) < 60000, 'it runs out in a day');
+        });
+
+        await check('Linear: a token about to run out is refreshed before the call, not after a refusal', async () => {
+            await vault.store(db, person, 'linear', 'oauth.refresh', 'lin_ref_1', { scopes: ['refresh', `expires:${new Date(Date.now() + 30000).toISOString()}`], config });
+            const seen = [];
+            const fake = await startApp((req, res) => {
+                seen.push(req.headers.authorization);
+                const okNow = req.headers.authorization === 'Bearer lin_oauth_2';
+                res.writeHead(okNow ? 200 : 401, { 'content-type': 'application/json' });
+                res.end(JSON.stringify(okNow ? { data: { viewer: { name: 'Studio' } } } : { errors: [{ message: 'expired' }] }));
+            });
+            try {
+                const def = { ...registry.get('linear'), apiHost: fake.host, actions: [{ name: 'linear.me', title: 'Me', risk: 'read', description: 'me', input: { type: 'object', properties: {}, additionalProperties: false }, request: { method: 'POST', path: '/graphql' } }] };
+                const opts = { config, env, fetchImpl };
+                const gateway = createGateway({ db, config, defs: [def], defaultRequestOptions: fake.options, oauthRefresh: (subject, d) => oauth.refresh(db, subject, d, opts), oauthRefreshIfDue: (subject, d) => oauth.refreshIfDue(db, subject, d, opts) });
+                const caller = await callers.ensurePersonCaller(db, person, 'Linear test');
+                await callers.setGrant(db, caller.id, 'linear', 'read', person);
+                const out = await gateway.call({ subject: person, callerId: caller.id, callerName: 'Linear test', actionName: 'linear.me', input: {} });
+                assert.strictEqual(out.status, 200);
+                assert.deepStrictEqual(seen, ['Bearer lin_oauth_2'], 'refreshed first, one call');
+                assert.strictEqual(await vault.open(db, person, 'linear', 'oauth.refresh', { config }), 'lin_ref_2');
+                seen.length = 0;
+                await gateway.call({ subject: person, callerId: caller.id, callerName: 'Linear test', actionName: 'linear.me', input: {} });
+                assert.deepStrictEqual(seen, ['Bearer lin_oauth_2'], 'a fresh token is not refreshed again');
+                assert.strictEqual(linearRefreshes, 1);
+            } finally { await fake.stop(); }
+        });
+
         await check('the refresh token is never a row of its own, and revoking the app takes it too', async () => {
             assert.strictEqual(oauth.isHiddenLabel('oauth.refresh'), true);
             assert.strictEqual(oauth.isHiddenLabel('default'), false);
@@ -206,7 +266,7 @@ const { startApp } = require('./helpers/connect-app');
                 let html = await renderPage({ db, config, gateway, query: {} }, { subject_id: person });
                 const fold = html.slice(html.indexOf('id="app-notion"'), html.indexOf('id="app-notion"') + 6000);
                 assert.match(fold, /href="\/apps\/notion\/oauth\/start"[^>]*>[\s\S]*?Connect with Notion/);
-                assert.match(fold, /<details class="ovk-alt"><summary>Or paste internal integration token<\/summary>/);
+                assert.match(fold, /<details class="ovk-alt"><summary>Or paste a key instead<\/summary>/);
                 assert.ok(fold.indexOf('Connect with Notion') < fold.indexOf('data-ovk-connect="notion"'), 'the sign-in comes before the paste box');
                 html = await renderPage({ db, config, gateway, query: { tab: 'connected', connected: 'notion' } }, { subject_id: person });
                 assert.match(html, /Notion is connected\. Grant it to your agents below\./);

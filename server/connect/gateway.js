@@ -138,9 +138,11 @@ async function connectedApps(db, subject, defs, config) {
     return out;
 }
 
-function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs = approvals.DEFAULT_WAIT_MS, defaultRequestOptions = null, oauthRefresh = null } = {}) {
-    // A signed-in app (plan 3.5): when it refuses the access token, the refresh token is traded once for new ones.
+function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs = approvals.DEFAULT_WAIT_MS, defaultRequestOptions = null, oauthRefresh = null, oauthRefreshIfDue = null } = {}) {
+    // A signed-in app (plan 3.5): when it refuses the access token, the refresh token is traded once for new ones;
+    // an app that says when its token runs out (Linear: a day) is refreshed just before.
     const refreshOAuth = oauthRefresh || ((subject, def) => require('./oauth').refresh(db, subject, def, { config }));
+    const refreshDue = oauthRefreshIfDue || ((subject, def) => require('./oauth').refreshIfDue(db, subject, def, { config }));
     const catalogue = defs || registry.all();
 
     /** The actions this caller may use: the apps this person connected and this caller was granted. */
@@ -233,6 +235,7 @@ function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs
         }
 
         // 3. the request
+        if (def.oauth) await refreshDue(subject, def);
         let credentials = await credentialsFor(db, def, subject, config);
         if (!credentials) fail(409, 'connect.not_connected', `${def.name} is not connected`);
         let built = buildRequest(def, action, input, credentials);

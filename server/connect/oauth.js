@@ -53,6 +53,10 @@ function readState(key, state) {
     try { return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')); } catch { return null; }
 }
 
+/** PKCE (RFC 7636, S256) for the apps that take it (Linear): the verifier comes from the nonce, so it is never stored. */
+const verifierOf = (key, nonce) => b64u(crypto.createHmac('sha256', key).update(`pkce\n${nonce}`).digest());
+const challengeOf = (verifier) => b64u(crypto.createHash('sha256').update(verifier).digest());
+
 const sameText = (a, b) => {
     const x = Buffer.from(String(a || '')); const y = Buffer.from(String(b || ''));
     return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
@@ -72,16 +76,18 @@ const available = (def, env = process.env) => Boolean(clientOf(def, env));
 const baseOf = (config) => String((config && config.baseUrl) || 'https://openvibe.network').replace(/\/+$/, '');
 const redirectUri = (config) => `${baseOf(config)}/apps/oauth/callback`;
 
-/** The token endpoint: an authorization code or a refresh token in, the app's tokens out. */
+/**
+ * The token endpoint: an authorization code or a refresh token in, the app's tokens out. Two shapes: JSON with the
+ * client in HTTP Basic (Notion), or a form with the client in the body (`tokenBody: 'form'`, Linear).
+ */
 async function tokenCall(def, client, body, fetchImpl) {
+    const form = def.oauth.tokenBody === 'form';
     const r = await fetchImpl(def.oauth.tokenUrl, {
         method: 'POST',
-        headers: {
-            'content-type': 'application/json', accept: 'application/json',
-            authorization: `Basic ${Buffer.from(`${client.id}:${client.secret}`).toString('base64')}`,
-            ...(def.headers || {}),
-        },
-        body: JSON.stringify(body),
+        headers: form
+            ? { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }
+            : { 'content-type': 'application/json', accept: 'application/json', authorization: `Basic ${Buffer.from(`${client.id}:${client.secret}`).toString('base64')}`, ...(def.headers || {}) },
+        body: form ? new URLSearchParams({ ...body, client_id: client.id, client_secret: client.secret }).toString() : JSON.stringify(body),
         signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
     });
     let data = null;
@@ -94,13 +100,35 @@ async function tokenCall(def, client, body, fetchImpl) {
     return data;
 }
 
-/** The tokens, sealed: the access token where a pasted token goes, the refresh token beside it. */
-async function storeTokens(db, subject, def, data, config) {
+/**
+ * The tokens, sealed: the access token where a pasted token goes (with the app's prefix when its pasted keys go bare:
+ * Linear's OAuth tokens are sent as "Bearer …", its API keys as they are), the refresh token beside it, and when the
+ * access token runs out (Linear: a day) on the refresh row, so a call refreshes before it is refused.
+ */
+async function storeTokens(db, subject, def, data, config, now = Date.now()) {
     const scopes = [`Signed in with ${def.name}`];
     if (data.workspace_name) scopes.push(`Workspace: ${String(data.workspace_name).slice(0, 80)}`);
-    await vault.store(db, subject, def.key, 'default', data.access_token, { scopes, config });
-    if (typeof data.refresh_token === 'string' && data.refresh_token) await vault.store(db, subject, def.key, REFRESH_LABEL, data.refresh_token, { scopes: ['refresh'], config });
+    await vault.store(db, subject, def.key, 'default', `${def.oauth.valuePrefix || ''}${data.access_token}`, { scopes, config });
+    const seconds = Number(data.expires_in);
+    const expires = Number.isFinite(seconds) && seconds > 0 ? [`expires:${new Date(now + seconds * 1000).toISOString()}`] : [];
+    if (typeof data.refresh_token === 'string' && data.refresh_token) await vault.store(db, subject, def.key, REFRESH_LABEL, data.refresh_token, { scopes: ['refresh', ...expires], config });
     else await revokeRefresh(db, subject, def.key);
+}
+
+/** When the sealed access token runs out (from the refresh row), or null when the app did not say. */
+async function expiresAt(db, subject, def) {
+    const row = (await vault.list(db, subject)).find((c) => c.app === def.key && c.label === REFRESH_LABEL);
+    const mark = row && (row.scopes || []).find((s) => String(s).startsWith('expires:'));
+    const at = mark ? Date.parse(String(mark).slice(8)) : NaN;
+    return Number.isFinite(at) ? at : null;
+}
+
+/** Before a call: refresh when the access token runs out within a minute. → true when new tokens were sealed. */
+async function refreshIfDue(db, subject, def, opts = {}) {
+    if (!def || !def.oauth) return false;
+    const at = await expiresAt(db, subject, def);
+    if (at == null || at - Date.now() > 60_000) return false;
+    return refresh(db, subject, def, opts);
 }
 
 /** The refresh token gone, if there was one (vault.revoke answers 404 for a credential that is not there). */
@@ -108,7 +136,7 @@ async function revokeRefresh(db, subject, app) {
     try { await vault.revoke(db, subject, app, REFRESH_LABEL); } catch (err) { if (err.status !== 404) throw err; }
 }
 
-// One refresh at a time per person and app: Notion rotates the refresh token, so a second refresh racing the first
+// One refresh at a time per person and app: Notion and Linear rotate the refresh token, so a second refresh racing the first
 // would spend a token that is already gone.
 const inFlight = new Map();
 
@@ -194,6 +222,10 @@ function createOAuthRoutes({ db, config, authCtx, env = process.env, fetchImpl =
         for (const [k, v] of Object.entries(def.oauth.params || {})) u.searchParams.set(k, String(v));
         u.searchParams.set('redirect_uri', redirectUri(config));
         u.searchParams.set('state', state);
+        if (def.oauth.pkce) {
+            u.searchParams.set('code_challenge', challengeOf(verifierOf(key, nonce)));
+            u.searchParams.set('code_challenge_method', 'S256');
+        }
         res.append('Set-Cookie', cookie(nonce, Math.floor(STATE_TTL_MS / 1000)));
         res.set('Cache-Control', 'no-store');
         res.set('Referrer-Policy', 'no-referrer');
@@ -220,7 +252,7 @@ function createOAuthRoutes({ db, config, authCtx, env = process.env, fetchImpl =
         const client = clientOf(def, env);
         if (!client) return back(res, def.key, 'off');
         try {
-            const data = await tokenCall(def, client, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(config) }, fetchImpl);
+            const data = await tokenCall(def, client, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(config), ...(def.oauth.pkce ? { code_verifier: verifierOf(key, st.n) } : {}) }, fetchImpl);
             await storeTokens(db, st.s, def, data, config);
         } catch (err) {
             console.warn(`[Connect] ${def.name} sign-in failed: ${err.message}`);
@@ -242,6 +274,6 @@ const OUTCOME_WORDS = {
 };
 
 module.exports = {
-    createOAuthRoutes, refresh, available, clientOf, redirectUri, isHiddenLabel, revokeRefresh, signState, readState, stateKey,
+    createOAuthRoutes, refresh, refreshIfDue, available, clientOf, redirectUri, isHiddenLabel, revokeRefresh, signState, readState, stateKey,
     REFRESH_LABEL, COOKIE, OUTCOME_WORDS,
 };
