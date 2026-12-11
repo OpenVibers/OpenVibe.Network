@@ -144,6 +144,20 @@ function keyOf(t, m) {
  *  The words come from billing.money-reason@1, so this fallback reads like Billing's own activity. */
 function describe(t) {
     const m = (t && t.metadata) || {};
+    // A row carried over from OpenVibe.Live's own ledger at the move to Billing (type import; 12-11: all eight of the
+    // owner's Vibes lines read "for something on OpenVibe"). Each keeps its Live record: a purchase or a tip reads as one
+    // does today, the move itself says so.
+    if (t && t.type === 'import') {
+        const live = m.live && typeof m.live === 'object' ? m.live : null;
+        const was = live ? String(live.type || '') : '';
+        if (was === 'purchase' || was === 'donation') {
+            const d = money.describe(was === 'purchase' ? 'purchase:vibes' : 'donation', { site: 'billing' });
+            const said = was === 'donation' && live.message ? text(live.message, 80) : '';
+            return { label: d.text, detail: said || 'On OpenVibe.Live, before Billing', subject: d.subject, reason_key: d.key };
+        }
+        if (m.opening_balance != null) return { label: 'for moving your OpenVibe.Live balance to Billing', detail: '', subject: null, reason_key: 'import:opening_balance' };
+        return { label: 'for something carried over from OpenVibe.Live', detail: '', subject: null, reason_key: 'import' };
+    }
     const key = keyOf(t, m);
     let detail = '';
     if (key === 'credit:settle') detail = m.model ? String(m.model) : 'Metered usage';
