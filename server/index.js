@@ -1268,6 +1268,8 @@ app.get('/shared', require('./sharing/page').createSharedPage({ ...sharing, auth
 // connect.openvibe.network serves the same page at its root (the vhost is the nginx one; this is the
 // page behind it).
 const connectPage = require('./connect/page').createAppsPage({ db, config, gateway: connectGateway, authCtx: authCtx() });
+// Sign in with an app (plan 3.5): /apps/:key/oauth/start and the one callback, /apps/oauth/callback.
+app.use(require('./connect/oauth').createOAuthRoutes({ db, config, authCtx: authCtx() }));
 app.get('/apps', connectPage);
 app.get('/apps.html', (req, res) => redirectWithoutHtml(req, res, '/apps'));
 app.get('/', (req, res, next) => {
