@@ -24,6 +24,7 @@
  * Due-ness lives in feed_source_runs, so a restart does not skip a source and two processes do not
  * both fetch one. A minute timer only checks those rows.
  */
+const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
 
 const MINUTE = 60_000;
@@ -44,8 +45,18 @@ const sqlFrom = (v) => {
 };
 const siteName = (id) => ({ live: 'Live', today: 'Today', network: 'Network', quest: 'Quest', play: 'Games', games: 'Games', meme: 'Meme', pics: 'Pics', space: 'Space', work: 'Work', deals: 'Deals', news: 'News', report: 'Report', community: 'Community' })[id] || id;
 
+/** The open sites, each read at its own address (server/frame/sites.js): what site-feeds.js asks for a feed. */
+function openSites() {
+    try {
+        return require('../frame/sites').SITES.filter((x) => x.status === 'open' && x.host)
+            .map((x) => ({ id: x.id, name: x.name, url: x.url && /^https:\/\//.test(x.url) ? new URL(x.url).origin : `https://${x.host}` }));
+    } catch { return []; }
+}
+
 function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null } = {}) {
     const feed = config.feed || {};
+    // Every open site's own feed (12-11, site-feeds.js): a site joins the feed by publishing openvibe-shared/feed-source.
+    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites: Array.isArray(feed.sites) ? feed.sites : openSites() });
     const urls = {
         community: String(feed.communityUrl || (config.services && config.services.community && config.services.community.internalUrl) || 'https://openvibe.community').replace(/\/+$/, ''),
         today: String(feed.todayUrl || 'https://openvibe.today').replace(/\/+$/, ''),
@@ -796,6 +807,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     const SOURCES = [
         { name: 'community-activity', every: 2 * MINUTE, run: communityActivity },
+        { name: 'site-feeds', every: 5 * MINUTE, run: async () => (await siteFeeds.run()).created },
         { name: 'today-events', every: 10 * MINUTE, run: todayEvents },
         { name: 'network-members', every: 60 * MINUTE, run: networkMembers },
         { name: 'quest-badges', every: 15 * MINUTE, run: questBadges },
