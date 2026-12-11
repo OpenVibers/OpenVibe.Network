@@ -83,6 +83,9 @@ function signToken(user, privateKey, config, { renew = null, authTime } = {}) {
             avatar_url: user.avatar_url,
             profile_color: user.profile_color,
             ...staffClaims(user),
+            // Standing (12-11, server/identity/standing.js): 0 Limited … 4 Trusted; every site scales its limits by it
+            // (openvibe-sdk/standing).
+            stn: require('../identity/standing').levelForToken(user),
             auth_time: signInTime,
         },
         privateKey,
