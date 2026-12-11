@@ -683,7 +683,8 @@ const DEFAULT_GRANTS = [
     // Wave 13: Live's AI features run as OpenVibe.AI workflows (AI_SERVICE=remote in live.env).
     // Live runs its own live.* workflows, network.site_copy as the footer-copy fallback, and media.analyze
     // (local-first VOD/clip analysis, roadmap WS-O task 5) (OpenVibe.AI fails closed on a token with no ns).
-    ['live', 'ai.run.create', 'openvibe.ai', ['live.*', 'network.site_copy', 'media.analyze']],
+    // 12-11: the Rundown's pictures run ai.image (server/rundown/pictures.js); without it every one was refused namespace_denied.
+    ['live', 'ai.run.create', 'openvibe.ai', ['live.*', 'network.site_copy', 'media.analyze', 'ai.image']],
     ['live', 'ai.run.read', 'openvibe.ai', ['live.*', 'network.site_copy', 'media.analyze']],
     // A streamer's own provider key for their AI viewers lives in OpenVibe.AI (WS-O task 2): Live stores it there.
     ['live', 'ai.credential.manage', 'openvibe.ai', []],
@@ -1174,6 +1175,8 @@ const CHANGED_DEFAULT_NAMESPACES = [
     // Live runs media.analyze on OpenVibe.AI (WS-O task 5).
     ['live', 'ai.run.create', 'openvibe.ai', ['live.*', 'network.site_copy'], ['live.*', 'network.site_copy', 'media.analyze']],
     ['live', 'ai.run.read', 'openvibe.ai', ['live.*', 'network.site_copy'], ['live.*', 'network.site_copy', 'media.analyze']],
+    // 12-11: and the Rundown's pictures (ai.image), refused namespace_denied until then.
+    ['live', 'ai.run.create', 'openvibe.ai', ['live.*', 'network.site_copy', 'media.analyze'], ['live.*', 'network.site_copy', 'media.analyze', 'ai.image']],
     // OpenVibe.Pics alt text: MediaHub runs pics.describe_image on new pictures (AI workflow, local model first).
     ['media-hub', 'ai.run.create', 'openvibe.ai', ['media.analyze'], ['media.analyze', 'pics.describe_image']],
     // Search's embedder runs AI workflow ai.embed (contracts 0.234.0; POST /api/v1/embed for hybrid ranking).
