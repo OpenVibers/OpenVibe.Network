@@ -190,7 +190,7 @@
         sheet.querySelector('#w-tab-balance').hidden = options.withBalance === false;
         sheet.querySelector('.w-tabs').hidden = options.withBalance === false;
         sheet.querySelector('.w-sheet-lede').textContent = ctx.scale === 2
-            ? 'Your money on OpenVibe: 1.00 Vibes is $1.00, spent on tips, cheers, memberships and apps. Bought, never earned.'
+            ? 'Credit for OpenVibe\'s goods and services: 1.00 Vibes is $1.00 of credit, spent on AI, tips, cheers, memberships and apps. Not a bank account, and Vibes you buy can\'t be withdrawn.'
             : 'For tips, cheers and fun stuff. Bought in whole Vibes, never earned.';
         renderPacks(rates);
         const costEl = sheet.querySelector('#w-vibes-cost');
