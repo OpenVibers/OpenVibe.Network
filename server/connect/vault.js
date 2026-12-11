@@ -162,7 +162,13 @@ async function touch(db, id, at = nowIso()) {
     await db.prepare('UPDATE connect_credentials SET last_used_at = ? WHERE id = ?').run(at, id);
 }
 
+/** Note that an app's credentials were used by a call that worked (12-11, UI note #484: nothing called touch, so every
+ *  credential said "not used yet" after calls that worked). */
+async function touchApp(db, subject, app, at = nowIso()) {
+    await db.prepare('UPDATE connect_credentials SET last_used_at = ? WHERE subject = ? AND app = ? AND revoked_at IS NULL').run(at, subject, app);
+}
+
 module.exports = {
-    store, open: openCredential, list, revoke, exportFor, eraseFor, touch,
+    store, open: openCredential, list, revoke, exportFor, eraseFor, touch, touchApp,
     keyring, seal, openSealed, view, VaultError, MAX_VALUE_BYTES,
 };

@@ -56,7 +56,11 @@ html[data-ov-motion="off"] .ovk-connect .ovk-seg-b{transition:none}
 .ovk-connect .ovk-seg{display:flex}
 .ovk-connect .ovk-seg-b{flex:1 1 0;min-height:44px;padding:0 6px}
 .ovk-connect .ovk-btn{width:100%}
-.ovk-connect .ovk-row-trail{width:100%;padding-left:48px;box-sizing:border-box}
+/* A row's own actions go under its words on a phone, at their own size (12-11, UI notes #481-#483: Revoke at full width
+   in the same line pushed the app's name out and ran past the edge). */
+.ovk-connect .ovk-row--static{flex-wrap:wrap}
+.ovk-connect .ovk-row-trail{width:100%;padding-left:48px;box-sizing:border-box;flex-wrap:wrap;gap:6px}
+.ovk-connect .ovk-row-trail .ovk-btn{width:auto}
 }
 </style>`;
 
@@ -139,13 +143,15 @@ function connectedHtml(list, callersList, subject) {
         }).join(' ');
         const revoke = kit.button({ type: 'button', label: 'Revoke', kind: 'danger', small: true, attrs: { 'data-ovk-revoke': c.app, 'data-ovk-label': c.label } });
         const trail = (grants ? `<div class="ovk-grants">${grants}</div>` : '') + revoke;
+        // The app by its name, what the credential says (signed in, the workspace), then when (12-11, UI note #483: a bare
+        // key like "linear" and a "1 SCOPES" badge).
+        const def = registry.get(c.app);
         return kit.row({
-            mark: kit.mark({ name: c.app, square: true, size: 36 }),
-            title: c.app,
-            badge: c.scopes && c.scopes.length ? kit.badge(`${c.scopes.length} scopes`) : '',
+            mark: kit.mark({ name: def ? def.name : c.app, square: true, size: 36 }),
+            title: def ? def.name : c.app,
             meta: when.text,
             metaIso: when.iso,
-            sub: [`added ${when.text}`, c.last_used_at ? `last used ${kit.when(c.last_used_at).text}` : 'not used yet', (c.scopes || []).join(', ')].filter(Boolean).join(' · '),
+            sub: [(c.scopes || []).join(' · '), c.last_used_at ? `last used ${kit.when(c.last_used_at).text}` : 'not used yet'].filter(Boolean).join(' · '),
             trail,
             attrs: { 'data-ovk-credential': c.app },
         });
