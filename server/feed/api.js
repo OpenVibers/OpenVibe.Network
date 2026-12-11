@@ -374,6 +374,25 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     router.get('/sites', handleSites);
     router.get('/search', handleSearch);
     router.get('/picture', (req, res, next) => pictures.handle(req, res).catch(next));
+    // GET /api/v1/feed/items/ref?service=&type=&id= (12-11): one public item by its source, as a card, for Community's
+    // forum (the Around OpenVibe board shows an item's title, picture and link over its thread). 404 for anything not
+    // public. Public, cached a minute.
+    router.get('/items/ref', async (req, res, next) => {
+        try {
+            const service = String(req.query.service || ''), type = String(req.query.type || ''), id = String(req.query.id || '');
+            res.set({ 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json; charset=utf-8' });
+            if (!/^[a-z][a-z0-9-]{0,39}$/.test(service) || !/^[a-z][a-z0-9_-]{0,39}$/.test(type) || !/^[A-Za-z0-9._:~/-]{1,300}$/.test(id)) {
+                return res.status(400).send('{"error":"service, type and id","code":"feed.ref_invalid"}');
+            }
+            const row = await db.prepare(`SELECT ${store.COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? AND visibility = 'public' LIMIT 1`)
+                .get(service, type, id);
+            if (!row) { res.set('Cache-Control', 'public, max-age=60'); return res.status(404).send('{"error":"No such public item","code":"feed.not_found"}'); }
+            const card = cardOf(row, null);
+            res.set('Cache-Control', 'public, max-age=60');
+            return res.json({ item: { id: card.id, title: card.title, url: card.url, site: card.site, site_name: card.site_name, kind: card.kind,
+                picture: card.media && card.media.thumb ? card.media.thumb : null, by: row.actor_name || null, at: card.at } });
+        } catch (err) { return next(err); }
+    });
     // 11-14: the cards a person saw, as views in Media's one store (feed/views-beacon.js); a beacon, so text/plain is read too.
     router.post('/views', express.json({ limit: '8kb' }), express.text({ type: 'text/plain', limit: '8kb' }), require('./views-beacon').handler());
     router.options('*', (req, res) => {
