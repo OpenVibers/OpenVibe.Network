@@ -140,8 +140,10 @@ function eventToItems(event) {
         if (!url) return { items: [], remove: [] };
         const service = type.startsWith('blog') ? 'blog' : type.startsWith('wiki') ? 'wiki' : 'news';
         const kind = service === 'blog' ? 'update' : service === 'wiki' ? 'wiki' : 'news';
+        // A post by its own title when the event carries one (12-11: every blog post came twice, once as "New post on the
+        // openvibe blog"); the blog's name only when it does not.
         const title = service === 'blog'
-            ? (p.blog ? `New post on the ${clean(p.blog.handle || p.blog, 60)} blog` : 'New post on an OpenVibe blog')
+            ? (clean(p.title, 160) || (p.blog ? `New post on the ${clean(p.blog.handle || p.blog, 60)} blog` : 'New post on an OpenVibe blog'))
             : service === 'wiki' ? (clean(p.title, 160) || `Wiki: ${clean(p.space, 40)} / ${clean(p.slug, 60)}`)
                 : `News: ${clean(p.topic, 60) || clean(p.title, 120) || 'a new story'}`;
         return { items: [item({ service, type: service === 'news' ? 'story' : 'post', id: idOf(event, p, `${service}_id`, 'page_id', 'post_id'), kind,

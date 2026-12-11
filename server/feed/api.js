@@ -17,7 +17,7 @@
  */
 const express = require('express');
 const store = require('./store');
-const { cardOf, oneCardPerThing, foldWatched, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, BULK_WORD, RUN_PAGE } = require('./card');
+const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
 const { createFeedSources } = require('./sources');
 const { createEffects } = require('./effects');
@@ -164,6 +164,11 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (token) actor.fx = token;
         }
         let cards = read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null));
+        // One card per page of a site (12-11): a post's publish event and its public-content read are one card. The rows
+        // keep their places for paging; only the cards fold.
+        const onePerPage = new Set(oneCardPerPage(cards));
+        const keepIdx = cards.map((c, i) => (onePerPage.has(c) ? i : -1)).filter((i) => i >= 0);
+        if (keepIdx.length !== cards.length) { read.rows = keepIdx.map((i) => read.rows[i]); cards = keepIdx.map((i) => cards[i]); }
         // The one view store (Media): counts.views and counts.engaged for every card, batched, and only here —
         // a Media outage leaves the source's own counts. The source's like/comment counts are kept. The feed.item@1
         // schema has no ref field, so the ref is built beside the cards, never added to one.

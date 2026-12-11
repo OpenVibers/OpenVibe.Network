@@ -386,6 +386,33 @@ function foldEpisodes(cards, folded = new Map()) {
     return drop.size ? cards.filter((c) => !drop.has(c)) : cards;
 }
 
+/**
+ * One card per page of a site (12-11, the owner: "no need for this duplicate … the one with the title and more rich
+ * content is already nicer"): cards of the same kind on the same site with the same address are one card, the one with
+ * its own title and the most words and pictures; the larger counts of the others are kept on it.
+ */
+function oneCardPerPage(cards) {
+    const GENERIC = /^(New post on (the |an )|News: a new story$)/i;
+    const score = (c) => (GENERIC.test(String(c.title || '')) ? 0 : 1000) + String(c.text || '').length + (c.media ? 50 : 0);
+    // Only where an address is one article (a blog post, a news story, a wiki page): Report's numbers share one address.
+    const keyOf = (c) => (c && c.url && c.site && ['update', 'news', 'wiki'].includes(String(c.kind)) ? `${c.site}|${c.kind}|${c.url}` : null);
+    const best = new Map();
+    for (const c of cards) { const k = keyOf(c); if (k && (!best.has(k) || score(c) > score(best.get(k)))) best.set(k, c); }
+    const out = [];
+    for (const c of cards) {
+        const k = keyOf(c);
+        const keep = k ? best.get(k) : c;
+        if (keep !== c) {
+            const counts = { ...(keep.counts || {}) };
+            for (const [n, v] of Object.entries(c.counts || {})) if (Number(v) > (Number(counts[n]) || 0)) counts[n] = v;
+            keep.counts = counts;
+            continue;
+        }
+        out.push(c);
+    }
+    return out;
+}
+
 function oneCardPerThing(cards) {
     const byPicture = new Map();
     for (const c of cards) { const k = pictureKey(c); if (k && !isDiscussion(c) && !byPicture.has(k)) byPicture.set(k, c); }
@@ -540,4 +567,4 @@ function wallItem(card) {
     };
 }
 
-module.exports = { bulkId, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerThing, foldWatched, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };
+module.exports = { bulkId, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };
