@@ -166,7 +166,9 @@ function fakeFetch(routes) {
 
     // Report: the online peak from presence, then the day's report card with its trend.
     const DAY = new Date(NOW).toISOString().slice(0, 10);
-    src = make({ '/api/v1/stats': { totals: { pageviews: 363633, change_pct: 44, sites_open: 56, accounts: 506 }, pageviews_daily: [{ day: DAY, n: 2031 }], accounts: { daily: [{ day: DAY, n: 9 }] }, live: { live_now: 2 } } },
+    src = make({ '/api/v1/traffic/now': { window_minutes: 10, bots: [{ host: 'openvibe.live', who: 'ai_crawler', agent: 'ClaudeBot', requests: 9 },
+        { host: 'openvibe.network', who: 'ai_crawler', agent: 'ClaudeBot', requests: 3 }, { host: 'openvibe.media', who: 'script', agent: 'Node.js', requests: 40 }] },
+    '/api/v1/stats': { totals: { pageviews: 363633, change_pct: 44, sites_open: 56, accounts: 506 }, pageviews_daily: [{ day: DAY, n: 2031 }], accounts: { daily: [{ day: DAY, n: 9 }] }, live: { live_now: 2 } } },
         { snapshot: () => ({ members: new Map([[A, { at: NOW, site: 'live' }]]), guests: 3 }), today: () => ({ day: DAY, members: 40, guests: 1200 }) });
     assert.strictEqual(await src.samplePeak(), 1);
     assert.ok(await src.reportCard() >= 1);
@@ -183,7 +185,10 @@ function fakeFetch(routes) {
     const peakCard = require('../server/feed/card').cardOf(peakRow);
     // Where people are now (11-14): the online count and the sites they are on.
     const whereRow = (await rows()).find((r) => r.source_type === 'where');
-    assert.ok(whereRow && /^Online now: \d+ (people|person) on /.test(whereRow.title), 'the where card');
+    // 12-11 (the owner: "42 online, 20 people, 22 bots"): people and bots apart, the total their sum; one bot on two sites
+    // is one bot.
+    assert.strictEqual(whereRow && whereRow.title, 'Online now: 6 online · 4 people · 2 bots', 'the where card');
+    assert.strictEqual((typeof whereRow.counts === 'string' ? JSON.parse(whereRow.counts) : whereRow.counts).people, 6, "the tile's number is the total");
     const whereStat = typeof whereRow.stat === 'string' ? JSON.parse(whereRow.stat) : whereRow.stat;
     assert.deepStrictEqual(whereStat.facts[0], { label: 'on Live', n: 1 }, 'a site and how many are on it');
     assert.deepStrictEqual(peakCard.stat.facts[0], { label: 'people today', n: 1240 });
