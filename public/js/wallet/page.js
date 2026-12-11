@@ -88,7 +88,12 @@
         }
 
         $('w-vibes-amount').textContent = DATA && DATA.state.vibes === 'open' ? M.vibesAt(vibesCount(), scale()) : (DATA && DATA.state.vibes === 'closed' ? M.vibesAt(0, scale()) : '—');
-        $('w-vibes-line').textContent = scale() === 2 ? 'Your money on OpenVibe: 1.00 Vibes is $1.00. For tips, cheers, memberships and apps.' : 'For tips, cheers and fun stuff';
+        // What the number is worth and what it is for, in credit words (the owner, 12-11: Vibes are a credit balance for
+        // OpenVibe's goods and services, not money in a bank).
+        const perUsd = DATA && DATA.vibes ? Number(DATA.vibes.bits_per_usd) : 0;
+        $('w-vibes-line').textContent = DATA && DATA.state.vibes === 'open' && perUsd > 0
+            ? `${M.money(String(Math.round(vibesCount() * 1e9 / perUsd)))} of credit. Spend it on AI, desktops, items, tips and memberships.`
+            : "Credit for OpenVibe's goods and services";
         note('w-vibes-note', DATA && DATA.state.vibes === 'not_authoritative' ? "Vibes aren't in this wallet until Billing takes them over." :
             DATA && DATA.state.vibes === 'busy' ? 'Busy for a moment: your Vibes show again in a minute.' :
             DATA && DATA.state.vibes === 'unavailable' ? "Your Vibes couldn't load." :
@@ -413,19 +418,40 @@
         renderActivity();
     }
 
-    async function load() {
-        banner('');
-        try {
-            DATA = await W.api('/api/wallet');
-            render();
-            renderActions();
-        } catch (e) {
-            banner("The wallet couldn't load right now.", true);
-            $('w-balance-amount').textContent = '—';
-            $('w-vibes-amount').textContent = '—';
-            $('w-coins-amount').textContent = '—';
-        }
+    // A read that fails for a moment (Billing restarting, a busy limit) is asked again, quietly, twice, before the page
+    // says so (the owner, 12-11: "Your Vibes couldn't load" after going Back, and the page never tried again).
+    const RETRY_MS = [1500, 4000];
+    let loading = null, retryTimer = 0;
+    function load(attempt = 0) {
+        if (loading) return loading;
+        clearTimeout(retryTimer);
+        loading = (async () => {
+            if (!attempt) banner('');
+            try {
+                const fresh = await W.api('/api/wallet');
+                const shaky = fresh && fresh.state && ['unavailable', 'busy'].includes(fresh.state.vibes);
+                // Keep the numbers on screen while a retry is due: a good answer is never replaced by a shaky one.
+                if (shaky && attempt < RETRY_MS.length) {
+                    if (!DATA) { DATA = fresh; render(); renderActions(); note('w-vibes-note', 'Checking your Vibes again…', 'quiet'); }
+                    retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]);
+                    return;
+                }
+                DATA = fresh;
+                render();
+                renderActions();
+            } catch (e) {
+                if (attempt < RETRY_MS.length) { retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]); return; }
+                if (DATA) return;   // the last good numbers stay
+                banner("The wallet couldn't load right now.", true);
+                $('w-balance-amount').textContent = '—';
+                $('w-vibes-amount').textContent = '—';
+                $('w-coins-amount').textContent = '—';
+            }
+        })().finally(() => { loading = null; });
+        return loading;
     }
+    // Back (or Forward) can show this page from the browser's page cache, with the numbers of when it was left: read again.
+    window.addEventListener('pageshow', (e) => { if (e.persisted && DATA) load(); });
 
     function bind() {
         fillGlyphs();

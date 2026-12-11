@@ -323,7 +323,15 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
         assert.match(walletHtml, />Move to a project</);
         assert.match(walletHtml, />Add Vibes</, 'the one top-up is Add Vibes (12-10: Vibes are the account balance)');
         assert.doesNotMatch(walletHtml, /Get Vibes/);
-        assert.match(walletHtml, /Rewards for watching and chatting, not money/, "OpenCoins say they are not money (one currency, D13)");
+        assert.match(walletHtml, /Earned by watching, chatting and quests; spent on items\. No cash value\./, 'OpenCoins say they are free points with no cash value (one currency, D13)');
+        // Vibes say they are a credit balance for OpenVibe's goods and services (the owner, 12-11), with the facts a tap away.
+        assert.match(walletHtml, /<span class="w-kind">Your credit balance<\/span>/);
+        assert.match(walletHtml, /<summary>What are Vibes\?<\/summary>/);
+        assert.match(walletHtml, /Not a bank account: Vibes earn no interest/);
+        assert.match(pageSrc, /of credit\. Spend it on AI, desktops, items, tips and memberships\./);
+        // A shaky read is asked again before the page gives up, and Back reads again (the owner, 12-11: "Broke after hitting back").
+        assert.match(pageSrc, /const RETRY_MS = \[1500, 4000\]/);
+        assert.match(pageSrc, /addEventListener\('pageshow', \(e\) => \{ if \(e\.persisted && DATA\) load\(\); \}\)/);
         assert.match(walletHtml, /id="w-vibes-line"/);
         assert.match(walletHtml, /id="w-projects-sec"/);
         assert.match(walletHtml, /Where each works/);
