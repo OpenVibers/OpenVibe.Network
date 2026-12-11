@@ -667,6 +667,14 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 guestSites.push({ id: site.id, name: site.name, icon: site.icon || site.id, n, doing: GUEST_DOING[site.id] || "looking around", url: site.host ? `https://${site.host}/` : null });
             }
             if (elsewhere > 0) guestSites.push({ id: 'other', name: 'Elsewhere', icon: 'ov', n: elsewhere, doing: 'looking around', url: null });
+            // Each guest by number (12-11): "Guest 4821", the site they are on and what people do there. Nothing else.
+            const guestsList = (snap.guestList || []).map((g) => {
+                const site = g.site && g.site !== 'tools' ? SITES.find((x) => x.id === g.site) : null;
+                const tools = g.site === 'tools';
+                return { label: `Guest ${g.n}`, site: tools ? 'Tools' : site ? site.name : null, icon: tools ? 'tools' : site ? site.icon || site.id : 'ov',
+                    doing: tools ? GUEST_DOING.tools : site ? GUEST_DOING[site.id] || 'looking around' : 'looking around',
+                    url: tools ? 'https://openvibe.tools/' : site && site.host ? `https://${site.host}/` : null };
+            });
             const views = Object.entries(rank.scores || {}).filter(([k]) => !k.includes(':')).reduce((a, [, n]) => a + (Number(n) || 0), 0);
             const members = Math.max(0, snap.members.size - testSeen);
             // Today so far (the feed's peak and the day's distinct people, migration 0082): the footer's "today" line.
@@ -679,6 +687,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 members,
                 guests: snap.guests,
                 guest_sites: guestSites,
+                guests_list: guestsList,
                 today: todayLine,
                 total: members + snap.guests,
                 visible,
@@ -709,6 +718,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             people: base.visible.slice(0, 60).map(({ name, username, subject, avatar, site: at, live, live_url: liveUrl, viewers }) => ({ name, username, ...(subject ? { subject } : {}), avatar, site: at,
                 ...(live ? { live: true, live_url: liveUrl, ...(Number.isSafeInteger(viewers) ? { viewers } : {}) } : {}) })),
             guest_sites: base.guest_sites || [],
+            guests_list: base.guests_list || [],
             today: base.today || null,
             more: Math.max(0, base.visible.length - 60),
             live: base.live,
