@@ -62,7 +62,9 @@ const vault = require('../server/connect/vault');
         const m = await p.evaluate(`(() => [...document.querySelectorAll('[data-ovk-credential]')].map((row) => {
             const t = row.querySelector('.ovk-row-top strong').getBoundingClientRect();
             const b = row.querySelector('[data-ovk-revoke]').getBoundingClientRect();
-            return { app: row.getAttribute('data-ovk-credential'), title: t.width, revoke: [b.left, b.right, b.width], vw: innerWidth };
+            const sub = row.querySelector('.ovk-row-sub > span');
+            return { app: row.getAttribute('data-ovk-credential'), title: t.width, revoke: [b.left, b.right, b.width], vw: innerWidth,
+                sub: sub ? { sw: sub.scrollWidth, cw: sub.clientWidth, sh: sub.scrollHeight, ch: sub.clientHeight, text: sub.textContent.length } : null };
         }))()`);
         const sw = await p.evaluate('document.documentElement.scrollWidth');
         assert.strictEqual(m.length, 2, 'two credentials');
@@ -70,6 +72,8 @@ const vault = require('../server/connect/vault');
             assert.ok(r.title > 30, `${r.app}: its name shows (${Math.round(r.title)} px)`);
             assert.ok(r.revoke[0] >= 0 && r.revoke[1] <= r.vw, `${r.app}: Revoke inside the screen (${Math.round(r.revoke[0])}-${Math.round(r.revoke[1])})`);
             assert.ok(r.revoke[2] < r.vw * 0.6, `${r.app}: Revoke at its own size (${Math.round(r.revoke[2])} px)`);
+            // UI note #490 (12-11): what the app may do was one cut line on a phone; it wraps, whole (three lines at most).
+            assert.ok(r.sub && r.sub.sw <= r.sub.cw + 1 && r.sub.sh <= r.sub.ch + 1, `${r.app}: its sub line is whole (${JSON.stringify(r.sub)})`);
         }
         assert.ok(sw <= 390, `no sideways scroll (${sw})`);
         console.log('connect-rows-chrome: each app named, Revoke under its words inside a 390 px screen, use recorded');
