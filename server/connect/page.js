@@ -61,6 +61,9 @@ html[data-ov-motion="off"] .ovk-connect .ovk-seg-b{transition:none}
 .ovk-connect .ovk-row--static{flex-wrap:wrap}
 .ovk-connect .ovk-row-trail{width:100%;padding-left:48px;box-sizing:border-box;flex-wrap:wrap;gap:6px}
 .ovk-connect .ovk-row-trail .ovk-btn{width:auto}
+/* UI note #490 (12-11): a connection's sub line (what it may do, when it was last used) wraps to three lines, never one
+   cut line (Notion's 450 px of scopes showed in 288 px on a phone). */
+.ovk-connect .ovk-row-sub>span:first-child{white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;line-height:1.4}
 }
 </style>`;
 
