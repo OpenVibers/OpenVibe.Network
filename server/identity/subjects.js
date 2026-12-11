@@ -21,7 +21,10 @@ const SELF = 'network';
  * or claim these names on a public list.
  */
 const TEST_USERNAME_PREFIX = 'ovprobe_';
-const isTestUsername = (username) => String(username || '').toLowerCase().startsWith(TEST_USERNAME_PREFIX);
+// The QA walks' accounts too (12-11: ovqa1208walk's quests, forum posts and achievements reached the public feed, 10 cards
+// in two weeks, because only ovprobe_ was marked). Migration 0094 marks the ones already made.
+const TEST_USERNAME_PREFIXES = Object.freeze([TEST_USERNAME_PREFIX, 'ovqa']);
+const isTestUsername = (username) => { const u = String(username || '').toLowerCase(); return TEST_USERNAME_PREFIXES.some((p) => u.startsWith(p)); };
 
 /** SQLite ov_now() ('YYYY-MM-DD HH:MM:SS', UTC) -> ms, so backfilled ULIDs sort by account age. */
 function createdMs(value) {
