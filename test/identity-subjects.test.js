@@ -64,6 +64,8 @@ assert.strictEqual(probeProjection.is_test, true, 'the projection says the accou
 assert.deepStrictEqual((await subjects.testProjections(db)).map((p) => p.username), ['ovprobe_merge_keep']);
 assert.ok(subjects.isTestUsername('ovprobe_call') && subjects.isTestUsername('OVPROBE_new'), 'the probe sign-up prefix marks a new account');
 assert.ok(!subjects.isTestUsername('alex') && !subjects.isTestUsername('probe_alex'), 'an ordinary name is not a test account');
+assert.ok(subjects.isTestUsername('ovqa1208walk') && subjects.isTestUsername('OVQA_x'), 'a QA walk account is a test account (12-11)');
+assert.ok(!subjects.isTestUsername('qa_alex') && !subjects.isTestUsername('aovqa'), 'only the prefix marks one');
 
 // A row inserted by a path that forgot subject_id is fixed lazily.
 await db.prepare("INSERT INTO users (id, username, password_hash) VALUES (3, 'cat', 'x')").run();
