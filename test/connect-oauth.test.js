@@ -52,6 +52,10 @@ const { startApp } = require('./helpers/connect-app');
     };
     const fetchImpl = async (url, init) => {
         if (url === 'https://api.linear.app/oauth/token') return linearToken(init);
+        if (url === 'https://api.linear.app/graphql') {
+            linearCalls.push({ type: 'graphql', auth: init.headers.authorization, body: JSON.parse(init.body) });
+            return { ok: true, status: 200, json: async () => ({ data: { organization: { name: 'OpenVibe Network' } } }) };
+        }
         const body = JSON.parse(init.body);
         tokenCalls.push({ url, auth: init.headers.authorization, body });
         const ok = (data) => ({ ok: true, status: 200, json: async () => data });
@@ -196,11 +200,16 @@ const { startApp } = require('./helpers/connect-app');
             assert.match(challenge, /^[A-Za-z0-9_-]{43}$/);
             const back = await get(`/apps/oauth/callback?code=lin-code&state=${encodeURIComponent(to.searchParams.get('state'))}`, { cookie: cookieFrom(res) });
             assert.strictEqual(back.headers.get('location'), '/apps?tab=connected&connected=linear');
-            const call = linearCalls.at(-1);
+            const call = linearCalls.filter((c) => c.type !== 'graphql').at(-1);
             assert.strictEqual(call.type, 'application/x-www-form-urlencoded');
             assert.strictEqual(call.body.redirect_uri, 'https://openvibe.network/apps/oauth/callback');
             assert.strictEqual(crypto.createHash('sha256').update(call.body.code_verifier).digest('base64url'), challenge, 'the verifier answers the challenge');
             assert.strictEqual(await vault.open(db, person, 'linear', 'default', { config }), 'Bearer lin_oauth_1', 'sent as Bearer, unlike a pasted key');
+            // Its workspace by name, read once with the new token (UI note #485).
+            const ws = linearCalls.find((c) => c.type === 'graphql');
+            assert.deepStrictEqual([ws.auth, ws.body.query], ['Bearer lin_oauth_1', '{ organization { name } }']);
+            const named = (await vault.list(db, person)).find((c) => c.app === 'linear' && c.label === 'default');
+            assert.deepStrictEqual(named.scopes, ['Signed in with Linear', 'Workspace: OpenVibe Network']);
             const row = (await vault.list(db, person)).find((c) => c.app === 'linear' && c.label === 'oauth.refresh');
             const at = Date.parse(String(row.scopes.find((x) => x.startsWith('expires:'))).slice(8));
             assert.ok(Math.abs(at - (Date.now() + 86399000)) < 60000, 'it runs out in a day');

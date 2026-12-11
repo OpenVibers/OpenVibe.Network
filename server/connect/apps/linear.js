@@ -24,6 +24,8 @@ module.exports = {
         pkce: true,
         params: { scope: 'read,write', actor: 'user' },
         valuePrefix: 'Bearer ',
+        // Its token answer names no workspace: the organization's name, read once with the new token (UI note #485).
+        workspace: { url: 'https://api.linear.app/graphql', body: { query: '{ organization { name } }' }, pick: (d) => d && d.data && d.data.organization && d.data.organization.name },
         clientId: 'linear_oauth_client_id',
         clientSecret: 'linear_oauth_client_secret',
         note: 'Linear asks you to let OpenVibe read and write as you. You can remove it in Linear any time.',
