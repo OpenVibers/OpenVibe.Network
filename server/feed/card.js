@@ -391,6 +391,7 @@ function foldEpisodes(cards, folded = new Map()) {
  * content is already nicer"): cards of the same kind on the same site with the same address are one card, the one with
  * its own title and the most words and pictures; the larger counts of the others are kept on it.
  */
+const REFABLE = /^f:[a-z][a-z0-9-]{0,39}:[a-z][a-z0-9_-]{0,39}:[A-Za-z0-9._:~-]{1,160}$/;
 function oneCardPerPage(cards) {
     const GENERIC = /^(New post on (the |an )|News: a new story$)/i;
     const score = (c) => (GENERIC.test(String(c.title || '')) ? 0 : 1000) + String(c.text || '').length + (c.media ? 50 : 0);
@@ -403,6 +404,9 @@ function oneCardPerPage(cards) {
         const k = keyOf(c);
         const keep = k ? best.get(k) : c;
         if (keep !== c) {
+            // The card keeps the id that names a thread (a post's own id, not its address: an address holds a "/", and
+            // the comment sheet can open no thread for it).
+            if (!REFABLE.test(String(keep.id || '')) && REFABLE.test(String(c.id || ''))) keep.id = c.id;
             const counts = { ...(keep.counts || {}) };
             for (const [n, v] of Object.entries(c.counts || {})) if (Number(v) > (Number(counts[n]) || 0)) counts[n] = v;
             keep.counts = counts;

@@ -145,6 +145,22 @@ function stripOf(list) {
  * self-signed Network service token (sub svc:network, aud openvibe.ai, cap ai.run.create, ns network.*).
  * There is no other source: Live's /internal/ai/site-copy is no longer called.
  */
+/**
+ * Network's own token for Community's comment threads (sub svc:network, aud openvibe.community, cap
+ * community.comment.write, five minutes, cached): it opens the thread of a public feed item (12-11).
+ */
+function networkCommunityToken({ privateKey, issuer }) {
+    const { serviceAuth } = require('openvibe-contracts');
+    let cached = null;
+    return function token() {
+        const now = Math.floor(Date.now() / 1000);
+        if (cached && cached.exp - 60 > now) return cached.token;
+        const claims = { iss: issuer, sub: 'svc:network', actor_type: 'service', aud: ['openvibe.community'], cap: ['community.comment.write'], iat: now, exp: now + 300, jti: `tok_${require('crypto').randomBytes(12).toString('hex')}` };
+        cached = { token: serviceAuth.signServiceToken(claims, privateKey), exp: claims.exp };
+        return cached.token;
+    };
+}
+
 /** Network's own service token for OpenVibe.AI's network.* workflows (sub svc:network, five minutes, cached). */
 function networkAiToken({ privateKey, issuer }) {
     const { serviceAuth } = require('openvibe-contracts');
@@ -826,9 +842,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     const THREAD_ID = /^cth_[A-Za-z0-9_-]{22}$/;
     const COMMENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
     const REF_PART = /^[a-z][a-z0-9-]{0,39}$/;
-    const commentsCall = async (req, res, method, path, body, { needAuth = false } = {}) => {
+    const commentsCall = async (req, res, method, path, body, { needAuth = false, asNetwork = null } = {}) => {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', Vary: 'Authorization' });
-        const auth = /^Bearer [A-Za-z0-9._~+/=-]{10,4096}$/.test(String(req.get('authorization') || '')) ? req.get('authorization') : '';
+        const auth = asNetwork ? `Bearer ${asNetwork}` : /^Bearer [A-Za-z0-9._~+/=-]{10,4096}$/.test(String(req.get('authorization') || '')) ? req.get('authorization') : '';
         if (needAuth && !auth) return res.status(401).send('{"error":"Sign in to reply","code":"comments.sign_in"}');
         try {
             const r = await fetch(new URL(path, svcUrl('community', 'http://127.0.0.1:4200')).href, {
@@ -844,14 +860,33 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Max-Age': '600' });
         res.status(204).end();
     });
-    router.post('/comments/resolve', express.json({ limit: '4kb' }), (req, res) => {
+    // 12-11 (the owner: "you should be able to comment on things, like … Facebook … interconnected with the
+    // openvibe.community and the forum … when someone actually posts on something, it'll actually make … a thread"):
+    // Community lets a browser open threads for a few kinds only (a stream, a blog post, a wiki page …). A public feed
+    // item of any kind (a news story, a deal, a game, a job …) is opened by Network itself, which knows it is public, with
+    // its title as the label; Community files it in the forum's Around OpenVibe board. Reading and replying stay the
+    // person's own. Anything that is not a public feed item goes as before, with the person's token.
+    const communityToken = privateKey && issuer ? networkCommunityToken({ privateKey, issuer }) : null;
+    const publicFeedItem = async (ref) => {
+        try {
+            return await db.prepare("SELECT title FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? AND visibility = 'public' LIMIT 1")
+                .get(ref.service, ref.type, ref.id) || null;
+        } catch { return null; }
+    };
+    router.post('/comments/resolve', express.json({ limit: '4kb' }), async (req, res) => {
         const ref = req.body && req.body.ref;
         const id = ref && String(ref.id || '');
         if (!ref || !REF_PART.test(String(ref.service || '')) || !REF_PART.test(String(ref.type || '')) || !/^[A-Za-z0-9._:~-]{1,160}$/.test(id)) {
             res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
             return res.status(400).json({ error: 'ref must be { service, type, id }', code: 'comments.ref_invalid' });
         }
-        return commentsCall(req, res, 'POST', '/api/v1/comments/threads/resolve', { ref: { service: String(ref.service), type: String(ref.type), id } });
+        const clean = { service: String(ref.service), type: String(ref.type), id };
+        const item = communityToken ? await publicFeedItem(clean) : null;
+        if (item) {
+            const label = String(item.title || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+            return commentsCall(req, res, 'POST', '/api/v1/comments/threads/resolve', { ref: { ...clean, ...(label ? { label } : {}) } }, { asNetwork: communityToken() });
+        }
+        return commentsCall(req, res, 'POST', '/api/v1/comments/threads/resolve', { ref: clean });
     });
     router.get('/comments/threads/:id', (req, res) => {
         if (!THREAD_ID.test(req.params.id)) { res.set({ 'Access-Control-Allow-Origin': '*' }); return res.status(404).json({ error: 'No such thread', code: 'comments.not_found' }); }
