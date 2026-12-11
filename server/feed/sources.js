@@ -822,7 +822,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         { name: 'deal-offers', every: 10 * MINUTE, run: dealOffers },
         { name: 'deal-pictures', every: 5 * MINUTE, run: dealPictures },
         { name: 'news-stories', every: 10 * MINUTE, run: newsStories },
-        { name: 'blog-posts', every: 10 * MINUTE, run: blogPosts },
+        // blog-posts (Blog's RSS: no picture, the address as the id) is gone: Blog publishes its own list (12-11, site-feeds).
         { name: 'wiki-pages', every: 10 * MINUTE, run: wikiPages },
         { name: 'online-peak', every: 2 * MINUTE, run: samplePeak },
         { name: 'report-card', every: 30 * MINUTE, run: reportCard },
