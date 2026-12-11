@@ -275,6 +275,7 @@ function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs
         // 5. the log
         await writeLog({ subject, callerId, callerName, app: def.key, action: action.name, risk: action.risk, ok: true, status: res.status, input });
         await callers.touch(db, callerId);
+        await vault.touchApp(db, subject, def.key);
         return { app: def.key, action: action.name, risk: action.risk, status: res.status, data: safe };
     }
 
