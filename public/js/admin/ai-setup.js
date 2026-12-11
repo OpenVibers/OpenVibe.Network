@@ -466,8 +466,8 @@ function renderAiSetupStart() {
                 <div class="setup-start-card">
                     <h3><i class="fa-solid fa-gift" aria-hidden="true"></i> Start with what's free</h3>
                     <ul class="setup-start-list">
-                        <li><strong>Altare Inference</strong>: free until December 1, then $100 of usage a month on its free plan. 60 requests a minute, 30 for its flagship models. <a href="${AI_SETUP_LINKS.altare}" target="_blank" rel="noopener">Get a key</a></li>
-                        <li><strong>Gemini API free tier</strong>: Decisions (routing and checks) and pictures. The free tier may use what it reads to improve Google's products, so send public data only. <a href="${AI_SETUP_LINKS.gemini}" target="_blank" rel="noopener">Get a key</a></li>
+                        <li><strong>Altare Inference</strong>: $100 of usage a month on its free plan. 60 requests a minute, 30 for its flagship models. <a href="${AI_SETUP_LINKS.altare}" target="_blank" rel="noopener">Get a key</a></li>
+                        <li><strong>Gemini API free tier</strong>: Decisions (routing and checks). No pictures: Google's free tier makes none. The free tier may use what it reads to improve Google's products, so send public data only. <a href="${AI_SETUP_LINKS.gemini}" target="_blank" rel="noopener">Get a key</a></li>
                         <li><strong>Your own computer</strong>: a model on a machine you paired answers your own work, at no cost. <a href="${AI_SETUP_LINKS.machines}" target="_blank" rel="noopener">Your machines</a></li>
                     </ul>
                 </div>
@@ -567,7 +567,7 @@ function renderAiSetupDefaults() {
             <td data-label="Calls (30 days)">${Number(d.calls_30d) || 0}</td>
             <td data-label="Est. monthly">${aiSetupMoney(d.estimated_month_usd)}</td>
             <td data-label="This month">${aiSetupMoney(d.month_usd)}</td>
-            <td data-label="Monthly cap"><div class="setup-cap"><span>$</span><input type="number" min="0" max="100000" step="0.01" value="${Number(d.cap_usd) || 0}" aria-label="Monthly cap for ${esc(d.name)}" onchange="saveAiSetupCap('${esc(d.id)}', this.value)"></div><div class="setup-cap-note">${Number(d.cap_usd) ? 'Refuses above the cap' : 'No cap'}</div></td>
+            <td data-label="Monthly cap"><div class="setup-cap"><span>$</span><input type="number" min="0" max="100000" step="0.01" value="${Number(d.cap_usd) ? Number(d.cap_usd) : ''}" placeholder="No cap" aria-label="Monthly cap for ${esc(d.name)} (empty: no cap)" onchange="saveAiSetupCap('${esc(d.id)}', this.value)"></div><div class="setup-cap-note">${Number(d.cap_usd) ? 'Refuses above the cap' : 'No cap'}</div></td>
         </tr>`;
     }).join('');
     main.innerHTML = `<article class="setup-card">
