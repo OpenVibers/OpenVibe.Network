@@ -165,7 +165,7 @@ app.use(helmet({
                 "wss://ingest.openre.stream",
             ],
             // Link and My share this app on separate origins; their navbar checks Network's session.
-            frameSrc: ["https://openvibe.network"],
+            frameSrc: ["https://openvibe.network", "https://openvibe.chat"],
             scriptSrcAttr: ["'unsafe-inline'"],
         },
     },
