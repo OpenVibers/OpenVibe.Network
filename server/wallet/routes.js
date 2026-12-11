@@ -457,6 +457,8 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
             // scale (Billing 12-04, D13): 2 at par, when 1.00 Vibes is a dollar and the page shows units / 100.
             out.vibes = { credit: Number(vibes.body.credit), payable: Number(vibes.body.payable) || 0, bits_per_usd: Number(vibes.body.bits_per_usd) || (priceList ? priceList.bits_per_usd : 100),
                 scale: Number(vibes.body.scale) === 2 ? 2 : 0 };
+            // Their standing counts Vibes their own token has read (server/identity/standing.js).
+            require('../identity/standing').noteVibes(req.user && req.user.subject_id, out.vibes);
             out.state.vibes = 'open';
         } else if (vibes && vibes.status === 409) {
             out.state.vibes = 'not_authoritative';
