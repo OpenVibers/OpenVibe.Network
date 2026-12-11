@@ -364,6 +364,11 @@ const DEFAULT_GRANTS = [
     // T20 step 2 (2026-10-12, Space#36): the static hosting engine moved to Space, which publishes space.deploy.* and
     // space.domain.verified through its outbox. (Its forum-era grants stay revoked below.)
     ['space', 'events.event.publish', 'openvibe.events', []],
+    // 12-11 (the owner: "leverage OpenVibe.Media … Backblaze and Cloudflare … for assets on Space … then we don't have
+    // to have so much on the main server"): Space's object store writes every deploy file through to its own Media
+    // namespace (SPACE_OBJECT_STORE=media; local disk becomes the read cache). Its token asked for these and got
+    // invalid_scope.
+    ...['media.object.upload', 'media.object.read', 'media.object.list', 'media.object.delete'].map((cap) => ['space', cap, 'openvibe.media', ['space']]),
     // T20 step 2, spaces: Space's AI builder (space.app.build, on behalf of the person building) and a space's own AI
     // (space.app.ask, on behalf of the visitor) on OpenVibe.AI (AI#108).
     ['space', 'ai.run.create', 'openvibe.ai', ['space.*']],
@@ -1111,7 +1116,6 @@ const REVOKED_GRANTS = [
     // client. Its forum grants go (the forum's account data is Community's). Its account and subscription grants came
     // back with spaces (RESTORED_GRANTS, 2026-10-16).
     ['space', 'identity.subject.resolve', SELF_AUDIENCE],
-    ['space', 'media.object.upload', 'openvibe.media'],
     ['space', 'vip.resource.policy.evaluate', 'openvibe.vip'],
     ['space', 'events.event.read', 'openvibe.events'],
     ['space', 'network.blocks.read', SELF_AUDIENCE],
@@ -1142,6 +1146,9 @@ const RESTORED_GRANTS = [
     ['host', 'media.object.read', 'openvibe.media'],
     ['host', 'media.object.list', 'openvibe.media'],
     ['host', 'media.object.delete', 'openvibe.media'],
+    // 12-11: Space's deploy files go to its own Media namespace (SPACE_OBJECT_STORE=media); upload was revoked when the
+    // forum left Space (10-08). Read, list and delete were never granted before, so the seed inserts them.
+    ['space', 'media.object.upload', 'openvibe.media'],
 ];
 
 const CHANGED_DEFAULT_NAMESPACES = [

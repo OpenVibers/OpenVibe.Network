@@ -375,7 +375,10 @@ const server = http.createServer(app);
     assert.strictEqual(r.status, 403, 'Media holds no coin capability');
     const media = await token({ client_id: 'community', client_secret: 'community-secret', audience: 'openvibe.media' });
     assert.strictEqual(media.body.scope, 'media.object.delete media.object.read media.object.upload', 'community uploads screenshot bytes to Media, reads private ones for its checked proxy and deletes the old unlisted copies (the sharing pilot, 2026-11-06)');
-    for (const audience of ['openvibe.media', 'openvibe.vip']) {
+    // 12-11: Space's object store writes deploy files through to its own Media namespace (SPACE_OBJECT_STORE=media).
+    const spaceMedia = await token({ client_id: 'space', client_secret: 'space-secret', audience: 'openvibe.media' });
+    assert.strictEqual(spaceMedia.body.scope, 'media.object.delete media.object.list media.object.read media.object.upload', 'Space keeps its deploy files in Media');
+    for (const audience of ['openvibe.vip']) {
         const response = await token({ client_id: 'space', client_secret: 'space-secret', audience });
         assert.strictEqual(response.status, 400, `Space holds no ${audience} grant`);
     }
