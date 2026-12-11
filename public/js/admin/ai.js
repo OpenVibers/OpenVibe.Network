@@ -1252,8 +1252,29 @@ function paiFillCards(group, list, empty, sectionTitle) {
     const showGroups = groups.size > 1;
     const single = list.length === 1;
     box.innerHTML = [...groups.entries()].map(([name, items]) => (showGroups ? '<h4 class="pai-group">' + esc(name) + '</h4>' : '') + items.map((n) => paiCard(n, { hideTitle: single && (n.schema && n.schema.title) === sectionTitle })).join('')).join('');
+    paiNamePeople(box);
     // What each card showed when drawn: a setting never saved and not touched since is not sent (paiChanged's drawn).
     for (const c of box.querySelectorAll('[data-pai-card]')) { try { const r = paiCollect(c); if (r && !r.error) c.__paiDrawn = r.values; } catch (e) { /* drawn without a snapshot: compared as before */ } }
+}
+
+const PAI_SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const paiChipValue = (chip) => { try { return JSON.parse(chip.dataset.value); } catch { return null; } };
+/** A chip holding a usr_ id shows the person's @name (UI note #495: raw ids in the testers lists); the value stays the id. */
+async function paiNamePeople(root) {
+    const chips = [...root.querySelectorAll('.pai-chip')].filter((c) => PAI_SUBJECT.test(String(paiChipValue(c))));
+    if (!chips.length) return;
+    let people = [];
+    try { people = (await api('/api/admin/people?subjects=' + encodeURIComponent([...new Set(chips.map(paiChipValue))].join(',')))).people || []; } catch { return; }
+    const by = new Map(people.map((p) => [p.subject_id, p]));
+    for (const c of chips) {
+        const p = by.get(paiChipValue(c));
+        if (!p) continue;
+        const label = c.querySelector('span');
+        if (label) label.textContent = '@' + p.username;
+        c.title = (p.display_name ? p.display_name + ' · @' : '@') + p.username;
+        const x = c.querySelector('[data-act="list-remove"]');
+        if (x) x.setAttribute('aria-label', 'Remove @' + p.username);
+    }
 }
 
 /** A field folds under Advanced settings when its schema says x-advanced, or when it is raw JSON (an object with no
@@ -1411,6 +1432,16 @@ async function paiCardClick(ev) {
         const text = String(input.value || '').trim();
         if (!text) return;
         const chips = field.querySelector('[data-pai-chips]');
+        // "@alex" adds that person by name: the list keeps their usr_ id, the chip shows the name.
+        if (/^@[A-Za-z0-9_.-]{1,40}$/.test(text)) {
+            let p = null;
+            try { p = ((await api('/api/admin/people?username=' + encodeURIComponent(text.slice(1)))).people || [])[0] || null; } catch { p = null; }
+            if (!p) { input.value = ''; input.placeholder = 'No account is called ' + text; return; }
+            chips.insertAdjacentHTML('beforeend', paiChip(p.subject_id));
+            input.value = ''; input.placeholder = 'Add…';
+            paiNamePeople(field);
+            return;
+        }
         chips.insertAdjacentHTML('beforeend', paiChip(text));
         input.value = '';
         return;

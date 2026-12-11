@@ -613,6 +613,22 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
 
     // The Users tab is the owner's only (plan §K.12, the owner 11-13: "admins don't search people or see their details"):
     // listing and searching people (with their emails) answers 403 to other admins. Roles and bans stay with staff.
+    // Names for the usr_ ids a setting holds, or the id of one @username (UI note #495, 12-11: Admin → AI showed raw ids in
+    // "Charge Credits for these people first" and "Try Balance first"). Owner only; at most 50; a name, never an email.
+    router.get('/people', requireOwner, async (req, res) => {
+        try {
+            const ids = String(req.query.subjects || '').split(',').map((s) => s.trim())
+                .filter((s) => /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(s)).slice(0, 50);
+            const name = String(req.query.username || '').trim().replace(/^@/, '');
+            let rows = [];
+            if (ids.length) rows = await db.prepare(`SELECT subject_id, username, display_name FROM users WHERE subject_id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+            else if (/^[A-Za-z0-9_.-]{1,40}$/.test(name)) rows = await db.prepare('SELECT subject_id, username, display_name FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').all(name);
+            res.json({ ok: true, people: rows.filter((r) => r.subject_id).map((r) => ({ subject_id: r.subject_id, username: r.username, display_name: r.display_name || null })) });
+        } catch (err) {
+            res.status(500).json({ ok: false, error: 'The names could not be read.' });
+        }
+    });
+
     router.get('/users', requireOwner, async (req, res) => {
         try {
             const limit = Math.min(parseInt(req.query.limit) || 50, 200);
