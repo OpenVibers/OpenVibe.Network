@@ -54,6 +54,11 @@ function readableTitle(it) {
     return KIND_TITLE[it.kind] || 'A new post';
 }
 
+/** Types whose address is the thing itself: one row each (12-11). */
+const ONE_ROW_PER_URL = new Set(['post', 'story', 'page']);
+/** A title that only says something was published, never what. */
+const GENERIC_TITLE = /^(New post on (the |an )|News: a new story$)/i;
+
 async function upsertItem(db, it) {
     it = { ...it, title: readableTitle(it) };
     const at = iso(it.occurred_at) || new Date().toISOString();
@@ -75,6 +80,21 @@ async function upsertItem(db, it) {
             priceAmount(it.price_amount), priceCurrency(it.price_currency), wasPrice(it.was_price),
             it.store_name ? String(it.store_name).slice(0, 60) : null,
         ];
+        // One row per page (12-11, the owner: "no need for this duplicate"): a blog post came twice, from its publish event
+        // (keyed by the post's id) and from the public-content read (keyed by its address). A post, story or page whose
+        // address is already a row of the same source and type updates that row, keeping the better title and words.
+        if (!had && ONE_ROW_PER_URL.has(String(it.source_type)) && it.url) {
+            const twin = await db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND url = ? LIMIT 1`)
+                .get(it.source_service, it.source_type, String(it.url));
+            if (twin) {
+                const title = GENERIC_TITLE.test(values[1]) && !GENERIC_TITLE.test(String(twin.title || '')) ? twin.title : values[1];
+                const text = values[2] || twin.text || null;
+                await db.prepare(`UPDATE feed_items SET title = ?, text = ?, picture_url = COALESCE(?, picture_url), updated_at = now()
+                    WHERE source_service = ? AND source_type = ? AND source_id = ?`)
+                    .run(title, text, values[10], twin.source_service, twin.source_type, twin.source_id);
+                return { item: await find.get(twin.source_service, twin.source_type, twin.source_id), created: false };
+            }
+        }
         if (had) {
             const moving = it.touch === true;
             await db.prepare(`UPDATE feed_items SET kind = ?, title = ?, text = ?, url = ?, site = ?, site_name = ?,

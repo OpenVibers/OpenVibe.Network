@@ -706,8 +706,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             ].filter(Boolean);
             const key = `peak:${day}`;
             const r = await upsert({ source_service: 'report', source_type: 'peak', source_id: key, kind: 'report',
-                title: `Peak today: ${Number(peak.peak).toLocaleString('en-US')} ${Number(peak.peak) === 1 ? 'person' : 'people'} online at once`,
-                text: 'The most people on OpenVibe at once today', url: `${urls.report}/stats`, site: 'report', site_name: 'Report',
+                title: `Most at once today: ${Number(peak.peak).toLocaleString('en-US')} ${Number(peak.peak) === 1 ? 'person' : 'people'} online together`,
+                text: 'The most people on OpenVibe at the same moment today', url: `${urls.report}/stats`, site: 'report', site_name: 'Report',
                 actor_subject: null, origin: 'system', label: 'Report', counts: { people: Number(peak.peak) },
                 occurred_at: new Date(at).toISOString(), touch: true });
             await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'peak' AND source_id = ?")
@@ -729,7 +729,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             if (online > 0 && named.length) {
                 const key = `where:${day}`;
                 const r = await upsert({ source_service: 'report', source_type: 'where', source_id: key, kind: 'report',
-                    title: `Right now: ${online.toLocaleString('en-US')} ${online === 1 ? 'person' : 'people'} on ${by.size > 1 ? `${[...by.keys()].filter(Boolean).length} sites` : 'OpenVibe'}`,
+                    title: `Online now: ${online.toLocaleString('en-US')} ${online === 1 ? 'person' : 'people'} on ${by.size > 1 ? `${[...by.keys()].filter(Boolean).length} sites` : 'OpenVibe'}`,
                     text: 'Where people are on OpenVibe right now', url: `${urls.report}/stats`, site: 'report', site_name: 'Report',
                     actor_subject: null, origin: 'system', label: 'Report', counts: { people: online },
                     occurred_at: new Date(at).toISOString(), touch: true });
@@ -743,7 +743,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             const pct = Number(totals.change_pct);
             const views = Number(totals.pageviews);
             const r = await upsert({ source_service: 'report', source_type: 'views', source_id: `views:${day}`, kind: 'report',
-                title: `${views.toLocaleString('en-US')} page views in the last 30 days`,
+                title: `Page views, 30 days: ${views.toLocaleString('en-US')}`,
                 text: [`${Number(totals.sites_open) || 0} sites open`, `${Number(totals.accounts) || 0} accounts`, Number.isFinite(pct) ? `${pct >= 0 ? '+' : ''}${pct}% on the 30 days before` : ''].filter(Boolean).join(' · '),
                 url: `${urls.report}/`, site: 'report', site_name: 'Report', actor_subject: null, origin: 'system', label: 'Report',
                 counts: { people: views }, trend: Number.isFinite(pct) ? { direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat', pct: Math.abs(pct) } : undefined,
@@ -757,12 +757,13 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'views' AND source_id = ?")
                     .run(JSON.stringify({ at: new Date(at).toISOString(), facts: busiest.map((x) => ({ label: `on ${x.short}`, n: Number(x.pageviews) })) }), `views:${day}`);
             }
-            const rising = sites.filter((x) => Number(x.pageviews) >= 150 && Number.isFinite(Number(x.change_pct)) && Number(x.change_pct) >= 20)
+            const before = (x) => Number(x.pageviews) / (1 + Number(x.change_pct) / 100);
+            const rising = sites.filter((x) => Number(x.pageviews) >= 150 && Number.isFinite(Number(x.change_pct)) && Number(x.change_pct) >= 20 && before(x) >= 300)
                 .sort((a, b) => Number(b.change_pct) - Number(a.change_pct)).slice(0, 6);
             if (rising.length) {
                 const top = rising[0];
                 const t = await upsert({ source_service: 'report', source_type: 'trending', source_id: `trending:${day}`, kind: 'report',
-                    title: `Trending: ${top.short} is up ${Math.round(Number(top.change_pct))}% this month`,
+                    title: `Growing fastest: ${top.short}, ${Number(top.change_pct) >= 300 ? `${(1 + Number(top.change_pct) / 100).toFixed(1)}× its views` : `views up ${Math.round(Number(top.change_pct))}%`} this month`,
                     text: 'The OpenVibe sites growing fastest, by page views against the 30 days before',
                     url: `${urls.report}/stats`, site: 'report', site_name: 'Report', actor_subject: null, origin: 'system', label: 'Trending',
                     counts: { people: Number(top.pageviews) }, trend: { direction: 'up', pct: Math.round(Number(top.change_pct)) },
@@ -772,6 +773,24 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 if (t.created) created++;
             }
         }
+        try {
+            const traffic = await getJson(`${urls.report}/api/v1/traffic?days=1`);
+            const t = traffic && traffic.totals;
+            if (t && Number(t.total) > 0 && Number.isSafeInteger(Number(t.bots))) {
+                const w = t.by_who || {};
+                const kinds = [['person', 'people'], ['ai_crawler', 'AI crawlers'], ['search', 'search engines'], ['seo', 'SEO tools'], ['script', 'scripts'], ['preview', 'link previews'], ['ai_assistant', 'AI assistants'], ['bot', 'other bots']]
+                    .filter(([k]) => Number(w[k]) > 0).map(([k, label]) => ({ label, n: Number(w[k]) }));
+                const share = Math.round((Number(t.bots) / Number(t.total)) * 100);
+                const r = await upsert({ source_service: 'report', source_type: 'bots', source_id: `bots:${day}`, kind: 'report',
+                    title: `Bots today: ${Number(t.bots).toLocaleString('en-US')} requests, ${share}% of all`,
+                    text: 'Requests from crawlers, AI, scripts and checks, counted apart from people', url: `${urls.report}/traffic`, site: 'report', site_name: 'Report',
+                    actor_subject: null, origin: 'system', label: 'Report', counts: { people: Number(t.bots) },
+                    occurred_at: new Date(at).toISOString(), touch: true });
+                await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'bots' AND source_id = ?")
+                    .run(JSON.stringify({ at: new Date(at).toISOString(), facts: kinds }), `bots:${day}`);
+                if (r.created) created++;
+            }
+        } catch (err) { log.warn && log.warn('[Feed sources] Report traffic:', err.message); }
         return created;
     }
 
