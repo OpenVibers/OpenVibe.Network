@@ -108,7 +108,7 @@ function catalogueHtml(connected) {
         const signIn = def.oauth && oauth.available(def);
         const body = [
             `<p>${esc(def.blurb)}</p>`,
-            signIn ? signInHtml(def) + `<details class="ovk-alt"><summary>Or paste ${esc(def.auth.label.toLowerCase())}</summary>\n${paste}\n</details>` : paste,
+            signIn ? signInHtml(def) + `<details class="ovk-alt"><summary>Or paste a key instead</summary>\n${paste}\n</details>` : paste,
         ].join('\n');
         return kit.fold({
             id: `app-${def.key}`,
