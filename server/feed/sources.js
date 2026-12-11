@@ -734,15 +734,26 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             for (const e of snap.members.values()) { const k = e && e.site ? String(e.site) : ''; by.set(k, (by.get(k) || 0) + 1); }
             for (const [k, n] of (snap.guestSites || new Map())) by.set(k || '', (by.get(k || '') || 0) + n);
             const online = snap.members.size + snap.guests;
+            // And the bots (12-11, the owner: "42 online, 20 people, 22 bots … it still counts a bot in the total"): the
+            // distinct bots Report saw in its last ten minutes (OpenVibe.Report server/traffic/now.js). People are
+            // presence's members and guests, and a bot is never a guest (frame/seen.js), so the total is the sum.
+            let botsNow = null;
+            try {
+                const n = await getJson(`${urls.report}/api/v1/traffic/now`);
+                if (n && Array.isArray(n.bots)) botsNow = new Set(n.bots.filter((b) => b && typeof b === 'object').map((b) => `${b.who || ''}\u0001${b.agent || ''}`)).size;
+            } catch (err) { log.warn && log.warn('[Feed sources] Report bots now:', err.message); }
             const SITES = require('../frame/sites').SITES;
             const named = [...by.entries()].filter(([k]) => k).map(([k, n]) => [k === 'tools' ? 'Tools' : ((SITES.find((x) => x.id === k) || {}).name || ''), n]).filter(([name]) => name)
                 .sort((x, y) => y[1] - x[1]).slice(0, 6);
             if (online > 0 && named.length) {
                 const key = `where:${day}`;
                 const r = await upsert({ source_service: 'report', source_type: 'where', source_id: key, kind: 'report',
-                    title: `Online now: ${online.toLocaleString('en-US')} ${online === 1 ? 'person' : 'people'} on ${by.size > 1 ? `${[...by.keys()].filter(Boolean).length} sites` : 'OpenVibe'}`,
-                    text: 'Where people are on OpenVibe right now', url: `${urls.report}/stats`, site: 'report', site_name: 'Report',
-                    actor_subject: null, origin: 'system', label: 'Report', counts: { people: online },
+                    title: botsNow != null
+                        ? `Online now: ${(online + botsNow).toLocaleString('en-US')} online · ${online.toLocaleString('en-US')} ${online === 1 ? 'person' : 'people'} · ${botsNow.toLocaleString('en-US')} ${botsNow === 1 ? 'bot' : 'bots'}`
+                        : `Online now: ${online.toLocaleString('en-US')} ${online === 1 ? 'person' : 'people'} on ${by.size > 1 ? `${[...by.keys()].filter(Boolean).length} sites` : 'OpenVibe'}`,
+                    text: botsNow != null ? 'People on OpenVibe right now, and the bots of the last ten minutes, counted apart' : 'Where people are on OpenVibe right now',
+                    url: `${urls.report}/stats`, site: 'report', site_name: 'Report',
+                    actor_subject: null, origin: 'system', label: 'Report', counts: { people: botsNow != null ? online + botsNow : online },
                     occurred_at: new Date(at).toISOString(), touch: true });
                 await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'where' AND source_id = ?")
                     .run(JSON.stringify({ at: new Date(at).toISOString(), facts: named.map(([name, n]) => ({ label: `on ${name}`, n })) }), key);
@@ -793,7 +804,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     .filter(([k]) => Number(w[k]) > 0).map(([k, label]) => ({ label, n: Number(w[k]) }));
                 const share = Math.round((Number(t.bots) / Number(t.total)) * 100);
                 const r = await upsert({ source_service: 'report', source_type: 'bots', source_id: `bots:${day}`, kind: 'report',
-                    title: `Bots today: ${Number(t.bots).toLocaleString('en-US')} requests, ${share}% of all`,
+                    title: `Bots today: ${Number(t.bots).toLocaleString('en-US')} requests, ${share}% of all requests`,
                     text: 'Requests from crawlers, AI, scripts and checks, counted apart from people', url: `${urls.report}/traffic`, site: 'report', site_name: 'Report',
                     actor_subject: null, origin: 'system', label: 'Report', counts: { people: Number(t.bots) },
                     occurred_at: new Date(at).toISOString(), touch: true });
