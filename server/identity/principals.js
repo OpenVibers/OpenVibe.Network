@@ -302,6 +302,9 @@ const DEFAULT_GRANTS = [
     ['blog', 'community.comment.write', 'openvibe.community', []],
     ['blog', 'community.comment.moderate', 'openvibe.community', []],
     ['blog', 'media.object.read', 'openvibe.media', ['blog', 'host']],
+    // Blog's covers (12-11, the owner: "use the screenshots and the AI image gen … to generate … a cover"): the art it makes
+    // for a post is uploaded to its own namespace only.
+    ['blog', 'media.object.upload', 'openvibe.media', ['blog']],
     // Wave 10: VIP sells plans through Billing and projects its entitlements from Billing events.
     ['vip', 'billing.intent.create', 'openvibe.billing', []],
     ['vip', 'billing.subscription.manage', 'openvibe.billing', []],
