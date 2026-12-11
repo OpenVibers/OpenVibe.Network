@@ -204,6 +204,9 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     assert.deepStrictEqual([p.ids.coins.hidden, p.ids['td-coins'].textContent, p.ids['td-vibes'].textContent, p.ids['td-vibes-row'].hidden], [false, (1240).toLocaleString(), '30', false]);
     assert.match(p.ids['td-money-last'].textContent, /^\+20 for the quest Go live · 1 h ago$/);
     assert.strictEqual(p.ids['td-money-last'].all((c) => c.tagName === 'A')[0].href, 'https://openvibe.quest/quests/go-live', 'the reason links to the quest');
+    // UI note #502 (12-11): at par (vibes_scale 2) 400 hundredths are 4.00 Vibes, as the bar shows them, never "400".
+    p.sandbox.renderMoney({ balance: 1240, vibes: 400, vibes_scale: 2 }, { transactions: [] });
+    assert.strictEqual(p.ids['td-vibes'].textContent, (4).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     p.sandbox.renderMoney({ balance: 1240 }, { transactions: [{ delta: 5, reason: 'nobody:declared-this', reason_site: 'OpenVibe.Fun', created_at: ago(90) }] });
     assert.match(p.ids['td-money-last'].textContent, /^\+5 for something on OpenVibe.Fun · 1 h ago$/);
     assert.doesNotMatch(p.ids['td-money-last'].textContent, /nobody|declared-this/);
