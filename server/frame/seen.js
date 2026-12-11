@@ -128,7 +128,12 @@ function snapshot(now = Date.now()) {
     // Guests per site: how many distinct guests were last on each (a site with none is not listed).
     const guestSites = new Map();
     for (const e of guests.values()) { const k = e.site || ''; guestSites.set(k, (guestSites.get(k) || 0) + 1); }
-    return { members: out, guests: guests.size, guestSites, at: now };
+    // Each guest by a number (12-11, the owner: "add the number of anonymous users online … when you click it, you show a
+    // list of all of them"): four digits from a second hash of the day's keyed hash, so the number says nothing about the
+    // address and changes at UTC midnight with the key. The newest 60, with the site of their last page.
+    const guestList = [...guests.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, 60)
+        .map(([k, e]) => ({ n: 1000 + (crypto.createHash('sha256').update(`guest\n${k}`).digest().readUInt32BE(0) % 9000), site: e.site, at: e.at }));
+    return { members: out, guests: guests.size, guestSites, guestList, at: now };
 }
 
 /** Tests and diagnostics: the sizes only, never a hash or an address. */
