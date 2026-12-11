@@ -48,6 +48,8 @@ const BEARER = /^Bearer [A-Za-z0-9._~+/=-]{10,4096}$/;
 const LIST_DEADLINE_MS = 4000;
 const CALL_TIMEOUT_MS = 15000;
 const POLL_MS = 1500;
+// How often a run is read for its status when no new step came (its end can come with none).
+const RUN_CHECK_MS = 3000;
 const STREAM_MS = 55000;
 const KINDS = new Set(['chat', 'ask', 'task', 'code', 'machine', 'goal', 'group']);
 const STATUSES = new Set(['planning', 'running', 'waiting', 'done', 'failed', 'stopped']);
@@ -659,15 +661,22 @@ function createFrameRuns({ svcUrl = (name, fallback) => fallback, personOf = asy
         };
         try {
             followDeltas(await target.a.get(ctx.auth, ctx.owner, target.id).catch(() => null));
+            // The run is read again on fresh steps, and every RUN_CHECK_MS without any (12-11: a Codes task's last step came
+            // while it still ran and it then finished with no new step, so the stream never said done and the composer
+            // said Working until a reload).
+            let checkedAt = now();
+            let lastStatus = null;
             while (open && now() < until) {
                 const { steps } = await target.a.steps(ctx.auth, ctx.owner, target.id, { after, limit: 100 });
                 const fresh = steps.filter((s) => s.seq > after);
                 for (const s of fresh) { write('step', s.seq, { step: s }); after = Math.max(after, s.seq); }
-                if (fresh.length) {
+                if (fresh.length || now() - checkedAt >= RUN_CHECK_MS) {
+                    checkedAt = now();
                     const run = await target.a.get(ctx.auth, ctx.owner, target.id).catch(() => null);
                     if (run) {
                         followDeltas(run);
-                        write('run', after, { run });
+                        if (fresh.length || run.status !== lastStatus) write('run', after, { run });
+                        lastStatus = run.status;
                         if (['done', 'failed', 'stopped'].includes(run.status)) { write('end', after, { run_id: run.ref || req.params.ref, status: run.status }); break; }
                     }
                 }
