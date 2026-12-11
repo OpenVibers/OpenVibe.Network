@@ -303,7 +303,15 @@ function renderMoney(coins, last) {
     document.getElementById('td-coins').textContent = tdNum(coins.balance);
     const vibes = document.getElementById('td-vibes-row');
     vibes.hidden = coins.vibes == null;
-    if (coins.vibes != null) document.getElementById('td-vibes').textContent = tdNum(typeof coins.vibes === 'object' ? coins.vibes.balance : coins.vibes);
+    // Vibes at their scale (UI note #502, 12-11: the hero read "400 Vibes" while the bar read 4.00 for the same balance):
+    // Billing counts hundredths at par (vibes_scale 2), so 400 of them are 4.00 Vibes.
+    if (coins.vibes != null) {
+        const raw = Number(typeof coins.vibes === 'object' ? coins.vibes.balance : coins.vibes);
+        const scale = [0, 2].includes(Number(coins.vibes_scale)) ? Number(coins.vibes_scale) : 0;
+        document.getElementById('td-vibes').textContent = scale
+            ? (raw / Math.pow(10, scale)).toLocaleString(undefined, { minimumFractionDigits: scale, maximumFractionDigits: scale })
+            : tdNum(raw);
+    }
     const t = last && last.transactions && last.transactions[0];
     const line = document.getElementById('td-money-last');
     line.replaceChildren();
