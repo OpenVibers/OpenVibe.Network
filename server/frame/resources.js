@@ -100,7 +100,8 @@ function createResources({ svcUrl = (n, f) => f, fetchImpl = globalThis.fetch, c
         // Vibes: Billing's vibes entry, at its scale (2 from 12-11: 1.00 Vibes is $1). `balance` keeps its name for the
         // Shared builds already out, which draw it as dollars, the same value at par.
         const v = wallet.status === 'fulfilled' && wallet.value && wallet.value.balances && wallet.value.balances.vibes;
-        if (v) body.balance = { amount: clip(v.amount, 30), scale: num(v.scale) || 0, currency: 'vibes', purpose: 'Your Vibes pay for AI past the free allowance, by the cent (1.00 Vibes is $1).' };
+        // Vibes v2 (12-11, Billing #442): whole Vibes at scale 0, 100 Vibes = $1; at par (scale 2) 1.00 Vibes = $1. Say whichever is true.
+        if (v) body.balance = { amount: clip(v.amount, 30), scale: num(v.scale) || 0, currency: 'vibes', purpose: (num(v.scale) || 0) >= 2 ? 'Your Vibes pay for AI past the free allowance, by the cent (1.00 Vibes is $1).' : 'Your Vibes pay for AI past the free allowance (100 Vibes is $1).' };
         // What takes the next turn, in the one order (openvibe-sdk/agents/roads): a key counts for the services AI says may
         // use it; a computer counts when it is online and may run something.
         const facts = {

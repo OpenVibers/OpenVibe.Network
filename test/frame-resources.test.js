@@ -1,4 +1,5 @@
 'use strict';
+let vibesV2 = false;   // the fake Billing answers Vibes v2 (scale 0) while set
 /**
  * GET /api/frame/resources (server/frame/resources.js; plan §AD.17): everything an answer can run on, for the person, in
  * one read. Signed out: 401. Signed in: OpenVibe.AI's free allowance today, the person's own keys (a provider, a state
@@ -24,7 +25,7 @@ const AUTH = 'Bearer tok_abcdefghijklmnopqrstuvwxyz';
             { id: 'openrouter', status: 'failed' }, { provider: 'Bad Provider!' },
         ] });
         if (u.pathname === '/api/v1/me/key-apps') return reply(200, { apps: [{ subject: 'usr_x', service: 'actor', provider: 'anthropic' }, { service: 'actor', provider: '<x>' }, { service: 'codes', provider: '*' }, { service: 'actor', provider: 'openrouter' }] });
-        if (u.pathname === '/api/v1/me/wallet') return billingUp ? reply(200, { balances: { vibes: { label: 'Vibes', amount: '484', currency: 'vibes-bits', scale: 2 }, balance: { amount: '1234', scale: 9, currency: 'USD', purpose: 'Real money for AI and paid features.' } } }) : reply(503, {});
+        if (u.pathname === '/api/v1/me/wallet') return billingUp ? reply(200, { balances: { vibes: { label: 'Vibes', amount: vibesV2 ? '400' : '484', currency: 'vibes-bits', scale: vibesV2 ? 0 : 2 }, balance: { amount: '1234', scale: 9, currency: 'USD', purpose: 'Real money for AI and paid features.' } } }) : reply(503, {});
         return reply(404, {});
     };
     const svcUrl = (name, fallback) => ({ ai: 'http://ai.test', billing: 'http://billing.test' }[name] || fallback);
@@ -47,6 +48,11 @@ const AUTH = 'Bearer tok_abcdefghijklmnopqrstuvwxyz';
     assert.deepStrictEqual(got.body.key_apps, [{ service: 'actor', providers: ['anthropic', 'openrouter'] }, { service: 'codes', providers: ['*'] }], 'one row per service, as AI\'s rows group');
     // D13 (12-09): what pays past the free AI is the person's Vibes (Billing #409), never the separate Balance.
     assert.deepStrictEqual(got.body.balance, { amount: '484', scale: 2, currency: 'vibes', purpose: 'Your Vibes pay for AI past the free allowance, by the cent (1.00 Vibes is $1).' });
+    // Vibes v2 (12-11, Billing #442): whole Vibes, 100 Vibes = $1, and the line says so (a UI note had it say 1.00 = $1).
+    vibesV2 = true;
+    const v2 = await r.get({ auth: AUTH, subject: 'usr_me' });
+    assert.deepStrictEqual(v2.body.balance, { amount: '400', scale: 0, currency: 'vibes', purpose: 'Your Vibes pay for AI past the free allowance (100 Vibes is $1).' });
+    vibesV2 = false;
     assert.deepStrictEqual(got.body.partial, []);
     // The road, in the one order (openvibe-sdk/agents/roads): 38,000 left covers an agent turn, so the free AI takes it.
     assert.deepStrictEqual([got.body.road.agent.road, got.body.road.agent.need, got.body.road.chat.road], ['free', 12000, 'free']);
