@@ -12,7 +12,7 @@ const TOKEN = `Bearer ${'a'.repeat(40)}.${'b'.repeat(40)}.${'c'.repeat(20)}`;
 
 (async () => {
     const asked = [];
-    let aiDown = false;
+    let aiDown = false, aiEmpty = false;
     const ai = http.createServer((req, res) => {
         asked.push({ path: req.url, auth: req.headers.authorization || '' });
         if (aiDown) { res.statusCode = 503; return res.end('{}'); }
@@ -22,7 +22,7 @@ const TOKEN = `Bearer ${'a'.repeat(40)}.${'b'.repeat(40)}.${'c'.repeat(20)}`;
             choice: { model: 'openai/gpt-5-mini', source: 'openvibe' },
             recommended: { model: 'openai/gpt-5-mini', source: 'openvibe' },
             options: {
-                openvibe: [
+                openvibe: aiEmpty ? [] : [
                     { model: 'openai/gpt-5-mini', source: 'openvibe', name: 'GPT-5 Mini', maker: 'openai', price_estimate_usd: 0.003, speed_ms: 900, quality: 0.8, adult: false },
                     { model: 'abliteratedmodels/uncensored', source: 'openvibe', name: 'Uncensored', maker: 'abliteratedmodels', adult: true },
                     { model: 'elevenlabs/eleven_voice', source: 'openvibe', name: 'ElevenLabs voice', maker: 'elevenlabs' },
@@ -116,6 +116,16 @@ const TOKEN = `Bearer ${'a'.repeat(40)}.${'b'.repeat(40)}.${'c'.repeat(20)}`;
         assert.strictEqual(d.groups[0].rows[0].model, 'openai/gpt-5-mini');
         assert.match(d.groups[0].note, /Exchange/);
         aiDown = false;
+
+        // AI answers with no OpenVibe model to pick one by one (12-11: after AI #827 a person's list was empty): Auto is
+        // the choice, with a note, and Exchange's directory is not offered as if AI ran it ("Free Gemma 4 26B").
+        aiEmpty = true;
+        ({ r, d } = await get('?task=research'));
+        assert.strictEqual(r.status, 200);
+        assert.strictEqual(d.groups[0].id, 'openvibe');
+        assert.strictEqual(d.groups[0].rows.length, 0, 'no Exchange directory rows when AI answered');
+        assert.match(d.groups[0].note, /Auto picks the model/);
+        aiEmpty = false;
 
         // A task not in the list is a 400, never an upstream ask.
         const n = asked.length;
