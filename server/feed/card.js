@@ -292,7 +292,7 @@ function foldCards(cards, now = Date.now()) {
                 id: bulkId(g.card.kind, g.site, g.hour),
                 bulk,
                 ...(RUN_PAGE[g.site] ? { url: RUN_PAGE[g.site] } : {}),
-                title: `${g.cards.length} new ${many}`,
+                title: `${g.cards.length} new ${many} this hour`,
                 media: null,   // each row shows its own picture
                 group: { count: g.cards.length, items: (g.card.kind === 'deal' ? withPicturesFirst(g.cards) : g.cards).slice(0, 20).map(groupItem), ...withViews(g.cards) },
                 counts: { ...g.card.counts, people: g.cards.length },
