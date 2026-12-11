@@ -191,7 +191,8 @@
         sheet.querySelector('.w-tabs').hidden = options.withBalance === false;
         sheet.querySelector('.w-sheet-lede').textContent = ctx.scale === 2
             ? 'Credit for OpenVibe\'s goods and services: 1.00 Vibes is $1.00 of credit, spent on AI, tips, cheers, memberships and apps. Not a bank account, and Vibes you buy can\'t be withdrawn.'
-            : 'For tips, cheers and fun stuff. Bought in whole Vibes, never earned.';
+            // Vibes v2 (12-11): whole Vibes, 100 of them a dollar of credit, never expiring.
+            : 'Your credit balance on OpenVibe: 100 Vibes is $1 of credit, spent on AI, tips, cheers, memberships and apps. Vibes never expire. Not a bank account, and Vibes you buy can\'t be withdrawn.';
         renderPacks(rates);
         const costEl = sheet.querySelector('#w-vibes-cost');
         const state = sheet.querySelector('#w-vibes-state');

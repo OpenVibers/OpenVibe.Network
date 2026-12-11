@@ -67,8 +67,14 @@
     // Vibes. Since Billing #409 a running call is held from your Vibes; the nano-USD Balance is only that float, never a
     // second pot to show, so the wallet is one currency whether or not pay-as-you-go is open.
     function oneCurrency() { return true; }
-    /** Nano-USD as Vibes at par (1.00 Vibes = $1): "0.000104". */
-    const nanoAsVibes = (nano) => String(M.money(nano)).replace('$', '');
+    /** Nano-USD as Vibes at the wallet's scale: at par (1.00 Vibes = $1) "0.000104"; in whole Vibes (Vibes v2, 100 = $1)
+     *  a Vibe is a cent, 10,000,000 nano-USD: "0.0104". */
+    const nanoAsVibes = (nano) => {
+        if (scale() === 2) return String(M.money(nano)).replace('$', '');
+        let n = 0;
+        try { n = Number(BigInt(String(nano || '0'))) / 1e7; } catch { n = 0; }
+        return n.toLocaleString('en-US', { maximumFractionDigits: n < 1 ? 4 : 2 });
+    };
 
     function vibesCount() {
         return DATA && DATA.vibes && Number.isFinite(Number(DATA.vibes.credit)) ? Number(DATA.vibes.credit) : 0;
