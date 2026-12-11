@@ -249,11 +249,17 @@ function createFrameChoices({ aiUrl = 'http://127.0.0.1:4700', exchangeUrl = 'ht
             .map((o) => rowFor(o, { source: 'openvibe', exMap, ratings }))
             .filter((r) => (!r.adult || adultAllowed) && fits(task, r));
         if (openvibe.length) add('openvibe', openvibe);
-        else {
+        else if (ai) {
+            // AI answered and offers no model one by one: Auto is the choice (the sheet always lists it). Exchange's
+            // directory is not a list of what AI will run (12-11: after AI #827 a person's OpenVibe list was empty, and
+            // this fallback showed Exchange's 960 models, "Free Gemma 4 26B" among them, which AI refused to run).
+            add('openvibe', []);
+            groups[groups.length - 1].note = 'Auto picks the model for you. Models you can choose one by one appear here as OpenVibe offers them.';
+        } else {
             const fallback = fromExchange(task, exchange, ratings);
             add('openvibe', fallback);
-            const note = !ai ? 'The model directory from Exchange. AI did not answer its task choices; only OpenVibe models are listed.'
-                : !fallback.length ? 'No model is listed for this task right now.' : undefined;
+            const note = fallback.length ? 'The model directory from Exchange. AI did not answer its task choices; only OpenVibe models are listed.'
+                : 'No model is listed for this task right now.';
             if (note) groups[groups.length - 1].note = note;
         }
         if (signedIn) {
