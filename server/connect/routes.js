@@ -26,6 +26,7 @@ const vault = require('./vault');
 const callers = require('./callers');
 const approvals = require('./approvals');
 const registry = require('./apps');
+const oauth = require('./oauth');
 
 class ApiError extends Error {
     constructor(status, code, detail) { super(detail || code); this.status = status; this.code = code; this.detail = detail || code; }
@@ -75,10 +76,12 @@ function createConnectRoutes({ db, config, requireAuth, gateway, limiter = null 
                 auth: { kind: def.auth.kind, label: def.auth.label, hint: def.auth.hint || null, scopes: def.auth.scopes || [], fields: def.auth.fields || [] },
                 byok: def.byok || null,
                 walkthrough: def.walkthrough || [],
+                // Sign in with the app instead of pasting (plan 3.5): offered when this Network has its client.
+                oauth: def.oauth ? { available: oauth.available(def), start: `/apps/${def.key}/oauth/start`, note: def.oauth.note || null } : null,
                 test: def.test ? { summary: def.test.summary } : null,
                 actions: (def.actions || []).map((a) => ({ name: a.name, title: a.title, risk: a.risk, description: a.description || '' })),
             },
-            credentials: list.filter((c) => c.app === def.key),
+            credentials: list.filter((c) => c.app === def.key && !oauth.isHiddenLabel(c.label)),
         });
     });
 
@@ -114,11 +117,13 @@ function createConnectRoutes({ db, config, requireAuth, gateway, limiter = null 
 
     // The credentials.
     router.get('/credentials', async (req, res) => {
-        res.json({ credentials: await vault.list(db, subjectOf(req)) });
+        res.json({ credentials: (await vault.list(db, subjectOf(req))).filter((c) => !oauth.isHiddenLabel(c.label)) });
     });
 
     router.delete('/credentials/:app/:label', async (req, res) => {
         const out = await vault.revoke(db, subjectOf(req), req.params.app, req.params.label);
+        // A signed-in app's refresh token goes with its access token.
+        if (String(req.params.label).toLowerCase() === 'default') await oauth.revokeRefresh(db, subjectOf(req), req.params.app);
         res.json(out);
     });
 

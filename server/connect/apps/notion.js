@@ -5,6 +5,10 @@
  * A Notion integration is created in the Notion app (Settings → Connections → your integration), and
  * its secret is copied once. The token goes in the Authorization header, with Notion's version header.
  * The API host is fixed here: api.notion.com.
+ *
+ * Phase 2 (plan 3.5, 12-11): Connect with Notion (OAuth, server/connect/oauth.js) when this Network has the client
+ * (NOTION_OAUTH_CLIENT_ID and NOTION_OAUTH_CLIENT_SECRET): the person picks the pages on Notion's own page and nothing
+ * is pasted. The token it gives is used exactly as a pasted one.
  */
 module.exports = {
     key: 'notion',
@@ -14,6 +18,14 @@ module.exports = {
     apiHost: 'api.notion.com',
     docsUrl: 'https://developers.notion.com/reference/intro',
     headers: { 'Notion-Version': '2022-06-28' },
+    oauth: {
+        authorizeUrl: 'https://api.notion.com/v1/oauth/authorize',
+        tokenUrl: 'https://api.notion.com/v1/oauth/token',
+        params: { owner: 'user' },
+        clientId: 'notion_oauth_client_id',
+        clientSecret: 'notion_oauth_client_secret',
+        note: 'Notion asks which pages to share. You can change them in Notion any time.',
+    },
     auth: {
         kind: 'token',
         label: 'Internal integration token',

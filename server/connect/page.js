@@ -15,6 +15,7 @@ const registry = require('./apps');
 const vault = require('./vault');
 const callers = require('./callers');
 const approvals = require('./approvals');
+const oauth = require('./oauth');
 
 /** The page's own rules: the paste box is wide enough for a token, and the walkthrough reads well. */
 const PAGE_CSS = `<style>
@@ -30,6 +31,10 @@ const PAGE_CSS = `<style>
 .ovk-connect .ovk-result--bad{border-color:#b91c1c;color:#fca5a5}
 .ovk-connect .ovk-result--ok{border-color:#15803d;color:#86efac}
 .ovk-connect .ovk-grants{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+/* Plan 3.5: under "Connect with <app>", pasting a token folds away as the second way. */
+.ovk-connect .ovk-alt{margin:12px 0 0;border-top:1px solid var(--ovk-line,var(--border));padding-top:4px}
+.ovk-connect .ovk-alt>summary{display:flex;align-items:center;min-height:44px;cursor:pointer;font-size:14px;color:var(--ovk-muted,var(--text-secondary))}
+.ovk-connect .ovk-alt[open]>summary{margin-bottom:8px}
 .ovk-connect .ovk-grants-panel{margin:0 0 18px;padding:0 15px}
 .ovk-connect .ovk-grants-panel>.ovk-grant-row:last-child{border-bottom:0}
 /* 11-18: one row per caller and app, the grant as three chips (no browser drop-down); on a phone the chips go under. */
@@ -82,15 +87,28 @@ function connectForm(def) {
     </form>`;
 }
 
+/**
+ * Sign in with the app (plan 3.5, 12-11): when this Network has the app's OAuth client, "Connect with <app>" is the
+ * main action and pasting a token folds away under it; nothing to paste, nothing to copy.
+ */
+function signInHtml(def) {
+    return `<p class="ovk-grants">${kit.button({ href: `/apps/${def.key}/oauth/start`, label: `Connect with ${def.name}`, icon: 'plus', kind: 'primary' })}</p>`
+        + (def.oauth.note ? `<p class="ovk-note">${esc(def.oauth.note)}</p>` : '');
+}
+
 /** The catalogue: one fold per app, with the walkthrough and the paste box inside. */
 function catalogueHtml(connected) {
     const folds = registry.all().map((def) => {
         const isConnected = connected.has(def.key);
-        const body = [
-            `<p>${esc(def.blurb)}</p>`,
+        const paste = [
             `<p class="ovk-note">${esc(def.auth.label)}${(def.auth.scopes || []).length ? ' · ' + esc(def.auth.scopes.join(', ')) : ''}</p>`,
             stepsOf(def.walkthrough),
             connectForm(def),
+        ].join('\n');
+        const signIn = def.oauth && oauth.available(def);
+        const body = [
+            `<p>${esc(def.blurb)}</p>`,
+            signIn ? signInHtml(def) + `<details class="ovk-alt"><summary>Or paste ${esc(def.auth.label.toLowerCase())}</summary>\n${paste}\n</details>` : paste,
         ].join('\n');
         return kit.fold({
             id: `app-${def.key}`,
@@ -211,8 +229,14 @@ async function renderPage(ctx, user) {
             }),
         ].join('\n');
     } else {
-        const list = await vault.list(ctx.db, subject);
+        // A signed-in app's refresh token is never a row of its own (it goes with the access token).
+        const list = (await vault.list(ctx.db, subject)).filter((c) => !oauth.isHiddenLabel(c.label));
         const connected = new Set(list.map((c) => c.app));
+        // Back from signing in with an app: one sentence about what happened.
+        const q = ctx.query || {};
+        const backFrom = q.connected && registry.get(String(q.connected))
+            ? kit.notice({ kind: 'ok', text: `${registry.get(String(q.connected)).name} is connected. Grant it to your agents below.` })
+            : (q.oauth && oauth.OUTCOME_WORDS[String(q.oauth)] ? kit.notice({ kind: q.oauth === 'declined' ? 'info' : 'warn', text: oauth.OUTCOME_WORDS[String(q.oauth)] }) : '');
         const callersList = await callers.listCallers(ctx.db, subject);
         const pending = (await approvals.list(ctx.db, subject, { state: 'pending' })).filter((a) => a.expires_at > new Date().toISOString());
 
@@ -243,12 +267,12 @@ async function renderPage(ctx, user) {
         });
 
         if (tab === 'connected') {
-            body = needsYou + connectedHtml(list, callersList, subject) + kit.section({ title: 'Who may do what', note: 'Each caller of yours, in each app: nothing, read, or read and write.', body: `<div class="ovk-grants-panel" data-ovk-grants-panel data-ovk-app-names="${esc(JSON.stringify({ ...Object.fromEntries(registry.all().map((d) => [d.key, d.name])), ...Object.fromEntries(Object.entries(require('./first-party').FIRST_PARTY).map(([k, v]) => [k, v.name])) }))}" data-ovk-first-party="${esc(JSON.stringify(Object.keys(require('./first-party').FIRST_PARTY)))}"></div>` }) + callersHtml(callersList);
+            body = backFrom + needsYou + connectedHtml(list, callersList, subject) + kit.section({ title: 'Who may do what', note: 'Each caller of yours, in each app: nothing, read, or read and write.', body: `<div class="ovk-grants-panel" data-ovk-grants-panel data-ovk-app-names="${esc(JSON.stringify({ ...Object.fromEntries(registry.all().map((d) => [d.key, d.name])), ...Object.fromEntries(Object.entries(require('./first-party').FIRST_PARTY).map(([k, v]) => [k, v.name])) }))}" data-ovk-first-party="${esc(JSON.stringify(Object.keys(require('./first-party').FIRST_PARTY)))}"></div>` }) + callersHtml(callersList);
         } else if (tab === 'log') {
             const rows = await ctx.gateway.listLog({ subject, limit: 100 });
             body = needsYou + logHtml(rows);
         } else {
-            body = needsYou + kit.find({ action: '/apps', name: 'q', placeholder: 'Search the apps', label: 'Search the apps' }) + catalogueHtml(connected);
+            body = backFrom + needsYou + kit.find({ action: '/apps', name: 'q', placeholder: 'Search the apps', label: 'Search the apps' }) + catalogueHtml(connected);
         }
 
         headHtml = kit.head({

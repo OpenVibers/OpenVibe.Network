@@ -19,11 +19,13 @@ const SECRETS = [
     { key: 'discord_bot_token', env: 'DISCORD_BOT_TOKEN', use: 'Discord bot (go-live and system alerts)' },
     { key: 'discord_oauth_client_secret', env: 'DISCORD_OAUTH_CLIENT_SECRET', use: 'Discord account linking (OAuth client secret)' },
     { key: 'vapid_private_key', env: 'VAPID_PRIVATE_KEY', use: 'web push (VAPID private key; must stay the pair of vapid_public_key)' },
+    { key: 'notion_oauth_client_secret', env: 'NOTION_OAUTH_CLIENT_SECRET', use: 'Connect: sign in with Notion (OAuth client secret)' },
     { key: 'github_token', env: 'GITHUB_TOKEN', use: 'GitHub API, read-only public repositories (registry library versions; OpenVibe.Blog\'s network changelog)' },
 ];
 
 // Read environment-first too, but not secret: never blanked, only listed.
 const COMPANIONS = [
+    { key: 'notion_oauth_client_id', env: 'NOTION_OAUTH_CLIENT_ID', use: 'Connect: sign in with Notion (OAuth client id)' },
     { key: 'vapid_public_key', env: 'VAPID_PUBLIC_KEY', use: 'web push (VAPID public key, served to browsers; the pair of VAPID_PRIVATE_KEY)' },
 ];
 

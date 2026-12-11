@@ -138,7 +138,9 @@ async function connectedApps(db, subject, defs, config) {
     return out;
 }
 
-function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs = approvals.DEFAULT_WAIT_MS, defaultRequestOptions = null } = {}) {
+function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs = approvals.DEFAULT_WAIT_MS, defaultRequestOptions = null, oauthRefresh = null } = {}) {
+    // A signed-in app (plan 3.5): when it refuses the access token, the refresh token is traded once for new ones.
+    const refreshOAuth = oauthRefresh || ((subject, def) => require('./oauth').refresh(db, subject, def, { config }));
     const catalogue = defs || registry.all();
 
     /** The actions this caller may use: the apps this person connected and this caller was granted. */
@@ -231,14 +233,22 @@ function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs
         }
 
         // 3. the request
-        const credentials = await credentialsFor(db, def, subject, config);
+        let credentials = await credentialsFor(db, def, subject, config);
         if (!credentials) fail(409, 'connect.not_connected', `${def.name} is not connected`);
-        const built = buildRequest(def, action, input, credentials);
+        let built = buildRequest(def, action, input, credentials);
         if (limiter) await limiter.record(db, subject, def.key);
 
         let res;
         try {
             res = await egress.request(def, { ...built, ...requestOptions });
+            if (res.status === 401 && def.oauth && await refreshOAuth(subject, def)) {
+                const fresh = await credentialsFor(db, def, subject, config);
+                if (fresh) {
+                    credentials = fresh;
+                    built = buildRequest(def, action, input, credentials);
+                    res = await egress.request(def, { ...built, ...requestOptions });
+                }
+            }
         } catch (e) {
             const status = e.status || 502;
             await writeLog({ subject, callerId, callerName, app: def.key, action: action.name, risk: action.risk, ok: false, status, errorCode: e.code || 'connect.request_failed' });
