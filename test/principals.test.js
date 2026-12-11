@@ -77,11 +77,12 @@ const server = http.createServer(app);
     assert.ok(validate('identity.service-token-claims@1', claims.claims).valid);
     assert.ok(claims.claims.exp - claims.claims.iat <= 300, 'short-lived');
     const full = t.body.access_token;
-    // Live's OpenVibe.AI token: its own workflows, the footer copy and media.analyze (WS-O task 5), nothing else.
+    // Live's OpenVibe.AI token: its own workflows, the footer copy, media.analyze (WS-O task 5) and, since 12-11, the
+    // Rundown's pictures (ai.image), nothing else.
     t = await token({ client_id: 'live', client_secret: 'live-secret', audience: 'openvibe.ai' });
     const aiClaims = serviceAuth.verifyServiceToken(t.body.access_token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.ai' });
     assert.ok(aiClaims.ok, aiClaims.reason);
-    assert.deepStrictEqual([aiClaims.claims.cap, aiClaims.claims.ns], [['ai.credential.manage', 'ai.quota.attribution.manage', 'ai.run.create', 'ai.run.read'], ['live.*', 'network.site_copy', 'media.analyze']]);
+    assert.deepStrictEqual([aiClaims.claims.cap, [...aiClaims.claims.ns].sort()], [['ai.credential.manage', 'ai.quota.attribution.manage', 'ai.run.create', 'ai.run.read'], ['ai.image', 'live.*', 'media.analyze', 'network.site_copy']]);
 
     // Plan T9: Search's saved-search notifier resolves the saved search's owner and pushes one notification
     // per new match through Network. Since 2026-10-30 (the ADR-033 sweep, Search#145) Search also answers the
