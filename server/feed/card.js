@@ -357,6 +357,42 @@ function foldWatched(cards, folded = new Map()) {
 }
 
 /**
+ * A person's restarts are one stream (12-11, Codex's feed review: thedonald's seven "went live: eink test" cards in eleven
+ * minutes, Alex's five "N people watched Alex live" in an hour): a go-live within 30 minutes of the same person's previous
+ * one, and a watched card that ended within an hour of the same person's previous one, fold into the run's newest card
+ * (its address is the latest stream). A watched run keeps its peak: the most watchers any of its streams had. Chained, so a
+ * long evening of short restarts is one card; another person's cards never join. `folded` as in foldWatched.
+ */
+const RESTART = [[/^f:live:stream:/, 30 * 60_000], [/^f:live:watched:/, 60 * 60_000]];
+function foldRestarts(cards, folded = new Map()) {
+    const drop = new Set();
+    for (const [re, gap] of RESTART) {
+        const runs = new Map();   // subject → the run being built (cards newest first)
+        const mine = cards.filter((c) => re.test(String(c.id || '')) && c.subject && Number.isFinite(Date.parse(c.at || '')))
+            .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+        const done = [];
+        for (const c of mine) {
+            const run = runs.get(c.subject);
+            if (run && Date.parse(run[run.length - 1].at) - Date.parse(c.at) <= gap) { run.push(c); continue; }
+            if (run) done.push(run);
+            runs.set(c.subject, [c]);
+        }
+        done.push(...runs.values());
+        for (const run of done) {
+            if (run.length < 2) continue;
+            const [keep, ...rest] = run;
+            const peak = Math.max(...run.map((c) => Number(c.counts && c.counts.watchers) || 0));
+            if (peak > (Number(keep.counts && keep.counts.watchers) || 0)) {
+                keep.counts = { ...(keep.counts || {}), watchers: peak };
+                keep.title = String(keep.title || '').replace(/^[\d,]+ (people|person) watched/, `${peak.toLocaleString('en-US')} ${peak === 1 ? 'person' : 'people'} watched`);
+            }
+            for (const c of rest) { drop.add(c); folded.set(c.id, keep.id); }
+        }
+    }
+    return drop.size ? cards.filter((c) => !drop.has(c)) : cards;
+}
+
+/**
  * A stream's Rundown card and its recording are one thing too (2026-11-20: a recording named after its episode, Live
  * #1002, sat beside "Rundown: <the same title>"; register #908 also asks for "the AI overview … and description" on
  * feed items): the recording keeps its card (the video, its counts) and takes the episode's logline as its words when
@@ -571,4 +607,4 @@ function wallItem(card) {
     };
 }
 
-module.exports = { bulkId, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };
+module.exports = { bulkId, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };

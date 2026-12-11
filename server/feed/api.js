@@ -17,7 +17,7 @@
  */
 const express = require('express');
 const store = require('./store');
-const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, BULK_WORD, RUN_PAGE } = require('./card');
+const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
 const { createFeedSources } = require('./sources');
 const { createEffects } = require('./effects');
@@ -183,7 +183,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         } catch { /* a card without a count */ }
         if (q) cards = cards.filter((c) => searchMatches(c, q));
         const folded = new Map();   // a watched card → the recording that took it (foldWatched)
-        cards = foldCards(foldEpisodes(foldWatched(oneCardPerThing(cards), folded), folded), now());
+        cards = foldCards(foldEpisodes(foldRestarts(foldWatched(oneCardPerThing(cards), folded), folded), folded), now());
         // A page is a stretch of time, newest first (11-23, the owner: "Timestamps are still screwed up all over in the
         // feed": the menu drew Friday's cards, then "6 min ago", then Saturday's). A page used to keep the best-ranked cards
         // of what it read, and the next began at the newest card it left out, so every later page went back up to minutes
