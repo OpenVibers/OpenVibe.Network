@@ -202,6 +202,11 @@ async function seedDb(db, { log = console } = {}) {
             // on Blog, News and Wiki as itself, never for a person. It has no redirect URIs (client_credentials only);
             // its three grants are in server/identity/principals.js, exactly one per service, never a wildcard.
             { client_id: 'orchestrator', name: 'OpenVibe orchestrator', redirect_uris: [] },
+            // PowerChat (12-11, the owner: "give it whatever it needs"): the PowerChat session on the owner's machine
+            // publishes its static previews to Space by itself. client_credentials only; its grants (Space deploys,
+            // sites, site settings and domains) are in server/identity/principals.js; Space makes it a maintainer of the
+            // projects it hosts. Its secret goes to ~/.config/openvibe/space-deploy.env on that machine, never into chat.
+            { client_id: 'powerchat', name: 'PowerChat', redirect_uris: [] },
             // The Dock in the browser extension (2026-10-30): a public first-party client with no secret,
             // PKCE S256 required, the Chrome/Firefox extension redirect URIs exactly, and a read-only scope
             // ceiling. The Chrome id is fixed by browser/manifest.json's key; the Firefox hash is SHA-1 of

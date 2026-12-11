@@ -612,6 +612,8 @@ const DEFAULT_GRANTS = [
     // Plan §AD.10 step 2: OpenVibe.Git sends the folder of each push to the published branch to the owner's Space site
     // through Space's git deploy door, as that owner (X-OV-Subject); it lands as the site's preview.
     ['git', 'space.deploy.create', 'openvibe.space', []],
+    // PowerChat (12-11): publishes its static previews to Space as itself (a maintainer of its projects there).
+    ...['space.deploy.create', 'space.site.manage', 'space.site.config', 'space.domain.manage'].map((cap) => ['powerchat', cap, 'openvibe.space', []]),
     // Plan T16/T17 (contracts 0.162.0): a person's OpenVibe.Actor agent routes coding work to OpenVibe.Codes, which runs
     // it on that person's own machine (X-OV-Subject); Codes shows Actor only the tasks Actor started for that person.
     ...['codes.task.start', 'codes.task.read', 'codes.task.cancel'].map((c) => ['actor', c, 'openvibe.codes', []]),
