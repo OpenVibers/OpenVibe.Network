@@ -56,15 +56,26 @@
 
         <section class="w-card w-card--vibes" aria-labelledby="w-vibes-h">
             <div class="w-card-top">
-                <h2 id="w-vibes-h">Vibes</h2>
+                <h2 id="w-vibes-h">Vibes <span class="w-kind">Your credit balance</span></h2>
                 <span class="w-mark w-mark--vibes" data-glyph="vibes" aria-hidden="true"></span>
             </div>
             <p class="w-amount" id="w-vibes-amount">—</p>
-            <p class="w-line" id="w-vibes-line">For tips, cheers and fun stuff</p>
+            <p class="w-line" id="w-vibes-line">Credit for OpenVibe's goods and services</p>
             <div class="w-actions">
                 <button type="button" class="ovk-btn ovk-btn--primary" id="w-get-vibes">Add Vibes</button>
             </div>
             <p class="w-note" id="w-vibes-note" hidden></p>
+            <!-- What Vibes are and are not (the owner, 12-11: "people gotta know this is a virtual account credit balance
+                 to be spent on our goods and services"): the same four facts as the wallet sheet on every site. -->
+            <details class="w-facts">
+                <summary>What are Vibes?</summary>
+                <ul>
+                    <li>Credit for OpenVibe's own goods and services. Vibes you buy are for spending here and can't be withdrawn.</li>
+                    <li>1.00 Vibes is $1.00 of credit. When you add Vibes, the card fee is shown before you pay.</li>
+                    <li>Not a bank account: Vibes earn no interest and are not a deposit. Add what you plan to use.</li>
+                    <li>Creators can cash out the tips they receive.</li>
+                </ul>
+            </details>
         </section>
 
         <section class="w-card w-card--member" aria-labelledby="w-member-card-h">
@@ -81,11 +92,11 @@
 
         <section class="w-card w-card--coins" aria-labelledby="w-coins-h">
             <div class="w-card-top">
-                <h2 id="w-coins-h">OpenCoins</h2>
+                <h2 id="w-coins-h">OpenCoins <span class="w-kind">Free points</span></h2>
                 <span class="w-mark w-mark--coins" data-glyph="coins" aria-hidden="true"></span>
             </div>
             <p class="w-amount" id="w-coins-amount">—</p>
-            <p class="w-line">Rewards for watching and chatting, not money</p>
+            <p class="w-line">Earned by watching, chatting and quests; spent on items. No cash value.</p>
             <div class="w-actions">
                 <a class="ovk-btn ovk-btn--quiet" href="https://openvibe.my/inventory" target="_blank" rel="noopener">Spend your OpenCoins</a>
             </div>

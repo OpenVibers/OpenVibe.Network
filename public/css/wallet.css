@@ -262,3 +262,19 @@ html[data-ov-motion=off] *,html[data-ov-motion=off] *::before,html[data-ov-motio
 .w-plan .w-sheet-go { margin-top: auto; min-height: 44px; }
 .w-member-now { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .w-member-line { margin: 0; }
+
+/* What each card is, said beside its name (12-11): Vibes "Your credit balance", OpenCoins "Free points". */
+.w-kind { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; font-size: .7rem; font-weight: 650; letter-spacing: .01em; vertical-align: 2px; color: var(--text-primary, #e8edf5); background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent); }
+.w-card--vibes .w-kind { background: color-mix(in srgb, var(--success, #10b981) 18%, transparent); }
+.w-card--coins .w-kind { background: color-mix(in srgb, var(--warning, #f59e0b) 18%, transparent); }
+/* "What are Vibes?": folded under the card, four plain lines. */
+.w-facts { margin-top: 12px; border-top: 1px solid var(--border-color, rgba(255,255,255,.08)); }
+.w-facts summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; font-size: .85rem; font-weight: 650; list-style: none; color: var(--text-primary, #e8edf5); border-radius: 8px; }
+.w-facts summary::-webkit-details-marker { display: none; }
+.w-facts summary::after { content: ""; width: 7px; height: 7px; margin-left: auto; margin-right: 4px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg) translateY(-2px); transition: transform .18s ease; opacity: .7; }
+.w-facts[open] summary::after { transform: rotate(-135deg) translateY(-1px); }
+.w-facts summary:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
+.w-facts ul { margin: 0 0 4px; padding-left: 18px; display: grid; gap: 6px; font-size: .82rem; line-height: 1.45; color: var(--text-secondary, #a8b3c4); }
+.w-facts[open] ul { animation: w-facts-in .22s cubic-bezier(.2, .8, .2, 1); }
+@keyframes w-facts-in { from { opacity: 0; transform: translateY(calc(-6px * var(--ov-move, 1))); } }
+html[data-ov-motion=off] .w-facts[open] ul, html[data-ov-motion=off] .w-facts summary::after { animation: none; transition: none; }
