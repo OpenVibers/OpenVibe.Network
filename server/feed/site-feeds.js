@@ -69,8 +69,19 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             });
             if (res && res.created) created++;
         }
+        // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first list had 43
+        // releases, its next one twelve): per type, only rows newer than the list's oldest item; older ones are history.
+        const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
+        const byType = new Map();
+        for (const it of taken) {
+            const e = byType.get(it.type) || { ids: [], oldest: Infinity };
+            e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
+            byType.set(it.type, e);
+        }
+        let removed = 0;
+        for (const [type, e] of byType) removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString() });
         state.set(site.id, { etag: r.headers.get('etag') || null });
-        return { changed: true, created };
+        return { changed: true, created, removed };
     }
 
     async function run() {
