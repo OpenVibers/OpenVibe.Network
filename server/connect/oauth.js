@@ -80,15 +80,32 @@ const redirectUri = (config) => `${baseOf(config)}/apps/oauth/callback`;
  * The token endpoint: an authorization code or a refresh token in, the app's tokens out. Two shapes: JSON with the
  * client in HTTP Basic (Notion), or a form with the client in the body (`tokenBody: 'form'`, Linear).
  */
+/** The module's one outbound call: an app's own fixed endpoint (its token URL, or its workspace lookup). */
+const send = (fetchImpl, url, init) => fetchImpl(url, { ...init, signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS) });
+
+/**
+ * The workspace's name when the token answer has none (12-11, UI note #485: Linear's row said only "Signed in with
+ * Linear"; Notion's answer names its workspace): the app's own lookup, once, with the new token. A failure keeps the
+ * tokens and leaves the name out.
+ */
+async function withWorkspace(def, data, fetchImpl) {
+    const w = def.oauth.workspace;
+    if (!w || data.workspace_name) return data;
+    try {
+        const r = await send(fetchImpl, w.url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${data.access_token}` }, body: JSON.stringify(w.body) });
+        const name = w.pick(await r.json().catch(() => null));
+        return typeof name === 'string' && name.trim() ? { ...data, workspace_name: name.trim() } : data;
+    } catch { return data; }
+}
+
 async function tokenCall(def, client, body, fetchImpl) {
     const form = def.oauth.tokenBody === 'form';
-    const r = await fetchImpl(def.oauth.tokenUrl, {
+    const r = await send(fetchImpl, def.oauth.tokenUrl, {
         method: 'POST',
         headers: form
             ? { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }
             : { 'content-type': 'application/json', accept: 'application/json', authorization: `Basic ${Buffer.from(`${client.id}:${client.secret}`).toString('base64')}`, ...(def.headers || {}) },
         body: form ? new URLSearchParams({ ...body, client_id: client.id, client_secret: client.secret }).toString() : JSON.stringify(body),
-        signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
     });
     let data = null;
     try { data = await r.json(); } catch { data = null; }
@@ -155,7 +172,7 @@ async function refresh(db, subject, def, { config, env = process.env, fetchImpl 
         if (!token) return false;
         try {
             const data = await tokenCall(def, client, { grant_type: 'refresh_token', refresh_token: token }, fetchImpl);
-            await storeTokens(db, subject, def, data, config);
+            await storeTokens(db, subject, def, await withWorkspace(def, data, fetchImpl), config);
             return true;
         } catch (err) {
             console.warn(`[Connect] ${def.name} refresh refused: ${err.message}`);
@@ -253,7 +270,7 @@ function createOAuthRoutes({ db, config, authCtx, env = process.env, fetchImpl =
         if (!client) return back(res, def.key, 'off');
         try {
             const data = await tokenCall(def, client, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(config), ...(def.oauth.pkce ? { code_verifier: verifierOf(key, st.n) } : {}) }, fetchImpl);
-            await storeTokens(db, st.s, def, data, config);
+            await storeTokens(db, st.s, def, await withWorkspace(def, data, fetchImpl), config);
         } catch (err) {
             console.warn(`[Connect] ${def.name} sign-in failed: ${err.message}`);
             return back(res, def.key, 'failed');
