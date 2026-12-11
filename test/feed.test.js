@@ -108,7 +108,7 @@ const envelope = (type, payload, over = {}) => ({
     }
     const deals = foldCards([1, 2, 3].map((n) => cardOf({ source_service: 'deals', source_type: 'offer', source_id: `d${n}`, kind: 'deal', title: `Deal ${n}`, url: 'https://openvibe.deals/d/x', site: 'deals', site_name: 'Deals', counts: {}, occurred_at: '2026-11-12T09:00:00.000Z' })));
     assert.strictEqual(deals.length, 1, 'a poll of deals is one card');
-    assert.strictEqual(deals[0].title, '3 new deals');
+    assert.strictEqual(deals[0].title, '3 new deals this hour');
     const pictured = foldCards([1, 2].map((n) => cardOf({ source_service: 'deals', source_type: 'offer', source_id: `p${n}`, kind: 'deal', title: `Deal ${n}`, url: 'https://openvibe.deals/d/x', site: 'deals', site_name: 'Deals', picture_url: 'https://m.media-amazon.com/images/I/x.jpg', counts: {}, occurred_at: '2026-11-12T09:00:00.000Z' })));
     assert.strictEqual(pictured[0].media, null, 'a run of deals has no one picture over it (11-14: an empty frame over "321 new deals")');
     assert.ok(pictured[0].group.items[0].media.thumb, 'each row keeps its own');
@@ -220,7 +220,7 @@ const envelope = (type, payload, over = {}) => ({
         await store.upsertItem(db, { source_service: 'deals', source_type: 'offer', source_id: 'older', kind: 'deal', title: 'Older deal', text: '', url: 'https://openvibe.deals/d/y', site: 'deals', site_name: 'Deals', counts: {}, occurred_at: new Date(mid.getTime() - 3 * 3600000).toISOString(), origin: 'system' });
         const p1 = await get('/api/v1/feed?site=deals&limit=1');
         assert.strictEqual(p1.d.items.length, 1);
-        assert.strictEqual(p1.d.items[0].title, '30 new deals', 'the whole burst, counted once');
+        assert.strictEqual(p1.d.items[0].title, '30 new deals this hour', 'the whole burst, counted once');
         assert.strictEqual(p1.d.items[0].label, undefined, 'named by its site, not "System"');
         assert.ok(p1.d.next_cursor, 'more after it');
         const p2 = await get(`/api/v1/feed?site=deals&limit=1&cursor=${encodeURIComponent(p1.d.next_cursor)}`);
@@ -274,7 +274,7 @@ const envelope = (type, payload, over = {}) => ({
         const posts = titles.filter((t) => /^Under the flood/.test(t));
         assert.ok(posts.length >= 10, `the posts under the burst fill the page (${titles.join(' | ')})`);
         const floods = r.d.items.filter((x) => x.kind === 'deal' && /^g:deal:deals:/.test(x.id));
-        assert.ok(floods.length >= 1 && floods.every((x) => /new deals$/.test(x.title)), 'the burst is still there, one card for its hour');
+        assert.ok(floods.length >= 1 && floods.every((x) => /new deals this hour$/.test(x.title)), 'the burst is still there, one card for its hour');
         assert.strictEqual(new Set(r.d.items.map((x) => x.id)).size, r.d.items.length, 'no card twice');
         if (r.d.next_cursor) {
             const n = await get(`/api/v1/feed?limit=20&cursor=${encodeURIComponent(r.d.next_cursor)}`);

@@ -238,7 +238,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             card.media = null;
             if (RUN_PAGE[b.site]) card.url = RUN_PAGE[b.site];   // the site's list of new ones (plan §AB.46)
             card.id = bulkId(b.kind, b.site, b.hour);
-            card.title = `${n.toLocaleString('en-US')} new ${b.many}`;
+            card.title = `${n.toLocaleString('en-US')} new ${b.many} this hour`;   // the run is one UTC hour (12-11: "90 new deals" beside "2,054 new deals today" read as a contradiction)
             card.group.count = n;
             card.counts = { ...card.counts, people: n };
         }
