@@ -293,8 +293,11 @@ async function loadHistory(more) {
         }
         const items = data.items || [];
         if (!more && !items.length) { listEl.innerHTML = `<div class="hist-empty"><i class="fa-solid fa-clock-rotate-left" style="font-size:22px;display:block;margin-bottom:8px;opacity:.5"></i>${term || _histService ? 'Nothing matches.' : 'Nothing yet — open a tool, watch a stream or read a paste and it shows up here.'}</div>`; document.getElementById('hist-more-row').style.display = 'none'; return; }
-        const dayOf = (iso) => { const d = new Date(String(iso).replace(' ', 'T') + 'Z'); const today = new Date(); const y = new Date(); y.setDate(today.getDate() - 1); if (d.toDateString() === today.toDateString()) return 'Today'; if (d.toDateString() === y.toDateString()) return 'Yesterday'; return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }); };
-        const timeOf = (iso) => new Date(String(iso).replace(' ', 'T') + 'Z').toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+        // A stored time with no zone is UTC; one that has its zone (the API sends ISO with Z since the PostgreSQL move) keeps it:
+        // appending Z to it read "…ZZ", Invalid Date (UI note #645, 12-12).
+        const whenOf = (iso) => new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(String(iso)) ? String(iso) : String(iso).replace(' ', 'T') + 'Z');
+        const dayOf = (iso) => { const d = whenOf(iso); const today = new Date(); const y = new Date(); y.setDate(today.getDate() - 1); if (d.toDateString() === today.toDateString()) return 'Today'; if (d.toDateString() === y.toDateString()) return 'Yesterday'; return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }); };
+        const timeOf = (iso) => whenOf(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
         let html = '', lastDay = more ? (listEl.dataset.lastDay || '') : '';
         for (const h of items) {
             const day = dayOf(h.updated_at);
