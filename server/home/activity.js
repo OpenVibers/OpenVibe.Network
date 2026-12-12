@@ -138,7 +138,9 @@ function blogPosts(body) {
     const rows = body && Array.isArray(body.items) ? body.items : [];
     return rows
         .filter((i) => i && i.url && abs(PUBLIC.blog, i.url))
-        .map((i) => ({ title: clip(i.title || 'Untitled', 80), url: abs(PUBLIC.blog, i.url), summary: clip(i.summary || '', 120), date: i.date_published || null }))
+        // With its picture (JSON Feed's image: the post's cover), 12-12 (Codex, UI note 598: the post showed no cover though
+        // its feed item supplies one). Only an https address.
+        .map((i) => ({ title: clip(i.title || 'Untitled', 80), url: abs(PUBLIC.blog, i.url), summary: clip(i.summary || '', 120), date: i.date_published || null, image: typeof i.image === 'string' && /^https:\/\/[^\s"'<>]+$/.test(i.image) ? i.image : null }))
         .slice(0, 3);
 }
 

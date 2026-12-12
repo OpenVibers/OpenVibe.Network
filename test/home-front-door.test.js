@@ -37,6 +37,15 @@ assert.deepStrictEqual([pastes[0].kind, pastes[1].kind], ['js', 'Screenshot']);
 
 const posts = activity.blogPosts({ items: [{ url: 'https://openvibe.blog/@a/b', title: 'Post', summary: 'x' }, { url: 'http://evil.example/', title: 'bad' }] });
 assert.deepStrictEqual(posts.map((p) => p.url), ['https://openvibe.blog/@a/b'], 'only https links');
+// A post keeps its picture (the feed's image: its cover), 12-12 (UI note 598); only an https one.
+{
+    const withPic = activity.blogPosts({ items: [{ url: 'https://openvibe.blog/@a/c', title: 'C', image: 'https://openvibe.media/o/med_01M9KE666BWDAKA7RWWTP5B3J2' }, { url: 'https://openvibe.blog/@a/d', title: 'D', image: 'javascript:alert(1)' }] });
+    assert.deepStrictEqual(withPic.map((p) => p.image), ['https://openvibe.media/o/med_01M9KE666BWDAKA7RWWTP5B3J2', null]);
+    activity._set({ live: [], pastes: [], posts: withPic });
+    const out = home.render().html;
+    assert.match(out, /<a class="now-post" href="https:\/\/openvibe\.blog\/@a\/c"><span class="now-post-pic"><img src="https:\/\/openvibe\.media\/o\/med_01M9KE666BWDAKA7RWWTP5B3J2\?w=160"/, 'the post with its cover beside it');
+    assert.match(out, /<li><a href="https:\/\/openvibe\.blog\/@a\/d"><span class="now-post-t"><b>D<\/b>/, 'without one, the text row');
+}
 
 // Recordings: public, ready, ten minutes or more, one per channel, opened on OpenVibe.Video with Media's thumbnail.
 const recs = activity.recordings({ vods: [
