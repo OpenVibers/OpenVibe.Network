@@ -29,4 +29,9 @@ assert.match(panel, /Everything here is off until you turn it on, and each needs
 assert.match(panel, /mcEl\('a', '', \['How sharing works'\], \{ href: 'https:\/\/openvibe\.network\/how-it-works' \}\)/);
 assert.strictEqual((panel.match(/Their visits go out through this computer\\u2019s internet connection, so the websites they open see its address\./g) || []).length, 2, 'browsers and desktops both say it');
 assert.match(panel, /it sees their prompts, nothing of yours, and each answer is marked Community\./);
+// The front door's questions (and its FAQPage data) answer the two a stream's chat asked.
+const home = fs.readFileSync(path.join(__dirname, '..', 'server', 'home', 'render.js'), 'utf8');
+assert.match(home, /q: 'Does OpenVibe use my computer or my internet connection\?', a: 'Not when you visit\./);
+assert.match(home, /q: 'Who runs and pays for OpenVibe\?', a: 'It is an independent, community-oriented open-source project/);
+assert.ok(!/run by the people who use it/.test(home), 'no claim the code cannot back');
 console.log('sharing said plainly: the Link page and Your machines say what each switch shares');
