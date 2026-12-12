@@ -11,6 +11,9 @@
 //
 //   PUT    /api/profile/avatar   { source }   a paste link, a paste slug, or any https picture address
 //   DELETE /api/profile/avatar                back to the generated initial
+//   POST   /api/profile/avatar/tune  { image }  a new photo (a data:image URL, under 1 MB) looked at once by
+//                                             OpenVibe.AI's network.avatar_tune: gentle corrections and a square crop
+//                                             the profile page applies itself and shows beside the original (12-12)
 //   GET    /avatar/:username[?s=96]           public, cacheable: 302 to the picture, or an SVG initial.
 //                                             Works in any <img> on any site with no API call. With ?s, a media
 //                                             object picture is asked of openvibe.media at about that width as WebP
@@ -82,7 +85,7 @@ const initialSvg = (name, size) => {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 96 96"><rect width="96" height="96" fill="hsl(${h} 45% 42%)"/><text x="48" y="50" font-family="system-ui,sans-serif" font-size="46" font-weight="700" fill="#fff" text-anchor="middle" dominant-baseline="middle">${ch}</text></svg>`;
 };
 
-function createAvatarService({ db, config, requireAuth, selfToken = () => null, log = console }) {
+function createAvatarService({ db, config, requireAuth, selfToken = () => null, log = console, aiUrl = process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700', fetchImpl = globalThis.fetch, now = () => Date.now() }) {
     // Network's own service token for the call (live.avatar.write / media.avatar.ingest).
     function authHeaders(audience, cap) {
         const t = selfToken(audience, [cap]);
@@ -185,6 +188,41 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
         await apply(req.user.id, req.user.username, url, 'network');
         res.json({ ok: true, avatar_url: url, paste: n.paste || null });
     });
+    // 12-12 (the owner on a feed card of a new profile picture: "ask auto AI enhance avatar with preview on upload new
+    // image"). One vision look (OpenVibe.AI network.avatar_tune, Network's own namespace and token, the person named in
+    // the attribution): corrections and a crop the page applies, never a generated face. 30 looks a person a day.
+    const TUNE_PER_DAY = 30;
+    const tunes = new Map();
+    const IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+    api.post('/tune', requireAuth, async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        const image = String((req.body && req.body.image) || '');
+        if (!IMAGE_RE.test(image) || image.length > 1_000_000) return res.status(422).json({ error: 'Send the photo as a JPEG, PNG or WebP under 1 MB.', code: 'avatar.tune_invalid' });
+        const day = new Date(now()).toISOString().slice(0, 10);
+        const key = String(req.user.id);
+        const seen = tunes.get(key);
+        const n = seen && seen.day === day ? seen.n : 0;
+        if (n >= TUNE_PER_DAY) return res.status(429).json({ error: 'That is enough looks for today: keep the photo as it is, or try tomorrow.', code: 'avatar.tune_limit' });
+        tunes.set(key, { day, n: n + 1 });
+        if (tunes.size > 5000) for (const [k, v] of tunes) if (v.day !== day) tunes.delete(k);
+        const token = selfToken('openvibe.ai', ['ai.run.create', 'ai.run.read'], { ns: ['network.avatar_tune'] });
+        if (!token) return res.status(503).json({ error: 'The AI is not set up here.', code: 'avatar.tune_unavailable' });
+        let r = null, j = null;
+        try {
+            r = await fetchImpl(`${String(aiUrl).replace(/\/+$/, '')}/api/v1/runs?wait=30000`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ workflow: 'network.avatar_tune', input: { image: { data_url: image } },
+                    attribution: { service: 'network', type: 'user', id: String(req.user.subject_id || req.user.id) } }),
+                signal: AbortSignal.timeout(35_000),
+            });
+            j = await r.json().catch(() => null);
+        } catch (err) { if (log && log.warn) log.warn('[avatar] tune: AI did not answer:', err.message); }
+        const run = j && j.run;
+        const out = run && (run.status === 'succeeded' || run.status === 'cached') && run.output && typeof run.output === 'object' ? run.output : null;
+        if (!r || !r.ok || !out) return res.status(502).json({ error: 'The AI could not look at it right now: your photo is fine as it is.', code: 'avatar.tune_failed' });
+        res.json(tuneOut(out));
+    });
     api.delete('/', requireAuth, async (req, res) => {
         await apply(req.user.id, req.user.username, null, 'network');
         await release(req.user.id);
@@ -220,4 +258,16 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
     return { api, pub, fromSite, apply, ingest, release, log };
 }
 
-module.exports = { createAvatarService, normalizeAvatar, verifyImage, initialSvg };
+/** AI's answer, kept inside the ranges the page applies (it is checked there too). */
+function tuneOut(o) {
+    const num = (v, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : 0; };
+    const c = o.crop && typeof o.crop === 'object' ? o.crop : {};
+    const size = Number(c.size) > 0 ? num(c.size, 0.2, 1) : 1;
+    return {
+        worth: o.worth === true, exposure: num(o.exposure, -0.4, 0.4), contrast: num(o.contrast, -0.4, 0.4), saturation: num(o.saturation, -0.4, 0.4),
+        warmth: num(o.warmth, 0, 0.3), crop: { x: num(c.x, 0, 1), y: num(c.y, 0, 1), size },
+        note: typeof o.note === 'string' ? o.note.replace(/\s+/g, ' ').trim().slice(0, 120) : '',
+    };
+}
+
+module.exports = { createAvatarService, normalizeAvatar, verifyImage, initialSvg, tuneOut };
