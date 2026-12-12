@@ -78,9 +78,9 @@ const server = http.createServer((req, res) => {
             assert.match(f.note, /^0\.16 Vibes are held for AI/, `${width}: what is held, in Vibes: ${f.note}`);
             assert.strictEqual(f.sub, 'Every movement in your Vibes.');
             const held = f.rows.find((r) => /^held for AI/.test(r.label));
-            assert.ok(held && /−0\.16\s*Vibes/.test(held.amt) && !/\$/.test(held.amt), `${width}: held is one Vibes movement: ${JSON.stringify(held)}`);
+            assert.ok(held && /−0\.16 Vibes/.test(held.amt) && !/\$/.test(held.amt), `${width}: held is one Vibes movement: ${JSON.stringify(held)}`);
             const ai = f.rows.find((r) => r.label === 'for AI usage');
-            assert.ok(ai && /0\.030004321\s*Vibes/.test(ai.amt) && !/\$/.test(ai.amt), `${width}: AI usage reads in Vibes: ${JSON.stringify(ai)}`);
+            assert.ok(ai && /0\.030004321 Vibes/.test(ai.amt) && !/\$/.test(ai.amt), `${width}: AI usage reads in Vibes: ${JSON.stringify(ai)}`);
             assert.ok(f.rows.every((r) => !/Balance/.test(r.detail)), `${width}: no row says Balance`);
             assert.ok(!/\bBalance\b/.test(f.page.replace(/Balance is not open|Balance isn't open/g, '')), `${width}: the page never says Balance`);
             assert.ok(f.sw <= width, `${width}: no sideways scroll (${f.sw})`);
