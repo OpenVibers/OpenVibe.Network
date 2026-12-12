@@ -438,6 +438,8 @@ app.locals.publicKey = publicKey;
 app.locals.config = config;
 const publicProfiles = require('./profile/public').createPublicProfiles({
     db, selfToken,
+    // A recent item's picture on the feed's own address (the same signature the feed's picture route checks).
+    pictures: require('./feed/pictures').createPictures({ privateKey, baseUrl: config.baseUrl || config.jwt.issuer || 'https://openvibe.network' }),
     inventoryUrl: process.env.OV_INVENTORY_INTERNAL_URL || 'http://127.0.0.1:5030',
     questUrl: process.env.OV_QUEST_INTERNAL_URL || 'http://127.0.0.1:4980',
     playUrl: process.env.OV_PLAY_INTERNAL_URL || 'http://127.0.0.1:5040',

@@ -58,7 +58,7 @@ function monthOf(ts) {
     return m && MONTHS[Number(m[2]) - 1] ? `${MONTHS[Number(m[2]) - 1]} ${m[1]}` : null;
 }
 
-function createPublicProfiles({ db, selfToken = () => null, inventoryUrl = 'http://127.0.0.1:5030', questUrl = 'http://127.0.0.1:4980', playUrl = 'http://127.0.0.1:5040', liveUrl = 'http://127.0.0.1:3000', communityUrl = 'http://127.0.0.1:4200', spaceUrl = 'http://127.0.0.1:4940', fetchImpl = (...a) => fetch(...a), now = () => Date.now(), log = console } = {}) {
+function createPublicProfiles({ db, pictures = null, selfToken = () => null, inventoryUrl = 'http://127.0.0.1:5030', questUrl = 'http://127.0.0.1:4980', playUrl = 'http://127.0.0.1:5040', liveUrl = 'http://127.0.0.1:3000', communityUrl = 'http://127.0.0.1:4200', spaceUrl = 'http://127.0.0.1:4940', fetchImpl = (...a) => fetch(...a), now = () => Date.now(), log = console } = {}) {
     const base = String(inventoryUrl).replace(/\/+$/, '');
     const itemsCache = new Map();   // subject → { at, value }
     const badgesCache = new Map();  // subject → { at, value }
@@ -345,6 +345,32 @@ function createPublicProfiles({ db, selfToken = () => null, inventoryUrl = 'http
     }
 
     /** GET /@:username (server/index.js mounts it with its own rate limit). */
+    /**
+     * What they did lately on every site (12-12, the owner: "interconnect the websites … everything better"; a person's
+     * page gathers their things from every site). Network's own feed already holds every site's items with the person
+     * behind each: their newest public ones, any site, one per address; a new profile picture is not news here. Pictures
+     * go through the feed's own picture address (a shop's picture never loads from the shop).
+     */
+    async function recentOf(subject) {
+        if (!subject) return [];
+        let rows = [];
+        try {
+            rows = await db.prepare(`SELECT kind, title, url, site_name, picture_url, occurred_at FROM feed_items
+                WHERE actor_subject = ? AND visibility = 'public' AND source_type <> 'avatar' ORDER BY occurred_at DESC LIMIT 30`).all(subject);
+        } catch (err) { if (log && log.warn) log.warn('[profile] recent:', err.message); return []; }
+        const seen = new Set();
+        const out = [];
+        for (const r of rows) {
+            const url = String(r.url || '');
+            if (!/^https:\/\//.test(url) || seen.has(url)) continue;
+            seen.add(url);
+            const pic = r.picture_url && /^https:\/\//.test(r.picture_url) ? (pictures ? pictures.addressOf(r.picture_url) : r.picture_url) : null;
+            out.push({ kind: String(r.kind || ''), title: String(r.title || '').slice(0, 160), url, site: String(r.site_name || '').slice(0, 40), picture: pic, at: r.occurred_at ? new Date(r.occurred_at).toISOString() : null });
+            if (out.length >= 12) break;
+        }
+        return out;
+    }
+
     async function pageHandler(req, res, next) {
         try {
             if (String(req.hostname || '').toLowerCase() === 'openvibe.my') {
@@ -357,12 +383,12 @@ function createPublicProfiles({ db, selfToken = () => null, inventoryUrl = 'http
             if (found.moved) return res.set('Cache-Control', 'public, max-age=3600').redirect(301, `/@${encodeURIComponent(found.moved)}`);
             const u = found.user;
             if (String(req.params.username) !== String(u.username)) return res.redirect(301, `/@${encodeURIComponent(u.username)}`);
-            const [inv, page] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u)]);
+            const [inv, page, recent] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : []]);
             res.set('Content-Type', 'text/html; charset=utf-8');
             res.set('Cache-Control', cache.htmlHeaders({ maxAge: 60 }));
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id)));
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent));
         } catch (err) { next(err); }
     }
 
@@ -494,7 +520,25 @@ ${sorted.map((g) => {
 <p class="pf-note"><a href="${esc(all)}">${inv.more ? 'Every item' : 'This inventory'} on OpenVibe.Inventory</a> · <a href="${INVENTORY_SITE}/items">Every item there is</a></p></section>`;
 }
 
-function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [], videos: [] }, level = null) {
+/** The kind of a feed item, in a word, and the mark it wears when it has no picture. */
+const RECENT_KIND = {
+    live: ['Stream', 'live'], stream: ['Stream', 'live'], video: ['Video', 'video'], clip: ['Clip', 'video'], recording: ['Recording', 'video'],
+    pic: ['Picture', 'picture'], meme: ['Meme', 'picture'], post: ['Post', 'paste'], update: ['Update', 'paste'], news: ['News', 'paste'],
+    deal: ['Deal', 'site'], game: ['Game', 'site'], quest: ['Quest', 'site'], work: ['Job', 'site'], wiki: ['Wiki', 'paste'], poll: ['Poll', 'paste'],
+};
+function recentHtml(items, places = {}) {
+    const shown = new Set([...(places.videos || []), ...(places.spaces || []), ...(places.community || [])].map((p) => p && p.url).filter(Boolean));
+    const cards = (items || []).filter((it) => !shown.has(it.url)).map((it) => {
+        const [word, mark] = RECENT_KIND[it.kind] || ['Shared', 'site'];
+        const day = typeof it.at === 'string' && /^\d{4}-\d\d-\d\d/.test(it.at) ? monthDay(it.at.slice(0, 10)) : '';
+        const media = it.picture ? `<span class="pf-place-pic"><img src="${esc(it.picture)}" alt="" loading="lazy" decoding="async" width="96" height="54"></span>` : placeIcon(mark);
+        return placeCard({ url: it.url, media, cls: it.picture ? 'pf-place--video' : '', title: esc(it.title), line: [word, esc(it.site), day ? esc(day) : ''].filter(Boolean).join(' · ') });
+    });
+    if (!cards.length) return '';
+    return `<section class="pf-section" aria-labelledby="pf-recent"><h2 id="pf-recent">Lately on OpenVibe</h2><ul class="pf-places">${cards.join('')}</ul></section>`;
+}
+
+function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [], videos: [] }, level = null, recent = []) {
     const canonicalUrl = `${origin}/@${encodeURIComponent(u.username)}`;
     const name = u.display_name || u.username;
     // A test account is marked wherever the person's own page is shown: it never reaches a public list or feed, so
@@ -630,6 +674,7 @@ ${isPublic && Array.isArray(publicLinks) && publicLinks.length ? `<nav aria-labe
 ${isPublic ? `<ul class="pf-stats">${stats}</ul>` : '<p class="pf-private">This profile is private.</p>'}
 </section>
 ${isPublic ? publicPlacesHtml(places) : ''}
+${isPublic ? recentHtml(recent, places) : ''}
 ${isPublic ? showcaseHtml(inv, name) + badgesHtml(inv) + gamesHtml(inv) + itemsHtml(inv, u) : ''}
 </main>
 ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' })}
@@ -640,4 +685,4 @@ ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact'
 </html>`;
 }
 
-module.exports = { createPublicProfiles, renderPage, monthOf, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
+module.exports = { createPublicProfiles, renderPage, recentHtml, monthOf, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
