@@ -234,6 +234,8 @@ async function networkPart(db, userId) {
     // Saved, across the network (plan 10.1): what they saved on every site.
     const saved = await rowsOf(db, 'saved_items', 'user_id = ?', [u.id]);
     add('saved.json', saved.rows, saved.truncated);
+    // One-time confirmations (12-12, ov-gate): what they confirmed once and when (18+ is the account's own flag, above).
+    add('confirmations.json', (await rowsOf(db, 'person_confirmations', 'user_id = ?', [u.id])).rows);
     // Ask 287: who they muted and friended, and the reports they filed. These are the person's own
     // rows; a report about them names them as the target, so it is not their export.
     add('mutes.json', (await rowsOf(db, 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
@@ -382,6 +384,7 @@ async function erase(db, deletion, { now = Date.now() } = {}) {
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
         await del('experience_events', `user_id IN ${inU}`, userIds);
         await del('saved_items', `user_id IN ${inU}`, userIds, 'saved_items');
+        await del('person_confirmations', `user_id IN ${inU}`, userIds, 'confirmations');
         await del('person_levels', `user_id IN ${inU}`, userIds);
         await del('chat_app_pending_links', `confirmed_by IN ${inU}`, userIds);
         // Notifications this person sent others stay, without their name or picture.
