@@ -220,7 +220,8 @@
                 : { sign: Number(part.amount) < 0 ? '−' : '+', text: M.vibesAt(Math.abs(Number(part.amount)), scale()) };
             const line = W.el('span', `w-act-part ${signed.sign === '+' ? 'is-pos' : 'is-neg'}`);
             line.append(document.createTextNode(`${signed.sign}${signed.text}`));
-            if (part.kind === 'vibes' || oneCurrency()) line.appendChild(W.el('small', null, 'Vibes'));
+            // A space between the amount and its unit (12-12, Codex's phone walk, UI note 578: '+1,000,000Vibes').
+            if (part.kind === 'vibes' || oneCurrency()) line.append(document.createTextNode(' '), W.el('small', null, 'Vibes'));
             amt.appendChild(line);
         }
         li.append(date, main, amt);
