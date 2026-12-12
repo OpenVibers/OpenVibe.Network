@@ -81,7 +81,17 @@ const INSTANCES = [
     let clock = Date.now();
     const selfToken = (aud, caps) => `tok:${aud}:${caps.join(',')}`;
     const fakeService = `http://127.0.0.1:${inv.address().port}`;
-    const profiles = createPublicProfiles({ db, selfToken, inventoryUrl: fakeService, questUrl: fakeService, playUrl: fakeService, liveUrl: fakeService, communityUrl: fakeService, spaceUrl: fakeService, now: () => clock, log: { warn() {} } });
+    // 12-12 ("interconnect … everything better"): what Ana did lately on every site, from Network's own feed.
+    const feedRow = (source, id, kind, title, url, site, extra = {}) => db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, url, site, site_name, actor_subject, visibility, picture_url, occurred_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(source, extra.type || kind, id, kind, title, url, site, extra.siteName || site, extra.subject || A, extra.visibility || 'public', extra.picture || null, extra.at || '2026-12-10T12:00:00Z');
+    await feedRow('deals', 'd1', 'deal', 'Trail boots at <half> price', 'https://openvibe.deals/d/boots', 'deals', { siteName: 'Deals', picture: 'https://m.media-amazon.com/images/I/boots.jpg', at: '2026-12-11T09:00:00Z' });
+    await feedRow('community', 'p1', 'post', 'My first build log', 'https://openvibe.community/p/build-log', 'community', { siteName: 'Community', at: '2026-12-10T08:00:00Z' });
+    await feedRow('community', 'p2', 'post', 'Only for followers', 'https://openvibe.community/p/followers', 'community', { visibility: 'followers', at: '2026-12-11T10:00:00Z' });
+    await feedRow('network', 'av1', 'pic', 'Ana has a new profile picture', 'https://openvibe.network/@Ana', 'network', { type: 'avatar', at: '2026-12-11T11:00:00Z' });
+    await feedRow('deals', 'd2', 'deal', 'The same boots again', 'https://openvibe.deals/d/boots', 'deals', { type: 'offer2', at: '2026-12-09T09:00:00Z' });
+    await feedRow('community', 'x1', 'post', 'Someone else', 'https://openvibe.community/p/other', 'community', { subject: 'usr_01JZ0000000000000000000BBB' });
+    const pictures = { addressOf: (u) => `https://openvibe.network/api/v1/feed/picture?u=${encodeURIComponent(u)}&s=sig` };
+    const profiles = createPublicProfiles({ db, selfToken, pictures, inventoryUrl: fakeService, questUrl: fakeService, playUrl: fakeService, liveUrl: fakeService, communityUrl: fakeService, spaceUrl: fakeService, now: () => clock, log: { warn() {} } });
 
     const app = express();
     app.get('/@:username', profiles.pageHandler);
@@ -98,6 +108,15 @@ const INSTANCES = [
         assert.strictEqual(r.status, 200);
         assert.ok(r.text.includes('<h1><img class="pf-name-badge" src="https://openvibe.media/o/med_01JZ00000000000000000000B1" alt="" title="OG Viewer" width="32" height="32"><span class="ov-fx name-fx-rainbow" title="Rainbow">Ana</span></h1>') && r.text.includes('@Ana'), 'her community badge, then her name in its effect');
         assert.ok(r.text.includes('<link rel="stylesheet" href="/shared/items.css">'), 'with the shared effects stylesheet');
+        {
+            const at = r.text.indexOf('<h2 id="pf-recent">Lately on OpenVibe</h2>');
+            assert.ok(at > 0, 'Lately on OpenVibe');
+            const section = r.text.slice(at, r.text.indexOf('</section>', at));
+            const titles = [...section.matchAll(/<strong>([^<]*)<\/strong><span>([^<]*)<\/span>/g)].map((m) => `${m[1]} | ${m[2]}`);
+            assert.deepStrictEqual(titles, ['Trail boots at &lt;half&gt; price | Deal · Deals · Dec 11, 2026', 'My first build log | Post · Community · Dec 10, 2026'],
+                'newest first, any site, once per address; never followers-only, never a new profile picture, never someone else\'s');
+            assert.ok(section.includes('src="https://openvibe.network/api/v1/feed/picture?u=https%3A%2F%2Fm.media-amazon.com%2Fimages%2FI%2Fboots.jpg&amp;s=sig"'), 'a shop\'s picture through the feed\'s own address');
+        }
         assert.ok(/<span class="pf-hat" title="Royal Crown" aria-hidden="true">👑<\/span>/.test(r.text), 'her hat sits on her picture');
         assert.ok(!r.text.includes('<script>alert(1)</script>') && r.text.includes('Hello there'), 'the saved public-page bio is shown as text');
         assert.ok(r.text.includes('href="https://example.com/"'), 'HTTPS public links render');
