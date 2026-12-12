@@ -814,3 +814,36 @@ html[data-ov-motion="off"] .setup-more>summary::before{transition:none}
 /* A table's buttons keep their words on one line (UI note #311, Codex 12-09: "Ban account" was 80x63, its words on three
    lines in the users table). */
 .admin-table .btn{white-space:nowrap}
+
+/* The Hosting tab, live (12-12): production measured now and the shared nodes; bars for what is used, a line for what
+   needs a look. */
+#sec-hosting .hp-headrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+#sec-hosting .hp-headrow .hp-h { margin-bottom: 4px; }
+#sec-hosting .hp-fact b { font-variant-numeric: tabular-nums; }
+#sec-hosting .hp-fact small { overflow-wrap: anywhere; }
+#sec-hosting .hp-bar { display: block; height: 6px; margin: 6px 0 2px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--text-primary, #e6edf7) 10%, transparent); }
+#sec-hosting .hp-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--success, #3ee6b0); transition: width .4s ease; }
+#sec-hosting .hp-bar.is-warn > span { background: var(--warning, #fbbf24); }
+#sec-hosting .hp-bar.is-bad > span { background: var(--danger, #f87171); }
+#sec-hosting .hp-looks { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; }
+#sec-hosting .hp-looks li { padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--warning, #fbbf24) 12%, transparent); }
+#sec-hosting .hp-looks li.is-bad { background: color-mix(in srgb, var(--danger, #f87171) 14%, transparent); }
+#sec-hosting .hp-note { margin: 0 0 12px; color: var(--text-secondary, #b6c2d9); }
+#sec-hosting .hp-note.is-good::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--success, #3ee6b0); vertical-align: middle; }
+#sec-hosting .hp-note.is-bad { color: var(--danger, #f87171); }
+#sec-hosting .hp-fold { margin: 12px 0 0; }
+#sec-hosting .hp-fold summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; font-weight: 650; }
+#sec-hosting .hp-svcs { display: flex; flex-wrap: wrap; gap: 6px; }
+#sec-hosting .hp-history { display: grid; gap: 6px; padding-left: 18px; line-height: 1.5; }
+#sec-hosting .hp-nodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 10px; }
+#sec-hosting .hp-node { display: grid; gap: 6px; align-content: start; min-width: 0; }
+#sec-hosting .hp-node-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#sec-hosting .hp-node-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sec-hosting .hp-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted, #7f8ea6); }
+#sec-hosting .hp-node.is-on .hp-dot { background: var(--success, #3ee6b0); box-shadow: 0 0 0 4px color-mix(in srgb, var(--success, #3ee6b0) 20%, transparent); }
+#sec-hosting .hp-node-state { margin-left: auto; font-size: .8rem; color: var(--text-muted, #7f8ea6); }
+#sec-hosting .hp-node-words { margin: 0; color: var(--text-secondary, #b6c2d9); font-size: .9rem; }
+#sec-hosting .hp-node-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: .88rem; }
+#sec-hosting .hp-node-facts dt { color: var(--text-muted, #7f8ea6); }
+#sec-hosting .hp-node-facts dd { margin: 0; overflow-wrap: anywhere; }
+#sec-hosting .hp-node-at { margin: 0; font-size: .78rem; color: var(--text-muted, #7f8ea6); }
