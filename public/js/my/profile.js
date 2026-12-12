@@ -308,6 +308,75 @@ function renderAccountId(user) {
             return out || f;
         } catch { return f; }
     };
+    // 12-12 (the owner on a feed card of a new profile picture: "ask auto AI enhance avatar with preview on upload new
+    // image"): the photo is looked at once (POST /api/profile/avatar/tune, OpenVibe.AI's network.avatar_tune), and when
+    // gentle corrections and a crop would help, the page shows Original and Enhanced side by side and the person
+    // chooses. The corrections are plain pixel arithmetic here (every browser the same, Safari included), never a
+    // generated face.
+    const tune = (() => {
+        const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Number(v) || 0));
+        /** The photo with the corrections and the square crop, at most `max` px a side, on a new canvas. */
+        function render(bmp, t, max) {
+            const W = bmp.width, H = bmp.height;
+            const c = t && t.crop ? t.crop : { x: 0, y: 0, size: 1 };
+            const side = Math.max(1, Math.round(clamp(c.size, 0.2, 1) * Math.min(W, H)));
+            const sx = Math.round(clamp(c.x * W, 0, W - side)), sy = Math.round(clamp(c.y * H, 0, H - side));
+            const out = Math.min(max, side);
+            const cv = document.createElement('canvas'); cv.width = out; cv.height = out;
+            const g = cv.getContext('2d', { willReadFrequently: true });
+            g.drawImage(bmp, sx, sy, side, side, 0, 0, out, out);
+            if (!t) return cv;
+            const b = 1 + clamp(t.exposure, -0.4, 0.4), k = 1 + clamp(t.contrast, -0.4, 0.4), s = 1 + clamp(t.saturation, -0.4, 0.4), w = clamp(t.warmth, 0, 0.3);
+            const img = g.getImageData(0, 0, out, out), px = img.data;
+            for (let i = 0; i < px.length; i += 4) {
+                let r = px[i] * b, gr = px[i + 1] * b, bl = px[i + 2] * b;
+                r = (r - 128) * k + 128; gr = (gr - 128) * k + 128; bl = (bl - 128) * k + 128;
+                const y = 0.2126 * r + 0.7152 * gr + 0.0722 * bl;
+                r = y + (r - y) * s; gr = y + (gr - y) * s; bl = y + (bl - y) * s;
+                if (w) {
+                    const sr = 0.393 * r + 0.769 * gr + 0.189 * bl, sg = 0.349 * r + 0.686 * gr + 0.168 * bl, sb = 0.272 * r + 0.534 * gr + 0.131 * bl;
+                    r = r * (1 - w) + sr * w; gr = gr * (1 - w) + sg * w; bl = bl * (1 - w) + sb * w;
+                }
+                px[i] = r < 0 ? 0 : r > 255 ? 255 : r; px[i + 1] = gr < 0 ? 0 : gr > 255 ? 255 : gr; px[i + 2] = bl < 0 ? 0 : bl > 255 ? 255 : bl;
+            }
+            g.putImageData(img, 0, 0);
+            return cv;
+        }
+        /** Ask for a look; null when the AI cannot or the photo already looks good. */
+        async function ask(bmp) {
+            const small = render(bmp, null, 512).toDataURL('image/jpeg', 0.86);
+            try {
+                const t = await apiFetch('/api/profile/avatar/tune', { method: 'POST', body: JSON.stringify({ image: small }) });
+                return t && t.worth ? t : null;
+            } catch { return null; }
+        }
+        /** Original | Enhanced, and the person's choice: 'enhanced' | 'original'. */
+        function choose(bmp, t) {
+            return new Promise((done) => {
+                const host = document.createElement('div'); host.className = 'av-tune'; host.setAttribute('role', 'group'); host.setAttribute('aria-label', 'Your new photo');
+                const pane = (label, cv, primary) => {
+                    const b = document.createElement('button'); b.type = 'button'; b.className = `av-tune-pick${primary ? ' is-primary' : ''}`;
+                    cv.className = 'av-tune-img'; cv.setAttribute('aria-hidden', 'true');
+                    const words = document.createElement('span'); words.textContent = label;
+                    b.append(cv, words);
+                    return b;
+                };
+                const orig = pane('Keep the original', render(bmp, { exposure: 0, contrast: 0, saturation: 0, warmth: 0, crop: { x: 0.5 - Math.min(bmp.width, bmp.height) / bmp.width / 2, y: 0.5 - Math.min(bmp.width, bmp.height) / bmp.height / 2, size: 1 } }, 160), false);
+                const enh = pane('Use enhanced', render(bmp, t, 160), true);
+                const head = document.createElement('p'); head.className = 'av-tune-head';
+                const strong = document.createElement('b'); strong.textContent = 'Enhance your photo?';
+                head.append(strong, document.createTextNode(t.note ? ` ${t.note}.`.replace(/\.\.$/, '.') : ' Brighter, clearer and centred: you choose.'));
+                const row = document.createElement('div'); row.className = 'av-tune-row'; row.append(orig, enh);
+                host.append(head, row);
+                msg.textContent = '';
+                msg.after(host);
+                const end = (which) => { host.remove(); done(which); };
+                orig.addEventListener('click', () => end('original'));
+                enh.addEventListener('click', () => end('enhanced'));
+            });
+        }
+        return { render, ask, choose };
+    })();
     const choose = () => { if (!pick.disabled) file.click(); };
     if (pick && file) {
         pick.addEventListener('click', choose);
@@ -318,8 +387,20 @@ function renderAccountId(user) {
             if (!/^image\//.test(f.type || '')) { msg.textContent = 'Choose a picture: a photo, PNG, JPEG, WebP or GIF.'; return; }
             pick.disabled = save.disabled = clear.disabled = true; msg.textContent = 'Uploading your photo…';
             try {
-                const pic = await shrink(f);
+                let pic = await shrink(f);
                 if (pic.size > 10 * 1024 * 1024) throw new Error('That photo is over 10 MB: choose a smaller one.');
+                // A look first: when it would help, the person sees both and chooses (12-12).
+                let bmp = null;
+                try { bmp = await createImageBitmap(pic); } catch { bmp = null; }
+                if (bmp) {
+                    msg.textContent = 'Looking at your photo…';
+                    const t = await tune.ask(bmp);
+                    if (t && (await tune.choose(bmp, t)) === 'enhanced') {
+                        const out = await new Promise((r) => tune.render(bmp, t, 1024).toBlob(r, 'image/jpeg', 0.92));
+                        if (out) pic = out;
+                    }
+                    msg.textContent = 'Uploading your photo…';
+                }
                 const up = await apiFetch('/api/frame/runs/files', { method: 'POST', headers: { 'Content-Type': pic.type || f.type, 'X-Filename': encodeURIComponent(f.name || 'photo.jpg') }, body: pic });
                 const id = up && up.file && String(up.file.id || '');
                 if (!/^med_[A-Za-z0-9]+$/.test(id)) throw new Error('That photo did not upload. Try again.');
