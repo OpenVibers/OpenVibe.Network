@@ -240,7 +240,7 @@ assert.ok(NOT_FOUND.ACCOUNT_HUB_PATHS.includes('/machines'), '/machines is the a
     await p.sandbox.loadMachines();
     const lcard = p.ids['mc-list'].children[0];
     assert.match(lcard.textContent, /Lend browsers to other people\u2019s agents.*Up to 7 browsers at once/);
-    assert.match(lcard.textContent, /Its AI models answer other people too/);
+    assert.match(lcard.textContent, /Its AI models also answer other people who chose community computers/);
     const lendBox = lcard.all((n) => n.tagName === 'INPUT' && /-lend$/.test(n.getAttribute('id') || ''))[0];
     assert.ok(lendBox.disabled !== true, 'a sandboxed computer may lend');
     lendBox.checked = true; lendBox.fire('change');
@@ -268,7 +268,7 @@ assert.ok(NOT_FOUND.ACCOUNT_HUB_PATHS.includes('/machines'), '/machines is the a
     const [gcard, wcard] = p.ids['mc-list'].children;
     const box = (card, suffix) => card.all((n) => n.tagName === 'INPUT' && new RegExp(`-${suffix}$`).test(n.getAttribute('id') || ''))[0];
     assert.match(gcard.textContent, /Lend desktops to other people\u2019s agents.*A desktop counts as a whole desk: up to 7 at once/);
-    assert.match(gcard.textContent, /Run other people\u2019s coding tasks, agents and tools.*never get your sign-ins or your keys/);
+    assert.match(gcard.textContent, /Run other people\u2019s coding tasks, agents and tools.*never get your files, your sign-ins or your keys/);
     const flip = async (suffix, route, said) => {
         const b = box(gcard, suffix);
         assert.ok(b && b.disabled !== true, `${suffix}: a machine that can, may`);

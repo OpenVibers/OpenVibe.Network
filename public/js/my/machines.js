@@ -293,24 +293,26 @@ function mcForYou(card, m) {
 function mcForOthers(m) {
     const c = m.controls || {};
     const field = mcEl('fieldset', 'mc-roles mc-switches mc-others', [mcEl('legend', '', ['For other people'])]);
-    field.append(mcEl('p', 'mc-lede', ['Everything here is off until you turn it on. Other people never see your files, your screen or your programs.']));
+    // 12-12 (the owner: "make sure we're clear, transparent"): each switch says what it shares, the connection included.
+    field.append(mcEl('p', 'mc-lede', ['Everything here is off until you turn it on, and each needs its setup on this computer first. Other people never see your files, your screen, your programs or your sign-ins. ',
+        mcEl('a', '', ['How sharing works'], { href: 'https://openvibe.network/how-it-works' })]));
     if (c.computer) {
         const desk = c.desk || {};
         const can = desk.available === true && desk.sandboxed === true;
         field.append(mcRow(`mc-${m.id}-lend`, 'fa-people-arrows', 'Lend browsers to other people’s agents',
-            'Agents that other people run may borrow a browser here, each one locked in its own box that reaches only the public internet.',
+            'Agents that other people run may borrow a browser here, each one locked in its own box that reaches only the public internet, never your home network. Their visits go out through this computer\u2019s internet connection, so the websites they open see its address.',
             c.shared_desks, (box) => mcSaveSwitch(m, box, 'shared-desks', `Saved. ${m.name || 'This computer'} ${box.checked ? 'lends browsers to other people’s agents.' : 'no longer lends browsers.'}`),
             { disabled: !can && !c.shared_desks, hint: can ? (desk.max ? `Up to ${desk.max} browsers at once, yours and theirs together.` : '') : 'This computer keeps no locked box for each browser, so it cannot lend them. Set it up again with: openvibe-link install --desk-host --shared' }));
         // A whole desktop (2026-11-14, Link v0.65.0): a screen, a browser and a terminal, for agents that work a computer.
         const canDesktop = can && Array.isArray(desk.kinds) && desk.kinds.includes('desktop');
         field.append(mcRow(`mc-${m.id}-lend-desktops`, 'fa-tv', 'Lend desktops to other people\u2019s agents',
-            'Agents that other people run may borrow a whole desktop here (a screen, a browser and a terminal), each locked in its own box that reaches only the public internet.',
+            'Agents that other people run may borrow a whole desktop here (a screen, a browser and a terminal), each locked in its own box that reaches only the public internet, never your home network. Their visits go out through this computer\u2019s internet connection, so the websites they open see its address.',
             c.shared_desktops, (box) => mcSaveSwitch(m, box, 'shared-desktops', `Saved. ${m.name || 'This computer'} ${box.checked ? 'lends desktops to other people\u2019s agents.' : 'no longer lends desktops.'}`),
             { disabled: !canDesktop && !c.shared_desktops, hint: canDesktop ? (desk.max ? `A desktop counts as a whole desk: up to ${desk.max} at once.` : '') : 'This computer lends no desktops yet. Set it up again with: openvibe-link install --desk-host --shared --desktops' }));
         const ai = c.ai || {};
         if (ai.available) {
             field.append(mcEl('p', `mc-status-line${ai.offered ? ' is-on' : ''}`, [mcIcon(ai.offered ? 'fa-circle-check' : 'fa-circle'), ' ',
-                ai.offered ? 'Its AI models answer other people too (set on the computer itself; each answer is marked Community).' : 'Its AI models answer only you. Offering them to others is set on the computer itself.']));
+                ai.offered ? 'Its AI models also answer other people who chose community computers (set on the computer itself): it sees their prompts, nothing of yours, and each answer is marked Community.' : 'Its AI models answer only you. Offering them to others is off until you set it on the computer itself.']));
         }
     }
     // Other people's coding tasks and agents (2026-11-14, Link v0.65.0): jobs OpenVibe places here for anyone, in the
@@ -319,7 +321,7 @@ function mcForOthers(m) {
     if (w || (m.roles || []).includes('codes.worker')) {
         const canJobs = !!(w && w.serve_others && w.classes && w.classes.length);
         field.append(mcRow(`mc-${m.id}-jobs`, 'fa-people-group', 'Run other people\u2019s coding tasks, agents and tools',
-            'Coding tasks, agents and the tools people make on openvibe.tools may run here, each in its own locked box: tasks and agents with only the public internet, tools with no network at all. They never get your sign-ins or your keys.',
+            'Coding tasks, agents and the tools people make on openvibe.tools may run here, each in its own locked box: tasks and agents with only the public internet (through this computer\u2019s connection), tools with no network at all. They never get your files, your sign-ins or your keys.',
             c.shared_jobs, (box) => mcSaveSwitch(m, box, 'shared-jobs', `Saved. ${m.name || 'This computer'} ${box.checked ? 'runs other people\u2019s coding tasks, agents and tools.' : 'runs only yours.'}`),
             { disabled: !canJobs && !c.shared_jobs, hint: canJobs ? '' : 'This computer runs only your own tasks. Set it up again with: openvibe-link install --worker --serve-others' }));
     }

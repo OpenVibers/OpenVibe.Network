@@ -437,7 +437,11 @@ const chips = (list, cls = '') => (list.length ? `<ul class="home-chips${cls ? `
 // block, the same answers OpenVibe.Help shows) after the few that only the front door answers.
 const FRONT_FAQ = [
     { q: 'Do I need an account to use OpenVibe?', a: 'No. Watching streams, the tools, pastes, the wiki and the blog all work as a guest. An account keeps what should last: your history, themes, VODs and notifications.' },
-    { q: 'Is OpenVibe open source?', a: 'Yes. Every OpenVibe service is open source under the OpenVibers organization on GitHub, and the network is run by the people who use it.' },
+    { q: 'Is OpenVibe open source?', a: 'Yes. Every OpenVibe service is open source under the OpenVibers organization on GitHub, so anyone can read exactly what it does, check it and help improve it.' },
+    // 12-12 (the owner: "make sure we're clear, transparent … we are the good guys"): the two questions a stream's chat
+    // asked, answered where everyone starts (and in the page's FAQPage data). The long answer is How OpenVibe works.
+    { q: 'Does OpenVibe use my computer or my internet connection?', a: 'Not when you visit. A page works like any website: it plays video and runs in your tab, and it never computes for anyone else or passes anyone\'s traffic through your connection. Sharing a computer is only possible with OpenVibe Link, a separate app you install yourself, and each kind of sharing is off until you switch it on. How OpenVibe works (openvibe.network/how-it-works) says what each one shares.' },
+    { q: 'Who runs and pays for OpenVibe?', a: 'It is an independent, community-oriented open-source project. It began as one developer\'s passion project and is still paid for out of pocket, built for the people who use it rather than for growth. The plan is for it to become both a small company (an LLC) and a nonprofit, charitable side. We do not sell or rent personal information, and we do not run advertising trackers.' },
     { q: 'Can I build an app on OpenVibe?', a: 'Yes. OpenVibe.Services gives you projects, apps, keys and the API docs of every service, and your users sign in with their OpenVibe account through OAuth 2.0 or FedCM.' },
 ];
 function faqPairs() {
