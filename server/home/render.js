@@ -174,7 +174,8 @@ function rightNow(a) {
     const col = (items, title, render, href, more) => (items.length ? `<div class="now-col"><h3 class="ovk-titled">${sectionIcon('grid')}${title}</h3>${list(items.slice(0, 3), render)}${kit.button({ href, label: more, icon: 'forward', kind: 'quiet' })}</div>` : '');
     const cols = [
         col(texts, 'New pastes', (p) => `<li><a href="${esc(p.url)}"><b>${esc(p.title)}</b><small>${esc(p.kind)}${p.summary ? ` · ${esc(p.summary)}` : ''}</small></a></li>`, 'https://openvibe.community/', 'OpenVibe.Community'),
-        col(a.posts, 'From the blog', (p) => `<li><a href="${esc(p.url)}"><b>${esc(p.title)}</b>${p.summary ? `<small>${esc(p.summary)}</small>` : ''}</a></li>`, 'https://openvibe.blog/', 'OpenVibe.Blog'),
+        // A post with its cover beside it (12-12, UI note 598).
+        col(a.posts, 'From the blog', (p) => `<li><a${p.image ? ' class="now-post"' : ''} href="${esc(p.url)}">${p.image ? `<span class="now-post-pic">${img(p.image, null, 112, 63)}</span>` : ''}<span class="now-post-t"><b>${esc(p.title)}</b>${p.summary ? `<small>${esc(p.summary)}</small>` : ''}</span></a></li>`, 'https://openvibe.blog/', 'OpenVibe.Blog'),
         col(a.jobs || [], 'New jobs', (j) => `<li><a href="${esc(j.url)}"><b>${esc(j.title)}</b><small>${[j.where, j.board ? `via ${j.board}` : ''].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.work/', 'Every job on OpenVibe.Work'),
         col(a.codes || [], 'Fresh coupon codes', (c) => `<li><a href="${esc(c.url)}">${c.code ? `<code class="now-code">${esc(c.code)}</code>` : ''}<b>${esc(c.title)}</b></a></li>`, 'https://openvibe.coupons/', 'OpenVibe.Coupons'),
     ].filter(Boolean);
@@ -307,6 +308,7 @@ const CSS = `
 .now-empty .now-noimg{border:1px dashed var(--border-light,#2c3d5c);background:transparent}
 .now-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .now-list a{display:block;color:inherit;text-decoration:none}.now-list b{display:block;font-size:14px;line-height:1.35}
+.now-list a.now-post{display:grid;grid-template-columns:112px minmax(0,1fr);gap:12px;align-items:center}.now-post-pic{display:block;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:var(--bg-tertiary,#1c2230)}.now-post-pic img{display:block;width:100%;height:100%;object-fit:cover}.now-post-t{display:block;min-width:0}
 .now-list small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--text-secondary,#a8b3c4);font-size:12.5px;line-height:1.4;margin-top:2px}
 .now-more{margin-top:auto;font-size:13px;font-weight:600;color:var(--accent-light,#60a5fa);text-decoration:none}
 .now-rec{display:flex!important;gap:10px;align-items:flex-start}.now-rec img,.now-rec .now-noimg{flex:none;width:112px;height:63px;object-fit:cover;border-radius:8px;background:var(--bg-hover,#1c2a44);display:block}
