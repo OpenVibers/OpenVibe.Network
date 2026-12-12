@@ -391,6 +391,11 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         // Anything no longer on Live's list is a past broadcast, not "live now".
         const onAirRows = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'live' AND source_type = 'stream' AND live_now = true").all();
         for (const row of onAirRows) if (!liveIds.has(String(row.source_id))) await db.prepare("UPDATE feed_items SET live_now = false, updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(String(row.source_id));
+        // 12-12 (the owner's phone on an ended "went live" card that showed the streamer's face full width: "VOD or 'if no
+        // thumbnail' put no img"): a stream's picture is its live frame, true only while it is on (Live clears the file an
+        // hour after the end; an audio-only or bot stream's frame is the avatar it draws). An ended stream's card keeps no
+        // frame: its recording is a card of its own, with the recording's picture.
+        await db.prepare("UPDATE feed_items SET picture_url = NULL, updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND live_now = false AND picture_url LIKE '%/api/thumbnails/stream-%'").run();
         for (let page = 0; page < (full ? 200 : deep ? 20 : 2); page++) {
             const url = new URL('/api/content/feed', urls.live);
             url.searchParams.set('sort', 'new');

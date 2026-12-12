@@ -98,8 +98,8 @@ function fakeFetch(routes) {
     // /@alex again, and a later reconnect (a new id, the same title, the old one gone) still keeps one card.
     const liveRows = async () => (await rows()).filter((r) => r.source_service === 'live' && r.source_type === 'stream');
     let two = make({ '/api/streams': { streams: [
-        { id: 9, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:55:00', managed_stream_id: 265 },
-        { id: 10, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:56:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
+        { id: 9, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:55:00', managed_stream_id: 265, thumbnail_url: '/api/thumbnails/stream-9-1797051068437.jpg' },
+        { id: 10, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:56:00', managed_stream_slug: 'robot', managed_stream_id: 266, thumbnail_url: '/api/thumbnails/stream-10-1797051068440.jpg' },
     ] }, '/api/content/feed': { items: [], next: null } });
     await two.publicContent();
     let onAirNow = (await liveRows()).filter((r) => r.live_now === true).sort((a, b) => Number(a.source_id) - Number(b.source_id));
@@ -110,6 +110,11 @@ function fakeFetch(routes) {
     await two.publicContent();
     onAirNow = (await liveRows()).filter((r) => r.live_now === true);
     assert.deepStrictEqual(onAirNow.map((r) => [r.source_id, r.url]), [['10', 'https://live.test/@alex']], 'one stream left: the plain address');
+    // 12-12 (the owner: "VOD or 'if no thumbnail' put no img"): the ended stream's card drops its live frame (for an
+    // audio-only or bot stream, the avatar it drew); the one still on air keeps its own.
+    const pics = Object.fromEntries((await liveRows()).map((r) => [r.source_id, r.picture_url]));
+    assert.strictEqual(pics['9'], null, 'the ended stream keeps no frame');
+    assert.strictEqual(pics['10'], 'https://live.test/api/thumbnails/stream-10-1797051068440.jpg', 'the stream on air keeps its frame');
     two = make({ '/api/streams': { streams: [
         { id: 11, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:59:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
     ] }, '/api/content/feed': { items: [], next: null } });
