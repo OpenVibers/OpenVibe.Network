@@ -115,6 +115,17 @@ function fakeFetch(routes) {
     const pics = Object.fromEntries((await liveRows()).map((r) => [r.source_id, r.picture_url]));
     assert.strictEqual(pics['9'], null, 'the ended stream keeps no frame');
     assert.strictEqual(pics['10'], 'https://live.test/api/thumbnails/stream-10-1797051068440.jpg', 'the stream on air keeps its frame');
+    // "live chat data + add chat replay": the ended card opens its replay (the recording, with the chat beside it) and
+    // carries its chat's numbers once Network has the stream's analytics; the one on air still opens the channel.
+    await db.prepare(`INSERT INTO creator_streams (stream_id, creator_subject, title, started_at, ended_at, duration_seconds, peak_viewers, unique_chatters, messages, received_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(9, A, 'a stream', '2026-11-12T08:55:00Z', '2026-11-12T09:40:00Z', 2700, 0, 6, 83, new Date(NOW).toISOString());   // no peak: not a "people watched" card of its own
+    await two.publicContent();
+    const ended = (await liveRows()).find((r) => r.source_id === '9');
+    assert.strictEqual(ended.url, 'https://live.test/replay/9', 'the ended stream opens its replay');
+    assert.deepStrictEqual([ended.counts.chats, ended.counts.chatters], [83, 6], 'with its chat\'s numbers');
+    assert.strictEqual((await liveRows()).find((r) => r.source_id === '10').url, 'https://live.test/@alex', 'the one on air: its channel');
+    const { cardOf } = require('../server/feed/card');
+    assert.deepStrictEqual([cardOf(ended).counts.chats, cardOf(ended).counts.chatters], [83, 6], 'the card passes them on');
     two = make({ '/api/streams': { streams: [
         { id: 11, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:59:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
     ] }, '/api/content/feed': { items: [], next: null } });

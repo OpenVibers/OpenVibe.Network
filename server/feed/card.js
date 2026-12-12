@@ -127,7 +127,8 @@ function groupViews(cards) {
 function cardOf(row, actor = null) {
     const counts = row.counts && typeof row.counts === 'object' ? row.counts : {};
     const safe = {};
-    for (const k of ['views', 'likes', 'comments', 'watchers', 'people']) {
+    // chats, chatters (12-12): an ended stream's chat, from Network's ended-stream analytics (feed/sources.js).
+    for (const k of ['views', 'likes', 'comments', 'watchers', 'people', 'chats', 'chatters']) {
         const n = Number(counts[k]);
         if (Number.isSafeInteger(n) && n >= 0) safe[k] = n;
     }
