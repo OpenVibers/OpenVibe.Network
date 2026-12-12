@@ -589,6 +589,9 @@ app.use('/api/v1/trust', rateLimit({ windowMs: 60_000, max: 60 }), require('./id
 // The Exchange remake's uncensored tier: the account's own 18+ confirmation (server/identity/adult.js). AI reads it
 // through /internal/identity/adult; this is the person's side, on the account hub (/my, Content).
 app.use('/api/v1/me/adult', rateLimit({ windowMs: 60_000, max: 20 }), require('./identity/adult').userRouter({ requireAuth }));
+// One-time confirmations (12-12, openvibe-shared ov-gate.js): 18+ (the flag above) and every other kind a site asks once
+// (flashing lights, graphic, a site's own), read and kept with the navbar's token from every OpenVibe site.
+app.use('/api/v1/me/confirmations', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/confirmations').router({ requireAuth }));
 // Mod principals (roadmap WS-M task 3, ADR-013): the runtime that installs a mod registers mod:<mod_id> and changes
 // its grants (mods.grant.manage, service token only); staff (staff.games.manage) from /api/admin/mods.
 {
