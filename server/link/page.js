@@ -18,7 +18,7 @@ const INSTALL_LINE = `curl -fsSL ${SITE}/install | sh`;
 // What Link does today, each with where it happens. A page that promises tomorrow is a page that lies today.
 const DOES = [
     { icon: 'code', title: 'Run your agents and code on your machine', body: 'Codes starts a coding task from any browser and this machine runs it, as an unprivileged user in a sandbox.', href: 'https://openvibe.codes/run', cta: 'OpenVibe.Codes' },
-    { icon: 'spark', title: 'Offer your models or your GPU and earn credits', body: 'Exchange lists what your machine serves; you choose the models, the hours, the price and who may use it.', href: 'https://openvibe.exchange/sell', cta: 'OpenVibe.Exchange' },
+    { icon: 'spark', title: 'Offer your models or your GPU and earn credits', body: 'Off until you turn it on. Exchange lists what your machine serves; you choose the models, the hours, the price and who may use it. It answers only while your machine is idle, only people who chose community computers, and every answer is labelled Community.', href: 'https://openvibe.exchange/sell', cta: 'OpenVibe.Exchange' },
     { icon: 'game', title: 'Drive robots', body: 'Bot drives what you approve, at the level you set, with a Stop on the machine and a deadline on every command.', href: 'https://openvibe.bot', cta: 'OpenVibe.Bot' },
     { icon: 'live', title: 'Stream an agent\u2019s desk', body: 'Live carries your machine\u2019s screen to a channel, private until you choose: under a second behind, with a curtain that hides secret screens.', href: 'https://openvibe.live/docs/agent-streams', cta: 'Agent streams on OpenVibe.Live' },
     { icon: 'lock', title: 'Keep your memory, read-only', body: 'The collectors read what your coding tools remember: local, redacted, and never uploaded unless you say so.', href: `${DOCS}/memory.md`, cta: 'The memory docs' },
@@ -30,6 +30,9 @@ const NEVER = [
     'Nothing runs that you did not turn on: no task, no camera, no driver and no upload starts on its own.',
     'It opens no port to the internet: it connects out, so it works behind any home router. On your own network it takes a transfer from your other machines only after they prove they are yours.',
     'It keeps a local Stop: one command stops everything it drives, and it stays stopped.',
+    // 12-12 (the owner: "make sure we're clear, transparent"): what sharing means, said where people decide to install.
+    'It shares nothing with other people until you switch it on. Running their tasks, lending them a browser or offering your AI models are each off until you set them up and turn them on, and each says what it shares: a lent browser\u2019s visits go out through your internet connection.',
+    'Visiting an OpenVibe site never needs it: a web page installs nothing and never uses your computer for anyone else.',
 ];
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -207,7 +210,7 @@ ${installBlock(release, userAgent)}
 <p class="np-cta">${kit.button({ href: '/machines', label: 'Open your machines', kind: 'primary' })} ${kit.button({ href: '/pair', label: 'Pair a machine', kind: 'quiet' })}</p>
 </article>
 <article class="np-card" id="browsing" aria-labelledby="h-browsing">
-<header class="np-card-h"><span class="np-ic">${glyphs.svg('globe', { size: 20 })}</span><h3 id="h-browsing">Your usual internet address</h3><p>When your agents browse on an OpenVibe computer, sites can see your home internet instead of a data centre's: fewer "are you a robot?" checks, your country's pages. It needs this computer on, with Link running.</p></header>
+<header class="np-card-h"><span class="np-ic">${glyphs.svg('globe', { size: 20 })}</span><h3 id="h-browsing">Your usual internet address</h3><p>Only for your own agents, never anyone else's. When your agents browse on an OpenVibe computer, sites can see your home internet instead of a data centre's: fewer "are you a robot?" checks, your country's pages. It needs this computer on, with Link running.</p></header>
 <form class="np-send" data-egress-settings>
 <label class="np-switch"><input type="checkbox" role="switch" name="enabled" checked><span><b>Use my computer's internet</b><small>Off: your agents always use OpenVibe's address.</small></span></label>
 <div class="np-pair">
@@ -240,6 +243,7 @@ ${releaseBlock(release)}
 
 <section class="np-sec" aria-labelledby="h-never"><h2 id="h-never">What it never does</h2>
 <ul class="np-never">${NEVER.map((n, k) => `<li><span class="np-ic np-ic--sm">${glyphs.svg(['link', 'stop', 'shield', 'x-circle'][k] || 'shield', { size: 18 })}</span><span>${esc(n)}</span></li>`).join('')}</ul>
+<p class="np-more">How sharing works, in plain words: <a href="https://openvibe.network/how-it-works">How OpenVibe works</a>.</p>
 </section>
 
 <section class="np-sec" aria-labelledby="h-docs"><h2 id="h-docs">The docs</h2>
