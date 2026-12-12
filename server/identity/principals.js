@@ -565,6 +565,10 @@ const DEFAULT_GRANTS = [
     // POST /api/v1/robots/:id/commands with X-OV-Subject naming the viewer, so Bot's roles, queue, cooldowns and e-stop
     // judge each one as that person (Live has no robot code of its own since Live's controls were deleted).
     ['live', 'bot.robot.control', 'openvibe.bot', []],
+    // 12-12 (Maticus: "the robot or game per stream is important. as is i can't run two robots"): each stream slot can
+    // show its own robot; Go live lists the streamer's own robots to pick from (Bot's GET /api/v1/robots?owner=, Live
+    // asks only for the signed-in streamer's subject).
+    ['live', 'bot.robot.read', 'openvibe.bot', []],
     // Plan T15/T17: a person's OpenVibe.Actor agent pilots their robot. Bot answers it only for the robot's owner
     // (X-OV-Subject) and only where that owner turned on "Let my OpenVibe.Actor agent drive this robot"
     // (robots.agent_control); its gate, limits and e-stop still judge every step.
