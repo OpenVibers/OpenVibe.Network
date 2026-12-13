@@ -115,9 +115,10 @@ const envelope = (type, payload, over = {}) => ({
     assert.strictEqual(deals[0].group.count, 3);
     assert.match(deals[0].id, /^g:deal:deals:\d{4}-\d\d-\d\dT\d\d$/, 'a burst has one id per site and hour, the same on every page (11-12: three "112 new deals")');
     assert.strictEqual(deals[0].label, undefined, 'named by its site, never "System"');
+    // 12-13: at a fixed half past (the cards were made seconds before now, and a run at 03:00:01 put one in the hour before).
     // feed.item@1 1.3.0 (11-15, the owner: "views … total views"): each folded item keeps its own views (counted on its
     // card before the fold) and the run carries their sum; a run with no counts says nothing.
-    const counted = foldCards([5, 12, 30].map((v, n) => Object.assign(cardOf({ source_service: 'deals', source_type: 'offer', source_id: `v${n}`, kind: 'deal', title: `Deal ${n}`, url: 'https://openvibe.deals/d/x', site: 'deals', site_name: 'Deals', counts: {}, occurred_at: iso(now - n * 1000) }), { counts: { views: v } })));
+    const counted = foldCards([5, 12, 30].map((v, n) => Object.assign(cardOf({ source_service: 'deals', source_type: 'offer', source_id: `v${n}`, kind: 'deal', title: `Deal ${n}`, url: 'https://openvibe.deals/d/x', site: 'deals', site_name: 'Deals', counts: {}, occurred_at: iso(Date.parse('2026-11-12T09:30:00Z') - n * 1000) }), { counts: { views: v } })));
     assert.deepStrictEqual(counted[0].group.items.map((x) => x.views).sort((a, b) => a - b), [5, 12, 30], 'each item its own views');
     assert.strictEqual(counted[0].group.views, 47, 'the run, all of them');
     assert.strictEqual(deals[0].group.views, undefined, 'no counts, no total');
