@@ -278,7 +278,7 @@ const CSS = `
 .np-send{display:grid;gap:12px;max-width:560px;padding:18px;border:1px solid var(--border,#1f2d47);border-radius:16px;background:var(--bg-card,#0f1729)}
 .np-send label{display:grid;gap:6px;font-size:.92rem;font-weight:650}
 .np-send input:not([type=checkbox]):not([type=radio]),.np-send select,.np-send textarea{width:100%;box-sizing:border-box;padding:10px;border:1px solid var(--border,#1f2d47);border-radius:9px;background:var(--bg-primary,#080d18);color:var(--text-primary,#eef2ff);font:inherit}
-.np-send>button[type=submit]{justify-self:start;min-height:44px;padding:10px 14px;border:0;border-radius:9px;background:var(--accent,#3b82f6);color:white;font:inherit;font-weight:700;cursor:pointer}
+.np-send>button[type=submit]{justify-self:start;min-height:44px;padding:10px 14px;border:0;border-radius:9px;background:var(--accent-strong,var(--accent,#3b82f6));color:var(--on-accent-strong,var(--on-accent,#fff));font:inherit;font-weight:700;cursor:pointer}
 .np-send label small{font-weight:400;font-size:.82rem;line-height:1.45;color:var(--text-secondary,#96a7c2)}
 /* A switch and its words on one row (11-14: the switch had stretched into a long empty pill over its label). */
 .np-send .np-switch{display:flex;align-items:center;gap:12px;min-height:44px;cursor:pointer}

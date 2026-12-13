@@ -174,6 +174,13 @@ const { createOpenStats, render } = require('../server/stats/open');
     const { pill } = require('../server/stats/open');
     assert.ok(pill(10773, 7).includes('▲ 109×') && pill(10773, 7).includes('109 times the 7 days before'), 'a big rise is a multiple');
     assert.ok(pill(-50, 7).includes('▼ 50%') && pill(240, 7).includes('▲ 240%'), 'an ordinary change stays a percentage');
+    // 12-13 (UI note #692): at 390 px every site row hid Fast (p95) and Errors though the section says both are there.
+    // A phone shows all four figures, two by two.
+    {
+        const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'stats', 'open.js'), 'utf8');
+        assert.ok(!/\.os-site-meta div:nth-child\([^)]*\)\{display:none\}/.test(src), 'no figure is hidden on a phone');
+        assert.ok(src.includes('<dt>Fast (p95)</dt>') && src.includes('<dt>Errors</dt>'), 'both figures are drawn');
+    }
     console.log('open stats: all checks passed');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
