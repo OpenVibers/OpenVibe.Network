@@ -542,6 +542,11 @@ function mcDesksBlock(card, m) {
         } catch (e) { mcSay(e.message || 'The machine\'s desks could not be read.', true); }
         finally { button.disabled = false; }
     });
+    // UI note #655 (12-13): a fresh computer of yours on this machine, chosen already on openvibe.computer. Only a desk
+    // host (the role Computer places on) offers it.
+    if ((m.roles || []).includes('desks.host')) {
+        block.append(mcEl('a', 'btn btn-small', [mcIcon('fa-display'), ' Start a computer here'], { href: `https://openvibe.computer/?where=${encodeURIComponent(m.id)}#start` }));
+    }
     block.append(button, list);
     return block;
 }
