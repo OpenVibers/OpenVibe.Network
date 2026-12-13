@@ -71,9 +71,9 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     const live = String(liveUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
     const cache = new Map();   // days → { at, promise }
 
-    async function getJson(url, headers) {
+    async function getJson(url, headers, timeoutMs = 6000) {
         try {
-            const r = await fetchImpl(url, { headers: { Accept: 'application/json', ...(headers || {}) }, signal: AbortSignal.timeout(6000) });
+            const r = await fetchImpl(url, { headers: { Accept: 'application/json', ...(headers || {}) }, signal: AbortSignal.timeout(timeoutMs) });
             return r.ok ? await r.json() : null;
         } catch { return null; }
     }
@@ -224,18 +224,23 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
 
     // ── Traffic per service over 24 hours (Prometheus), and the busiest pages by route template ──
     async function traffic() {
-        const query = async (q) => {
-            const j = await getJson(`${prom}/api/v1/query?query=${encodeURIComponent(q)}`);
+        const query = async (q, ms) => {
+            const j = await getJson(`${prom}/api/v1/query?query=${encodeURIComponent(q)}`, null, ms);
             if (!j || j.status !== 'success') throw new Error('prometheus');
             return j.data.result.map((x) => ({ ...x.metric, value: Number(x.value[1]) }));
         };
         try {
-            const [reqs, c5, p95, routes] = await Promise.all([
+            // 12-13: each query on its own. The 95th percentile over 24 hours takes ~6.5 s on production, past the 6 s
+            // every query had, and one failure blanked them all: no site's requests, speed or errors, no busiest routes,
+            // no total. It now has 20 s; the requests decide whether there is a traffic part, the rest add what answered.
+            const settled = await Promise.allSettled([
                 query('sum by (job) (increase(http_requests_total[24h]))'),
                 query('sum by (job) (increase(http_requests_total{status_class="5xx"}[24h]))'),
-                query('histogram_quantile(0.95, sum by (job, le) (rate(http_request_duration_seconds_bucket[24h])))'),
+                query('histogram_quantile(0.95, sum by (job, le) (rate(http_request_duration_seconds_bucket[24h])))', 20000),
                 query('topk(60, sum by (job, route) (increase(http_requests_total{status_class=~"2xx|3xx"}[24h])))'),
             ]);
+            if (settled[0].status !== 'fulfilled') throw new Error('prometheus');
+            const [reqs, c5, p95, routes] = settled.map((x) => (x.status === 'fulfilled' ? x.value : []));
             const m5 = new Map(c5.map((x) => [x.job, x.value])); const mp = new Map(p95.map((x) => [x.job, x.value]));
             const byJob = new Map(reqs.filter((x) => x.value >= 1).map((x) => [x.job, {
                 requests: Math.round(x.value), server_errors: Math.round(m5.get(x.job) || 0),
