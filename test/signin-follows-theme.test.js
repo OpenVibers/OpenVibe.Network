@@ -21,5 +21,5 @@ const loginCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'lo
 assert.match(loginCss, /--bg:var\(--bg-primary,#0d0d14\);/, 'the page background follows the theme');
 assert.match(loginCss, /--text:var\(--text-primary,#e0e0e0\);/, 'the page text follows the theme');
 assert.match(loginCss, /\.field input::placeholder\{color:var\(--text-muted\)\}/, 'placeholders in --text-muted');
-assert.match(loginCss, /border:1px solid color-mix\(in srgb,var\(--text-muted\) 70%,var\(--bg-input\)\);/, 'a field edge you can see');
+assert.match(loginCss, /border:1px solid color-mix\(in srgb,var\(--text-muted\) 85%,var\(--bg-input\)\);/, 'a field edge you can see');
 console.log('signin-follows-theme: the sign-in wears the person\'s theme, readable placeholders and edges: passed');
