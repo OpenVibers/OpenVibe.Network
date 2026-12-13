@@ -98,7 +98,7 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .field label{display:block;font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px}
 .field input{
     /* The edge reads at 3:1 on the card and the fill (12-09, UI note #436: --border was 1.28:1 and 1.20:1). */
-    width:100%;padding:12px 14px;background:var(--bg-input);border:1px solid color-mix(in srgb,var(--text-muted) 70%,var(--bg-input));
+    width:100%;padding:12px 14px;background:var(--bg-input);border:1px solid color-mix(in srgb,var(--text-muted) 85%,var(--bg-input)); /* 3:1 on the field and the card in Cloud and Abyss (12-13, note #730: 70 % read 2.90 and 2.98) */
     border-radius:10px;color:var(--text);font-size:14px;outline:none;
     transition:border-color var(--ov-dur-2, .2s), box-shadow var(--ov-dur-2, .2s);
 }
