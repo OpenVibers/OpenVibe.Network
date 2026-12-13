@@ -212,7 +212,7 @@ ${installBlock(release, userAgent)}
 <article class="np-card" id="browsing" aria-labelledby="h-browsing">
 <header class="np-card-h"><span class="np-ic">${glyphs.svg('globe', { size: 20 })}</span><h3 id="h-browsing">Your usual internet address</h3><p>Only for your own agents, never anyone else's. When your agents browse on an OpenVibe computer, sites can see your home internet instead of a data centre's: fewer "are you a robot?" checks, your country's pages. It needs this computer on, with Link running.</p></header>
 <form class="np-send" data-egress-settings>
-<label class="np-switch"><input type="checkbox" role="switch" name="enabled" checked><span><b>Use my computer's internet</b><small>Off: your agents always use OpenVibe's address.</small></span></label>
+<label class="np-switch"><input type="checkbox" role="switch" name="enabled" checked><span><b>Use my computer's internet</b><small data-egress-now>On: while this computer is on, your agents browse from its internet.</small></span></label>
 <div class="np-pair">
 <label>When my computer is offline<select name="offline"><option value="openvibe">Use OpenVibe's address</option><option value="wait">Wait for my computer</option></select></label>
 <label>Monthly limit (GB)<input type="number" name="cap" min="0" max="10000" value="20" step="1" inputmode="numeric"></label>
