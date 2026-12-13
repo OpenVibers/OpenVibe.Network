@@ -847,3 +847,16 @@ html[data-ov-motion="off"] .setup-more>summary::before{transition:none}
 #sec-hosting .hp-node-facts dt { color: var(--text-muted, #7f8ea6); }
 #sec-hosting .hp-node-facts dd { margin: 0; overflow-wrap: anywhere; }
 #sec-hosting .hp-node-at { margin: 0; font-size: .78rem; color: var(--text-muted, #7f8ea6); }
+
+/* The users table's More menu (12-13, Codex's note #723): the role and Ban stay in the row; Rename, Sign out on every
+   device and the owner's email tools fold away, so the account's own columns keep their room and their headings. */
+.admin-more { position: relative; display: inline-block; }
+.admin-more > summary { list-style: none; cursor: pointer; white-space: nowrap; }
+.admin-more > summary::-webkit-details-marker { display: none; }
+.admin-more-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; display: grid; gap: 2px; min-width: 230px; padding: 6px;
+    border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); box-shadow: 0 12px 32px rgba(0, 0, 0, .35); }
+.admin-more-pop button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 10px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--text-primary); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; cursor: pointer; }
+.admin-more-pop button:hover, .admin-more-pop button:focus-visible { background: var(--bg-hover, rgba(255, 255, 255, .06)); outline: none; }
+.admin-more-pop button:disabled { opacity: .5; cursor: not-allowed; }
+

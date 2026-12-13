@@ -46,15 +46,17 @@ async function loadUsers() {
                                 `<button class="btn btn-sm btn-success" title="Restore access; ban again to restrict it" aria-label="Unban account" onclick="toggleBan('${u.id}','${esc(u.username)}',false)"><i class="fa-solid fa-user-check" aria-hidden="true"></i> Restore access</button>` :
                                 `<button class="btn btn-sm btn-danger" title="Block access; use Unban to restore it" aria-label="Ban account" onclick="toggleBan('${u.id}','${esc(u.username)}',true)"><i class="fa-solid fa-ban" aria-hidden="true"></i> Ban account</button>`
                             }
-                            <button class="btn btn-sm btn-outline" title="Rename (the old name redirects on Live and stays reserved)" onclick="renameUser('${u.id}','${esc(u.username)}')"><i class="fa-solid fa-signature" aria-hidden="true"></i> Rename</button>
-                            <button class="btn btn-sm btn-outline" title="Sign out on every device and site" onclick="signOutUser('${u.id}','${esc(u.username)}')"><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i> Sign out</button>
-                            ${currentUser?.is_owner ? `
-                                <button class="btn btn-sm btn-outline" title="Edit email address"
-                                        onclick="editUserEmail('${u.id}','${esc(u.username)}','${esc(u.email || '')}')"><i class="fa-solid fa-envelope" aria-hidden="true"></i> Edit email</button>
-                                <button class="btn btn-sm btn-outline" title="${u.email ? 'Send a password reset link' : 'No email address on file'}"
-                                        ${u.email ? '' : 'disabled'}
-                                        onclick="sendUserReset('${u.id}','${esc(u.username)}')"><i class="fa-solid fa-key" aria-hidden="true"></i> Send reset email</button>
-                            ` : ''}
+                            <details class="admin-more">
+                                <summary class="btn btn-sm btn-outline" aria-label="More for ${esc(u.username)}" title="Rename, sign out everywhere${currentUser?.is_owner ? ', email' : ''}"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i> More</summary>
+                                <div class="admin-more-pop" role="menu">
+                                    <button type="button" role="menuitem" title="The old name redirects on Live and stays reserved" onclick="renameUser('${u.id}','${esc(u.username)}')"><i class="fa-solid fa-signature" aria-hidden="true"></i> Rename</button>
+                                    <button type="button" role="menuitem" onclick="signOutUser('${u.id}','${esc(u.username)}')"><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i> Sign out on every device</button>
+                                    ${currentUser?.is_owner ? `
+                                        <button type="button" role="menuitem" onclick="editUserEmail('${u.id}','${esc(u.username)}','${esc(u.email || '')}')"><i class="fa-solid fa-envelope" aria-hidden="true"></i> Edit email</button>
+                                        <button type="button" role="menuitem" ${u.email ? '' : 'disabled title="No email address on file"'} onclick="sendUserReset('${u.id}','${esc(u.username)}')"><i class="fa-solid fa-key" aria-hidden="true"></i> Send reset email</button>
+                                    ` : ''}
+                                </div>
+                            </details>
                         </td>
                     </tr>
                 `).join('')}</tbody>
@@ -120,6 +122,14 @@ async function signOutUser(userId, username) {
         toast(`${username} signed out everywhere`, 'success');
     } catch (e) { toast(e.message, 'error'); }
 }
+
+// The users table's More menu (12-13, Codex's note #723: six buttons took 853 px of a 1,159 px table and the account's
+// own columns wrapped their headings a letter at a time). One open at a time; a press elsewhere or an action closes it.
+document.addEventListener('click', (e) => {
+    document.querySelectorAll('details.admin-more[open]').forEach((d) => {
+        if (!d.contains(e.target) || e.target.closest('.admin-more-pop button')) d.removeAttribute('open');
+    });
+});
 
 async function toggleBan(userId, username, ban) {
     if (ban) {
