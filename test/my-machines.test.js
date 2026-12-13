@@ -218,6 +218,17 @@ assert.ok(NOT_FOUND.ACCOUNT_HUB_PATHS.includes('/machines'), '/machines is the a
     await flush();
     assert.ok(p.calls.some((c) => c[0] === 'POST' && c[1] === '/api/v1/machines/dev_C/desks/desk-a/live'), 'the Live channel takes the desk with its warning first');
     assert.match(card.textContent, /openvibe\.live\/@ana/);
+    // UI note #655 (12-13): a desk host's Screen tab starts a computer there; this one has no desks.host role yet.
+    const startLinks = (c) => c.all((n) => n.tagName === 'A' && /Start a computer here/.test(n.textContent));
+    assert.equal(startLinks(card).length, 0, 'not a desk host: no Start');
+    {
+        const hostMachine = { ...switchMachine, roles: ['desks.host'] };
+        const hp = page({ answers: (m, url) => (url === '/api/v1/machines/roles' ? { roles: ROLES } : m === 'GET' && url === '/api/v1/machines' ? { machines: [hostMachine] } : {}) });
+        await hp.sandbox.loadMachines();
+        const start = startLinks(hp.ids['mc-list'].children[0])[0];
+        assert.ok(start, 'a desk host: Start a computer here');
+        assert.equal(start.getAttribute('href'), 'https://openvibe.computer/?where=dev_C#start', 'Computer opens with this machine chosen');
+    }
 
     // ── What it is (Link v0.66): one line under the name, and the free disk when it runs low ──
     {
