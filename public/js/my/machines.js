@@ -832,7 +832,41 @@ async function mcPair() {
     } finally { btn.disabled = false; }
 }
 
+/**
+ * Machines that run your work (12-13, the owner: official versus community). Official machines are OpenVibe's own and the
+ * companies it rents from; community machines are other people's computers lent through Link. Everyone starts on
+ * official only; this switch is the person's own (Run keeps it, GET / PUT /api/v1/me/placement through Network).
+ */
+async function mcPlacementBlock() {
+    let choice = null;
+    try { choice = await apiFetch('/api/v1/me/placement'); } catch { choice = null; }
+    const block = mcEl('section', 'mc-placement', [], { id: 'mc-placement', 'aria-labelledby': 'mc-placement-h' });
+    block.append(mcEl('h3', '', [mcIcon('fa-shield-halved'), ' Machines that run your work'], { id: 'mc-placement-h' }));
+    if (!choice) { block.append(mcEl('p', 'muted', ['Your choice of machines could not be read just now. Your work runs on official machines until it can.'])); return block; }
+    const note = mcEl('p', 'mc-placement-now', []);
+    const said = (on) => note.replaceChildren(on
+        ? mcEl('span', '', [mcEl('b', '', ['Official and community machines. ']), 'Community machines are other people\'s computers: each job runs in its own sandbox, but their owner could look inside it. Use them for work where that would not matter to you.'])
+        : mcEl('span', '', [mcEl('b', '', ['Official machines only. ']), 'Your work runs on OpenVibe\'s own machines and the companies it rents from, never on someone else\'s computer.']));
+    said(choice.community);
+    const row = mcRow('mc-community', 'fa-people-group', 'Use community machines too', 'More room when OpenVibe\'s machines are busy. Off by default.', choice.community, async (box) => {
+        box.disabled = true;
+        try {
+            const out = await apiFetch('/api/v1/me/placement', { method: 'PUT', body: JSON.stringify({ community: box.checked }) });
+            box.checked = !!out.community; said(out.community);
+            mcSay(out.community ? 'Community machines can run your work now.' : 'Your work runs on official machines only.');
+        } catch (e) { box.checked = !box.checked; mcSay(e.message || 'That did not save. Try again.', true); }
+        box.disabled = false;
+    });
+    block.append(note, row, mcEl('p', 'mc-placement-more', [mcEl('a', '', ['Which machines are official, live'], { href: 'https://openvibe.network/how-it-works#s3' })]));
+    return block;
+}
+
 async function loadMachines() {
+    // The choice of machines sits above the list, once.
+    if (!document.getElementById('mc-placement')) {
+        const listEl = document.getElementById('mc-list');
+        if (listEl) mcPlacementBlock().then((b) => { if (!document.getElementById('mc-placement')) listEl.before(b); }).catch(() => {});
+    }
     const list = document.getElementById('mc-list');
     if (!list) return;
     const count = document.getElementById('mc-count');
