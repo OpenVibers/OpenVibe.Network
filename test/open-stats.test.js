@@ -78,6 +78,27 @@ const { createOpenStats, render } = require('../server/stats/open');
     assert.strictEqual(d.live.chatted_7d, null, 'a number Live does not know yet (null) stays unknown, never a zero');
     assert.strictEqual(d.live.messages, 74680);
     assert.strictEqual(d.busiest_pages_24h, null, 'Prometheus down: no traffic part, never zeros');
+
+    // 12-13: the 24-hour p95 took ~6.5 s on production, past the 6 s each query had, and its failure blanked every site's
+    // traffic. Each query stands on its own now: the requests, errors and routes come through without the speed.
+    {
+        const promFetch = async (url, opts) => {
+            const u = new URL(url);
+            if (u.host !== 'prom.test') return fetchImpl(url, opts);
+            const q = u.searchParams.get('query') || '';
+            const json = (b) => ({ ok: true, status: 200, json: async () => b });
+            if (q.startsWith('histogram_quantile')) throw new Error('aborted');
+            if (q.includes('5xx')) return json({ status: 'success', data: { result: [{ metric: { job: 'tools' }, value: [0, '3'] }] } });
+            if (q.startsWith('topk')) return json({ status: 'success', data: { result: [{ metric: { job: 'tools', route: '/api/v1/run' }, value: [0, '40'] }] } });
+            return json({ status: 'success', data: { result: [{ metric: { job: 'tools' }, value: [0, '1200'] }] } });
+        };
+        const s2 = createOpenStats({ db, selfToken: () => 'tok', statusRows: () => [], prometheusUrl: 'http://prom.test', liveUrl: 'http://live.test', fetchImpl: promFetch, now: () => NOW });
+        const d2 = await s2.collect(7);
+        const tools = d2.sites.find((x) => x.id === 'tools');
+        assert.deepStrictEqual(tools.traffic_24h, { requests: 1200, server_errors: 3, p95_ms: null }, 'the speed failed alone; the rest came through');
+        assert.strictEqual(d2.totals.requests_24h, 1200);
+        assert.deepStrictEqual(d2.busiest_pages_24h.map((r) => r.route), ['/api/v1/run']);
+    }
     assert.strictEqual(site('tools').traffic_24h, null);
 
     // The page and the API over HTTP.
