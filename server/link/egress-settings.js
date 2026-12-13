@@ -5,6 +5,14 @@
     const status = form.querySelector('[data-egress-status]');
     const url = '/api/v1/me/nodes/egress';
     let loaded = false;
+    // The line under the switch says what the switch does now, On or Off (12-13: it always read "Off: …" while it was on).
+    const now = form.querySelector('[data-egress-now]');
+    const sayNow = () => {
+        if (now) now.textContent = form.elements.enabled.checked
+            ? 'On: while this computer is on, your agents browse from its internet.'
+            : "Off: your agents always use OpenVibe's address.";
+    };
+    form.elements.enabled.addEventListener('change', sayNow);
     fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(async r => {
         if (!r.ok) throw Error('Sign in to change your browsing settings.');
         const p = await r.json();
@@ -12,6 +20,7 @@
         form.elements.offline.value = p.offline_choice;
         form.elements.cap.value = p.monthly_bytes / 1e9;
         form.elements.sites.value = p.excluded_sites.join(', ');
+        sayNow();
         loaded = true;
     }).catch(e => { status.textContent = e.message; });
     form.addEventListener('submit', async e => {
