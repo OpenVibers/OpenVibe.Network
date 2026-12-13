@@ -309,5 +309,10 @@ const SHAPED = {
     assert.ok(nginx.includes('/etc/letsencrypt/live/openvibe.link/fullchain.pem'), 'the name\u2019s own certificate');
     assert.ok(!nginx.includes('return 302 https://openvibe.link/;'), 'the old redirect is gone');
 
+    // 12-13 (UI note #696): "Save browsing settings" was white words on openvibe.link's white accent (contrast 1.00:1).
+    // Words on an accent fill take the theme's own pair, as the kit's primary button does; never a fixed white.
+    const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'link', 'page.js'), 'utf8');
+    assert.ok(src.includes('.np-send>button[type=submit]{') && /\.np-send>button\[type=submit\]\{[^}]*background:var\(--accent-strong,var\(--accent,#3b82f6\)\);color:var\(--on-accent-strong,var\(--on-accent,#fff\)\)/.test(src), 'the save button pairs fill and words from the theme');
+    assert.ok(!/background:var\(--accent[^;]*\);color:(white|#fff)\b/.test(src), 'no fixed white words on an accent fill');
     console.log('link-home: Link\u2019s page, hosts, installer, twin, sitemap, navbar and nginx proxy ok');
 })().catch((e) => { console.error(e); process.exit(1); });
