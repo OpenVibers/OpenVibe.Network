@@ -13,7 +13,7 @@ function placementRouter({ config, fetchImpl = globalThis.fetch }) {
         if (!req.token) return res.status(401).json({ error: 'Sign in to choose your machines.', code: 'auth.required' });
         try {
             const up = await fetchImpl(`${base()}/api/v1/me/placement`, {
-                method, signal: AbortSignal.timeout(8000),
+                method, signal: AbortSignal.timeout(8000), redirect: 'error',
                 headers: { authorization: `Bearer ${req.token}`, accept: 'application/json', ...(method === 'PUT' ? { 'content-type': 'application/json' } : {}) },
                 ...(method === 'PUT' ? { body: JSON.stringify({ community: req.body && req.body.community }) } : {}),
             });
