@@ -720,6 +720,8 @@ const notifyAccountData = async (userId, n) => await notificationService.create(
     app.use('/api/v1/link/self/pools', poolRouters.self);
     const machineRouters = machines.routers({ bot, requireAuth, publicKey, issuer: config.jwt.issuer });
     app.use('/api/v1/machines', rateLimit({ windowMs: 60_000, max: 60 }), machineRouters.hub);
+// Whose machines run a person's work (12-13): official only until they choose community machines too; kept by Run.
+app.use('/api/v1/me/placement', rateLimit({ windowMs: 60_000, max: 30 }), requireAuth, require('./registry/placement').placementRouter({ config }));
     app.use('/api/v1/link/compute', rateLimit({ windowMs: 60_000, max: 60 }), machineRouters.compute);
     const machineInternal = machines.internalRouters({ guard: require('./identity/principals').guard('network.link.manage') });
     app.use('/internal', machineInternal.internal);
