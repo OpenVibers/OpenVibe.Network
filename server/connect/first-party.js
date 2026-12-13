@@ -34,6 +34,9 @@ const FIRST_PARTY = Object.freeze({
     // Bot's /mcp (OpenVibe.Bot #575, 12-01; plan §H2 stage 3): an agent writes, replays and (asking first) uses the crowd
     // mixers of the person's own robots.
     bot: Object.freeze({ name: 'OpenVibe Bot', services: ['bot'], blurb: 'Write, replay and use the crowd mixers of your own robots, as you. Using one asks you first.' }),
+    // Blog's /mcp (OpenVibe.Blog, 12-13; plan §11b B3, the owner: "Maticus can feed it, like have his agents"): an agent
+    // feeds the person's blogs notes, links and data and has a draft written; nothing publishes.
+    blog: Object.freeze({ name: 'OpenVibe Blog', services: ['blog'], blurb: 'Feed your blogs notes, links and data and have drafts written, as you. Nothing is published until you review it.' }),
 });
 const isFirstParty = (app) => Object.prototype.hasOwnProperty.call(FIRST_PARTY, String(app || ''));
 const TTL_SEC = 600;
