@@ -19,6 +19,9 @@ const fail = (status, code) => Object.assign(new Error(code), { status, code: `e
 const wrap = fn => async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try { await fn(req, res); } catch (e) {
+        // Which check refused, in the log (12-13: QA's browsing sessions failed twice and no machine said why). The
+        // route and the code only: never a credential, an address or a person.
+        console.warn(`[egress] ${req.method} ${req.baseUrl || ''}${req.route && req.route.path ? req.route.path : ''}: ${e.code || 'egress.unavailable'} (${e.status || 503})${e.status ? '' : ` ${String(e.message || '').slice(0, 120)}`}`);
         http.sendProblem(res, e.status || 503, e.code || 'egress.unavailable', { detail: 'Your browsing connection is unavailable.' });
     }
 };
