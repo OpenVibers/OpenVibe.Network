@@ -108,9 +108,13 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     /** Community's public activity, read directly from its tables: no Pulse store, no second pipeline. */
     async function communityActivity() {
         const since = new Date(now() - 30 * DAY).toISOString();
-        const out = await getJson(`${urls.community}/api/v1/activity?since=${encodeURIComponent(since)}&limit=1000`);
+        const LIMIT = 1000;
+        const out = await getJson(`${urls.community}/api/v1/activity?since=${encodeURIComponent(since)}&limit=${LIMIT}`);
         let created = 0;
-        for (const a of (Array.isArray(out.items) ? out.items : [])) {
+        const listed = Array.isArray(out.items) ? out.items : [];
+        const seen = new Map();   // type -> ids Community still lists
+        let oldest = null;
+        for (const a of listed) {
             const id = clean(a && a.id, 120);
             const url = https(a && a.url);
             const title = clean(a && a.title, 300);
@@ -128,6 +132,18 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 counts: a.counts && typeof a.counts === 'object' ? a.counts : {}, occurred_at: sqlFrom(a.at) || new Date().toISOString(),
             });
             if (r.created) created++;
+            if (!seen.has(type)) seen.set(type, new Set());
+            seen.get(type).add(id);
+            const at = sqlFrom(a.at);
+            if (at && (!oldest || at < oldest)) oldest = at;
+        }
+        // What Community no longer lists leaves the feed (12-13, the owner's phone: two deleted "QA 1213" pastes stayed in
+        // the menu's Feed, each opening "Paste not found"). Within the span this read covered: the 30-day window, or from
+        // its oldest item when the list was cut at the limit. An empty or failed read removes nothing.
+        if (listed.length) {
+            const bound = listed.length >= LIMIT && oldest ? oldest : since;
+            const types = (await db.prepare("SELECT DISTINCT source_type FROM feed_items WHERE source_service = 'community'").all()).map((r) => r.source_type);
+            for (const type of types) await store.removeMissing(db, 'community', type, seen.get(type) || new Set(), { since: bound });
         }
         return created;
     }
