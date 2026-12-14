@@ -385,7 +385,7 @@ const CSS = `
 .pop-t small{font-size:12.5px;line-height:1.35;color:var(--text-secondary,#a8b3c4)}
 .pop-n{display:grid;justify-items:end;gap:0;font-size:14px;font-weight:750;font-variant-numeric:tabular-nums;color:var(--text-primary,#e6edf7);white-space:nowrap}
 .pop-n small{font-size:12px;font-weight:500;color:var(--text-muted,#7d8aa0)}
-.pop-n.is-up{display:inline-flex;align-items:center;gap:5px;color:var(--success,#22c55e)}
+.pop-n.is-up{display:inline-flex;align-items:center;gap:5px;color:var(--success-text,var(--success,#22c55e))}
 .pop-n.is-up i{font-size:12px}
 @media (min-width:861px){
 .pop-list{grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}

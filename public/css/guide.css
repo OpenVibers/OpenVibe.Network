@@ -24,8 +24,8 @@
 .guide-eyebrow { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent-light); }
 .guide-state { justify-self: start; display: inline-flex; gap: 6px; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--bg-secondary); color: var(--text-secondary); }
 .guide-state.is-ok { color: var(--success-text, var(--success)); background: color-mix(in srgb, var(--success) 14%, transparent); }
-.guide-state.is-you { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); }
-.guide-state.is-bad { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.guide-state.is-you { color: var(--warning-text, var(--warning)); background: color-mix(in srgb, var(--warning) 14%, transparent); }
+.guide-state.is-bad { color: var(--danger-text, var(--danger)); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .guide-plain { margin: 0; font-size: 15px; line-height: 1.55; color: var(--text); max-width: 68ch; }
 .guide-why { margin: 0; font-size: 13.5px; color: var(--text-secondary); }
 .guide-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
@@ -43,7 +43,7 @@
 .guide-nav { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; padding-top: 12px; border-top: 1px solid var(--border); }
 .guide-nav .btn { min-height: 44px; }
 .guide-nav .btn-primary { margin-left: auto; }
-.guide-bad { color: var(--danger); }
+.guide-bad { color: var(--danger-text, var(--danger)); }
 .setup-guide-cta { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 14px 16px; margin-bottom: 16px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 7%, var(--bg-card)); }
 .setup-guide-cta p { margin: 0; }
 @media (min-width: 900px) {

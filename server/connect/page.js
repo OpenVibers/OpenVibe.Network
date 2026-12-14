@@ -49,7 +49,7 @@ const PAGE_CSS = `<style>
 .ovk-connect .ovk-seg-b[aria-checked="true"]{background:var(--accent,var(--ovk-acc,#5b8cff));color:var(--accent-contrast,#fff)}
 .ovk-connect .ovk-seg-b[aria-checked="true"][data-level=""]{background:var(--ovk-line,var(--border));color:inherit}
 .ovk-connect .ovk-seg-b:focus-visible{outline:2px solid var(--accent,#5b8cff);outline-offset:1px}
-.ovk-connect .is-armed{border-color:var(--danger,#b91c1c) !important;color:var(--danger,#fca5a5) !important}
+.ovk-connect .is-armed{border-color:var(--danger,#b91c1c) !important;color:var(--danger-text,var(--danger,#fca5a5)) !important}
 html[data-ov-motion="off"] .ovk-connect .ovk-seg-b{transition:none}
 @media (max-width:480px){
 .ovk-connect .ovk-grant-row{grid-template-columns:minmax(0,1fr)}
