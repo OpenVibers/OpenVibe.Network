@@ -149,7 +149,7 @@ const CSS = `
 .bp-copy{flex:none;font:inherit;font-size:.8rem;font-weight:700;padding:6px 12px;border-radius:999px;border:1px solid var(--border);background:var(--bg-secondary);color:var(--text-primary);cursor:pointer;min-height:32px}
 .bp-copy:hover{border-color:var(--accent)}
 .bp-copy:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.bp-copy.is-done{color:var(--success,#22c55e);border-color:color-mix(in srgb,var(--success,#22c55e) 50%,var(--border))}
+.bp-copy.is-done{color:var(--success-text,var(--success,#22c55e));border-color:color-mix(in srgb,var(--success,#22c55e) 50%,var(--border))}
 .bp-sec{margin-top:38px}
 .bp-sec h2{margin:0 0 10px;font-size:1.25rem;letter-spacing:-.01em}
 .bp-fine{margin:12px 0 0;font-size:.88rem;color:var(--text-muted);line-height:1.55;max-width:780px}

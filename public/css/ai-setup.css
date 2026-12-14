@@ -16,8 +16,8 @@
 .setup-step:hover{background:var(--bg-secondary)}
 .setup-step.active{background:var(--bg-card);border-color:var(--border)}
 .setup-step-dot{flex:none;display:grid;place-items:center;width:24px;height:24px;border-radius:50%;font-size: 12px;font-weight:800;background:var(--bg-tertiary);color:var(--text-muted);border:1px solid var(--border)}
-.setup-step.ready .setup-step-dot{background:color-mix(in srgb,var(--success) 18%,transparent);border-color:color-mix(in srgb,var(--success) 45%,transparent);color:var(--success)}
-.setup-step.failing .setup-step-dot{background:color-mix(in srgb,var(--danger) 18%,transparent);border-color:color-mix(in srgb,var(--danger) 45%,transparent);color:var(--danger)}
+.setup-step.ready .setup-step-dot{background:color-mix(in srgb,var(--success) 18%,transparent);border-color:color-mix(in srgb,var(--success) 45%,transparent);color:var(--success-text,var(--success))}
+.setup-step.failing .setup-step-dot{background:color-mix(in srgb,var(--danger) 18%,transparent);border-color:color-mix(in srgb,var(--danger) 45%,transparent);color:var(--danger-text,var(--danger))}
 .setup-step-text{display:flex;flex-direction:column;min-width:0}
 .setup-step-name{font-size:12.5px;font-weight:700;line-height:1.2}
 .setup-step-state{font-size: 12px;color:var(--text-muted);margin-top:2px}
@@ -32,9 +32,9 @@
 .setup-uses{font-size:12.5px;color:var(--text-muted);line-height:1.5;margin:0;display:flex;gap:8px;align-items:flex-start}
 .setup-uses i{color:var(--accent-light);margin-top:2px}
 .setup-badge{flex:none;font-size: 12px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;border-radius:999px;padding:5px 10px;border:1px solid var(--border)}
-.setup-badge.ok,.setup-pill.ok{color:var(--success);background:color-mix(in srgb,var(--success) 12%,transparent);border-color:color-mix(in srgb,var(--success) 35%,transparent)}
-.setup-badge.todo,.setup-pill.todo{color:var(--warning);background:color-mix(in srgb,var(--warning) 12%,transparent);border-color:color-mix(in srgb,var(--warning) 35%,transparent)}
-.setup-badge.bad,.setup-pill.bad{color:var(--danger);background:color-mix(in srgb,var(--danger) 12%,transparent);border-color:color-mix(in srgb,var(--danger) 35%,transparent)}
+.setup-badge.ok,.setup-pill.ok{color:var(--success-text,var(--success));background:color-mix(in srgb,var(--success) 12%,transparent);border-color:color-mix(in srgb,var(--success) 35%,transparent)}
+.setup-badge.todo,.setup-pill.todo{color:var(--warning-text,var(--warning));background:color-mix(in srgb,var(--warning) 12%,transparent);border-color:color-mix(in srgb,var(--warning) 35%,transparent)}
+.setup-badge.bad,.setup-pill.bad{color:var(--danger-text,var(--danger));background:color-mix(in srgb,var(--danger) 12%,transparent);border-color:color-mix(in srgb,var(--danger) 35%,transparent)}
 .setup-pill{display:inline-flex;align-items:center;gap:5px;font-size: 12px;font-weight:800;padding:3px 8px;border-radius:999px;border:1px solid var(--border)}
 .setup-rec{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:18px;padding:16px 18px;border-radius:12px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border));background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 10%,transparent),transparent 70%)}
 .setup-rec-main{min-width:0}
@@ -65,7 +65,7 @@
 .setup-do-head p{margin:0 0 8px}
 .setup-do-head .btn{margin-bottom:6px}
 .setup-how{font-size:12px;color:var(--text-secondary);line-height:1.5;max-width:70ch}
-.setup-saved{font-size:12px;color:var(--success);margin:0 0 8px}
+.setup-saved{font-size:12px;color:var(--success-text,var(--success));margin:0 0 8px}
 .setup-key-row{display:flex;gap:8px;align-items:center;max-width:620px}
 .setup-key-row input{flex:1;min-width:0;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text);font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .setup-key-row input:focus{outline:none;border-color:var(--accent)}
@@ -98,7 +98,7 @@
 .setup-decisions select{max-width:320px}
 .setup-decisions input[type=number]{width:92px;padding:7px 8px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text);font:inherit}
 .setup-error{display:flex;gap:12px;padding:20px;border:1px solid color-mix(in srgb,var(--danger) 40%,var(--border));border-radius:12px;background:var(--bg-card)}
-.setup-error i{color:var(--danger);font-size:18px;margin-top:2px}
+.setup-error i{color:var(--danger-text,var(--danger));font-size:18px;margin-top:2px}
 .setup-error p{margin:6px 0 10px}
 
 @media(max-width:800px){
@@ -185,7 +185,7 @@
 .setup-prov.is-on{border-color:color-mix(in srgb,var(--success) 35%,var(--border))}
 .setup-prov-head{display:flex;align-items:center;gap:12px;width:100%;min-height:58px;padding:9px 12px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .setup-prov-mark{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:11px;background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent);font-weight:900}
-.setup-prov.is-on .setup-prov-mark{background:color-mix(in srgb,var(--success) 18%,transparent);color:var(--success)}
+.setup-prov.is-on .setup-prov-mark{background:color-mix(in srgb,var(--success) 18%,transparent);color:var(--success-text,var(--success))}
 .setup-prov-text{display:flex;flex-direction:column;min-width:0;flex:1}
 .setup-prov-text strong{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .setup-prov-can{font-size:12px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -260,5 +260,5 @@
 .setup-plan-tag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size: 12px;font-weight:650;color:var(--accent-light,var(--accent));background:color-mix(in srgb,var(--accent) 14%,transparent)}
 .setup-plan-state{display:inline-block;margin-top:4px;font-size: 12px;color:var(--text-muted)}
 .setup-plan-state.ok{color:var(--success-text,var(--success,#16a34a))}
-.setup-plan-state.todo{color:var(--warning)}
+.setup-plan-state.todo{color:var(--warning-text,var(--warning))}
 .setup-start-card .btn [data-ov-icon],.setup-card-head .btn [data-ov-icon]{width:16px;height:16px;vertical-align:-3px}
