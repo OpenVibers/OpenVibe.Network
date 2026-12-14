@@ -694,8 +694,9 @@ button.td-stat:hover span { color: var(--accent-light); }
   .me-act { padding: 12px 0 10px; border-radius: 16px; }
   .me-act-ic { width: 40px; height: 40px; font-size: 16px; }
   /* 12-13 (Codex's UI note #779, a recheck of #417 at 360 px): "Notifications" was 76 px in a 72 px box and lost its end.
-     Tiles a little closer, no side padding, the word a hair tighter: it fits from 360 px. */
-  .me-act-t { font-size: 12px; letter-spacing: -.02em; }
+     Tiles a little closer, no side padding, the word a hair tighter; where it still does not fit (a wide font) it breaks
+     at its soft hyphen (today.js) onto a second line instead of being cut. */
+  .me-act-t { font-size: 12px; letter-spacing: -.02em; white-space: normal; text-overflow: clip; overflow-wrap: normal; hyphens: manual; line-height: 1.2; }
 }
 html[data-ov-motion=off] .me-act:hover{transform: none}
 

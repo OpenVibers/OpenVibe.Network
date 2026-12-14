@@ -19,15 +19,20 @@ try { h = require('openvibe-shared/browser-harness'); } catch { h = null; }
 if (process.env.OV_SKIP_BROWSER === '1' || !h || !h.findChrome()) { console.log('my-shortcuts-fit-chrome: skipped (no Chrome)'); process.exit(0); }
 
 const css = fs.readFileSync(path.join(root, 'public', 'css', 'my.css'), 'utf8');
-const LABELS = ['Ask Actor', 'Your files', 'Codes', 'Wallet', 'Notifications', 'Settings', 'Inventory', 'History'];
+// As today.js draws them: Notifications with its soft hyphen.
+const LABELS = ['Ask Actor', 'Your files', 'Codes', 'Wallet', 'Notifi\u00ADcations', 'Settings', 'Inventory', 'History'];
+const today = fs.readFileSync(path.join(root, 'public', 'js', 'my', 'today.js'), 'utf8');
+assert.ok(today.includes("const SOFT_LABEL = { Notifications: 'Notifi\\u00ADcations' };"), 'today.js draws Notifications with a soft hyphen');
 const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="/my.css"><style>body{margin:0;font-family:system-ui,sans-serif}</style></head><body>
+<link rel="stylesheet" href="/my.css"><style>body{margin:0;font-family:"DejaVu Sans",Verdana,system-ui,sans-serif}/* a wide font: CI's measured 83 px */</style></head><body>
 <div class="page" id="main"><nav class="me-acts">${LABELS.map((l) => `<a class="me-act" href="#"><span class="me-act-ic"></span><span class="me-act-t">${l}</span></a>`).join('')}</nav></div></body></html>`;
 const server = http.createServer((req, res) => {
     if (req.url === '/my.css') { res.writeHead(200, { 'content-type': 'text/css' }); return res.end(css); }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(html);
 });
-const cut = `[...document.querySelectorAll('.me-act-t')].filter((t) => t.scrollWidth > t.clientWidth + 0.5).map((t) => [t.textContent, t.scrollWidth, t.clientWidth])`;
+// Cut: wider than its box, or more than two lines.
+const cut = `[...document.querySelectorAll('.me-act-t')].filter((t) => t.scrollWidth > t.clientWidth + 0.5 || t.getBoundingClientRect().height > 2 * parseFloat(getComputedStyle(t).lineHeight) + 2)
+    .map((t) => [t.textContent, t.scrollWidth, t.clientWidth, Math.round(t.getBoundingClientRect().height)])`;
 
 (async () => {
     await new Promise((ok) => server.listen(0, '127.0.0.1', ok));

@@ -113,8 +113,11 @@ function renderActions(unread) {
         ['Notifications', 'fa-bell', '#notifications', 'bell', () => { try { const nb = globalThis.OpenVibeNavbar; if (nb && nb.openMenu) { nb.openMenu('notifications'); return true; } } catch (e) { /* the section below */ } showSection('notifications'); document.getElementById('sec-notifications')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); return true; }, count],
         ['Settings', 'fa-gear', '#settings', 'gear'],
     ];
+    const SOFT_LABEL = { Notifications: 'Notifi\u00ADcations' };
     nav.replaceChildren(...acts.map(([label, icon, href, tone, open, n]) => {
-        const a = tdEl('a', 'me-act', [tdEl('span', 'me-act-ic', [tdIcon(icon)]), tdEl('span', 'me-act-t', [label])], { href, 'data-tone': tone });
+        // 12-13 (UI note #779): "Notifications" breaks as Notifi- / cations where a phone's tile is too narrow for it,
+        // whatever the font; anywhere it fits it stays one word (a soft hyphen shows only at a break).
+        const a = tdEl('a', 'me-act', [tdEl('span', 'me-act-ic', [tdIcon(icon)]), tdEl('span', 'me-act-t', [SOFT_LABEL[label] || label])], { href, 'data-tone': tone });
         if (n) { a.append(tdEl('b', 'me-act-n', [n > 99 ? '99+' : String(n)])); a.setAttribute('aria-label', `${label}, ${n} new`); }
         if (open) a.addEventListener('click', (e) => { if (e && (e.metaKey || e.ctrlKey || e.shiftKey)) return; if (open() && e && e.preventDefault) e.preventDefault(); });
         return a;
