@@ -74,7 +74,10 @@ async function selectRoute(db, owner, now = Date.now()) {
     return { mode: 'link', device: online.id, device_name: online.name || 'My computer', relay_url: online.relay_url, ...prefs };
 }
 
-async function open(db, { session_id: session, credential, node_id: device }, now = Date.now()) {
+async function open(db, { session_id: session, credential, node_id: nodeId, link_id: linkId }, now = Date.now()) {
+    // Link's exit names itself link_id (internal/egress/client.go Open); node_id is what this side always read, so every
+    // session was refused (12-13: Link 0.93.4's refusal log, "OpenVibe did not confirm the session"). Either name.
+    const device = nodeId || linkId;
     if (!SESSION.test(session || '') || !TOKEN.test(credential || '') || !NODE.test(device || '')) throw fail(403, 'refused');
     const row = await db.prepare('SELECT * FROM link_egress_sessions WHERE session_id = ?').get(session);
     if (!row || row.ended || Number(row.expires_at) <= now || row.node_id !== device ||

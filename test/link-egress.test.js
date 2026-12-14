@@ -35,6 +35,10 @@ const egress = require('../server/link/egress');
         VALUES (?,?,'machine','desk-test',?,?,?)`).run(session, owner, own.id, hash, now + 60000);
     const request = { session_id: session, credential, node_id: own.id };
     assert.equal((await egress.open(db, request, now)).node_id, own.id);
+    // 12-13: Link's exit sends its id as link_id (internal/egress/client.go); every session was refused until this read it.
+    const { node_id: _n, ...asLinkSends } = request;
+    assert.equal((await egress.open(db, { ...asLinkSends, link_id: own.id }, now)).node_id, own.id, 'link_id is the exit, as Link sends it');
+    await assert.rejects(egress.open(db, { ...asLinkSends, link_id: foreign.id }, now), { code: 'egress.refused' });
     await assert.rejects(egress.open(db, { ...request, credential: crypto.randomBytes(32).toString('base64url') }, now), { code: 'egress.refused' });
     await assert.rejects(egress.open(db, { ...request, node_id: foreign.id }, now), { code: 'egress.refused' });
     await db.prepare('UPDATE link_egress_sessions SET node_id = ? WHERE session_id = ?').run(foreign.id, session);
