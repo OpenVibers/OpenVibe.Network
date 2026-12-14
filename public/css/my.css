@@ -690,10 +690,12 @@ button.td-stat:hover span { color: var(--accent-light); }
   .me-bal { flex-wrap: wrap; gap: 0 6px; }
   .me-bal b { font-size: 21px; }
   .me-bal small { flex-basis: 100%; margin-left: 22px; }
-  .me-acts { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  .me-act { padding: 12px 2px 10px; border-radius: 16px; }
+  .me-acts { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .me-act { padding: 12px 0 10px; border-radius: 16px; }
   .me-act-ic { width: 40px; height: 40px; font-size: 16px; }
-  .me-act-t { font-size: 12px; }
+  /* 12-13 (Codex's UI note #779, a recheck of #417 at 360 px): "Notifications" was 76 px in a 72 px box and lost its end.
+     Tiles a little closer, no side padding, the word a hair tighter: it fits from 360 px. */
+  .me-act-t { font-size: 12px; letter-spacing: -.02em; }
 }
 html[data-ov-motion=off] .me-act:hover{transform: none}
 
