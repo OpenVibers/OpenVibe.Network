@@ -49,6 +49,11 @@ function updateThemeSummary(theme) {
 // During a season its theme (Pumpkin Night in October, Frost in December) stands in for the default theme unless the
 // person turns seasonal themes off; the switch is the `seasonal` display preference, saved to the account.
 const SEASON_MONTHS = { halloween: 'October', winter: 'December' };
+/** The theme the Shared loader is previewing on this page (its "Trying …" bar), or null. */
+function themeBeingTried() {
+    try { return (typeof OpenVibeThemeLoader !== 'undefined' && OpenVibeThemeLoader.try && OpenVibeThemeLoader.try.current()) || null; } catch { return null; }
+}
+
 function seasonLoader() { return (typeof OpenVibeThemeLoader !== 'undefined' && OpenVibeThemeLoader.seasons && OpenVibeThemeLoader.display) ? OpenVibeThemeLoader : null; }
 function renderSeason() {
     const box = document.getElementById('theme-season');
@@ -130,8 +135,11 @@ async function loadThemes() {
         const activeTheme = availableThemes.find((theme) => String(theme.id) === String(activeThemeId) || String(theme.slug) === String(activeThemeId));
         activeThemeVars = (activeTheme && activeTheme.variables) || {};
         const seasonShowing = seasonLoader() && seasonLoader().seasons.showing() && String(activeThemeId) === 'vibe';
-        if (activeTheme && !seasonShowing) applyThemeToPage(activeTheme);
-        if (Object.keys(activeCustomVars).length) applyThemeToPage({ variables: Object.assign({}, activeThemeVars, activeCustomVars) });
+        // A theme being tried (?ov-try=, the bar's Use it / Stop) keeps the page until it is used or stopped (12-13,
+        // Codex's UI note #748: signed in, the bar said Trying Cloud while My painted the saved dark theme over it).
+        const trying = themeBeingTried();
+        if (activeTheme && !seasonShowing && !trying) applyThemeToPage(activeTheme);
+        if (Object.keys(activeCustomVars).length && !trying) applyThemeToPage({ variables: Object.assign({}, activeThemeVars, activeCustomVars) });
         renderThemes();
         renderThemeCustomizer();
     } catch (err) {
