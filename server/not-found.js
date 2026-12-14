@@ -27,6 +27,19 @@ function page(host = 'openvibe.network') {
     try { footer = require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' }); } catch { /* optional */ }
     try { icons = require('openvibe-shared/app-icon').headTags({ site: 'network', iconBase: '/assets' }); } catch { /* optional */ }
     try { nav = require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links: [{ label: 'Sign in', href: '/login' }] }); } catch { /* optional */ }
+    let body = '<h1>Page not found</h1><p>There is no page at this address on openvibe.network. The link may be old or mistyped.</p><p><a href="/">OpenVibe.Network home</a></p>';
+    let kitCss = '';
+    try {
+        const kit = require('openvibe-shared/kit');
+        body = kit.gone({
+            status: 404, title: 'Page not found', icon: 'link-off',
+            text: 'There is no page at this address on openvibe.network. The link may be old or mistyped.',
+            actions: [{ href: '/', label: 'OpenVibe.Network home', icon: 'home' }, { href: 'https://openvibe.my/', label: 'Your account', icon: 'user' }, { href: '/status', label: 'Service status', icon: 'check' }],
+            search: { action: 'https://search.openvibe.network/', name: 'q', placeholder: 'Search OpenVibe', label: 'Search OpenVibe' },
+            report: { href: 'https://openvibe.help/tickets/new?site=openvibe.network', label: 'Report a broken link' },
+        });
+        kitCss = '<link rel="stylesheet" href="/shared/kit.css">';
+    } catch { /* the plain page above */ }
     const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -37,31 +50,22 @@ function page(host = 'openvibe.network') {
 ${icons}
 <meta name="color-scheme" content="dark light">
 <script src="/shared/theme-loader.js" defer></script>
+${kitCss}
 <style>
 *,*::before,*::after{box-sizing:border-box}
 :root{--bg-primary:#0a0f1c;--bg-secondary:#101828;--border:#1f2d47;--accent:#3b82f6;--text-primary:#e6edf7;--text-secondary:#96a7c2}
 html,body{margin:0;background:var(--bg-primary);color:var(--text-primary);font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
 a{color:var(--accent)}
-.nf{max-width:640px;margin:0 auto;padding:72px 16px 56px}
-.nf h1{font-size:clamp(26px,4vw,36px);letter-spacing:-.02em;margin:0 0 10px}
-.nf p{color:var(--text-secondary);line-height:1.55;margin:0 0 22px}
-.nf ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:10px}
-.nf li a{display:inline-block;padding:9px 16px;border-radius:999px;border:1px solid var(--border);background:var(--bg-secondary);color:inherit;text-decoration:none;font-weight:600}
-.nf li a:hover,.nf li a:focus-visible{border-color:var(--accent);outline:0}
+/* The body is openvibe-shared's kit.gone (12-13, the owner: "the button styles are lame, need icons, and the overall
+   layout and design for these kinda pages needs overhaul"); kit.css draws it. */
+.nf{padding:0 16px}
 </style>
 </head>
 <body>
 <div id="navbar-mount"></div>
 ${nav}
 <main class="nf" id="main">
-<h1>Page not found</h1>
-<p>There is no page at this address on openvibe.network. The link may be old or mistyped.</p>
-<ul>
-<li><a href="/">OpenVibe.Network home</a></li>
-<li><a href="https://openvibe.my/">Your account</a></li>
-<li><a href="/login">Sign in</a></li>
-<li><a href="/status">Service status</a></li>
-</ul>
+${body}
 </main>
 ${footer}
 <script src="/shared/navbar.js" defer></script>
