@@ -43,6 +43,17 @@ function fakeFetch(routes) {
     let row = (await rows()).find((r) => r.source_id === '2');
     assert.deepStrictEqual([row.kind, row.actor_subject, row.counts.likes], ['post', A, 3]);
     assert.strictEqual((await rows()).find((r) => r.source_id === 'shot').kind, 'pic');
+    // A paste Community deleted leaves the feed (12-13: two deleted "QA 1213" pastes opened "Paste not found"); the
+    // thread it still lists stays; an empty read removes nothing.
+    src = make({ '/api/v1/activity': { items: [
+        { id: '2', type: 'thread', title: 'A public thread', text: 'hello', url: 'https://openvibe.community/forum/status/t', actor: A, at: new Date(NOW - 60_000).toISOString(), counts: { likes: 3, comments: 1 } },
+    ] } });
+    await src.communityActivity();
+    assert.ok(!(await rows()).some((r) => r.source_id === 'shot'), 'the deleted paste is gone from the feed');
+    assert.ok((await rows()).some((r) => r.source_id === '2'), 'the thread Community still lists stays');
+    src = make({ '/api/v1/activity': { items: [] } });
+    await src.communityActivity();
+    assert.ok((await rows()).some((r) => r.source_id === '2'), 'an empty read removes nothing');
 
     // Today's calendar.
     src = make({ '/api/v1/events': { events: [{ id: 'tev_1', title: 'A stream', starts_at: new Date(NOW + 86400000).toISOString(), created_at: new Date(NOW).toISOString(), visibility: 'public', url: 'https://openvibe.today/e/tev_1', owner_subject: A }] } });
