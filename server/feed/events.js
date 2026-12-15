@@ -66,6 +66,18 @@ const SITE = { live: 'Live', 'media-hub': 'Video', media: 'Media', games: 'Games
 
 /** One public envelope → { items, remove } (never anything for an internal or subject event). */
 function eventToItems(event) {
+    // 12-15 (the owner: "when a user unlists something … it should unlist from the feed. and if the public it, it should go
+    // back in the feed where it was in order"): the moment a recording or clip stops being public (unlisted, private,
+    // deleted, its channel banned) Live sends Search a tombstone. It is an internal event, but it only takes a card out,
+    // so it is read here too: the card leaves within a pull (20 s) instead of the next content read (up to 3 minutes).
+    // Public again, the content read puts it back at its own time (occurred_at is its created_at), in order.
+    if (event && typeof event === 'object' && event.event_type === 'live.index_document.deleted' && event.subject
+        && (event.subject.type === 'vod' || event.subject.type === 'clip')) {
+        const id = String(event.subject.id || '');
+        return /^[A-Za-z0-9_-]{1,80}$/.test(id)
+            ? { items: [], remove: [{ service: 'live', type: event.subject.type === 'vod' ? 'recording' : 'clip', id }] }
+            : { items: [], remove: [] };
+    }
     if (!event || typeof event !== 'object' || event.visibility !== 'public') return { items: [], remove: [] };
     const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
     const at = store.iso(event.timestamp) || new Date().toISOString();

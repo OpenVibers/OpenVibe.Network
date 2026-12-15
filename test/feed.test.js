@@ -52,6 +52,14 @@ const envelope = (type, payload, over = {}) => ({
     assert.deepStrictEqual(eventToItems(envelope('space.deploy.activated', { site_id: 'sit_1', site: 'Bad Name!', deploy_id: 'dpl_3', rollback: false })).items, [], 'no address, no card');
     assert.deepStrictEqual(eventToItems(envelope('live.stream.started', { channel: { username: 'alex', url: 'https://openvibe.live/@alex' } }, { visibility: 'internal' })).items, [], 'a non-public event never enters the feed');
     assert.deepStrictEqual(eventToItems(envelope('wiki.page.deleted', { page_id: 'w1' })).remove[0], { service: 'wiki', type: 'post', id: 'w1' });
+    // 12-15 (the owner: an unlisted recording "should unlist from the feed"): Live's tombstone for Search, an internal event,
+    // takes the card out at once; it never adds one, and nothing else internal is read.
+    const tomb = (subj) => eventToItems(envelope('live.index_document.deleted', { owner: 'live', type: subj.type, id: subj.id, deleted: true }, { visibility: 'internal', actor: { type: 'service', id: 'live' }, subject: { ...subj, revision: 3 } }));
+    assert.deepStrictEqual(tomb({ type: 'vod', id: '7012' }), { items: [], remove: [{ service: 'live', type: 'recording', id: '7012' }] });
+    assert.deepStrictEqual(tomb({ type: 'clip', id: '881' }).remove, [{ service: 'live', type: 'clip', id: '881' }]);
+    assert.deepStrictEqual(tomb({ type: 'channel', id: 'alex' }), { items: [], remove: [] }, 'only recordings and clips');
+    assert.deepStrictEqual(tomb({ type: 'vod', id: '../x' }).remove, [], 'a bad id removes nothing');
+    assert.deepStrictEqual(eventToItems(envelope('live.index_document.upserted', { owner: 'live', type: 'vod', id: '7012' }, { visibility: 'internal', subject: { type: 'vod', id: '7012' } })), { items: [], remove: [] }, 'public again comes back with the content read, at its own time');
     // A live card carries the stream's live frame (12-01, plan §I.2: 5 of 27 had a picture); no stream id, no picture.
     const golive = eventToItems(envelope('live.stream.started', { stream_id: 3149, channel: { username: 'alex', url: 'https://openvibe.live/@alex' } })).items[0];
     assert.strictEqual(golive.picture_url, 'https://openvibe.live/api/thumbnails/stream-3149-live.jpg');
