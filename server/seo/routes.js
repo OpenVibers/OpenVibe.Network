@@ -17,6 +17,8 @@ const PAGES = [
     { path: '/updates', changefreq: 'daily', priority: 0.8 },
     { path: '/stats', changefreq: 'daily', priority: 0.7 },
     { path: '/sites', changefreq: 'weekly', priority: 0.8 },
+    // 12-15 (the owner: "anything not offered to search engines is offered"): indexed and linked from the home, in no sitemap.
+    { path: '/how-it-works', changefreq: 'monthly', priority: 0.7 },
     { path: '/bot', changefreq: 'monthly', priority: 0.4 },
     { path: '/terms', changefreq: 'yearly', priority: 0.3 },
     { path: '/privacy', changefreq: 'yearly', priority: 0.3 },
