@@ -849,6 +849,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     //   GET  /api/frame/comments/threads/:id            ?after=&sort=&limit=&parent= → the thread and a page of comments
     //   POST /api/frame/comments/threads/:id/comments   { message, parent_id? } → the comment (signed in)
     //   POST /api/frame/comments/:commentId/votes       { value: 1|-1|0 } (signed in)
+    //   GET  /api/frame/comments/threads/:id/section-reactions   → { thread_id, sections: { id: { up, down, mine } } }
+    //   POST /api/frame/comments/threads/:id/section-reactions   { section_id, value: 1|-1|0 } (signed in)
+    //        12-16 (the owner: "add a like / rating feature … sdk/api enabled"): the feed's heart rates the item itself with
+    //        the section `item` of its thread (openvibe-shared 4.456.0); a blog's sections keep theirs.
     const THREAD_ID = /^cth_[A-Za-z0-9_-]{22}$/;
     const COMMENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
     const REF_PART = /^[a-z][a-z0-9-]{0,39}$/;
@@ -866,7 +870,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             return res.status(r.status).send(text.slice(0, 256 * 1024));
         } catch { return res.status(502).send('{"error":"Community did not answer","code":"comments.unavailable"}'); }
     };
-    router.options(['/comments/resolve', '/comments/threads/:id', '/comments/threads/:id/comments', '/comments/:commentId/votes'], (req, res) => {
+    router.options(['/comments/resolve', '/comments/threads/:id', '/comments/threads/:id/comments', '/comments/:commentId/votes', '/comments/threads/:id/section-reactions'], (req, res) => {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Max-Age': '600' });
         res.status(204).end();
     });
@@ -913,6 +917,21 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const out = { message: String(b.message || '').slice(0, 10000) };
         if (b.parent_id != null && COMMENT_ID.test(String(b.parent_id))) out.parent_id = b.parent_id;
         return commentsCall(req, res, 'POST', `/api/v1/comments/threads/${req.params.id}/comments`, out, { needAuth: true });
+    });
+    router.get('/comments/threads/:id/section-reactions', (req, res) => {
+        if (!THREAD_ID.test(req.params.id)) { res.set({ 'Access-Control-Allow-Origin': '*' }); return res.status(404).json({ error: 'No such thread', code: 'comments.not_found' }); }
+        return commentsCall(req, res, 'GET', `/api/v1/comments/threads/${req.params.id}/section-reactions`);
+    });
+    router.post('/comments/threads/:id/section-reactions', express.json({ limit: '1kb' }), (req, res) => {
+        if (!THREAD_ID.test(req.params.id)) { res.set({ 'Access-Control-Allow-Origin': '*' }); return res.status(404).json({ error: 'No such thread', code: 'comments.not_found' }); }
+        const b = req.body && typeof req.body === 'object' ? req.body : {};
+        const section = String(b.section_id || '');
+        if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(section)) {
+            res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+            return res.status(400).json({ error: 'section_id is a lowercase slug', code: 'comments.section_invalid' });
+        }
+        const value = [1, -1, 0].includes(Number(b.value)) ? Number(b.value) : 0;
+        return commentsCall(req, res, 'POST', `/api/v1/comments/threads/${req.params.id}/section-reactions`, { section_id: section, value }, { needAuth: true });
     });
     router.post('/comments/:commentId/votes', express.json({ limit: '1kb' }), (req, res) => {
         if (!COMMENT_ID.test(req.params.commentId)) { res.set({ 'Access-Control-Allow-Origin': '*' }); return res.status(404).json({ error: 'No such comment', code: 'comments.not_found' }); }

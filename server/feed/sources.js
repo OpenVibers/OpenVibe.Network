@@ -411,7 +411,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         // thumbnail' put no img"): a stream's picture is its live frame, true only while it is on (Live clears the file an
         // hour after the end; an audio-only or bot stream's frame is the avatar it draws). An ended stream's card keeps no
         // frame: its recording is a card of its own, with the recording's picture.
-        await db.prepare("UPDATE feed_items SET picture_url = NULL, updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND live_now = false AND picture_url LIKE '%/api/thumbnails/stream-%'").run();
+        // 12-16 (the owner, on such a card: "so it doesnt look empty, add earliest thumbnail available from that stream itself,
+        // have it update if empty at first"): its first frame, which Live keeps 30 days (/api/thumbnails/first-<id>.jpg: the
+        // first frame, else the frame now, else the recording's picture, else a 404 the card answers with the site's art and
+        // asks again). Never the streamer's face full width (the 12-12 rule).
+        await db.prepare(`UPDATE feed_items SET picture_url = ?::text || source_id || '.jpg', updated_at = now() WHERE source_service = 'live' AND source_type = 'stream'
+            AND live_now = false AND source_id ~ '^[0-9]{1,12}$' AND (picture_url IS NULL OR picture_url LIKE '%/api/thumbnails/stream-%')`).run(`${liveBase}/api/thumbnails/first-`);
         // The owner, same day, on an ended "went live" card: "live chat data + add chat replay". It opens /replay/<id> (Live's
         // way to the recording, where the chat replays beside it; the channel until Media has it), and carries the chat's
         // numbers from Network's own ended-stream analytics (creator_streams: messages, people who chatted).
@@ -491,6 +496,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 // recording once Media has a public one, else the channel; 11-20).
                 title: `${peak.toLocaleString('en-US')} ${peak === 1 ? 'person' : 'people'} watched ${label} live`,
                 text: clean(s.title, 220), url: `https://openvibe.live/replay/${Number(s.stream_id)}`,
+                // Its first frame (12-16), as an ended stream's card has.
+                picture_url: `https://openvibe.live/api/thumbnails/first-${Number(s.stream_id)}.jpg`,
                 site: 'live', site_name: 'Live', actor_subject: who, origin: 'user', occurred_at: ended,
                 counts: { watchers: peak } });
             if (r.created) created++;

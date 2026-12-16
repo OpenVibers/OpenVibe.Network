@@ -122,9 +122,10 @@ function fakeFetch(routes) {
     onAirNow = (await liveRows()).filter((r) => r.live_now === true);
     assert.deepStrictEqual(onAirNow.map((r) => [r.source_id, r.url]), [['10', 'https://live.test/@alex']], 'one stream left: the plain address');
     // 12-12 (the owner: "VOD or 'if no thumbnail' put no img"): the ended stream's card drops its live frame (for an
-    // audio-only or bot stream, the avatar it drew); the one still on air keeps its own.
+    // audio-only or bot stream, the avatar it drew); the one still on air keeps its own. 12-16 ("add earliest thumbnail
+    // available from that stream itself"): it takes the stream's first frame, which Live keeps.
     const pics = Object.fromEntries((await liveRows()).map((r) => [r.source_id, r.picture_url]));
-    assert.strictEqual(pics['9'], null, 'the ended stream keeps no frame');
+    assert.strictEqual(pics['9'], 'https://live.test/api/thumbnails/first-9.jpg', 'the ended stream shows its first frame, not a live one');
     assert.strictEqual(pics['10'], 'https://live.test/api/thumbnails/stream-10-1797051068440.jpg', 'the stream on air keeps its frame');
     // "live chat data + add chat replay": the ended card opens its replay (the recording, with the chat beside it) and
     // carries its chat's numbers once Network has the stream's analytics; the one on air still opens the channel.
@@ -155,6 +156,7 @@ function fakeFetch(routes) {
     assert.deepStrictEqual([watched.kind, watched.counts.watchers], ['stream', 312]);
     assert.match(watched.title, /^312 people watched .+ live$/, 'said as "watched X live", not "tonight"');
     assert.strictEqual(watched.url, 'https://openvibe.live/replay/4242', 'the stream is over: its replay');
+    assert.strictEqual(watched.picture_url, 'https://openvibe.live/api/thumbnails/first-4242.jpg', 'with its first frame');
     // New members by day, said as people say a day.
     await db.prepare(`INSERT INTO users (username, password_hash, created_at) VALUES ('newbie1', 'x', ?), ('newbie2', 'x', ?), ('newbie3', 'x', ?)`)
         .run(new Date(NOW).toISOString(), new Date(NOW - 86400000).toISOString(), new Date(NOW - 3 * 86400000).toISOString());
