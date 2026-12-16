@@ -11,6 +11,16 @@ assert.ok(ev.every((e) => e.how === 'impression' && e.seconds === 1 && e.session
 // A run's card (an hour of deals or jobs, 11-15): counted under feed:group:<run>, where the feed reads its views.
 const runs = viewsOf({ ids: ['g:deal:deals:2026-11-15T02', 'g:work:2026-11-14T23', 'g:deal:deals:2026-11-15T02', 'g:<b>'] });
 assert.deepStrictEqual(runs.map((e) => e.ref), [{ service: 'feed', kind: 'group', id: 'deal:deals:2026-11-15T02', site: 'feed' }, { service: 'feed', kind: 'group', id: 'work:2026-11-14T23', site: 'feed' }], 'a run is counted once, and a bad id is no id');
+// A picture or file card (12-16, Network #1435): recorded under Media's object ref, the ref the feed reads its counts
+// from, so what the feed showed adds to the number it shows; the site stays the card's own.
+const pics = viewsOf({ ids: ['f:pics:picture:pic_01M6SV8E153FM2T70WAF14TB4W', 'f:download:file:fil_01M6SV8E153FM2T70WAF14TB4W', 'f:live:clip:9'] });
+assert.deepStrictEqual(pics.map((e) => e.ref), [
+    { service: 'media', kind: 'object', id: 'pic_01M6SV8E153FM2T70WAF14TB4W', site: 'pics' },
+    { service: 'media', kind: 'object', id: 'fil_01M6SV8E153FM2T70WAF14TB4W', site: 'download' },
+    { service: 'live', kind: 'clip', id: '9', site: 'live' },
+]);
+const counts = require('../server/views/counts');
+assert.deepStrictEqual(counts.refOf({ source_service: 'pics', source_type: 'picture', source_id: 'pic_01M6SV8E153FM2T70WAF14TB4W' }), { service: 'media', kind: 'object', id: 'pic_01M6SV8E153FM2T70WAF14TB4W' }, 'and read from the same ref');
 const api = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'feed', 'api.js'), 'utf8');
 assert.match(api, /ref: \{ service: 'feed', kind: 'group', id: c\.id\.slice\(2\) \}/, 'the feed reads a run card\'s views where the beacon counts them');
 assert.strictEqual(viewsOf({ ids: [] }), null);
