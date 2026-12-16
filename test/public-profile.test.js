@@ -106,7 +106,7 @@ const INSTANCES = [
         // A public profile.
         let r = await get('/@Ana');
         assert.strictEqual(r.status, 200);
-        assert.ok(r.text.includes('<h1><img class="pf-name-badge" src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=96&amp;fmt=webp" alt="" title="OG Viewer" width="32" height="32"><span class="ov-fx name-fx-rainbow" title="Rainbow">Ana</span></h1>') && r.text.includes('@Ana'), 'her community badge, then her name in its effect');
+        assert.ok(r.text.includes('<h1><img class="pf-name-badge" src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=96&amp;fmt=webp" alt="" title="OG Viewer" width="32" height="32"><span class="ov-fx name-fx-rainbow" title="Rainbow" data-ov-subject="' + A + '">Ana</span></h1>') && r.text.includes('@Ana'), 'her community badge, then her name in its effect');
         // 12-15 (the owner: "Broken icons"): item pictures are Media's WebP, never the stored SVG (120 name xmlns twice).
         assert.ok(r.text.includes('src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=160&amp;fmt=webp"'), 'an item\'s picture is Media\'s WebP');
         assert.ok(!/openvibe\.media\/o\/med_[0-9A-Z]{26}"/.test(r.text), 'no picture asks for a drawing\'s own SVG');

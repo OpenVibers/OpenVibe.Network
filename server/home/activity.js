@@ -58,6 +58,7 @@ function liveStreams(body) {
     return liveRows(body)
         .map((s) => ({
             name: '@' + clip(s.username, 39),
+            username: clip(s.username, 40),
             title: clip(s.ai_title || s.title || `${s.username} is live`, 90),
             url: `${PUBLIC.live}/@${encodeURIComponent(s.username)}`,
             thumb: abs(PUBLIC.live, s.thumbnail_url),
@@ -96,6 +97,7 @@ function recordings(body) {
             url: `${PUBLIC.video}/v/${encodeURIComponent(v.id)}`,
             thumb: onHost(v.thumbnail_url, 'openvibe.media'),
             channel: clip(v.display_name || v.username, 40),
+            username: clip(v.username, 40),
             length: runtime(v.duration_seconds ?? v.duration),
             seconds: Math.round(Number(v.duration_seconds ?? v.duration) || 0),
             avatar: onHost(v.avatar_url, 'openvibe.media'),
@@ -125,6 +127,7 @@ function publicPastes(body) {
                 summary,
                 shot: shot ? onHost(p.screenshot_url, 'openvibe.media') : null,
                 by: clip(p.display_name || p.username || '', 40),
+                username: clip(p.username || '', 40),
                 avatar: onHost(p.avatar_url, 'openvibe.media'),
                 views: Math.max(0, Number(p.views ?? p.unique_views) || 0),
                 likes: Math.max(0, Number(p.likes) || 0),

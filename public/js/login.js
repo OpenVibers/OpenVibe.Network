@@ -169,6 +169,7 @@ function saveAccount(user, token) {
         id: user.id,
         username: user.username,
         display_name: user.display_name || user.username,
+        subject_id: user.subject_id || null,
         avatar_url: user.avatar_url || null,
         email: user.email || null,
         token,
@@ -361,11 +362,14 @@ function renderChooser() {
         // every saved account to "Use another account"). Its click bubbles to the row, which signs in; Remove is its own
         // button beside it, shown while the row has focus as well as on hover.
         const shown = escapeHtml(account.display_name || account.username);
+        const acctSubject = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(account.subject_id || '')) ? account.subject_id : '';
+        const acctUser = /^[A-Za-z0-9_.-]{1,40}$/.test(String(account.username || '')) ? account.username : '';
+        const acctMark = acctSubject ? ` data-ov-subject="${acctSubject}"` : acctUser ? ` data-ov-user="${escapeHtml(acctUser)}"` : '';
         item.innerHTML = `
             <button type="button" class="account-pick" aria-label="Continue as ${shown} (${escapeHtml(account.username)})">
                 <span class="avatar">${avatarContent}</span>
                 <span class="info">
-                    <span class="name">${shown}</span>
+                    <span class="name"${acctMark}>${shown}</span>
                     <span class="detail">${escapeHtml(account.username)}${account.email ? ' · ' + escapeHtml(account.email) : ''}</span>
                 </span>
                 <span class="arrow" aria-hidden="true"><i data-ov-icon="arrow-right"></i></span>

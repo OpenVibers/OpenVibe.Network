@@ -206,6 +206,18 @@ function showAccountLoadError(err) {
     }
 }
 
+const ovSubjectRe = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const ovUsernameRe = /^[A-Za-z0-9_.-]{1,40}$/;
+function markName(el, p) {
+    if (!el || !p || p.is_anon) return;
+    const subject = String(p.subject_id || p.subject || '');
+    const username = String(p.username || '');
+    el.removeAttribute('data-ov-subject');
+    el.removeAttribute('data-ov-user');
+    if (ovSubjectRe.test(subject)) el.setAttribute('data-ov-subject', subject);
+    else if (ovUsernameRe.test(username)) el.setAttribute('data-ov-user', username);
+}
+
 function renderHeader(user) {
     const avatar = document.getElementById('user-avatar');
     const fallback = avatarPlaceholder(user, 96);
@@ -213,6 +225,7 @@ function renderHeader(user) {
     avatar.onerror = () => { avatar.src = fallback; };
     const nameEl = document.getElementById('user-name');
     nameEl.textContent = user.display_name || user.username;
+    markName(nameEl, user);
     // The longest word, so a long name shrinks to fit its line instead of breaking mid-word (my.css).
     nameEl.style.setProperty('--me-len', String(Math.max(1, ...String(nameEl.textContent).split(/\s+/).map((w) => w.length))));
     document.getElementById('user-subtitle').textContent = user.is_anon
@@ -497,11 +510,15 @@ function loadAccounts() {
     const accounts = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
     const activeId = localStorage.getItem('openvibe_active_account');
     const list = document.getElementById('account-list');
-    list.innerHTML = accounts.map(a => `
+    list.innerHTML = accounts.map(a => {
+        const subject = String(a.subject_id || a.subject || '');
+        const username = String(a.username || '');
+        const mark = a.is_anon ? '' : ovSubjectRe.test(subject) ? ` data-ov-subject="${subject}"` : ovUsernameRe.test(username) ? ` data-ov-user="${username}"` : '';
+        return `
         <div class="account-item ${String(a.id) === String(activeId) ? 'active' : ''}">
             <img src="${avatarSrc(a, 64)}" alt="${a.display_name || a.username}" onerror="this.onerror=null;this.src='${avatarPlaceholder({ display_name: a.display_name, username: a.username, profile_color: a.profile_color }, 64)}'">
             <div>
-                <div class="name">${a.display_name || a.username}${a.is_anon ? ' <i class="fa-solid fa-user-secret" style="font-size:12px"></i>' : ''}</div>
+                <div class="name"${mark}>${a.display_name || a.username}${a.is_anon ? ' <i class="fa-solid fa-user-secret" style="font-size:12px"></i>' : ''}</div>
                 <div class="meta">${a.is_anon ? 'Anonymous #' + (a.anon_number || '?') : '@' + a.username}</div>
             </div>
             <div class="actions">
@@ -509,7 +526,8 @@ function loadAccounts() {
                 ${String(a.id) !== String(activeId) ? `<button class="btn btn-danger" onclick="removeAccount('${a.id}')"><i class="fa-solid fa-xmark"></i></button>` : ''}
             </div>
         </div>
-    `).join('');
+    `;
+    }).join('');
 }
 
 // ── Your data (ADR-033): the export job (each service adds its part; ready within 30 minutes, kept 7 days) and

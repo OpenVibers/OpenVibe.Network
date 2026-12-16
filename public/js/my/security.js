@@ -384,6 +384,10 @@ async function loadBlocks() {
             const row = document.createElement('div'); row.className = 'module-row';
             const main = document.createElement('div'); main.className = 'module-row-main';
             const title = document.createElement('strong'); title.textContent = b.display_name || b.username || 'Deleted account';
+            const bSubject = String(b.subject || b.subject_id || '');
+            const bUsername = String(b.username || '');
+            if (/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(bSubject)) title.setAttribute('data-ov-subject', bSubject);
+            else if (/^[A-Za-z0-9_.-]{1,40}$/.test(bUsername)) title.setAttribute('data-ov-user', bUsername);
             const info = document.createElement('small');
             info.textContent = `${b.username ? '@' + b.username + ' · ' : ''}blocked ${b.blocked_at ? new Date(b.blocked_at).toLocaleDateString() : 'recently'}`;
             main.append(title, info);
