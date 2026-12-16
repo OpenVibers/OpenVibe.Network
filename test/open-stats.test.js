@@ -181,6 +181,13 @@ const { createOpenStats, render } = require('../server/stats/open');
         assert.ok(!/\.os-site-meta div:nth-child\([^)]*\)\{display:none\}/.test(src), 'no figure is hidden on a phone');
         assert.ok(src.includes('<dt>Fast (p95)</dt>') && src.includes('<dt>Errors</dt>'), 'both figures are drawn');
     }
+    {
+        // The up and down pills take the theme's readable status text (12-16, Network notes 1067, 1083, 1206: the fixed
+        // green read 2.01:1 on Gruvbox Light and 2.28:1 on Bright).
+        const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'stats', 'open.js'), 'utf8');
+        assert.ok(src.includes('.os-pill.is-up{color:var(--success-text,var(--up))'), 'up: the theme success text');
+        assert.ok(src.includes('.os-pill.is-down{color:var(--error-text,var(--down))'), 'down: the theme error text');
+    }
     console.log('open stats: all checks passed');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
