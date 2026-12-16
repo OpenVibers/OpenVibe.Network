@@ -26,6 +26,8 @@ const THREAD = 'cth_AbCdEfGhIjKlMnOpQrStUv';
             if (u.pathname === `/api/v1/comments/threads/${THREAD}` && req.method === 'GET') return json(200, { thread: { id: THREAD, count: 2 }, comments: [{ id: 'c1', message: 'First' }], next: null });
             if (u.pathname === `/api/v1/comments/threads/${THREAD}/comments` && req.method === 'POST') return json(201, { id: 'c2', message: JSON.parse(body).message });
             if (u.pathname === '/api/v1/comments/c1/votes' && req.method === 'POST') return json(200, { score: 1 });
+            if (u.pathname === `/api/v1/comments/threads/${THREAD}/section-reactions` && req.method === 'POST') return json(200, { section_id: 'item', value: 1, upvotes: 3, downvotes: 0 });
+            if (u.pathname === `/api/v1/comments/threads/${THREAD}/section-reactions` && req.method === 'GET') return json(200, { thread_id: THREAD, sections: { item: { up: 3, down: 0, mine: 1 } } });
             return json(404, { error: 'no route' });
         });
     });
@@ -64,10 +66,26 @@ const THREAD = 'cth_AbCdEfGhIjKlMnOpQrStUv';
         assert.deepStrictEqual([asked.at(-1).auth, asked.at(-1).cookie], [TOKEN, ''], 'the Bearer, never a cookie');
         ({ r } = await call('POST', '/c1/votes', { value: 1 }, { Authorization: TOKEN }));
         assert.strictEqual(r.status, 200); assert.deepStrictEqual(asked.at(-1).body, { value: 1 });
+        // 12-16 (the feed's heart, openvibe-shared 4.456.0): the item's rating is its thread's section `item`, the person's own.
+        const reactions = `/threads/${THREAD}/section-reactions`;
+        const beforeR = asked.length;
+        assert.strictEqual((await call('POST', reactions, { section_id: 'item', value: 1 })).r.status, 401, 'signed out cannot like');
+        assert.strictEqual((await call('POST', reactions, { section_id: 'Item/../x', value: 1 }, { Authorization: TOKEN })).r.status, 400, 'a section id is a slug');
+        assert.strictEqual((await call('POST', '/threads/nope/section-reactions', { section_id: 'item', value: 1 }, { Authorization: TOKEN })).r.status, 404);
+        assert.strictEqual(asked.length, beforeR, 'refused ones never reach Community');
+        ({ r, d } = await call('POST', reactions, { section_id: 'item', value: 1, extra: 'x' }, { Authorization: TOKEN }));
+        assert.strictEqual(r.status, 200); assert.strictEqual(d.upvotes, 3);
+        assert.deepStrictEqual([asked.at(-1).body, asked.at(-1).auth], [{ section_id: 'item', value: 1 }, TOKEN], 'only the section and the value, as the person');
+        ({ r } = await call('POST', reactions, { section_id: 'item', value: 7 }, { Authorization: TOKEN }));
+        assert.deepStrictEqual(asked.at(-1).body, { section_id: 'item', value: 0 }, 'anything but 1, -1 or 0 is a take-back');
+        ({ r, d } = await call('GET', reactions));
+        assert.strictEqual(r.status, 200); assert.deepStrictEqual(d.sections.item, { up: 3, down: 0, mine: 1 });
+        const preR = await fetch(`${base}${reactions}`, { method: 'OPTIONS' });
+        assert.strictEqual(preR.status, 204, 'the browser may ask first');
         // The browser may ask first.
         const pre = await fetch(`${base}/threads/${THREAD}/comments`, { method: 'OPTIONS' });
         assert.strictEqual(pre.status, 204); assert.match(pre.headers.get('access-control-allow-headers'), /Authorization/);
-        console.log('frame-comments: resolve and read signed out, reply and vote with the person\'s Bearer only, ids checked, queries narrowed');
+        console.log('frame-comments: resolve and read signed out, reply, vote and rate with the person\'s Bearer only, ids checked, queries narrowed');
     } finally {
         server.close(); svc.stop(); community.close();
     }
