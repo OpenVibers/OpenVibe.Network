@@ -30,8 +30,8 @@ async function loadUsers() {
                 </tr></thead>
                 <tbody>${users.map(u => `
                     <tr>
-                        <td data-label="Username"><strong>${esc(u.username)}</strong></td>
-                        <td data-label="Display name">${esc(u.display_name || '-')}</td>
+                        <td data-label="Username"><strong data-ov-user="${esc(u.username)}">${esc(u.username)}</strong></td>
+                        <td data-label="Display name"${u.username ? ` data-ov-user="${esc(u.username)}"` : ''}>${esc(u.display_name || '-')}</td>
                         <td data-label="Email" style="font-size:11px">${esc(u.email || '-')}</td>
                         <td data-label="Access role"><span class="badge badge-${u.role}">${esc({user:'Member access',streamer:'Streamer access',global_mod:'Network moderator access',admin:'Administrator access'}[u.role] || adminWords(u.role))}</span>${u.is_test ? '<span class="badge badge-test" title="A test account: it is hidden from public lists and never reaches a public feed">Test account</span>' : ''}</td>
                         <td data-label="Created" style="font-size:11px">${u.created_at ? new Date(u.created_at).toLocaleDateString() : '-'}</td>

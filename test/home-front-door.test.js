@@ -57,6 +57,8 @@ const recs = activity.recordings({ vods: [
 ] });
 assert.deepStrictEqual(recs.map((r) => r.url), ['https://openvibe.video/v/9', 'https://openvibe.video/v/5'], 'ten minutes or more, public, one per channel');
 assert.strictEqual(recs[0].length, '1h 6m');
+assert.strictEqual(recs[0].username, 'gus', 'recordings keep the channel username for the name mark');
+assert.strictEqual(live[1].username, 'alice', 'live keeps its username');
 assert.strictEqual(recs[1].thumb, null, 'a thumbnail only from openvibe.media');
 assert.strictEqual(activity.runtime(1805), '30 min');
 // A remote job's place: "Remote · Berlin", but never "Remote · remote" (11-07).
@@ -159,6 +161,7 @@ assert.ok(html.includes('LIVE · 1.5k') && html.includes('Al&lt;b&gt;ice') && ht
 assert.ok(html.includes('data-fallback="https://openvibe.media/a"'), 'a broken thumbnail falls back to the avatar');
 assert.ok(html.includes('href="https://openvibe.community/p/one"') && html.includes('href="https://openvibe.blog/@a/b"'));
 assert.ok(html.includes('href="https://openvibe.video/v/9"') && html.includes('<code class="now-code">FALL10</code>') && html.includes('Remote · Berlin · via Arbeitnow'), 'recordings, codes and jobs render');
+assert.ok(html.includes('<span data-ov-user="gus">gus</span>'), 'a recording\'s channel name carries its username');
 // A Media object is asked for the width drawn (a 36 px face: 96; a 320 px card picture: 640), keeps the full-size
 // address and retries it once before the existing fallback. Other picture hosts are used unchanged.
 {

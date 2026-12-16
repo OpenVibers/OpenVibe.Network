@@ -16,6 +16,8 @@ const shell = require('openvibe-shared/shell');
 const store = require('./store');
 const { describeItems, itemView, transferView, MAX_DETAILS } = require('./routes');
 const { sessionToken, verifySession } = require('../auth/session');
+const { nameAttr } = require('../identity/name-mark');
+const esc = require('openvibe-shared/seo').esc;
 
 /**
  * The page's own rules, and only for a phone.
@@ -46,6 +48,13 @@ function fallbackName(item) {
 /** "@goosely" for a person. */
 function labelOf(person) {
     return person && person.username ? '@' + person.username : 'Someone';
+}
+
+/** "@name" marked with the person's subject or username for items.js. */
+function markedLabel(person) {
+    const label = esc(labelOf(person));
+    const attr = nameAttr(person);
+    return attr ? `<span${attr}>${label}</span>` : label;
 }
 
 /** The name a person's picture is drawn from. */
@@ -90,16 +99,18 @@ async function renderPage(ctx, user) {
             t.decline_url ? kit.button({ href: t.decline_url, label: 'Decline', kind: 'quiet', small: true }) : '',
         ].filter(Boolean).join('');
         const site = t.site ? (t.site.full_name || t.site.name) : '';
+        const subHtml = [markedLabel(t.from) + ' wants to give you this', esc(site), esc(when.text)].filter(Boolean).join(' \u00b7 ');
         return kit.row({
             mark: kit.mark({ name: nameOf(t.from), src: t.from ? t.from.avatar_url : null, size: 36 }),
             title: t.title || fallbackName(t),
-            sub: [labelOf(t.from) + ' wants to give you this', site, when.text].filter(Boolean).join(' \u00b7 '),
+            subHtml,
             trail,
         });
     });
 
     const itemRows = items.map((i) => {
         const when = kit.when(i.shared_at);
+        const site = i.site ? (i.site.full_name || i.site.name) : '';
         return kit.row({
             href: i.url || null,
             mark: kit.mark({ name: nameOf(i.owner), src: i.owner ? i.owner.avatar_url : null, size: 36 }),
@@ -107,7 +118,7 @@ async function renderPage(ctx, user) {
             badge: kit.badge(i.role === 'editor' ? 'Can edit' : 'Can view', i.role === 'editor' ? 'accent' : ''),
             meta: when.text,
             metaIso: when.iso,
-            sub: 'shared by ' + labelOf(i.owner) + ' \u00b7 ' + (i.site ? (i.site.full_name || i.site.name) : ''),
+            subHtml: 'shared by ' + markedLabel(i.owner) + (site ? ' \u00b7 ' + esc(site) : ''),
         });
     });
 
