@@ -36,6 +36,8 @@ const REAL_TIMEOUT_MS = 1500;
 // A creator's own profile feed can be every card: read at most 12 own refs per answer, 4 Media calls at a time.
 const REAL_REF_LIMIT = 12;
 const REAL_CONCURRENCY = 4;
+const MEDIA_OBJECT_SERVICES = new Set(['pics', 'media-hub', 'media', 'download', 'video']);
+const MEDIA_OBJECT_KINDS = new Set(['picture', 'pic', 'image', 'photo', 'file']);
 const cache = new Map();
 const likesCache = new Map();
 
@@ -49,6 +51,9 @@ function refOf(item) {
     const kind = String(ref.kind || ref.type || '');
     const id = ref.id == null ? '' : String(ref.id);
     if (!/^[a-z][a-z0-9-]{1,39}$/.test(service) || !/^[a-z][a-z0-9_]{1,39}$/.test(kind) || !id) return null;
+    // Media pictures and files are Media's object store (views plan step 5): a picture or file card's view ref is
+    // media:object:<id>, whatever site's card names it (Pics, Video's uploads, Download). Their counts are under that ref.
+    if (MEDIA_OBJECT_SERVICES.has(service) && MEDIA_OBJECT_KINDS.has(kind)) return { service: 'media', kind: 'object', id };
     return { service, kind, id };
 }
 
