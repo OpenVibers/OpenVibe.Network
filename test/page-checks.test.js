@@ -30,7 +30,8 @@ assert.ok(ratio(token('accent-dark'), '#ffffff') >= 4.5, 'the active tab reads a
 
 const updates = fs.readFileSync(path.join(__dirname, '..', 'server', 'updates', 'routes.js'), 'utf8');
 assert.match(updates, /\.up-sites a\[aria-current\]\{background:var\(--accent-strong,#1d4ed8\);border-color:var\(--accent-strong,#1d4ed8\);color:var\(--on-accent-strong,#fff\)\}/);
-assert.match(updates, /@media \(pointer:coarse\)\{[\s\S]*?\.ov-shipped-bar\{row-gap:22px\}[\s\S]*?\.ov-shipped-bar \.ov-shipped-chip::after\{content:'';position:absolute;left:0;right:0;top:-11px;bottom:-11px\}/);
+assert.match(updates, /@media \(pointer:coarse\)\{[\s\S]*?\[data-ov-shipped\] \.ov-shipped-bar\{row-gap:24px\}[\s\S]*?\[data-ov-shipped\] \.ov-shipped-bar \.ov-shipped-chip::after\{content:'';position:absolute;left:0;right:0;top:-11px;bottom:-11px\}/);
+assert.match(updates, /\[data-ov-shipped\] \.ov-shipped-kinds\{margin-top:24px\}/, 'the second filter row is spaced clear of the first bar');
 
 const home = require('../server/home/render').render().html;
 // The heading's words (since openvibe-shared 4.160.0 an icon tile sits before them: <span class="sc-h-ic">…</span><span>words</span>).
