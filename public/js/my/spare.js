@@ -85,9 +85,13 @@ async function loadSpare() {
     box.replaceChildren(...[
         spEl('div', 'sp-head', [
             spEl('h4', '', ['Spare usage']),
-            spEl('label', 'sp-switch', [sw, spEl('span', '', ['Use it on my list'])], { for: 'sp-enabled' }),
+            spEl('label', 'sp-switch', [sw, spEl('span', '', ['Use idle agent capacity for my tasks'])], { for: 'sp-enabled' }),
         ]),
-        spEl('p', 'muted', [`Your plans reset on their own clock, and what is left is lost. With this on, an agent that resets within ${v.settings.reset_within_hours} h with ${v.settings.min_left_pct}% or more left, and is not busy, works through your list (${queued} waiting).`], { id: 'sp-lede' }),
+        spEl('p', 'muted', [`With this on, an idle coding agent with spare capacity works through your list (${queued} waiting) before its plan resets.`], { id: 'sp-lede' }),
+        spEl('details', 'sp-reset', [
+            spEl('summary', '', ['When an agent picks it up']),
+            spEl('p', 'muted', [`An agent that resets within ${v.settings.reset_within_hours} h with ${v.settings.min_left_pct}% or more left, and is not busy, starts the list.`]),
+        ]),
         v.agents.length ? spEl('ul', 'sp-agents', v.agents.map(spMeter), { role: 'list' }) : spEl('p', 'muted', ['No coding agent has reported yet: turn on “Run my coding tasks” on a machine above.']),
         v.tasks.length ? list : null,
         add,
