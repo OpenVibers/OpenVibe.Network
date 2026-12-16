@@ -466,7 +466,7 @@ function body(catalog, act) {
     // Media, Homes and Bench are merged sections and have no tile. /sites has the long descriptions.
     const groups = GROUPS.map((g) => ({
         name: g.name,
-        items: OPEN.filter((site) => groupOf(site.id) === g.id).map((site) => ({ icon: `ov:${site.icon}`, name: site.name, text: `${siteName(site)}: ${site.tagline || site.what}`, href: `https://${site.host}/` })),
+        items: OPEN.filter((site) => groupOf(site.id) === g.id).map((site) => ({ icon: `ov:${site.icon}`, name: siteName(site), text: `${siteName(site)}: ${site.tagline || site.what}`, href: `https://${site.host}/` })),
     })).filter((g) => g.items.length);
     const sites = showcase.apps({
         id: 'network', title: sitesHeading(),
