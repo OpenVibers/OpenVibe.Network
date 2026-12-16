@@ -311,3 +311,5 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 .provider-list.is-marks .provider-btn span{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .provider-list.is-marks .provider-btn:hover{transform:translateY(-1px)}
 .provider-list.is-marks .provider-btn i{width:21px;height:21px;font-size:21px}
+
+.login-purpose { margin: 6px auto 0; max-width: 34em; font-size: .95rem; line-height: 1.4; color: var(--text-secondary, #cbd5e1); }

@@ -79,7 +79,7 @@ for (const h of ['connect.openvibe.link', 'connect.openvibe.website']) byHost.se
 
 /** A site's full name: its own when it is a brand already (OpenRestream), otherwise OpenVibe.<name> (OpenVibe.Live).
  *  "OpenVibe.OpenRestream" read wrong on the home page's cards (the owner, 2026-10-28). */
-const fullName = (s) => (/^Open[A-Z]/.test(String(s && s.name)) ? s.name : `OpenVibe.${s && s.name}`);
+const fullName = (s) => (s && s.name === 'OpenRestream' ? 'OpenRe.Stream' : (/^Open[A-Z]/.test(String(s && s.name)) ? s.name : `OpenVibe.${s && s.name}`));
 
 // The launcher (openvibe-shared navbar) lists every open site under one of these groups, most used first within
 // each. A site missing here lands in the last group, so a new manifest is never left out of the menu.

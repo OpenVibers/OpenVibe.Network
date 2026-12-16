@@ -25,6 +25,26 @@ function reauthUsername(accounts) {
 // a crafted link could otherwise claim to be any app. Until it answers, show nothing.
 let clientName = '';
 let clientHost = '';
+const PURPOSE_BY_CLIENT = {
+    directory: 'manage your Directory listing',
+    mail: 'open your inbox',
+    exchange: 'create an Exchange API key',
+    finance: 'see this month and what-if',
+    wallet: 'see your Wallet',
+};
+function showLoginPurpose() {
+    const el = document.getElementById('login-purpose');
+    if (!el) return;
+    const id = params.get('client_id');
+    const returnPath = params.get('return') || '';
+    const walletReturn = /^\/?wallet(?:[/?#]|$)/.test(returnPath);
+    const purpose = PURPOSE_BY_CLIENT[id] || '';
+    const site = clientName || (walletReturn ? 'your Wallet' : '');
+    if (!site && !purpose) return;
+    el.textContent = site ? `Sign in to ${site}${purpose ? ` to ${purpose}` : ''}.` : `Sign in to OpenVibe to ${purpose}.`;
+    el.hidden = false;
+}
+showLoginPurpose();
 if (isOAuth) {
     fetch(`${API_BASE}/oauth/client-info?${new URLSearchParams({ client_id: params.get('client_id'), redirect_uri: params.get('redirect_uri'),
         code_challenge: params.get('code_challenge') || '', code_challenge_method: params.get('code_challenge_method') || '',
@@ -34,6 +54,7 @@ if (isOAuth) {
             if (!info || !info.name) return;
             clientName = info.third_party ? `${info.name} (third-party app)` : info.name;
             clientHost = info.third_party ? info.redirect_host || '' : '';
+            showLoginPurpose();
             renderChooserSubtitle();
             renderConsent(info);
             maybeContinue(info);
