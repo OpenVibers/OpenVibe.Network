@@ -569,8 +569,8 @@ const CSS = `
 .os-tile-s{font-size:.82rem;color:var(--text-secondary);display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .os-tile .os-spark{position:absolute;right:12px;bottom:12px;width:44%;height:34px;opacity:.9}
 .os-pill{display:inline-flex;align-items:center;gap:3px;padding:1px 8px;border-radius:999px;font-size:.74rem;font-weight:800;white-space:nowrap}
-.os-pill.is-up{color:var(--up);background:color-mix(in srgb,var(--up) 14%,transparent)}
-.os-pill.is-down{color:var(--down);background:color-mix(in srgb,var(--down) 14%,transparent)}
+.os-pill.is-up{color:var(--success-text,var(--up));background:color-mix(in srgb,var(--up) 14%,transparent)}
+.os-pill.is-down{color:var(--error-text,var(--down));background:color-mix(in srgb,var(--down) 14%,transparent)}
 .os-pill.is-flat{color:var(--text-muted);background:color-mix(in srgb,var(--text-muted) 14%,transparent)}
 .os-spark{display:block;width:100%;height:32px;color:var(--accent);overflow:visible}
 .os-spark polyline{fill:none;stroke:currentColor;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
