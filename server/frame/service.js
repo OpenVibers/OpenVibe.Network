@@ -777,7 +777,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         // Batched, and the edge cache below keeps the result.
         let items = d && Array.isArray(d.items) ? d.items : [];
         if (path === '/api/v1/feed' && items.length) {
-            try { items = await require('../views/counts').attachCounts(items, { auth }); } catch { /* a card without a count */ }
+            const who = auth ? await personOf(req).catch(() => null) : null;
+            const viewerSubject = who && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(who.subject_id || '')) ? String(who.subject_id) : null;
+            try { items = await require('../views/counts').attachCounts(items, { auth, viewerSubject, selfToken }); } catch { /* a card without a count */ }
         }
         const body = JSON.stringify(path === '/api/v1/feed/examples'
             ? (d && Array.isArray(d.examples) ? d : { examples: [] })

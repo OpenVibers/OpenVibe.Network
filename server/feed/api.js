@@ -93,7 +93,8 @@ async function actorsFor(db, rows) {
     }]));
 }
 
-function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true } = {}) {
+function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true } = {}) {
+    const mediaSelfToken = typeof selfToken === 'function' ? selfToken : (privateKey && issuer ? require('../identity/self-token').createSelfTokens({ privateKey, issuer }) : null);
     const sources = createFeedSources({ db, config, fetchImpl, now, log, presence });
     const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now });
     // The name effect a person wears (actor.fx): asked of OpenVibe.Inventory by the feed's own server,
@@ -181,7 +182,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
                 ref: { service: read.rows[i].source_service, kind: read.rows[i].source_type, id: String(read.rows[i].source_id),
                     ...(read.rows[i].actor_subject ? { creator: String(read.rows[i].actor_subject) } : {}) },
             }));
-            await require('../views/counts').attachCounts(held, { auth });
+            await require('../views/counts').attachCounts(held, { auth, viewerSubject: auth && viewer ? viewer.subject : null, selfToken: mediaSelfToken });
             held.forEach((h, i) => {
                 cards[i].counts = h.counts;
                 if (h.liked === true) cards[i].liked = true;
