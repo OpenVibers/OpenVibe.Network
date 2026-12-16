@@ -38,7 +38,7 @@ const { siteNameForHost } = require('../server/auth/oauth-routes');
 assert.strictEqual(siteNameForHost('openvibe.video'), 'OpenVibe.Video', 'not "OpenVibe.Download" (the media-hub client)');
 assert.strictEqual(siteNameForHost('openvibe.pics'), 'OpenVibe.Pics');
 assert.strictEqual(siteNameForHost('openvibe.download'), 'OpenVibe.Download');
-assert.strictEqual(siteNameForHost('openre.stream'), 'OpenRestream');
+assert.strictEqual(siteNameForHost('openre.stream'), 'OpenRe.Stream');
 assert.strictEqual(siteNameForHost('example.com'), null);
 assert.strictEqual(require('../server/auth/fedcm').rpOrigin ? require('../server/auth/fedcm').rpOrigin('https://openvibe.video') : 'https://openvibe.video', 'https://openvibe.video', 'FedCM trusts the same sites');
 assert.ok(renderCheck('https://openvibe.tools', { signedIn: true, username: 'a"b' }).includes('"username":"a\\"b"'), 'payload is JSON-escaped');
