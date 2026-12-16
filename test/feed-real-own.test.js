@@ -139,6 +139,34 @@ const { signToken } = require('../server/auth/routes');
         assert.ok(!('real' in cardOf(res.body, 'f:wiki:page:b1').counts));
         assert.strictEqual(res.headers.get('cache-control'), 'public, max-age=30');
 
+        // A profile feed that is all the creator's own cards (20): only the first 12 refs are read with real=1, in
+        // feed order, and never more than 4 Media calls are in flight at once; the rest keep public counts only.
+        counts._cache.clear();
+        counts._likesCache.clear();
+        const ownItems = Array.from({ length: 20 }, (_, i) => ({ ref: { service: 'media', kind: 'vod', id: `own${i + 1}`, creator: A }, counts: { views: 1 } }));
+        let active = 0;
+        let maxActive = 0;
+        const realFetches = [];
+        const slowFetch = async (url) => {
+            const u = new URL(String(url));
+            if (u.pathname === '/api/v1/views/counts' && u.searchParams.get('real') === '1') {
+                realFetches.push(u.searchParams.get('id'));
+                active++;
+                if (active > maxActive) maxActive = active;
+                await new Promise((resolve) => setTimeout(resolve, 15));
+                active--;
+                return { ok: true, status: 200, json: async () => ({ counts: { views: 1, real: { people: 2, watched: 1, by_site: [] } } }) };
+            }
+            if (u.pathname === '/api/v1/comments/reactions') return { ok: true, status: 200, json: async () => ({ counts: {} }) };
+            const refs = JSON.parse(u.searchParams.get('refs') || '[]');
+            return { ok: true, status: 200, json: async () => ({ counts: Object.fromEntries(refs.map((r) => [`${r.service}:${r.kind}:${r.id}`, { views: 1 }])) }) };
+        };
+        const attached = await counts.attachCounts(ownItems, { auth: 'Bearer person_token_123456', viewerSubject: A, selfToken: () => SVC, fetchImpl: slowFetch });
+        assert.deepStrictEqual(realFetches, ownItems.slice(0, 12).map((it) => it.ref.id), 'only the first 12 own refs are read with real=1, in feed order');
+        assert.ok(maxActive <= 4, `never more than 4 Media calls in flight (was ${maxActive})`);
+        assert.ok(attached.slice(0, 12).every((it) => it.counts.real && it.counts.real.people === 2), 'the first 12 carry real');
+        assert.ok(attached.slice(12).every((it) => !('real' in it.counts)), 'the rest keep public counts only');
+
         // The Frame relay path passes the verified viewer's subject and selfToken, and is private, no-store for Bearer.
         const frame = fs.readFileSync(path.join(__dirname, '..', 'server/frame/service.js'), 'utf8');
         assert.ok(frame.includes('attachCounts(items, { auth, viewerSubject, selfToken })'), 'relay passes viewerSubject and selfToken');

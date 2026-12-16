@@ -33,6 +33,9 @@ const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MEDIA_AUDIENCE = 'openvibe.media';
 const MEDIA_CAPABILITY = 'media.object.read';
 const REAL_TIMEOUT_MS = 1500;
+// A creator's own profile feed can be every card: read at most 12 own refs per answer, 4 Media calls at a time.
+const REAL_REF_LIMIT = 12;
+const REAL_CONCURRENCY = 4;
 const cache = new Map();
 const likesCache = new Map();
 
@@ -144,8 +147,10 @@ function creatorOf(item) {
  */
 async function fetchRealCounts(refs, { fetchImpl = globalThis.fetch, token = '', timeoutMs = REAL_TIMEOUT_MS } = {}) {
     if (!token || !refs.length) return null;
+    const list = refs.slice(0, REAL_REF_LIMIT);
     const out = {};
-    await Promise.all(refs.map(async (ref) => {
+    let next = 0;
+    const one = async (ref) => {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
@@ -163,7 +168,14 @@ async function fetchRealCounts(refs, { fetchImpl = globalThis.fetch, token = '',
             const real = body && body.counts && body.counts.real && typeof body.counts.real === 'object' ? body.counts.real : null;
             if (real) out[`${ref.service}:${ref.kind}:${ref.id}`] = real;
         } catch { /* this card keeps its public counts */ } finally { clearTimeout(timer); }
-    }));
+    };
+    const worker = async () => {
+        while (next < list.length) {
+            const ref = list[next++];
+            await one(ref);
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(REAL_CONCURRENCY, list.length) }, () => worker()));
     return Object.keys(out).length ? out : null;
 }
 
@@ -202,7 +214,7 @@ async function attachCounts(items, opts = {}) {
             if (ref && creatorOf(item) === viewerSubject) ownedKeys.add(`${ref.service}:${ref.kind}:${ref.id}`);
         }
     }
-    const ownedRefs = unique.filter((r) => ownedKeys.has(`${r.service}:${r.kind}:${r.id}`));
+    const ownedRefs = unique.filter((r) => ownedKeys.has(`${r.service}:${r.kind}:${r.id}`)).slice(0, REAL_REF_LIMIT);
     let realPromise = Promise.resolve(null);
     if (ownedRefs.length) {
         let token = null;
@@ -241,4 +253,4 @@ async function attachCounts(items, opts = {}) {
     return items;
 }
 
-module.exports = { attachCounts, attachLikes, refOf, likeRefOf, fetchCounts, fetchLikes, fetchRealCounts, creatorOf, _cache: cache, _likesCache: likesCache };
+module.exports = { attachCounts, attachLikes, refOf, likeRefOf, fetchCounts, fetchLikes, fetchRealCounts, creatorOf, REAL_REF_LIMIT, REAL_CONCURRENCY, _cache: cache, _likesCache: likesCache };
