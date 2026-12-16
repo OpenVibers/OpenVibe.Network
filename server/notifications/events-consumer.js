@@ -29,6 +29,11 @@
  *                           per streamer in 24 hours.
  *   today.event.cancelled   the stream was cancelled: those notices are cleared (dismissed), so the bell never
  *                           points at a stream that is not happening.
+ *   views.milestone         a creator's item passed 10, 100, 1,000 or 10,000 real people (OpenVibe.Media
+ *                           server/views/unified.js, views.milestone@1); payload.ref.creator is the creator. One
+ *                           VIEW_MILESTONE notice to them — "Your clip 'Title' passed 100 people", the title from the
+ *                           item when Network has it (feed_items) else a generic phrase — linking to the item and
+ *                           never naming a viewer.
  *   share.granted, share.revoked, share.transfer.*  the sharing system (design 2026-11-06): an item
  *                           was shared with a person, their access ended, or an ownership transfer was
  *                           requested or answered. They build Network's "Shared with me" list and the
@@ -229,6 +234,8 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     const keys = Array.isArray(secrets) ? secrets.filter((s) => typeof s === 'string' && s.length >= 32) : secretsFrom(secrets);
     const inbox = createPgInbox(db, { table: INBOX_TABLE, now });
     const userBySubject = db.prepare('SELECT id FROM users WHERE subject_id = ?');
+    const userByUsername = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?)');
+    const feedItemOf = db.prepare('SELECT title, url FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? LIMIT 1');
     const streamerBySubject = db.prepare('SELECT id, username, display_name, avatar_url FROM users WHERE subject_id = ?');
     const followersOf = db.prepare("SELECT follower_subject FROM user_follows WHERE target_type = 'channel' AND target_id = ? AND active = 1");
     // Announced schedules per streamer in the last 24 hours (one notice per follower each, so distinct events).
@@ -336,6 +343,48 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         return rows.length;
     }
 
+    const MILESTONE_NUMBERS = [10, 100, 1000, 10000];
+    const MILESTONE_KINDS = { clip: 'clip', vod: 'video', video: 'video', recording: 'recording', stream: 'stream', post: 'post', article: 'article', photo: 'photo', picture: 'picture', paste: 'paste', page: 'page', thread: 'thread', comment: 'comment' };
+    const MILESTONE_COUNT = new Intl.NumberFormat('en-US');
+
+    /**
+     * views.milestone inside the inbox transaction: one notice to the item's creator. The sentence is
+     * "Your clip 'Title' passed 100 people" when Network has the item's title (feed_items) and a generic phrase
+     * otherwise; it links to the item and never names a viewer. Returns an outcome string.
+     */
+    async function viewMilestone(event) {
+        if (event.source !== 'media') return 'ignored:source';
+        const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
+        const ref = p.ref && typeof p.ref === 'object' ? p.ref : {};
+        const service = String(ref.service || ''), kind = String(ref.kind || ''), id = String(ref.id || '');
+        if (!/^[a-z][a-z0-9-]{1,39}$/.test(service) || !/^[a-z][a-z0-9_]{1,39}$/.test(kind) || !id || id.length > 200) return 'ignored:payload';
+        const milestone = Number(p.milestone), people = Number(p.people);
+        if (!MILESTONE_NUMBERS.includes(milestone) || !Number.isInteger(people) || people < milestone) return 'ignored:payload';
+        const creator = String(ref.creator || '').trim();
+        if (!creator || creator.length > 200) return 'ignored:payload';
+        let user = null;
+        if (ids.isSubjectId('user', creator)) user = await userBySubject.get(creator);
+        else if (/^[A-Za-z0-9_.-]{1,64}$/.test(creator)) user = await userByUsername.get(creator);
+        if (!user) return 'ignored:recipient';
+        const item = await feedItemOf.get(service, kind, id);
+        const title = item ? clean(item.title, 160) : '';
+        const noun = MILESTONE_KINDS[kind] || 'item';
+        const count = MILESTONE_COUNT.format(milestone);
+        const sentence = clean(title ? `Your ${noun} '${title}' passed ${count} people` : `Your ${noun} passed ${count} people`, 300);
+        const link = item && item.url ? publicLink(item.url) : null;
+        const fallback = !link && service === 'media'
+            ? (kind === 'clip' ? ownLink(`https://openvibe.video/c/${encodeURIComponent(id)}`)
+                : (kind === 'vod' || kind === 'recording') ? ownLink(`https://openvibe.video/v/${encodeURIComponent(id)}`) : null)
+            : null;
+        const url = link || fallback;
+        const created = await notifications.create({
+            user_id: user.id, type: 'VIEW_MILESTONE', category: 'service', priority: 'normal', icon: '🎉',
+            title: sentence, message: null, service, url,
+            rich_content: { service, context: { event_id: event.event_id, ref: { service, kind, id }, people, milestone, planned_url: url } },
+        });
+        return created ? 'notified' : 'suppressed:preference';
+    }
+
     /** Apply one envelope. Returns { duplicate, outcome, detail }. Throws only on a storage failure. */
     async function apply(event) {
         let after = null;
@@ -350,6 +399,8 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
                 const notices = await liveStreamEnded(event);
                 return { outcome: analytics, detail: { notices } };
             }
+            // View milestones (Task 9, 12-16): a creator's item passed a milestone in real people; never names a viewer.
+            if (event.event_type === 'views.milestone') return await viewMilestone(event);
             if (event.event_type === 'today.event.scheduled' || event.event_type === 'today.event.cancelled') {
                 const out = event.event_type === 'today.event.scheduled' ? await todayEventScheduled(event) : await todayEventCancelled(event);
                 return typeof out === 'string' ? out : { outcome: out.outcome, detail: out.detail };
