@@ -1045,6 +1045,30 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         if (!subjects.length) return res.status(400).set('Access-Control-Allow-Origin', '*').json({ error: 'subjects: 1 to 100 usr_ ids, comma-separated' });
         return itemsRelay(res, `/api/v1/equipped?subjects=${subjects.join(',')}`, 30);
     });
+    // 12-16 (the owner: "users are still missing their hats/equips/name effects … applies to user's names everywhere across
+    // all sites"): a page that knows a name only by its username marks it data-ov-user, and openvibe-shared items.js asks
+    // here for its subject before dressing it. Public: a username and its subject are both shown on every profile.
+    //   GET /api/frame/people/subjects?usernames=a,b   (1 to 100) → { subjects: { a: "usr_…" } }   (unknown, banned,
+    //   deleted, merged-away and anonymous people are left out). Kept 5 minutes in memory and in shared caches.
+    const peopleCache = new Map();
+    router.get('/people/subjects', async (req, res) => {
+        res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' });
+        const names = [...new Set(String(req.query.usernames || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[a-z0-9_.-]{1,40}$/.test(x)))].sort().slice(0, 100);
+        if (!names.length) return res.status(400).json({ error: 'usernames: 1 to 100 usernames, comma-separated' });
+        const key = names.join(',');
+        const kept = peopleCache.get(key);
+        if (kept && Date.now() - kept.at < 300_000) return res.json(kept.body);
+        try {
+            const rows = await db.prepare(`SELECT username, subject_id FROM users WHERE lower(username) IN (${names.map(() => '?').join(',')})
+                AND subject_id IS NOT NULL AND COALESCE(is_anon, 0) = 0 AND COALESCE(is_banned, 0) = 0 AND COALESCE(deleted_at, '') = '' AND merged_into IS NULL`).all(...names);
+            const subjects = {};
+            for (const r of rows) if (USR.test(String(r.subject_id || ''))) subjects[String(r.username).toLowerCase()] = String(r.subject_id);
+            const body = { subjects };
+            peopleCache.set(key, { at: Date.now(), body });
+            if (peopleCache.size > 2000) peopleCache.delete(peopleCache.keys().next().value);
+            return res.json(body);
+        } catch { return res.status(503).set('Cache-Control', 'no-store').json({ error: 'People could not be read' }); }
+    });
     router.get('/items/definitions', (req, res) => {
         const issuer = String(req.query.issuer || 'service:live');
         if (!/^service:[a-z0-9-]{1,40}$/.test(issuer)) return res.status(400).set('Access-Control-Allow-Origin', '*').json({ error: 'issuer: service:<name>' });
