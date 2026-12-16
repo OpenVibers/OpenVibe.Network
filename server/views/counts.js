@@ -1,20 +1,28 @@
 'use strict';
 
 /**
- * View counts for Feed cards, read from OpenVibe.Media's public GET /api/v1/views/counts.
+ * View and like counts for Feed cards.
+ *
+ * Views come from OpenVibe.Media's public GET /api/v1/views/counts.
+ * Likes come from OpenVibe.Community's GET /api/v1/comments/reactions (the `item` section reaction of an item's
+ * comment thread, 12-16: "every card with views, comment, like and share … a like / rating feature"): one call
+ * per page, counts.likes is the source's own likes plus the reactions' `up`, liked: true when the person's own
+ * `mine` is 1. The person's Bearer is forwarded as the Frame's comment proxy forwards it (never a cookie); a
+ * signed-out answer is cached 30 s. Community not answering within 1.5 s, or being unreachable, or a card
+ * without a ref leaves the card's counts as they were: a Feed still renders.
  *
  * A Feed row names its source in one of two shapes:
  *   { source: { service, type, id }, counts }        the new cross-site Feed (source_service/source_type/source_id)
  *   { ref: { service, kind, id }, counts }           a client that already has the ref
- * One batched call per 50 cards, each item gets counts.views and counts.engaged (the source's own likes,
- * comments and watchers are kept). Media unreachable or a card without a ref leaves its counts as they were:
- * a Feed still renders.
  */
 const config = require('../config');
 
 const MAX_REFS = 50;
 const TTL_MS = 30_000;
+const LIKES_TIMEOUT_MS = 1500;
+const BEARER = /^Bearer [A-Za-z0-9._~+/=-]{10,4096}$/;
 const cache = new Map();
+const likesCache = new Map();
 
 function refOf(item) {
     if (!item || typeof item !== 'object') return null;
@@ -32,6 +40,79 @@ function refOf(item) {
 function mediaUrl() {
     const s = config.services && config.services.media;
     return String((s && s.internalUrl) || 'http://127.0.0.1:4100').replace(/\/+$/, '');
+}
+
+function communityUrl() {
+    const s = config.services && config.services.community;
+    return String((s && s.internalUrl) || 'http://127.0.0.1:4200').replace(/\/+$/, '');
+}
+
+/** A Feed ref as a Community EntityRef { service, type, id }; feed:group runs have no comment thread. */
+function likeRefOf(ref) {
+    if (!ref || ref.service === 'feed') return null;
+    const service = String(ref.service || '');
+    const type = String(ref.kind || '');
+    const id = String(ref.id || '');
+    if (!/^[a-z][a-z0-9-]{1,39}$/.test(service) || !/^[a-z][a-z0-9_]{1,39}$/.test(type) || !id || id.length > 128) return null;
+    return { service, type, id };
+}
+
+async function fetchLikes(refs, { fetchImpl = globalThis.fetch, auth = '', timeoutMs = LIKES_TIMEOUT_MS } = {}) {
+    const useAuth = BEARER.test(String(auth || '')) ? String(auth) : '';
+    const key = refs.map((r) => `${r.service}:${r.type}:${r.id}`).join('|');
+    if (!useAuth) {
+        const kept = likesCache.get(key);
+        if (kept && Date.now() - kept.at < TTL_MS) return kept.counts;
+    }
+    const ctrl = new AbortController();
+    let timer = 0;
+    const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => { try { ctrl.abort(); } catch { /* */ } resolve(null); }, timeoutMs);
+    });
+    try {
+        const url = `${communityUrl()}/api/v1/comments/reactions?refs=${encodeURIComponent(JSON.stringify(refs))}&section=item`;
+        const res = await Promise.race([fetchImpl(url, {
+            headers: { Accept: 'application/json', ...(useAuth ? { Authorization: useAuth } : {}) },
+            redirect: 'error', signal: ctrl.signal,
+        }), timeout]);
+        if (!res || !res.ok) return null;
+        const body = await Promise.race([res.json(), timeout]);
+        const counts = body && body.counts && typeof body.counts === 'object' ? body.counts : null;
+        if (counts && !useAuth) {
+            if (likesCache.size >= 500) likesCache.clear();
+            likesCache.set(key, { at: Date.now(), counts });
+        }
+        return counts;
+    } catch { return null; } finally { clearTimeout(timer); }
+}
+
+/** Attach likes and liked to each Feed item that names a source, in one batched call per 50 cards. */
+async function attachLikes(items, opts = {}) {
+    if (!Array.isArray(items) || !items.length) return items;
+    const unique = [...new Map(items.map((item) => {
+        const ref = refOf(item);
+        const like = ref ? likeRefOf(ref) : null;
+        return like ? [`${like.service}:${like.type}:${like.id}`, like] : null;
+    }).filter(Boolean)).values()];
+    if (!unique.length) return items;
+    const counts = {};
+    for (let i = 0; i < unique.length; i += MAX_REFS) {
+        const found = await fetchLikes(unique.slice(i, i + MAX_REFS), { fetchImpl: opts.fetchImpl, auth: opts.auth });
+        if (found) Object.assign(counts, found);
+    }
+    for (const item of items) {
+        const ref = refOf(item);
+        const like = ref ? likeRefOf(ref) : null;
+        if (!like) continue;
+        const found = counts[`${like.service}:${like.type}:${like.id}`];
+        if (!found) continue;
+        const base = item.counts && typeof item.counts === 'object' ? item.counts : {};
+        const own = Math.max(0, Number(base.likes) || 0);
+        const up = Math.max(0, Number(found.up) || 0);
+        item.counts = { ...base, likes: own + up };
+        if (Number(found.mine) === 1) item.liked = true;
+    }
+    return items;
 }
 
 async function fetchCounts(refs, { fetchImpl = globalThis.fetch, timeoutMs = 3000 } = {}) {
@@ -55,15 +136,17 @@ async function fetchCounts(refs, { fetchImpl = globalThis.fetch, timeoutMs = 300
     } catch { return null; } finally { clearTimeout(timer); }
 }
 
-/** Attach views/engaged to each Feed item that names a source. → the same items. */
+/** Attach views/engaged and the item reactions' likes to each Feed item that names a source. → the same items. */
 async function attachCounts(items, opts = {}) {
     if (!Array.isArray(items) || !items.length) return items;
     const unique = [...new Map(items.map((item) => refOf(item)).filter(Boolean).map((r) => [`${r.service}:${r.kind}:${r.id}`, r])).values()];
+    const likesDone = attachLikes(items, opts).catch(() => items);
     const counts = {};
     for (let i = 0; i < unique.length; i += MAX_REFS) {
         const found = await fetchCounts(unique.slice(i, i + MAX_REFS), opts);
         if (found) Object.assign(counts, found);
     }
+    await likesDone;
     for (const item of items) {
         const ref = refOf(item);
         if (!ref) continue;
@@ -74,4 +157,4 @@ async function attachCounts(items, opts = {}) {
     return items;
 }
 
-module.exports = { attachCounts, refOf, fetchCounts, _cache: cache };
+module.exports = { attachCounts, attachLikes, refOf, likeRefOf, fetchCounts, fetchLikes, _cache: cache, _likesCache: likesCache };

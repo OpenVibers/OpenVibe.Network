@@ -8,11 +8,13 @@
  *                                                    feed:group:<run>, where the feed reads its views)
  *   → 202 { sent }   (a beacon: always 202 for well-formed input; what Media counted is its business)
  *
- * The card id already names its source, so nothing is looked up here: each id becomes one `preview` view in
+ * The card id already names its source, so nothing is looked up here: each id becomes one `impression` view in
  * OpenVibe.Media's one view store (POST /api/v1/views, at its internal address), the same store every card's
- * counts.views is read from. Media drops bots and repeats inside its window and stores no IP or user agent; the
- * optional `session` (the page's own random id) is passed so one person scrolling past twice counts once.
- * Browsers send it with navigator.sendBeacon (text/plain is accepted for that).
+ * counts.views is read from. Media counts an impression as a public view and never as a real one (12-16: a seen
+ * card is a view "people scrolling past the feed … seeing or hovering one or bots counts as a view"); media drops
+ * bots and repeats inside its window and stores no IP or user agent; the optional `session` (the page's own random
+ * id) is passed so one person scrolling past twice counts once. Browsers send it with navigator.sendBeacon
+ * (text/plain is accepted for that).
  */
 const config = require('../config');
 
@@ -40,7 +42,7 @@ function viewsOf(body) {
         if ((!m && !g) || seen.has((m || g)[0])) continue;
         seen.add((m || g)[0]);
         const ref = m ? { service: m[1], kind: m[2], id: m[3], site: m[1] } : { service: 'feed', kind: 'group', id: g[1], site: 'feed' };
-        events.push({ ref, how: 'preview', seconds: 1, ...(session ? { session } : {}) });
+        events.push({ ref, how: 'impression', seconds: 1, ...(session ? { session } : {}) });
     }
     return events.length ? events : null;
 }
