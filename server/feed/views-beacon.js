@@ -17,6 +17,7 @@
  * (text/plain is accepted for that).
  */
 const config = require('../config');
+const { viewRefOf } = require('../views/counts');
 
 const ID_RE = /^f:([a-z][a-z0-9-]{1,39}):([a-z][a-z0-9_]{1,39}):([A-Za-z0-9_.:-]{1,80})$/;
 const GROUP_RE = /^g:([A-Za-z0-9_.:-]{1,80})$/;
@@ -41,7 +42,9 @@ function viewsOf(body) {
         const g = m ? null : GROUP_RE.exec(String(raw || ''));
         if ((!m && !g) || seen.has((m || g)[0])) continue;
         seen.add((m || g)[0]);
-        const ref = m ? { service: m[1], kind: m[2], id: m[3], site: m[1] } : { service: 'feed', kind: 'group', id: g[1], site: 'feed' };
+        // The same ref the feed reads its counts from (views/counts viewRefOf, 12-16): a picture or file card is
+        // media:object:<id>, so what the feed showed adds to the number the feed shows. The site is still the card's.
+        const ref = m ? { ...viewRefOf(m[1], m[2], m[3]), site: m[1] } : { service: 'feed', kind: 'group', id: g[1], site: 'feed' };
         events.push({ ref, how: 'impression', seconds: 1, ...(session ? { session } : {}) });
     }
     return events.length ? events : null;
