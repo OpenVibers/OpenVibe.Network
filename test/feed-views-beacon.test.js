@@ -1,12 +1,13 @@
 'use strict';
-// POST /api/v1/feed/views (11-14): feed card ids become `preview` views in Media's one view store; anything else is refused.
+// POST /api/v1/feed/views (11-14; 12-16: a seen card is an `impression`, a public view and never a real one):
+// feed card ids become `impression` views in Media's one view store; anything else is refused.
 //   node test/feed-views-beacon.test.js
 const assert = require('assert');
 const { viewsOf, handler } = require('../server/feed/views-beacon');
 
 const ev = viewsOf({ ids: ['f:live:vod:123', 'f:deals:deal:abc_1', 'f:live:vod:123', 'nope', 'f:Bad:x:1'], session: 'sess_ABCDEFGH' });
 assert.deepStrictEqual(ev.map((e) => `${e.ref.service}:${e.ref.kind}:${e.ref.id}`), ['live:vod:123', 'deals:deal:abc_1'], 'well-formed card ids, once each');
-assert.ok(ev.every((e) => e.how === 'preview' && e.session === 'sess_ABCDEFGH'));
+assert.ok(ev.every((e) => e.how === 'impression' && e.seconds === 1 && e.session === 'sess_ABCDEFGH'));
 // A run's card (an hour of deals or jobs, 11-15): counted under feed:group:<run>, where the feed reads its views.
 const runs = viewsOf({ ids: ['g:deal:deals:2026-11-15T02', 'g:work:2026-11-14T23', 'g:deal:deals:2026-11-15T02', 'g:<b>'] });
 assert.deepStrictEqual(runs.map((e) => e.ref), [{ service: 'feed', kind: 'group', id: 'deal:deals:2026-11-15T02', site: 'feed' }, { service: 'feed', kind: 'group', id: 'work:2026-11-14T23', site: 'feed' }], 'a run is counted once, and a bad id is no id');
@@ -29,5 +30,5 @@ assert.strictEqual(viewsOf({ ids: Array.from({ length: 50 }, (_, i) => `f:live:v
     const bad = mk();
     await h({ body: { ids: ['x'] } }, bad);
     assert.strictEqual(bad.code, 400);
-    console.log('feed-views-beacon: card ids become preview views in Media; bad input refused; a beacon body is read');
+    console.log('feed-views-beacon: card ids become impression views in Media; bad input refused; a beacon body is read');
 })().catch((e) => { console.error(e); process.exit(1); });

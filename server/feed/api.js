@@ -169,17 +169,23 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         const onePerPage = new Set(oneCardPerPage(cards));
         const keepIdx = cards.map((c, i) => (onePerPage.has(c) ? i : -1)).filter((i) => i >= 0);
         if (keepIdx.length !== cards.length) { read.rows = keepIdx.map((i) => read.rows[i]); cards = keepIdx.map((i) => cards[i]); }
-        // The one view store (Media): counts.views and counts.engaged for every card, batched, and only here —
-        // a Media outage leaves the source's own counts. The source's like/comment counts are kept. The feed.item@1
+        // The one view store (Media) and the item reactions' likes (Community): counts.views and counts.engaged for
+        // every card, counts.likes and liked too, batched, and only here — an outage leaves the source's own counts.
+        // The person's Bearer goes to Community as the Frame's comment proxy sends it (never a cookie). The feed.item@1
         // schema has no ref field, so the ref is built beside the cards, never added to one.
+        // The person's token for Community: the request's Bearer as sent, or none (signed out).
+        const auth = /^Bearer [A-Za-z0-9._~+/=-]{10,4096}$/.test(String(req.get('authorization') || '')) ? req.get('authorization') : '';
         try {
             const held = cards.map((card, i) => ({
                 counts: card.counts,
                 ref: { service: read.rows[i].source_service, kind: read.rows[i].source_type, id: String(read.rows[i].source_id),
                     ...(read.rows[i].actor_subject ? { creator: String(read.rows[i].actor_subject) } : {}) },
             }));
-            await require('../views/counts').attachCounts(held);
-            held.forEach((h, i) => { cards[i].counts = h.counts; });
+            await require('../views/counts').attachCounts(held, { auth });
+            held.forEach((h, i) => {
+                cards[i].counts = h.counts;
+                if (h.liked === true) cards[i].liked = true;
+            });
         } catch { /* a card without a count */ }
         if (q) cards = cards.filter((c) => searchMatches(c, q));
         const folded = new Map();   // a watched card → the recording that took it (foldWatched)

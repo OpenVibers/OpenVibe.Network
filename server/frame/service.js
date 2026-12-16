@@ -772,11 +772,12 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const d = await getJson(u.href, auth ? { Authorization: auth, Accept: 'application/json' } : { Accept: 'application/json' });
         if (path === '/api/v1/feed/search' && (!d || !Array.isArray(d.items))) return res.status(503).send('{"error":"feed search unavailable"}');
         // A Feed item that names its source ({ source: {service,type,id} } or a ref) gets the one view store's
-        // counts.views/counts.engaged from Media (server/views/counts.js); a card with no source, or a Media
-        // outage, keeps the counts it had. Batched, and the edge cache below keeps the result.
+        // counts.views/counts.engaged from Media and the item reactions' likes from Community (server/views/counts.js,
+        // 12-16), with the person's own Bearer as above; a card with no source, or an outage, keeps the counts it had.
+        // Batched, and the edge cache below keeps the result.
         let items = d && Array.isArray(d.items) ? d.items : [];
         if (path === '/api/v1/feed' && items.length) {
-            try { items = await require('../views/counts').attachCounts(items); } catch { /* a card without a count */ }
+            try { items = await require('../views/counts').attachCounts(items, { auth }); } catch { /* a card without a count */ }
         }
         const body = JSON.stringify(path === '/api/v1/feed/examples'
             ? (d && Array.isArray(d.examples) ? d : { examples: [] })
