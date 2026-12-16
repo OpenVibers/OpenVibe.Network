@@ -986,6 +986,11 @@ const DEFAULT_GRANTS = [
     ['report', 'events.event.publish', 'openvibe.events', []],
     // Sharing a report with a person: the sheet turns an @name into an account, as Blog's and News' do.
     ['report', 'identity.subject.resolve', SELF_AUDIENCE, []],
+    // Creator analytics (12-16, openvibe.report/views and /api/v1/views/*): Report reads Media's view store with real=1
+    // as a first-party service, and Media accepts any service token for its audience there. Without a grant Network
+    // answered invalid_scope and every creator's /views page said the counts did not answer. Object reads are kept to
+    // Report's own namespace (it stores no objects); the views API checks no namespace.
+    ['report', 'media.object.read', 'openvibe.media', ['report']],
     // OpenVibe.Design's Arena runs Vision's UI check (contracts 0.235.0 vision.ui.check, first-party). Vision 0.1.0's
     // source still labels the route's guard vision.ui_check; its service must use the contract id before Arena calls it.
     ['design', 'vision.ui.check', 'openvibe.vision', []],
