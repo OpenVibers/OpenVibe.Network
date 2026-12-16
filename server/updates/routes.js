@@ -198,6 +198,12 @@ a{color:var(--accent)}
 .ov-shipped-notes{font-size:.82rem;font-weight:600;text-decoration:none;white-space:nowrap}
 .ov-shipped-fold{flex-basis:100%;min-width:0;font-size:.82rem;color:var(--text-secondary)}.ov-shipped-fold summary{cursor:pointer;padding:3px 0}
 .ov-shipped-fold .ov-shipped-entries{margin:4px 0 2px;padding-left:10px;border-left:2px solid var(--border)}
+@media (pointer:coarse){
+.ov-shipped-bar{row-gap:22px}
+.ov-shipped-kinds{margin-top:16px}
+.ov-shipped-bar .ov-shipped-chip{position:relative}
+.ov-shipped-bar .ov-shipped-chip::after{content:'';position:absolute;left:0;right:0;top:-11px;bottom:-11px}
+}
 </style>
 </head>
 <body>
