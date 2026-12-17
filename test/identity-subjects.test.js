@@ -153,9 +153,9 @@ const { signToken } = require('../server/auth/routes');
     const old = '/resolve?legacy_username=AlEx';
     assert.strictEqual((await fetch(base + old)).status, 401);
     h = await call(old);
-    assert.strictEqual(h.status, 404, 'an unverified legacy baseline never becomes an affirmative');
+    assert.strictEqual(h.status, 200, 'the default dark release keeps intact links available before attestation');
     assert.strictEqual(h.cache, 'no-store');
-    assert.strictEqual(h.body.code, 'identity.subject_not_found');
+    assert.deepStrictEqual(h.body, { network_id: 1, subject_id: before, current: 'alex', renamed: false, legacy_link: true });
     await db.exec('INSERT INTO username_legacy_coverage VALUES (true)'); // isolated, known fixture
     h = await call(old);
     assert.strictEqual(h.status, 200);

@@ -13,16 +13,16 @@ It never enables a deployment, changes a service configuration or authorizes rel
    history can disqualify a claim. Changing owners, unlinking or deleting a claim
    permanently disqualifies the spelling. Recovery by the same owner during a
    continuous hold does not. Neither restart nor erasing account history resets it.
-2. **HOLD without reconciled coverage.** The migration leaves
-   `username_legacy_coverage` empty. No online reader, deploy step or proof command
-   certifies a real installation. An empty history or passing preflight cannot
-   exclude pre-registry hard deletes, erasure, imports or gaps in an old backup.
-   Have the data owner compare an isolated restore with authorized issuer records
-   spanning every previously issued handle. A reviewed reconciliation must mark
-   all ambiguous spellings discontinuous (including those currently vacant) before
-   attesting complete coverage. Never turn a negative marker positive. If evidence
-   is incomplete, **leave the attestation absent**. Even otherwise safe bare links
-   then look missing; direct subject links and new name searches are unaffected.
+2. **Keep reuse on HOLD without reconciled coverage.** Migration 0101 leaves
+   `username_legacy_coverage` empty. While `NETWORK_USERNAME_ENABLED` is off,
+   existing intact links still resolve to their current registry holder. Once it
+   is on, those same URLs require a verified baseline as well. The per-name
+   continuity guard remains mandatory in both modes: a rollback after reuse
+   cannot send an old link to B. Direct subject links and fresh name searches
+   are unaffected. Before enabling reuse, follow the [one-time operator
+   reconciliation](username-legacy-attestation.md). Never infer coverage from
+   an empty history or a successful 0097 preflight. If evidence is incomplete,
+   leave the attestation absent and the switch off.
 3. For old bare URLs, use the existing `identity.subject.resolve` service grant and
    `GET /internal/identity/resolve?legacy_username=<bare-name>`. Only a no-store 200
    with `{network_id, subject_id, current, renamed, legacy_link: true}` is positive.
@@ -56,8 +56,10 @@ loopback available. The harness strips credentials and service URLs, uses tempor
 homes, PGlite, loopback fixtures and Network's test egress guard. Like all unit tests,
 it executes the checked-out code, not a security sandbox for untrusted revisions.
 
-Network creates two synthetic test people through the signup trigger. The disabled
-policy must refuse a rename. A test-only policy then renames A, verifies idempotency
+Network creates two synthetic test people through the signup trigger. It uses the
+two planned issuance records, not a registry dump, to run the reconciliation on
+that disposable database alone. The disabled policy must refuse a rename.
+A test-only policy then renames A, verifies idempotency
 and rejects B during the hold. Only the disposable reservation's expiry is advanced;
 lookup must go vacant. B claims A's old name through the normal change operation.
 The resulting subject/version projections drive each consumer's before/after requests.
@@ -66,7 +68,7 @@ or owner would invalidate the negative control. There are only two rotating acco
 
 | Check | Required observation |
 | --- | --- |
-| Network | Unknown coverage denies a saved bare URL. Only on the synthetic, fully known timeline, verify A before and during the hold, then vacancy and denial on reuse. Warm and fresh subject reads remain correct. Expiry invalidates A's prior identity version. |
+| Network | An intact saved URL works while off, but not while on with no coverage. On the attested synthetic timeline verify A before and during the hold, then vacancy and denial after reuse, even on rollback. Warm and fresh subject reads remain correct. Expiry invalidates A's prior identity version. |
 | Chat | Existing room and DM mentions link to A. B cannot read the DM or inherit A's timeout. A fresh mention names B. Cold directory loss creates no mention, DM or action. |
 | Cam, Connect | A's viewer and named share grants still work for A only. A metadata edit and cold policy reload cannot rebind. Unverified new names grant nothing. |
 | Git | Private repo URL, namespace and Git refs stay A's. B's private repo gets a separate namespace. A missing owner or offline resolver refuses creation/resolution. |

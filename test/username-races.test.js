@@ -36,7 +36,7 @@ const u = require('../server/identity/usernames');
     const winner = await race(change(a, 'RaceDest'), change(b, 'raCedEst'));
     assert.equal(await count('racedest'), 1);
     assert.equal((await u.lookup(db, 'RaceDest')).subject_id, winner.subject_id);
-    assert.equal((await u.resolveLegacyLink(db, 'RaceDest')).subject_id, winner.subject_id);
+    assert.equal((await u.resolveLegacyLink(db, 'RaceDest', p)).subject_id, winner.subject_id);
     const loser = a.subject_id === winner.subject_id ? b : a;
     assert.equal((await u.status(db, loser.id, { p })).can_change, true);
     assert.equal((await u.historyOf(db, loser.id)).length, 0);
@@ -82,7 +82,7 @@ const u = require('../server/identity/usernames');
     const claim = await add('SecondClaim');
     const [won] = await Promise.all([race(change(claim, 'PublicRelease'), add('publicrelease')), u.maintenance(db)]);
     assert.equal((await u.lookup(db, 'publicrelease')).subject_id, won.subject_id);
-    assert.equal(await u.resolveLegacyLink(db, 'publicrelease'), null, 'signup, rename and sweeper race never reset the marker');
+    assert.equal(await u.resolveLegacyLink(db, 'publicrelease', p), null, 'signup, rename and sweeper race never reset the marker');
     assert.equal(await count('publicrelease'), 1);
 
     const registered = await add('NameToModerate');

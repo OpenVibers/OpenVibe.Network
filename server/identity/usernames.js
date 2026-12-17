@@ -51,15 +51,15 @@ function selfMayRename(user, p) {
 
 // The public resolver is an indexed, point-in-time read. An alias never chains or appears as
 // a second login or an input to authorization. No name history is exposed.
-async function lookup(db, name, { profile = false, legacyLink = false } = {}) {
+async function lookup(db, name, { profile = false, legacyLink = false, requireCoverage = true } = {}) {
     const key = canonical(name);
     if (!key) return null;
     const extra = profile ? `, u.id, lower(u.username) AS username, u.bio, u.public_page_bio, u.public_page_links,
             u.public_page_places, u.profile_color, u.created_at, u.profile_public, u.is_test, u.card_visibility` : '';
-    // An unpinned historical link is not a search for today's owner. Require positive
-    // continuity and verify the current active claim in the same database snapshot.
+    // Before renames open, existing safe links must work without attestation.
+    // Never bypass the per-name guard: rolling back after reuse must not expose B.
     const guard = legacyLink ? `
-        JOIN username_legacy_coverage c ON c.reconciled
+        ${requireCoverage ? 'JOIN username_legacy_coverage c ON c.reconciled' : ''}
         JOIN username_legacy_links l ON l.name_hash = sha256(convert_to(r.canonical, 'UTF8')) AND l.continuous
         JOIN username_registry a ON a.user_id = u.id AND a.state = 'active' AND a.canonical = lower(u.username)
             AND NOT r.suppress_redirect AND NOT a.suppress_redirect` : '';
@@ -77,8 +77,8 @@ async function lookup(db, name, { profile = false, legacyLink = false } = {}) {
 }
 // Internal service-only projection. Never include the requested alias, history,
 // trust fields, private markers or previous owners in either outcome.
-async function resolveLegacyLink(db, name) {
-    const row = await lookup(db, name, { legacyLink: true });
+async function resolveLegacyLink(db, name, p = defaults) {
+    const row = await lookup(db, name, { legacyLink: true, requireCoverage: p.enabled !== false });
     if (!row || !Number.isSafeInteger(row.network_id) || row.network_id < 1 ||
         !ids.isSubjectId('user', row.subject_id) || canonical(row.current) !== row.current) return null;
     const { network_id, subject_id, current, renamed } = row;

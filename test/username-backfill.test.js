@@ -123,9 +123,12 @@ const quiet = { log() {}, warn() {}, error() {} };
         assert.equal(await claim('expired'), undefined);
         assert.equal(await claim('deleted-legacy'), undefined);
         assert.equal((await names.lookup(db, 'ORIGINAL')).subject_id, current.subject_id);
-        assert.equal(await names.resolveLegacyLink(db, 'Original'), null, 'history cannot certify the deleted account');
+        const enabled = names.policy({ NETWORK_USERNAME_ENABLED: '1' });
+        assert.equal((await names.resolveLegacyLink(db, 'Original', names.policy({}))).subject_id, current.subject_id);
+        assert.equal(await names.resolveLegacyLink(db, 'OtherSignup', names.policy({})), null, 'known reuse denied while off');
+        assert.equal(await names.resolveLegacyLink(db, 'Original', enabled), null, 'history cannot certify the deleted account');
         await db.exec('INSERT INTO username_legacy_coverage VALUES (true)'); // controlled fixture only
-        assert.deepEqual(await names.resolveLegacyLink(db, 'Original'), {
+        assert.deepEqual(await names.resolveLegacyLink(db, 'Original', enabled), {
             network_id: current.id, subject_id: current.subject_id, current: 'currentone', renamed: true, legacy_link: true,
         });
         await db.prepare('DELETE FROM username_history WHERE user_id = ?').run(current.id);

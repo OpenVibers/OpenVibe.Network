@@ -1,7 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { local } = require('./read-only');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
+const { inventory, reconcile } = require('../username-legacy-attestation');
 
 module.exports = async function network(load) {
     const db = globalThis.__ovNetworkTestDb;
@@ -10,9 +11,12 @@ module.exports = async function network(load) {
     const subjects = load('./server/identity/subjects');
     const { createPublicProfiles } = load('./server/profile/public');
     const profiles = () => createPublicProfiles({ db, fetchImpl: async () => new Response(null, { status: 503 }) });
-    const add = name => db.prepare(`INSERT INTO users (username, display_name, password_hash, subject_id, is_test, profile_public)
-        VALUES (?, ?, 'fixture', ?, 1, 1) RETURNING id, subject_id`).get(name, name, subjects.newUserSubjectId());
-    const a = await add('ProofFirst'), b = await add('ProofSecond');
+    // The entire synthetic issuance ledger is known before either registration.
+    // Do not build an inventory from whichever claims the guard happens to see.
+    const issued = ['ProofFirst', 'ProofSecond'].map(name => ({ name, subject: subjects.newUserSubjectId() }));
+    const add = ({ name, subject }) => db.prepare(`INSERT INTO users (username, display_name, password_hash, subject_id, is_test, profile_public)
+        VALUES (?, ?, 'fixture', ?, 1, 1) RETURNING id, subject_id`).get(name, name, subject);
+    const a = await add(issued[0]), b = await add(issued[1]);
     const account = async user => {
         const { subject, username, display_name, identity_version } = await subjects.projection(db, user.subject_id);
         assert.equal(subject.id, user.subject_id);
@@ -21,20 +25,24 @@ module.exports = async function network(load) {
     const snapshot = async () => ({ a: await account(a), b: await account(b) });
     const before = await snapshot(), old = before.a.username;
     assert.notEqual(before.a.subject, before.b.subject);
-    // A fresh disposable database is the one place we know the complete
-    // lifecycle of both accounts. Unknown history must start neutral.
-    assert.equal(await u.resolveLegacyLink(db, old), null);
-    await db.exec('INSERT INTO username_legacy_coverage VALUES (true)');
-    const legacy = { before: await u.resolveLegacyLink(db, old) };
+    // Policies are values in this disposable process. No service settings change.
+    const off = u.policy({}), p = u.policy({ NETWORK_USERNAME_ENABLED: '1' });
+    const initial = await u.resolveLegacyLink(db, old, off);
+    assert.equal(initial.subject_id, a.subject_id, 'existing links survive the dark deployment');
+    assert.equal(await u.resolveLegacyLink(db, old, p), null, 'opening reuse requires attested history');
+    const hash = v => createHash('sha256').update(v).digest('hex');
+    const bytes = Buffer.from('openvibe-legacy-links-v1\n' +
+        issued.map(({ name, subject }) => hash(name.toLowerCase()) + '\t' + hash(subject) + '\n').join(''));
+    await reconcile(db, inventory(bytes, hash(bytes)), true);
+    const legacy = { before: await u.resolveLegacyLink(db, old, p) };
+    assert.deepEqual(legacy.before, initial);
     assert.deepEqual(legacy.before, { network_id: a.id, subject_id: a.subject_id, current: old, renamed: false, legacy_link: true });
-    // Only this function call gets the candidate policy; the running service and environment remain dark.
-    const p = { ...u.policy({}), enabled: true };
     const request = (user, name) => ({
         actorId: user.id, p, claims: { auth_time: Math.floor(Date.now() / 1000) },
         body: { username: name, subject_id: user.subject_id, identity_version: 1, confirm: true, idempotency_key: randomUUID() },
     });
     const first = request(a, 'ProofChanged');
-    await assert.rejects(u.change(db, a.id, { ...first, p: u.policy({}) }), { code: 'username.disabled' });
+    await assert.rejects(u.change(db, a.id, { ...first, p: off }), { code: 'username.disabled' });
     const hit = async (svc, who, expected) => {
         let redirect;
         const res = {
@@ -53,7 +61,7 @@ module.exports = async function network(load) {
     assert.equal(held.a.username, 'proofchanged');
     assert.equal((await u.lookup(db, old)).renamed, true);
     assert.equal((await u.lookup(db, old)).subject_id, a.subject_id);
-    legacy.held = await u.resolveLegacyLink(db, old);
+    legacy.held = await u.resolveLegacyLink(db, old, p);
     assert.deepEqual(legacy.held, { ...legacy.before, current: held.a.username, renamed: true });
     assert.equal(await subjects.resolveUsername(db, old), null);
     await assert.rejects(u.change(db, b.id, request(b, 'ProofFirst')), { code: 'username.unavailable' });
@@ -63,7 +71,7 @@ module.exports = async function network(load) {
         WHERE canonical = ? AND state = 'reserved' AND user_id = ? AND expires_at IS NOT NULL`).run(old, a.id);
     assert.equal(expired.changes, 1);
     assert.equal(await u.lookup(db, old), null);
-    assert.equal(await u.resolveLegacyLink(db, old), null);
+    assert.equal(await u.resolveLegacyLink(db, old, p), null);
     await u.change(db, b.id, request(b, 'ProofFirst'));
     assert.equal((await u.maintenance(db, p)).sent, 1);
     const after = await snapshot();
@@ -71,9 +79,10 @@ module.exports = async function network(load) {
     assert.equal(after.a.username, held.a.username);
     assert.ok(after.a.identity_version > held.a.identity_version);
     assert.equal((await subjects.resolveUsername(db, old)).subject.id, b.subject_id);
-    legacy.after = await u.resolveLegacyLink(db, old);
+    legacy.after = await u.resolveLegacyLink(db, old, p);
     assert.equal(legacy.after, null, 'a saved bare link may never select B');
-    assert.equal((await u.resolveLegacyLink(db, after.a.username)).subject_id, a.subject_id);
+    assert.equal(await u.resolveLegacyLink(db, old, off), null, 'rollback must not resurrect the old link');
+    assert.equal((await u.resolveLegacyLink(db, after.a.username, p)).subject_id, a.subject_id);
     for (const svc of [warm, profiles()]) {
         await hit(svc, before.a, after.a.username);
         await hit(svc, before.b, old);
