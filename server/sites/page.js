@@ -108,6 +108,8 @@ const CSS = `
 .sites-jump a:hover,.sites-jump a:focus-visible{border-color:var(--accent);outline:0}
 .sites-jump small{color:var(--text-muted);font-weight:700;font-size:12px;font-variant-numeric:tabular-nums}
 .sites .sc-sec:first-of-type{margin-top:40px}
+@media (max-width:1200px){.sites .sc-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.sites .sc-grid>:only-child{grid-column:1/-1}
 .sc-card[id]{scroll-margin-top:84px}
 /* Task 79 (12-16): category chips and site cards show keyboard focus (#2095, #2161). */
 .sites-jump a:focus-visible,.sites .sc-card:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
