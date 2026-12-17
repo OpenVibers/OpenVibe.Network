@@ -73,7 +73,7 @@ async function loadStorage() {
         const [data, tierData, vodData] = await Promise.all([
             api('/api/admin/streamer/storage'),
             api('/api/admin/streamer/storage/tiers').catch(() => null),
-            api('/api/admin/streamer/storage/vods?sort=size&order=desc&limit=100').catch(() => null),
+            api('/api/admin/streamer/storage/vods?sort=size&order=desc&limit=100', { cache: 'no-store' }).catch(() => null),
         ]);
         const d = data.disk || {};
         const usePct = d.total ? ((d.used / d.total) * 100).toFixed(1) : 0;
@@ -261,31 +261,50 @@ async function loadStreamerCloudStorage(force) {
     }
 }
 
-// The name behind a recording's owner id (2026-11-14): the column showed "-" because Media's recording row
-// carries the owner's id, not a name. Live's own user list knows the name behind that id.
-let _liveUserNames = null;
-async function liveUserNames() {
-    if (_liveUserNames) return _liveUserNames;
-    const map = new Map();
-    try {
-        const data = await api('/api/admin/streamer/users?limit=200');
-        for (const u of (data.users || [])) map.set(String(u.id), u.display_name || u.username || String(u.id));
-    } catch { /* the id is shown instead when the names cannot be read */ }
-    _liveUserNames = map;
-    return map;
+// Media's user_id is a Live ID, not a Network ID or a mutable username.
+function vodOwnerId(value) {
+    if (typeof value === 'string' && /^[1-9]\d*$/.test(value)) value = Number(value);
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
+// Older Live versions omit owner_display_name. Only then use the existing directory read,
+// once per table load. A missing or ambiguous ID is safer than guessing from a saved handle.
+async function liveUserNames(vods) {
+    const names = new Map();
+    const needed = new Set(vods.filter(v => !Object.hasOwn(v, 'owner_display_name')).map(v => vodOwnerId(v.user_id)));
+    needed.delete(null);
+    if (!needed.size) return names;
+    try {
+        const data = await api('/api/admin/streamer/users?limit=200', { cache: 'no-store' });
+        for (const u of (data.users || [])) {
+            const id = vodOwnerId(u?.id);
+            if (needed.has(id)) names.set(id, names.has(id) ? null : u.display_name);
+        }
+    } catch { /* keep showing IDs and retry on the next table load */ }
+    return names;
+}
+
+function vodOwnerLabel(v, names) {
+    const id = vodOwnerId(v.user_id);
+    if (!id) return 'Unknown';
+    // Explicit null means Live couldn't verify this owner. Never replace it from the directory.
+    const label = Object.hasOwn(v, 'owner_display_name') ? v.owner_display_name : names.get(id);
+    return typeof label === 'string' && label.trim() ? label.trim() : 'User #' + id;
+}
+
+let _vodTableLoad = 0;
 async function loadVodTable(preset) {
     const c = document.getElementById('vod-table');
     if (!c) return;
+    const load = ++_vodTableLoad;
     const sort = document.getElementById('vod-sort')?.value || 'size';
     c.innerHTML = '<div class="loading">Loading...</div>';
     try {
-        const [data, names] = await Promise.all([
-            preset ? Promise.resolve(preset) : api(`/api/admin/streamer/storage/vods?sort=${sort}&order=desc&limit=100`),
-            liveUserNames(),
-        ]);
+        const data = preset || await api(`/api/admin/streamer/storage/vods?sort=${sort}&order=desc&limit=100`, { cache: 'no-store' });
+        if (load !== _vodTableLoad) return;
         const vods = data.vods || [];
+        const names = await liveUserNames(vods);
+        if (load !== _vodTableLoad) return;
         if (!vods.length) { c.innerHTML = '<p class="muted">No saved recordings. Return after a stream has been recorded.</p>'; return; }
 
         c.innerHTML = `
@@ -298,7 +317,7 @@ async function loadVodTable(preset) {
                     <tr>
                         ${storageOwner() ? `<td><input type="checkbox" aria-label="Select this recording for permanent deletion" class="vod-cb" value="${esc(String(v.id))}" onchange="updateVodSelection()" style="cursor:pointer"></td>` : ''}
                         <td class="vod-title" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.title||'')}">${esc(v.title || '(untitled)')}</td>
-                        <td>${esc(v.username || names.get(String(v.user_id)) || (v.user_id ? 'User #' + v.user_id : 'Unknown'))}</td>
+                        <td>${esc(vodOwnerLabel(v, names))}</td>
                         <td style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums">${fmtBytes(v.diskSize || v.file_size || 0)}</td>
                         <td style="text-align:right;color:var(--text-secondary)">${fmtDuration(v.duration_seconds)}</td>
                         <td>${v.created_at ? timeAgo(v.created_at) : '-'}</td>
@@ -307,7 +326,7 @@ async function loadVodTable(preset) {
             </table>
             ${data.total > 100 ? `<p class="muted" style="margin-top:8px;font-size:11px">Showing top 100 of ${data.total.toLocaleString()} VODs</p>` : ''}`;
         adminTableCards(c);
-    } catch (e) { c.innerHTML = `<p class="muted">Error: ${esc(e.message)}</p>`; }
+    } catch (e) { if (load === _vodTableLoad) c.innerHTML = `<p class="muted">Error: ${esc(e.message)}</p>`; }
 }
 
 function toggleAllVods(checked) { document.querySelectorAll('.vod-cb').forEach(cb => cb.checked = checked); updateVodSelection(); }
