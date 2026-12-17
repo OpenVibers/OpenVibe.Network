@@ -134,7 +134,7 @@ const quiet = { log() {}, warn() {}, error() {} };
         await db.prepare('DELETE FROM username_history WHERE user_id = ?').run(current.id);
         assert.equal(await names.resolveLegacyLink(db, 'OtherSignup'), null);
         assert.equal(await names.resolveLegacyLink(db, 'SecondOne'), null);
-        // 0102 preserves remembered vacant spellings even if 0097 did not
+        // 0103 preserves remembered vacant spellings even if 0097 did not
         // retain their already elapsed registry holds.
         await assert.rejects(add('Expired'), { code: '23505' });
         await db.tx(async () => {

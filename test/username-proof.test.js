@@ -65,7 +65,7 @@ const { run, validate } = require('../scripts/username-proof/read-only');
     // Point the proof's read at the old ledger shape without editing a ledger.
     const oldNetwork = name => name === 'Network'
         ? { async close() {}, tx: (fn, opts) => db.tx(t => fn({ ...t, many: (sql, args) =>
-            t.many(sql.replace("id = '0102'", "id = '9999'"), args) }), opts) }
+            t.many(sql.replace("id = '0103'", "id = '9999'"), args) }), opts) }
         : (() => { assert.fail('no downstream read before lock-order migration'); })();
     assert.equal(await run(f, oldNetwork, write), false);
     assert.equal(output.at(-1), 'HOLD Network: check the fixture, schema or read-only connection');

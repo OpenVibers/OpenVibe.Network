@@ -1,15 +1,15 @@
 # Username reuse release gate
 
 Keep the rollout switches off. This gate is independent of `npm run username:preflight`:
-preflight checks whether 0097 can run; this checks identity after 0096–0102.
+preflight checks whether 0097 can run; this checks identity after 0096–0103.
 It never enables a deployment, changes a service configuration or authorizes release.
 
 ## Legacy links and deployment order
 
 1. Apply Network first, including [migration 0101](../migrations/0101_username_legacy_links.sql)
-   and the [0102 forward lock-order fix](../migrations/0102_username_lock_order.sql).
+   and the [0103 forward lock-order fix](../migrations/0103_username_lock_order.sql).
    Leave the switches off until all Network writers are on the matched code and
-   migrations. Old application code can still register with 0102, but its rename
+   migrations. Old application code can still register with 0103, but its rename
    and maintenance paths do not coordinate the new name locks. Do not enable reuse
    on a mixed-version fleet, or roll back to an older writer after enabling it.
    Pause operator name edits and bulk imports during the writer cutover. Bulk
@@ -122,7 +122,7 @@ REPORT. Never put connection strings or tokens in the manifest or command line.
 There is no fallback to application credentials. All checks use parameterized SELECTs
 in read-only repeatable-read transactions, one service at a time. Network must verify
 both test markers, the two ordered rename records, the two active registry bindings,
-migration 0102, verified coverage, a continuous new name and a discontinuous reused name
+migration 0103, verified coverage, a continuous new name and a discontinuous reused name
 before any consumer is read. Only match/hold results are printed.
 
 Supply a private JSON object on stdin. All values are strings. Use exactly these fields:

@@ -33,8 +33,8 @@ function previewFromVars(vars) {
 async function migrateNetwork(db, log = console) {
     const result = await db.migrate({ dir: MIGRATIONS, log });
     const ready = await db.prepare(`SELECT id FROM ov_migrations WHERE (id = '0097' AND name = 'username_backfill')
-        OR (id = '0102' AND name = 'username_lock_order')`).pluck().all();
-    const missing = ['0097', '0102'].find(id => !ready.includes(id));
+        OR (id = '0103' AND name = 'username_lock_order')`).pluck().all();
+    const missing = ['0097', '0103'].find(id => !ready.includes(id));
     if (missing) {
         const held = result.held.map(m => m.id).join(', ');
         throw new Error('[DB] Username registry not ready: migration ' + missing + ' is required' +

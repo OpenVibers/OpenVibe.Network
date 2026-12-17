@@ -31,7 +31,7 @@ const bindings = {
         JOIN username_legacy_links lb ON lb.name_hash = sha256(convert_to(rb.canonical, 'UTF8')) AND NOT lb.continuous
         WHERE a.subject_id = $1 AND a.is_test = 1 AND b.is_test = 1 AND a.id <> b.id
           AND lower(a.username) = $4 AND ra.canonical = $4 AND lower(b.username) = $3 AND rb.canonical = $3
-          AND EXISTS (SELECT 1 FROM ov_migrations WHERE id = '0102' AND name = 'username_lock_order')
+          AND EXISTS (SELECT 1 FROM ov_migrations WHERE id = '0103' AND name = 'username_lock_order')
           AND EXISTS (SELECT 1 FROM username_history ha JOIN username_history hb ON hb.id > ha.id
             WHERE ha.user_id = a.id AND ha.old_username = $3 AND ha.new_username = $4 AND ha.change_type = 'rename'
               AND hb.user_id = b.id AND hb.new_username = $3 AND hb.change_type = 'rename')`,
