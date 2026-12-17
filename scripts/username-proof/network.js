@@ -1,0 +1,71 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { local } = require('./read-only');
+const { randomUUID } = require('node:crypto');
+
+module.exports = async function network(load) {
+    const db = globalThis.__ovNetworkTestDb;
+    assert.ok(db, 'a migrated in-process test database is mandatory');
+    const u = load('./server/identity/usernames');
+    const subjects = load('./server/identity/subjects');
+    const { createPublicProfiles } = load('./server/profile/public');
+    const profiles = () => createPublicProfiles({ db, fetchImpl: async () => new Response(null, { status: 503 }) });
+    const add = name => db.prepare(`INSERT INTO users (username, display_name, password_hash, subject_id, is_test, profile_public)
+        VALUES (?, ?, 'fixture', ?, 1, 1) RETURNING id, subject_id`).get(name, name, subjects.newUserSubjectId());
+    const a = await add('ProofFirst'), b = await add('ProofSecond');
+    const account = async user => {
+        const { subject, username, display_name, identity_version } = await subjects.projection(db, user.subject_id);
+        assert.equal(subject.id, user.subject_id);
+        return { subject: subject.id, network_id: user.id, username, display_name, identity_version };
+    };
+    const snapshot = async () => ({ a: await account(a), b: await account(b) });
+    const before = await snapshot(), old = before.a.username;
+    assert.notEqual(before.a.subject, before.b.subject);
+    // Only this function call gets the candidate policy; the running service and environment remain dark.
+    const p = { ...u.policy({}), enabled: true };
+    const request = (user, name) => ({
+        actorId: user.id, p, claims: { auth_time: Math.floor(Date.now() / 1000) },
+        body: { username: name, subject_id: user.subject_id, identity_version: 1, confirm: true, idempotency_key: randomUUID() },
+    });
+    const first = request(a, 'ProofChanged');
+    await assert.rejects(u.change(db, a.id, { ...first, p: u.policy({}) }), { code: 'username.disabled' });
+    const hit = async (svc, who, expected) => {
+        let redirect;
+        const res = {
+            set(key, value) { assert.equal(key, 'Cache-Control'); assert.equal(value, 'no-store'); this.fresh = true; return this; },
+            redirect(status, url) { assert.ok(this.fresh); redirect = [status, url]; },
+        };
+        await svc.subjectHandler({ params: { subject_id: who.subject }, query: {} }, res, err => { throw err || Error('lost subject'); });
+        assert.deepEqual(redirect, [302, '/@' + expected]);
+        assert.equal((await svc.find(expected)).user.subject_id, who.subject);
+    };
+    const warm = profiles();
+    await hit(warm, before.a, old);
+    await u.change(db, a.id, first);
+    assert.equal((await u.change(db, a.id, first)).replayed, true);
+    const held = await snapshot();
+    assert.equal(held.a.username, 'proofchanged');
+    assert.equal((await u.lookup(db, old)).renamed, true);
+    assert.equal((await u.lookup(db, old)).subject_id, a.subject_id);
+    assert.equal(await subjects.resolveUsername(db, old), null);
+    await assert.rejects(u.change(db, b.id, request(b, 'ProofFirst')), { code: 'username.unavailable' });
+    await hit(warm, before.a, held.a.username);
+    // Simulate passage of the reservation window only in this disposable DB.
+    const expired = await db.prepare(`UPDATE username_registry SET expires_at = floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint
+        WHERE canonical = ? AND state = 'reserved' AND user_id = ? AND expires_at IS NOT NULL`).run(old, a.id);
+    assert.equal(expired.changes, 1);
+    assert.equal(await u.lookup(db, old), null);
+    await u.change(db, b.id, request(b, 'ProofFirst'));
+    assert.equal((await u.maintenance(db, p)).sent, 1);
+    const after = await snapshot();
+    assert.equal(after.b.username, old);
+    assert.equal(after.a.username, held.a.username);
+    assert.ok(after.a.identity_version > held.a.identity_version);
+    assert.equal((await subjects.resolveUsername(db, old)).subject.id, b.subject_id);
+    for (const svc of [warm, profiles()]) {
+        await hit(svc, before.a, after.a.username);
+        await hit(svc, before.b, old);
+    }
+    await local('Network', db, { before, after });
+    return { before, held, after };
+};

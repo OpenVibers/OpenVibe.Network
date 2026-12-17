@@ -8,6 +8,7 @@
     "dev": "NODE_ENV=development node server/index.js",
     "test": "node test/run.js",
     "username:preflight": "node scripts/username-preflight.js",
+    "username:proof": "node scripts/username-proof",
     "reset-db": "node server/reset-db.js",
     "grant-admin": "node server/grant-admin.js",
     "test:pg": "NETWORK_TEST_STORE=pg node test/run.js"
