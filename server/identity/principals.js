@@ -184,8 +184,9 @@ const DEFAULT_GRANTS = [
     // 256 px copy of a picture whose EXIF did not settle the orientation (server/images/ai-orientation.js).
     ['media', 'ai.run.create', 'openvibe.ai', ['pics.orientation']],
     // OpenVibe.Video's AI edit (MediaHub server/video/ai-edit.js): media.analyze on finished uploads, local and unpaid;
-    // OpenVibe.Pics alt text (server/pics/describe.js): pics.describe_image on new pictures.
-    ['media-hub', 'ai.run.create', 'openvibe.ai', ['media.analyze', 'pics.describe_image']],
+    // OpenVibe.Pics alt text (server/pics/describe.js): pics.describe_image on new pictures;
+    // caption translations (ai-edit drain): ai.translate, queued by viewers and drained boundedly.
+    ['media-hub', 'ai.run.create', 'openvibe.ai', ['media.analyze', 'pics.describe_image', 'ai.translate']],
     // Plan L9 (2026-11-06): the screenshot pass. ovhost shots captures each public page at two viewports and
     // stores the PNG in OpenVibe.Media, in Host's own tenant (the "host" namespace): Host uploads, lists and
     // prunes its shots, and Blog reads them to put a before/after in the patch notes.
@@ -1194,6 +1195,8 @@ const CHANGED_DEFAULT_NAMESPACES = [
     ['live', 'ai.run.create', 'openvibe.ai', ['live.*', 'network.site_copy', 'media.analyze'], ['live.*', 'network.site_copy', 'media.analyze', 'ai.image']],
     // OpenVibe.Pics alt text: MediaHub runs pics.describe_image on new pictures (AI workflow, local model first).
     ['media-hub', 'ai.run.create', 'openvibe.ai', ['media.analyze'], ['media.analyze', 'pics.describe_image']],
+    // Caption translations: MediaHub's sweep drains viewer-queued ai.translate runs (M32 Review 7).
+    ['media-hub', 'ai.run.create', 'openvibe.ai', ['media.analyze', 'pics.describe_image'], ['media.analyze', 'pics.describe_image', 'ai.translate']],
     // Search's embedder runs AI workflow ai.embed (contracts 0.234.0; POST /api/v1/embed for hybrid ranking).
     ['search', 'ai.run.create', 'openvibe.ai', ['research.*'], ['research.*', 'ai.embed']],
     // Move only the previous default; an operator's custom or revoked grant is not replaced or re-enabled.
