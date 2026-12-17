@@ -109,6 +109,8 @@ const CSS = `
 .sites-jump small{color:var(--text-muted);font-weight:700;font-size:12px;font-variant-numeric:tabular-nums}
 .sites .sc-sec:first-of-type{margin-top:40px}
 .sc-card[id]{scroll-margin-top:84px}
+/* Task 79 (12-16): category chips and site cards show keyboard focus (#2095, #2161). */
+.sites-jump a:focus-visible,.sites .sc-card:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
 `;
 
 module.exports = { render, llmsText, siteLine, openSites, CSS };
