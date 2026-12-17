@@ -25,5 +25,6 @@ const webPush = require('web-push');
     assert.ok(email.isEnabled, 'the test exercises a configured provider');
     assert.equal(await email._sendEmail({ to: 'fixture@example.test', subject: 'Fixture', textBody: 'Fixture' }), false);
     await assert.rejects(webPush.sendNotification({}, 'fixture'), { code: 'TEST_TRANSPORT' });
+    await assert.rejects(fetch('https://provider.invalid/fixture'), { code: 'ECONNREFUSED' });
     console.log('notifications: configured transports remain offline by default');
 })().catch(err => { console.error(err); process.exitCode = 1; });
