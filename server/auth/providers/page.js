@@ -98,7 +98,7 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
     }
     let html = render(source(file), providers);
     const walletPath = /^\/wallet(?:[/?#]|$)/.test(String(returnTo));
-if (path === '/login' && walletPath) {
+    if (path === '/login' && walletPath) {
         html = html.replace('<p class="login-purpose" id="login-purpose" hidden></p>', '<p class="login-purpose" id="login-purpose">Sign in to open your Wallet and see your balance.</p>');
     }
     return { html, providers };
