@@ -235,7 +235,7 @@ function createFrameMentions({
         return `ip:${crypto.createHash('sha256').update(ip).digest('hex').slice(0, 20)}`;
     }
 
-    return { get, allow, actorKey, siteOf, _state: () => ({ held: held.size, hits: hits.size }) };
+    return { get, allow, actorKey, siteOf, _state: () => ({ hits: hits.size }) };
 }
 
 module.exports = { createFrameMentions, avatarOf, personRow, agentRow, siteRow, channelRow, publicLive, MAX, MINUTE };

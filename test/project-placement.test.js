@@ -15,7 +15,7 @@ const out = (...a) => console.log(...a);
 
 const db = getDb();
 await db.prepare(`INSERT INTO users (id, username, password_hash, role) VALUES
-    (20, 'placer-owner', 'x', 'user'), (21, 'placer-dev', 'x', 'user'), (22, 'placer-stranger', 'x', 'user')`).run();
+    (20, 'placer_owner', 'x', 'user'), (21, 'placer_dev', 'x', 'user'), (22, 'placer_stranger', 'x', 'user')`).run();
 
 const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const ISSUER = 'https://openvibe.network';
@@ -64,7 +64,7 @@ const T = { owner: userToken(20), dev: userToken(21), stranger: userToken(22) };
     assert.ok(n >= 2, 'every project defaults to an empty array');
 
     // A developer member may read the project but not place it.
-    r = await api('owner', 'POST', `/${P}/members`, { username: 'placer-dev', role: 'developer' });
+    r = await api('owner', 'POST', `/${P}/members`, { username: 'placer_dev', role: 'developer' });
     assert.strictEqual(r.status, 201);
 
     // ── A valid update, and nothing else in the project read changes ──
