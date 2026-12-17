@@ -995,6 +995,11 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             const path = upstreamPath(req);
             if (!path) return res.status(404).send('{"error":"not found"}');
             const auth = bearer || fromCookie;
+            // A signed-out page asks which of its items are saved before it shows its Save buttons (openvibe-shared
+            // ov-save.js). Nothing is saved for nobody, so that one read answers an empty list instead of 401 (12-17:
+            // 12,387 crawler requests in a week, 28,594 from everyone, each with a console error). The list, the save
+            // and the delete still ask for a sign-in, and a signed-out read asks upstream nothing.
+            if (!auth && method === 'GET' && path.split('?')[0] === '/api/v1/me/saved/state') return res.status(200).send('{"saved":[]}');
             if ((path.startsWith('/api/v1/me/') || path.startsWith('/api/wallet/changes')) && !auth) return res.status(401).send(path.startsWith('/api/v1/me/saved') ? '{"error":"sign in to save"}' : '{"error":"sign in to open your wallet"}');
             const fallback = service === 'billing' ? 'http://127.0.0.1:4600' : service === 'network' ? config.internalUrl || 'http://127.0.0.1:4000' : 'http://127.0.0.1:5030';
             const u = new URL(path, svcUrl(service, fallback));
@@ -1082,6 +1087,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // Saved, across the network (plan 10.1, 12-09): every site's Save button (openvibe-shared ov-save.js) asks here, with
     // the person's token or their Network cookie, exactly like the wallet (every site's CSP allows openvibe.network).
     // Only these four; each passes on only its own query names, each value one line and at most 4000 characters.
+    // The state read answers an empty list to a signed-out page (12-17); the other three still answer 401.
     const savedPath = (sub, names) => (req) => {
         const q = new URLSearchParams();
         for (const n of names) { const v = String(req.query[n] == null ? '' : req.query[n]); if (v && v.length <= 4000 && !/[\r\n]/.test(v)) q.set(n, v); }
