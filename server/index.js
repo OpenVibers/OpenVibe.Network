@@ -1416,7 +1416,7 @@ app.get(['/login', '/forgot-password', '/reset-password'], async (req, res, next
     try {
         // Only the sign-in view carries the buttons: /forgot-password and /reset-password are the same file, and a
         // reset page that says "sign in with Google" would be a trap.
-        const { html } = await require('./auth/providers/page').signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login', returnTo: String(req.query.return || req.query.next || '') });
+        const { html } = await require('./auth/providers/page').signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login', path: req.path, returnTo: req.path === '/login' ? String(req.query.return || req.query.next || '') : '' });
         // A minute of shared caching: the provider list changes only when the owner sets a key, and the page stays
         // indexable (no private, no no-store).
         res.type('html').set('Cache-Control', cache.htmlHeaders({ maxAge: 60 })).send(html);

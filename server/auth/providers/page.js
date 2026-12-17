@@ -87,7 +87,7 @@ function render(src, providers) {
 }
 
 /** The page as it goes out, with the providers this Network offers today. */
-async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true, returnTo = '' } = {}) {
+async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true, returnTo = '', path = '' } = {}) {
     let providers = [];
     if (wanted) {
         try {
@@ -97,7 +97,7 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
         } catch { /* a fresh database without the namespace: no buttons, the page still works */ }
     }
     let html = render(source(file), providers);
-    if (String(returnTo).startsWith('/wallet')) {
+    if (path === '/login' && String(returnTo).startsWith('/wallet')) {
         html = html.replace('<p class="login-purpose" id="login-purpose" hidden></p>', '<p class="login-purpose" id="login-purpose">Sign in to open your Wallet and see your balance.</p>');
     }
     return { html, providers };
