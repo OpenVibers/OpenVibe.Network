@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const express = require('express');
-const { serviceAuth, validate, ids } = require('openvibe-contracts');
+const { capabilities, serviceAuth, validate, ids } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
 
 (async () => {
@@ -38,6 +38,8 @@ await db.prepare("UPDATE oauth_clients SET client_secret = 'tips-secret' WHERE c
 await db.prepare("INSERT INTO users (id, username, password_hash) VALUES (7, 'payee', 'x'), (8, 'payer', 'x')").run();
 // A database seeded before media.analyze (Live's AI grants as the old default) is moved at the next boot.
 await db.prepare("UPDATE principal_grants SET namespaces = ? WHERE client_id = 'live' AND audience = 'openvibe.ai'").run(JSON.stringify(['live.*', 'network.site_copy']));
+// The previous Vision default must acquire only the new private scope on boot.
+await db.prepare("UPDATE principal_grants SET namespaces = ? WHERE client_id = 'vision' AND capability = 'ai.run.create' AND audience = 'openvibe.ai'").run(JSON.stringify(['ai.complete']));
 await require('../server/identity/principals').ensureSchema(db);
 
 const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
@@ -136,7 +138,11 @@ const server = http.createServer(app);
     assert.strictEqual(t.status, 200, JSON.stringify(t.body));
     const visionAiClaims = serviceAuth.verifyServiceToken(t.body.access_token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.ai' });
     assert.ok(visionAiClaims.ok, visionAiClaims.reason);
-    assert.deepStrictEqual([visionAiClaims.claims.cap, visionAiClaims.claims.ns], [['ai.run.create'], ['ai.complete']], 'Vision runs AI workflow ai.complete through the OpenAI-compatible endpoint');
+    assert.deepStrictEqual([visionAiClaims.claims.cap, visionAiClaims.claims.ns], [['ai.run.create'], ['ai.complete', 'ai.embed.clip']]);
+    assert.ok(capabilities.namespaceAllowed(visionAiClaims.claims.ns, 'ai.complete'), 'the existing completion keeps working');
+    assert.ok(capabilities.namespaceAllowed(visionAiClaims.claims.ns, 'ai.embed.clip'), 'private local CLIP only');
+    assert.ok(!capabilities.namespaceAllowed(visionAiClaims.claims.ns, 'ai.embed'), 'Vision does not get generic embeddings');
+    assert.ok(!capabilities.namespaceAllowed(visionAiClaims.claims.ns, 'ai.embed.other'), 'no embedding wildcard');
     t = await token({ client_id: 'vision', client_secret: 'vision-secret', audience: 'openvibe.search' });
     assert.strictEqual(t.status, 400, 'Vision has no public records, so no Search grant');
     // VIS-6: the unsafe-image review. Media, Community and Live ask Vision; Vision alone can open Media's

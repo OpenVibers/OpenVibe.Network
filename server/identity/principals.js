@@ -900,9 +900,8 @@ const DEFAULT_GRANTS = [
     ['meme', 'search.document.write', 'openvibe.search', []],
     ['meme', 'events.subscription.manage', 'openvibe.events', []],
     ['meme', 'ai.run.create', 'openvibe.ai', ['ai.generate']],
-    // OpenVibe.Vision (contracts 0.235.0): model calls through AI's OpenAI-compatible endpoint (workflow ai.complete),
-    // its account-event subscriptions, and the export/deletion pair above. It has no public records, so no Search grant.
-    ['vision', 'ai.run.create', 'openvibe.ai', ['ai.complete']],
+    // Vision's ordinary model calls keep ai.complete. Private local CLIP has its own narrow scope, not ai.embed or ai.*.
+    ['vision', 'ai.run.create', 'openvibe.ai', ['ai.complete', 'ai.embed.clip']],
     // Mail's opt-in Inbox AI runs only ai.complete through OpenVibe.AI, attributed to the mailbox owner.
     ['mail', 'ai.run.create', 'openvibe.ai', ['ai.complete']],
     ['mail', 'ai.run.read', 'openvibe.ai', ['ai.complete']],
@@ -1197,6 +1196,8 @@ const CHANGED_DEFAULT_NAMESPACES = [
     ['media-hub', 'ai.run.create', 'openvibe.ai', ['media.analyze'], ['media.analyze', 'pics.describe_image']],
     // Search's embedder runs AI workflow ai.embed (contracts 0.234.0; POST /api/v1/embed for hybrid ranking).
     ['search', 'ai.run.create', 'openvibe.ai', ['research.*'], ['research.*', 'ai.embed']],
+    // Move only the previous default; an operator's custom or revoked grant is not replaced or re-enabled.
+    ['vision', 'ai.run.create', 'openvibe.ai', ['ai.complete'], ['ai.complete', 'ai.embed.clip']],
     // Plan L9 (2026-11-06): Host's Media rows move from the old host/host.* list to the host namespace alone, and
     // Blog's Media read reaches Host's tenant too, so the patch notes can read the shots Host captured.
     ['host', 'media.object.upload', 'openvibe.media', ['host', 'host.*'], ['host']],
