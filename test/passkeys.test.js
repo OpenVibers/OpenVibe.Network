@@ -124,7 +124,7 @@ const accountData = require('../server/identity/account-data');
         // The real ADR-033 erasure path removes credentials and pending account-bound states.
         await call('/passkeys/reauth/options', {}, bt);
         const deletion = await accountData.scheduleDeletion(db, bob, { auth_time: Math.floor(now / 1000) }, bob.username);
-        await accountData.erase(db, await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(deletion.body.deletion_id));
+        await accountData.erase(db, await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(deletion.body.deletion_id), { now: Date.parse(deletion.body.delete_after) });
         for (const table of ['user_passkeys', 'passkey_challenges']) assert.equal((await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).get(bob.id)).n, 0);
         assert.equal((await assertion(bobDevice)).r.status, 401, 'deleted account key refused');
         console.log('Passkeys: real ES256 registration/sign-in, origin/RP/UV, expiry/replay, account isolation, second factor, one-use recovery/proof, removal, export and flag-off checks passed');

@@ -14,14 +14,17 @@
 //   POST   /api/profile/avatar/tune  { image }  a new photo (a data:image URL, under 1 MB) looked at once by
 //                                             OpenVibe.AI's network.avatar_tune: gentle corrections and a square crop
 //                                             the profile page applies itself and shows beside the original (12-12)
-//   GET    /avatar/:username[?s=96]           public, cacheable: 302 to the picture, or an SVG initial.
+//   GET    /avatar/:username[?s=96]           active handles only: 302 to the picture, or an SVG initial.
 //                                             Works in any <img> on any site with no API call. With ?s, a media
 //                                             object picture is asked of openvibe.media at about that width as WebP
+//   GET    /avatar/u/:subject_id              public profiles by immutable ID.
 //                                             (Media's /o/:id?w=&fmt=, Fabric F4): a 32 px avatar is under 1 KB.
 // Sync: every change is pushed to the sites that keep their own user row (Live), and Live pushes changes
 // made there to POST /internal/user-avatar — so the last change wins everywhere.
 // ═══════════════════════════════════════════════════════════════
 const express = require('express');
+const { canonical } = require('../identity/username-policy');
+const { SUBJECT_RE, publicSubject } = require('./links');
 
 const MEDIA_HOST = 'openvibe.media';
 const PASTE_HOSTS = new Set(['openvibe.community', 'openvibe.live', 'openvibe.media', 'pastes.openvibe.tools']);
@@ -92,16 +95,23 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
         return t ? { Authorization: `Bearer ${t}` } : {};
     }
     const getUrl = db.prepare('SELECT avatar_url FROM users WHERE id = ?');
-    const byName = db.prepare('SELECT username, avatar_url FROM users WHERE lower(username) = lower(?)');
-    const setUrl = db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?');
+    const publicRead = `SELECT r.canonical AS username, u.avatar_url FROM username_registry r
+        JOIN users u ON r.user_id = u.id AND r.canonical = lower(u.username)
+        WHERE r.state = 'active' AND u.deleted_at IS NULL AND u.merged_into IS NULL
+            AND COALESCE(u.is_banned, 0) = 0 AND COALESCE(u.is_anon, 0) = 0`;
+    const byName = db.prepare(publicRead + ' AND r.canonical = ?');
+    const bySubject = db.prepare(publicRead + ' AND u.subject_id = ? AND u.profile_public = 1');
+    const setUrl = db.prepare(`UPDATE users SET avatar_url = ? WHERE id = ? AND deleted_at IS NULL
+        AND merged_into IS NULL AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0
+        RETURNING id, subject_id, username, display_name, profile_public`);
 
     /** Tell the sites that keep their own copy. Fire and forget: they also pick it up at the next sign-in. */
-    function pushToSites(userId, username, url) {
+    function pushToSites(userId, subject, url) {
         const live = config.services && config.services.live && config.services.live.internalUrl || 'http://127.0.0.1:3000';
         const auth = authHeaders('openvibe.live', 'live.avatar.write');
         if (!Object.keys(auth).length) return;
         fetch(`${live.replace(/\/$/, '')}/internal/user-avatar`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth },
-            body: JSON.stringify({ openvibenetwork_id: userId, username, avatar_url: url }), signal: AbortSignal.timeout(5000) }).catch(() => {});
+            body: JSON.stringify({ openvibenetwork_id: userId, subject_id: subject || undefined, avatar_url: url }), signal: AbortSignal.timeout(5000) }).catch(() => {});
     }
 
     const mediaUrl = () => ((config.services && config.services.media && config.services.media.internalUrl) || 'http://127.0.0.1:4100').replace(/\/$/, '');
@@ -141,32 +151,33 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
      * — unless the stored address changed (a site sent a paste screenshot that is now its own avatar object, and
      * the site must learn the new address, or it would keep pointing at the source).
      */
-    async function apply(userId, username, url, origin, { pushBack = false } = {}) {
+    async function apply(userId, _legacyUsername, url, origin, { pushBack = false } = {}) {
         const before = (await getUrl.get(userId) || {}).avatar_url || null;
         if (before === url) return false;
-        await setUrl.run(url, userId);
+        // Do not use username from an older session or site: read the current owner inside the write.
+        const account = await setUrl.get(url, userId);
+        if (!account) return false;
         try { await db.prepare('INSERT INTO audit_log (user_id, action, details, ip) VALUES (?, ?, ?, ?)').run(userId, 'avatar_change', JSON.stringify({ from: before, to: url, origin }), null); } catch { /* audit is best effort */ }
-        if (origin !== 'live' || pushBack) pushToSites(userId, username, url);
-        if (url) await feedNote(userId, username, url, before);
+        if (origin !== 'live' || pushBack) pushToSites(userId, account.subject_id, url);
+        if (url) await feedNote(account, url, before);
         return true;
     }
 
     /**
      * A new picture in the network feed (the owner's register #544, 2026-11-20: "the feed misses avatar uploads"): one
      * card per person (network:avatar:<id>), moved to the top by each new picture; a removed picture leaves the card as
-     * it was. The picture is public whatever the profile setting (a private profile still shows its name and picture).
+     * it was. Do not publish a private profile's subject in the feed.
      * A feed failure never fails the change.
      */
-    const feedPerson = db.prepare('SELECT subject_id, display_name FROM users WHERE id = ?');
-    async function feedNote(userId, username, url, before) {
+    async function feedNote(u, url, before) {
         try {
-            const u = await feedPerson.get(userId);
-            if (!u || !u.subject_id || !/^https:\/\//.test(String(url))) return;
-            const name = String(u.display_name || username || '').replace(/\s+/g, ' ').trim().slice(0, 80) || username;
+            const subject = publicSubject(u);
+            if (!subject || !/^https:\/\//.test(String(url))) return;
+            const name = canonical(u.display_name) === canonical(u.username) && canonical(u.username) ? u.display_name : u.username;
             await require('../feed/store').upsertItem(db, {
-                source_service: 'network', source_type: 'avatar', source_id: String(userId), kind: 'pic',
+                source_service: 'network', source_type: 'avatar', source_id: String(u.id), kind: 'pic',
                 title: before ? `${name} has a new profile picture` : `${name} added a profile picture`, text: '',
-                url: `https://openvibe.network/@${encodeURIComponent(username)}`, site: 'network', site_name: 'Network',
+                url: `https://openvibe.network/u/${subject}`, site: 'network', site_name: 'Network',
                 picture_url: url, media_ratio: 1, actor_subject: u.subject_id, actor_name: name, origin: 'user',
                 visibility: 'public', counts: {}, occurred_at: new Date().toISOString(), touch: true,
             });
@@ -230,21 +241,32 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
     });
 
     const pub = express.Router();
-    pub.get('/:username', async (req, res) => {
-        const name = String(req.params.username || '').replace(/\.(png|jpg|svg)$/i, '').slice(0, 64);
-        const row = await byName.get(name);
-        res.set({ 'Cache-Control': 'public, max-age=300, stale-while-revalidate=86400', 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+    function sendAvatar(req, res, row, fallback = '?') {
+        // Do not cache redirects or missing-name initials; both can change owners immediately.
+        res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' });
         const ok = row && row.avatar_url && isMediaUrl(row.avatar_url) && !!normalizeAvatar(row.avatar_url).url;
         if (ok) return res.redirect(302, sizedAvatar(row.avatar_url, req.query.s));
-        res.type('image/svg+xml').send(initialSvg(row ? row.username : name, req.query.s));
+        res.type('image/svg+xml').send(initialSvg(row ? row.username : fallback, req.query.s));
+    }
+    pub.get('/u/:subject_id', async (req, res) => {
+        const subject = req.params.subject_id;
+        return sendAvatar(req, res, SUBJECT_RE.test(subject) ? await bySubject.get(subject) : null);
+    });
+    pub.get('/:username', async (req, res) => {
+        const name = String(req.params.username || '').replace(/\.(png|jpg|svg)$/i, '');
+        const key = canonical(name);
+        return sendAvatar(req, res, key ? await byName.get(key) : null, key);
     });
 
     /** Live changed someone's picture: adopt it into an avatar object, and tell that site the new address if it changed. */
     async function fromSite(body) {
-        const id = parseInt(body && body.user_id, 10); if (!id) return { status: 400, error: 'user_id required' };
+        const id = Number(body?.user_id);
+        if (!Number.isSafeInteger(id) || id < 1 || String(id) !== String(body.user_id)) return { status: 400, error: 'user_id required' };
         const n = normalizeAvatar(body.avatar_url); if (n.error) return { status: 422, error: n.error };
         if (n.url && new URL(n.url).hostname !== MEDIA_HOST) return { status: 422, error: 'Sites report openvibe.media pictures only' };
-        const u = await db.prepare('SELECT username, subject_id FROM users WHERE id = ?').get(id); if (!u) return { status: 404, error: 'user not found' };
+        const u = await db.prepare(`SELECT username, subject_id FROM users WHERE id = ? AND deleted_at IS NULL
+            AND merged_into IS NULL AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0`).get(id);
+        if (!u || (body.subject_id != null && body.subject_id !== u.subject_id)) return { status: 404, error: 'user not found' };
         let url = n.url; let pushBack = false;
         if (url) {
             const got = await ingest(url, { id, username: u.username, subject_id: u.subject_id });

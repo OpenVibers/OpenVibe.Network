@@ -625,6 +625,64 @@
 
 <script src="/js/admin/core.js" defer></script>
 <script src="/js/admin/dashboard.js" defer></script>
+<template id="username-tools">
+    <dialog class="pai-dialog username-tools" aria-labelledby="staff-username-title">
+        <div class="pai-form">
+            <h2 id="staff-username-title">Manage username</h2>
+            <p class="ov-field-hint">Private account information. Viewing and changing it are both logged.</p>
+            <div class="ov-field">
+                <label for="staff-reason">Case reference or reason (5–500 characters)</label>
+                <input id="staff-reason" autocomplete="off" spellcheck="false" minlength="5" maxlength="500" required autofocus>
+            </div>
+            <div class="staff-actions">
+                <button class="btn btn-primary" id="staff-inspect" type="button"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> <span>Inspect account</span></button>
+                <button class="btn btn-outline" id="staff-close" type="button"><i class="fa-solid fa-xmark" aria-hidden="true"></i> <span>Close</span></button>
+            </div>
+            <p id="staff-result" role="status" tabindex="-1" aria-live="polite"></p>
+            <a href="/login?reauth=1&amp;return=%2Fadmin%23users" id="staff-reauth" hidden>Sign in again to continue</a>
+            <div id="staff-details" hidden>
+                <p id="staff-account" class="pai-confirm-line"></p>
+                <fieldset>
+                    <legend>Correct a username</legend>
+                    <div class="ov-field">
+                        <label for="staff-name">New or previously held username</label>
+                        <input id="staff-name" autocapitalize="none" autocomplete="off" spellcheck="false">
+                        <p id="staff-syntax" class="ov-field-hint"></p>
+                    </div>
+                    <button type="button" class="btn btn-outline" id="staff-rename"><i class="fa-solid fa-pen" aria-hidden="true"></i> <span>Review change</span></button>
+                </fieldset>
+                <fieldset>
+                    <legend>Protection and privacy</legend>
+                    <div class="ov-field">
+                        <label for="staff-held">Active username or reservation</label>
+                        <select id="staff-held"></select>
+                    </div>
+                    <div class="ov-field">
+                        <label for="staff-level">Protection</label>
+                        <select id="staff-level">
+                            <option value="STANDARD">Standard</option>
+                            <option value="EXTENDED_RESERVATION">Extended reservation</option>
+                            <option value="INDEFINITE_RESERVATION">Indefinite reservation</option>
+                            <option value="SYSTEM_RESERVED">Reserved for the system</option>
+                            <option value="MODERATION_RESTRICTED">Restricted by moderation</option>
+                        </select>
+                    </div>
+                    <label class="staff-redirect"><input type="checkbox" id="staff-suppress"> Keep this name from redirecting when reserved</label>
+                    <div class="staff-actions">
+                        <button type="button" class="btn btn-outline" id="staff-protect"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> <span>Review protection</span></button>
+                        <button type="button" class="btn btn-danger" id="staff-release" hidden><i class="fa-solid fa-trash" aria-hidden="true"></i> <span>Release reservation</span></button>
+                    </div>
+                </fieldset>
+                <details>
+                    <summary>Private username changes</summary>
+                    <ul id="staff-history"></ul>
+                    <button class="btn btn-outline" type="button" id="staff-before" hidden><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> <span>Older changes</span></button>
+                </details>
+            </div>
+        </div>
+    </dialog>
+</template>
+<script src="/js/username-input.js" defer></script>
 <script src="/js/admin/users.js" defer></script>
 <script src="/js/admin/moderation.js" defer></script>
 <script src="/js/admin/settings.js" defer></script>

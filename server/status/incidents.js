@@ -115,7 +115,7 @@ function router({ requireAuth, incidentGuard }) {
         }
         if (user) {
             if (user.role !== 'admin') return http.sendProblem(res, 403, 'status.staff_only', { detail: 'only staff admins post incidents', ctx: req.ov });
-            req.statusAuthor = `user:${user.username}`;
+            req.statusAuthor = `user:${await require('../identity/subjects').ensureUserSubject(req.app.locals.db, user)}`;
             return requireAuth(req, res, next);
         }
         return incidentGuard(req, res, () => { req.statusAuthor = req.principal ? String(req.principal.sub) : 'service'; next(); });

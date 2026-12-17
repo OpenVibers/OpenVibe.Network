@@ -59,7 +59,7 @@ function liveStreams(body) {
         .map((s) => ({
             name: '@' + clip(s.username, 39),
             username: clip(s.username, 40),
-            title: clip(s.ai_title || s.title || `${s.username} is live`, 90),
+            title: clip(s.ai_title || s.title || `${s.display_name || '@' + s.username} is live`, 90),
             url: `${PUBLIC.live}/@${encodeURIComponent(s.username)}`,
             thumb: abs(PUBLIC.live, s.thumbnail_url),
             avatar: abs(PUBLIC.live, s.avatar_url),

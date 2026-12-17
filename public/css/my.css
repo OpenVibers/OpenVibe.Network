@@ -950,3 +950,23 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 .mc-placement-now { margin: 0; color: var(--text-secondary, #a8b3c4); }
 .mc-placement-now b { color: var(--text-primary, #e6edf7); }
 .mc-placement-more { margin: 0; font-size: .9rem; }
+
+/* The account handle lives outside Edit Profile so an unrelated save can never rename an account. */
+#username{scroll-margin-top:86px;overflow-wrap:anywhere}
+#username[hidden],#username [hidden]{display:none!important}
+#username-current{font-weight:650;color:var(--text)}
+#username-form{margin-top:14px}
+#username-input{font-size:16px;min-height:44px}
+#username-syntax,#username-status,#username-review .btn-row{margin-top:8px}
+#username-url{color:var(--text);font-variant-numeric:tabular-nums}
+#username-status{min-height:1.6em}
+#username-status[data-error]{color:var(--danger-text,var(--text));font-weight:600}
+#username .btn-row{display:flex;flex-wrap:wrap;gap:8px}
+#username .btn{min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:13px}
+#username .btn:disabled{opacity:.6;cursor:not-allowed}
+#username :is(button,summary):focus-visible{outline:2px solid var(--accent-light,var(--accent));outline-offset:3px}
+#username-review{padding:14px;border:1px solid var(--accent);border-radius:10px;margin-top:12px;background:var(--bg-secondary)}
+#username-review-title{font-size:15px;margin-bottom:6px;scroll-margin-top:80px}
+#username-held{font-size:13px;color:var(--text-secondary)}
+#username-held summary{cursor:pointer;line-height:1.5;padding:12px 0;color:var(--text)}
+#username-held ul{padding-left:18px;line-height:1.6}

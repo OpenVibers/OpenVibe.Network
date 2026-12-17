@@ -174,7 +174,6 @@ const serverTest = async () => {
     const ISSUER = 'https://openvibe.network';
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const config = { jwt: { issuer: ISSUER, accessTokenExpiry: '1h' }, baseUrl: ISSUER, loginUrl: ISSUER };
-    process.env.OWNER_USERNAME = 'boss';
 
     const hash = bcrypt.hashSync('secret12', 4);
     const id = (await db.prepare('INSERT INTO users (username, email, password_hash, role) VALUES (?, ?, ?, ?) RETURNING id')

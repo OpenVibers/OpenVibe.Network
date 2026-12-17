@@ -7,19 +7,17 @@ const express = require('express');
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
 
-process.env.OWNER_USERNAME = process.env.OWNER_USERNAME || 'alex';
+process.env.OWNER_SUBJECT = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
 
 (async () => {
 const db = await getDb();
 await db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (1, 'alex', 'x', 'admin'), (2, 'mod', 'x', 'admin') ON CONFLICT (id) DO NOTHING").run();
 
 const { createDomainRoutes } = require('../server/domains/routes');
-const { ownerName } = require('../server/auth/owner-guard');
-const owner = ownerName();
 const auth = (req, res, next) => {
     const w = req.headers['x-as'];
     if (!w) return res.status(401).json({ error: 'auth' });
-    req.user = w === 'owner' ? { id: 1, username: owner, role: 'admin' } : { id: 2, username: 'mod', role: 'admin' };
+    req.user = w === 'owner' ? { id: 1, username: 'alex', role: 'admin', subject_id: process.env.OWNER_SUBJECT } : { id: 2, username: 'mod', role: 'admin' };
     next();
 };
 const cat = { getCatalog: async () => ({ source: 'live', catalog: { tools: [{ id: 'yt', hosts: { canonical: 'youtube-downloader.openvibe.tools', short: 'yt.openvibe.tools', aliases: [] } }], families: [] } }) };

@@ -22,8 +22,8 @@ await profile.ensureSchema(db);
 await profile.drain(db);
 await db.prepare('DELETE FROM network_event_outbox').run();
 
-delete process.env.OWNER_USERNAME;   // the default owner, 'alex'
 const OWNER = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
+process.env.OWNER_SUBJECT = OWNER;
 const MIA = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPB';
 await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role) VALUES (1, 'alex', 'x', ?, 'admin')").run(OWNER);
 await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role) VALUES (2, 'mia', 'x', ?, 'user')").run(MIA);
@@ -65,6 +65,11 @@ const server = http.createServer(app);
         r = await call('PUT', '/users/2/role', { role: 'user' });
         assert.strictEqual(r.status, 200);
         await roleEvent(2, 'user');   // a downgrade too: Live applies it from the event
+        assert.strictEqual((await call('POST', '/users/grant-admin', { username: 'mia' })).status, 400);
+        assert.strictEqual((await call('POST', '/users/grant-admin', { id: 2, subject_id: OWNER })).status, 400);
+        assert.strictEqual((await call('POST', '/users/grant-admin', { id: 2, username: 'alex' })).status, 400);
+        assert.strictEqual((await call('PUT', '/users/1/ban', { banned: true })).status, 403);
+        assert.strictEqual((await call('PUT', '/users/1/role', { role: 'user' })).status, 403, 'cannot unpin the owner by demoting them');
         r = await call('POST', '/users/grant-admin', { id: 2 });
         assert.strictEqual(r.status, 200, JSON.stringify(r.body));
         await roleEvent(3, 'admin');

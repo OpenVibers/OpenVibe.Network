@@ -186,7 +186,7 @@ class NotificationService {
      * Create a notification. Returns the created notification object.
      * @param {Object} data - { user_id, type, title, message, sender_id, sender_name, sender_avatar, service, url, rich_content, expires_at }
      */
-    async create(data) {
+    async create(data, { securityNotice = false } = {}) {
         const db = this.db;
         const typeDef = TYPES[data.type] || {};
         const id = uuidv4();
@@ -197,7 +197,8 @@ class NotificationService {
 
         // Check user's preferences — skip if disabled
         const pref = await this._getPrefByCategory.get(data.user_id, category);
-        if (pref && !pref.enabled) return null;
+        // The second argument is service-owned, never a public notification field.
+        if (pref && !pref.enabled && !securityNotice) return null;
         // Nothing from a person the recipient blocked (platform blocks, WS-E task 5). A block never hides a
         // staff action: moderation, system and admin notices are always created.
         if (!BLOCK_EXEMPT_CATEGORIES.has(category) && await this.fromBlockedActor(data)) return null;
@@ -223,7 +224,11 @@ class NotificationService {
             announced = await this._announce({ id, userId: data.user_id, type: data.type, category, priority, service: data.service, createdAt });
         });
         // Wake the relay after the commit (the outbox row committed with the notification).
-        if (announced) { const live = eventRelay.outboxFor(this.db); if (live) live.kick(); }
+        if (announced) {
+            const wake = () => eventRelay.outboxFor(this.db)?.kick();
+            if (securityNotice) db.afterCommit(wake);
+            else wake();
+        }
 
         // Fire browser push notification (async, non-blocking); `silent` keeps it to the bell. Quiet hours
         // hold it back like email, except for critical priority, which always breaks through.

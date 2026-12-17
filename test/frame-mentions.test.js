@@ -1,7 +1,7 @@
 'use strict';
 // GET /api/frame/mentions: public people first (avatar only from openvibe.media), then the person's own agents from
 // the agent directory, then open sites and Live's public channels. At most eight; signed out it is public people only.
-// The per-actor limit, the signed-out 60 s cache and the absence of any private account field are checked too.
+// The per-actor limit, uncached signed-out resolution and the absence of any private account field are checked too.
 const assert = require('assert');
 const http = require('http');
 const express = require('express');
@@ -20,8 +20,8 @@ const { createFrameService } = require('../server/frame/service');
         return { id: Number(row.id), subject_id: subject, username, display_name: extra.display || username };
     };
     const me = await addUser('sam', { display: 'Sam Rivera', email: 'sam@example.test' });
-    const ana = await addUser('ana', { display: 'Ana Followed', email: 'ana@example.test', avatar: 'https://openvibe.media/p/ana/screenshot' });
-    const anabel = await addUser('anabel', { display: 'Anabel Also', email: 'anabel@example.test' });
+    const ana = await addUser('ana', { display: 'Ana', email: 'ana@example.test', avatar: 'https://openvibe.media/p/ana/screenshot' });
+    const anabel = await addUser('anabel', { display: 'Anabel', email: 'anabel@example.test' });
     await addUser('zoe', { display: 'Zoe Public', email: 'zoe@example.test', avatar: 'https://openvibe.network/avatar/zoe?s=64' });
     await addUser('hidden', { display: 'Hidden Person', public: false });
     await addUser('banned', { display: 'Banned Person', banned: true });
@@ -43,7 +43,7 @@ const { createFrameService } = require('../server/frame/service');
     const live = http.createServer((req, res) => {
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ streams: [
-            { username: 'streamer', display_name: 'Streamer One', avatar_url: 'https://openvibe.media/p/streamer/screenshot', is_public: true },
+            { username: 'streamer', display_name: 'Streamer', creator_subject_id: other.subject_id, avatar_url: 'https://openvibe.media/p/streamer/screenshot', is_public: true },
             { username: 'secret', display_name: 'Secret Channel', visibility: 'private' },
             { username: 'unlisted', display_name: 'Unlisted Channel', unlisted: true },
             { username: 'bad name', display_name: 'Bad Channel', is_public: true },
@@ -72,15 +72,15 @@ const { createFrameService } = require('../server/frame/service');
     const get = async (qs) => { const r = await fetch(`${base}${qs}`); const text = await r.text(); return { r, text, d: JSON.parse(text) }; };
 
     try {
-        // Signed out: public people only, in the mention row shape; the 60 s public cache.
+        // Signed out: public people only, in the mention row shape; no stale username cache.
         let { r, text, d } = await get('?q=ana');
         assert.strictEqual(r.status, 200);
-        assert.strictEqual(r.headers.get('cache-control'), 'public, max-age=60');
+        assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
         assert.match(r.headers.get('vary') || '', /Authorization/);
         assert.deepStrictEqual(d.mentions.map((m) => m.handle), ['ana', 'anabel'], 'an exact username first, then the rest');
         assert.deepStrictEqual(d.mentions[0], {
-            kind: 'person', id: ana.subject_id, label: 'Ana Followed', handle: 'ana',
-            avatar: 'https://openvibe.media/p/ana/screenshot', url: 'https://openvibe.network/@ana',
+            kind: 'person', id: ana.subject_id, label: 'Ana', handle: 'ana',
+            avatar: 'https://openvibe.media/p/ana/screenshot', url: `https://openvibe.network/u/${ana.subject_id}`,
         });
         assert.ok(d.mentions.every((m) => m.kind === 'person'), 'signed out has no agents or places');
 
@@ -109,8 +109,8 @@ const { createFrameService } = require('../server/frame/service');
         assert.ok(!d.mentions.some((m) => m.id === 'soon'), 'a site that is not open is not a place');
 
         ({ d } = await get('?q=streamer'));
-        assert.deepStrictEqual(d.mentions.map((m) => [m.kind, m.id]), [['channel', 'streamer']]);
-        assert.strictEqual(d.mentions[0].url, 'https://openvibe.live/@streamer');
+        assert.deepStrictEqual(d.mentions.map((m) => [m.kind, m.id]), [['channel', other.subject_id]]);
+        assert.strictEqual(d.mentions[0].url, `https://openvibe.live/u/${other.subject_id}`);
         assert.strictEqual(d.mentions[0].avatar, 'https://openvibe.media/p/streamer/screenshot');
         ({ d } = await get('?q=secret'));
         assert.deepStrictEqual(d.mentions, [], 'a private Live channel is never mentioned');
@@ -152,7 +152,7 @@ const { createFrameService } = require('../server/frame/service');
             limited.stop();
         }
 
-        console.log('  ok  frame mentions: people, agents, places, ranking, signed-out cache and the per-actor limit\n');
+        console.log('  ok  frame mentions: people, agents, places, ranking, signed-out privacy and the per-actor limit\n');
     } finally {
         await new Promise((r2) => server.close(r2));
         live.close();

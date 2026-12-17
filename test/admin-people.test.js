@@ -14,6 +14,7 @@ const { getDb } = require('../server/db/database');
     const db = getDb();
     console.log = log;
     const OWNER = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
+    process.env.OWNER_SUBJECT = OWNER;
     const MIRA = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPZ';
     await db.prepare("INSERT INTO users (id, username, display_name, email, password_hash, subject_id, role) VALUES (1, 'alex', 'Alex', 'owner@example.test', 'x', ?, 'admin')").run(OWNER);
     await db.prepare("INSERT INTO users (id, username, display_name, email, password_hash, subject_id, role) VALUES (3, 'mira', NULL, 'mira@example.test', 'x', ?, 'user')").run(MIRA);

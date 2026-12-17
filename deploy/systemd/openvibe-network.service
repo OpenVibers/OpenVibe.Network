@@ -11,6 +11,7 @@ WorkingDirectory=/opt/openvibe.network
 EnvironmentFile=/etc/openvibe/network.env
 Environment=NODE_ENV=production
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStartPre=/usr/bin/env npm run --silent username:preflight
 ExecStart=/usr/bin/env node /opt/openvibe.network/server/index.js
 Restart=always
 RestartSec=5

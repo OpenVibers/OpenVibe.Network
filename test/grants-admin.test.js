@@ -25,6 +25,7 @@ for (const c of ['live', 'media']) await db.prepare("INSERT INTO oauth_clients (
 await db.prepare("INSERT INTO oauth_clients (client_id, client_secret, name, redirect_uris, is_first_party) VALUES ('thirdparty', 'x', 'x', '[]', 0) ON CONFLICT DO NOTHING").run();
 await principals.ensureSchema(db);
 const OWNER = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPQ';
+process.env.OWNER_SUBJECT = OWNER;
 const events = async () => (await db.prepare("SELECT envelope FROM network_event_outbox ORDER BY id").all()).map((r) => r.envelope).filter((e) => e.event_type === 'network.principal_grant.changed');
 const has = async (client, cap, aud = 'openvibe.network') => (await principals.grantsFor(db, client, aud)).some((g) => g.capability === cap);
 const ok = (e) => { assert.ok(validate('events.event-envelope@1', e).valid); const v = validate('network.principal_grant.changed@1', e.payload); assert.ok(v.valid, JSON.stringify(v.errors)); };

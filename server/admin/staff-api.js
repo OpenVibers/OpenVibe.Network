@@ -21,7 +21,7 @@ const MODERATES = { chat: 'staff.moderation.chat', live: 'staff.moderation.chann
 
 async function staffList(db, { service = null } = {}) {
     const need = service ? (MODERATES[service] || 'staff.content.moderate') : null;
-    return (await db.prepare("SELECT id, username, display_name, role, subject_id FROM users WHERE role IN ('global_mod', 'admin') AND COALESCE(is_banned, 0) = 0 ORDER BY role DESC, username")
+    return (await db.prepare("SELECT id, username, display_name, role, subject_id FROM users WHERE role IN ('global_mod', 'admin') AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0 AND merged_into IS NULL AND deleted_at IS NULL ORDER BY role DESC, username")
         .all())
         .map((u) => {
             const owner = u.role === 'admin' && isOwner(u);

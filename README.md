@@ -190,8 +190,9 @@ cp .env.example .env
 # 4. Run
 npm start
 
-After the first run the service will seed the URL registry with safe defaults and create an admin account from environment values. Visit `/api/setup/status` for setup health and use `/api/setup/bootstrap` to apply registry profiles manually.
 ```
+
+Production bootstrap creates the first admin only when explicitly configured. It never promotes or resets an existing account. Pin the verified admin’s immutable `OWNER_SUBJECT` separately before enabling owner actions. Follow the [owner and operator migration checklist](docs/security/owner-subject.md), including on upgrades. Visit `/api/setup/status` for setup health and use `/api/setup/bootstrap` to apply registry profiles manually.
 
 The server applies `migrations/NNNN_*.sql` at boot (as the owner on `DATABASE_DIRECT_URL`) and seeds OAuth2 clients and site settings on first run into PostgreSQL. Client secrets are logged to console once on creation — copy them to the consuming services' env files (`/etc/openvibe/<svc>.env`). The tests run on PGlite (`npm test`) or the PostgreSQL + PgBouncer containers (`npm run test:pg`, after `eval "$(openvibe-sdk scripts/test-services.sh up)"`).
 

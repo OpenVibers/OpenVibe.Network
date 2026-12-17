@@ -48,12 +48,16 @@ const { bootServer } = require('./helpers/boot-server');
             }
         }
 
-        // Crawl files are documents: the HTML policy at the same max-age.
-        for (const p of ['/robots.txt', '/sitemap.xml', '/llms.txt']) {
+        // Static crawl files keep the HTML cache policy. The sitemap embeds mutable handles.
+        for (const p of ['/robots.txt', '/llms.txt']) {
             const r = await get(p);
             assert.strictEqual(r.status, 200, `${p} is 200`);
             assert.strictEqual(r.cache, cache.htmlHeaders({ maxAge: 3600 }), `${p} keeps the HTML cache policy`);
         }
+
+        const sitemap = await get('/sitemap.xml');
+        assert.strictEqual(sitemap.status, 200);
+        assert.strictEqual(sitemap.cache, 'no-store', 'never cache sitemap handle ownership');
 
         console.log('asset cache: ?v=<hash> is immutable for a year; a wrong or missing ?v= is 5 min + a day of swr');
     } catch (err) {

@@ -32,7 +32,7 @@ const NAME = { is_banned: 'banned' };
 async function ensureSchema(db) {
     await db.prepare(`INSERT INTO user_profile_changes (user_id, changed, at)
         SELECT u.id, 'created', ? FROM users u
-        WHERE COALESCE(u.is_anon, 0) = 0 AND COALESCE(u.profile_revision, 0) = 0
+        WHERE COALESCE(u.is_anon, 0) = 0 AND u.deleted_at IS NULL AND u.merged_into IS NULL AND COALESCE(u.profile_revision, 0) = 0
           AND NOT EXISTS (SELECT 1 FROM user_profile_changes c WHERE c.user_id = u.id)`).run(Date.now());
     eventRelay.writerFor(db);
 }
@@ -49,22 +49,32 @@ function payloadOf(u, revision, changed) {
 
 /** Turn recorded changes into events. → how many events were queued */
 async function drain(db, { limit = 500 } = {}) {
-    const rows = await db.prepare('SELECT id, user_id, changed FROM user_profile_changes ORDER BY id LIMIT ?').all(limit);
-    if (!rows.length) return 0;
+    // Discovery only. A row without a subject must wait without starving the rest of the queue.
+    const rows = await db.prepare(`SELECT c.id, c.user_id FROM user_profile_changes c
+        LEFT JOIN users u ON u.id = c.user_id
+        WHERE u.id IS NULL OR u.is_anon = 1 OR u.deleted_at IS NOT NULL OR u.merged_into IS NOT NULL
+           OR u.subject_id ~ '^usr_[0-9A-HJKMNP-TV-Z]{26}$'
+        ORDER BY c.id LIMIT ?`).all(limit);
     const byUser = new Map();
-    for (const r of rows) { if (!byUser.has(r.user_id)) byUser.set(r.user_id, []); byUser.get(r.user_id).push(r); }
+    for (const r of rows) {
+        if (!byUser.has(r.user_id)) byUser.set(r.user_id, []);
+        byUser.get(r.user_id).push(r.id);
+    }
     let queued = 0;
-    for (const [userId, list] of byUser) {
-        await db.tx(async () => {
-            const del = db.prepare('DELETE FROM user_profile_changes WHERE id = ?');
-            const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-            // A deleted, guest or not-yet-subject account: nothing to announce (a subject assignment is an update
-            // of subject_id, which the created event waits for below).
-            if (!u || u.is_anon || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(u.subject_id || ''))) {
-                if (!u || u.is_anon) for (const r of list) await del.run(r.id);
-                return;
-            }
-            const changed = [...new Set(list.flatMap((r) => r.changed.split(' ').filter(Boolean)))];
+    for (const [userId, pending] of byUser) {
+        const published = await db.tx(async () => {
+            // Lock the same account as the profile writer first. A second worker may have taken
+            // this batch already; DELETE RETURNING rechecks ownership of these exact markers.
+            // A failed enqueue rolls the deletion and revision back with the outbox write.
+            const u = await db.prepare(`SELECT id, subject_id, profile_revision, username, display_name,
+                avatar_url, profile_color, role, is_banned, is_anon, deleted_at, merged_into
+                FROM users WHERE id = ? FOR NO KEY UPDATE`).get(userId);
+            const retired = !u || u.is_anon || u.deleted_at || u.merged_into;
+            if (!retired && !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(u.subject_id || ''))) return false;
+            const claimed = await db.prepare(`DELETE FROM user_profile_changes
+                WHERE user_id = ? AND id IN (${pending.map(() => '?').join(',')}) RETURNING id, changed`).all(userId, ...pending);
+            if (!claimed.length || retired) return false;
+            const changed = [...new Set(claimed.sort((a, b) => a.id - b.id).flatMap((r) => r.changed.split(' ').filter(Boolean)))];
             const revision = (Number(u.profile_revision) || 0) + 1;
             await db.prepare('UPDATE users SET profile_revision = ? WHERE id = ?').run(revision, u.id);
             const ms = Date.now();
@@ -77,9 +87,9 @@ async function drain(db, { limit = 500 } = {}) {
             const pv = validate('network.user.updated@1', env.payload);
             if (!v.valid || !pv.valid) throw new Error(`profile-events: bad event for user ${u.id}: ${JSON.stringify((v.errors || []).concat(pv.errors || [])).slice(0, 300)}`);
             await eventRelay.writerFor(db).enqueue(env);
-            for (const r of list) await del.run(r.id);
-            queued++;
+            return true;
         });
+        if (published) queued++;
     }
     if (queued) { const live = eventRelay.outboxFor(db); if (live) live.kick(); }
     return queued;

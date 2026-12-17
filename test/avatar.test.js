@@ -54,7 +54,8 @@ for (const bad of ['http://openvibe.media/x.png', 'javascript:alert(1)', 'https:
     assert.deepStrictEqual(ingest[0], { url: `${M}/f/a.png`, user_id: 1, username: 'Goosely', subject: 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RM', product: 'network', ref: '1' },
         'the source is copied into the person\'s avatar object, and the profile reference recorded');
     assert.deepStrictEqual([pushes.length, pushes[0].avatar_url], [1, `${M}/o/${A}`], 'the site learns the avatar object it now shows');
-    await svc.apply(1, 'Goosely', `${M}/f/b.png`, 'network');
+    assert.deepStrictEqual(pushes[0], { openvibenetwork_id: 1, subject_id: 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RM', avatar_url: `${M}/o/${A}` });
+    await svc.apply(1, 'StaleHandle', `${M}/f/b.png`, 'network');
     assert.deepStrictEqual([pushes.length, pushes[1].avatar_url], [2, `${M}/f/b.png`], 'a change made here is pushed to the sites');
     // The network feed hears it (register #544, 11-20): one card per person, moved to the top by a new picture.
     {
@@ -62,7 +63,7 @@ for (const bad of ['http://openvibe.media/x.png', 'javascript:alert(1)', 'https:
         let c = await cards();
         assert.strictEqual(c.length, 1, 'one card for the person');
         assert.deepStrictEqual([c[0].title, c[0].url, c[0].picture_url, c[0].actor_subject, c[0].kind, c[0].visibility],
-            ['Goosely has a new profile picture', 'https://openvibe.network/@Goosely', `${M}/f/b.png`, 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RM', 'pic', 'public']);
+            ['Goosely has a new profile picture', 'https://openvibe.network/u/usr_01KZK5GRQ088Y3CW1TMEF4Z4RM', `${M}/f/b.png`, 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RM', 'pic', 'public']);
         const first = Date.parse(c[0].occurred_at);
         await new Promise((r) => setTimeout(r, 15));
         await svc.apply(1, 'Goosely', `${M}/f/c.png`, 'network');
@@ -78,6 +79,8 @@ for (const bad of ['http://openvibe.media/x.png', 'javascript:alert(1)', 'https:
     const v = require('openvibe-contracts').serviceAuth.verifyServiceToken(bearer, { publicKey, issuer: 'https://openvibe.network', audience: 'openvibe.live' });
     assert.ok(v.ok && v.claims.sub === 'svc:network' && v.claims.cap.includes('live.avatar.write'), `the push carries Network's token for live.avatar.write: ${v.reason || ''}`);
     assert.equal((await svc.fromSite({ user_id: 1, avatar_url: 'https://evil.example/x.png' })).status, 422, 'a site reports our own media only');
+    assert.equal((await svc.fromSite({ user_id: '1abc', avatar_url: null })).status, 400);
+    assert.equal((await svc.fromSite({ user_id: 1, subject_id: 'wrong', avatar_url: null })).status, 404);
     assert.equal(ingest.length, 1, 'a refused source is never copied');
 
     const app = express(); app.use('/avatar', svc.pub);
@@ -88,6 +91,18 @@ for (const bad of ['http://openvibe.media/x.png', 'javascript:alert(1)', 'https:
         const b = 'http://127.0.0.1:' + srv.address().port;
         let r = await realFetch(b + '/avatar/goosely', { redirect: 'manual' }); assert.equal(r.status, 302); assert.equal(r.headers.get('location'), `${M}/f/b.png`, 'case-insensitive lookup redirects to the picture');
         assert.equal(r.headers.get('cross-origin-resource-policy'), 'cross-origin', 'usable in an <img> on any site');
+        assert.equal(r.headers.get('cache-control'), 'no-store');
+        const durable = '/avatar/u/usr_01KZK5GRQ088Y3CW1TMEF4Z4RM';
+        r = await realFetch(b + durable, { redirect: 'manual' });
+        assert.equal(r.headers.get('location'), `${M}/f/b.png`);
+        await db.prepare('UPDATE users SET profile_public = 0 WHERE id=1').run();
+        r = await realFetch(b + durable, { redirect: 'manual' });
+        assert.equal(r.status, 200);
+        assert.equal(r.headers.get('location'), null, 'private subjects are not mapped to avatars');
+        await db.prepare('UPDATE users SET profile_public = 1 WHERE id=1').run();
+        await db.prepare("INSERT INTO username_registry(canonical,user_id,state,reserved_at,expires_at) VALUES ('gooselyold',1,'reserved',?,?)").run(Date.now(), Date.now() + 86400000);
+        r = await realFetch(b + '/avatar/gooselyold', { redirect: 'manual' });
+        assert.equal(r.headers.get('location'), null, 'reservation is not another active avatar identity');
         r = await realFetch(b + '/avatar/nobody'); assert.equal(r.status, 200); assert.ok(/svg/.test(r.headers.get('content-type')) && /<text/.test(await r.text()), 'unknown names get an initial');
         r = await realFetch(b + '/avatar/legacy', { redirect: 'manual' }); assert.equal(r.status, 200, 'a stored off-network picture is never redirected to');
         // A size asks openvibe.media for a WebP of about that width, for a media object only.

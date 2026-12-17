@@ -17,7 +17,7 @@ const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
 const fs = require('fs');
-const bcrypt = require('bcryptjs');
+const { ensureAdminUser } = require('./setup/admin-account');
 
 const config = require('./config');
 // The look before first paint (openvibe-shared look-boot, plan L42): the public pages carry a marker and this
@@ -89,24 +89,6 @@ require('openvibe-shared/metrics').instrument(app, {
 
 function getRequestHost(req) {
     return String(req.headers.host || '').split(':')[0].toLowerCase();
-}
-
-async function ensureAdminUser(db, config) {
-    const adminExists = await db.prepare("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").get();
-    if (adminExists) return;
-    const username = config.admin.username || (config.nodeEnv !== 'production' ? 'admin' : null);
-    const password = config.admin.password || (config.nodeEnv !== 'production' ? 'admin' : null);
-    if (!username || !password) {
-        console.warn('[Setup] No admin user exists and ADMIN_USERNAME/PASSWORD are not configured. Setup routes remain available to complete bootstrap.');
-        return;
-    }
-    const passwordHash = bcrypt.hashSync(password, 10);
-    await db.prepare(`
-        INSERT INTO users (username, email, password_hash, display_name, role, profile_color, subject_id)
-        VALUES (?, ?, ?, ?, 'admin', '#8b5cf6', ?)
-        ON CONFLICT (lower(username)) DO UPDATE SET role = 'admin', password_hash = excluded.password_hash
-    `).run(username, null, passwordHash, username, require('./identity/subjects').newUserSubjectId());
-    console.log(`[Setup] Admin user created or elevated: ${username}`);
 }
 
 function redirectWithoutHtml(req, res, targetPath) {
@@ -571,8 +553,8 @@ app.use('/api/v1/staff', require('./admin/staff-api').createStaffApi({ db, requi
 // Username history (WS-B task 6): who holds a name now, so sites redirect /@old → /@new and pick up a
 // new name before they have seen it. Banned accounts and unknown names are 404.
 app.get('/api/v1/users/names/:name', rateLimit({ windowMs: 60_000, max: 240 }), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
     const rec = await require('./identity/usernames').lookup(db, req.params.name);
-    res.set('Cache-Control', 'public, max-age=120');
     if (!rec) return res.status(404).json({ error: 'not_found' });
     res.json(rec);
 });
@@ -1146,6 +1128,7 @@ app.use('/api/v1/me/card-visibility', rateLimit({ windowMs: 60_000, max: 60 }), 
 app.use('/api/v1/profiles', rateLimit({ windowMs: 60_000, max: 240 }), publicProfiles.api);
 app.get('/api/v1/people/@:handle/page', rateLimit({ windowMs: 60_000, max: 240 }), publicProfiles.pageApi);
 app.get('/@:username', rateLimit({ windowMs: 60_000, max: 120 }), publicProfiles.pageHandler);
+app.get('/u/:subject_id', rateLimit({ windowMs: 60_000, max: 120 }), publicProfiles.subjectHandler);
 
 // The OpenVibe Frame: analytics-ranked navigation + footer copy for every site (server/frame).
 // /api/chrome is the old name, kept for copies of openvibe-shared older than 1.11.0.
@@ -1473,6 +1456,7 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
 
     // ── Periodic Maintenance ─────────────────────────────────
     // Clean expired notifications every hour
+    timers.push(setInterval(() => require('./identity/usernames').maintenance(db).catch((e) => console.warn('[Username] upkeep failed:', e.code)), 60_000));
     timers.push(setInterval(() => notificationService.maintenance().catch((e) => console.warn('[Notifications] maintenance failed:', e.message)), 60 * 60 * 1000));
 
     // Process email queue every 2 minutes

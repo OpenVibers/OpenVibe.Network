@@ -19,7 +19,7 @@ const express = require('express');
 const { http } = require('openvibe-contracts');
 
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
-const NAME_RE = /^[A-Za-z0-9_]{1,64}$/;
+const { canonical } = require('../identity/username-policy');
 const KEEP_DAYS = 400;
 const COLUMNS = ['stream_id', 'creator_subject', 'title', 'category', 'started_at', 'ended_at', 'duration_seconds',
     'peak_viewers', 'avg_viewers', 'unique_chatters', 'messages', 'watch_minutes', 'received_at'];
@@ -106,9 +106,9 @@ function router({ fullGuard }) {
         const db = req.app.locals.db;
         const key = String(req.params.creator || '');
         const u = SUBJECT_RE.test(key) ? await db.prepare('SELECT subject_id, is_anon FROM users WHERE subject_id = ?').get(key)
-            : NAME_RE.test(key) ? await db.prepare('SELECT subject_id, is_anon FROM users WHERE lower(username) = lower(?)').get(key) : null;
+            : canonical(key) ? await db.prepare('SELECT subject_id, is_anon FROM users WHERE lower(username) = lower(?) AND merged_into IS NULL AND deleted_at IS NULL').get(key) : null;
         if (!u || u.is_anon || !SUBJECT_RE.test(String(u.subject_id || ''))) return http.sendProblem(res, 404, 'analytics.unknown_creator', { detail: 'no such creator', ctx: req.ov });
-        const answer = async (full) => res.set('Cache-Control', full ? cache.htmlHeaders({ private: true }) : 'public, max-age=60').json(await query(db, u.subject_id, { days: req.query.days, full }));
+        const answer = async (full) => res.set('Cache-Control', full || !SUBJECT_RE.test(key) ? cache.htmlHeaders({ private: true }) : 'public, max-age=60').json(await query(db, u.subject_id, { days: req.query.days, full }));
         const viewer = await viewerOf(req);
         if (viewer) return await answer(viewer.subject_id === u.subject_id);
         const h = String(req.headers.authorization || '');

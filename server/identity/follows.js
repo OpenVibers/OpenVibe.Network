@@ -31,7 +31,7 @@ const eventRelay = require('../developer/event-relay');
 
 const TYPES = ['channel'];
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
-const NAME_RE = /^[A-Za-z0-9_]{1,64}$/;
+const { canonical } = require('./username-policy');
 const MAX_FOLLOWING = 5000;
 
 // A follow that starts tells the followed person (a FOLLOW notification, server/notifications/follow-notify.js),
@@ -51,10 +51,11 @@ const personRow = async (db, where, value) => await db.prepare(`SELECT id, subje
 /** The target a path names: a usr_ subject or a current username (any case) → the person row, or null. */
 async function findTarget(db, type, key) {
     if (!TYPES.includes(type)) throw new FollowError(404, 'follows.unknown_type', `target type must be one of ${TYPES.join(', ')}`);
-    const k = String(key || '').trim();
+    const k = typeof key === 'string' ? key : '';
     if (SUBJECT_RE.test(k)) return await personRow(db, 'subject_id = ?', k) || null;
-    if (!NAME_RE.test(k)) return null;
-    return await personRow(db, 'lower(username) = lower(?)', k) || null;
+    const handle = canonical(k);
+    if (!handle) return null;
+    return await personRow(db, 'lower(username) = ? AND merged_into IS NULL AND deleted_at IS NULL', handle) || null;
 }
 
 function buildEnvelope({ follower, type, target, active, notifyEmail, notifyPush, revision, at, reason = null, actor = null }) {

@@ -1,7 +1,7 @@
 'use strict';
 
 const express = require('express');
-const bcrypt = require('bcryptjs');
+const { createFirstAdmin } = require('./admin-account');
 const urlRegistry = require('../url-registry');
 const { URL_DEFINITIONS } = require('openvibe-shared/url-resolver');
 const certManager = require('../deploy/cert-manager');
@@ -110,23 +110,17 @@ function createSetupRoutes(db, config) {
 
     router.post('/admin', requireSetupMode, async (req, res) => {
         try {
-            const { username, password } = req.body;
-            if (!username || !password) return res.status(400).json({ ok: false, error: 'username and password are required' });
-            if (await hasAdminUser() && !isValidSetupToken(req)) {
-                return res.status(403).json({ ok: false, error: 'Admin account already exists' });
+            if (config.nodeEnv === 'production' && !isValidSetupToken(req)) {
+                return res.status(403).json({ ok: false, error: 'A setup token is required.' });
             }
-            const normalizedUsername = String(username).trim().toLowerCase();
-            const passwordHash = bcrypt.hashSync(String(password), 10);
-            await db.prepare(`
-                INSERT INTO users (username, email, password_hash, display_name, role, profile_color, subject_id)
-                VALUES (?, ?, ?, ?, 'admin', '#8b5cf6', ?)
-                ON CONFLICT(username) DO UPDATE SET
-                    password_hash = excluded.password_hash,
-                    role = 'admin'
-            `).run(normalizedUsername, null, passwordHash, normalizedUsername, require('../identity/subjects').newUserSubjectId());
+            const { username, password } = req.body || {};
+            const result = await createFirstAdmin(db, username, password);
+            if (result === 'invalid') return res.status(400).json({ ok: false, error: 'A valid username and password are required' });
+            if (result !== 'created') return res.status(409).json({ ok: false, error: 'Admin already exists or name unavailable' });
             return res.json({ ok: true, message: 'Admin account created' });
         } catch (err) {
-            res.status(500).json({ ok: false, error: err.message });
+            if (err.code === '23505' || err.code === '23514') return res.status(409).json({ ok: false, error: 'Name unavailable' });
+            res.status(500).json({ ok: false, error: 'Admin creation failed' });
         }
     });
 

@@ -90,9 +90,9 @@ function fakeFetch(routes) {
 
     // Live: on air, recordings and clips; the Rundown episodes.
     src = make({
-        '/api/streams': { streams: [{ id: 9, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:55:00' }] },
+        '/api/streams': { streams: [{ id: 9, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12 08:55:00' }] },
         '/api/content/feed': { sources: { vods: 'ok', clips: 'ok' }, items: [
-            { kind: 'vod', id: 'r1', href: 'https://openvibe.video/watch?v=r1', title: 'A stream', created_at: '2026-11-12 07:00:00', channel: { username: 'alex', display_name: 'Alex' }, duration_seconds: 3600, preview_url: 'https://openvibe.media/p/vod-r1-preview.mp4' },
+            { kind: 'vod', id: 'r1', creator_subject_id: A, href: 'https://openvibe.video/watch?v=r1', title: 'A stream', created_at: '2026-11-12 07:00:00', channel: { username: 'alex', display_name: 'Alex' }, duration_seconds: 3600, preview_url: 'https://openvibe.media/p/vod-r1-preview.mp4' },
             { kind: 'clip', id: 'c1', href: 'https://openvibe.live/clip/c1', title: 'A clip', created_at: '2026-11-12 08:00:00', channel: { username: 'alex' } },
         ], next: null },
         '/api/rundown/streams': { streams: [{ stream_id: 3005, user: { username: 'alex', display_name: 'Alex' }, title: 'An episode', started_at: '2026-11-11 20:00:00', live: false, episode: { title: 'The case for a feed', logline: 'A logline', audience: 'public', aired_at: '2026-11-11 21:00:00' }, thumbnail_url: 'https://openvibe.media/t/e.jpg' }], next: null },
@@ -101,6 +101,8 @@ function fakeFetch(routes) {
     assert.ok((await rows()).some((r) => r.kind === 'live' && r.live_now === true));
     assert.ok((await rows()).some((r) => r.kind === 'video'));
     assert.ok((await rows()).some((r) => r.kind === 'clip'));
+    assert.strictEqual((await rows()).find(r => r.source_id === 'c1').actor_subject, null, 'a clip name alone does not identify its owner');
+    assert.strictEqual((await rows()).find(r => r.source_id === 'r1').actor_subject, A, 'stable creator attribution');
     // The preview the feed plays in view (register #691): a recording's from Media; none where Live sent none.
     assert.strictEqual((await rows()).find((r) => r.source_type === 'recording' && r.source_id === 'r1').preview_url, 'https://openvibe.media/p/vod-r1-preview.mp4');
     assert.strictEqual((await rows()).find((r) => r.source_type === 'clip' && r.source_id === 'c1').preview_url, null);
@@ -109,14 +111,14 @@ function fakeFetch(routes) {
     // /@alex again, and a later reconnect (a new id, the same title, the old one gone) still keeps one card.
     const liveRows = async () => (await rows()).filter((r) => r.source_service === 'live' && r.source_type === 'stream');
     let two = make({ '/api/streams': { streams: [
-        { id: 9, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:55:00', managed_stream_id: 265, thumbnail_url: '/api/thumbnails/stream-9-1797051068437.jpg' },
-        { id: 10, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:56:00', managed_stream_slug: 'robot', managed_stream_id: 266, thumbnail_url: '/api/thumbnails/stream-10-1797051068440.jpg' },
+        { id: 9, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12 08:55:00', managed_stream_id: 265, thumbnail_url: '/api/thumbnails/stream-9-1797051068437.jpg' },
+        { id: 10, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12 08:56:00', managed_stream_slug: 'robot', managed_stream_id: 266, thumbnail_url: '/api/thumbnails/stream-10-1797051068440.jpg' },
     ] }, '/api/content/feed': { items: [], next: null } });
     await two.publicContent();
     let onAirNow = (await liveRows()).filter((r) => r.live_now === true).sort((a, b) => Number(a.source_id) - Number(b.source_id));
     assert.deepStrictEqual(onAirNow.map((r) => [r.source_id, r.url]), [['9', 'https://live.test/@alex/265'], ['10', 'https://live.test/@alex/robot']], 'two streams, two cards, two addresses');
     two = make({ '/api/streams': { streams: [
-        { id: 10, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:56:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
+        { id: 10, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12 08:56:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
     ] }, '/api/content/feed': { items: [], next: null } });
     await two.publicContent();
     onAirNow = (await liveRows()).filter((r) => r.live_now === true);
@@ -139,7 +141,7 @@ function fakeFetch(routes) {
     const { cardOf } = require('../server/feed/card');
     assert.deepStrictEqual([cardOf(ended).counts.chats, cardOf(ended).counts.chatters], [83, 6], 'the card passes them on');
     two = make({ '/api/streams': { streams: [
-        { id: 11, username: 'alex', display_name: 'Alex', title: 'a stream', started_at: '2026-11-12 08:59:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
+        { id: 11, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12 08:59:00', managed_stream_slug: 'robot', managed_stream_id: 266 },
     ] }, '/api/content/feed': { items: [], next: null } });
     const before11 = (await liveRows()).length;
     await two.publicContent();

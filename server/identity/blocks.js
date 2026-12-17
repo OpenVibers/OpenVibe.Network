@@ -30,7 +30,7 @@ const eventRelay = require('../developer/event-relay');
 
 const EVENT_TYPE = 'network.block.changed';
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
-const NAME_RE = /^[A-Za-z0-9_]{1,64}$/;
+const { canonical } = require('./username-policy');
 // Active blocks one person may hold; keeps /internal/blocks answers bounded.
 const MAX_ACTIVE = 5000;
 
@@ -45,11 +45,12 @@ const personRow = async (db, where, value) => await db.prepare(`SELECT id, subje
 
 /** The person a path segment names: a usr_ subject, or a current username (any case). */
 async function findTarget(db, key) {
-    const k = String(key || '').trim();
+    const k = typeof key === 'string' ? key : '';
     if (SUBJECT_RE.test(k)) return await personRow(db, 'subject_id = ?', k) || null;
     if (/^gst_/.test(k)) throw new BlockError(400, 'blocks.guest', 'guests cannot be blocked');
-    if (!NAME_RE.test(k)) return null;
-    return await personRow(db, 'lower(username) = lower(?)', k) || null;
+    const handle = canonical(k);
+    if (!handle) return null;
+    return await personRow(db, 'lower(username) = ? AND merged_into IS NULL AND deleted_at IS NULL', handle) || null;
 }
 
 async function isBlocked(db, blockerSubject, blockedSubject) {

@@ -17,6 +17,7 @@ const { getDb } = require('../server/db/database');
     console.log = log;
 
     const OWNER = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
+    process.env.OWNER_SUBJECT = OWNER;
     const PROBE = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPB';
     await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role, is_test) VALUES (1, 'alex', 'x', ?, 'admin', 0)").run(OWNER);
     await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role, is_test) VALUES (4, 'anadmin', 'x', 'usr_01JAB2C3D4E5F6G7H8J9K0MNPY', 'admin', 0)").run();

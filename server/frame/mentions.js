@@ -24,7 +24,8 @@ const Q_MAX = 50;
 const MINUTE = 60_000;
 const CHANNELS_MS = 30_000;
 const MEDIA_HOST = /(^|\.)openvibe\.media$/i;
-const USERNAME_RE = /^[A-Za-z0-9_]{1,40}$/;
+const { canonical } = require('../identity/username-policy');
+const { mentionPeople } = require('../identity/mention-people');
 
 const text = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -41,7 +42,7 @@ function avatarOf(value) {
 
 /** The row a person gets: their canonical subject id, public handle, display name and public picture. */
 function personRow(u) {
-    if (!u || !USERNAME_RE.test(String(u.username || '')) || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(u.subject_id || ''))) return null;
+    if (!u || !canonical(u.username) || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(u.subject_id || ''))) return null;
     const avatar = avatarOf(u.avatar_url);
     return {
         kind: 'person',
@@ -49,7 +50,7 @@ function personRow(u) {
         label: text(u.display_name, 120) || u.username,
         handle: u.username,
         ...(avatar ? { avatar } : {}),
-        url: `https://openvibe.network/@${encodeURIComponent(u.username)}`,
+        url: `https://openvibe.network/u/${encodeURIComponent(u.subject_id)}`,
     };
 }
 
@@ -77,15 +78,15 @@ function siteRow(s, { fullName = (x) => x.name } = {}) {
 }
 
 function channelRow(st) {
-    if (!st || !USERNAME_RE.test(String(st.username || ''))) return null;
+    if (!st || !canonical(st.username) || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(st.creator_subject_id || '')) return null;
     const avatar = avatarOf(st.avatar_url);
     return {
         kind: 'channel',
-        id: String(st.username),
-        label: text(st.display_name || st.username, 120) || st.username,
+        id: st.creator_subject_id,
+        label: canonical(st.display_name) === canonical(st.username) ? st.display_name : st.username,
         handle: String(st.username),
         ...(avatar ? { avatar } : {}),
-        url: `https://openvibe.live/@${encodeURIComponent(st.username)}`,
+        url: `https://openvibe.live/u/${encodeURIComponent(st.creator_subject_id)}`,
     };
 }
 
@@ -109,7 +110,6 @@ function createFrameMentions({
     perMinute = 120,
 } = {}) {
     const liveBase = String(liveUrl || '').replace(/\/+$/, '');
-    const held = new Map();       // signed-out answer, by q
     const hits = new Map();       // actor -> { n, reset }
     let channels = null, channelsAt = 0, channelsInflight = null;
 
@@ -155,12 +155,8 @@ function createFrameMentions({
         const signedIn = Boolean(user && (user.id != null || user.subject_id));
         const current = siteOf(site);
         if (!signedIn) {
-            const hit = held.get(query);
-            if (hit && now() - hit.at < MINUTE) return { body: hit.body, cached: true };
             const people = await peopleRows(query, null);
             const body = { mentions: people.slice(0, MAX) };
-            if (held.size >= 500) held.clear();
-            held.set(query, { at: now(), body });
             return { body, cached: false };
         }
 
@@ -180,7 +176,7 @@ function createFrameMentions({
         if (room() > 0) {
             for (const row of await liveChannels()) {
                 if (out.length >= MAX) break;
-                if (query && !`${row.id} ${row.label}`.toLowerCase().includes(query)) continue;
+                if (query && !`${row.handle} ${row.label}`.toLowerCase().includes(query)) continue;
                 out.push(row);
             }
         }
@@ -189,29 +185,8 @@ function createFrameMentions({
 
     async function peopleRows(query, user) {
         if (!db) return [];
-        const signedIn = Boolean(user && (user.id != null || user.subject_id));
-        const params = [];
-        let sql = 'SELECT u.id, u.subject_id, u.username, u.display_name, u.avatar_url';
-        if (signedIn) {
-            sql += ', EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.followed_id = u.id) AS followed';
-            params.push(user.id);
-        }
-        sql += ` FROM users u WHERE u.is_anon = 0 AND COALESCE(u.is_banned, 0) = 0 AND u.merged_into IS NULL
-            AND u.deleted_at IS NULL AND u.subject_id IS NOT NULL`;
-        if (signedIn) { sql += ' AND u.id <> ?'; params.push(user.id); }
-        else sql += ' AND u.profile_public = 1';
-        if (query) {
-            sql += " AND (position(lower(?) in lower(u.username)) > 0 OR position(lower(?) in lower(coalesce(u.display_name, ''))) > 0)";
-            params.push(query, query);
-        }
-        const order = [];
-        if (query) { order.push('(lower(u.username) = lower(?)) DESC'); params.push(query); }
-        if (signedIn) order.push('followed DESC');
-        order.push('u.username ASC');
-        sql += ` ORDER BY ${order.join(', ')} LIMIT ?`;
-        params.push(MAX);
         try {
-            const rows = await db.prepare(sql).all(...params);
+            const rows = await mentionPeople(db, query, user?.id, MAX);
             return rows.map(personRow).filter(Boolean).slice(0, MAX);
         } catch (err) {
             if (log && log.warn) log.warn(`[FrameMentions] people: ${String((err && err.message) || err).slice(0, 160)}`);
@@ -260,7 +235,7 @@ function createFrameMentions({
         return `ip:${crypto.createHash('sha256').update(ip).digest('hex').slice(0, 20)}`;
     }
 
-    return { get, allow, actorKey, siteOf, _state: () => ({ held: held.size, hits: hits.size }) };
+    return { get, allow, actorKey, siteOf, _state: () => ({ hits: hits.size }) };
 }
 
 module.exports = { createFrameMentions, avatarOf, personRow, agentRow, siteRow, channelRow, publicLive, MAX, MINUTE };

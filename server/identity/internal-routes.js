@@ -32,7 +32,7 @@ router.get('/resolve', async (req, res) => {
     if (String(q.trust || '') === '1' && out.subject && ['user', 'guest'].includes(out.subject.type)) {
         out.trust = await trustSignals(db, out.subject.id);
     }
-    res.json(out);
+    res.set('Cache-Control', 'no-store').json(out);
 });
 
 /**
@@ -54,17 +54,15 @@ router.get('/test-subjects', async (req, res) => {
 router.post('/resolve-batch', express.json({ limit: '256kb' }), async (req, res) => {
     const db = req.app.locals.db;
     const b = req.body || {};
-    const list = Array.isArray(b.subject_ids) ? b.subject_ids : Array.isArray(b.ids) ? b.ids : null;
+    const bySubject = Array.isArray(b.subject_ids);
+    const list = bySubject ? b.subject_ids : Array.isArray(b.ids) ? b.ids : null;
     if (!list || !list.length) return http.sendProblem(res, 400, 'identity.bad_request', { detail: 'subject_ids or system + ids required', ctx: req.ov });
     if (list.length > 500) return http.sendProblem(res, 413, 'identity.too_many_entries', { detail: 'at most 500 per call', ctx: req.ov });
-    if (!b.subject_ids && !b.system) return http.sendProblem(res, 400, 'identity.bad_request', { detail: 'system is required with ids', ctx: req.ov });
-    const results = {};
-    for (const raw of list) {
-        const key = String(raw);
-        results[key] = b.subject_ids
-            ? await subjects.resolve(db, { subject_id: key })
-            : await subjects.resolve(db, { source_system: String(b.system), source_type: String(b.type || 'user'), source_id: key });
-    }
+    if (!bySubject && typeof b.system !== 'string') return http.sendProblem(res, 400, 'identity.bad_request', { detail: 'system is required with ids', ctx: req.ov });
+    const results = await subjects.resolveBatch(db, bySubject
+        ? { subject_ids: list }
+        : { source_system: b.system, source_type: String(b.type || 'user'), source_ids: list });
+    res.set('Cache-Control', 'no-store');
     res.json({ results });
 });
 

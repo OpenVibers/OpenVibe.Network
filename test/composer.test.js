@@ -54,8 +54,8 @@ const { ids } = require('openvibe-contracts');
         return { id: Number(r.id), subject_id: subject, username, display_name: extra.display || username, avatar_url: extra.avatar || null };
     };
     const self = await insertUser(me.username, { display: me.display });
-    const followed = await insertUser('ana', { display: 'Ana Followed' });
-    const publicPerson = await insertUser('zoe', { display: 'Zoe Public' });
+    const followed = await insertUser('ana', { display: 'Ana' });
+    const publicPerson = await insertUser('zoe', { display: 'Zoe' });
     const banned = await insertUser('banned', { display: 'Banned Person', banned: true });
     const anon = await insertUser('anon', { display: 'Anon Person', anon: true });
     await db.prepare('INSERT INTO follows (follower_id, followed_id) VALUES (?, ?)').run(self.id, followed.id);
@@ -102,13 +102,14 @@ const { ids } = require('openvibe-contracts');
     assert.strictEqual(r.status, 422);
 
     // ── Mentions: people the person follows first, then public people ──
-    r = await call('GET', '/api/v1/mentions?q=o');
+    r = await call('GET', '/api/v1/mentions?q=a');
     assert.strictEqual(r.status, 200);
     const people = r.body.mentions.filter((m) => m.kind === 'person');
     assert.strictEqual(people[0].id, followed.subject_id, 'a followed person comes first');
     assert.strictEqual(people[0].handle, 'ana');
-    assert.strictEqual(people[0].label, 'Ana Followed');
-    assert.match(people[0].avatar, /^https:\/\/openvibe\.network\/avatar\/ana\?s=64$/);
+    assert.strictEqual(people[0].label, 'Ana');
+    assert.strictEqual(people[0].avatar, `https://openvibe.network/avatar/u/${followed.subject_id}?s=64`);
+    assert.strictEqual(people[0].url, `https://openvibe.network/u/${followed.subject_id}`);
     assert.ok(!people.some((p) => p.id === banned.subject_id), 'a banned person is not mentioned');
     assert.ok(!people.some((p) => p.id === anon.subject_id), 'an anonymous account is not mentioned');
     assert.ok(!people.some((p) => p.id === self.subject_id), 'a person does not mention themselves');

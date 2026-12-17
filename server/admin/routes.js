@@ -15,7 +15,7 @@ const fs = require('fs');
 const childProcess = require('child_process');
 const urlRegistry = require('../url-registry');
 const { URL_DEFINITIONS } = require('openvibe-shared/url-resolver');
-const { isOwner, requireOwner, isSensitiveSettingKey, maskSecret } = require('../auth/owner-guard');
+const { isOwner, protectedOwner, requireOwner, isSensitiveSettingKey, maskSecret } = require('../auth/owner-guard');
 const secrets = require('../secrets');
 const { issueResetToken } = require('../auth/reset-tokens');
 const { checkAdminLimit, recordAdminAction } = require('../auth/admin-limits');
@@ -578,29 +578,12 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
     // bypassing the owner gate on PUT /users/:id/role.
     router.post('/users/grant-admin', requireOwner, async (req, res) => {
         try {
-            const { id, username, email } = req.body;
-            if (!id && !username && !email) {
-                return res.status(400).json({ ok: false, error: 'id, username, or email is required' });
+            const { id, subject_id } = req.body || {};
+            if ((!id && !subject_id) || (id != null && subject_id != null) || req.body.username != null || req.body.email != null) {
+                return res.status(400).json({ ok: false, error: 'Select an account by id or subject_id, not by a mutable name or email.' });
             }
-
-            let user;
-            if (id) {
-                user = await db.prepare('SELECT id, username, email FROM users WHERE id = ?').get(id);
-            } else if (username) {
-                user = await db.prepare('SELECT id, username, email FROM users WHERE LOWER(username) = LOWER(?)').get(username);
-            } else {
-                user = await db.prepare('SELECT id, username, email FROM users WHERE LOWER(email) = LOWER(?)').get(email);
-            }
-            if (!user) {
-                return res.status(404).json({ ok: false, error: 'User not found' });
-            }
-
-            await db.prepare('UPDATE users SET role = ? WHERE id = ?').run('admin', user.id);
-            await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(
-                req.user.id,
-                'grant_admin',
-                JSON.stringify({ targetId: user.id, targetUsername: user.username, targetEmail: user.email }),
-            );
+            const user = await require('./grant').grantAdmin(db, { id, subject_id }, req.user.id);
+            if (!user) return res.status(404).json({ ok: false, error: 'User not found' });
             res.json({ ok: true, user: { id: user.id, username: user.username, email: user.email, role: 'admin' } });
         } catch (err) {
             res.status(500).json({ ok: false, error: err.message });
@@ -619,10 +602,10 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
         try {
             const ids = String(req.query.subjects || '').split(',').map((s) => s.trim())
                 .filter((s) => /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(s)).slice(0, 50);
-            const name = String(req.query.username || '').trim().replace(/^@/, '');
+            const name = typeof req.query.username === 'string' ? req.query.username.replace(/^@/, '') : '';
             let rows = [];
             if (ids.length) rows = await db.prepare(`SELECT subject_id, username, display_name FROM users WHERE subject_id IN (${ids.map(() => '?').join(',')})`).all(...ids);
-            else if (/^[A-Za-z0-9_.-]{1,40}$/.test(name)) rows = await db.prepare('SELECT subject_id, username, display_name FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').all(name);
+            else if (require('../identity/username-policy').canonical(name)) rows = await db.prepare('SELECT subject_id, username, display_name FROM users WHERE LOWER(username) = LOWER(?) AND deleted_at IS NULL AND merged_into IS NULL LIMIT 1').all(name);
             res.json({ ok: true, people: rows.filter((r) => r.subject_id).map((r) => ({ subject_id: r.subject_id, username: r.username, display_name: r.display_name || null })) });
         } catch (err) {
             res.status(500).json({ ok: false, error: 'The names could not be read.' });
@@ -766,16 +749,20 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
             if (!validRoles.includes(role)) return res.status(400).json({ ok: false, error: 'Invalid role' });
             // Only the network owner may grant/revoke the ADMIN role. Regular admins can
             // still manage streamers / global mods / users, but not other admins.
-            const OWNER = (process.env.OWNER_USERNAME || 'alex').toLowerCase();
-            const isOwner = req.user && String(req.user.username || '').toLowerCase() === OWNER;
-            const target = await db.prepare('SELECT role FROM users WHERE id = ?').get(req.params.id);
-            if (!isOwner && (role === 'admin' || (target && target.role === 'admin'))) {
-                return res.status(403).json({ ok: false, error: 'Only the owner can grant or change the admin role' });
-            }
-            await db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, req.params.id);
-            await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(
-                req.user.id, 'user_role_change', JSON.stringify({ targetId: req.params.id, role })
-            );
+            const result = await db.tx(async () => {
+                const target = await db.prepare('SELECT id, role, subject_id, is_banned, is_anon FROM users WHERE id = ? AND deleted_at IS NULL AND merged_into IS NULL FOR UPDATE').get(req.params.id);
+                if (!target) return 404;
+                if ((role === 'admin' && (target.is_banned || target.is_anon)) ||
+                    (!isOwner(req.user) && (role === 'admin' || target.role === 'admin')) ||
+                    (protectedOwner(target) && role !== 'admin')) return 403;
+                await db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, target.id);
+                await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(
+                    req.user.id, 'user_role_change', JSON.stringify({ targetId: target.id, role })
+                );
+                return 200;
+            });
+            if (result === 404) return res.status(404).json({ ok: false, error: 'User not found' });
+            if (result === 403) return res.status(403).json({ ok: false, error: 'Only the owner can change an admin role. Transfer ownership first to demote the owner.' });
             res.json({ ok: true });
         } catch (err) {
             res.status(500).json({ ok: false, error: err.message });
@@ -785,6 +772,9 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
     router.put('/users/:id/ban', async (req, res) => {
         try {
             const { banned, reason } = req.body;
+            const target = await db.prepare('SELECT subject_id, role FROM users WHERE id = ?').get(req.params.id);
+            if (!target) return res.status(404).json({ ok: false, error: 'User not found' });
+            if (protectedOwner(target)) return res.status(403).json({ ok: false, error: 'Transfer ownership before moderating this account' });
             await db.prepare('UPDATE users SET is_banned = ?, ban_reason = ? WHERE id = ?').run(banned ? 1 : 0, reason || null, req.params.id);
             await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(
                 req.user.id, banned ? 'user_ban' : 'user_unban', JSON.stringify({ targetId: req.params.id, reason })
@@ -810,26 +800,15 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
         }
     });
 
-    // Rename someone (their old name redirects on Live and stays reserved; server/identity/usernames.js).
-    router.put('/users/:id/username', async (req, res) => {
-        try {
-            const target = await db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(req.params.id);
-            if (!target) return res.status(404).json({ ok: false, error: 'No such user' });
-            if (isOwner(target) && !isOwner(req.user)) return res.status(403).json({ ok: false, error: "Only the owner renames the owner" });
-            const out = await require('../identity/usernames').rename(db, target.id, String((req.body && req.body.username) || ''), { actorId: req.user.id });
-            await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'user_rename', JSON.stringify({ targetId: target.id, ...out }));
-            res.json({ ok: true, ...out });
-        } catch (err) {
-            res.status(err.status || 500).json({ ok: false, error: err.message });
-        }
-    });
+    // Staff + fresh sign-in + reason; mutations revalidate the administrator under row locks.
+    require('../identity/username-routes').staff(router);
 
     // End someone's sessions on every device and site (a stolen token, a shared computer).
     router.post('/users/:id/sign-out', async (req, res) => {
         try {
-            const target = await db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(req.params.id);
+            const target = await db.prepare('SELECT id, username, role, subject_id FROM users WHERE id = ?').get(req.params.id);
             if (!target) return res.status(404).json({ ok: false, error: 'No such user' });
-            if (isOwner(target) && !isOwner(req.user)) return res.status(403).json({ ok: false, error: "Only the owner ends the owner's sessions" });
+            if (protectedOwner(target) && !isOwner(req.user)) return res.status(403).json({ ok: false, error: "Only the owner ends the owner's sessions" });
             const { validAfter } = await revocation.revokeTokens(db, target.id, { reason: 'staff_revoked', actor: staffActor(req.user) });
             revocation.kick(db);
             await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'user_sign_out', JSON.stringify({ targetId: target.id, valid_after: validAfter }));

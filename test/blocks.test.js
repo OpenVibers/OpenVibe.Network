@@ -90,7 +90,7 @@ const valid = (e) => {
     r = await call('GET', '/api/v1/me/blocks', { headers: await as(1) });
     assert.deepStrictEqual(r.body.blocks.map(b => b.username).sort(), ['bob', 'mod']);
     const bob = r.body.blocks.find(b => b.username === 'bob');
-    assert.deepStrictEqual([bob.subject, bob.display_name], [BOB, 'Bob <b>'], 'names are data; the page renders them as text');
+    assert.deepStrictEqual([bob.subject, bob.display_name], [BOB, 'bob'], 'unrelated imported display text is never a public name');
     assert.ok(bob.blocked_at);
 
     // Refusals: yourself, a guest (by subject or name), nobody, not signed in as a person.

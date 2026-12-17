@@ -1051,24 +1051,20 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // all sites"): a page that knows a name only by its username marks it data-ov-user, and openvibe-shared items.js asks
     // here for its subject before dressing it. Public: a username and its subject are both shown on every profile.
     //   GET /api/frame/people/subjects?usernames=a,b   (1 to 100) → { subjects: { a: "usr_…" } }   (unknown, banned,
-    //   deleted, merged-away and anonymous people are left out). Kept 5 minutes in memory and in shared caches.
-    const peopleCache = new Map();
+    //   deleted, merged-away and anonymous people are left out). Names can be reassigned:
+    //   batch current handles only. Never cache attribution or follow an alias for new mentions.
+    const { canonical } = require('../identity/username-policy');
     router.get('/people/subjects', async (req, res) => {
-        res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' });
-        const names = [...new Set(String(req.query.usernames || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[a-z0-9_.-]{1,40}$/.test(x)))].sort().slice(0, 100);
+        res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+        const raw = typeof req.query.usernames === 'string' ? req.query.usernames : '';
+        const names = [...new Set(raw.split(',').map(x => canonical(x)).filter(Boolean))].slice(0, 100);
         if (!names.length) return res.status(400).json({ error: 'usernames: 1 to 100 usernames, comma-separated' });
-        const key = names.join(',');
-        const kept = peopleCache.get(key);
-        if (kept && Date.now() - kept.at < 300_000) return res.json(kept.body);
         try {
             const rows = await db.prepare(`SELECT username, subject_id FROM users WHERE lower(username) IN (${names.map(() => '?').join(',')})
                 AND subject_id IS NOT NULL AND COALESCE(is_anon, 0) = 0 AND COALESCE(is_banned, 0) = 0 AND COALESCE(deleted_at, '') = '' AND merged_into IS NULL`).all(...names);
             const subjects = {};
             for (const r of rows) if (USR.test(String(r.subject_id || ''))) subjects[String(r.username).toLowerCase()] = String(r.subject_id);
-            const body = { subjects };
-            peopleCache.set(key, { at: Date.now(), body });
-            if (peopleCache.size > 2000) peopleCache.delete(peopleCache.keys().next().value);
-            return res.json(body);
+            return res.json({ subjects });
         } catch { return res.status(503).set('Cache-Control', 'no-store').json({ error: 'People could not be read' }); }
     });
     router.get('/items/definitions', (req, res) => {
@@ -1510,7 +1506,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             return res.status(429).json({ error: 'Too many mention searches: try again in a minute', code: 'frame.mentions_rate_limited' });
         }
         const got = await mentions.get({ q: String(req.query.q || '').slice(0, 50), site: String(req.query.site || '').slice(0, 255), user });
-        res.set('Cache-Control', user ? 'private, no-store' : 'public, max-age=60');
+        res.set('Cache-Control', 'private, no-store');
         res.send(JSON.stringify(got.body));
     });
 
