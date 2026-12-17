@@ -56,6 +56,8 @@ const fakeFetch = async (url, init) => {
     assert.strictEqual(page.mcpUrl({ url: 'https://x/mcp' }), 'https://x/mcp');
     assert.strictEqual(page.mcpUrl({ server: 'https://x/mcp' }), 'https://x/mcp');
     assert.strictEqual(page.mcpUrl(null), '');
+    assert.strictEqual(page.mcpUrl('http://x/mcp'), '', 'MCP endpoints must be absolute HTTPS');
+    assert.strictEqual(page.mcpUrl('javascript:alert(1)'), '', 'non-HTTPS MCP endpoints are dropped');
 
     const html = page.render({ releaseId: 'test', data });
     for (const needle of [

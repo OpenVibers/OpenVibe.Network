@@ -41,13 +41,19 @@ function resetCache() { cache = { at: 0, value: null, inflight: null }; }
 
 /** An MCP server address from an agent.json `mcp` field: a string, or the usual object spellings. */
 function mcpUrl(mcp) {
-    if (!mcp) return '';
-    if (typeof mcp === 'string') return mcp;
-    if (typeof mcp === 'object') return String(mcp.url || mcp.endpoint || mcp.server || mcp.http || '');
-    return '';
+    const raw = typeof mcp === 'string' ? mcp : (mcp && typeof mcp === 'object' ? mcp.url || mcp.endpoint || mcp.server || mcp.http : '');
+    if (!raw) return '';
+    try {
+        const u = new URL(String(raw));
+        return u.protocol === 'https:' ? u.href : '';
+    } catch { return ''; }
 }
 
 async function fetchJson(fetchImpl, url, timeoutMs, init = {}) {
+    if (fetchImpl === globalThis.fetch) {
+        const { assertPublicUrl } = require('openvibe-shared/egress');
+        await assertPublicUrl(url, { protocols: ['https:'] });
+    }
     const res = await fetchImpl(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
     if (!res || !res.ok) throw new Error(`status ${res && res.status}`);
     return res.json();
@@ -168,10 +174,10 @@ const shareCard = require('openvibe-shared/social').url('network', 'https://open
 
 function siteCard(row) {
     const mcp = row.mcp
-        ? `<small>MCP: <a href="${esc(row.mcp)}">${esc(row.mcp.replace(/^https?:\/\//, ''))}</a></small>`
-        : '<small>No MCP server</small>';
+        ? `<small class="agents-mcp">MCP: <a href="${esc(row.mcp)}">${esc(row.mcp.replace(/^https?:\/\//, ''))}</a></small>`
+        : '<small class="agents-mcp">No MCP server</small>';
     const state = row.down ? '<small>Not answering right now</small>' : '';
-    return `<a class="sc-card" id="${esc(row.id)}" href="${esc(row.url)}"><span><b>${esc(row.name)}</b><small>${esc(row.purpose)}</small>${mcp}${state}</span></a>`;
+    return `<div class="agents-site"><a class="sc-card" id="${esc(row.id)}" href="${esc(row.url)}"><span><b>${esc(row.name)}</b><small>${esc(row.purpose)}</small>${state}</span></a>${mcp}</div>`;
 }
 
 function render({ releaseId = '', data } = {}) {
