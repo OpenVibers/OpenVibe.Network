@@ -1,4 +1,6 @@
 'use strict';
+const https = require('https');
+const { safeLookup } = require('openvibe-shared/egress');
 /**
  * /agents — the network's front door for AI agents (12-17, M19; plan-seo-agents section 2).
  *
@@ -49,10 +51,48 @@ function mcpUrl(mcp) {
     } catch { return ''; }
 }
 
+function createGuardedTransport({ lookup = safeLookup } = {}) {
+    return function guarded(url, { method = 'GET', headers = {}, body, timeoutMs = 3000 } = {}) {
+        return new Promise((resolve, reject) => {
+            let u;
+            try { u = new URL(url); } catch (e) { return reject(e); }
+            if (u.protocol !== 'https:') return reject(new Error('MCP and descriptor URLs must use https'));
+            let settled = false;
+            let timer = null;
+            const done = (err, value) => {
+                if (settled) return;
+                settled = true;
+                if (timer) clearTimeout(timer);
+                if (err) reject(err); else resolve(value);
+            };
+            const req = https.request(u, { method, headers, lookup, agent: false }, (res) => {
+                if (res.statusCode >= 300 && res.statusCode < 400) { res.resume(); return done(new Error('redirect refused')); }
+                const chunks = []; let size = 0;
+                res.on('data', (chunk) => {
+                    size += chunk.length;
+                    if (size > 256 * 1024) { req.destroy(); return done(new Error('response too large')); }
+                    chunks.push(chunk);
+                });
+                res.on('end', () => {
+                    const text = Buffer.concat(chunks).toString('utf8');
+                    if (res.statusCode < 200 || res.statusCode >= 300) return done(new Error(`status ${res.statusCode}`));
+                    try { done(null, { ok: true, status: res.statusCode, json: async () => JSON.parse(text) }); } catch (e) { done(e); }
+                });
+                res.on('error', done);
+            });
+            timer = setTimeout(() => { req.destroy(); done(Object.assign(new Error('request deadline exceeded'), { code: 'ETIMEDOUT' })); }, timeoutMs);
+            req.on('error', done);
+            if (body != null) req.write(body);
+            req.end();
+        });
+    };
+}
+const guardedTransport = createGuardedTransport();
+
 async function fetchJson(fetchImpl, url, timeoutMs, init = {}) {
     if (fetchImpl === globalThis.fetch) {
-        const { assertPublicUrl } = require('openvibe-shared/egress');
-        await assertPublicUrl(url, { protocols: ['https:'] });
+        const res = await guardedTransport(url, { method: init.method || 'GET', headers: init.headers, body: init.body, timeoutMs });
+        return res.json();
     }
     const res = await fetchImpl(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
     if (!res || !res.ok) throw new Error(`status ${res && res.status}`);
@@ -250,4 +290,4 @@ async function renderPage({ releaseId = '', fetchImpl, now } = {}) {
     return render({ releaseId, data });
 }
 
-module.exports = { gather, render, renderPage, resetCache, RECIPES, mcpUrl, TTL_MS };
+module.exports = { gather, render, renderPage, resetCache, RECIPES, mcpUrl, createGuardedTransport, TTL_MS };

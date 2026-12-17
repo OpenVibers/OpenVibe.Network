@@ -84,5 +84,9 @@ const fakeFetch = async (url, init) => {
     assert.ok(rendered.includes('<title>OpenVibe, for AI agents') || rendered.includes('OpenVibe, for AI agents'), 'renderPage gathers and renders');
     assert.ok(rendered.includes('Recipes'), 'recipes section present end to end');
 
+    const blocked = page.createGuardedTransport();
+    await assert.rejects(blocked('https://localhost/.well-known/agent.json', { timeoutMs: 80 }), /public host|EGRESS/i);
+    const stalled = page.createGuardedTransport({ lookup: () => {} });
+    await assert.rejects(stalled('https://example.com/.well-known/agent.json', { timeoutMs: 40 }), (e) => e.code === 'ETIMEDOUT');
     console.log('agents page: grouped sites, plain down rows, hourly cache, recipes and MCP tools');
 })().catch((e) => { console.error(e); process.exit(1); });
