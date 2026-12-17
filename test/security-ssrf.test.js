@@ -26,6 +26,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const { withPushConnectorFixture } = require('./helpers/notification-stubs');
 
 // ── DNS stub, before anything loads openvibe-shared/egress ──────────────
 const PUBLIC = '93.184.216.34';
@@ -58,22 +59,19 @@ net.Socket.prototype.connect = function (...args) {
     if (!o || typeof o !== 'object') o = { port: args[0], host: typeof args[1] === 'string' ? args[1] : 'localhost' };
     if (o.path) return realConnect.apply(this, args);
     const host = String(o.host || 'localhost').replace(/^\[|\]$/g, '');
-    if (!net.isIP(host) && host !== 'localhost') {
+    const synthetic = Object.hasOwn(ANSWERS, host.toLowerCase().replace(/\.$/, ''));
+    if (synthetic) {
         const inner = o.lookup || dns.lookup;
-        o.lookup = (h, opts, cb) => inner(h, opts, (err, addr, fam) => {
-            if (err) { connects.push(`${h} denied`); return cb(err); }
-            const first = Array.isArray(addr) ? addr[0].address : addr;
-            connects.push(`${h}→${first} ${o.port}`);
-            if (LOOPBACK.has(first)) return cb(null, addr, fam);
-            return cb(Object.assign(new Error(`test: no egress to ${first}`), { code: 'ECONNREFUSED' }));
-        });
-        if (Array.isArray(args[0])) args[0][0] = o; else args[0] = o;
-        return realConnect.apply(this, args);
+        // Inspect the injected connector lookup without ever allowing a dial.
+        process.nextTick(() => inner(host, { all: true }, (err, addr) => {
+            if (err) connects.push(`${host} denied`);
+            else connects.push(`${host}→${Array.isArray(addr) ? addr[0]?.address : addr} ${o.port}`);
+            this.destroy(err || Object.assign(new Error('test: no egress'), { code: 'ECONNREFUSED' }));
+        }));
+        return this;
     }
-    connects.push(`${host} ${o.port}`);
-    if (LOOPBACK.has(host) || host === 'localhost') return realConnect.apply(this, args);
-    process.nextTick(() => this.destroy(Object.assign(new Error(`test: no egress to ${host}`), { code: 'ECONNREFUSED' })));
-    return this;
+    if (LOOPBACK.has(host) || host === 'localhost') connects.push(`${host} ${o.port}`);
+    return realConnect.apply(this, args); // The shared preload still refuses any off-host connection.
 };
 
 const { getDb } = require('../server/db/database');
@@ -277,7 +275,7 @@ function inventory(root) {
     const ins = db.prepare('INSERT INTO push_subscriptions (user_id, endpoint, keys_p256dh, keys_auth) VALUES (7, ?, ?, ?)');
     for (const e of rows) await ins.run(e, keys.p256dh, keys.auth);
     connects.length = 0;
-    await push.sendPush(7, { title: 't', message: 'm' });
+    await withPushConnectorFixture(() => push.sendPush(7, { title: 't', message: 'm' }));
     await new Promise((r) => setTimeout(r, 300));
     assert.strictEqual(listener.count(), 0, `no push reached the loopback listener (connects: ${connects.join(', ')})`);
     for (const name of ['loop.example.com', 'loop.example.com.', 'v6loop.example.com', 'meta.example.com', 'mixed.example.com']) {

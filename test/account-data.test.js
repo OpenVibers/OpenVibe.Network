@@ -79,6 +79,8 @@ const server = http.createServer(app);
     try {
         const dana = await mk('dana'); const eve = await mk('eve'); const x = await mk('xavier'); const boss = await mk('boss', 'admin');
         process.env.OWNER_SUBJECT = boss.subject_id;
+        await db.prepare('INSERT INTO username_legacy_display (user_id, legacy_value, acknowledged_at) VALUES (?, ?, ov_now()), (?, ?, NULL)')
+            .run(dana.id, 'Danas former label', eve.id, 'Eves private label');
         await db.prepare("INSERT INTO linked_accounts (user_id, service, service_user_id) VALUES (?, 'google', 'g-dana')").run(dana.id);
         await db.prepare("INSERT INTO user_sessions (user_id, session_token, device_name, is_active, expires_at) VALUES (?, 'sess-secret-dana', 'phone', 1, datetime('now', '+1 day'))").run(dana.id);
         await db.prepare("INSERT INTO oauth_tokens (token, client_id, user_id, scope, expires_at) VALUES ('rt-secret-dana', 'tools', ?, 'openid', datetime('now', '+1 day'))").run(dana.id);
@@ -162,6 +164,8 @@ const server = http.createServer(app);
         assert.deepStrictEqual(JSON.parse(files['network/follows.json']).followers_count, 1, 'followers as a count, never their names');
         assert.deepStrictEqual(JSON.parse(files['network/presence.json'])[0].state, 'dnd', 'presence is in the export');
         assert.strictEqual(JSON.parse(files['network/presence.json'])[0].status_text, 'Writing');
+        assert.equal(JSON.parse(files['network/username_legacy_display.json'])[0].legacy_value, 'Danas former label');
+        assert.ok(!all.includes('Eves private label'), 'the account export cannot contain another account’s previous label');
         assert.ok(!all.includes('eve@example.com'), "nobody else's data");
         r = await call('GET', `/api/v1/account/export/${exp}/download`, tok(eve));
         assert.strictEqual(r.status, 404, 'another person cannot download it');
@@ -250,7 +254,7 @@ const server = http.createServer(app);
         assert.match(gone.username, /^deleted-/);
         assert.deepStrictEqual([gone.email, gone.display_name, gone.password_hash, !!gone.deleted_at], [null, null, '!deleted', true]);
         assert.match((await db.prepare('SELECT username FROM users WHERE id = ?').get(old.id)).username, /^deleted-/, 'the legacy alias too');
-        for (const [t, col] of [['user_mfa', 'user_id'], ['mfa_recovery_codes', 'user_id'], ['mfa_challenges', 'user_id'], ['mfa_devices', 'user_id'], ['linked_accounts', 'user_id'], ['user_sessions', 'user_id'], ['oauth_tokens', 'user_id'], ['user_preferences', 'user_id'], ['experience_events', 'user_id'], ['person_levels', 'user_id']]) {
+        for (const [t, col] of [['user_mfa', 'user_id'], ['mfa_recovery_codes', 'user_id'], ['mfa_challenges', 'user_id'], ['mfa_devices', 'user_id'], ['linked_accounts', 'user_id'], ['user_sessions', 'user_id'], ['oauth_tokens', 'user_id'], ['user_preferences', 'user_id'], ['experience_events', 'user_id'], ['person_levels', 'user_id'], ['username_legacy_display', 'user_id']]) {
             assert.strictEqual((await db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE ${col} = ?`).get(dana.id)).n, 0, `${t} erased`);
         }
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM user_modules WHERE subject_id = ?').get(dana.subject_id)).n, 0);

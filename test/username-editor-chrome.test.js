@@ -78,7 +78,7 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
     const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
     const base = 'http://127.0.0.1:' + server.address().port;
     app.locals.config = { jwt: { issuer: base } };
-    const browser = await h.launch({ args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'], tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-username-')) });
+    const browser = await h.launch({ args: ['--proxy-server=http://127.0.0.1:1'], tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-username-')) });
     let page;
     try {
         page = await h.openPage(browser, await browser.newContext(), { width: 360, height: 760 });
@@ -99,7 +99,7 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
         assert.equal(await evaluate("document.getElementById('username-migration-copy').childElementCount"), 0);
         await click('username-migration-dismiss');
         await check("document.getElementById('username-migration-notice').hidden");
-        await page.goto(base + '/account/username#username', { maxMs: 8000 });
+        await page.goto(base + '/account/username?notice-reopened=1#username', { maxMs: 8000 });
         await check("document.activeElement.id === 'username-input' && document.getElementById('username-migration-notice').hidden");
         await edit('Kevin');
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-invalid')"), 'true');
@@ -189,7 +189,7 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
         await check("document.getElementById('staff-username-title').textContent.includes('CaseResolved')");
         await click('staff-close');
         await check("!document.querySelector('dialog')");
-        console.log('username-editor-chrome: mobile form, debounce, race, retries, fresh auth, recovery, account switch and audited staff actions passed');
+        console.log('username-editor-chrome: private migration notice, mobile form, debounce, race, retries, fresh auth, recovery, account switch and staff actions passed');
     } catch (e) {
         if (page) console.error('Editor status:', await page.evaluate("document.querySelector('#staff-result,#username-status')?.textContent"));
         throw e;
