@@ -33,6 +33,22 @@ Socket.prototype.connect = function (...args) {
     const log = process.env.OV_CONNECT_LOG;
     if (log) { try { require('node:fs').appendFileSync(log, host + ' ' + port + '\n'); } catch {} }
     if (loopback(host)) return originalConnect.apply(this, args);
+    // A fixture that brings its own resolver (connect-app routes api.test.example to 127.0.0.1) may connect only where
+    // that resolver answers loopback; any other answer is refused like a public host.
+    if (typeof options === 'object' && typeof options.lookup === 'function') {
+        const resolve = options.lookup;
+        const guarded = { ...options, lookup: (hostname, opts, cb) => {
+            if (typeof opts === 'function') { cb = opts; opts = {}; }
+            resolve(hostname, opts, (err, address, family) => {
+                if (err) return cb(err, address, family);
+                const all = Array.isArray(address) ? address.map((a) => a.address) : [address];
+                if (all.length && all.every((a) => loopback(String(a)))) return cb(null, address, family);
+                cb(offlineError(hostname));
+            });
+        } };
+        const rest = Array.isArray(args[0]) ? [[guarded, ...args[0].slice(1)], ...args.slice(1)] : [guarded, ...args.slice(1)];
+        return originalConnect.apply(this, rest);
+    }
     process.nextTick(() => this.destroy(offlineError(host)));
     return this;
 };
