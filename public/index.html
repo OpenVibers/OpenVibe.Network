@@ -143,6 +143,8 @@ a{color:inherit}
 .orb-face .ov-icon{display:grid;place-items:center;width:100%;height:100%;flex:none;border-radius:50%;background:color-mix(in srgb,var(--bg-secondary) 88%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent-light) 30%,transparent),0 8px 22px rgba(0,0,0,.35);transition:transform var(--ov-dur-3, .3s) var(--ov-ease-spring, cubic-bezier(.2,1.4,.3,1)),box-shadow var(--ov-dur-3, .3s)}
 .orb-name{font-size:12px;font-weight:700;color:var(--text-secondary);white-space:nowrap;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--bg-primary) 78%,transparent);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
 .orb-ring.r1{z-index:2}.orb-core{z-index:3}
+/* Task 95 (12-16): orbit nodes keep their 44 px hit boxes above overlapping hero controls/cards (#15, #2065). */
+.orb-ring{z-index:auto}.orb-node{z-index:4}.orb-core{z-index:3}
 .orb-node:hover .ov-icon,.orb-node:focus-visible .ov-icon{transform:scale(1.15);box-shadow:0 0 0 2px var(--accent-light),0 10px 28px rgba(0,0,0,.45)}
 .orb-node:hover .orb-name,.orb-node:focus-visible .orb-name{color:var(--text-primary)}
 .orb-core{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:2px;text-decoration:none;color:var(--text-primary);text-align:center}
