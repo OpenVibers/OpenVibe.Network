@@ -51,6 +51,11 @@ const DEFAULT_GRANTS = [
     ['locker', 'identity.subject.resolve', SELF_AUDIENCE, []],
     ['locker', 'network.notifications.push', SELF_AUDIENCE, ['locker']],
     ['locker', 'events.subscription.manage', 'openvibe.events', []],
+    // The agent task bridge (agent plan section 19, 12-17): the dot works OpenVibe.Events' queue (service-token
+    // mode; its OAuth mode is the scoped dot client above), and Network's own principal enqueues tasks for it.
+    // Seeded once the pinned contracts know the capabilities (Contracts registers events.agents.*).
+    ...(capabilities.get('events.agents.work') ? [['dot', 'events.agents.work', 'openvibe.events', []]] : []),
+    ...(capabilities.get('events.agents.enqueue') ? [['network', 'events.agents.enqueue', 'openvibe.events', []]] : []),
     ['locker', 'events.event.publish', 'openvibe.events', []],
     ['locker', 'network.account.export.contribute', SELF_AUDIENCE, []],
     ['locker', 'network.account.deletion.confirm', SELF_AUDIENCE, []],
