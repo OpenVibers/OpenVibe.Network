@@ -287,6 +287,116 @@ router.post('/notifications/push', principals.guard('network.notifications.push'
 // ── Push Bulk Notifications ──────────────────────────────────
 // POST /internal/notifications/push-bulk
 // Body: { user_ids: [] | subjects: [], type, title, message, ... }
+// Keyed upsert/resolve (M28, network.notification-upsert-request@1): the same (recipient, key)
+// is one row that updates in place. Same guard and namespace ownership as push.
+function checkUpsertContract(res, body) {
+    try {
+        const v = require('openvibe-contracts').validate('network.notification-upsert-request@1', body);
+        if (!v.valid) { res.status(400).json({ ok: false, error: 'invalid_request', detail: (v.errors || []).slice(0, 5) }); return false; }
+        return true;
+    } catch { return true; }   // the pinned contracts do not know the shape yet: service-side checks still apply
+}
+
+async function resolveRecipient(req, res) {
+    const b = req.body || {};
+    if (b.user_id != null) return Number(b.user_id);
+    if (b.subject) {
+        const u = await getDb(req).prepare('SELECT id FROM users WHERE subject_id = ?').get(String(b.subject));
+        if (!u) { res.status(404).json({ ok: false, error: 'unknown_subject' }); return null; }
+        return u.id;
+    }
+    res.status(400).json({ ok: false, error: 'user_id or subject is required' });
+    return null;
+}
+
+router.post('/notifications/upsert', principals.guard('network.notifications.push', { ownApp: forService }), async (req, res) => {
+    const notifService = req.app.locals.notificationService;
+    if (!notifService) return res.status(503).json({ error: 'Notification service unavailable' });
+    try {
+        const recipient = await resolveRecipient(req, res);
+        if (recipient == null) return;
+        if (!checkUpsertContract(res, req.body || {})) return;
+        const out = await notifService.upsert({ ...(req.body || {}), user_id: recipient });
+        if (!out) return res.status(200).json({ ok: true, skipped: 'unavailable' });
+        if (out.muted) return res.status(200).json({ ok: true, skipped: 'muted', key: req.body?.key });
+        res.status(out.created ? 201 : 200).json({ ok: true, notification: out.notification, created: out.created });
+    } catch (err) {
+        if (err && err.status === 400) return res.status(400).json({ ok: false, error: 'bad_request', detail: err.message });
+        console.error('[internal] POST /notifications/upsert error:', err);
+        res.status(500).json({ ok: false, error: 'internal' });
+    }
+});
+
+router.post('/notifications/resolve', principals.guard('network.notifications.push', { ownApp: forService }), async (req, res) => {
+    const notifService = req.app.locals.notificationService;
+    if (!notifService) return res.status(503).json({ error: 'Notification service unavailable' });
+    try {
+        const recipient = await resolveRecipient(req, res);
+        if (recipient == null) return;
+        if (!checkUpsertContract(res, req.body || {})) return;
+        const b = req.body || {};
+        const row = await notifService.resolve(recipient, b.key, { expires_at: b.expires_at || null });
+        if (!row) return res.status(404).json({ ok: false, error: 'not_found', detail: 'no notification with that key for this recipient' });
+        res.status(200).json({ ok: true, notification: row });
+    } catch (err) {
+        if (err && err.status === 400) return res.status(400).json({ ok: false, error: 'bad_request', detail: err.message });
+        console.error('[internal] POST /notifications/resolve error:', err);
+        res.status(500).json({ ok: false, error: 'internal' });
+    }
+});
+
+// ── Push Bulk Notifications ──────────────────────────────────
+// POST /internal/notifications/push-bulk
+// Body: { user_ids: [] | subjects: [], type, title, message, ... }
+// Keyed upsert/resolve (M28, network.notification-upsert-request@1): the same (recipient, key)
+// is one row that updates in place. Same guard and namespace ownership as push.
+async function resolveRecipient(req, res) {
+    const b = req.body || {};
+    if (b.user_id != null) return Number(b.user_id);
+    if (b.subject) {
+        const u = await db.prepare('SELECT id FROM users WHERE subject_id = ?').get(String(b.subject));
+        if (!u) { res.status(404).json({ ok: false, error: 'unknown_subject' }); return null; }
+        return u.id;
+    }
+    res.status(400).json({ ok: false, error: 'user_id or subject is required' });
+    return null;
+}
+
+router.post('/notifications/upsert', principals.guard('network.notifications.push', { ownApp: forService }), async (req, res) => {
+    try {
+        const b = req.body || {};
+        const recipient = await resolveRecipient(req, res);
+        if (recipient == null) return;
+        const checked = checkContract('network.notification-upsert-request@1', b);
+        if (checked && !checked.valid) return res.status(400).json({ ok: false, error: 'invalid_request', detail: checked.errors });
+        const out = await notificationService.upsert({ ...b, user_id: recipient });
+        if (!out) return res.status(200).json({ ok: true, skipped: 'unavailable' });
+        if (out.muted) return res.status(200).json({ ok: true, skipped: 'muted', key: b.key });
+        res.status(out.created ? 201 : 200).json({ ok: true, notification: out.notification, created: out.created });
+    } catch (err) {
+        if (err && err.status === 400) return res.status(400).json({ ok: false, error: 'bad_request', detail: err.message });
+        console.error('[internal] POST /notifications/upsert error:', err);
+        res.status(500).json({ ok: false, error: 'internal' });
+    }
+});
+
+router.post('/notifications/resolve', principals.guard('network.notifications.push', { ownApp: forService }), async (req, res) => {
+    try {
+        const b = req.body || {};
+        const recipient = await resolveRecipient(req, res);
+        if (recipient == null) return;
+        const checked = checkContract('network.notification-upsert-request@1', b);
+        if (checked && !checked.valid) return res.status(400).json({ ok: false, error: 'invalid_request', detail: checked.errors });
+        const row = await notificationService.resolve(recipient, b.key, { expires_at: b.expires_at || null });
+        if (!row) return res.status(404).json({ ok: false, error: 'not_found', detail: 'no notification with that key for this recipient' });
+        res.status(200).json({ ok: true, notification: row });
+    } catch (err) {
+        if (err && err.status === 400) return res.status(400).json({ ok: false, error: 'bad_request', detail: err.message });
+        console.error('[internal] POST /notifications/resolve error:', err);
+        res.status(500).json({ ok: false, error: 'internal' });
+    }
+});
+
 router.post('/notifications/push-bulk', principals.guard('network.notifications.push', { ownApp: forService }), async (req, res) => {
     const notifService = req.app.locals.notificationService;
     if (!notifService) return res.status(503).json({ error: 'Notification service unavailable' });

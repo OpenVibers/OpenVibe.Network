@@ -198,5 +198,32 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
         }
     });
 
+    // ─── Keyed mutes (M28): the recipient's own "Don't remind me", by upsert key or by type ───
+    router.get('/mutes', requireDock('activity'), async (req, res) => {
+        try {
+            res.json({ ok: true, mutes: await notificationService.listMutes(req.user.id) });
+        } catch (err) {
+            res.status(500).json({ ok: false, error: 'Failed to list mutes' });
+        }
+    });
+
+    router.post('/mute', requireDock('activity'), async (req, res) => {
+        try {
+            const mute = await notificationService.mute(req.user.id, { key: req.body?.key || null, type: req.body?.type || null });
+            res.json({ ok: true, mute });
+        } catch (err) {
+            res.status(err.status === 400 ? 400 : 500).json({ ok: false, error: err.status === 400 ? err.message : 'Failed to mute' });
+        }
+    });
+
+    router.post('/unmute', requireDock('activity'), async (req, res) => {
+        try {
+            const mute = await notificationService.unmute(req.user.id, { key: req.body?.key || null, type: req.body?.type || null });
+            res.json({ ok: true, mute });
+        } catch (err) {
+            res.status(err.status === 400 ? 400 : 500).json({ ok: false, error: err.status === 400 ? err.message : 'Failed to unmute' });
+        }
+    });
+
     return router;
 };

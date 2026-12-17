@@ -1,0 +1,105 @@
+'use strict';
+// Keyed notifications (M28): (recipient, key) is one row. A repeating condition upserts in place
+// (count and last_at move, first_at stays, unread stays one honest row), resolve marks it resolved
+// and read, a later active upsert reactivates it, and the recipient's own mutes skip sightings
+// without blocking resolves. Updates announce for the badge but never re-push (browser pushes fire
+// on first creation only — the fake pushNotifier counts them).
+//   node --import ./test/helpers/pg-preload.mjs test/notification-upsert.test.js
+const assert = require('assert');
+const contracts = require('openvibe-contracts');
+const { ids } = contracts;
+const { getDb } = require('../server/db/database');
+const { NotificationService, NOTIFICATION_EVENT } = require('../server/notifications/notification-service');
+const eventRelay = require('../server/developer/event-relay');
+const pushService = require('../server/push/push-service');
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+(async () => {
+    const db = getDb();
+    const ALICE = ids.newId('user'), BOB = ids.newId('user');
+    await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, is_anon) VALUES (1, 'alice', 'x', ?, 0), (2, 'bob', 'x', ?, 0)").run(ALICE, BOB);
+    const svc = new NotificationService(db);
+    const outbox = async () => (await db.prepare(`SELECT envelope FROM ${eventRelay.TABLE} ORDER BY id`).all()).map((r) => r.envelope).filter((e) => e.event_type === NOTIFICATION_EVENT);
+    const KEY = 'stream-no-sound:kim';
+    const base = { user_id: 1, key: KEY, type: 'STREAM_ALERT', title: 'No sound on the stream', severity: 'warning', service: 'live', actions: [{ label: 'Fix it', url: '/dashboard/streams' }] };
+
+    let pushes = 0;
+    const origSend = pushService.sendPush;
+    pushService.sendPush = async () => { pushes++; };
+
+    // First sighting: one row, count 1, one event, one browser push.
+    const first = await svc.upsert(base);
+    assert.strictEqual(first.created, true);
+    assert.strictEqual(first.notification.count, 1);
+    assert.strictEqual(first.notification.key, KEY);
+    assert.strictEqual(first.notification.state, 'active');
+    assert.strictEqual(first.notification.severity, 'warning');
+    assert.deepStrictEqual(first.notification.actions, base.actions);
+    assert.strictEqual(first.notification.first_at, first.notification.last_at);
+    assert.strictEqual(await svc.getUnreadCount(1), 1);
+    assert.strictEqual((await outbox()).length, 1);
+    assert.strictEqual(pushes, 1, 'first creation pushes once');
+
+    // Repeat sightings: same row, count moves, first_at stays, unread stays one, no new push.
+    await wait(1100);
+    const again = await svc.upsert({ ...base, title: 'Still no sound' });
+    assert.strictEqual(again.created, false);
+    assert.strictEqual(again.notification.id, first.notification.id, 'same row');
+    assert.strictEqual(again.notification.count, 2);
+    assert.strictEqual(again.notification.title, 'Still no sound', 'fields refresh');
+    assert.strictEqual(again.notification.first_at, first.notification.first_at, 'first sighting kept');
+    assert.ok(again.notification.last_at > again.notification.first_at, 'last sighting moved');
+    assert.strictEqual(await svc.getUnreadCount(1), 1, 'one honest unread row, not two');
+    assert.strictEqual(pushes, 1, 'updates never re-push');
+    assert.strictEqual((await outbox()).length, 2, 'the badge still hears about the update');
+    assert.strictEqual((await outbox())[1].payload.unread_count, 1);
+
+    // Dismissed, then seen again: re-surfaces once (unread again, same row).
+    await svc.dismiss(first.notification.id, 1);
+    assert.strictEqual(await svc.getUnreadCount(1), 0);
+    const resurfaced = await svc.upsert(base);
+    assert.strictEqual(resurfaced.notification.count, 3);
+    assert.strictEqual(await svc.getUnreadCount(1), 1, 're-surfaced once');
+
+    // Resolve: shown resolved and read, row stays listed; a new sighting reactivates it.
+    const resolved = await svc.resolve(1, KEY, {});
+    assert.strictEqual(resolved.state, 'resolved');
+    assert.ok(resolved.resolved_at, 'resolved_at stamped');
+    assert.strictEqual(await svc.getUnreadCount(1), 0, 'resolved is not unread');
+    const listed = await svc.getForUser(1, {});
+    assert.strictEqual(listed.total, 1, 'resolved rows stay in history');
+    const reactivated = await svc.upsert(base);
+    assert.strictEqual(reactivated.notification.state, 'active');
+    assert.strictEqual(reactivated.notification.resolved_at, null);
+    assert.strictEqual(await svc.getUnreadCount(1), 1);
+    assert.strictEqual(await svc.resolve(1, 'no-such-key', {}), null, 'resolving a missing key is null, not an error');
+
+    // The recipient's mutes: by key and by type; resolves still land while muted.
+    await svc.mute(1, { key: KEY });
+    const muted = await svc.upsert(base);
+    assert.deepStrictEqual(muted, { muted: true });
+    assert.strictEqual((await svc.getById(first.notification.id)).count, 4, 'a muted sighting does not count');
+    assert.ok(await svc.resolve(1, KEY, {}), 'resolve lands while muted');
+    await svc.unmute(1, { key: KEY });
+    const afterUnmute = await svc.upsert(base);
+    assert.strictEqual(afterUnmute.notification.count, 5, 'unmuted sightings count again');
+    await svc.mute(1, { type: 'STREAM_ALERT' });
+    assert.deepStrictEqual(await svc.upsert(base), { muted: true }, 'a type mute covers its keys');
+    await svc.unmute(1, { type: 'STREAM_ALERT' });
+    assert.ok((await svc.listMutes(1)).length === 0);
+
+    // Bad keys are refused before anything is stored.
+    await assert.rejects(() => svc.upsert({ ...base, key: 'Bad Key!' }), (e) => e.status === 400);
+    await assert.rejects(() => svc.upsert({ user_id: 1, type: 'STREAM_ALERT' }), (e) => e.status === 400);
+
+    // Ordering: an updated keyed row floats above a plain newer notification (last_at DESC).
+    await svc.create({ user_id: 1, type: 'CONTENT_REPLY', title: 'plain newer', sender_id: 2 });
+    await wait(1100);
+    await svc.upsert(base);
+    const ordered = await svc.getForUser(1, {});
+    assert.strictEqual(ordered.notifications[0].key, KEY, 'the just-updated alert leads the list');
+
+    pushService.sendPush = origSend;
+    console.log('notification upsert: one row per key, honest unread, resolve/reactivate, mutes, ordering');
+})().catch((e) => { console.error(e); process.exit(1); });

@@ -35,6 +35,9 @@ function badRequest(message) {
  * message, link or sender. Guests and accounts without a usr_ subject get no event.
  */
 const NOTIFICATION_EVENT = 'network.notification.created';
+// A keyed notification's per-recipient key (the upsert contract's pattern): stream-no-sound:kim.
+const KEY_RE = /^[a-z0-9][a-z0-9:._-]{0,127}$/;
+const SEVERITIES = new Set(['info', 'warning', 'error']);
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PRIORITIES = new Set(['low', 'normal', 'high', 'critical']);
 // Checked against its contract once the installed openvibe-contracts knows it (0.61.0+).
@@ -56,6 +59,11 @@ class NotificationService {
         `);
 
         this._getById = db.prepare('SELECT * FROM notifications WHERE id = ?');
+        this._getByKey = db.prepare('SELECT * FROM notifications WHERE user_id = ? AND notif_key = ?');
+        this._muteGet = db.prepare("SELECT 1 AS muted FROM notification_mutes WHERE user_id = ? AND ((kind = 'key' AND target = ?) OR (kind = 'type' AND target = ?))");
+        this._muteAdd = db.prepare("INSERT INTO notification_mutes (user_id, target, kind) VALUES (?, ?, ?) ON CONFLICT (user_id, target, kind) DO NOTHING");
+        this._muteDel = db.prepare('DELETE FROM notification_mutes WHERE user_id = ? AND target = ? AND kind = ?');
+        this._listMutes = db.prepare('SELECT target, kind, created_at FROM notification_mutes WHERE user_id = ? ORDER BY created_at DESC');
 
         this._getForUser = db.prepare(`
             SELECT * FROM notifications
@@ -300,6 +308,130 @@ class NotificationService {
         } catch { return false; }
     }
 
+    // ─── Keyed upsert / resolve / mute (M28) ───────────────────────────────────
+
+    /** The recipient muted this key (or this type): upserts for it are skipped, resolves still land. */
+    async isMuted(userId, key, type) {
+        return !!(await this._muteGet.get(userId, key || '', type || ''));
+    }
+
+    async mute(userId, { key = null, type = null } = {}) {
+        if (key) { if (!KEY_RE.test(key)) throw badRequest('key is invalid'); await this._muteAdd.run(userId, key, 'key'); return { key, kind: 'key' }; }
+        if (type) { await this._muteAdd.run(userId, String(type), 'type'); return { type: String(type), kind: 'type' }; }
+        throw badRequest('mute needs a key or a type');
+    }
+
+    async unmute(userId, { key = null, type = null } = {}) {
+        if (key) { await this._muteDel.run(userId, key, 'key'); return { key, kind: 'key' }; }
+        if (type) { await this._muteDel.run(userId, String(type), 'type'); return { type: String(type), kind: 'type' }; }
+        throw badRequest('unmute needs a key or a type');
+    }
+
+    async listMutes(userId) {
+        return await this._listMutes.all(userId);
+    }
+
+    /**
+     * Upsert one keyed notification for its recipient (network.notification-upsert-request@1): the
+     * same (user, key) is the same row. First sighting inserts (count 1, first_at = last_at, the
+     * one browser push); later sightings update in place (count+1, last_at moves, fields refresh,
+     * read/dismissed reset so it re-surfaces once) and announce for the badge without re-pushing.
+     * state 'resolved' marks it resolved and read; a later active upsert reactivates it. A muted
+     * key/type skips entirely ({ muted: true }); a disabled category or blocked actor is create()'s
+     * null. Returns { notification, created } or { muted: true } or null.
+     */
+    async upsert(data) {
+        const db = this.db;
+        if (!data || !KEY_RE.test(String(data.key || ''))) throw badRequest('key is required and must match [a-z0-9][a-z0-9:._-]{0,127}');
+        const key = String(data.key);
+        const userId = data.user_id;
+        const type = data.type || 'GENERIC';
+        const typeDef = TYPES[type] || {};
+        const category = data.category || typeDef.category || 'system';
+        const now = new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+        const pref = await this._getPrefByCategory.get(userId, category);
+        if (pref && !pref.enabled) return null;
+        if (!BLOCK_EXEMPT_CATEGORIES.has(category) && await this.fromBlockedActor({ ...data, user_id: userId })) return null;
+        if (await this.isMuted(userId, key, type)) return { muted: true };
+
+        const severity = data.severity != null ? String(data.severity) : null;
+        if (severity != null && !SEVERITIES.has(severity)) throw badRequest("severity must be 'info', 'warning' or 'error'");
+        const actions = data.actions != null ? JSON.stringify(data.actions).slice(0, 4000) : null;
+        const resolved = data.state === 'resolved';
+        const existing = await this._getByKey.get(userId, key);
+        if (existing) {
+            const sets = ['count = count + 1', 'last_at = ?', 'is_read = ?', 'is_dismissed = 0'];
+            const args = [now, resolved ? 1 : 0];
+            const put = (col, v, slice) => { if (v !== undefined) { sets.push(`${col} = ?`); args.push(slice ? String(v).slice(0, slice) : v); } };
+            put('title', data.title, 200); put('message', data.message); put('icon', data.icon);
+            put('url', data.url); put('priority', data.priority); put('category', data.category, 50);
+            if (data.severity !== undefined) { sets.push('severity = ?'); args.push(severity); }
+            if (data.actions !== undefined) { sets.push('actions = ?'); args.push(actions); }
+            if (data.expires_at !== undefined) { sets.push('expires_at = ?'); args.push(data.expires_at); }
+            if (data.rich_content !== undefined) { sets.push('rich_content = ?'); args.push(JSON.stringify(data.rich_content)); }
+            if (resolved) { sets.push("state = 'resolved'", 'resolved_at = ?'); args.push(now); }
+            else { sets.push("state = 'active'", 'resolved_at = NULL'); }
+            args.push(existing.id);
+            await db.tx(async () => {
+                await db.prepare(`UPDATE notifications SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+                const row = await this._getById.get(existing.id);
+                await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
+            });
+            eventRelay.outboxFor(db)?.kick();
+            return { notification: this._decorate(await this._getById.get(existing.id)), created: false };
+        }
+
+        const id = uuidv4();
+        const priority = data.priority || typeDef.priority || 'normal';
+        const icon = data.icon || typeDef.icon || null;
+        const title = (data.title || typeDef.title || 'Notification').slice(0, 200);
+        const expires = data.expires_at || typeDef.expiryDays ? (data.expires_at || expiryFor(typeDef.expiryDays)) : null;
+        const row = await db.tx(async () => {
+            await db.prepare(`INSERT INTO notifications
+                (id, user_id, type, category, priority, title, message, icon, sender_id, sender_name, sender_avatar, service, url, rich_content, is_read, is_dismissed, expires_at, created_at, notif_key, count, first_at, last_at, state, severity, actions, resolved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`)
+                .run(id, userId, type, category, priority, title, data.message || null, icon,
+                    data.sender_id || null, data.sender_name || null, data.sender_avatar || null,
+                    data.service || null, data.url || null, data.rich_content ? JSON.stringify(data.rich_content) : null,
+                    0, 0, expires, now, key, now, now, resolved ? 'resolved' : 'active', severity, actions, resolved ? now : null);
+            const stored = await this._getById.get(id);
+            await this._announce({ id: stored.id, userId: stored.user_id, type: stored.type, category: stored.category, priority: stored.priority, service: stored.service, createdAt: new Date().toISOString() });
+            return stored;
+        });
+        eventRelay.outboxFor(db)?.kick();
+        // Browser push only on first creation, under the same quiet-hours rule as create():
+        // updates move the badge, they never re-push (M28).
+        if (!resolved && !data.silent) {
+            let held = false;
+            if (priority !== PRIORITY.CRITICAL) { try { held = await this.inQuietHours(userId); } catch { /* no quiet window */ } }
+            if (!held) try {
+                require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type });
+            } catch (_) { /* push module not available */ }
+        }
+        return { notification: this._decorate(row), created: true };
+    }
+
+    /**
+     * Resolve one keyed notification: shown resolved and read, fading out at expires_at when the
+     * caller sets one (the row's own expiry then deletes it like any other). Null when no such row.
+     */
+    async resolve(userId, key, { expires_at = null } = {}) {
+        const existing = await this._getByKey.get(userId, String(key || ''));
+        if (!existing) return null;
+        const now = new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+        const sets = ["state = 'resolved'", 'resolved_at = ?', 'last_at = ?', 'is_read = 1'];
+        const args = [now, now];
+        if (expires_at !== undefined && expires_at !== null) { sets.push('expires_at = ?'); args.push(expires_at); }
+        args.push(existing.id);
+        await this.db.tx(async () => {
+            await this.db.prepare(`UPDATE notifications SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+            const row = await this._getById.get(existing.id);
+            await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
+        });
+        eventRelay.outboxFor(this.db)?.kick();
+        return this._decorate(await this._getById.get(existing.id));
+    }
+
     /**
      * Bulk-create notifications for multiple users (e.g., broadcast).
      */
@@ -317,10 +449,17 @@ class NotificationService {
 
     // ─── Read ──────────────────────────────────────────────────
 
-    async getById(id) {
-        const n = await this._getById.get(id);
-        if (n && n.rich_content) n.rich_content = JSON.parse(n.rich_content);
+    /** Row decoration for API answers: JSON fields parsed, the upsert key under its contract name. */
+    _decorate(n) {
+        if (!n) return n;
+        if (n.rich_content) { try { n.rich_content = JSON.parse(n.rich_content); } catch { n.rich_content = null; } }
+        if (n.actions) { try { n.actions = JSON.parse(n.actions); } catch { n.actions = null; } }
+        if (n.notif_key != null) n.key = n.notif_key;
         return n;
+    }
+
+    async getById(id) {
+        return this._decorate(await this._getById.get(id));
     }
 
     /**
@@ -345,19 +484,13 @@ class NotificationService {
             where.push("(title LIKE ? ESCAPE '\\' OR message LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\')");
             params.push(like, like, like);
         }
-        const sql = `SELECT * FROM notifications WHERE ${where.join(' AND ')} ORDER BY created_at DESC, seq DESC LIMIT ? OFFSET ?`;
+        const sql = `SELECT * FROM notifications WHERE ${where.join(' AND ')} ORDER BY COALESCE(last_at, created_at) DESC, created_at DESC, seq DESC LIMIT ? OFFSET ?`;
         const rows = await this.db.prepare(sql).all(...params, limit + 1, offset);
         const has_more = rows.length > limit;
         if (has_more) rows.length = limit;
         const total = (await this.db.prepare(`SELECT COUNT(*) AS c FROM notifications WHERE ${where.join(' AND ')}`).get(...params))?.c || 0;
-        const notifications = rows.map(n => {
-            // Defensive: a single corrupt row must never 500 the whole dropdown.
-            if (n.rich_content) {
-                try { n.rich_content = JSON.parse(n.rich_content); }
-                catch { n.rich_content = null; }
-            }
-            return n;
-        });
+        // Defensive: a single corrupt row must never 500 the whole dropdown (_decorate never throws).
+        const notifications = rows.map(n => this._decorate(n));
         return { notifications, has_more, total };
     }
 
@@ -385,9 +518,7 @@ class NotificationService {
     }
 
     async getNewest(userId) {
-        const n = await this._newestForUser.get(userId);
-        if (n && n.rich_content) n.rich_content = JSON.parse(n.rich_content);
-        return n;
+        return this._decorate(await this._newestForUser.get(userId));
     }
 
     // ─── Update ────────────────────────────────────────────────
