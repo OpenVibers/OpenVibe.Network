@@ -5,6 +5,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const seo = require('openvibe-shared/seo');
+const { LISTED } = require('../frame/sites');
 
 const HOST = 'https://openvibe.network';
 // This is read once at boot if there is no release manifest.
@@ -26,7 +27,13 @@ const PAGES = [
 ];
 
 function robotsTxt() {
-    return seo.robotsTxt({ sitemaps: [`${HOST}/sitemap.xml`] }) + `# Agent manifest: ${HOST}/.well-known/agent.json\n`;
+    return seo.robotsTxt({ sitemaps: [`${HOST}/sitemap.xml`, `${HOST}/sitemap-index.xml`] }) + `# Agent manifest: ${HOST}/.well-known/agent.json\n`;
+}
+
+/** Every open OpenVibe site's sitemap, one index from the verified network property (plan-seo §3). */
+const SITE_SITEMAPS = LISTED.filter((site) => site.status === 'open').map((site) => ({ loc: `https://${site.host}/sitemap.xml` }));
+function sitemapIndexXml() {
+    return seo.sitemapIndexXml(SITE_SITEMAPS);
 }
 
 // Route order is by immutable id, never by name. A rename cannot move later profiles between shards.
@@ -57,6 +64,7 @@ function createSeoRoutes({ release = null, db = null } = {}) {
     const xml = (res, body) => res.type('application/xml').set('Cache-Control', 'no-store').send(body);
     const pages = sitemapXml({ release });
     r.get('/sitemap-pages.xml', (_req, res) => xml(res, pages));
+    r.get('/sitemap-index.xml', (_req, res) => xml(res, sitemapIndexXml()));
     async function shard(part) {
         const first = part * SHARD_SIZE;
         const rows = await db.prepare(`SELECT username FROM users WHERE ${PUBLIC_PROFILE}
@@ -93,4 +101,4 @@ function createSeoRoutes({ release = null, db = null } = {}) {
     return r;
 }
 
-module.exports = { createSeoRoutes, robotsTxt, sitemapXml, PAGES, HOST };
+module.exports = { createSeoRoutes, robotsTxt, sitemapXml, sitemapIndexXml, SITE_SITEMAPS, PAGES, HOST };

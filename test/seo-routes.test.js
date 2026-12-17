@@ -27,6 +27,7 @@ const cache = require('openvibe-shared/cache-policy');
         assert.deepStrictEqual(kept.filter((path) => !['/auth/', '/oauth/'].includes(path)), [], 'robots.txt allows every crawler on every page; only sign-in is kept out');
         for (const bot of seo.AI_AND_SEARCH_BOTS) assert.ok(robots.body.includes(`User-agent: ${bot}`), `robots.txt names ${bot}`);
         assert.ok(robots.body.includes('Sitemap: https://openvibe.network/sitemap.xml'), 'robots.txt points at the sitemap');
+        assert.ok(robots.body.includes('Sitemap: https://openvibe.network/sitemap-index.xml'), 'robots.txt points at the network sitemap index');
         // A directive, or a comment (Shared 4.13's content-signals note says what the site allows in words).
         for (const line of robots.body.split('\n')) if (line) assert.ok(/^[A-Za-z-]+: /.test(line) || line.startsWith('#'), `every robots.txt line is a directive or a comment (got "${line}")`);
 
@@ -53,6 +54,23 @@ const cache = require('openvibe-shared/cache-policy');
         const lastmods = new Set([...sitemap.body.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map(m => m[1]));
         assert.strictEqual(lastmods.size, 1, 'one lastmod for the whole sitemap');
         assert.ok(/^\d{4}-\d{2}-\d{2}$/.test([...lastmods][0]), 'lastmod is a date, not a timestamp');
+
+        // ── /sitemap-index.xml: every open site's sitemap from the verified network property (plan-seo §3) ──
+        const { LISTED: listedForIndex } = require('../server/frame/sites');
+        const openHosts = listedForIndex.filter((site) => site.status === 'open').map((site) => site.host);
+        const index = await get('/sitemap-index.xml');
+        assert.strictEqual(index.status, 200, '/sitemap-index.xml is 200');
+        assert.ok(index.type.startsWith('application/xml'), `/sitemap-index.xml is application/xml (got ${index.type})`);
+        assert.ok(index.body.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), 'the sitemap index has the XML declaration');
+        opened(index.body);
+        assert.ok(index.body.includes('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'), 'the index is a sitemapindex');
+        const indexedLocs = [...index.body.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+        assert.deepStrictEqual(indexedLocs, openHosts.map((host) => `https://${host}/sitemap.xml`), 'the index lists every open site sitemap, in the listed order, and nothing else');
+        assert.strictEqual(new Set(indexedLocs).size, indexedLocs.length, 'no site sitemap is listed twice');
+        assert.ok(indexedLocs.includes('https://openvibe.network/sitemap.xml'), 'Network\'s own sitemap is in the index');
+        assert.ok(indexedLocs.includes('https://openvibe.live/sitemap.xml') && indexedLocs.includes('https://openvibe.report/sitemap.xml'), 'the network\'s sites are in the index');
+        assert.ok(!indexedLocs.some((loc) => /\/(?:status|admin|login)\.xml|sitemap-index\.xml/.test(loc)), 'the index lists only site sitemaps, not itself or private pages');
+        assert.strictEqual((await get('/sitemap-index.xml')).body, index.body, 'two requests a moment apart produce the same sitemap index');
 
         // ── lastmod is the release, not the request clock ──
         const again = await get('/sitemap.xml');
@@ -83,6 +101,7 @@ const cache = require('openvibe-shared/cache-policy');
         const signalsPage = await get('/docs/trust-signals');
         assert.strictEqual(signalsPage.status, 200, '/docs/trust-signals keeps answering');
         assert.strictEqual(signalsPage.body, signals.body, 'the page and its .md twin are one document');
+        assert.ok(llms.body.includes('https://openvibe.network/sitemap-index.xml'), 'llms.txt names the network sitemap index');
         assert.ok(!llms.body.includes('](/api/v1/people/@handle/page)'), 'the templated people route is not a link');
         assert.ok(llms.body.includes('`GET /api/v1/people/@handle/page`'), 'the templated people route is written as code');
 

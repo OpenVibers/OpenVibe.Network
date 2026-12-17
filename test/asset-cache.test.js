@@ -58,6 +58,9 @@ const { bootServer } = require('./helpers/boot-server');
         const sitemap = await get('/sitemap.xml');
         assert.strictEqual(sitemap.status, 200);
         assert.strictEqual(sitemap.cache, 'no-store', 'never cache sitemap handle ownership');
+        const sitemapIndex = await get('/sitemap-index.xml');
+        assert.strictEqual(sitemapIndex.status, 200);
+        assert.strictEqual(sitemapIndex.cache, 'no-store', 'the network sitemap index follows the sitemap cache rule');
 
         console.log('asset cache: ?v=<hash> is immutable for a year; a wrong or missing ?v= is 5 min + a day of swr');
     } catch (err) {

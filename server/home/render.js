@@ -621,6 +621,7 @@ function llmsTxt() {
         optional: [
             ...catalog.families.filter(f => f.url).map(f => ({ title: f.name, url: f.path ? 'https://openvibe.tools' + f.path : f.url, note: f.tagline })),
             { title: 'Tools llms.txt', url: 'https://openvibe.tools/llms.txt' },
+            { title: 'Network sitemap index', url: 'https://openvibe.network/sitemap-index.xml', note: 'every OpenVibe site\'s sitemap' },
         ].filter((l) => l.url) });
 }
 
