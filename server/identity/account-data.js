@@ -402,7 +402,9 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
     const committed = await db.tx(async () => {
         const erased = {};
         const count = (k, n) => { if (n) erased[k] = (erased[k] || 0) + n; };
-        const user = await db.prepare('SELECT * FROM users WHERE id = ? FOR UPDATE').get(candidate.user_id);
+        const locked = await db.prepare('SELECT * FROM users WHERE id = ? OR merged_into = ? ORDER BY id FOR UPDATE')
+            .all(candidate.user_id, candidate.user_id);
+        const user = locked.find(u => u.id === candidate.user_id);
         if (!user || user.deleted_at || user.merged_into) return null;
         const subject = user.subject_id;
         // The sweep result is a hint. A cancellation or competing worker may have won.
@@ -410,7 +412,14 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
             WHERE id = ? AND user_id = ? AND subject = ? AND status = 'scheduled' AND delete_after <= ? FOR UPDATE`)
             .get(candidate.id, user.id, subject, at);
         if (!deletion) return null;
-        const folded = await db.prepare('SELECT id, subject_id, role FROM users WHERE merged_into = ? ORDER BY id FOR UPDATE').all(user.id);
+        // Re-read membership after the lock wait. If a merge changed the set,
+        // let the next sweep lock it in order rather than appending a lower ID.
+        const members = await db.prepare('SELECT id FROM users WHERE id = ? OR merged_into = ? ORDER BY id')
+            .pluck().all(user.id, user.id);
+        if (members.length !== locked.length || members.some((id, i) => id !== locked[i].id)) {
+            throw new AccountDataError(409, 'deletion.accounts_changed', 'Account membership changed during erasure. Try again.');
+        }
+        const folded = locked.filter(u => u.merged_into === user.id);
         // A pin may have changed since scheduling. Never erase a protected account, including an alias.
         if (protectedOwner(user) || folded.some((u) => protectedOwner(u))) {
             throw new AccountDataError(403, 'deletion.owner', "the owner's account cannot be deleted here");
@@ -421,7 +430,7 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
         const inS = `(${subjects.map(() => '?').join(',')})`;
         const del = async (table, where, params, key = table) => { if (await tableExists(db, table)) count(key, (await db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...params)).changes); };
 
-        for (const person of [user, ...folded]) await require('./usernames').retire(db, person, now);
+        await require('./usernames').retire(db, locked, now);
         for (const t of ['username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'password_reset_tokens', 'notifications',
             'notification_preferences', 'notification_quiet_hours', 'notification_digest_runs', 'user_preferences', 'user_effects', 'push_subscriptions', 'user_history', 'username_history', 'user_profile_changes',
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
