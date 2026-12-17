@@ -90,7 +90,7 @@ router.post('/secrets/use', principals.guard('network.secret.use'), express.json
 // the service reports the link here.
 // A service token may only report links for its own service (svc:live -> service 'live').
 router.post('/link-account', principals.guard('identity.subject.resolve', { ownApp: forService }), async (req, res) => {
-    const { user_id, service, service_user_id, service_username, avatar_url, display_name } = req.body;
+    const { user_id, service, service_user_id, service_username, avatar_url } = req.body;
     if (!user_id || !service || !service_user_id) {
         return res.status(400).json({ error: 'user_id, service, and service_user_id required' });
     }
@@ -122,9 +122,7 @@ router.post('/link-account', principals.guard('identity.subject.resolve', { ownA
         if (me) {
             const svc = req.app.locals.avatarService;
             if (svc && avatar_url && !me.avatar_url) await svc.fromSite({ user_id, avatar_url, origin: service });
-            const name = String(display_name || '').trim().slice(0, 60);
-            // Same rule the profile form enforces: a display name only re-cases the username.
-            if (name && name !== me.display_name && name.toLowerCase() === String(me.username || '').toLowerCase()) await db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(name, user_id);
+            // A linked service may contribute a picture, never rewrite Network's username capitalization.
         }
     } catch (err) { console.warn('[Internal] profile adopt failed:', err.message); }
 

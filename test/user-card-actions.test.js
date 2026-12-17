@@ -17,7 +17,7 @@ const cors = require('../server/public-cors');
     const db = getDb();
     const VIC = 'usr_01JAB2C3D4E5F6G7H8J9K0MNV1';
     const TED = 'usr_01JAB2C3D4E5F6G7H8J9K0MNT2';
-    await db.prepare("INSERT INTO users(username,password_hash,display_name,subject_id,role) VALUES ('VicAct','x','Vic',?,'user'),('TedAct','x','Ted',?,'user') ON CONFLICT DO NOTHING").run(VIC, TED);
+    await db.prepare("INSERT INTO users(username,password_hash,display_name,subject_id,role) VALUES ('VicAct','x','VicAct',?,'user'),('TedAct','x','TedAct',?,'user') ON CONFLICT DO NOTHING").run(VIC, TED);
     const vic = await db.prepare("SELECT * FROM users WHERE username='VicAct'").get();
     const ted = await db.prepare("SELECT * FROM users WHERE username='TedAct'").get();
     // A fresh pair: clear any rows an earlier run left behind.
@@ -29,7 +29,7 @@ const cors = require('../server/public-cors');
     const fetchImpl = async (url) => {
         if (url.endsWith('/badges')) return { ok: true, json: async () => ({ badges: [] }) };
         if (url.includes('/streak')) return { ok: true, json: async () => ({}) };
-        return { ok: true, json: async () => ({ channel: { username: 'TedAct' }, streams: [{ id: 7 }] }) };
+        return { ok: true, json: async () => ({ channel: { subject_id: TED, username: 'TedAct' }, streams: [{ id: 7 }] }) };
     };
     let viewer = null; // the stubbed viewer identify() returns
     const profiles = createPublicProfiles({ db });
@@ -53,8 +53,8 @@ const cors = require('../server/public-cors');
         viewer = null;
         let tedCard = await card('TedAct');
         assert.deepStrictEqual(tedCard.actions, [
-            { id: 'profile', label: 'Profile', href: 'https://openvibe.network/@TedAct' },
-            { id: 'channel', label: 'Channel', href: 'https://openvibe.live/@TedAct' },
+            { id: 'profile', label: 'Profile', href: 'https://openvibe.network/u/' + TED },
+            { id: 'channel', label: 'Channel', href: 'https://openvibe.live/u/' + TED },
         ], 'anonymous card keeps Profile/Channel');
         // Own card, signed in: still only Profile/Channel.
         viewer = { subject: VIC, username: 'VicAct', role: 'user' };
@@ -68,10 +68,14 @@ const cors = require('../server/public-cors');
             'viewer card lists every action, watch present while live');
         const byId = Object.fromEntries(tedCard.actions.map(a => [a.id, a]));
         assert.strictEqual(byId.follow.method, 'PUT');
-        assert.strictEqual(byId.follow.path, '/api/v1/me/follows/channel/TedAct');
+        assert.strictEqual(byId.follow.path, '/api/v1/me/follows/channel/' + TED);
         assert.deepStrictEqual(byId.follow.state, { following: false });
-        assert.deepStrictEqual(byId.report.body, { target: 'TedAct', reason: 'other', detail: '' });
-        assert.strictEqual(byId.watch.href, 'https://openvibe.live/@TedAct');
+        assert.deepStrictEqual(byId.report.body, { target: TED, reason: 'other', detail: '' });
+        assert.strictEqual(byId.watch.href, 'https://openvibe.live/u/' + TED);
+        assert.strictEqual(byId.tip.href, 'https://openvibe.tips/u/' + TED);
+        assert.strictEqual(byId.block.path, '/api/v1/me/blocks/' + TED);
+        assert.strictEqual(byId.mute.path, '/api/v1/me/mutes/' + TED);
+        assert.strictEqual(byId['add-friend'].path, '/api/v1/me/friends/' + TED);
         assert.ok(!tedCard.actions.some(a => a.id.startsWith('staff-')), 'no staff tools for a plain viewer');
         // Following flips the action to Unfollow.
         await setFollow(db, VIC, 'channel', TED, true, {});
@@ -79,22 +83,22 @@ const cors = require('../server/public-cors');
         assert.strictEqual(tedCard.actions.find(a => a.id === 'unfollow').state.following, true, 'following state is served');
         await setFollow(db, VIC, 'channel', TED, false, {});
         // Mute through its route, then the card state follows.
-        assert.strictEqual((await (await fetch(`${base}/api/v1/me/mutes/TedAct`, { method: 'PUT' })).json()).mute.active, true);
+        assert.strictEqual((await (await fetch(base + byId.mute.path, { method: 'PUT' })).json()).mute.active, true);
         assert.strictEqual((await fetch(`${base}/api/v1/me/mutes`)).status, 200);
         tedCard = await card('TedAct');
         assert.strictEqual(tedCard.actions.find(a => a.id === 'unmute').state.muted, true, 'muted state is served');
-        assert.strictEqual((await (await fetch(`${base}/api/v1/me/mutes/TedAct`, { method: 'DELETE' })).json()).mute.active, false);
+        assert.strictEqual((await (await fetch(base + byId.mute.path, { method: 'DELETE' })).json()).mute.active, false);
         assert.strictEqual((await fetch(`${base}/api/v1/me/mutes/NoSuchPersonXYZ`, { method: 'PUT' })).status, 404, 'unknown people cannot be muted');
         assert.strictEqual((await fetch(`${base}/api/v1/me/friends/VicAct`, { method: 'PUT' })).status, 400, 'self adds are refused');
         // Friendship: none → pending → friends.
-        assert.strictEqual((await (await fetch(`${base}/api/v1/me/friends/TedAct`, { method: 'PUT' })).json()).friend.state, 'pending');
+        assert.strictEqual((await (await fetch(base + byId['add-friend'].path, { method: 'PUT' })).json()).friend.state, 'pending');
         tedCard = await card('TedAct');
         assert.strictEqual(tedCard.actions.find(a => a.id === 'cancel-request').state.friendship, 'pending', 'outgoing request reads Requested');
         await setFriend(db, TED, VIC, true);
         tedCard = await card('TedAct');
         assert.strictEqual(tedCard.actions.find(a => a.id === 'unfriend').state.friendship, 'friends', 'mutual adds read Friends');
         // Report through its route, then the card state follows.
-        const filed = await (await fetch(`${base}/api/v1/me/reports`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'TedAct', reason: 'spam', detail: 'test' }) })).json();
+        const filed = await (await fetch(`${base}/api/v1/me/reports`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: byId.report.body.target, reason: 'spam', detail: 'test' }) })).json();
         assert.strictEqual(filed.created, true);
         assert.strictEqual(filed.report.reason, 'spam');
         tedCard = await card('TedAct');
@@ -127,6 +131,10 @@ const cors = require('../server/public-cors');
         viewer = { subject: VIC, username: 'VicAct', role: 'global_mod', staff: require('../server/auth/staff-claims').staffClaims({ role: 'global_mod' }) };
         tedCard = await card('TedAct');
         assert.deepStrictEqual(tedCard.actions.filter(a => a.id.startsWith('staff-')).map(a => a.id), ['staff-review', 'staff-reports'], 'staff see their tools');
+        await db.prepare('UPDATE users SET profile_public=0 WHERE id=?').run(ted.id);
+        const hidden = await card('TedAct');
+        assert.deepStrictEqual(hidden.actions.map(a => a.id), ['profile']);
+        assert.ok(!JSON.stringify(hidden).includes(TED), 'never disclose a private subject via an action descriptor');
         console.log('user-card-actions: anonymous/self/viewer sets, follow/mute/friend/report/block states and staff tools passed');
     } finally { await new Promise(resolve => server.close(resolve)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

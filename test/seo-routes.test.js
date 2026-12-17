@@ -182,21 +182,36 @@ const cache = require('openvibe-shared/cache-policy');
         await srv.stop();
     }
 
-    // ── IndexNow: INDEXNOW_KEY set → /<key>.txt answers with the key ──
+    // NODE_ENV=test keeps outgoing IndexNow pings silent, but not the local verification file.
     const KEY = require('crypto').randomBytes(16).toString('hex');
-    const keyed = await bootServer({ child: true, env: { INDEXNOW_KEY: KEY } });
+    // A standalone child has its own database. Honor the native PostgreSQL test mode rather
+    // than booting an extra embedded store when the test harness provisioned a disposable server.
+    const childDb = process.env.NETWORK_TEST_STORE === 'pg'
+        ? await require('openvibe-sdk/testing').createTestDb({ store: 'pg', service: 'network-seo-child' })
+        : null;
+    let keyed;
     try {
-        const r = await fetch(`${keyed.base}/${KEY}.txt`);
-        assert.strictEqual(r.status, 200, 'the IndexNow key file is served');
-        assert.ok((r.headers.get('content-type') || '').startsWith('text/plain'), 'the key file is text/plain');
-        assert.strictEqual(await r.text(), KEY, 'the key file holds the key');
+        const env = { INDEXNOW_KEY: KEY };
+        if (childDb) Object.assign(env, { DATABASE_URL: childDb.url, DATABASE_DIRECT_URL: childDb.directUrl });
+        keyed = await bootServer({ child: true, env });
+        const url = `${keyed.base}/${KEY}.txt`;
+        for (const host of ['openvibe.network', 'openvibe.my']) {
+            const headers = { host };
+            const r = await fetch(url, { headers });
+            assert.strictEqual(r.status, 200, `${host}: the IndexNow key file is served`);
+            assert.ok((r.headers.get('content-type') || '').startsWith('text/plain'), `${host}: the key file is text/plain`);
+            assert.strictEqual(await r.text(), KEY, `${host}: the key file holds the key`);
+            const head = await fetch(url, { method: 'HEAD', headers });
+            assert.strictEqual(head.status, 200, `${host}: HEAD verifies the key file exists`);
+            assert.strictEqual(await head.text(), '', `${host}: HEAD has no body`);
+        }
         assert.strictEqual((await fetch(`${keyed.base}/0000000000000000.txt`)).status, 404, 'another key is not served');
         assert.strictEqual((await fetch(`${keyed.base}/robots.txt`)).status, 200, 'robots.txt still answers');
     } catch (err) {
-        console.error(keyed.logs());
+        if (keyed) console.error(keyed.logs());
         throw err;
     } finally {
-        await keyed.stop();
+        try { await keyed?.stop(); } finally { await childDb?.close(); }
     }
     console.log('seo routes: indexnow key file checks passed');
 })().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });

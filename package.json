@@ -7,6 +7,9 @@
     "start": "node server/index.js",
     "dev": "NODE_ENV=development node server/index.js",
     "test": "node test/run.js",
+    "username:preflight": "node scripts/username-preflight.js",
+    "username:legacy:attest": "node scripts/username-legacy-attestation.js",
+    "username:proof": "node scripts/username-proof",
     "reset-db": "node server/reset-db.js",
     "grant-admin": "node server/grant-admin.js",
     "test:pg": "NETWORK_TEST_STORE=pg node test/run.js"
@@ -28,7 +31,7 @@
     "multer": "^1.4.5-lts.1",
     "openvibe-contracts": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.contracts/archive/v0.472.0.tar.gz",
     "openvibe-sdk": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.sdk/archive/v0.216.0.tar.gz",
-    "openvibe-shared": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.460.0.tar.gz",
+    "openvibe-shared": "https://git.openvibe.codes/api/v1/repos/openvibers/openvibe.shared/archive/v4.462.0.tar.gz",
     "otpauth": "9.6.0",
     "pg": "^8.23.0",
     "qrcode": "1.5.4",

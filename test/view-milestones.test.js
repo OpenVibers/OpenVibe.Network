@@ -57,8 +57,11 @@ const { topicsFrom } = require('../scripts/subscribe-events');
     assert.strictEqual(bobs[0].title, 'Your video passed 10 people');
     assert.strictEqual(bobs[0].url, 'https://openvibe.video/v/v9');
 
-    // A channel username creator resolves to their account; a clip with no title is "Your clip passed 1,000 people".
+    // A delayed creator name is not proof of ownership, even when the name is currently held.
     out = await post(milestone({ payload: { ref: { service: 'media', kind: 'clip', id: 'c2', creator: 'alice' }, people: 1000, milestone: 1000, occurred_at: new Date().toISOString() } }));
+    assert.strictEqual(out.outcome, 'ignored:recipient');
+    assert.strictEqual((await rows(7)).length, 1);
+    out = await post(milestone({}, { ref: { service: 'media', kind: 'clip', id: 'c2', creator: ALICE }, people: 1000, milestone: 1000 }));
     assert.strictEqual(out.outcome, 'notified');
     assert.strictEqual((await rows(7))[1].title, 'Your clip passed 1,000 people');
 

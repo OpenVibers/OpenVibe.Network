@@ -53,23 +53,26 @@ function cleanIdentity(id) {
 function suggestUsername(identity, providerId) {
     const raw = String(identity.username || identity.display_name || providerId || 'vibe');
     let base = raw.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
-    if (base.length > 24) base = base.slice(0, 24);
-    if (base.length < 3) base = `${base}${providerId}`.replace(/[^A-Za-z0-9_]/g, '').slice(0, 24);
-    if (base.length < 3) base = `vibe_${providerId}`;
-    if (/^anon/i.test(base)) base = `v_${base.slice(4)}`.slice(0, 24);
-    if (RESERVED_NAMES.has(base.toLowerCase())) base = `v_${base}`.slice(0, 24);
+    const p = usernames.policy();
+    if (base.length < p.min_length) base = (base + providerId).replace(/[^A-Za-z0-9_]/g, '');
+    base = base.slice(0, p.max_length);
+    // A provider label is only a suggestion, never a trusted identity or a display override.
+    if (usernames.validation(base, p)) base = ('v_' + base).slice(0, p.max_length);
+    if (usernames.validation(base, p)) base = ('v' + crypto.randomBytes(12).toString('hex')).slice(0, p.max_length);
     return base;
 }
-// The names registration refuses (server/auth/routes.js), kept in step here so a provider's name cannot claim one.
-const RESERVED_NAMES = new Set(['live', 'system', 'openvibelivebot']);
 
-/** The first free username from a suggestion: name, name2, name3 … (case-insensitive, and never one in reservation). */
+/** Bounded attempts. Check every suffix, including the random fallback, against the same policy. */
 async function uniqueUsername(db, suggestion, userId = null) {
-    for (let i = 0; i < 50; i += 1) {
-        const candidate = i === 0 ? suggestion : `${suggestion.slice(0, 24 - String(i + 1).length)}${i + 1}`;
-        if (!(await usernames.problemWith(db, candidate, userId))) return candidate;
+    const p = usernames.policy();
+    for (let i = 0; i < 12; i++) {
+        const suffix = i === 0 ? '' : String(i + 1);
+        const candidate = i < 4
+            ? suggestion.slice(0, p.max_length - suffix.length) + suffix
+            : ('v' + crypto.randomBytes(12).toString('hex')).slice(0, p.max_length);
+        if (!(await usernames.problemWith(db, candidate, userId, p))) return candidate;
     }
-    return `${suggestion.slice(0, 16)}_${crypto.randomBytes(3).toString('hex')}`;
+    throw new Error('Provider username unavailable');
 }
 
 /** The audit line every sign-in path writes: the provider and the outcome, never a token, a code or a secret. */
@@ -128,19 +131,16 @@ async function createAccount(db, providerId, identity, { ip } = {}) {
     const result = await db.prepare(`
         INSERT INTO users (username, email, password_hash, display_name, avatar_url, profile_color, subject_id, email_verified, email_verified_at, is_test)
         VALUES (?, ?, ?, ?, ?, '#8b5cf6', ?, ?, ?, ?) RETURNING id
-    `).run(username, linked, NO_PASSWORD, identity.display_name || username, identity.avatar_url || null,
+    `).run(usernames.canonical(username), linked, NO_PASSWORD, username, identity.avatar_url || null,
         subjects.newUserSubjectId(), linked ? 1 : 0, linked ? new Date().toISOString() : null, subjects.isTestUsername(username) ? 1 : 0);
     const userId = result.lastInsertRowid;
     await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(userId);
     if (linked) {
-        try {
-            await db.prepare('INSERT INTO account_emails (id, user_id, email, verified, verified_at, is_primary) VALUES (?, ?, ?, 1, ov_now(), 1)')
-                .run(crypto.randomUUID(), userId, linked);
-        } catch { /* a second verified copy of one address is refused by its unique index: the users row still has it */ }
+        // A verified address collision aborts account creation; do not continue in a failed transaction.
+        await db.prepare('INSERT INTO account_emails (id, user_id, email, verified, verified_at, is_primary) VALUES (?, ?, ?, 1, ov_now(), 1)')
+            .run(crypto.randomUUID(), userId, linked);
     }
-    try {
-        await db.prepare('INSERT INTO ip_log (user_id, ip, action) VALUES (?, ?, ?)').run(userId, String(ip || '').slice(0, 64), `signin_${providerId}`);
-    } catch { /* optional */ }
+    await db.prepare('INSERT INTO ip_log (user_id, ip, action) VALUES (?, ?, ?)').run(userId, String(ip || '').slice(0, 64), `signin_${providerId}`);
     return await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
 }
 
@@ -407,8 +407,19 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
                 return res.redirect(302, `${baseUrl()}/login?error=email_taken&provider=${encodeURIComponent(providerId)}&email=${encodeURIComponent(identity.email)}&return=${encodeURIComponent(safeReturn(row.return_to))}`);
             }
         }
-        const user = await createAccount(db, providerId, identity, { ip: req.ip });
-        await link(db, user.id, providerId, identity);
+        let user;
+        try {
+            user = await db.tx(async () => {
+                await usernames.setReuse(db);
+                const created = await createAccount(db, providerId, identity, { ip: req.ip });
+                const linked = await link(db, created.id, providerId, identity);
+                // A callback racing a winning link must roll back the losing account and its name.
+                if (!linked.ok) throw new Error('Provider identity already linked');
+                return created;
+            }, { retries: 1 }); // retry only the DB unit, never the provider exchange or token delivery
+        } catch {
+            return fail('registration_unavailable');
+        }
         const token = signToken(user, req.app.locals.privateKey, req.app.locals.config);
         require('../session').setSessionCookies(res, token);
         await audit(db, 'signin', { userId: user.id, provider: providerId, outcome: 'new_account', detail: identity.username || null });

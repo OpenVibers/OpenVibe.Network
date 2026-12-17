@@ -14,7 +14,7 @@ const secrets = require('../server/secrets');
 
 const ENV_NAMES = ['RESEND_API_KEY', 'RESEND_WEBHOOK_SECRET', 'DISCORD_BOT_TOKEN', 'DISCORD_OAUTH_CLIENT_SECRET', 'VAPID_PRIVATE_KEY', 'VAPID_PUBLIC_KEY'];
 for (const n of ENV_NAMES) delete process.env[n];
-process.env.OWNER_USERNAME = 'owner';
+process.env.OWNER_SUBJECT = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
 
 const quiet = async (fn) => { const l = console.log, w = console.warn; console.log = () => {}; console.warn = () => {}; try { return await fn(); } finally { console.log = l; console.warn = w; } };
 
@@ -71,7 +71,7 @@ const quiet = async (fn) => { const l = console.log, w = console.warn; console.l
     const app = express();
     app.use(express.json());
     app.locals.db = db;
-    const who = { id: 1, username: 'owner', role: 'admin' };
+    const who = { id: 1, username: 'owner', role: 'admin', subject_id: process.env.OWNER_SUBJECT };
     const requireAuth = (req, _res, next) => { req.user = who; next(); };
     const requireAdmin = (req, res, next) => (req.user.role === 'admin' ? next() : res.status(403).end());
     const discordService = { getStatus: () => ({ connected: false }), reinit: async () => {} };

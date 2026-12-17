@@ -16,7 +16,7 @@
  *   resolved   firing before, absent from this set   its notifications are revised to Resolved and marked read
  *   info       never notified; listed only
  *
- * The operator is the owner account (OWNER_USERNAME), plus any usernames in OPERATOR_ALERT_USERNAMES
+ * The operator is the owner account (OWNER_SUBJECT), plus any subjects in OPERATOR_ALERT_SUBJECTS
  * (comma-separated). The notification is type OPERATOR_ALERT in category `admin`, so it reaches the bell,
  * web push and the realtime topic, and no block hides it. State lives in `operator_alerts`, one row per
  * fingerprint and source; resolved rows are kept 30 days for the admin view.
@@ -30,10 +30,15 @@ const STATUS_URL = 'https://openvibe.network/status';
 function ensureTables(db) { /* the schema is migrations/NNNN_*.sql (plan T2); nothing is created at runtime */ }
 
 async function operatorUserIds(db, env = process.env) {
-    const names = new Set([(env.OWNER_USERNAME || 'alex').toLowerCase()]);
-    for (const n of String(env.OPERATOR_ALERT_USERNAMES || '').split(',')) if (n.trim()) names.add(n.trim().toLowerCase());
-    const q = db.prepare('SELECT id FROM users WHERE lower(username) = ?');
-    return (await Promise.all([...names].map(async (n) => await q.get(n)))).filter(Boolean).map((u) => u.id);
+    const { subjectList, ownerSubject, isOwner } = require('../auth/owner-guard');
+    const pin = ownerSubject(env);
+    const subjects = new Set(subjectList(env.OPERATOR_ALERT_SUBJECTS));
+    if (pin) subjects.add(pin);
+    if (!subjects.size) return [];
+    const rows = await db.prepare(`SELECT id, subject_id, role FROM users
+        WHERE subject_id IN (${[...subjects].map(() => '?').join(',')}) AND COALESCE(is_banned, 0) = 0
+          AND COALESCE(is_anon, 0) = 0 AND deleted_at IS NULL AND merged_into IS NULL ORDER BY id`).all(...subjects);
+    return rows.filter((u) => u.subject_id !== pin || isOwner(u, env)).map((u) => u.id);
 }
 
 function message(a) {

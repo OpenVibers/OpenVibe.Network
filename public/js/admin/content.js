@@ -269,7 +269,7 @@ async function liveUserNames() {
     const map = new Map();
     try {
         const data = await api('/api/admin/streamer/users?limit=200');
-        for (const u of (data.users || [])) map.set(String(u.id), u.username || u.display_name || String(u.id));
+        for (const u of (data.users || [])) map.set(String(u.id), u.display_name || u.username || String(u.id));
     } catch { /* the id is shown instead when the names cannot be read */ }
     _liveUserNames = map;
     return map;

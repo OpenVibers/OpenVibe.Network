@@ -76,7 +76,7 @@ function createRouter({ db, requireAuth, selfToken = () => null, config, fetchIm
     const base = String((config && config.baseUrl) || 'https://openvibe.network').replace(/\/+$/, '');
     const avatarOf = (u) => {
         const a = u && u.avatar_url ? String(u.avatar_url) : '';
-        if (!a) return `${base}/avatar/${encodeURIComponent(u.username)}?s=64`;
+        if (!a) return `${base}/avatar/u/${encodeURIComponent(u.subject_id)}?s=64`;
         return /^https?:\/\//.test(a) ? a : `${base}${a.startsWith('/') ? '' : '/'}${a}`;
     };
     const mentionPerson = (u) => ({
@@ -85,7 +85,7 @@ function createRouter({ db, requireAuth, selfToken = () => null, config, fetchIm
         label: u.display_name || u.username,
         handle: u.username,
         avatar: avatarOf(u),
-        url: `${base}/@${encodeURIComponent(u.username)}`,
+        url: `${base}/u/${encodeURIComponent(u.subject_id)}`,
     });
     const storedRow = (userId) => db.prepare('SELECT composer_rev, composer_prefs FROM user_preferences WHERE user_id = ?').get(userId);
     const conflict = (res, current) => res.status(409).json({ status: 409, error: 'the composer settings changed in another tab', code: 'composer.rev_conflict', current });
@@ -127,16 +127,7 @@ function createRouter({ db, requireAuth, selfToken = () => null, config, fetchIm
         const room = () => MAX_MENTIONS - out.length;
 
         if (kinds.includes('person') && room() > 0) {
-            const params = [req.user.id, req.user.id];
-            let where = `u.is_anon = 0 AND COALESCE(u.is_banned, 0) = 0 AND u.merged_into IS NULL AND u.deleted_at IS NULL AND u.subject_id IS NOT NULL AND u.id <> ?`;
-            if (q) {
-                where += ` AND (position(lower(?) in lower(u.username)) > 0 OR position(lower(?) in lower(coalesce(u.display_name, ''))) > 0)`;
-                params.push(q, q);
-            }
-            const rows = await db.prepare(`SELECT u.id, u.subject_id, u.username, u.display_name, u.avatar_url,
-                    EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.followed_id = u.id) AS followed
-                FROM users u WHERE ${where}
-                ORDER BY followed DESC, u.username ASC LIMIT ?`).all(...params, room());
+            const rows = await require('../identity/mention-people').mentionPeople(db, q, req.user.id, room());
             for (const u of rows) if (SUBJECT_RE.test(String(u.subject_id || ''))) out.push(mentionPerson(u));
         }
 

@@ -233,8 +233,7 @@ function liveStarted(event, { now, maxAgeMs }) {
 async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console }) {
     const keys = Array.isArray(secrets) ? secrets.filter((s) => typeof s === 'string' && s.length >= 32) : secretsFrom(secrets);
     const inbox = createPgInbox(db, { table: INBOX_TABLE, now });
-    const userBySubject = db.prepare('SELECT id FROM users WHERE subject_id = ?');
-    const userByUsername = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?)');
+    const userBySubject = db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0');
     const feedItemOf = db.prepare('SELECT title, url FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? LIMIT 1');
     const streamerBySubject = db.prepare('SELECT id, username, display_name, avatar_url FROM users WHERE subject_id = ?');
     const followersOf = db.prepare("SELECT follower_subject FROM user_follows WHERE target_type = 'channel' AND target_id = ? AND active = 1");
@@ -362,9 +361,9 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         if (!MILESTONE_NUMBERS.includes(milestone) || !Number.isInteger(people) || people < milestone) return 'ignored:payload';
         const creator = String(ref.creator || '').trim();
         if (!creator || creator.length > 200) return 'ignored:payload';
-        let user = null;
-        if (ids.isSubjectId('user', creator)) user = await userBySubject.get(creator);
-        else if (/^[A-Za-z0-9_.-]{1,64}$/.test(creator)) user = await userByUsername.get(creator);
+        // A delayed view event cannot prove that today's holder of a handle made
+        // a clip. Never direct a private creator notice using that ambiguous text.
+        const user = ids.isSubjectId('user', creator) ? await userBySubject.get(creator) : null;
         if (!user) return 'ignored:recipient';
         const item = await feedItemOf.get(service, kind, id);
         const title = item ? clean(item.title, 160) : '';

@@ -1,9 +1,10 @@
 'use strict';
+process.env.NETWORK_USERNAME_ENABLED = '1'; // disposable expiry behavior fixture
 // Public profiles (server/profile/public.js, plan T21 step 3): openvibe.network/@<username> and
 // GET /api/v1/profiles/:username, with the items from a stand-in OpenVibe.Inventory read with the Network's own
 // service token. A public profile shows the picture, name, escaped bio, member since, what the person wears and their
 // items by kind; a hidden one only the name and picture (noindex); an anonymous or deleted account is a 404; an old
-// username answers 301; Inventory down still answers the profile; a second view within a minute reads nothing again.
+// reserved username answers 302 + no-store; Inventory down still answers the profile; a second view within a minute reads nothing again.
 //   node test/public-profile.test.js
 const assert = require('assert');
 const http = require('http');
@@ -50,7 +51,7 @@ const INSTANCES = [
         ('gone', 'x', 'Gone', '', NULL, '2026-09-01 10:00:00', NULL, 1, 0, '2026-10-05 00:00:00')`).run();
     const ana = await db.prepare("SELECT id FROM users WHERE username = 'Ana'").get();
     await db.prepare("UPDATE users SET public_page_bio = ?, public_page_links = ? WHERE id = ?").run('Hello there', JSON.stringify([{ label: 'My site', url: 'https://example.com/' }]), ana.id);
-    await db.prepare("INSERT INTO username_history (user_id, old_username, new_username) VALUES (?, 'oldana', 'Ana')").run(ana.id);
+    await db.prepare("INSERT INTO username_registry (canonical, user_id, state, reserved_at, expires_at) VALUES ('oldana', ?, 'reserved', ?, ?)").run(ana.id, Date.now() - 10000, Date.now() + 86400000);
     assert.strictEqual(Number((await db.prepare("SELECT profile_public FROM users WHERE username = 'Ana'").get()).profile_public), 1);
 
     // A stand-in OpenVibe.Inventory.
@@ -61,13 +62,21 @@ const INSTANCES = [
         calls.push({ path: u.pathname, auth: req.headers.authorization || '' });
         const json = (s, o) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
         if (down) return json(503, { code: 'down' });
-        if (u.pathname === '/api/streams/channel/Ana/live') return json(200, { channel: { username: 'Ana', display_name: 'Ana' }, streams: [{ id: 9 }] });
-        if (u.pathname === '/api/streams/channel/Ana') return json(200, { channel: { username: 'Ana', display_name: 'Ana' }, vods: [{ id: 'vod_public', watch_id: 'tdLVs5wad4A', title: 'First video', visibility: 'public', created_at: '2026-11-07T20:15:00Z' }, { id: 'vod_private', title: 'Private video', visibility: 'private' }] });
-        if (u.pathname === '/api/pastes/by-user/Ana') return json(200, { pastes: [{ slug: 'avatar-shot', title: 'Avatar upload', type: 'screenshot', visibility: 'public' }, { slug: 'first-paste', title: 'A public note', visibility: 'public' }, { slug: 'hidden-paste', title: 'Hidden note', visibility: 'unlisted' }] });
-        if (u.pathname === '/spaces') {
-            res.writeHead(200, { 'Content-Type': 'text/html' });
-            return res.end('<article class="sp-card"><a class="sp-card-main" href="/spaces/ana-site"><span class="sp-card-badge is-live">Published</span><h3>Ana Site</h3><p>Public site</p></a><footer><span>by @Ana</span></footer></article><article class="sp-card"><a class="sp-card-main" href="/spaces/hidden-site"><span class="sp-card-badge is-live">Unlisted</span><h3>Hidden Site</h3><p>Private site</p></a><footer><span>by @Ana</span></footer></article>');
-        }
+        if (u.pathname === `/api/streams/channel/by-subject/${A}`) return json(200, {
+            channel: { subject_id: A, username: 'ana', display_name: 'Ana' }, streams: [{ id: 9 }],
+            vods: [{ id: 'vod_public', watch_id: 'tdLVs5wad4A', title: 'First video', visibility: 'public', created_at: '2026-11-07T20:15:00Z' },
+                { id: 'vod_private', title: 'Private video', visibility: 'private' }],
+        });
+        if (u.pathname === '/api/pastes/by-user/ana') return json(200, { subject_id: A, pastes: [
+            { subject_id: A, slug: 'avatar-shot', title: 'Avatar upload', type: 'screenshot', visibility: 'public' },
+            { subject_id: A, slug: 'first-paste', title: 'A public note', visibility: 'public' },
+            { subject_id: A, slug: 'hidden-paste', title: 'Hidden note', visibility: 'unlisted' },
+            { subject_id: 'usr_01JZ0000000000000000000BBB', slug: 'other-paste', title: 'Wrong account', visibility: 'public' },
+            { slug: 'no-owner', title: 'Unverified', visibility: 'public' },
+        ] });
+        if (u.pathname === `/api/v1/people/${A}/spaces`) return json(200, { spaces: [
+            { name: 'Ana Site', slug: 'ana-site' }, { name: 'Bad slug', slug: '../elsewhere' },
+        ] });
         // Space's public read of the person's live websites (plan §AD.10 step 6); a malformed one is dropped.
         if (u.pathname === `/api/v1/people/${A}/sites`) return json(200, { sites: [{ name: 'ana-recipes', hostname: 'ana-recipes.openvibe.website', url: 'https://ana-recipes.openvibe.website/', updated_at: '2026-11-15T15:00:00Z' }, { name: 'Bad Name', hostname: 'x', url: 'javascript:alert(1)' }] });
         if (u.pathname === '/api/v1/kinds') return json(200, { kinds: KINDS });
@@ -87,7 +96,7 @@ const INSTANCES = [
     await feedRow('deals', 'd1', 'deal', 'Trail boots at <half> price', 'https://openvibe.deals/d/boots', 'deals', { siteName: 'Deals', picture: 'https://m.media-amazon.com/images/I/boots.jpg', at: '2026-12-11T09:00:00Z' });
     await feedRow('community', 'p1', 'post', 'My first build log', 'https://openvibe.community/p/build-log', 'community', { siteName: 'Community', at: '2026-12-10T08:00:00Z' });
     await feedRow('community', 'p2', 'post', 'Only for followers', 'https://openvibe.community/p/followers', 'community', { visibility: 'followers', at: '2026-12-11T10:00:00Z' });
-    await feedRow('network', 'av1', 'pic', 'Ana has a new profile picture', 'https://openvibe.network/@Ana', 'network', { type: 'avatar', at: '2026-12-11T11:00:00Z' });
+    await feedRow('network', 'av1', 'pic', 'Ana has a new profile picture', 'https://openvibe.network/@ana', 'network', { type: 'avatar', at: '2026-12-11T11:00:00Z' });
     await feedRow('deals', 'd2', 'deal', 'The same boots again', 'https://openvibe.deals/d/boots', 'deals', { type: 'offer2', at: '2026-12-09T09:00:00Z' });
     await feedRow('community', 'x1', 'post', 'Someone else', 'https://openvibe.community/p/other', 'community', { subject: 'usr_01JZ0000000000000000000BBB' });
     const pictures = { addressOf: (u) => `https://openvibe.network/api/v1/feed/picture?u=${encodeURIComponent(u)}&s=sig` };
@@ -95,6 +104,8 @@ const INSTANCES = [
 
     const app = express();
     app.get('/@:username', profiles.pageHandler);
+    app.get('/u/:subject_id', profiles.subjectHandler);
+    app.use(require('../server/seo/routes').createSeoRoutes({ db }));
     app.get('/api/v1/people/@:handle/page', profiles.pageApi);
     app.use('/api/v1/profiles', profiles.api);
     app.use((req, res) => res.status(404).send('not found'));
@@ -104,9 +115,9 @@ const INSTANCES = [
 
     try {
         // A public profile.
-        let r = await get('/@Ana');
+        let r = await get('/@ana');
         assert.strictEqual(r.status, 200);
-        assert.ok(r.text.includes('<h1><img class="pf-name-badge" src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=96&amp;fmt=webp" alt="" title="OG Viewer" width="32" height="32"><span class="ov-fx name-fx-rainbow" title="Rainbow" data-ov-subject="' + A + '">Ana</span></h1>') && r.text.includes('@Ana'), 'her community badge, then her name in its effect');
+        assert.ok(r.text.includes('<h1><img class="pf-name-badge" src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=96&amp;fmt=webp" alt="" title="OG Viewer" width="32" height="32"><span class="ov-fx name-fx-rainbow" title="Rainbow" data-ov-subject="' + A + '">Ana</span></h1>') && r.text.includes('@ana'), 'her community badge, then her name in its effect');
         // 12-15 (the owner: "Broken icons"): item pictures are Media's WebP, never the stored SVG (120 name xmlns twice).
         assert.ok(r.text.includes('src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=160&amp;fmt=webp"'), 'an item\'s picture is Media\'s WebP');
         assert.ok(!/openvibe\.media\/o\/med_[0-9A-Z]{26}"/.test(r.text), 'no picture asks for a drawing\'s own SVG');
@@ -126,7 +137,7 @@ const INSTANCES = [
         assert.ok(r.text.includes('aria-labelledby="pf-places"') && r.text.includes('Live now') && r.text.includes('First video') && r.text.includes('Video · Nov 7, 2026') && r.text.includes('A public note') && r.text.includes('Ana Site'));
         assert.ok(r.text.includes('href="https://ana-recipes.openvibe.website/"') && r.text.includes('Website · ana-recipes.openvibe.website'), 'her website is on her page');
         assert.ok(!r.text.includes('javascript:alert'), 'a malformed site is never drawn');
-        assert.ok(/<a href="https:\/\/openvibe\.live\/@Ana"><span class="pf-place-i pf-place-i--live"[^>]*>[\s\S]*?<strong>@Ana<\/strong>/.test(r.text), 'her Live channel is named by its @handle, as its address is, with the mark of what it is');
+        assert.ok(/<a href="https:\/\/openvibe\.live\/u\/usr_01JZ0000000000000000000AAA"><span class="pf-place-i pf-place-i--live"[^>]*>[\s\S]*?<strong>@ana<\/strong>/.test(r.text), 'her Live channel is named by its @handle, as its address is, with the mark of what it is');
         assert.ok(/class="pf-place pf-place--video"/.test(r.text) && /<span class="pf-place-i pf-place-i--site"/.test(r.text) && /Community paste/.test(r.text), 'each card says what kind of thing it is');
         assert.ok(!r.text.includes('Private video') && !r.text.includes('Hidden note') && !r.text.includes('Hidden Site'), 'private or unlisted places are omitted');
         assert.ok(r.text.includes('Sparkles &lt;b&gt;') && !r.text.includes('Sparkles <b>'), 'item names are escaped');
@@ -136,13 +147,13 @@ const INSTANCES = [
         // A phone: the stats are two even columns, an odd last one across both (11-29: ragged tiles left a third of the row empty).
         assert.ok(/@media \(max-width:560px\)\{[^@]*\.pf-stats\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}[^@]*\.pf-stats li:last-child:nth-child\(odd\)\{grid-column:1\/-1\}/.test(r.text), 'two even columns on a phone');
         assert.ok(r.text.includes('<span class="pf-count">4</span>'), 'four items');
-        assert.ok(r.text.includes('"@type":"ProfilePage"') && r.text.includes('<link rel="canonical" href="https://openvibe.network/@Ana">'), 'profiles live on openvibe.network');
+        assert.ok(r.text.includes('"@type":"ProfilePage"') && r.text.includes('<link rel="canonical" href="https://openvibe.network/@ana">'), 'profiles live on openvibe.network');
         assert.ok(r.text.includes('--pf-color:#ff0066'));
         assert.ok(r.text.includes('https://openvibe.my/inventory/itd_01JZ00000000000000000001R1'), 'items link to their Inventory page');
         assert.ok(!/name="robots" content="noindex"/.test(r.text));
-        r = await get('/@ana');
-        assert.deepStrictEqual([r.status, r.headers.get('location')], [301, '/@Ana'], 'case variants redirect to the canonical handle');
         r = await get('/@Ana');
+        assert.deepStrictEqual([r.status, r.headers.get('location')], [302, '/@ana'], 'case variants redirect to the canonical handle');
+        r = await get('/@ana');
         assert.ok(calls.filter((c) => c.path === '/api/v1/kinds' || c.path === `/api/v1/people/${A}/equipped` || c.path === `/api/v1/people/${A}/items`).every((c) => c.auth === 'Bearer tok:openvibe.inventory:inventory.item.read'), 'Network\'s own token for Inventory');
         assert.strictEqual(calls.find((c) => c.path.endsWith('/achievements')).auth, '', 'Play\'s read is public: no token');
         assert.ok(r.text.includes('id="pf-games"') && r.text.includes('Salvage &lt;Rush&gt;') && !r.text.includes('Salvage <Rush>'), 'games, escaped');
@@ -167,29 +178,29 @@ const INSTANCES = [
         // Place reads time out quickly and stay cached for five minutes across page and API reads.
         assert.strictEqual(PUBLIC_PLACE_TIMEOUT_MS, 2000);
         assert.strictEqual(PUBLIC_PLACE_TTL_MS, 300_000);
-        const placeCalls = calls.filter((c) => c.path.startsWith('/api/streams/channel/') || c.path === '/api/pastes/by-user/Ana' || c.path === '/spaces' || c.path === `/api/v1/people/${A}/sites`);
-        assert.deepStrictEqual(placeCalls.map((c) => c.path).sort(), ['/api/pastes/by-user/Ana', '/api/streams/channel/Ana', '/api/streams/channel/Ana/live', '/spaces', `/api/v1/people/${A}/sites`].sort());
+        const placeCalls = calls.filter((c) => c.path.startsWith('/api/streams/channel/') || c.path === '/api/pastes/by-user/ana' || c.path === `/api/v1/people/${A}/spaces` || c.path === `/api/v1/people/${A}/sites`);
+        assert.deepStrictEqual(placeCalls.map((c) => c.path).sort(), ['/api/pastes/by-user/ana', `/api/streams/channel/by-subject/${A}`, `/api/v1/people/${A}/spaces`, `/api/v1/people/${A}/sites`].sort());
         // HTML may refresh after 60 seconds; place data stays cached.
         const n = calls.length;
-        await get('/@Ana');
+        await get('/@ana');
         assert.strictEqual(calls.length, n, 'a second view within 60 s is cache');
 
         // The JSON every site reads.
         r = await get('/api/v1/profiles/Ana');
         assert.strictEqual(r.status, 200);
         const p = JSON.parse(r.text).profile;
-        assert.deepStrictEqual([p.username, p.private, p.color, p.member_since, p.items.count, p.showcase.map((s) => s.name)], ['Ana', false, '#ff0066', '2026-10-01', 4, ['Rainbow', 'Royal Crown', 'OG Viewer']]);
-        assert.strictEqual(p.avatar_url, 'https://openvibe.network/avatar/Ana?s=160');
+        assert.deepStrictEqual([p.username, p.private, p.color, p.member_since, p.items.count, p.showcase.map((s) => s.name)], ['ana', false, '#ff0066', '2026-10-01', 4, ['Rainbow', 'Royal Crown', 'OG Viewer']]);
+        assert.strictEqual(p.avatar_url, `https://openvibe.network/avatar/u/${A}?s=160`);
         assert.strictEqual(p.inventory_url, `https://openvibe.my/inventory/u/${A}`);
         assert.strictEqual(p.subject, A, 'a public profile names its subject, so the name wears its effect (§Z.3)');
         assert.deepStrictEqual(p.items.by_kind.map((k) => k.kind).sort(), ['live.hat', 'live.name_effect', 'live.particle', 'network.badge']);
         assert.deepStrictEqual(p.badges.map((b) => b.id), ['thread-starter', 'first-follow']);
         assert.deepStrictEqual([p.achievements.total, p.achievements.games.map((g) => [g.title, g.count])], [3, [['salvage-rush', 2], ['vibe-heroes', 1]]], 'achievements in the JSON every site reads');
-        r = await get('/api/v1/people/@Ana/page');
+        r = await get('/api/v1/people/@ana/page');
         assert.strictEqual(r.status, 200);
         assert.deepStrictEqual(JSON.parse(r.text).person.links, [{ label: 'My site', url: 'https://example.com/' }]);
         assert.strictEqual(JSON.parse(r.text).person.bio, 'Hello there');
-        assert.strictEqual(JSON.parse(r.text).person.profile_url, 'https://openvibe.network/@Ana');
+        assert.strictEqual(JSON.parse(r.text).person.profile_url, 'https://openvibe.network/@ana');
         assert.strictEqual(JSON.parse(r.text).person.places.live.is_live, true);
         assert.deepStrictEqual(JSON.parse(r.text).person.places.videos.map((v) => v.title), ['First video']);
         assert.deepStrictEqual(JSON.parse(r.text).person.places.videos.map((v) => v.url), ['https://openvibe.video/watch?v=tdLVs5wad4A'], 'a video links to its watch page');
@@ -197,16 +208,18 @@ const INSTANCES = [
         assert.deepStrictEqual(JSON.parse(r.text).person.places.spaces.map((v) => v.title), ['Ana Site']);
         assert.deepStrictEqual(JSON.parse(r.text).person.places.sites, [{ name: 'ana-recipes', hostname: 'ana-recipes.openvibe.website', url: 'https://ana-recipes.openvibe.website/' }], 'her live website, and nothing malformed');
         const person = JSON.parse(r.text).person;
-        r = await get('/api/v1/people/@ana/page');
-        assert.deepStrictEqual([r.status, r.headers.get('location')], [301, '/api/v1/people/@Ana/page']);
+        r = await get('/api/v1/people/@Ana/page');
+        assert.deepStrictEqual([r.status, r.headers.get('location')], [307, '/api/v1/people/@ana/page']);
         // openvibe.my is the person's own hub; a profile address there moves to openvibe.network (the owner, 11-08).
         // fetch cannot set Host, so this one request goes out raw.
         const onMy = await new Promise((resolve, reject) => {
             const u = new URL(b);
-            require('http').get({ host: u.hostname, port: u.port, path: '/@Ana', headers: { Host: 'openvibe.my' } }, (res) => { res.resume(); resolve({ status: res.statusCode, location: res.headers.location }); }).on('error', reject);
+            require('http').get({ host: u.hostname, port: u.port, path: '/@ana', headers: { Host: 'openvibe.my' } }, (res) => { res.resume(); resolve({ status: res.statusCode, location: res.headers.location }); }).on('error', reject);
         });
-        assert.deepStrictEqual([onMy.status, onMy.location], [301, 'https://openvibe.network/@Ana']);
-        assert.strictEqual(person.username, 'Ana');
+        assert.deepStrictEqual([onMy.status, onMy.location], [302, 'https://openvibe.network/@ana']);
+        assert.strictEqual(person.username, 'ana');
+        assert.strictEqual(person.subject, A);
+        assert.strictEqual(person.identity_version, 1);
 
         // A hidden profile: name and picture, nothing else, not indexed.
         r = await get('/@hidden');
@@ -222,18 +235,38 @@ const INSTANCES = [
             assert.strictEqual((await get(`/@${name}`)).status, 404, `/@${name}`);
             assert.strictEqual((await get(`/api/v1/profiles/${name}`)).status, 404, `api ${name}`);
         }
-        // An old name moves to the current one (11-14, the cached-301 audit): the old name can be someone else's later,
-        // so a browser keeps the page's 301 an hour at most, and the API answers 307 with no-store, never a 301.
-        r = await get('/@oldana');
-        assert.deepStrictEqual([r.status, r.headers.get('location'), r.headers.get('cache-control')], [301, '/@Ana', 'public, max-age=3600']);
+        // A case variant, old name and durable link all move directly to the latest canonical URL.
+        for (const path of ['/@oldana', '/@OLDANA', '/@ANA', '/u/' + A]) {
+            r = await get(path + '?tab=videos&utm_source=tests&return=https://example.org&code=secret');
+            assert.deepStrictEqual([r.status, r.headers.get('location'), r.headers.get('cache-control')],
+                [302, '/@ana?tab=videos&utm_source=tests', 'no-store']);
+        }
+        assert.strictEqual((await get('/u/usr_01JZ0000000000000000000BBB')).status, 404, 'private subject is not published');
+        assert.strictEqual((await get('/u/bad')).status, 404);
         r = await get('/api/v1/profiles/oldana');
-        assert.deepStrictEqual([r.status, r.headers.get('location'), r.headers.get('cache-control')], [307, '/api/v1/profiles/Ana', 'no-store']);
-        assert.strictEqual(JSON.parse(r.text).moved_to, 'Ana');
+        assert.deepStrictEqual([r.status, r.headers.get('location'), r.headers.get('cache-control')], [307, '/api/v1/profiles/ana', 'no-store']);
+        assert.strictEqual(JSON.parse(r.text).moved_to, 'ana');
+        r = await get('/sitemap.xml');
+        assert.strictEqual(r.status, 200);
+        assert.ok(r.text.includes('https://openvibe.network/@ana</loc>') && !r.text.includes('oldana') && !r.text.includes('hidden'));
+        await db.prepare("UPDATE username_registry SET suppress_redirect = true WHERE canonical = 'oldana'").run();
+        assert.strictEqual((await get('/@oldana')).status, 404, 'suppression bypasses a warm redirect');
+        await db.prepare("UPDATE username_registry SET suppress_redirect = false, expires_at = ? WHERE canonical = 'oldana'").run(Date.now() - 1);
+        assert.strictEqual((await get('/@oldana')).status, 404, 'expired before any cleanup');
+        const replacement = 'usr_01JZ0000000000000000000CCC';
+        await db.tx(async t => {
+            await require('../server/identity/username-policy').setReuse(t);
+            await t.prepare("INSERT INTO users(username, display_name, password_hash, subject_id) VALUES ('oldana', 'OldAna', 'x', ?)").run(replacement);
+        });
+        r = await get('/api/v1/profiles/oldana');
+        assert.strictEqual(r.status, 200);
+        assert.strictEqual(JSON.parse(r.text).profile.subject, replacement, 'the newly claimed spelling is no longer an alias');
+        assert.strictEqual((await get('/u/' + A)).headers.get('location'), '/@ana', 'a durable profile link still targets the original account');
 
         // Inventory down (and the cache expired): the profile still answers.
         down = true;
         clock += 61_000;
-        r = await get('/@Ana');
+        r = await get('/@ana');
         assert.strictEqual(r.status, 200);
         assert.ok(r.text.includes('The items could not be loaded just now'));
         r = await get('/api/v1/profiles/Ana');

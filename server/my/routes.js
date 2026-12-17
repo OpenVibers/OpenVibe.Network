@@ -206,6 +206,10 @@ async function createMyRoutes({ db, config = require('../config'), sso, pagePath
         if (!readCookie(req, COOKIES.access) && !quiet && ['GET', 'HEAD'].includes(req.method) && !BOT_RE.test(String(req.headers['user-agent'] || ''))) {
             return res.redirect(302, `/auth/login?silent=1&next=${encodeURIComponent(req.originalUrl || '/')}`);
         }
+        return sendHub(res);
+    }
+
+    function sendHub(res) {
         res.set('Cache-Control', 'no-store');
         // With look-boot in it, as openvibe.network sends it (12-09, UI note #437: on openvibe.my the marker went out
         // unfilled, so the first paint was the stylesheet's own dark palette until theme-loader.js caught up).
@@ -257,6 +261,9 @@ async function createMyRoutes({ db, config = require('../config'), sso, pagePath
             return machinesRedirect(req, res, host).catch(() => res.redirect(302, `https://openvibe.link/machines${queryOf(req)}`));
         }
         if (NETWORK_HOSTS.has(host)) {
+            // Re-authentication issues a fresh Network session, not a new openvibe.my token.
+            // Return to the same editor on the issuer's origin. No JWT rides in a URL.
+            if (req.path === '/account/username' && ['GET', 'HEAD'].includes(req.method)) return sendHub(res);
             if (!isHubPath(req.path) || !['GET', 'HEAD'].includes(req.method)) return next();
             return res.redirect(302, `https://${MY_HOST}${pathFromNetwork(req.path)}${queryOf(req)}`);
         }

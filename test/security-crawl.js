@@ -69,21 +69,8 @@ express.application.listen = function (...args) {
     });
     return server;
 };
-// No traffic off the machine by any client (fetch, http(s), undici, discord.js, ws): every TCP
-// connect to something other than loopback fails the way an unreachable host does.
-const net = require('net');
-const realConnect = net.Socket.prototype.connect;
-net.Socket.prototype.connect = function (...args) {
-    let o = args[0];
-    if (Array.isArray(o)) o = o[0];
-    if (o && typeof o === 'object' && o.path) return realConnect.apply(this, args);
-    const host = String((o && typeof o === 'object') ? (o.host || o.hostname || 'localhost') : (typeof args[1] === 'string' ? args[1] : 'localhost')).replace(/^\\[|\\]$/g, '');
-    const port = (o && typeof o === 'object') ? o.port : args[0];
-    if (process.env.OV_CONNECT_LOG) { try { require('fs').appendFileSync(process.env.OV_CONNECT_LOG, host + ' ' + port + '\\n'); } catch { /* */ } }
-    if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return realConnect.apply(this, args);
-    process.nextTick(() => this.destroy(Object.assign(new Error('test: no egress to ' + host), { code: 'ECONNREFUSED' })));
-    return this;
-};
+// Install the same test transport stubs used by the ordinary test runner.
+require(${JSON.stringify(path.join(ROOT, 'test', 'helpers', 'notification-stubs.js'))});
 `;
 }
 

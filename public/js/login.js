@@ -174,7 +174,8 @@ function isLoginLikeRedirect(target) {
 }
 
 function getSavedAccounts() {
-    try { return JSON.parse(localStorage.getItem('openvibe_accounts') || '[]').filter(a => a && a.token && !a.is_anon); }
+    try { return JSON.parse(localStorage.getItem('openvibe_accounts') || '[]').filter(a => a && a.token && !a.is_anon)
+        .map(a => ({ ...a, display_name: usernameInput.label(a) })); }
     catch { return []; }
 }
 
@@ -189,8 +190,9 @@ function saveAccount(user, token) {
     const entry = {
         id: user.id,
         username: user.username,
-        display_name: user.display_name || user.username,
+        display_name: usernameInput.label(user),
         subject_id: user.subject_id || null,
+        identity_version: user.identity_version || 0,
         avatar_url: user.avatar_url || null,
         email: user.email || null,
         token,
@@ -208,7 +210,7 @@ function saveAnonAccount(user, token) {
     const entry = {
         id: 'anon',
         username: user.username,
-        display_name: user.display_name || user.username,
+        display_name: user.username,
         avatar_url: null,
         email: null,
         token,
@@ -273,6 +275,7 @@ function showChooser() {
 
 function showAuthForm(tab) {
     setActivePanel('panel-' + tab, { showTabs: true, activeTab: tab, showExtras: true });
+    if (tab === 'register') loadUsernamePolicy();
     // Show "back" links if we have saved accounts
     if (hasAccounts) {
         document.getElementById('login-back').style.display = '';
@@ -571,7 +574,11 @@ async function selectAccount(account) {
         const checkRes = await fetch(API_BASE + '/api/auth/me', {
             headers: { Authorization: 'Bearer ' + account.token },
         });
-        if (!checkRes.ok) {
+        if (checkRes.ok) {
+            const { user } = await checkRes.json();
+            if (!user || String(user.id) !== String(account.id)) return showAuthForm('login');
+            account = saveAccount(user, validToken);
+        } else {
             // Token expired or invalid — try refresh
             const refreshRes = await fetch(API_BASE + '/api/auth/refresh', {
                 method: 'POST',
@@ -580,9 +587,8 @@ async function selectAccount(account) {
             if (refreshRes.ok) {
                 const refreshData = await refreshRes.json();
                 validToken = refreshData.token;
-                // Update the saved account with the new token
-                account.token = validToken;
-                saveAccount(refreshData.user || account, validToken);
+                if (refreshData.user && String(refreshData.user.id) !== String(account.id)) return showAuthForm('login');
+                account = saveAccount(refreshData.user || account, validToken);
             } else {
                 // Refresh also failed — this account needs its password again. Keep it in the
                 // list and prefill it instead of deleting it (deleting it is what made people
@@ -701,13 +707,17 @@ function togglePw(btn) {
     btn.setAttribute('aria-label', input.type === 'password' ? 'Show password' : 'Hide password');
 }
 
-function getRegisterUsernameError(username) {
-    if (!username) return 'Username is required';
-    if (typeof username !== 'string') return 'Username must be a valid string';
-    if (username.length < 3 || username.length > 24) return 'Username must be 3-24 characters long';
-    if (/^anon/i.test(username)) return 'Username cannot start with "anon" — this prefix is reserved for anonymous identities';
-    if (!/^[a-zA-Z0-9_]+$/.test(username)) return 'Username can only contain letters, numbers, and underscores';
-    return '';
+let registrationPolicy;
+async function loadUsernamePolicy() {
+    if (registrationPolicy) return;
+    try {
+        const res = await fetch(API_BASE + '/api/auth/username/policy');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!Number.isInteger(data.min_length) || !Number.isInteger(data.max_length)) return;
+        registrationPolicy = data;
+        document.getElementById('register-username-rule').textContent = usernameInput.hint(data) + ' You can edit capitalization later.';
+    } catch { /* The registration endpoint still checks the authoritative policy. */ }
 }
 
 // Show message
@@ -814,7 +824,7 @@ async function handleLogin(e) {
         const res = await fetch(API_BASE + '/api/auth/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: form.get('username'), password: form.get('password') }),
+            body: JSON.stringify({ username: form.get('username'), password: form.get('password'), reauth: isReauth }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Login failed');
@@ -882,9 +892,9 @@ async function handleRegister(e) {
     e.preventDefault();
     const btn = document.getElementById('register-submit');
     const form = new FormData(e.target);
-    const username = form.get('username')?.trim();
+    const username = form.get('username');
 
-    const usernameError = getRegisterUsernameError(username);
+    const usernameError = usernameInput.problem(username, registrationPolicy);
     if (usernameError) {
         showMsg('register-msg', usernameError, 'error');
         return;

@@ -11,6 +11,8 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
 const subjects = require('../identity/subjects');
+const usernames = require('../identity/usernames');
+const usernameRoutes = require('../identity/username-routes');
 const { staffClaims } = require('./staff-claims');
 const revocation = require('./revocation');
 const router = express.Router();
@@ -48,7 +50,7 @@ const DEFAULT_AUDIENCE = ['openvibe.live', 'openvibe.tools', 'openvibe.games', '
  * sign-in time (or null for none): it is not itself a fresh sign-in. The owner's
  * key/money checks need a real sign-in within 10 minutes (D11).
  */
-function signToken(user, privateKey, config, { renew = null, authTime } = {}) {
+function signToken(user, privateKey, config, { renew = null, authTime, stepUp = false } = {}) {
     const algorithm = privateKey.includes('BEGIN') ? 'RS256' : 'HS256';
     // Audience always includes the contract service domains, plus the issuer
     // host and any registry-configured service hosts (white-label installs).
@@ -77,7 +79,8 @@ function signToken(user, privateKey, config, { renew = null, authTime } = {}) {
             sub: user.id,
             id: user.id,
             subject_id: user.subject_id || undefined,
-            username: user.username,
+            username: user.username.toLowerCase(),
+            client_id: renew?.client_id,
             display_name: user.display_name || user.username,
             role: user.role,
             avatar_url: user.avatar_url,
@@ -87,6 +90,9 @@ function signToken(user, privateKey, config, { renew = null, authTime } = {}) {
             // (openvibe-sdk/standing).
             stn: require('../identity/standing').levelForToken(user),
             auth_time: signInTime,
+            // Only a completed factor ceremony can assert step-up. Renewals retain the old time.
+            mfa_time: stepUp ? signInTime : renew?.mfa_time,
+            identity_version: user.identity_version,
         },
         privateKey,
         {
@@ -101,10 +107,9 @@ function signToken(user, privateKey, config, { renew = null, authTime } = {}) {
 
 function sanitizeUser(user) {
     const { password_hash, token_valid_after, ...safe } = user;
-    // Owner = the configured owner account (OpenVibe owner). Not a DB column —
-    // derived here so the client can gate owner-only areas (Deploy, SSH, secrets).
-    const OWNER = (process.env.OWNER_USERNAME || 'alex').toLowerCase();
-    safe.is_owner = !!(safe.username && safe.username.toLowerCase() === OWNER);
+    safe.is_owner = require('./owner-guard').isOwner(user);
+    safe.username = String(user.username).toLowerCase();
+    safe.display_name = user.display_name || user.username;
     return safe;
 }
 
@@ -116,7 +121,8 @@ router.use('/passkeys', require('./passkeys').router({ requireAuth, signToken, s
 router.use('/mfa', require('./mfa').router({ requireAuth, signToken, sanitizeUser }));
 
 // ── Register ─────────────────────────────────────────────────
-router.post('/register', async (req, res) => {
+router.use('/username', usernameRoutes.personal(requireAuth));
+router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     const db = await getDb(req);
     const config = getConfig(req);
 
@@ -124,45 +130,39 @@ router.post('/register', async (req, res) => {
         return res.status(403).json({ error: 'Registration is currently closed' });
     }
 
-    const username = String(req.body.username || '').trim();
+    const username = req.body.username;
     const password = String(req.body.password || '');
     const email = req.body.email ? String(req.body.email).trim() : undefined;
 
     if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
-    if (username.length < 3 || username.length > 24) {
-        return res.status(400).json({ error: 'Username must be 3-24 characters' });
-    }
-    if (!/^[a-zA-Z0-9_]+$/.test(username)) {
-        return res.status(400).json({ error: 'Username can only contain letters, numbers, and underscores' });
-    }
-    if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
-    if (/^anon/i.test(username)) return res.status(400).json({ error: 'Username cannot start with "anon" — this prefix is reserved for anonymous identities' });
-    // Names the site itself posts under (changelog / system messages) — reserved so a real
-    // user can't impersonate the platform.
-    if (['live', 'system', 'openvibelivebot'].includes(username.toLowerCase())) {
-        return res.status(400).json({ error: 'This username is reserved by the system and cannot be registered.' });
-    }
-
-    const existing = await db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(username);
-    if (existing) return res.status(409).json({ error: 'Username already taken' });
-    // A name someone was renamed away from stays theirs for a while (links, mentions, reputation).
-    if (await require('../identity/usernames').isReserved(db, username)) return res.status(409).json({ error: 'Username already taken' });
+    const usernamePolicy = usernames.policy();
+    const invalid = usernames.validation(username, usernamePolicy);
+    if (invalid) return res.status(400).json({ error: invalid });
+    if (typeof password !== 'string' || password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    if (await usernames.problemWith(db, username, null, usernamePolicy)) return res.status(409).json({ error: 'Username already taken' });
 
     if (email) {
         const emailExists = await db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
         if (emailExists) return res.status(409).json({ error: 'Email already in use' });
     }
 
-    const passwordHash = bcrypt.hashSync(password, 10);
-    const result = await db.prepare(`
-        INSERT INTO users (username, email, password_hash, display_name, profile_color, subject_id, is_test)
-        VALUES (?, ?, ?, ?, '#8b5cf6', ?, ?) RETURNING id
-    `).run(username, email || null, passwordHash, username, subjects.newUserSubjectId(), subjects.isTestUsername(username) ? 1 : 0);
-
-    // Create default preferences
-    await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(result.lastInsertRowid);
-
-    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
+    const passwordHash = await bcrypt.hash(password, 10);
+    let user;
+    try {
+        user = await db.tx(async () => {
+            // username_claim arbitrates against concurrent claims and holds inside this insert.
+            await usernames.setReuse(db, usernamePolicy);
+            const created = await db.prepare(`
+                INSERT INTO users (username, email, password_hash, display_name, profile_color, subject_id, is_test)
+                VALUES (?, ?, ?, ?, '#8b5cf6', ?, ?) RETURNING *
+            `).get(usernames.canonical(username), email || null, passwordHash, username, subjects.newUserSubjectId(), subjects.isTestUsername(username) ? 1 : 0);
+            await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(created.id);
+            return created;
+        }, { retries: 1 }); // only the committed account can receive the welcome/verification notices
+    } catch (e) {
+        if (e.code === '23505') return res.status(409).json({ error: 'Registration details unavailable.' });
+        throw e;
+    }
     const token = signToken(user, req.app.locals.privateKey, config);
 
     console.log(`[Auth] New user registered: ${username} (id: ${user.id})`);
@@ -196,12 +196,18 @@ router.post('/login', async (req, res) => {
     const { username, password } = req.body;
     if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
 
-    const user = await db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(username);
+    // Current names only. Reservations are routing metadata, never login aliases.
+    const key = usernames.canonical(username) || (typeof username === 'string' &&
+        /^[A-Za-z0-9_.-]{1,40}$/.test(username) && !/[^A-Za-z0-9_.-]/.test(username) ? username.toLowerCase() : null);
+    // Legacy imported credentials can name an exact extant users row, never claim
+    // this broader spelling in registration, mention resolution or new names.
+    if (!key) return res.status(401).json({ error: 'Invalid username or password' });
+    const user = await db.prepare('SELECT * FROM users WHERE lower(username) = ? AND deleted_at IS NULL').get(key);
     if (!user) return res.status(401).json({ error: 'Invalid username or password' });
-    if (user.is_banned) return res.status(403).json({ error: 'Account banned', ban_reason: user.ban_reason });
-    if (!bcrypt.compareSync(password, user.password_hash)) {
+    if (typeof password !== 'string' || !await bcrypt.compare(password, user.password_hash)) {
         return res.status(401).json({ error: 'Invalid username or password' });
     }
+    if (user.is_banned) return res.status(403).json({ error: 'Account banned', ban_reason: user.ban_reason });
     // Existing merged aliases authenticate as their surviving account.
     const signedIn = await require('../identity/account-aliases').effectiveUser(db, user);
     if (signedIn.is_banned) return res.status(403).json({ error: 'Account banned', ban_reason: signedIn.ban_reason });
@@ -408,20 +414,16 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
 });
 
 // ── Update Profile ───────────────────────────────────────────
-router.put('/profile', requireAuth, async (req, res) => {
+router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name === undefined
+    ? next() : usernameRoutes.guard(req, res, next), async (req, res) => {
     const db = await getDb(req);
     const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places } = req.body;
     const updates = [];
     const params = [];
 
-    if (display_name !== undefined) {
-        // Display name may only re-case the username (e.g. "goosely" → "Goosely"), not rename.
-        const dn = String(display_name || '').trim();
-        const uname = String(req.user.username || '');
-        if (dn.toLowerCase() !== uname.toLowerCase()) {
-            return res.status(400).json({ error: 'Your display name can only change the capitalization of your username — not the name itself.' });
-        }
-        updates.push('display_name = ?'); params.push(dn || uname);
+    if (display_name !== undefined && (!usernames.canonical(display_name) ||
+        usernames.canonical(display_name) !== req.user.username.toLowerCase())) {
+        return res.status(400).json({ error: 'Only capitalization can be adjusted here.' });
     }
     if (bio !== undefined) { updates.push('bio = ?'); params.push(bio.slice(0, 500)); }
     if (avatar_url !== undefined) {
@@ -465,7 +467,7 @@ router.put('/profile', requireAuth, async (req, res) => {
         updates.push('public_page_places = ?'); params.push(JSON.stringify(places));
     }
 
-    if (updates.length === 0) return res.status(400).json({ error: 'No fields to update' });
+    if (updates.length === 0 && display_name === undefined) return res.status(400).json({ error: 'No fields to update' });
 
     const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || profile_public !== undefined;
     const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places FROM users WHERE id = ?').get(req.user.id) : null;
@@ -473,9 +475,21 @@ router.put('/profile', requireAuth, async (req, res) => {
     updates.push('updated_at = ov_now()');
     params.push(req.user.id);
     try {
-        await db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+        await db.tx(async () => {
+            if (display_name !== undefined) {
+                await subjects.ensureUserSubject(db, req.user);
+                // Legacy clients cannot request a real rename. Preserve one atomic profile write.
+                await usernames.change(db, req.user.id, {
+                    actorId: req.user.id, claims: req.tokenClaims, mode: 'legacy',
+                    body: { subject_id: req.user.subject_id, username: display_name, identity_version: req.user.identity_version,
+                        idempotency_key: req.body.idempotency_key || crypto.randomUUID() },
+                });
+            }
+            if (updates.length > 1) await db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+        });
     } catch (e) {
-        if (/UNIQUE/.test(e.message)) return res.status(409).json({ error: 'That email address is already used by another account' });
+        if (e instanceof usernames.UsernameError) return usernames.handleError(e, res);
+        if (e.code === '23505' || /UNIQUE/.test(e.message)) return res.status(409).json({ error: 'That email address is already used by another account' });
         throw e;
     }
     // A new address is unverified until confirmed; kick off the confirmation email.
@@ -553,13 +567,15 @@ function getRequestIp(req) {
 
 /** Format an anon_users row into the API response shape */
 function formatAnonUser(anon) {
+    const preferences = JSON.parse(anon.preferences || '{}');
+    delete preferences.display_name;
     return {
         id: `anon_${anon.id}`,
         is_anon: true,
         anon_number: anon.anon_number,
-        display_name: anon.display_name || `Anonymous #${anon.anon_number}`,
+        display_name: `anon${anon.anon_number}`,
         username: `anon${anon.anon_number}`,
-        preferences: JSON.parse(anon.preferences || '{}'),
+        preferences,
         total_messages: anon.total_messages || 0,
         total_commands: anon.total_commands || 0,
         first_seen: anon.first_seen,
@@ -675,14 +691,13 @@ router.put('/anon/:token/preferences', async (req, res) => {
     const current = JSON.parse(anon.preferences || '{}');
     const updated = { ...current, ...req.body };
     // Only allow safe preference keys
-    const allowed = ['theme_id', 'language', 'display_name', 'notifications_enabled'];
+    const allowed = ['theme_id', 'language', 'notifications_enabled'];
     const safe = {};
     for (const key of allowed) {
         if (updated[key] !== undefined) safe[key] = updated[key];
     }
 
-    await db.prepare('UPDATE anon_users SET preferences = ?, display_name = ? WHERE id = ?')
-        .run(JSON.stringify(safe), safe.display_name || anon.display_name, anon.id);
+    await db.prepare('UPDATE anon_users SET preferences = ? WHERE id = ?').run(JSON.stringify(safe), anon.id);
 
     res.json({ ok: true, preferences: safe });
 });
@@ -851,14 +866,19 @@ router.get('/users/:id/card', async (req, res) => {
     const db = await getDb(req);
     // 11-14: a site that knows a person by name or subject (Chat's own ids are not Network's) asks with that: a usr_
     // subject, @username or a username; a number is Network's id as before.
-    const key = String(req.params.id || '').replace(/^@/, '');
-    const where = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(key) ? 'subject_id = ?' : /^\d{1,15}$/.test(key) ? 'id = ?' : /^[A-Za-z0-9_]{2,32}$/.test(key) ? 'lower(username) = lower(?)' : null;
+    res.set('Cache-Control', 'private, no-store');
+    const input = String(req.params.id || '');
+    const handle = input.startsWith('@');
+    const key = handle ? input.slice(1) : input;
+    const where = !handle && /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(key) ? 'subject_id = ?'
+        : !handle && /^\d{1,15}$/.test(key) ? 'id = ?'
+        : usernames.canonical(key) ? 'lower(username) = lower(?)' : null;
     if (!where) return res.status(404).json({ error: 'User not found' });
 
     const user = await db.prepare(`
         SELECT id, username, display_name, avatar_url, bio, role, profile_color,
                name_effect, particle_effect, is_anon, anon_number, created_at, subject_id
-        FROM users WHERE ${where}
+        FROM users WHERE ${where} AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_banned, 0) = 0
     `).get(key);
     if (!user) return res.status(404).json({ error: 'User not found' });
     const userId = user.id;
@@ -923,7 +943,7 @@ router.post('/users/:id/follow', requireAuth, async (req, res) => {
                 sender_id: req.user.id,
                 sender_name: req.user.display_name || req.user.username,
                 sender_avatar: req.user.avatar_url,
-                url: `https://openvibe.live/@${encodeURIComponent(req.user.username)}`,   // the follower's channel (Network has no public profile page)
+                url: `https://openvibe.network/u/${encodeURIComponent(await subjects.ensureUserSubject(db, req.user))}`,
                 service: 'network',
             });
         }

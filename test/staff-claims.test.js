@@ -1,7 +1,7 @@
 'use strict';
 /** Network issues each staff member's capabilities (staff_caps) and the owner flag in user tokens (ADR-022). */
 const assert = require('assert');
-process.env.OWNER_USERNAME = 'theowner';
+process.env.OWNER_SUBJECT = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
 const { staff } = require('openvibe-contracts');
 const { staffClaims } = require('../server/auth/staff-claims');
 
@@ -9,10 +9,10 @@ assert.deepStrictEqual(staffClaims({ role: 'user', username: 'a' }), {}, 'not st
 assert.deepStrictEqual(staffClaims({ role: 'streamer', username: 'b' }), {});
 assert.deepStrictEqual(staffClaims({ role: 'global_mod', username: 'm' }), { staff_caps: staff.capabilitiesOf('global_mod'), staff_map: staff.map.version });
 assert.deepStrictEqual(staffClaims({ role: 'admin', username: 'boss' }), { staff_caps: staff.capabilitiesOf('admin'), staff_map: staff.map.version });
-const owner = staffClaims({ role: 'admin', username: 'TheOwner' });
+const owner = staffClaims({ role: 'admin', username: 'TheOwner', subject_id: process.env.OWNER_SUBJECT });
 assert.strictEqual(owner.is_owner, true);
 assert.deepStrictEqual(owner.staff_caps, staff.capabilitiesOf('owner'));
-assert.deepStrictEqual(staffClaims({ role: 'user', username: 'theowner' }), {}, 'the owner name without the admin role is nobody');
+assert.deepStrictEqual(staffClaims({ role: 'user', username: 'theowner', subject_id: process.env.OWNER_SUBJECT }), {}, 'the owner subject without the admin role is nobody');
 // Services read the issued claims exactly as the map answers.
 assert.strictEqual(staff.can(owner, 'staff.secrets.manage'), true);
 assert.strictEqual(staff.can({ role: 'admin', ...staffClaims({ role: 'admin', username: 'boss' }) }, 'staff.secrets.manage'), false);

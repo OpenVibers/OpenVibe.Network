@@ -5,7 +5,7 @@
  * pair and VAPID pair generated here, an obviously fake low-entropy sentinel in every other secret
  * the server reads from its environment, and a seeded population:
  *   people   alice, bob (users), carol (a third user), staff (role admin, not the owner),
- *            owner (ADMIN_USERNAME, created by the server itself from ADMIN_PASSWORD; OWNER_USERNAME)
+ *            owner (ADMIN_USERNAME, created by the server itself from ADMIN_PASSWORD, then pinned by OWNER_SUBJECT)
  *   developer projects: alice's PA (app AA, confidential sandbox, its credential rotated so two
  *            secrets overlap) and bob's PB (app AB); an export token minted for PA
  *   per-person data: alice's modules, blocks, follows, notifications, sessions, linked account,
@@ -65,7 +65,7 @@ async function buildWorld({ label = 'sec', env: extraEnv = {} } = {}) {
             ...sentinels,
             VAPID_PRIVATE_KEY: vapid.privateKey, VAPID_PUBLIC_KEY: vapid.publicKey,
             JWT_PRIVATE_KEY: path.join(dir, 'keys', 'private.pem'), JWT_PUBLIC_KEY: path.join(dir, 'keys', 'public.pem'),
-            ADMIN_USERNAME: 'rootowner', OWNER_USERNAME: 'rootowner', BASE_URL: ISSUER, OV_NETWORK_URL: ISSUER,
+            ADMIN_USERNAME: 'rootowner', OWNER_SUBJECT: '', BASE_URL: ISSUER, OV_NETWORK_URL: ISSUER,
             DEV_SANDBOX_AUDIENCES: 'openvibe.media,openvibe.network', DEV_CREDENTIAL_OVERLAP_S: '3600',
             ...dump, ...extraEnv,
         },
@@ -103,6 +103,7 @@ async function buildWorld({ label = 'sec', env: extraEnv = {} } = {}) {
     if (!ownerRow || ownerRow.role !== 'admin') throw new Error('the server did not create the ADMIN_USERNAME account');
     await subjects.ensureUserSubject(db, ownerRow);
     rows.owner = await db.prepare('SELECT * FROM users WHERE id = ?').get(ownerRow.id);
+    process.env.OWNER_SUBJECT = rows.owner.subject_id;
     secrets['owner password hash'] = rows.owner.password_hash;
     const sign = (u) => jwt.sign({ sub: u.id, id: u.id, username: u.username, role: u.role }, keys.privateKey, { algorithm: 'RS256', issuer: ISSUER, expiresIn: '2h' });
     const users = {};

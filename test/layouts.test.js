@@ -284,12 +284,13 @@ try {
     assert.ok(exported.content.some((x) => x.id === firstId && x.doc.surface === 'bot.controls'));
     await accountData.scheduleDeletion(db, ana, { auth_time: Math.floor(Date.now() / 1000) }, 'layoutana');
     const deletion = await db.prepare("SELECT * FROM account_deletions WHERE user_id = ? AND status = 'scheduled'").get(ana.id);
-    const erased = await accountData.erase(db, deletion);
+    const erased = await accountData.erase(db, deletion, { now: Date.parse(deletion.delete_after) });
     assert.ok(erased.ui_layouts >= 1, 'the layouts are erased with the account');
     assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM ui_layouts WHERE subject_id = ?').get(ana.subject_id)).n, 0);
 
     log('layouts: active, saved, share, gallery, service read, AI proxy, export and deletion passed');
 } finally {
     await new Promise((r) => server.close(r));
+    await globalThis.__ovNetworkTestDbClose?.();
 }
 })().catch((err) => { console.error(err); process.exit(1); });

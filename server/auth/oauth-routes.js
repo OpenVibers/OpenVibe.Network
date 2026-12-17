@@ -531,7 +531,7 @@ async function handleAuthCodeGrant(db, config, req, res, client, code, redirectU
         scope: issued.scope,
         ...(idToken ? { id_token: idToken } : {}),
         ...(publicClient
-            ? { user: { id: user.id, username: user.username, display_name: user.display_name, avatar_url: user.avatar_url } }
+            ? { user: { id: user.id, username: user.username.toLowerCase(), display_name: user.display_name || user.username, identity_version: user.identity_version, avatar_url: user.avatar_url } }
             : { user: safeUser, preferences: prefs || { theme_id: 'vibe' } }),
     });
 }
@@ -636,7 +636,8 @@ async function issueTokenPair(db, config, req, user, client, family = {}, scope 
         sub: user.id,
         id: user.id,
         subject_id: subjectId,
-        username: user.username,
+        username: user.username.toLowerCase(),
+        identity_version: user.identity_version,
         display_name: user.display_name || user.username,
         avatar_url: user.avatar_url,
         profile_color: user.profile_color,
@@ -659,7 +660,11 @@ async function issueTokenPair(db, config, req, user, client, family = {}, scope 
     const accessToken = jwt.sign(claims, privateKey, {
         algorithm,
         issuer: publicClient && !sessionClient ? dock.dockIssuer(config) : config.jwt.issuer,
-        audience: publicClient && !sessionClient ? [...dock.AUDIENCES] : ['openvibe.live', 'openvibe.tools', 'openvibe.games', 'openvibe.media', 'openvibe.network'],
+        // The dot's scoped token additionally names openvibe.events as its resource (agent plan section 19);
+        // Events' bridge accepts it only with the agents.tasks scope this client is limited to.
+        audience: publicClient && !sessionClient
+            ? (client.client_id === 'dot' ? [...dock.AUDIENCES, 'openvibe.events'] : [...dock.AUDIENCES])
+            : ['openvibe.live', 'openvibe.tools', 'openvibe.games', 'openvibe.media', 'openvibe.network'],
         expiresIn: publicClient ? ttl : config.jwt.accessTokenExpiry,
     });
 

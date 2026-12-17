@@ -559,7 +559,7 @@ async function createAnon() {
         const data = await res.json();
         localStorage.setItem('openvibe_anon_token', data.token);
         const accounts = getStoredAccounts().filter(a => !a.is_anon);
-        accounts.push({ id: 'anon', username: data.user.username, display_name: data.user.display_name, is_anon: true, anon_number: data.user.anon_number, token: data.token, avatar_url: null, email: null });
+        accounts.push({ id: 'anon', username: data.user.username, display_name: data.user.username, is_anon: true, anon_number: data.user.anon_number, token: data.token, avatar_url: null, email: null });
         localStorage.setItem('openvibe_accounts', JSON.stringify(accounts));
         loadAnonInfo();
     } catch (err) { alert('Error: ' + err.message); }

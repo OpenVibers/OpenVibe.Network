@@ -98,34 +98,44 @@ async function ensureUserSubject(db, user) {
 const newUserSubjectId = () => ids.newId('user');
 const newGuestSubjectId = () => ids.newId('guest');
 
-/** Public projection of a subject. Never includes email, role internals or secrets. */
+const USER_FIELDS = 'id, subject_id, username, display_name, avatar_url, is_banned, is_test, deleted_at, merged_into, is_anon, identity_version';
+const GUEST_FIELDS = 'id, subject_id, anon_number';
+
+function userProjection(u) {
+    const subject = { type: 'user', id: u.subject_id };
+    const username = String(u.username).toLowerCase();
+    const base = { subject, network_user_id: u.id, username, identity_version: Number(u.identity_version), is_test: Boolean(u.is_test) };
+    // Deleted subjects stay durable tombstones rather than resolving to whoever claims a former handle.
+    if (u.deleted_at || u.merged_into || u.is_anon) return { ...base, display_name: 'Deleted account', avatar_url: null, banned: false, deleted: true };
+    const { canonical } = require('./username-policy');
+    return { ...base, display_name: canonical(u.display_name) === username ? u.display_name : u.username,
+        avatar_url: u.avatar_url || null, banned: Boolean(u.is_banned) };
+}
+
+function guestProjection(g) {
+    const username = `anon${g.anon_number}`;
+    return { subject: { type: 'guest', id: g.subject_id }, network_anon_id: g.id, username,
+        display_name: username, avatar_url: null, banned: false };
+}
+
+/** Public projection of a subject. Never reads email, role internals or secrets. */
 async function projection(db, subjectId) {
     if (typeof subjectId !== 'string') return null;
     if (subjectId.startsWith('usr_')) {
-        const u = await db.prepare('SELECT * FROM users WHERE subject_id = ?').get(subjectId);
-        if (!u) return null;
-        // A deleted account (ADR-033) resolves as a tombstone, so services show "Deleted account" and keep nothing.
-        if (u.deleted_at) return { subject: { type: 'user', id: u.subject_id }, network_user_id: u.id, username: u.username, display_name: 'Deleted account', avatar_url: null, banned: false, is_test: Boolean(u.is_test), deleted: true };
-        return { subject: { type: 'user', id: u.subject_id }, network_user_id: u.id, username: u.username,
-            display_name: u.display_name || u.username, avatar_url: u.avatar_url || null, banned: Boolean(u.is_banned), is_test: Boolean(u.is_test) };
+        const u = await db.prepare(`SELECT ${USER_FIELDS} FROM users WHERE subject_id = ?`).get(subjectId);
+        return u ? userProjection(u) : null;
     }
     if (subjectId.startsWith('gst_')) {
-        const g = await db.prepare('SELECT id, subject_id, anon_number, display_name FROM anon_users WHERE subject_id = ?').get(subjectId);
-        if (!g) return null;
-        return { subject: { type: 'guest', id: g.subject_id }, network_anon_id: g.id, username: `anon${g.anon_number}`,
-            display_name: g.display_name || `anon${g.anon_number}`, avatar_url: null, banned: false };
+        const g = await db.prepare(`SELECT ${GUEST_FIELDS} FROM anon_users WHERE subject_id = ?`).get(subjectId);
+        return g ? guestProjection(g) : null;
     }
     return null;
 }
 
 /** Every test account's projection, for the services that must leave them out of public surfaces. */
 async function testProjections(db) {
-    const rows = await db.prepare('SELECT * FROM users WHERE COALESCE(is_test, 0) = 1 ORDER BY id').all();
-    return rows.map((u) => ({
-        subject: { type: 'user', id: u.subject_id }, network_user_id: u.id, username: u.username,
-        display_name: u.display_name || u.username, avatar_url: u.avatar_url || null,
-        banned: Boolean(u.is_banned), is_test: true,
-    })).filter((p) => p.subject.id);
+    const rows = await db.prepare(`SELECT ${USER_FIELDS} FROM users WHERE COALESCE(is_test, 0) = 1 AND subject_id IS NOT NULL ORDER BY id`).all();
+    return rows.map(userProjection);
 }
 
 /** Resolve by subject id or by (system, type, id). Returns the projection plus the matching legacy ids. */
@@ -149,16 +159,63 @@ async function resolve(db, { subject_id, source_system, source_type, source_id }
 }
 
 /**
+ * Set-based version of resolve() for at most 500 requested keys. Up to four indexed reads, independent
+ * of key count, except for the existing lazy repair of a Network row missing its subject id.
+ */
+async function resolveBatch(db, { subject_ids, source_system, source_type = 'user', source_ids }) {
+    const keys = [...new Set((subject_ids || source_ids || []).map(String))];
+    const results = Object.fromEntries(keys.map((k) => [k, null]));
+    if (!keys.length) return results;
+    const binds = (values) => values.map(() => '?').join(',');
+    const links = new Map();
+
+    if (subject_ids) {
+        for (const key of keys) links.set(key, key);
+    } else if (source_system === SELF && source_type === 'user') {
+        // Match resolve()'s numeric conversion for existing clients without passing junk or out-of-range SQL values.
+        const idsByKey = new Map(keys.map((k) => [k, Number(k)]).filter(([, id]) => Number.isSafeInteger(id)));
+        const ids = [...new Set(idsByKey.values())];
+        if (ids.length) {
+            const rows = await db.prepare(`SELECT id, subject_id, created_at FROM users WHERE id IN (${binds(ids)})`).all(...ids);
+            const byId = new Map();
+            for (const row of rows) byId.set(Number(row.id), row.subject_id || await ensureUserSubject(db, row));
+            for (const [key, id] of idsByKey) if (byId.has(id)) links.set(key, byId.get(id));
+        }
+    } else {
+        const rows = await db.prepare(`SELECT source_id, subject_id FROM identity_legacy_map
+            WHERE source_system = ? AND source_type = ? AND source_id IN (${binds(keys)})`).all(source_system, source_type, ...keys);
+        for (const row of rows) links.set(row.source_id, row.subject_id);
+    }
+
+    const ids = [...new Set([...links.values()].filter(Boolean))];
+    const bySubject = new Map();
+    for (const [prefix, table, fields, map] of [['usr_', 'users', USER_FIELDS, userProjection], ['gst_', 'anon_users', GUEST_FIELDS, guestProjection]]) {
+        const wanted = ids.filter((sid) => sid.startsWith(prefix));
+        if (!wanted.length) continue;
+        const rows = await db.prepare(`SELECT ${fields} FROM ${table} WHERE subject_id IN (${binds(wanted)})`).all(...wanted);
+        for (const row of rows) bySubject.set(row.subject_id, { ...map(row), legacy_ids: [] });
+    }
+    const projected = [...bySubject.keys()];
+    if (projected.length) {
+        const rows = await db.prepare(`SELECT subject_id, source_system, source_type, source_id FROM identity_legacy_map
+            WHERE subject_id IN (${binds(projected)}) ORDER BY source_system, source_type, source_id`).all(...projected);
+        for (const { subject_id, ...legacy } of rows) bySubject.get(subject_id).legacy_ids.push(legacy);
+        for (const [key, subjectId] of links) results[key] = bySubject.get(subjectId) || null;
+    }
+    return results;
+}
+
+/**
  * Resolve a person by their current username, any case (a leading @ is ignored): the same projection as resolve().
  * A banned or deleted account, or a name nobody holds, answers null, so a service cannot add one as a member.
  */
 async function resolveUsername(db, name) {
-    const n = String(name || '').trim().replace(/^@/, '');
-    if (!/^[A-Za-z0-9_.-]{1,40}$/.test(n)) return null;
-    const u = await db.prepare('SELECT id, subject_id, created_at FROM users WHERE LOWER(username) = LOWER(?) AND COALESCE(is_banned, 0) = 0 AND deleted_at IS NULL AND merged_into IS NULL').get(n);
+    const n = typeof name === 'string' && require('./username-policy').canonical(name.replace(/^@/, ''));
+    if (!n) return null;
+    const u = await db.prepare('SELECT id, subject_id, created_at FROM users WHERE LOWER(username) = ? AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0 AND deleted_at IS NULL AND merged_into IS NULL').get(n);
     if (!u) return null;
     const p = await resolve(db, { subject_id: u.subject_id || await ensureUserSubject(db, u) });
-    return p && !p.banned && !p.deleted ? p : null;
+    return p && p.username === n && !p.banned && !p.deleted ? p : null;
 }
 
 /**
@@ -199,4 +256,4 @@ async function upsertLegacy(db, entries) {
     return out;
 }
 
-module.exports = { ensureSchema, backfill, seedLegacyMap, ensureUserSubject, newUserSubjectId, newGuestSubjectId, projection, testProjections, resolve, upsertLegacy, createdMs, resolveUsername, TEST_USERNAME_PREFIX, isTestUsername };
+module.exports = { ensureSchema, backfill, seedLegacyMap, ensureUserSubject, newUserSubjectId, newGuestSubjectId, projection, testProjections, resolve, resolveBatch, upsertLegacy, createdMs, resolveUsername, TEST_USERNAME_PREFIX, isTestUsername };

@@ -19,10 +19,10 @@ const log = console.log; console.log = () => {};
 const db = getDb();
 console.log = log;
 delete process.env.GITHUB_TOKEN;
-process.env.OWNER_USERNAME = 'goosely';
+process.env.OWNER_SUBJECT = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
 await db.prepare("UPDATE oauth_clients SET client_secret = 'blog-secret' WHERE client_id = 'blog'").run();
 await db.prepare("UPDATE oauth_clients SET client_secret = 'live-secret' WHERE client_id = 'live'").run();
-await db.prepare("INSERT INTO users (id, username, password_hash) VALUES (1, 'goosely', 'x'), (2, 'anadmin', 'x')").run();
+await db.prepare("INSERT INTO users (id, username, password_hash, role, subject_id) VALUES (1, 'goosely', 'x', 'admin', ?), (2, 'anadmin', 'x', 'admin', NULL)").run(process.env.OWNER_SUBJECT);
 
 const TOKEN = 'github_pat_' + 'A1b2C3d4E5'.repeat(6);
 const seen = [];
@@ -40,7 +40,7 @@ app.locals.config = { jwt: { issuer: 'https://openvibe.network', accessTokenExpi
 app.locals.privateKey = keys.privateKey;
 app.locals.publicKey = keys.publicKey;
 app.use('/oauth', require('../server/auth/oauth-routes'));
-app.use(async (req, _res, next) => { const u = req.headers['x-user']; req.user = u ? await db.prepare('SELECT id, username FROM users WHERE username = ?').get(u) : null; next(); });
+app.use(async (req, _res, next) => { const u = req.headers['x-user']; req.user = u ? await db.prepare('SELECT id, username, subject_id, role FROM users WHERE username = ?').get(u) : null; next(); });
 app.use('/api/admin/integrations/github', github.adminRouter(db, { fetchImpl: fakeGithub }));
 app.get('/internal/integrations/github-token', principals.guard('network.integration.github.read'), github.internalHandler(db));
 const server = http.createServer(app);

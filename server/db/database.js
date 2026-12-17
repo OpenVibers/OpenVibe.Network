@@ -27,6 +27,22 @@ function previewFromVars(vars) {
     });
 }
 
+// The SDK can return normally with an earlier contract held for the N-1
+// deployment window. Do not start an issuer which cannot enforce the registry.
+// Unrelated future contracts may still be held after the required migrations.
+async function migrateNetwork(db, log = console) {
+    const result = await db.migrate({ dir: MIGRATIONS, log });
+    const ready = await db.prepare(`SELECT id FROM ov_migrations WHERE (id = '0097' AND name = 'username_backfill')
+        OR (id = '0103' AND name = 'username_lock_order')`).pluck().all();
+    const missing = ['0097', '0103'].find(id => !ready.includes(id));
+    if (missing) {
+        const held = result.held.map(m => m.id).join(', ');
+        throw new Error('[DB] Username registry not ready: migration ' + missing + ' is required' +
+            (held ? ' (held: ' + held + ')' : '') + '. See docs/security/username-backfill.md.');
+    }
+    return result;
+}
+
 /**
  * The serving handle: DATABASE_URL through PgBouncer; in development without it, an embedded PGlite
  * database in config.db.pgliteDir. Migrations run first, as the owner (DATABASE_DIRECT_URL), or on the
@@ -39,12 +55,12 @@ async function openDb(cfg = config, { log = console, registry } = {}) {
         log.warn(`[DB] DATABASE_URL unset: embedded PGlite database in ${dir} (development only, one process)`);
         fs.mkdirSync(dir, { recursive: true });
         const db = createDb({ pglite: dir, service: 'network', registry, log });
-        await db.migrate({ dir: MIGRATIONS, log });
+        try { await migrateNetwork(db, log); } catch (error) { await db.close(); throw error; }
         return db;
     }
     if (!cfg.db.directUrl) throw new Error('DATABASE_DIRECT_URL is not set: migrations run with the owner role on a direct connection');
     const owner = createDb({ url: cfg.db.directUrl, service: 'network-migrate', max: 1, log });
-    try { await owner.migrate({ dir: MIGRATIONS, log }); } finally { await owner.close(); }
+    try { await migrateNetwork(owner, log); } finally { await owner.close(); }
     return createDb({ url: cfg.db.url, service: 'network', registry, log });
 }
 
@@ -227,6 +243,15 @@ async function seedDb(db, { log = console } = {}) {
             { client_id: 'link', name: 'OpenVibe Link', public: true, session: true,
                 allowed_scopes: 'profile theme', access_token_ttl_s: 86400,
                 redirect_uris: ['https://openvibe.network/link/auth', 'openvibe-link://auth'] },
+            // The owner's ChatGPT dot (agent plan section 19, 12-17): a public first-party client with no
+            // secret — the dot's computer cannot keep one either — PKCE S256, scoped to agents.tasks only.
+            // Its tokens are the scoped public-client kind (private issuer, scope claim, no role), accepted
+            // only by OpenVibe.Events' agent bridge, which checks the scope and the client. The redirect
+            // URI is the dot connector's callback: add it to this list when the connector is created
+            // (the seed list is authoritative at boot); never guess one.
+            { client_id: 'dot', name: "Owner's ChatGPT dot", public: true,
+                allowed_scopes: 'agents.tasks', access_token_ttl_s: 3600,
+                redirect_uris: [] },
         ];
         let seededAny = false;
         for (const c of contractClients) {
@@ -481,4 +506,4 @@ function attachHelpers(db) {
     return db;
 }
 
-module.exports = { openDb, initDb, getDb, setDb, seedDb, attachHelpers, MIGRATIONS, mergeRedirectUris };
+module.exports = { openDb, migrateNetwork, initDb, getDb, setDb, seedDb, attachHelpers, MIGRATIONS, mergeRedirectUris };

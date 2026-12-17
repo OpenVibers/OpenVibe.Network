@@ -26,6 +26,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const { withPushConnectorFixture } = require('./helpers/notification-stubs');
 
 // ── DNS stub, before anything loads openvibe-shared/egress ──────────────
 const PUBLIC = '93.184.216.34';
@@ -58,22 +59,19 @@ net.Socket.prototype.connect = function (...args) {
     if (!o || typeof o !== 'object') o = { port: args[0], host: typeof args[1] === 'string' ? args[1] : 'localhost' };
     if (o.path) return realConnect.apply(this, args);
     const host = String(o.host || 'localhost').replace(/^\[|\]$/g, '');
-    if (!net.isIP(host) && host !== 'localhost') {
+    const synthetic = Object.hasOwn(ANSWERS, host.toLowerCase().replace(/\.$/, ''));
+    if (synthetic) {
         const inner = o.lookup || dns.lookup;
-        o.lookup = (h, opts, cb) => inner(h, opts, (err, addr, fam) => {
-            if (err) { connects.push(`${h} denied`); return cb(err); }
-            const first = Array.isArray(addr) ? addr[0].address : addr;
-            connects.push(`${h}→${first} ${o.port}`);
-            if (LOOPBACK.has(first)) return cb(null, addr, fam);
-            return cb(Object.assign(new Error(`test: no egress to ${first}`), { code: 'ECONNREFUSED' }));
-        });
-        if (Array.isArray(args[0])) args[0][0] = o; else args[0] = o;
-        return realConnect.apply(this, args);
+        // Inspect the injected connector lookup without ever allowing a dial.
+        process.nextTick(() => inner(host, { all: true }, (err, addr) => {
+            if (err) connects.push(`${host} denied`);
+            else connects.push(`${host}→${Array.isArray(addr) ? addr[0]?.address : addr} ${o.port}`);
+            this.destroy(err || Object.assign(new Error('test: no egress'), { code: 'ECONNREFUSED' }));
+        }));
+        return this;
     }
-    connects.push(`${host} ${o.port}`);
-    if (LOOPBACK.has(host) || host === 'localhost') return realConnect.apply(this, args);
-    process.nextTick(() => this.destroy(Object.assign(new Error(`test: no egress to ${host}`), { code: 'ECONNREFUSED' })));
-    return this;
+    if (LOOPBACK.has(host) || host === 'localhost') connects.push(`${host} ${o.port}`);
+    return realConnect.apply(this, args); // The shared preload still refuses any off-host connection.
 };
 
 const { getDb } = require('../server/db/database');
@@ -180,7 +178,7 @@ const REVIEWED = {
     'server/layouts/index.js fetch': [1, 'OpenVibe.AI internal URL from operator config (OV_AI_INTERNAL_URL, loopback default); the fixed /api/v1/ui/layout/suggest path, a service token and the person\'s usr_ id in a header, never a request-selected host or URL'],
     'server/actions/index.js fetch': [7, 'The Action Center: OpenVibe.Actor, OpenVibe.Codes and OpenVibe.AI only (OV_ACTOR_INTERNAL_URL, OV_CODES_INTERNAL_URL, OV_AI_INTERNAL_URL, loopback); the paths are fixed (the decide route, the cancel route, the retry route of Actor or AI, Actor\'s public GET /api/v1/skills catalogue, and Actor\'s POST /api/v1/runs for a catalogue skill whose id must match the skill id pattern), the subject is the signed-in person\'s own usr_ id, and an item id must match [A-Za-z0-9_-]{1,80}'],
     'server/profile/card.js fetch': [2, 'Operator-configured Quest and Live bases only, fixed paths with encoded canonical identities, no redirects, two second timeout'],
-    'server/profile/public.js fetch': [6, 'OpenVibe.Inventory, Quest and Play use operator-configured internal URLs and fixed paths with a checked usr_ id. Public place reads use only the configured Live, Community and Space service URLs, fixed public paths, encoded canonical usernames, 2 s timeouts and no user-supplied host or token; Space results are restricted to the exact owner and Published cards'],
+    'server/profile/public.js fetch': [5, 'Inventory, Quest and Play use configured service bases and checked subject IDs. Live and Space use public JSON by validated subject; Community pastes use an encoded username. Place reads use configured service bases, fixed paths, no redirects, 2 s timeouts and no caller token or host'],
     'server/profile/avatar.js fetch': [5, 'Live (push) and Media (ingest, release) internal URLs from config, and OpenVibe.AI\'s internal URL for the photo\'s look (12-12, /tune: the photo goes as a data URL, nothing is fetched from it); a picture is never fetched here — Media\'s ingest fetches it (asserted below)'],
     'server/push/push-service.js web-push': [1, 'a person\'s push endpoint: endpointAllowed() at subscribe and send, connections through safeLookup (asserted below)'],
     'server/registry/deploy-drift.js fetch': [2, 'fixed hosts: api.github.com (compare) and github.com (git ls-refs); the repository matches REPO_RE (OpenVibers/ only)'],
@@ -277,7 +275,7 @@ function inventory(root) {
     const ins = db.prepare('INSERT INTO push_subscriptions (user_id, endpoint, keys_p256dh, keys_auth) VALUES (7, ?, ?, ?)');
     for (const e of rows) await ins.run(e, keys.p256dh, keys.auth);
     connects.length = 0;
-    await push.sendPush(7, { title: 't', message: 'm' });
+    await withPushConnectorFixture(() => push.sendPush(7, { title: 't', message: 'm' }));
     await new Promise((r) => setTimeout(r, 300));
     assert.strictEqual(listener.count(), 0, `no push reached the loopback listener (connects: ${connects.join(', ')})`);
     for (const name of ['loop.example.com', 'loop.example.com.', 'v6loop.example.com', 'meta.example.com', 'mixed.example.com']) {

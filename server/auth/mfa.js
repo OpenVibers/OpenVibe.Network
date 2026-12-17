@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 const OTPAuth = require('otpauth');
 const express = require('express');
+const { isOwner, subjectList } = require('./owner-guard');
 const rateLimit = require('express-rate-limit');
 const bcrypt = require('bcryptjs');
 const QRCode = require('qrcode');
@@ -40,7 +41,8 @@ function validStep(secret, code, now) {
 async function allowed(db, user) {
     try { keys(); } catch { return false; }
     const flag = await db.getSetting('mfa_enrollment');
-    return flag === 'all' || ((flag === 'pilot' || process.env.NETWORK_MFA_PILOT === '1') && ['ovprobe_merge_keep', (process.env.OWNER_USERNAME || 'alex').toLowerCase()].includes(user.username.toLowerCase()));
+    return flag === 'all' || ((flag === 'pilot' || process.env.NETWORK_MFA_PILOT === '1') &&
+        (isOwner(user) || subjectList(process.env.NETWORK_MFA_PILOT_SUBJECTS).includes(user.subject_id)));
 }
 async function factor(db, userId, lock = false) {
     return db.prepare(`SELECT * FROM user_mfa WHERE user_id = ?${lock ? ' FOR UPDATE' : ''}`).get(userId);
@@ -60,7 +62,7 @@ async function challengeLogin(db, req, res, user) {
     if (!f || (!f.secret_ciphertext && !(await require('./passkeys').list(db, user.id)).length)) return false;
     keys(); // Fail closed even when enrollment is disabled or encryption configuration is missing.
     const now = Date.now();
-    if (await remembered(db, req, user, f, now)) return false;
+    if (req.body?.reauth !== true && await remembered(db, req, user, f, now)) return false;
     if (Number(f.locked_until) > now) { res.status(429).json({ error: 'Please wait before trying another code.' }); return true; }
     const token = random();
     await db.tx(async () => {
@@ -135,7 +137,7 @@ function router({ requireAuth, signToken, sanitizeUser }) {
         if (!user) return res.status(401).json({ error: 'Code or sign-in state invalid. Try again or sign in again after five minutes.' });
         if (device) res.cookie(DEVICE_COOKIE, `${device}.${deviceSignature(device)}`, { ...cookie, maxAge: DEVICE_AGE });
         res.clearCookie(PENDING_COOKIE, cookie);
-        const token = signToken(user, req.app.locals.privateKey, req.app.locals.config);
+        const token = signToken(user, req.app.locals.privateKey, req.app.locals.config, { stepUp: true });
         require('./session').setSessionCookies(res, token);
         res.json({ token, user: sanitizeUser(user) });
     }));

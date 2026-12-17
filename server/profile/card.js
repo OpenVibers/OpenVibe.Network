@@ -1,5 +1,6 @@
 'use strict';
 const express = require('express');
+const { SUBJECT_RE, publicSubject, profileUrl, avatarUrl } = require('./links');
 const levels = require('../levels/store');
 const follows = require('../identity/follows');
 const { staff } = require('openvibe-contracts');
@@ -40,14 +41,17 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
     }
     async function build(user, rules) {
         const { visible, places } = rules;
-        const out = { username: user.username, profile_url: `https://openvibe.network/@${encodeURIComponent(user.username)}` };
+        const out = { username: user.username, profile_url: profileUrl(user.username) };
         if (visible.display_name) out.display_name = user.display_name || user.username;
-        if (visible.avatar_url) out.avatar_url = `https://openvibe.network/avatar/${encodeURIComponent(user.username)}?s=160`;
+        if (visible.avatar_url) out.avatar_url = avatarUrl(user);
         const tasks = [];
-        const hasSubject = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(user.subject_id || '');
+        const hasSubject = SUBJECT_RE.test(user.subject_id || '');
         // §Z.3 (11-13): the subject, so the card's name wears its effect, hat and badge (Shared OV.names). A private
         // profile's card stays the bare minimum, as profile@1 does.
-        if (hasSubject && Number(user.profile_public)) out.subject = user.subject_id;
+        if (publicSubject(user)) {
+            out.subject = user.subject_id;
+            out.identity_version = user.identity_version;
+        }
         if (visible.level) tasks.push(levels.total(db, user.id).then(value => { out.level = value.level; }));
         if (visible.followers && hasSubject) tasks.push(follows.count(db, 'user', user.subject_id).then(value => { out.followers = Number(value); }));
         if (visible.badges_count && hasSubject) tasks.push(json(questUrl, `/api/v1/profiles/${encodeURIComponent(user.subject_id)}/badges`, selfToken('openvibe.quest', ['quest.badge.read'])).then(value => {
@@ -56,9 +60,9 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
         if (visible.streak && hasSubject) tasks.push(json(questUrl, `/api/v1/profiles/${encodeURIComponent(user.subject_id)}/streak`, selfToken('openvibe.quest', ['quest.badge.read'])).then(value => {
             if (Number.isSafeInteger(value.streak) && value.streak >= 0) out.streak = value.streak;
         }).catch(() => {}));
-        if (visible.live || visible.channel_url) tasks.push(json(liveUrl, `/api/streams/channel/${encodeURIComponent(user.username)}/live`).then(value => {
-            if (!value.channel || String(value.channel.username).toLowerCase() !== user.username.toLowerCase() || !Array.isArray(value.streams)) return;
-            const url = `https://openvibe.live/@${encodeURIComponent(value.channel.username)}`;
+        if (hasSubject && (visible.live || visible.channel_url)) tasks.push(json(liveUrl, `/api/streams/channel/by-subject/${user.subject_id}?vodLimit=1&clipLimit=1`).then(value => {
+            if (!value.channel || (value.channel.subject_id || value.channel.subject) !== user.subject_id || !Array.isArray(value.streams)) return;
+            const url = `https://openvibe.live/u/${user.subject_id}`;
             if (visible.channel_url) out.channel_url = url;
             if (visible.live) out.live = { now: value.streams.length > 0, ...(value.streams.length ? { site: 'live', url } : {}) };
         }).catch(() => {}));
@@ -76,11 +80,13 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
         const found = await profiles.find(username);
         if (!found) return null;
         if (found.moved) return { moved: found.moved };
-        const user = found.user;
+        return readUser(found.user);
+    }
+    async function readUser(user) {
         // Recheck privacy and account eligibility on every read, including cache hits. A privacy change
         // changes the key immediately; an in-flight old build cannot overwrite the new policy's value.
         const rules = await policy(user);
-        const key = JSON.stringify([user.id, user.subject_id, user.username, user.display_name, rules]);
+        const key = JSON.stringify([user.id, user.subject_id, user.identity_version, user.username, user.display_name, rules]);
         const hit = cache.get(key);
         if (hit && now() - hit.at < TTL_MS) return hit.value;
         if (pending.has(key)) return pending.get(key);
@@ -98,52 +104,55 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
     // Computed per request with the viewer's token — never cached, never stored. Without a
     // viewer (or for the viewer's own card) the card keeps only Profile/Channel.
     const staffCan = (viewer, capability) => !!(viewer && viewer.staff && staff.can(viewer.staff, capability));
-    async function actionsFor(viewer, target, card, username) {
-        const acts = [{ id: 'profile', label: 'Profile', href: card.profile_url }];
+    async function actionsFor(viewer, card) {
+        // Only a public subject may appear in a link or action payload. Never let a delayed click
+        // bind to a new owner of an old handle; omit subject actions for private/legacy profiles.
+        const subject = card.subject;
+        const acts = [{ id: 'profile', label: 'Profile', href: subject ? `https://openvibe.network/u/${subject}` : card.profile_url }];
         if (card.channel_url) acts.push({ id: 'channel', label: 'Channel', href: card.channel_url });
-        if (!viewer || !target || viewer.subject === target.subject_id) return acts;
+        if (!subject || !viewer?.subject || viewer.subject === subject) return acts;
         const blocks = require('../identity/blocks');
         const reports = require('../identity/user-reports');
         const [iBlocked, blockedMe] = await Promise.all([
-            blocks.isBlocked(db, viewer.subject, target.subject_id),
-            blocks.isBlocked(db, target.subject_id, viewer.subject),
+            blocks.isBlocked(db, viewer.subject, subject),
+            blocks.isBlocked(db, subject, viewer.subject),
         ]);
-        const report = { id: 'report', label: 'Report', method: 'POST', path: '/api/v1/me/reports', body: { target: username, reason: 'other', detail: '' }, state: { reported: await reports.hasOpen(db, viewer.subject, target.subject_id).catch(() => false) } };
+        const report = { id: 'report', label: 'Report', method: 'POST', path: '/api/v1/me/reports', body: { target: subject, reason: 'other', detail: '' }, state: { reported: await reports.hasOpen(db, viewer.subject, subject).catch(() => false) } };
         if (blockedMe && !iBlocked) return [...acts,
-            { id: 'block', label: 'Block', method: 'PUT', path: `/api/v1/me/blocks/${encodeURIComponent(username)}`, state: { blocked: false } },
+            { id: 'block', label: 'Block', method: 'PUT', path: `/api/v1/me/blocks/${subject}`, state: { blocked: false } },
             report];
         if (iBlocked) return [...acts,
-            { id: 'unblock', label: 'Unblock', method: 'DELETE', path: `/api/v1/me/blocks/${encodeURIComponent(username)}`, state: { blocked: true } },
+            { id: 'unblock', label: 'Unblock', method: 'DELETE', path: `/api/v1/me/blocks/${subject}`, state: { blocked: true } },
             report];
         const follows = require('../identity/follows');
         const mutes = require('../identity/mutes');
         const friends = require('../identity/friends');
         const [following, muted, friendship] = await Promise.all([
-            follows.status(db, 'channel', target.subject_id, viewer.subject).then((s) => !!s.following).catch(() => false),
-            mutes.isMuted(db, viewer.subject, target.subject_id).catch(() => false),
-            friends.stateOf(db, viewer.subject, target.subject_id).catch(() => 'none'),
+            follows.status(db, 'channel', subject, viewer.subject).then((s) => !!s.following).catch(() => false),
+            mutes.isMuted(db, viewer.subject, subject).catch(() => false),
+            friends.stateOf(db, viewer.subject, subject).catch(() => 'none'),
         ]);
         const out = [...acts,
             { id: 'message', label: 'Message', href: 'https://openvibe.chat/messages' },
             following
-                ? { id: 'unfollow', label: 'Unfollow', method: 'DELETE', path: `/api/v1/me/follows/channel/${encodeURIComponent(username)}`, state: { following: true } }
-                : { id: 'follow', label: 'Follow', method: 'PUT', path: `/api/v1/me/follows/channel/${encodeURIComponent(username)}`, state: { following: false } },
+                ? { id: 'unfollow', label: 'Unfollow', method: 'DELETE', path: `/api/v1/me/follows/channel/${subject}`, state: { following: true } }
+                : { id: 'follow', label: 'Follow', method: 'PUT', path: `/api/v1/me/follows/channel/${subject}`, state: { following: false } },
         ];
-        if (friendship === 'friends') out.push({ id: 'unfriend', label: 'Unfriend', method: 'DELETE', path: `/api/v1/me/friends/${encodeURIComponent(username)}`, state: { friendship } });
-        else if (friendship === 'pending') out.push({ id: 'cancel-request', label: 'Requested', method: 'DELETE', path: `/api/v1/me/friends/${encodeURIComponent(username)}`, state: { friendship } });
-        else out.push({ id: 'add-friend', label: friendship === 'requested' ? 'Accept' : 'Add friend', method: 'PUT', path: `/api/v1/me/friends/${encodeURIComponent(username)}`, state: { friendship } });
-        out.push({ id: 'tip', label: 'Tip', href: `https://openvibe.tips/${encodeURIComponent(username)}` });
+        if (friendship === 'friends') out.push({ id: 'unfriend', label: 'Unfriend', method: 'DELETE', path: `/api/v1/me/friends/${subject}`, state: { friendship } });
+        else if (friendship === 'pending') out.push({ id: 'cancel-request', label: 'Requested', method: 'DELETE', path: `/api/v1/me/friends/${subject}`, state: { friendship } });
+        else out.push({ id: 'add-friend', label: friendship === 'requested' ? 'Accept' : 'Add friend', method: 'PUT', path: `/api/v1/me/friends/${subject}`, state: { friendship } });
+        out.push({ id: 'tip', label: 'Tip', href: `https://openvibe.tips/u/${subject}` });
         if (card.live && card.live.now === true && card.live.url) out.push({ id: 'watch', label: 'Watch together', href: card.live.url });
         out.push(muted
-            ? { id: 'unmute', label: 'Unmute', method: 'DELETE', path: `/api/v1/me/mutes/${encodeURIComponent(username)}`, state: { muted: true } }
-            : { id: 'mute', label: 'Mute', method: 'PUT', path: `/api/v1/me/mutes/${encodeURIComponent(username)}`, state: { muted: false } });
-        out.push({ id: 'block', label: 'Block', method: 'PUT', path: `/api/v1/me/blocks/${encodeURIComponent(username)}`, state: { blocked: false } });
+            ? { id: 'unmute', label: 'Unmute', method: 'DELETE', path: `/api/v1/me/mutes/${subject}`, state: { muted: true } }
+            : { id: 'mute', label: 'Mute', method: 'PUT', path: `/api/v1/me/mutes/${subject}`, state: { muted: false } });
+        out.push({ id: 'block', label: 'Block', method: 'PUT', path: `/api/v1/me/blocks/${subject}`, state: { blocked: false } });
         out.push(report);
         // Staff tools by capability (the role map lives in Contracts' staff-roles, not in this
         // read): moderators with the moderation log can jump to the queue that names this person.
         if (staffCan(viewer, 'staff.moderation.logs')) {
             out.push({ id: 'staff-review', label: 'Review queue', href: 'https://openvibe.network/admin/review' });
-            out.push({ id: 'staff-reports', label: 'User reports', href: `https://openvibe.network/api/v1/staff/user-reports?target=${encodeURIComponent(target.subject_id)}&status=open` });
+            out.push({ id: 'staff-reports', label: 'User reports', href: `https://openvibe.network/api/v1/staff/user-reports?target=${encodeURIComponent(subject)}&status=open` });
         }
         return out;
     }
@@ -151,18 +160,15 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
     const api = handle(async (req, res) => {
         res.set('Cache-Control', 'no-store'); // Never let a browser/CDN outlive a privacy change.
         if (!await enabled()) return res.status(503).json({ error: 'user_card.disabled' });
-        const value = await read(req.params.username);
-        if (!value) return res.status(404).json({ error: 'user_card.not_found' });
-        if (value.moved) return res.redirect(307, `/api/v1/people/${encodeURIComponent(value.moved)}/card`);
-        let viewer = null, target = null;
-        if (typeof identify === 'function') {
-            viewer = await identify(req).catch(() => null);
-            if (viewer && viewer.subject) {
-                const found = await profiles.find(req.params.username).catch(() => null);
-                target = found && !found.moved ? found.user : null;
-            }
-        }
-        return res.json({ ...value, actions: await actionsFor(viewer, target, value, req.params.username) });
+        // Bind rendering and actions to the same server-side snapshot.
+        const found = await profiles.find(req.params.username);
+        if (!found) return res.status(404).json({ error: 'user_card.not_found' });
+        if (found.moved) return res.redirect(307, `/api/v1/people/${encodeURIComponent(found.moved)}/card`);
+        const [value, viewer] = await Promise.all([
+            readUser(found.user),
+            typeof identify === 'function' ? Promise.resolve().then(() => identify(req)).catch(() => null) : null,
+        ]);
+        return res.json({ ...value, actions: await actionsFor(viewer, value) });
     });
     function settings(requireAuth) {
         const router = express.Router();

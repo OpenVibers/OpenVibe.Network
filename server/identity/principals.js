@@ -51,6 +51,11 @@ const DEFAULT_GRANTS = [
     ['locker', 'identity.subject.resolve', SELF_AUDIENCE, []],
     ['locker', 'network.notifications.push', SELF_AUDIENCE, ['locker']],
     ['locker', 'events.subscription.manage', 'openvibe.events', []],
+    // The agent task bridge (agent plan section 19, 12-17): the dot works OpenVibe.Events' queue (service-token
+    // mode; its OAuth mode is the scoped dot client above), and Network's own principal enqueues tasks for it.
+    // Seeded once the pinned contracts know the capabilities (Contracts registers events.agents.*).
+    ...(capabilities.get('events.agents.work') ? [['dot', 'events.agents.work', 'openvibe.events', []]] : []),
+    ...(capabilities.get('events.agents.enqueue') ? [['network', 'events.agents.enqueue', 'openvibe.events', []]] : []),
     ['locker', 'events.event.publish', 'openvibe.events', []],
     ['locker', 'network.account.export.contribute', SELF_AUDIENCE, []],
     ['locker', 'network.account.deletion.confirm', SELF_AUDIENCE, []],
@@ -624,6 +629,7 @@ const DEFAULT_GRANTS = [
     // Plan §AD.10 step 2: OpenVibe.Git sends the folder of each push to the published branch to the owner's Space site
     // through Space's git deploy door, as that owner (X-OV-Subject); it lands as the site's preview.
     ['git', 'space.deploy.create', 'openvibe.space', []],
+    ['git', 'identity.subject.resolve', SELF_AUDIENCE, []], // Resolve the stable subject for Git repository creation.
     // PowerChat (12-11): publishes its static previews to Space as itself (a maintainer of its projects there).
     ...['space.deploy.create', 'space.site.manage', 'space.site.config', 'space.domain.manage'].map((cap) => ['powerchat', cap, 'openvibe.space', []]),
     // Plan T16/T17 (contracts 0.162.0): a person's OpenVibe.Actor agent routes coding work to OpenVibe.Codes, which runs
@@ -897,9 +903,8 @@ const DEFAULT_GRANTS = [
     ['meme', 'search.document.write', 'openvibe.search', []],
     ['meme', 'events.subscription.manage', 'openvibe.events', []],
     ['meme', 'ai.run.create', 'openvibe.ai', ['ai.generate']],
-    // OpenVibe.Vision (contracts 0.235.0): model calls through AI's OpenAI-compatible endpoint (workflow ai.complete),
-    // its account-event subscriptions, and the export/deletion pair above. It has no public records, so no Search grant.
-    ['vision', 'ai.run.create', 'openvibe.ai', ['ai.complete']],
+    // Vision's ordinary model calls keep ai.complete. Private local CLIP has its own narrow scope, not ai.embed or ai.*.
+    ['vision', 'ai.run.create', 'openvibe.ai', ['ai.complete', 'ai.embed.clip']],
     // Mail's opt-in Inbox AI runs only ai.complete through OpenVibe.AI, attributed to the mailbox owner.
     ['mail', 'ai.run.create', 'openvibe.ai', ['ai.complete']],
     ['mail', 'ai.run.read', 'openvibe.ai', ['ai.complete']],
@@ -972,6 +977,7 @@ const DEFAULT_GRANTS = [
     // OpenVibe Connect (contracts 0.279.0, Website Connect v0): its account-event subscriptions at boot. It publishes
     // nothing yet; export and deletion are above.
     ['connect', 'events.subscription.manage', 'openvibe.events', []],
+    ['connect', 'identity.subject.resolve', SELF_AUDIENCE, []], // Bind named share invitations to immutable subjects.
     // Hooks that wait for your computer (CON-15, contracts 0.282.0): Connect publishes connect.hook.received, a
     // pointer to a webhook it keeps, and consumes it through its own subscription (retried up to seven days).
     ['connect', 'events.event.publish', 'openvibe.events', []],
@@ -1193,6 +1199,8 @@ const CHANGED_DEFAULT_NAMESPACES = [
     ['media-hub', 'ai.run.create', 'openvibe.ai', ['media.analyze'], ['media.analyze', 'pics.describe_image']],
     // Search's embedder runs AI workflow ai.embed (contracts 0.234.0; POST /api/v1/embed for hybrid ranking).
     ['search', 'ai.run.create', 'openvibe.ai', ['research.*'], ['research.*', 'ai.embed']],
+    // Move only the previous default; an operator's custom or revoked grant is not replaced or re-enabled.
+    ['vision', 'ai.run.create', 'openvibe.ai', ['ai.complete'], ['ai.complete', 'ai.embed.clip']],
     // Plan L9 (2026-11-06): Host's Media rows move from the old host/host.* list to the host namespace alone, and
     // Blog's Media read reaches Host's tenant too, so the patch notes can read the shots Host captured.
     ['host', 'media.object.upload', 'openvibe.media', ['host', 'host.*'], ['host']],

@@ -122,6 +122,10 @@ const MY = 'openvibe.my';
         assert.strictEqual(r.status, 200);
         assert.ok(r.body.includes('network home'), 'the Network apex is untouched');
 
+        r = await get('/account/username', 'openvibe.network', ['ov_token=already']);
+        assert.strictEqual(r.status, 200, 'reauth can return to the username editor on the issuer origin');
+        assert.strictEqual(r.headers['cache-control'], 'no-store');
+        assert.ok(r.body.includes('id="username-form"') && !r.body.includes('id="pf-display-name"'));
         r = await get('/security?x=1', 'www.openvibe.my');
         assert.strictEqual(r.status, 301);
         assert.strictEqual(r.headers.location, 'https://openvibe.my/security?x=1', 'www 301s to the apex, path and query kept');

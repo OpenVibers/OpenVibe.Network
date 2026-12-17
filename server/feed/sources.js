@@ -90,18 +90,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return await res.text();
     }
 
-    /** A Live channel's person: the one Network account with that username, cached. */
-    async function personOf(handle) {
-        const key = clean(handle, 64).toLowerCase();
-        if (!key) return null;
-        const hit = await db.prepare('SELECT subject_id FROM feed_channel_people WHERE handle = ?').get(key);
-        if (hit) return hit.subject_id;
-        const rows = await db.prepare('SELECT subject_id FROM users WHERE lower(username) = ? AND subject_id IS NOT NULL AND COALESCE(is_test, 0) = 0 LIMIT 2').all(key);
-        const one = rows.length === 1 ? subject(rows[0].subject_id) : null;
-        if (one) await db.prepare('INSERT INTO feed_channel_people (handle, subject_id) VALUES (?, ?) ON CONFLICT (handle) DO UPDATE SET subject_id = excluded.subject_id, updated_at = now()').run(key, one);
-        return one;
-    }
-
+    // Only stable subjects supplied by the publisher or an already-bound stream id are evidence
+    // of creation. Never reconstruct historical authors from a handle or feed_channel_people.
     async function upsert(it) { return await store.upsertItem(db, it); }
 
     // ── Community ─────────────────────────────────────────────
@@ -341,7 +331,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 if (!title) continue;
                 seen.add(id);
                 const prior = await db.prepare("SELECT actor_subject FROM feed_items WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").get(id);
-                const who = (prior && prior.actor_subject) || await personOf(s.user && s.user.username);
+                const who = subject(s.user?.subject_id) || subject(s.creator_subject_id) || subject(prior?.actor_subject);
                 const r = await upsert({ source_service: 'live', source_type: 'episode', source_id: id, kind: 'rundown',
                     title: `Rundown: ${title}`, url: `${pub('live', 'https://openvibe.live')}/rundown/e/${id}`, site: 'live', site_name: 'Live',
                     actor_subject: who, origin: who ? 'user' : 'system', label: who ? null : 'System',
@@ -389,7 +379,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const liveBase = pub('live', 'https://openvibe.live');
         for (const { s, id, channel, started } of airing) {
             const name = clean(s.display_name || channel, 80);
-            const who = await personOf(channel);
+            const who = subject(s.creator_subject_id);
             const slot = clean(s.managed_stream_slug, 64) || (Number.isSafeInteger(Number(s.managed_stream_id)) && Number(s.managed_stream_id) > 0 ? String(Number(s.managed_stream_id)) : '');
             const several = onAir.get(channel.toLowerCase()).length > 1;
             const url = `${liveBase}/@${encodeURIComponent(channel)}${several && /^[A-Za-z0-9_.-]{1,64}$/.test(slot) ? `/${encodeURIComponent(slot)}` : ''}`;
@@ -444,11 +434,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 if (type === 'recording' && current.some((started) => Number.isFinite(started) && Math.abs(Date.parse(at) - started) <= 10 * MINUTE)) continue;
                 seen.add(`${type}:${id}`);
                 if (!oldest[type] || at < oldest[type]) oldest[type] = at;
+                const who = subject(type === 'recording' ? v.creator_subject_id : v.channel_subject_id);
                 let prior = null;
-                if (type === 'recording' && channel) {
+                if (type === 'recording' && channel && who) {
                     const candidates = await db.prepare(`SELECT actor_subject, source_id FROM feed_items WHERE source_service = 'live' AND source_type = 'stream'
-                        AND lower(url) = lower(?) AND occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC LIMIT 20`)
-                        .all(`${pub('live', 'https://openvibe.live')}/@${encodeURIComponent(channel)}`, new Date(Date.parse(at) - 60 * MINUTE).toISOString(), new Date(Date.parse(at) + 60 * MINUTE).toISOString());
+                        AND actor_subject = ? AND occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC LIMIT 20`)
+                        .all(who, new Date(Date.parse(at) - 60 * MINUTE).toISOString(), new Date(Date.parse(at) + 60 * MINUTE).toISOString());
                     prior = candidates.find((row) => !liveIds.has(String(row.source_id))) || null;
                 }
                 const r = await upsert({ source_service: 'live', source_type: type, source_id: id, kind: type === 'recording' ? 'video' : 'clip',
@@ -457,7 +448,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     // The video that plays as the card scrolls into view (ov-home.js watchPreview; register #691): a clip's
                     // own video, a recording's six-second preview from Media (Live #1007), none until there is one.
                     preview_url: https(v.preview_url),
-                    actor_subject: (prior && prior.actor_subject) || await personOf(channel), actor_name: clean(v.channel && v.channel.display_name, 80),
+                    actor_subject: who, actor_name: clean(v.channel && v.channel.display_name, 80),
                     origin: 'user', occurred_at: at, text: clean(v.excerpt, 280),
                     media_length: Number(v.duration_seconds) > 0 ? Number(v.duration_seconds) : null,
                     counts: Number(v.view_count) > 0 ? { views: Number(v.view_count) } : {} });

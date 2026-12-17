@@ -15,12 +15,13 @@ const { createServiceProxies } = require('../server/admin/service-proxies');
     await new Promise(r => upstream.listen(0, '127.0.0.1', r));
     const app = express(); app.use(express.json());
     app.locals.config = { baseUrl: 'https://openvibe.network' }; app.locals.privateKey = 'fixture';
-    const requireAuth = (req, res, next) => { if (!req.headers['x-test-user']) return res.sendStatus(401); req.user = { id: 'test', username: req.headers['x-test-user'], role: 'admin' }; req.token = 'original-fixture'; next(); };
+    const requireAuth = (req, res, next) => { if (!req.headers['x-test-user']) return res.sendStatus(401); req.user = { id: 'test', subject_id: req.headers['x-test-user'], role: 'admin' }; req.token = 'original-fixture'; next(); };
     app.use('/api/admin', createServiceProxies({ requireAuth, signToken: () => 'reminted-fixture', services: { tools: { internalUrl: `http://127.0.0.1:${upstream.address().port}` } } }));
     const server = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
     const base = `http://127.0.0.1:${server.address().port}/api/admin/tools-workers`;
     const id = 'wrk_' + '1'.repeat(24);
-    const owner = process.env.OWNER_USERNAME || 'alex';
+    const owner = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
+    process.env.OWNER_SUBJECT = owner;
     async function call(p, method = 'GET', who = owner, origin = 'https://openvibe.network') {
         return fetch(base + p, { method, headers: { 'x-test-user': who, origin, 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify({ draining: true }) });
     }

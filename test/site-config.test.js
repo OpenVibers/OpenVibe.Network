@@ -14,7 +14,7 @@ const http = require('http');
 const express = require('express');
 const { getDb } = require('../server/db/database');
 for (const n of ['RESEND_API_KEY', 'RESEND_WEBHOOK_SECRET', 'DISCORD_BOT_TOKEN', 'DISCORD_OAUTH_CLIENT_SECRET', 'VAPID_PRIVATE_KEY', 'VAPID_PUBLIC_KEY']) delete process.env[n];
-process.env.OWNER_USERNAME = 'owner';
+process.env.OWNER_SUBJECT = 'usr_01KKT9AC60KM7CRTB3WN1Z8P56';
 const quiet = async (fn) => { const l = console.log, w = console.warn; console.log = () => {}; console.warn = () => {}; try { return await fn(); } finally { console.log = l; console.warn = w; } };
 
 (async () => {

@@ -1,7 +1,7 @@
 'use strict';
 // GET /api/frame/people/subjects?usernames= (12-16, the owner: "users are still missing their hats/equips/name effects …
 // applies to user's names everywhere across all sites"): openvibe-shared items.js asks here for the subject of a name a
-// page knows only by its username, then dresses it. Public and cached; unknown, banned, deleted, merged and anonymous
+// page knows only by its username, then dresses it. Public and not cached; unknown, banned, deleted, merged and anonymous
 // people are left out; names are matched without case; 1 to 100.
 //   node --import ./test/helpers/pg-preload.mjs test/frame-people-subjects.test.js
 const assert = require('assert');
@@ -30,7 +30,7 @@ const { createFrameService } = require('../server/frame/service');
         let r = await fetch(`${base}?usernames=alex,Maticus,nobody,banned_one,anon_one`);
         assert.strictEqual(r.status, 200);
         assert.strictEqual(r.headers.get('access-control-allow-origin'), '*', 'every site may ask');
-        assert.match(r.headers.get('cache-control'), /public, max-age=300/);
+        assert.match(r.headers.get('cache-control'), /no-store/);
         const d = await r.json();
         assert.deepStrictEqual(d.subjects, { alex: sub(71), maticus: sub(72) }, 'case aside; unknown, banned and anonymous left out');
         r = await fetch(`${base}?usernames=`);
@@ -40,7 +40,7 @@ const { createFrameService } = require('../server/frame/service');
         const many = Array.from({ length: 150 }, (_, i) => `u${i}`).join(',');
         r = await fetch(`${base}?usernames=${many}`);
         assert.strictEqual(r.status, 200, 'more than 100: the first 100 are read');
-        console.log('frame-people-subjects: usernames to subjects for the names everywhere, public, cached, people only');
+        console.log('frame-people-subjects: usernames to subjects for the names everywhere, public, not cached, people only');
     } finally { server.close(); }
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
