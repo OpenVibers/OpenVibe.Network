@@ -2,25 +2,32 @@
 const assert = require('node:assert/strict');
 const { local } = require('./read-only');
 
-const projection = row => ({ ...row, subject: { type: 'user', id: row.subject } });
+const projection = row => ({ ...row, network_user_id: row.network_id, subject: { type: 'user', id: row.subject } });
 
 // Replay actual Network projections at the HTTP/SDK seams. In outage mode both
 // directions are unavailable; the services still have their own pre-reuse state.
-function directory(fallback) {
-    let people = [], offline = false;
+function directory(fallback, old) {
+    let people = [], offline = false, link;
     const batch = ids => ({ results: Object.fromEntries(ids.map(id => {
         const row = people.find(p => p.subject === id);
         return [id, row ? projection(row) : null];
     })) });
     return {
-        set(rows) { people = Object.values(rows); },
+        set(rows, resolved) { people = Object.values(rows); link = resolved; },
         stop() { offline = true; },
         shareNetwork: { async json({ json }) {
             if (offline) throw Error('authority offline');
             return batch(json.subject_ids);
         } },
         async fetchImpl(url, init) {
-            const path = new URL(url).pathname;
+            const { pathname: path, searchParams } = new URL(url);
+            if (path === '/internal/identity/resolve' && old) {
+                if (offline) return new Response(null, { status: 503 });
+                assert.equal(searchParams.get('legacy_username'), old);
+                assert.equal(init.redirect, 'error');
+                assert.match(new Headers(init.headers).get('authorization'), /^Bearer .+/);
+                return link ? Response.json(link) : new Response(null, { status: 404 });
+            }
             if (path === '/internal/identity/resolve-batch') {
                 return offline ? new Response(null, { status: 503 }) : Response.json(batch(JSON.parse(init.body).subject_ids));
             }
@@ -36,9 +43,9 @@ function directory(fallback) {
     };
 }
 
-async function Tips(load, { before, held, after }) {
+async function Tips(load, { before, held, after, legacy }) {
     const { boot } = load('./test/helpers/app');
-    const network = directory(fetch);
+    const network = directory(fetch, before.a.username);
     const opts = { env: { TIPS_NETWORK_USERNAMES: 'on' }, appOpts: { fetchImpl: network.fetchImpl, liveNow: { list: async () => [] } } };
     const t = await boot(opts);
     try {
@@ -46,14 +53,24 @@ async function Tips(load, { before, held, after }) {
         const profile = (app, ref) => app.call('GET', '/api/v1/profiles/' + ref, { token: null });
         const payment = user => t.call('POST', '/api/v1/checkout', { user, key: 'proof-payment-replay-1',
             body: { creator: { type: 'user', id: before.a.subject }, amount: 15 } });
-        network.set(before);
+        network.set(before, legacy.before);
         await enable(before.a);
         t.billing.fund(before.b.subject, 10000);
-        const url = t.base + '/@' + before.a.username;
+        const handle = '/@' + before.a.username, pinned = '/u/' + before.a.subject;
         const headers = { Cookie: 'ov_token=' + t.network.signUser(before.b) };
-        const page = await fetch(url, { headers, redirect: 'manual' });
-        assert.equal(page.status, 200);
-        const html = await page.text();
+        const page = async (app, path, status) => {
+            const r = await fetch(app.base + path, { headers, redirect: 'manual' });
+            assert.equal(r.status, status);
+            assert.match(r.headers.get('cache-control'), /no-store/);
+            assert.equal(r.headers.get('location'), status === 302 ? pinned : null);
+            return r.text();
+        };
+        await page(t, handle, 302);
+        network.set(before, { ...legacy.before, legacy_link: undefined });
+        await page(t, handle, 503); // N-1 response without affirmative proof
+        network.set(before, legacy.before);
+        const html = await page(t, pinned, 200);
+        assert.ok(html.includes('action="' + pinned + '/tip"'));
         const form = new URLSearchParams({ kind: 'tip', amount: '100' });
         for (const key of ['csrf', 'idem', 'creator_subject']) {
             const value = html.match(new RegExp('name="' + key + '" value="([^"]+)"'))?.[1];
@@ -63,18 +80,19 @@ async function Tips(load, { before, held, after }) {
         assert.equal(form.get('creator_subject'), before.a.subject);
         const paid = await payment(before.b);
         assert.equal(paid.status, 201);
-        network.set(held);
+        network.set(held, legacy.held);
         assert.equal((await profile(t, before.a.username)).status, 404);
         await enable(held.a);
-        network.set(after);
+        await page(t, handle, 302);
+        network.set(after, legacy.after);
         await enable(after.b);
         assert.equal((await profile(t, before.a.username)).json.profile.creator.id, after.b.subject);
         assert.equal((await profile(t, before.a.subject)).json.profile.handle, after.a.username);
-        const link = await fetch(t.base + '/u/' + before.a.subject, { redirect: 'manual' });
-        assert.equal(link.status, 302);
-        assert.equal(link.headers.get('location'), '/@' + after.a.username);
-        assert.match(link.headers.get('cache-control'), /no-store/);
-        const stale = await fetch(url + '/tip', { method: 'POST', headers, body: form, redirect: 'manual' });
+        await page(t, handle, 404);
+        const current = await page(t, pinned, 200);
+        assert.ok(current.includes('action="' + pinned + '/tip"'));
+        assert.ok(current.includes('name="creator_subject" value="' + after.a.subject + '"'));
+        const stale = await fetch(t.base + handle + '/tip', { method: 'POST', headers, body: form, redirect: 'manual' });
         assert.equal(stale.status, 409);
         const replay = await payment(after.b);
         assert.equal(replay.json.interaction.id, paid.json.interaction.id);
@@ -83,10 +101,16 @@ async function Tips(load, { before, held, after }) {
         assert.equal(stored.supporter_subject, after.b.subject);
         await local('Tips', t.db, { before, after }, { interaction: stored.id, transaction: stored.billing_txn_id });
         assert.deepEqual(t.billing.transfers().map(x => x.body.to.id), [after.a.subject]);
+        const rollback = await boot({ ...opts, env: { TIPS_NETWORK_USERNAMES: 'off' }, db: t.db, share: t });
+        try {
+            await page(rollback, handle, 404);
+            assert.ok((await page(rollback, pinned, 200)).includes('action="' + pinned + '/tip"'));
+        } finally { await rollback.close(); }
         network.stop();
         const cold = await boot({ ...opts, db: t.db, share: t });
         try {
             for (const ref of [before.a.username, before.a.subject]) assert.equal((await profile(cold, ref)).status, 503);
+            for (const path of [handle, pinned]) await page(cold, path, 503);
             assert.equal(t.billing.transfers().length, 1);
         } finally { await cold.close(); }
     } finally { await t.close(); }

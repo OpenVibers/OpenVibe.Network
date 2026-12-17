@@ -12,12 +12,17 @@ const { run, validate } = require('../scripts/username-proof/read-only');
     const root = path.resolve(__dirname, '..');
     const load = createRequire(path.join(root, 'package.json'));
     const db = globalThis.__ovNetworkTestDb;
-    const { before, held, after } = await require('../scripts/username-proof/network')(load);
+    const { before, held, after, legacy } = await require('../scripts/username-proof/network')(load);
     assert.equal(before.a.subject, after.a.subject);
     assert.equal(held.a.username, after.a.username);
     assert.equal(before.a.username, after.b.username);
-    assert.equal(walletResult({ saved: 'A', refreshed: 'A' }), 'PASS');
-    for (const out of [undefined, {}, { saved: 'B', refreshed: 'A' }, { saved: 'A', refreshed: 'B' }, { saved: 'A' }]) {
+    assert.equal(legacy.before.subject_id, before.a.subject);
+    assert.equal(legacy.held.renamed, true);
+    assert.equal(legacy.after, null);
+    const ok = { saved: 'A', refreshed: 'A', immutable: true, legacy: 'gone' };
+    assert.equal(walletResult(ok), 'PASS');
+    for (const out of [undefined, {}, { ...ok, saved: 'B' }, { ...ok, refreshed: 'B' }, { saved: 'A' },
+        { saved: 'A', refreshed: 'A' }, { ...ok, immutable: false }, { ...ok, legacy: 'B' }, { ...ok, legacy: undefined }]) {
         assert.match(walletResult(out), /^HOLD/);
     }
 
@@ -56,6 +61,16 @@ const { run, validate } = require('../scripts/username-proof/read-only');
     assert.equal(await run(f, connect, write), true);
     assert.equal(count, 12);
     assert.equal(new Set(closed).size, count);
+    await db.exec('DELETE FROM username_legacy_coverage');
+    count = 0;
+    assert.equal(await run(f, connect, write), false);
+    assert.equal(count, 1, 'unknown baseline blocks the read-only check at Network');
+    await db.exec('INSERT INTO username_legacy_coverage VALUES (true)');
+    await db.prepare("DELETE FROM username_legacy_links WHERE name_hash = sha256(convert_to(?, 'UTF8'))").run(f.old);
+    count = 0;
+    assert.equal(await run(f, connect, write), false);
+    assert.equal(count, 1, 'missing marker is not proof of reuse protection');
+    await db.prepare("INSERT INTO username_legacy_links VALUES (sha256(convert_to(?, 'UTF8')), false)").run(f.old);
     // A genuine account, an incorrect mapping or a lost test-account marker stops
     // all further evidence collection. Nothing is fetched by a bare handle.
     count = 0;

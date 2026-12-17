@@ -10,7 +10,7 @@ Check the migration ledger on each existing database:
 
 ```sql
 SELECT id, name, phase FROM ov_migrations
-WHERE id IN ('0095','0096','0097','0098','0099','0100') ORDER BY id;
+WHERE id IN ('0095','0096','0097','0098','0099','0100','0101') ORDER BY id;
 ```
 
 1. Finish the preceding release through 0095 first. The SDK may hold 0092 for
@@ -47,6 +47,9 @@ WHERE id IN ('0095','0096','0097','0098','0099','0100') ORDER BY id;
    readable by the affected person in their account data download, even after
    dismissal, but cannot be restored as a separate display name. Include it
    in retention and erasure procedures.
+6. 0101 adds the private continuity guard for saved recipient links. The migration
+   does **not** certify historical coverage. Keep reuse on hold and follow the
+   [reconciliation and release gate](../username-proof.md) before rollout.
 
 If a later rollout is stopped, disable mutations, retain the guarded schema
 and use compatible readers. A point-in-time restore needs explicit approval

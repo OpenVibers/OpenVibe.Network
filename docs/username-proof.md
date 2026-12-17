@@ -1,8 +1,40 @@
 # Username reuse release gate
 
 Keep the rollout switches off. This gate is independent of `npm run username:preflight`:
-preflight checks whether 0097 can run; this checks identity after 0096–0099.
+preflight checks whether 0097 can run; this checks identity after 0096–0101.
 It never enables a deployment, changes a service configuration or authorizes release.
+
+## Legacy links and deployment order
+
+1. Apply Network first, including [migration 0101](../migrations/0101_username_legacy_links.sql).
+   The additive trigger follows the registry even for older writers. It records one
+   continuity bit per canonical-name fingerprint, not a sequence of owners. Treat
+   these deterministic hashes as private, not anonymous. Both sides of surviving
+   history can disqualify a claim. Changing owners, unlinking or deleting a claim
+   permanently disqualifies the spelling. Recovery by the same owner during a
+   continuous hold does not. Neither restart nor erasing account history resets it.
+2. **HOLD without reconciled coverage.** The migration leaves
+   `username_legacy_coverage` empty. No online reader, deploy step or proof command
+   certifies a real installation. An empty history or passing preflight cannot
+   exclude pre-registry hard deletes, erasure, imports or gaps in an old backup.
+   Have the data owner compare an isolated restore with authorized issuer records
+   spanning every previously issued handle. A reviewed reconciliation must mark
+   all ambiguous spellings discontinuous (including those currently vacant) before
+   attesting complete coverage. Never turn a negative marker positive. If evidence
+   is incomplete, **leave the attestation absent**. Even otherwise safe bare links
+   then look missing; direct subject links and new name searches are unaffected.
+3. For old bare URLs, use the existing `identity.subject.resolve` service grant and
+   `GET /internal/identity/resolve?legacy_username=<bare-name>`. Only a no-store 200
+   with `{network_id, subject_id, current, renamed, legacy_link: true}` is positive.
+   Revalidate the exact subject on landing. Unknown, ambiguous, expired, suppressed
+   and retired names all get the same 404. An unavailable authority, older server,
+   absent marker or inconsistent projection is never a reason to retry the public
+   name lookup or consult a stale cache. Do not use this call to grant privileges.
+4. Verify Live's subject landing and guarded historical route, then Billing's saved
+   hrefs and the equivalent Tips and VIP pages. Include rollout-off and N−1 reader
+   tests in consumer reviews. VIP's suite is separate, not one of the twelve probes.
+   Invalidate old edge redirects and verify cache bypass before considering reuse.
+   Keep guarded readers in place on rollback. A local GO is not a release decision.
 
 ## 1. Disposable rehearsal
 
@@ -34,22 +66,22 @@ or owner would invalidate the negative control. There are only two rotating acco
 
 | Check | Required observation |
 | --- | --- |
-| Network | Warm and fresh profile handlers resolve each subject to its own profile. Expiry invalidates A's prior identity version. |
+| Network | Unknown coverage denies a saved bare URL. Only on the synthetic, fully known timeline, verify A before and during the hold, then vacancy and denial on reuse. Warm and fresh subject reads remain correct. Expiry invalidates A's prior identity version. |
 | Chat | Existing room and DM mentions link to A. B cannot read the DM or inherit A's timeout. A fresh mention names B. Cold directory loss creates no mention, DM or action. |
 | Cam, Connect | A's viewer and named share grants still work for A only. A metadata edit and cold policy reload cannot rebind. Unverified new names grant nothing. |
 | Git | Private repo URL, namespace and Git refs stay A's. B's private repo gets a separate namespace. A missing owner or offline resolver refuses creation/resolution. |
 | Run, Codes, Actor | A alone retains checks administration, session access and pending decisions. Requests are refused by A, never approved or executed. No real device or secret. |
-| Tips | The pre-rename form conflicts; retry of an existing subject checkout has one simulated transfer to A. A cold app with unavailable Network cannot resolve a creator. |
+| Tips | Old pages redirect to A by subject until expiry, then refuse reuse. The direct form targets A. Stale handle checkout conflicts; retry of the same subject payment has one simulated transfer to A. Cold outage denies creator pages. |
 | Billing | The ledger and refreshed movement stay with A. Wrong or missing projections give a neutral label and no link. |
-| Live | A's linked channel and pinned action survive reuse; a delayed projection and directory loss fail closed. |
-| Billing → Live | Recheck the **captured pre-rename wallet href**, not just the refreshed href. Replay only the path through Live's local channel guard. Both must still identify A. |
+| Live | A and B each retain their subject route. Stale pinned landing, missing marker, delayed projection and loss of authority fail closed. |
+| Billing → Live | Replay the exact pre-rename and refreshed wallet hrefs through Live's local guard. Both must be the same `https://openvibe.live/u/<A>` and land on A. The old `/@name` URL must become a no-store 404 with no redirect. |
 | Report | Published work, revenue and the durable stream link remain A's; B does not inherit the snapshot. No fallback on outage. |
 
-A newly typed bare handle is expected to name B. A link previously issued for A
+A fresh lookup for a new action is expected to name B. A link previously issued for A
 that now opens B is a **release blocker**, even if the original transaction is intact.
 Use a stable subject or immutable profile identifier for those links; omit links if
 the record has no verified binding. A saved URL containing only a handle has no
-historical subject to infer. Review legacy links separately before enabling reuse.
+historical subject to infer. It cannot safely double as a fresh search after reuse.
 
 Any failed assertion, missing consumer, dirty candidate, timeout, absent completion
 receipt or changed link owner exits nonzero. The replays use real service code with
@@ -72,7 +104,8 @@ SERVICE is NETWORK, LIVE, CHAT, CONNECT, CAM, GIT, RUN, CODES, ACTOR, TIPS, BILL
 REPORT. Never put connection strings or tokens in the manifest or command line.
 There is no fallback to application credentials. All checks use parameterized SELECTs
 in read-only repeatable-read transactions, one service at a time. Network must verify
-both test markers, the two ordered rename records and the two active registry bindings
+both test markers, the two ordered rename records, the two active registry bindings,
+verified coverage, a continuous new name and a discontinuous reused name
 before any consumer is read. Only match/hold results are printed.
 
 Supply a private JSON object on stdin. All values are strings. Use exactly these fields:

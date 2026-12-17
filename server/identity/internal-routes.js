@@ -6,12 +6,14 @@
  *   GET  /internal/identity/resolve?subject_id=usr_...
  *   GET  /internal/identity/resolve?system=live&type=user&id=123
  *   GET  /internal/identity/resolve?username=alex      (a person's current name, any case: an owner adding @alex)
+ *   GET  /internal/identity/resolve?legacy_username=alex (a previously issued bare link only; never combine selectors)
  *   …&trust=1                                          adds privacy-limited account or guest `trust` signals
  *   POST /internal/identity/legacy-map   { entries: [{ network_user_id | subject_id, source_system, source_type, source_id, verified? }] }
  */
 const express = require('express');
 const { http } = require('openvibe-contracts');
 const subjects = require('./subjects');
+const { resolveLegacyLink } = require('./usernames');
 const { trustSignals } = require('./trust');
 
 const router = express.Router();
@@ -21,6 +23,20 @@ const MAX_ENTRIES = 1000;
 router.get('/resolve', async (req, res) => {
     const db = req.app.locals.db;
     const q = req.query;
+    if (Object.hasOwn(q, 'legacy_username')) {
+        res.set('Cache-Control', 'no-store');
+        if (Object.keys(q).length !== 1 || typeof q.legacy_username !== 'string') {
+            return http.sendProblem(res, 400, 'identity.bad_request', { detail: 'pass only one legacy_username', ctx: req.ov });
+        }
+        try {
+            const link = await resolveLegacyLink(db, q.legacy_username);
+            if (link) return res.json(link);
+            return http.sendProblem(res, 404, 'identity.subject_not_found', { detail: 'no subject for that id', ctx: req.ov });
+        } catch {
+            // Old schema or unavailable authority: never retry as a fresh username.
+            return http.sendProblem(res, 503, 'identity.unavailable', { detail: 'identity unavailable', ctx: req.ov });
+        }
+    }
     if (!q.subject_id && !(q.system && q.id) && !q.username) {
         return http.sendProblem(res, 400, 'identity.bad_request', { detail: 'pass subject_id, username, or system + id (+ type, default user)', ctx: req.ov });
     }

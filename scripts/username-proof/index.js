@@ -16,7 +16,7 @@ const cases = {
     Run: 'checks admin, session ownership and pending Companion decision',
     Codes: 'pending conductor approval and owner inbox',
     Actor: 'pending task approval',
-    Tips: 'stale checkout, pinned retry, cold authority outage',
+    Tips: 'pinned form, retired bare link, stale checkout, pinned retry, cold authority outage',
     Billing: 'ledger recipient and attribution, missing/mismatched directory',
     Live: 'channel ownership, pinned links, outage and delayed projections',
     Report: 'published attribution, subject reads and outage',
@@ -55,7 +55,8 @@ function run(name, root, trace) {
 }
 
 function walletResult(out) {
-    if (out?.saved === 'A' && out.refreshed === 'A') return 'PASS';
+    if (out?.saved === 'A' && out.refreshed === 'A' && out.immutable === true && out.legacy === 'gone') return 'PASS';
+    if (out?.legacy === 'B') return 'HOLD: legacy wallet link now points to B';
     if (out?.saved === 'B') return 'HOLD: saved wallet link now points to B';
     if (out?.refreshed === 'B') return 'HOLD: refreshed wallet link points to B';
     return 'HOLD: wallet owner unverified';
@@ -75,7 +76,8 @@ function local(root) {
             if (name === 'Live') {
                 const status = walletResult(out);
                 if (status !== 'PASS') failed = true;
-                console.log('Billing → Live:', status, '| saved:', out?.saved || '?', '| refreshed:', out?.refreshed || '?');
+                console.log('Billing → Live:', status, '| saved:', out?.saved || '?', '| refreshed:', out?.refreshed || '?',
+                    '| subject URL:', out?.immutable === true, '| legacy:', out?.legacy || '?');
             }
         } catch (e) {
             failed = true;
@@ -83,7 +85,7 @@ function local(root) {
         }
     }
     if (failed || !trace) process.exitCode = 1;
-    console.log(failed ? 'HOLD' : 'LOCAL ONLY', 'Production, real event delivery and edge caches not exercised. No release authorization.');
+    console.log(failed || !trace ? 'HOLD' : 'GO (LOCAL ONLY)', 'Production, historical reconciliation, real delivery and edge caches not exercised. No release authorization.');
 }
 
 if (require.main === module) {

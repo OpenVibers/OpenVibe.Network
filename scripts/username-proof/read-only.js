@@ -26,6 +26,9 @@ function validate(f) {
 const bindings = {
     Network: f => [`SELECT 1 FROM users a JOIN username_registry ra ON ra.user_id = a.id AND ra.state = 'active'
         JOIN users b ON b.subject_id = $2 JOIN username_registry rb ON rb.user_id = b.id AND rb.state = 'active'
+        JOIN username_legacy_coverage c ON c.reconciled
+        JOIN username_legacy_links la ON la.name_hash = sha256(convert_to(ra.canonical, 'UTF8')) AND la.continuous
+        JOIN username_legacy_links lb ON lb.name_hash = sha256(convert_to(rb.canonical, 'UTF8')) AND NOT lb.continuous
         WHERE a.subject_id = $1 AND a.is_test = 1 AND b.is_test = 1 AND a.id <> b.id
           AND lower(a.username) = $4 AND ra.canonical = $4 AND lower(b.username) = $3 AND rb.canonical = $3
           AND EXISTS (SELECT 1 FROM username_history ha JOIN username_history hb ON hb.id > ha.id

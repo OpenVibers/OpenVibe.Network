@@ -21,6 +21,12 @@ module.exports = async function network(load) {
     const snapshot = async () => ({ a: await account(a), b: await account(b) });
     const before = await snapshot(), old = before.a.username;
     assert.notEqual(before.a.subject, before.b.subject);
+    // A fresh disposable database is the one place we know the complete
+    // lifecycle of both accounts. Unknown history must start neutral.
+    assert.equal(await u.resolveLegacyLink(db, old), null);
+    await db.exec('INSERT INTO username_legacy_coverage VALUES (true)');
+    const legacy = { before: await u.resolveLegacyLink(db, old) };
+    assert.deepEqual(legacy.before, { network_id: a.id, subject_id: a.subject_id, current: old, renamed: false, legacy_link: true });
     // Only this function call gets the candidate policy; the running service and environment remain dark.
     const p = { ...u.policy({}), enabled: true };
     const request = (user, name) => ({
@@ -47,6 +53,8 @@ module.exports = async function network(load) {
     assert.equal(held.a.username, 'proofchanged');
     assert.equal((await u.lookup(db, old)).renamed, true);
     assert.equal((await u.lookup(db, old)).subject_id, a.subject_id);
+    legacy.held = await u.resolveLegacyLink(db, old);
+    assert.deepEqual(legacy.held, { ...legacy.before, current: held.a.username, renamed: true });
     assert.equal(await subjects.resolveUsername(db, old), null);
     await assert.rejects(u.change(db, b.id, request(b, 'ProofFirst')), { code: 'username.unavailable' });
     await hit(warm, before.a, held.a.username);
@@ -55,6 +63,7 @@ module.exports = async function network(load) {
         WHERE canonical = ? AND state = 'reserved' AND user_id = ? AND expires_at IS NOT NULL`).run(old, a.id);
     assert.equal(expired.changes, 1);
     assert.equal(await u.lookup(db, old), null);
+    assert.equal(await u.resolveLegacyLink(db, old), null);
     await u.change(db, b.id, request(b, 'ProofFirst'));
     assert.equal((await u.maintenance(db, p)).sent, 1);
     const after = await snapshot();
@@ -62,10 +71,13 @@ module.exports = async function network(load) {
     assert.equal(after.a.username, held.a.username);
     assert.ok(after.a.identity_version > held.a.identity_version);
     assert.equal((await subjects.resolveUsername(db, old)).subject.id, b.subject_id);
+    legacy.after = await u.resolveLegacyLink(db, old);
+    assert.equal(legacy.after, null, 'a saved bare link may never select B');
+    assert.equal((await u.resolveLegacyLink(db, after.a.username)).subject_id, a.subject_id);
     for (const svc of [warm, profiles()]) {
         await hit(svc, before.a, after.a.username);
         await hit(svc, before.b, old);
     }
     await local('Network', db, { before, after });
-    return { before, held, after };
+    return { before, held, after, legacy };
 };
