@@ -29,7 +29,8 @@ function metadata(config) {
         jwks_uri: `${base}/api/.well-known/jwks`,
         // openid adds an id_token to the code grant; profile and theme are the first-party scopes.
         // Developer apps (app_<ULID>) ask for capability ids instead (docs/developer-projects.md).
-        scopes_supported: ['openid', 'profile', 'email', 'theme'],
+        // agents.tasks (agent plan section 19): the ChatGPT dot's scoped public client, for OpenVibe.Events' bridge.
+        scopes_supported: ['openid', 'profile', 'email', 'theme', 'agents.tasks'],
         response_types_supported: ['code'],
         response_modes_supported: ['query'],
         grant_types_supported: ['authorization_code', 'refresh_token', 'client_credentials', 'urn:ietf:params:oauth:grant-type:jwt-bearer'],

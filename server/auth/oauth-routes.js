@@ -660,7 +660,11 @@ async function issueTokenPair(db, config, req, user, client, family = {}, scope 
     const accessToken = jwt.sign(claims, privateKey, {
         algorithm,
         issuer: publicClient && !sessionClient ? dock.dockIssuer(config) : config.jwt.issuer,
-        audience: publicClient && !sessionClient ? [...dock.AUDIENCES] : ['openvibe.live', 'openvibe.tools', 'openvibe.games', 'openvibe.media', 'openvibe.network'],
+        // The dot's scoped token additionally names openvibe.events as its resource (agent plan section 19);
+        // Events' bridge accepts it only with the agents.tasks scope this client is limited to.
+        audience: publicClient && !sessionClient
+            ? (client.client_id === 'dot' ? [...dock.AUDIENCES, 'openvibe.events'] : [...dock.AUDIENCES])
+            : ['openvibe.live', 'openvibe.tools', 'openvibe.games', 'openvibe.media', 'openvibe.network'],
         expiresIn: publicClient ? ttl : config.jwt.accessTokenExpiry,
     });
 
