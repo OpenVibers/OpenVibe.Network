@@ -15,6 +15,36 @@ function startUsernameEditor(user) {
     const retry = el('retry'), reauth = el('reauth'), recover = el('recover');
     const review = el('review'), confirm = el('confirm'), cancel = el('cancel');
     const status = el('status');
+    const notice = el('migration-notice'), noticeCopy = el('migration-copy');
+    const noticeDismiss = el('migration-dismiss'), noticeStatus = el('migration-status');
+    let noticeAcknowledged = false;
+
+    function paintAccountNotice(next) {
+        if (!notice || !sameAccount() || next.subject_id !== user.subject_id) return;
+        const previous = next.account_notice?.previous_display_name;
+        notice.hidden = noticeAcknowledged || typeof previous !== 'string';
+        noticeCopy.textContent = notice.hidden ? '' : 'Your previous display name was “' + previous + '”.';
+    }
+
+    if (noticeDismiss) noticeDismiss.onclick = async () => {
+        if (!sameAccount()) return changedAccount();
+        noticeDismiss.disabled = true;
+        noticeStatus.textContent = '';
+        try {
+            const result = await apiFetch(endpoint + '/notice/dismiss', {
+                method: 'POST', body: JSON.stringify({ subject_id: user.subject_id }),
+            });
+            if (!sameAccount()) return changedAccount();
+            if (!result.ok || result.subject_id !== user.subject_id) throw new Error('Unexpected account notice response');
+            noticeAcknowledged = true;
+            notice.hidden = true;
+            noticeCopy.textContent = '';
+            input.focus();
+        } catch {
+            if (!sameAccount()) return changedAccount();
+            noticeStatus.textContent = 'Could not dismiss this notice. Try again.';
+        } finally { noticeDismiss.disabled = false; }
+    };
     // A sequence guards against late responses, including edits A → B → A.
     let sequence = 0, debounce, boundary, state, clock, plan, pending;
     let writing = false, shouldFocus = focusUsernameEditor;
@@ -37,6 +67,10 @@ function startUsernameEditor(user) {
         clearTimeout(debounce);
         clearTimeout(boundary);
         state = plan = pending = null;
+        if (notice) {
+            notice.hidden = true;
+            noticeCopy.textContent = noticeStatus.textContent = '';
+        }
         input.value = '';
         el('reservations').replaceChildren();
         for (const node of [recover, el('review-title'), el('url'), el('terms')]) node.textContent = '';
@@ -145,6 +179,7 @@ function startUsernameEditor(user) {
             const next = await apiFetch(endpoint);
             if (ticket !== sequence) return;
             paint(next);
+            paintAccountNotice(next);
             if (draft && sameAccount()) { input.value = draft; propose(); }
         } catch (err) {
             if (ticket !== sequence) return;

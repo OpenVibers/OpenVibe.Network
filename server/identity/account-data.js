@@ -218,6 +218,7 @@ async function networkPart(db, userId) {
         ? await db.prepare('SELECT subject, state, updated_at FROM dock_states WHERE subject = ?').all(u.subject_id) : []);
     // The consent registry (L24): every choice and every change, the person's own rows (revoked ones included).
     add('consents.json', await require('../consent').exportOf(db, u.subject_id));
+    add('username_legacy_display.json', (await rowsOf(db, 'username_legacy_display', 'user_id = ?', [u.id])).rows);
     add('username_history.json', (await rowsOf(db, 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
     await byUser('profile_changes.json', 'user_profile_changes');
     await byUser('sign_in_log.json', 'ip_log');

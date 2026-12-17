@@ -31,6 +31,7 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
     const add = (name, role) => db.prepare(`INSERT INTO users(username, display_name, password_hash, subject_id, role)
         VALUES (?, ?, 'x', ?, ?) RETURNING id, subject_id, username, display_name, role`).get(name.toLowerCase(), name, newUserSubjectId(), role);
     const member = await add('EditorTest', 'user');
+    await db.prepare('INSERT INTO username_legacy_display (user_id, legacy_value) VALUES (?, ?)').run(member.id, 'Old Label <strong>fixture</strong>');
     const admin = await add('StaffEditorTest', 'admin');
     const app = express();
     app.locals.db = db;
@@ -64,7 +65,7 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
         if (req.path === '/availability') {
             checks.push(req.query.username);
             if (checks.length === 1) { late = () => res.json({ available: false, kind: 'rename' }); return; }
-        } else if (req.method === 'POST') {
+        } else if (req.method === 'POST' && req.path !== '/notice/dismiss') {
             writes.push({ path: req.path, ...req.body });
             if (reject) return res.status(503).json({ error: 'Check again' });
         }
@@ -77,7 +78,7 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
     const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
     const base = 'http://127.0.0.1:' + server.address().port;
     app.locals.config = { jwt: { issuer: base } };
-    const browser = await h.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-username-')) });
+    const browser = await h.launch({ args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'], tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ov-username-')) });
     let page;
     try {
         page = await h.openPage(browser, await browser.newContext(), { width: 360, height: 760 });
@@ -93,6 +94,13 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
         await page.goto(base + '/account/username#username', { maxMs: 8000 });
         await check("document.activeElement.id === 'username-input'");
         await check("document.getElementById('username-submit').disabled");
+        await check("!document.getElementById('username-migration-notice').hidden");
+        await check("document.getElementById('username-migration-copy').textContent.includes('<strong>fixture</strong>')");
+        assert.equal(await evaluate("document.getElementById('username-migration-copy').childElementCount"), 0);
+        await click('username-migration-dismiss');
+        await check("document.getElementById('username-migration-notice').hidden");
+        await page.goto(base + '/account/username#username', { maxMs: 8000 });
+        await check("document.activeElement.id === 'username-input' && document.getElementById('username-migration-notice').hidden");
         await edit('Kevin');
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-invalid')"), 'true');
         await edit('EditorTest ');

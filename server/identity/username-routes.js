@@ -47,11 +47,20 @@ function personal(requireAuth) {
     r.use(requireAuth, guard);
     r.get('/', route(async (req, db) => {
         await ensureUserSubject(db, req.user);
-        return names.status(db, req.user.id);
+        const current = await names.status(db, req.user.id);
+        const legacy = await db.prepare('SELECT legacy_value FROM username_legacy_display WHERE user_id = ? AND acknowledged_at IS NULL').get(req.user.id);
+        return legacy ? { ...current, account_notice: { previous_display_name: legacy.legacy_value } } : current;
     }));
     r.get('/availability', limit(p.availability_per_minute * 2), limit(p.availability_per_minute, true),
         route((req, db) => names.availability(db, req.user, req.query.username)));
     r.use(limit(p.writes_per_minute * 2), limit(p.writes_per_minute, true));
+    r.post('/notice/dismiss', route(async (req, db) => {
+        if (!req.user.subject_id || req.body.subject_id !== req.user.subject_id) {
+            names.fail(409, 'account_mismatch', 'Your signed-in account changed.');
+        }
+        await db.prepare('UPDATE username_legacy_display SET acknowledged_at = ov_now() WHERE user_id = ? AND acknowledged_at IS NULL').run(req.user.id);
+        return { ok: true, subject_id: req.user.subject_id };
+    }));
     r.post('/', route((req, db) => names.change(db, req.user.id, options(req, 'self'))));
     r.post('/recover', route((req, db) => names.change(db, req.user.id, options(req, 'recover'))));
     return r;

@@ -205,6 +205,13 @@
         </div>
         <section class="card" id="username" aria-labelledby="username-title" hidden>
             <h3 id="username-title"><span class="icon" aria-hidden="true">@</span> Username</h3>
+            <aside id="username-migration-notice" role="note" aria-labelledby="username-migration-title" hidden>
+                <h4 id="username-migration-title">Your display name changed</h4>
+                <p id="username-migration-copy"></p>
+                <p>OpenVibe now uses your username as your display name so people see the same name across sites. You can change the capitalization, but you can’t restore a separate display name. Your old text is in your account data download if you want to keep a copy.</p>
+                <button type="button" class="btn btn-outline" id="username-migration-dismiss">Dismiss notice</button>
+                <p id="username-migration-status" role="status"></p>
+            </aside>
             <p id="username-current"></p>
             <p id="username-eligibility"></p>
             <form id="username-form" hidden novalidate>

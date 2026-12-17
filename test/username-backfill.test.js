@@ -5,11 +5,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { createTestDb } = require('openvibe-sdk/testing');
 const { createDb } = require('openvibe-sdk/db');
 const { MIGRATIONS, migrateNetwork } = require('../server/db/database');
 const { newUserSubjectId } = require('../server/identity/subjects');
 const names = require('../server/identity/usernames');
+const { preflight } = require('../scripts/username-preflight');
 const DAY = 86400000;
 const quiet = { log() {}, warn() {}, error() {} };
 
@@ -39,9 +41,15 @@ const quiet = { log() {}, warn() {}, error() {} };
         (user_id, old_username, new_username, changed_at) VALUES (?, ?, ?, ?) RETURNING id`).pluck().get(person.id, old, person.username, at);
     const claim = name => db.prepare('SELECT user_id, state, expires_at FROM username_registry WHERE canonical = ?').get(name);
 
+    const checkCli = () => spawnSync(process.execPath, [path.join(__dirname, '../scripts/username-preflight.js')], {
+        env: { ...process.env, DATABASE_DIRECT_URL: fixture.directUrl }, encoding: 'utf8',
+    });
+
     try {
+        assert.equal(await preflight(db), 'empty');
         await owner.migrate({ dir: staged, log: quiet });
         await assert.rejects(migrate, /migration 0097 is required \(held: 0092\)/);
+        await assert.rejects(preflight(db), /preceding Network release through 0095/);
         assert.equal(await versions(), '0091', 'an old contract is never bypassed by boot');
         // Model an installation past the old contract window, in this disposable database only.
         copyThrough('0095');
@@ -65,14 +73,24 @@ const quiet = { log() {}, warn() {}, error() {} };
 
         // 0096 succeeded but 0097 could not. The pre-existing promise still binds
         // N-1 account inserts, and no partially selected account or backfill survives.
+        await assert.rejects(preflight(db), /legacy handle outside the common grammar/);
+        if (fixture.directUrl) {
+            const result = checkCli();
+            assert.equal(result.status, 1, result.stderr || result.stdout);
+            assert.match(result.stderr, /legacy handle outside the common grammar/);
+            assert.doesNotMatch(result.stderr, /legacy\.old|CurrentOne|An unrelated label/);
+        }
+        assert.equal(await versions(), '0095', 'the preflight does not advance the migration');
         await assert.rejects(migrate, /legacy handle outside the common grammar/);
         // Only a known historic merge is exempt; never infer or merge on the user's behalf.
         await db.prepare('UPDATE users SET merged_into = ? WHERE id = ?').run(current.id, merged.id);
+        await assert.rejects(preflight(db), /undated username history/);
         await assert.rejects(migrate, /undated username history/);
         assert.equal(await versions(), '0096');
         await db.prepare('DELETE FROM username_history WHERE id = ?').run(missingDate);
         await assert.rejects(add('ORIGINAL'), { code: '23505' });
         const concurrent = await add('OtherSignup');
+        await assert.rejects(preflight(db), /conflicting legacy username holds/);
         await assert.rejects(migrate, /conflicting legacy username holds/);
         assert.equal(await versions(), '0096');
         assert.equal(await claim('original'), undefined);
@@ -81,10 +99,20 @@ const quiet = { log() {}, warn() {}, error() {} };
         assert.equal(await db.prepare('SELECT count(*) FROM username_legacy_display').pluck().get(), 0);
         await db.prepare('DELETE FROM username_history WHERE id = ?').run(conflict);
         const activeConflict = await hold(current, 'SECONDONE', date(10));
+        await assert.rejects(preflight(db), /conflicting legacy username holds/);
         await assert.rejects(migrate, /conflicting legacy username holds/);
         await db.prepare('DELETE FROM username_history WHERE id = ?').run(activeConflict);
 
+        assert.equal(await preflight(db), 'ready');
+        assert.equal(await versions(), '0096');
+        assert.equal(await claim('currentone'), undefined, 'a successful preflight must not backfill claims');
         const applied = await migrate();
+        assert.equal(await preflight(db), 'already-applied');
+        if (fixture.directUrl) {
+            const result = checkCli();
+            assert.equal(result.status, 0, result.stderr || result.stdout);
+            assert.match(result.stdout, /0097 already applied/);
+        }
         assert.equal(applied.applied[0].id, '0097');
         assert.deepEqual((await migrate()).applied, [], 'a restart does not extend claims or recreate migration events');
         assert.deepEqual(await claim('original'), { user_id: current.id, state: 'reserved', expires_at: now + 45 * DAY });

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+require('./notification-stubs.js');
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MIGRATIONS = path.join(root, 'migrations');
 const store = process.env.NETWORK_TEST_STORE || 'pglite';

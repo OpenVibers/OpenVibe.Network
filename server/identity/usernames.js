@@ -439,5 +439,5 @@ async function maintenance(db, p = defaults) {
     return { expired: expired.changes, receipts: receipts.changes, sent };
 }
 
-module.exports = { maintenance, restrict, policy, publicFields, NAME_RE, canonical, validation, problemWith, status, availability, historyOf,
+module.exports = { fail, maintenance, restrict, policy, publicFields, NAME_RE, canonical, validation, problemWith, status, availability, historyOf,
     lookup, renamedTo, inspect, change, retire, handleError, UsernameError, auditReason };
