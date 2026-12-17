@@ -37,7 +37,7 @@
                 <button type="button" class="ovk-icon-btn" data-close aria-label="Close" title="Close">×</button>
             </div>
             <div class="ovk-sheet-body">
-                <p class="w-sheet-lede">For tips, cheers and fun stuff. Bought in whole Vibes, never earned.</p>
+                <p class="w-sheet-lede">For AI, tips, cheers, memberships and apps. Bought in whole Vibes, never earned.</p>
                 <div class="w-tabs" role="tablist" aria-label="How to add Vibes">
                     <button type="button" role="tab" class="w-tab" id="w-tab-card" aria-selected="true" aria-controls="w-panel-card" tabindex="0">With a card</button>
                     <button type="button" role="tab" class="w-tab" id="w-tab-balance" aria-selected="false" aria-controls="w-panel-balance" tabindex="-1">With your Balance</button>
