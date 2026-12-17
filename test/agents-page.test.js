@@ -88,5 +88,17 @@ const fakeFetch = async (url, init) => {
     await assert.rejects(blocked('https://localhost/.well-known/agent.json', { timeoutMs: 80 }), /public host|EGRESS/i);
     const stalled = page.createGuardedTransport({ lookup: () => {} });
     await assert.rejects(stalled('https://example.com/.well-known/agent.json', { timeoutMs: 40 }), (e) => e.code === 'ETIMEDOUT');
+    const { EventEmitter } = require('events');
+    let respondRedirect;
+    const redirectTransport = page.createGuardedTransport({ request: (_u, _o, cb) => {
+        respondRedirect = cb;
+        const fakeReq = new EventEmitter(); fakeReq.write = () => {}; fakeReq.end = () => {}; fakeReq.destroy = () => {};
+        return fakeReq;
+    } });
+    const redirected = redirectTransport('https://example.com/.well-known/agent.json', { timeoutMs: 1000 });
+    let destroyed = false;
+    respondRedirect({ statusCode: 302, destroy: () => { destroyed = true; }, on: () => {} });
+    await assert.rejects(redirected, /redirect refused/);
+    assert.strictEqual(destroyed, true, 'a refused redirect must destroy the response instead of draining it');
     console.log('agents page: grouped sites, plain down rows, hourly cache, recipes and MCP tools');
 })().catch((e) => { console.error(e); process.exit(1); });

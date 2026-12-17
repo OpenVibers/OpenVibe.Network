@@ -51,7 +51,7 @@ function mcpUrl(mcp) {
     } catch { return ''; }
 }
 
-function createGuardedTransport({ lookup = safeLookup } = {}) {
+function createGuardedTransport({ lookup = safeLookup, request = https.request } = {}) {
     return function guarded(url, { method = 'GET', headers = {}, body, timeoutMs = 3000 } = {}) {
         return new Promise((resolve, reject) => {
             let u;
@@ -65,8 +65,8 @@ function createGuardedTransport({ lookup = safeLookup } = {}) {
                 if (timer) clearTimeout(timer);
                 if (err) reject(err); else resolve(value);
             };
-            const req = https.request(u, { method, headers, lookup, agent: false }, (res) => {
-                if (res.statusCode >= 300 && res.statusCode < 400) { res.resume(); return done(new Error('redirect refused')); }
+            const req = request(u, { method, headers, lookup, agent: false }, (res) => {
+                if (res.statusCode >= 300 && res.statusCode < 400) { res.destroy(); return done(new Error('redirect refused')); }
                 const chunks = []; let size = 0;
                 res.on('data', (chunk) => {
                     size += chunk.length;
