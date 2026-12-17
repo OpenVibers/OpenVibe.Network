@@ -138,7 +138,7 @@ const { signToken } = require('../server/auth/routes');
     await new Promise(res => server.listen(0, '127.0.0.1', res));
     const base = `http://127.0.0.1:${server.address().port}/internal/identity`;
     const call = (p, opts = {}) => fetch(base + p, { ...opts, headers: { authorization: `Bearer ${LIVE_TOKEN}`, 'content-type': 'application/json', ...(opts.headers || {}) } })
-        .then(async x => ({ status: x.status, type: x.headers.get('content-type'), body: await x.json() }));
+        .then(async x => ({ status: x.status, type: x.headers.get('content-type'), cache: x.headers.get('cache-control'), body: await x.json() }));
 
     let h = await call('/resolve?system=live&id=77');
     assert.strictEqual(h.status, 200);
@@ -150,6 +150,34 @@ const { signToken } = require('../server/auth/routes');
     assert.strictEqual(h.body.code, 'identity.subject_not_found');
     h = await call('/resolve');
     assert.strictEqual(h.status, 400);
+    const old = '/resolve?legacy_username=AlEx';
+    assert.strictEqual((await fetch(base + old)).status, 401);
+    h = await call(old);
+    assert.strictEqual(h.status, 200, 'the default dark release keeps intact links available before attestation');
+    assert.strictEqual(h.cache, 'no-store');
+    assert.deepStrictEqual(h.body, { network_id: 1, subject_id: before, current: 'alex', renamed: false, legacy_link: true });
+    await db.exec('INSERT INTO username_legacy_coverage VALUES (true)'); // isolated, known fixture
+    h = await call(old);
+    assert.strictEqual(h.status, 200);
+    assert.strictEqual(h.cache, 'no-store');
+    assert.deepStrictEqual(h.body, { network_id: 1, subject_id: before, current: 'alex', renamed: false, legacy_link: true });
+    for (const extra of ['&username=beth', '&subject_id=' + before, '&legacy_username=alex', '&trust=1']) {
+        assert.strictEqual((await call(old + extra)).status, 400);
+    }
+    await db.exec("UPDATE username_legacy_links SET continuous = false WHERE name_hash = sha256(convert_to('alex', 'UTF8'))");
+    h = await call(old);
+    assert.strictEqual(h.status, 404);
+    assert.strictEqual(h.cache, 'no-store');
+    assert.strictEqual(h.body.code, 'identity.subject_not_found');
+    assert.ok(!JSON.stringify(h.body).includes(before));
+    assert.strictEqual((await call('/resolve?username=alex')).body.subject.id, before, 'ordinary lookup unchanged');
+    app.locals.db = { prepare() { throw Error('unavailable private schema'); } };
+    try {
+        h = await call(old);
+        assert.strictEqual(h.status, 503);
+        assert.strictEqual(h.cache, 'no-store');
+        assert.ok(!JSON.stringify(h.body).includes('private schema'));
+    } finally { app.locals.db = db; }
     h = await call('/resolve-batch', { method: 'POST', body: JSON.stringify({ system: 'live', type: 'user', ids: ['77', '321', '404404'] }) });
     assert.strictEqual(h.status, 200);
     assert.strictEqual(h.body.results['77'].subject.id, before);

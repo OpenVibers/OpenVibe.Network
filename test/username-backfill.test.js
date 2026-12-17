@@ -90,6 +90,9 @@ const quiet = { log() {}, warn() {}, error() {} };
         await db.prepare('DELETE FROM username_history WHERE id = ?').run(missingDate);
         await assert.rejects(add('ORIGINAL'), { code: '23505' });
         const concurrent = await add('OtherSignup');
+        await hold(current, 'OtherSignup', date(182)); // prior claimant, now outside the old hold
+        await db.prepare('INSERT INTO username_history (user_id, old_username, new_username, changed_at) VALUES (?, ?, ?, ?)')
+            .run(current.id, 'AncientOwner', 'SecondOne', date(186)); // only the new side disagrees
         await assert.rejects(preflight(db), /conflicting legacy username holds/);
         await assert.rejects(migrate, /conflicting legacy username holds/);
         assert.equal(await versions(), '0096');
@@ -120,6 +123,21 @@ const quiet = { log() {}, warn() {}, error() {} };
         assert.equal(await claim('expired'), undefined);
         assert.equal(await claim('deleted-legacy'), undefined);
         assert.equal((await names.lookup(db, 'ORIGINAL')).subject_id, current.subject_id);
+        const enabled = names.policy({ NETWORK_USERNAME_ENABLED: '1' });
+        assert.equal((await names.resolveLegacyLink(db, 'Original', names.policy({}))).subject_id, current.subject_id);
+        assert.equal(await names.resolveLegacyLink(db, 'OtherSignup', names.policy({})), null, 'known reuse denied while off');
+        assert.equal(await names.resolveLegacyLink(db, 'Original', enabled), null, 'history cannot certify the deleted account');
+        await db.exec('INSERT INTO username_legacy_coverage VALUES (true)'); // controlled fixture only
+        assert.deepEqual(await names.resolveLegacyLink(db, 'Original', enabled), {
+            network_id: current.id, subject_id: current.subject_id, current: 'currentone', renamed: true, legacy_link: true,
+        });
+        await db.prepare('DELETE FROM username_history WHERE user_id = ?').run(current.id);
+        assert.equal(await names.resolveLegacyLink(db, 'OtherSignup'), null);
+        assert.equal(await names.resolveLegacyLink(db, 'SecondOne'), null);
+        await add('Expired');
+        assert.equal(await names.resolveLegacyLink(db, 'Expired'), null, 'history with no registry row was not lost');
+        assert.deepEqual((await migrate()).applied, []);
+        assert.equal(await names.resolveLegacyLink(db, 'OtherSignup'), null, 'restart cannot bless ambiguous history');
         assert.equal(await names.lookup(db, 'legacy.old'), null);
         const corrected = await db.prepare('SELECT subject_id, display_name, identity_version FROM users WHERE id = ?').get(current.id);
         assert.deepEqual(corrected, { subject_id: current.subject_id, display_name: current.username, identity_version: 2 });

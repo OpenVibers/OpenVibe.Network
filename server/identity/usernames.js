@@ -3,6 +3,7 @@
 // Network is the only issuer. users.id/subject_id never change. The registry's PK
 // arbitrates registrations (including providers) and renames, not a prior availability read.
 const crypto = require('crypto');
+const { ids } = require('openvibe-contracts');
 const subjects = require('./subjects');
 const { DAY, NAME_RE, LEVELS, administrative, policy, publicPolicy, canonical, validation, protection, deadline } = require('./username-policy');
 const events = require('./username-events');
@@ -50,14 +51,21 @@ function selfMayRename(user, p) {
 
 // The public resolver is an indexed, point-in-time read. An alias never chains or appears as
 // a second login or an input to authorization. No name history is exposed.
-async function lookup(db, name, { profile = false } = {}) {
+async function lookup(db, name, { profile = false, legacyLink = false, requireCoverage = true } = {}) {
     const key = canonical(name);
     if (!key) return null;
     const extra = profile ? `, u.id, lower(u.username) AS username, u.bio, u.public_page_bio, u.public_page_links,
             u.public_page_places, u.profile_color, u.created_at, u.profile_public, u.is_test, u.card_visibility` : '';
+    // Before renames open, existing safe links must work without attestation.
+    // Never bypass the per-name guard: rolling back after reuse must not expose B.
+    const guard = legacyLink ? `
+        ${requireCoverage ? 'JOIN username_legacy_coverage c ON c.reconciled' : ''}
+        JOIN username_legacy_links l ON l.name_hash = sha256(convert_to(r.canonical, 'UTF8')) AND l.continuous
+        JOIN username_registry a ON a.user_id = u.id AND a.state = 'active' AND a.canonical = lower(u.username)
+            AND NOT r.suppress_redirect AND NOT a.suppress_redirect` : '';
     const row = await db.prepare(`SELECT lower(u.username) AS current, u.id AS network_id, u.subject_id, u.identity_version,
             coalesce(u.display_name, u.username) AS display_name, (r.state = 'reserved') AS renamed${extra}
-        FROM username_registry r JOIN users u ON u.id = r.user_id
+        FROM username_registry r JOIN users u ON u.id = r.user_id${guard}
         WHERE r.canonical = ? AND (
             (r.state = 'active' AND lower(u.username) = r.canonical) OR
             (r.state = 'reserved' AND NOT r.suppress_redirect AND (r.expires_at IS NULL OR r.expires_at > ${CLOCK_SQL})))
@@ -66,6 +74,15 @@ async function lookup(db, name, { profile = false } = {}) {
     if (!row || !row.subject_id) return null;
     row.display_name = who({ username: row.current, display_name: row.display_name });
     return row;
+}
+// Internal service-only projection. Never include the requested alias, history,
+// trust fields, private markers or previous owners in either outcome.
+async function resolveLegacyLink(db, name, p = defaults) {
+    const row = await lookup(db, name, { legacyLink: true, requireCoverage: p.enabled !== false });
+    if (!row || !Number.isSafeInteger(row.network_id) || row.network_id < 1 ||
+        !ids.isSubjectId('user', row.subject_id) || canonical(row.current) !== row.current) return null;
+    const { network_id, subject_id, current, renamed } = row;
+    return { network_id, subject_id, current, renamed, legacy_link: true };
 }
 async function renamedTo(db, name) {
     const found = await lookup(db, name);
@@ -440,4 +457,4 @@ async function maintenance(db, p = defaults) {
 }
 
 module.exports = { fail, maintenance, restrict, policy, publicFields, NAME_RE, canonical, validation, problemWith, status, availability, historyOf,
-    lookup, renamedTo, inspect, change, retire, handleError, UsernameError, auditReason };
+    lookup, resolveLegacyLink, renamedTo, inspect, change, retire, handleError, UsernameError, auditReason };

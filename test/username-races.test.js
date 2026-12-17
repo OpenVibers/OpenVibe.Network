@@ -9,6 +9,7 @@ const u = require('../server/identity/usernames');
 
 (async () => {
     const db = await getDb();
+    await db.exec('INSERT INTO username_legacy_coverage VALUES (true)'); // only this synthetic installation
     const p = u.policy({ NETWORK_USERNAME_ENABLED: '1' });
     const add = (name, role = 'user') => db.prepare(`INSERT INTO users (username, subject_id, display_name, password_hash, role)
         VALUES (?, ?, ?, 'x', ?) RETURNING *`).get(name.toLowerCase(), newUserSubjectId(), name, role);
@@ -35,6 +36,7 @@ const u = require('../server/identity/usernames');
     const winner = await race(change(a, 'RaceDest'), change(b, 'raCedEst'));
     assert.equal(await count('racedest'), 1);
     assert.equal((await u.lookup(db, 'RaceDest')).subject_id, winner.subject_id);
+    assert.equal((await u.resolveLegacyLink(db, 'RaceDest', p)).subject_id, winner.subject_id);
     const loser = a.subject_id === winner.subject_id ? b : a;
     assert.equal((await u.status(db, loser.id, { p })).can_change, true);
     assert.equal((await u.historyOf(db, loser.id)).length, 0);
@@ -80,6 +82,7 @@ const u = require('../server/identity/usernames');
     const claim = await add('SecondClaim');
     const [won] = await Promise.all([race(change(claim, 'PublicRelease'), add('publicrelease')), u.maintenance(db)]);
     assert.equal((await u.lookup(db, 'publicrelease')).subject_id, won.subject_id);
+    assert.equal(await u.resolveLegacyLink(db, 'publicrelease', p), null, 'signup, rename and sweeper race never reset the marker');
     assert.equal(await count('publicrelease'), 1);
 
     const registered = await add('NameToModerate');

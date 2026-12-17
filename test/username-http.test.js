@@ -4,11 +4,22 @@
 // resolver and admin middleware, against the same migrated database as normal boot.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { bootServer } = require('./helpers/boot-server');
 (async () => {
-    const env = { NETWORK_USERNAME_ENABLED: '1', NETWORK_USERNAME_AVAILABILITY_PER_MINUTE: '3' };
+    // The normal local-dev fallback is HS256. Use ephemeral RS256 so the real
+    // service-token guard can authenticate the same request as a deployed reader.
+    const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048,
+        privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-username-test-'));
+    const env = { NETWORK_USERNAME_ENABLED: '1', NETWORK_USERNAME_AVAILABILITY_PER_MINUTE: '3',
+        JWT_PRIVATE_KEY: path.join(dir, 'key.pem'), JWT_PUBLIC_KEY: path.join(dir, 'public.pem') };
+    fs.writeFileSync(env.JWT_PRIVATE_KEY, keys.privateKey, { mode: 0o600 });
+    fs.writeFileSync(env.JWT_PUBLIC_KEY, keys.publicKey);
     Object.assign(process.env, env);
-    const srv = await bootServer({ env });
+    const srv = await bootServer({ env }).finally(() => fs.rmSync(dir, { recursive: true, force: true }));
     const db = srv.app.locals.db;
     const auth = '/api/auth/username';
     const password = 'fixture-password';
@@ -42,6 +53,19 @@ const { bootServer } = require('./helpers/boot-server');
         assert.equal(one.data.subject_id, user.subject_id);
         assert.equal(one.data.enabled, true);
         assert.match(one.headers.get('cache-control'), /no-store/);
+        const iat = Math.floor(Date.now() / 1000);
+        const service = require('openvibe-contracts').serviceAuth.signServiceToken({
+            iss: srv.app.locals.config.jwt.issuer, sub: 'svc:live', actor_type: 'service', aud: ['openvibe.network'],
+            cap: ['identity.subject.resolve'], iat, exp: iat + 300, jti: 'tok_username_http',
+        }, srv.app.locals.privateKey);
+        const savedLink = () => call('/internal/identity/resolve?legacy_username=IdentityTrial', { token: service });
+        const uncovered = await savedLink();
+        assert.equal(uncovered.status, 404, 'renames enabled without historical coverage');
+        assert.equal(uncovered.data.code, 'identity.subject_not_found');
+        assert.equal(uncovered.headers.get('cache-control'), 'no-store');
+        await db.exec('INSERT INTO username_legacy_coverage VALUES (true)'); // disposable account fixture
+        assert.deepEqual((await savedLink()).data, { network_id: user.id, subject_id: user.subject_id,
+            current: 'identitytrial', renamed: false, legacy_link: true });
         assert.ok(!one.data.account_notice, 'new accounts have no migration notice');
         const secretLabel = 'Previous Label <private>';
         await db.prepare('INSERT INTO username_legacy_display (user_id, legacy_value) VALUES (?, ?)').run(user.id, secretLabel);
@@ -85,6 +109,8 @@ const { bootServer } = require('./helpers/boot-server');
         assert.equal((await write({ username: 'OtherName' })).data.code, 'username.key_conflict');
         const old = await call('/api/v1/users/names/IDENTITYTRIAL');
         assert.equal(old.status, 200);
+        assert.deepEqual((await savedLink()).data, { network_id: user.id, subject_id: user.subject_id,
+            current: 'trialrename', renamed: true, legacy_link: true });
         assert.deepEqual(old.data, { current: 'trialrename', display_name: 'TrialRename', network_id: user.id,
             subject_id: user.subject_id, renamed: true, identity_version: 2 });
         assert.match(old.headers.get('cache-control'), /no-store/);
@@ -140,6 +166,17 @@ const { bootServer } = require('./helpers/boot-server');
         assert.equal(held.status, 200);
         assert.equal((await call('/api/v1/users/names/IdentityTrial')).status, 404);
         assert.equal((await call('/@identitytrial')).status, 404);
+        assert.equal((await savedLink()).status, 404);
+        // Simulate expiration in this disposable fixture only. The sign-up
+        // trigger must not restore a saved link when a new account wins.
+        await db.exec("UPDATE username_registry SET expires_at = 1 WHERE canonical = 'identitytrial'");
+        const replacement = require('../server/identity/subjects').newUserSubjectId();
+        await db.prepare("INSERT INTO users (username, display_name, subject_id, password_hash) VALUES ('identitytrial', 'IdentityTrial', ?, 'x')").run(replacement);
+        assert.equal((await call('/api/v1/users/names/identitytrial')).data.subject_id, replacement);
+        const reused = await savedLink();
+        assert.equal(reused.status, 404);
+        assert.equal(reused.data.code, 'identity.subject_not_found');
+        assert.ok(!JSON.stringify(reused.data).includes(replacement));
         const final = await api(auth);
         assert.equal(final.data.username, 'reviewedname');
         assert.ok(!('history' in final.data));
