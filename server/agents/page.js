@@ -48,7 +48,7 @@ function mcpUrl(mcp) {
 }
 
 async function fetchJson(fetchImpl, url, timeoutMs, init = {}) {
-    const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetchImpl(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
     if (!res || !res.ok) throw new Error(`status ${res && res.status}`);
     return res.json();
 }
