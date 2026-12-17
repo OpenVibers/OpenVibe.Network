@@ -19,7 +19,7 @@ const cache = require('openvibe-shared/cache-policy');
  *     its apps revoked;
  *   - the person's paired node principals, revoked and announced as network.link.revoked@1.
  * The OpenCoins balance is closed with one ledger entry (account_deleted); ledger rows stay. The user row becomes
- * a tombstone (username released, email, password and profile cleared, deleted_at), as do accounts merged into it;
+ * a tombstone (username held without a public association, email, password and profile cleared, deleted_at), as do accounts merged into it;
  * the subject is never reused and resolves as deleted. Its tokens are revoked strictly, and network.account.deleted
  * is queued. Each service erases its own rows and confirms (POST /internal/account-deletions/:id/confirmations,
  * network.account-deletion-confirmation@1); staff (staff.users.manage) see what is still outstanding.
@@ -32,6 +32,7 @@ const eventRelay = require('../developer/event-relay');
 const agents = require('../developer/agents');
 const wallet = require('../coins/wallet');
 const revocation = require('../auth/revocation');
+const { protectedOwner } = require('../auth/owner-guard');
 const zip = require('../utils/zip');
 
 const EXPORT_DEADLINE_MS = 30 * 60 * 1000;
@@ -334,52 +335,93 @@ function deletionView(row) {
     return out;
 }
 
-async function scheduleDeletion(db, user, claims, confirmUsername, { now = Date.now() } = {}) {
+// All four operations (rename, schedule, cancel and erase) lock users first.
+// A request may have waited behind a rename: compare against the live row, not req.user.
+async function scheduleDeletion(db, user, claims, confirmUsername, { now } = {}) {
     await ensureSchema(db);
     assertPerson(user);
-    const open = await db.prepare("SELECT * FROM account_deletions WHERE user_id = ? AND status = 'scheduled'").get(user.id);
-    if (open) return { status: 200, body: deletionView(open) };
-    const owner = (process.env.OWNER_USERNAME || 'alex').toLowerCase();
-    if (String(user.username || '').toLowerCase() === owner) throw new AccountDataError(403, 'deletion.owner', "the owner's account cannot be deleted here");
-    const authTime = Number(claims && claims.auth_time);
-    if (!Number.isFinite(authTime) || now / 1000 - authTime > FRESH_SIGN_IN_S) {
-        throw new AccountDataError(401, 'deletion.sign_in_again', 'sign in again (within the last 10 minutes) to delete this account');
-    }
-    if (String(confirmUsername || '').trim().toLowerCase() !== String(user.username).toLowerCase()) {
-        throw new AccountDataError(400, 'deletion.confirm_username', 'type your username exactly to confirm');
-    }
-    const id = `del_${ids.ulid(now)}`;
-    await db.prepare('INSERT INTO account_deletions (id, user_id, subject, requested_at, delete_after) VALUES (?, ?, ?, ?, ?)')
-        .run(id, user.id, user.subject_id, iso(now), iso(now + GRACE_MS));
-    return { status: 201, body: deletionView(await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(id)) };
+    return db.tx(async () => {
+        const current = await db.prepare(`SELECT id, subject_id, username, role, is_anon, is_banned, deleted_at, merged_into
+            FROM users WHERE id = ? FOR UPDATE`).get(user.id);
+        assertPerson(current);
+        if (current.subject_id !== user.subject_id || current.merged_into || current.is_banned) {
+            throw new AccountDataError(403, 'deletion.unavailable', 'this account is unavailable');
+        }
+        if (protectedOwner(current)) throw new AccountDataError(403, 'deletion.owner', "the owner's account cannot be deleted here");
+        const open = await db.prepare("SELECT * FROM account_deletions WHERE user_id = ? AND status = 'scheduled'").get(current.id);
+        if (open) return { status: 200, body: deletionView(open) };
+        const at = now ?? Date.now();
+        const age = at / 1000 - Number(claims?.auth_time);
+        if (!Number.isFinite(age) || age < -5 || age > FRESH_SIGN_IN_S) {
+            throw new AccountDataError(401, 'deletion.sign_in_again', 'sign in again (within the last 10 minutes) to delete this account');
+        }
+        // Permit legacy spelling verbatim, but never fold non-ASCII lookalikes or trim a different value.
+        if (typeof confirmUsername !== 'string' || (confirmUsername !== current.username &&
+            (/[^A-Za-z0-9_]/.test(confirmUsername) || confirmUsername.toLowerCase() !== current.username.toLowerCase()))) {
+            throw new AccountDataError(400, 'deletion.confirm_username', 'type your username exactly to confirm');
+        }
+        const row = await db.prepare(`INSERT INTO account_deletions (id, user_id, subject, requested_at, delete_after)
+            VALUES (?, ?, ?, ?, ?) RETURNING *`).get('del_' + ids.ulid(at), current.id, current.subject_id, iso(at), iso(at + GRACE_MS));
+        return { status: 201, body: deletionView(row) };
+    });
 }
 
-async function cancelDeletion(db, userId, { by = 'person', now = Date.now() } = {}) {
+async function cancelDeletion(db, userId, { now, requestId, operator, reason } = {}) {
     await ensureSchema(db);
-    const row = await db.prepare("SELECT * FROM account_deletions WHERE user_id = ? AND status = 'scheduled'").get(userId);
-    if (!row) return null;
-    await db.prepare("UPDATE account_deletions SET status = 'cancelled', cancelled_at = ?, cancelled_by = ? WHERE id = ?").run(iso(now), by, row.id);
-    return deletionView(await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(row.id));
+    return db.tx(async () => {
+        const rows = await db.prepare(`SELECT id, subject_id, role, is_banned FROM users WHERE id IN (?, ?)
+            AND deleted_at IS NULL AND merged_into IS NULL AND COALESCE(is_anon, 0) = 0 ORDER BY id FOR UPDATE`)
+            .all(userId, operator?.id ?? userId);
+        if (!rows.some(row => row.id === userId && (operator || !row.is_banned))) return null;
+        if (operator) {
+            const live = rows.find(row => row.id === operator.id);
+            if (!live || live.is_banned || live.subject_id !== operator.subject_id ||
+                !staff.can(require('../auth/staff-claims').staffClaims(live), 'staff.users.manage')) {
+                throw new AccountDataError(403, 'forbidden', 'staff.users.manage required');
+            }
+            if (!requestId || typeof reason !== 'string' || reason.trim().length < 10) {
+                throw new AccountDataError(400, 'deletion.reason_required', 'a specific request and a written reason are required');
+            }
+        }
+        const by = operator ? 'staff:' + (operator.subject_id || operator.id) : 'person';
+        // A delayed staff action for a cancelled request cannot cancel a replacement.
+        const row = await db.prepare(`UPDATE account_deletions SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?
+            WHERE user_id = ? AND status = 'scheduled' ${requestId ? 'AND id = ?' : ''} RETURNING *`)
+            .get(iso(now ?? Date.now()), by, userId, ...(requestId ? [requestId] : []));
+        if (!row) return null;
+        if (operator) await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+            .run(operator.id, 'account_deletion_cancelled', JSON.stringify({ deletion_id: row.id, subject: row.subject, reason: reason.slice(0, 500) }));
+        return deletionView(row);
+    });
 }
 
-/** Erase what Network owns for one due deletion, in one transaction, and queue network.account.deleted. → counts. */
-async function erase(db, deletion, { now = Date.now() } = {}) {
+/** Erase a due account once and queue network.account.deleted. Null means the work item is obsolete or not due. */
+async function erase(db, candidate, { now = Date.now() } = {}) {
     const at = iso(now);
-    const erased = {};
-    const count = (k, n) => { if (n) erased[k] = (erased[k] || 0) + n; };
-    let consentEvents = [];
-    const run = db.txFn(async () => {
-        const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(deletion.user_id);
-        if (!user) throw new Error(`account-data: no user ${deletion.user_id}`);
+    const committed = await db.tx(async () => {
+        const erased = {};
+        const count = (k, n) => { if (n) erased[k] = (erased[k] || 0) + n; };
+        const user = await db.prepare('SELECT * FROM users WHERE id = ? FOR UPDATE').get(candidate.user_id);
+        if (!user || user.deleted_at || user.merged_into) return null;
         const subject = user.subject_id;
-        const folded = await db.prepare('SELECT id, subject_id FROM users WHERE merged_into = ?').all(user.id);
+        // The sweep result is a hint. A cancellation or competing worker may have won.
+        const deletion = await db.prepare(`SELECT * FROM account_deletions
+            WHERE id = ? AND user_id = ? AND subject = ? AND status = 'scheduled' AND delete_after <= ? FOR UPDATE`)
+            .get(candidate.id, user.id, subject, at);
+        if (!deletion) return null;
+        const folded = await db.prepare('SELECT id, subject_id, role FROM users WHERE merged_into = ? ORDER BY id FOR UPDATE').all(user.id);
+        // A pin may have changed since scheduling. Never erase a protected account, including an alias.
+        if (protectedOwner(user) || folded.some((u) => protectedOwner(u))) {
+            throw new AccountDataError(403, 'deletion.owner', "the owner's account cannot be deleted here");
+        }
         const subjects = [...new Set([subject, ...folded.map((f) => f.subject_id).filter(Boolean)])];
         const userIds = [user.id, ...folded.map((f) => f.id)];
         const inU = `(${userIds.map(() => '?').join(',')})`;
         const inS = `(${subjects.map(() => '?').join(',')})`;
         const del = async (table, where, params, key = table) => { if (await tableExists(db, table)) count(key, (await db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...params)).changes); };
 
-        for (const t of ['user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'password_reset_tokens', 'notifications',
+        for (const person of [user, ...folded]) await require('./usernames').retire(db, person, now);
+        for (const t of ['username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'password_reset_tokens', 'notifications',
             'notification_preferences', 'notification_quiet_hours', 'notification_digest_runs', 'user_preferences', 'user_effects', 'push_subscriptions', 'user_history', 'username_history', 'user_profile_changes',
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
         await del('experience_events', `user_id IN ${inU}`, userIds);
@@ -394,7 +436,7 @@ async function erase(db, deletion, { now = Date.now() } = {}) {
         await del('person_presence', `subject_id IN ${inS}`, subjects, 'presence');
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
-        consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
+        const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
         // The Dock's state (the Dock plan 2026-10-30, K-D1): the person's own row, gone with them.
         await del('dock_states', `subject IN ${inS}`, subjects, 'dock_states');
         // Group conversations (plan §AD.19): their places in groups and the runs kept for them go; what they said is
@@ -457,7 +499,7 @@ async function erase(db, deletion, { now = Date.now() } = {}) {
         // Ask 273: the "since I last looked" cursors are ephemeral UI state: gone with the account.
         await del('coin_balance_reads', `user_id IN ${inU}`, userIds, 'coin_balance_reads');
         await del('channel_points_reads', `user_id IN ${inU}`, userIds, 'channel_points_reads');
-        // The tombstones: the username is released, the rest cleared; the subject stays (never reused).
+        // The tombstones: the username is held without an account link, the rest cleared; the subject stays (never reused).
         const cols = await columnsOf(db, 'users');
         for (const id of userIds) {
             const u = await db.prepare('SELECT subject_id FROM users WHERE id = ?').get(id);
@@ -476,12 +518,13 @@ async function erase(db, deletion, { now = Date.now() } = {}) {
         const others = subjects.filter((s) => s !== subject).slice(0, 50);
         if (others.length) payload.aliases = others;
         await eventRelay.writerFor(db).enqueue(envelope('network.account.deleted', payload, subject, at));
+        return { erased, consentEvents };
     });
-    await run();
+    if (!committed) return null;
     // Never inside the transaction: a service that reads the event and asks again must see the revoked rows.
-    await require('../consent').publish(db, consentEvents);
+    await require('../consent').publish(db, committed.consentEvents);
     kick(db);
-    return erased;
+    return committed.erased;
 }
 
 /** A service confirms a deletion → network.account-data-receipt@1. */
@@ -512,7 +555,7 @@ async function sweep(db, { dir, now = Date.now(), notify } = {}) {
         out.expired++;
     }
     for (const d of await db.prepare("SELECT * FROM account_deletions WHERE status = 'scheduled' AND delete_after <= ?").all(iso(now))) {
-        try { const e = await erase(db, d, { now }); out.deleted++; console.log(`[AccountData] deleted account ${d.subject} (${d.id}): ${JSON.stringify(e)}`); }
+        try { const e = await erase(db, d, { now }); if (!e) continue; out.deleted++; console.log(`[AccountData] deleted account ${d.subject} (${d.id}): ${JSON.stringify(e)}`); }
         catch (e) { console.error('[AccountData] deletion failed:', d.id, e.message); }
     }
     return out;
@@ -577,9 +620,11 @@ function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir,
         } catch (e) { sendError(res, e); }
     });
     me.delete('/deletion', requireAuth, async (req, res) => {
-        const out = await cancelDeletion(req.app.locals.db, req.user.id, { by: 'person' });
-        if (!out) return res.status(404).json({ error: 'deletion.not_scheduled' });
-        noStore(res).json(out);
+        try {
+            const out = await cancelDeletion(req.app.locals.db, req.user.id);
+            if (!out) return res.status(404).json({ error: 'deletion.not_scheduled' });
+            noStore(res).json(out);
+        } catch (e) { sendError(res, e); }
     });
 
     const internal = express.Router();
@@ -613,14 +658,15 @@ function routers({ requireAuth, staffClaims, contributeGuard, confirmGuard, dir,
         });
     });
     admin.post('/:id/cancel', requireAuth, staffOnly, async (req, res) => {
-        const db = req.app.locals.db; await ensureSchema(db);
-        const reason = String((req.body && req.body.reason) || '').trim();
-        if (reason.length < 10) return res.status(400).json({ error: 'deletion.reason_required', detail: 'a written reason (10 characters or more)' });
-        const row = ID_RE.del.test(req.params.id) ? await db.prepare("SELECT * FROM account_deletions WHERE id = ? AND status = 'scheduled'").get(req.params.id) : null;
-        if (!row) return res.status(404).json({ error: 'deletion.not_scheduled' });
-        const out = await cancelDeletion(db, row.user_id, { by: `staff:${req.user.subject_id || req.user.id}` });
-        await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'account_deletion_cancelled', JSON.stringify({ deletion_id: row.id, subject: row.subject, reason: reason.slice(0, 500) }));
-        res.json(out);
+        try {
+            const db = req.app.locals.db; await ensureSchema(db);
+            const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+            if (reason.length < 10) return res.status(400).json({ error: 'deletion.reason_required', detail: 'a written reason (10 characters or more)' });
+            const row = ID_RE.del.test(req.params.id) ? await db.prepare("SELECT user_id FROM account_deletions WHERE id = ? AND status = 'scheduled'").get(req.params.id) : null;
+            const out = row && await cancelDeletion(db, row.user_id, { requestId: req.params.id, operator: req.user, reason });
+            if (!out) return res.status(404).json({ error: 'deletion.not_scheduled' });
+            noStore(res).json(out);
+        } catch (e) { sendError(res, e); }
     });
     return { me, internal, admin };
 }

@@ -138,7 +138,7 @@ const accountData = require('../server/identity/account-data');
     await db.prepare('INSERT INTO account_deletions (id, user_id, subject, requested_at, delete_after) VALUES (?, ?, ?, ?, ?)')
         .run(deletionId, nadia.id, nadia.subject_id, new Date().toISOString(), new Date(Date.now() + 86400000).toISOString());
     const deletion = await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(deletionId);
-    const erased = await accountData.erase(db, deletion, { now: Date.now() });
+    const erased = await accountData.erase(db, deletion, { now: Date.parse(deletion.delete_after) });
     assert.strictEqual(erased.user_theme_site_overrides, 1, 'the deletion erases the override');
     assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM user_theme_site_overrides WHERE user_id = 41').get()).n, 0);
 

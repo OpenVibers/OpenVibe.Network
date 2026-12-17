@@ -40,7 +40,6 @@ await accountData.ensureSchema(db);
 const ISSUER = 'https://openvibe.network';
 const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const config = { jwt: { issuer: ISSUER, accessTokenExpiry: '1h' } };
-process.env.OWNER_USERNAME = 'boss';
 
 const hash = bcrypt.hashSync('secret12', 4);
 const mk = async (name, role = 'user') => {
@@ -79,6 +78,7 @@ const server = http.createServer(app);
     const settle = () => new Promise((r) => setImmediate(r));
     try {
         const dana = await mk('dana'); const eve = await mk('eve'); const x = await mk('xavier'); const boss = await mk('boss', 'admin');
+        process.env.OWNER_SUBJECT = boss.subject_id;
         await db.prepare("INSERT INTO linked_accounts (user_id, service, service_user_id) VALUES (?, 'google', 'g-dana')").run(dana.id);
         await db.prepare("INSERT INTO user_sessions (user_id, session_token, device_name, is_active, expires_at) VALUES (?, 'sess-secret-dana', 'phone', 1, datetime('now', '+1 day'))").run(dana.id);
         await db.prepare("INSERT INTO oauth_tokens (token, client_id, user_id, scope, expires_at) VALUES ('rt-secret-dana', 'tools', ?, 'openid', datetime('now', '+1 day'))").run(dana.id);
@@ -258,7 +258,9 @@ const server = http.createServer(app);
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM user_follows WHERE follower_subject = ? OR target_id = ?').get(dana.subject_id, dana.subject_id)).n, 0, 'follows both ways');
         assert.strictEqual(wallet.getBalance ? await wallet.getBalance(db, dana.id) : (await db.prepare('SELECT balance FROM wallets WHERE user_id = ?').get(dana.id)).balance, 0);
         assert.strictEqual((await db.prepare("SELECT COUNT(*) AS n FROM coin_transactions WHERE user_id = ? AND reason = 'account_deleted'").get(dana.id)).n, 1, 'one closing entry; the ledger stays');
-        assert.ok(await mk('dana'), 'the username is released');
+        await assert.rejects(() => mk('dana'), /username unavailable/, 'deletion does not release a handle to a new account immediately');
+        const retired = await db.prepare("SELECT user_id, suppress_redirect FROM username_registry WHERE canonical = 'dana'").get();
+        assert.deepStrictEqual(retired, { user_id: null, suppress_redirect: true }, 'deleted names have no public association');
         const p = await subjects.resolve(db, { subject_id: dana.subject_id });
         assert.deepStrictEqual([p.deleted, p.display_name], [true, 'Deleted account']);
         assert.strictEqual((await subjects.resolve(db, { subject_id: old.subject_id })).deleted, true, 'the alias is a tombstone after its survivor is deleted');
@@ -313,6 +315,7 @@ const server = http.createServer(app);
     } finally {
         server.close();
         fs.rmSync(dir, { recursive: true, force: true });
+        await globalThis.__ovNetworkTestDbClose?.();
     }
     console.log('account export and deletion: all checks passed');
 })().catch((e) => { console.error(e); process.exit(1); });

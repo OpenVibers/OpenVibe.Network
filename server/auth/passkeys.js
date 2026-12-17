@@ -99,7 +99,7 @@ function router({ requireAuth, signToken, sanitizeUser }) {
         if (!result) return fail(res);
         if (result.proof) return res.json({ proof: result.proof });
         res.clearCookie('__Host-ov_mfa_pending', cookie);
-        const token = signToken(result.user, req.app.locals.privateKey, req.app.locals.config);
+        const token = signToken(result.user, req.app.locals.privateKey, req.app.locals.config, { stepUp: true });
         require('./session').setSessionCookies(res, token);
         res.json({ token, user: sanitizeUser(result.user) });
     }

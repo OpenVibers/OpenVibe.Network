@@ -351,8 +351,12 @@ async function listMembers(db, actor, projectId) {
 
 async function resolveUserSubject(db, { subject_id, username }) {
     let u = null;
-    if (subject_id && USER_SUBJECT_RE.test(String(subject_id))) u = await db.prepare('SELECT id, subject_id, is_banned FROM users WHERE subject_id = ?').get(String(subject_id));
-    else if (username) u = await db.prepare('SELECT id, subject_id, created_at, is_banned FROM users WHERE lower(username) = lower(?)').get(String(username));
+    if (subject_id) {
+        if (!USER_SUBJECT_RE.test(String(subject_id))) fail(404, 'member.user_not_found', 'no such account');
+        u = await db.prepare('SELECT id, subject_id, is_banned FROM users WHERE subject_id = ? AND merged_into IS NULL AND deleted_at IS NULL AND coalesce(is_anon, 0) = 0').get(subject_id);
+    } else if (require('../identity/username-policy').canonical(username)) {
+        u = await db.prepare('SELECT id, subject_id, created_at, is_banned FROM users WHERE lower(username) = lower(?) AND merged_into IS NULL AND deleted_at IS NULL AND coalesce(is_anon, 0) = 0').get(username);
+    }
     if (!u || u.is_banned) fail(404, 'member.user_not_found', 'no such account');
     return u.subject_id || await subjects.ensureUserSubject(db, u);
 }

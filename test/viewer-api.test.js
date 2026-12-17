@@ -16,7 +16,7 @@ const authRoutes = require('../server/auth/routes');
 const { signToken } = authRoutes;
 
 (async () => {
-    process.env.OWNER_USERNAME = 'viewerowner';
+    process.env.OWNER_SUBJECT = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
     const db = getDb();
     const people = [
         [9301, 'viewermember', 'user'],
@@ -28,6 +28,7 @@ const { signToken } = authRoutes;
     for (const [id, username, role] of people) {
         await db.prepare('INSERT INTO users (id, username, email, password_hash, email_verified, role) VALUES (?, ?, ?, ?, 1, ?)').run(id, username, `${username}@example.test`, 'x', role);
     }
+    await db.prepare('UPDATE users SET subject_id = ? WHERE id = 9305').run(process.env.OWNER_SUBJECT);
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const config = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
 

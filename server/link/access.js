@@ -49,9 +49,9 @@ async function target(db, input) {
     const value = String(input || '').trim();
     if (PRINCIPAL.test(value)) return machine(db, value);
     // The handle form reveals nothing unless the request is accepted by the owner policy below.
-    const named = /^@([a-z0-9_]{2,32})\/(.{1,80})$/i.exec(value);
+    const named = /^@([a-z0-9_]{3,24})\/(.{1,80})$/i.exec(value);
     if (!named) return null;
-    const owner = await db.prepare('SELECT subject_id FROM users WHERE lower(username) = lower(?)').get(named[1]);
+    const owner = await db.prepare('SELECT subject_id FROM users WHERE lower(username) = lower(?) AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0 AND coalesce(is_banned, 0) = 0').get(named[1]);
     if (!owner) return null;
     return db.prepare("SELECT id, name, owner_subject FROM platform_node_principals WHERE owner_subject = ? AND lower(name) = lower(?) AND owner_kind = 'user' AND status = 'active' ORDER BY id LIMIT 1").get(owner.subject_id, named[2]);
 }

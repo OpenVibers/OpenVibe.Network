@@ -621,6 +621,7 @@ const DEFAULT_GRANTS = [
     // Plan §AD.10 step 2: OpenVibe.Git sends the folder of each push to the published branch to the owner's Space site
     // through Space's git deploy door, as that owner (X-OV-Subject); it lands as the site's preview.
     ['git', 'space.deploy.create', 'openvibe.space', []],
+    ['git', 'identity.subject.resolve', SELF_AUDIENCE, []], // Resolve the stable subject for Git repository creation.
     // PowerChat (12-11): publishes its static previews to Space as itself (a maintainer of its projects there).
     ...['space.deploy.create', 'space.site.manage', 'space.site.config', 'space.domain.manage'].map((cap) => ['powerchat', cap, 'openvibe.space', []]),
     // Plan T16/T17 (contracts 0.162.0): a person's OpenVibe.Actor agent routes coding work to OpenVibe.Codes, which runs
@@ -969,6 +970,7 @@ const DEFAULT_GRANTS = [
     // OpenVibe Connect (contracts 0.279.0, Website Connect v0): its account-event subscriptions at boot. It publishes
     // nothing yet; export and deletion are above.
     ['connect', 'events.subscription.manage', 'openvibe.events', []],
+    ['connect', 'identity.subject.resolve', SELF_AUDIENCE, []], // Bind named share invitations to immutable subjects.
     // Hooks that wait for your computer (CON-15, contracts 0.282.0): Connect publishes connect.hook.received, a
     // pointer to a webhook it keeps, and consumes it through its own subscription (retried up to seven days).
     ['connect', 'events.event.publish', 'openvibe.events', []],

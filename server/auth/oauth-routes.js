@@ -531,7 +531,7 @@ async function handleAuthCodeGrant(db, config, req, res, client, code, redirectU
         scope: issued.scope,
         ...(idToken ? { id_token: idToken } : {}),
         ...(publicClient
-            ? { user: { id: user.id, username: user.username, display_name: user.display_name, avatar_url: user.avatar_url } }
+            ? { user: { id: user.id, username: user.username.toLowerCase(), display_name: user.display_name || user.username, identity_version: user.identity_version, avatar_url: user.avatar_url } }
             : { user: safeUser, preferences: prefs || { theme_id: 'vibe' } }),
     });
 }
@@ -636,7 +636,8 @@ async function issueTokenPair(db, config, req, user, client, family = {}, scope 
         sub: user.id,
         id: user.id,
         subject_id: subjectId,
-        username: user.username,
+        username: user.username.toLowerCase(),
+        identity_version: user.identity_version,
         display_name: user.display_name || user.username,
         avatar_url: user.avatar_url,
         profile_color: user.profile_color,

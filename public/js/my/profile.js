@@ -117,6 +117,7 @@ async function loadUser() {
             currentUser = {
                 ...data.user,
                 id: 'anon',
+                display_name: data.user.username,
                 role: 'anon',
                 email: null,
                 avatar_url: null,
@@ -137,6 +138,7 @@ async function loadUser() {
             renderHeader(data.user);
             renderProfile(data.user);
             renderAccountId(data.user);
+            startUsernameEditor(data.user);
             loadThemes(); loadThemeSubmissions();
             loadAccounts();
             renderExport(); renderDeletion();
@@ -224,7 +226,7 @@ function renderHeader(user) {
     avatar.src = avatarSrc(user, 96);
     avatar.onerror = () => { avatar.src = fallback; };
     const nameEl = document.getElementById('user-name');
-    nameEl.textContent = user.display_name || user.username;
+    nameEl.textContent = usernameInput.label(user);
     markName(nameEl, user);
     // The longest word, so a long name shrinks to fit its line instead of breaking mid-word (my.css).
     nameEl.style.setProperty('--me-len', String(Math.max(1, ...String(nameEl.textContent).split(/\s+/).map((w) => w.length))));
@@ -243,16 +245,34 @@ function renderHeader(user) {
     if (typeof renderActions === 'function') renderActions(globalThis.__tdUnread || null);
 }
 
+function renderUsernameLinks(user) {
+    if (!user.username || user.is_anon) return;
+    const canonical = user.username.toLowerCase();
+    for (const id of ['pf-public-link', 'public-page-url']) {
+        const link = document.getElementById(id);
+        if (!link) continue;
+        link.href = 'https://openvibe.network/@' + encodeURIComponent(canonical);
+        link.textContent = 'openvibe.network/@' + canonical;
+    }
+}
+
+// A profile response may have been sent before a rename committed. Do not roll the UI back
+// when it arrives late or when an old server omits the identity version.
+function mergeProfileResponse(user) {
+    if (!user || String(user.id) !== String(currentUser?.id)) return;
+    const identity = Number(user.identity_version || 0) > Number(currentUser.identity_version || 0) ? user : currentUser;
+    currentUser = { ...currentUser, ...user, username: identity.username,
+        display_name: identity.display_name, identity_version: identity.identity_version };
+}
+
 function renderProfile(user) {
-    document.getElementById('pf-display-name').value = user.display_name || '';
     document.getElementById('pf-bio').value = user.bio || '';
     document.getElementById('pf-email').value = user.email || '';
     document.getElementById('pf-color').value = user.profile_color || '#8b5cf6';
     const pub = document.getElementById('pf-public');
     pub.checked = user.profile_public === undefined || Number(user.profile_public) !== 0;
     pub.disabled = !!user.is_anon;
-    const link = document.getElementById('pf-public-link');
-    if (user.username && !user.is_anon) { link.href = '/@' + encodeURIComponent(user.username); link.textContent = 'openvibe.network/@' + user.username; }
+    renderUsernameLinks(user);
     const pageBio = document.getElementById('public-page-bio');
     if (pageBio) {
         const unavailable = !!user.is_anon;
@@ -261,8 +281,6 @@ function renderProfile(user) {
         document.getElementById('public-page-links').value = (Array.isArray(links) ? links : []).map(x => `${x.label} | ${x.url}`).join('\n');
         let places = {}; try { places = typeof user.public_page_places === 'string' ? JSON.parse(user.public_page_places) : (user.public_page_places || {}); } catch {}
         for (const key of ['live', 'media', 'space', 'community']) document.getElementById(`public-place-${key}`).checked = places[key] !== false;
-        const pageUrl = document.getElementById('public-page-url');
-        if (user.username && !user.is_anon) { pageUrl.href = `https://openvibe.network/@${encodeURIComponent(user.username)}`; pageUrl.textContent = `openvibe.network/@${user.username}`; }
         for (const id of ['public-page-bio', 'public-page-links', 'public-place-live', 'public-place-media', 'public-place-space', 'public-place-community', 'public-page-preview-toggle', 'public-page-save']) document.getElementById(id).disabled = unavailable;
         if (unavailable) document.getElementById('public-page-msg').textContent = 'Sign in to edit your public page.';
     }
@@ -431,50 +449,16 @@ function renderAccountId(user) {
 document.getElementById('profile-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-        if (isAnonSession()) {
-            const anonToken = getAnonToken();
-            const data = await anonFetch('/api/auth/anon/' + encodeURIComponent(anonToken) + '/preferences', {
-                method: 'PUT',
-                body: JSON.stringify({
-                    display_name: document.getElementById('pf-display-name').value,
-                }),
-            });
-            currentUser = {
-                ...currentUser,
-                display_name: data.preferences?.display_name || document.getElementById('pf-display-name').value || currentUser.display_name,
-            };
-            const accounts = getStoredAccounts().filter(a => !a.is_anon);
-            accounts.push({
-                id: 'anon',
-                username: currentUser.username,
-                display_name: currentUser.display_name,
-                avatar_url: null,
-                email: null,
-                is_anon: true,
-                anon_number: currentUser.anon_number,
-                token: getAnonToken(),
-            });
-            localStorage.setItem('openvibe_accounts', JSON.stringify(accounts));
-            renderHeader(currentUser);
-            alert('Anonymous preferences updated!');
-            return;
-        }
-
-        // Display name may only re-case the username, not rename it.
-        const _dn = (document.getElementById('pf-display-name').value || '').trim();
-        if (currentUser?.username && _dn.toLowerCase() !== String(currentUser.username).toLowerCase()) {
-            alert('Your display name can only change the capitalization of your username (e.g. "' + currentUser.username + '" to "' + currentUser.username.charAt(0).toUpperCase() + currentUser.username.slice(1) + '").');
-            return;
-        }
+        if (isAnonSession()) return;
+        // Bio and privacy edits never write an identity, even when an older tab saves last.
         const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({
-            display_name: _dn,
             bio: document.getElementById('pf-bio').value,
             email: document.getElementById('pf-email').value || undefined,
             profile_color: document.getElementById('pf-color').value,
             profile_public: document.getElementById('pf-public').checked,
         })});
-        currentUser = data.user;
-        renderHeader(data.user);
+        mergeProfileResponse(data.user);
+        renderHeader(currentUser);
         alert('Profile updated!');
     } catch (err) { alert('Error: ' + err.message); }
 });
@@ -486,7 +470,7 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
     const preview = () => {
         const box = document.getElementById('public-page-preview'); box.hidden = false;
         box.replaceChildren();
-        const h = document.createElement('h4'); h.textContent = currentUser?.display_name || currentUser?.username || 'Your name'; box.append(h);
+        const h = document.createElement('h4'); h.textContent = (currentUser && usernameInput.label(currentUser)) || 'Your name'; box.append(h);
         const bio = document.createElement('p'); bio.textContent = document.getElementById('public-page-bio').value; box.append(bio);
         for (const row of document.getElementById('public-page-links').value.split('\n').filter(Boolean)) { const a = document.createElement('p'); a.textContent = row; box.append(a); }
     };
@@ -499,7 +483,7 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
         save.disabled = true; msg.textContent = 'Saving…';
         try {
             const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ public_page_bio: document.getElementById('public-page-bio').value, public_page_links: links, public_page_places: places }) });
-            currentUser = data.user; msg.textContent = 'Your public page is saved.'; preview();
+            mergeProfileResponse(data.user); msg.textContent = 'Your public page is saved.'; preview();
         } catch (err) { msg.textContent = err.message || 'Could not save your public page.'; }
         save.disabled = false;
     });
@@ -513,13 +497,14 @@ function loadAccounts() {
     list.innerHTML = accounts.map(a => {
         const subject = String(a.subject_id || a.subject || '');
         const username = String(a.username || '');
+        const label = usernameInput.label(a);
         const mark = a.is_anon ? '' : ovSubjectRe.test(subject) ? ` data-ov-subject="${subject}"` : ovUsernameRe.test(username) ? ` data-ov-user="${username}"` : '';
         return `
         <div class="account-item ${String(a.id) === String(activeId) ? 'active' : ''}">
-            <img src="${avatarSrc(a, 64)}" alt="${a.display_name || a.username}" onerror="this.onerror=null;this.src='${avatarPlaceholder({ display_name: a.display_name, username: a.username, profile_color: a.profile_color }, 64)}'">
+            <img src="${avatarSrc(a, 64)}" alt="${esc(label)}" onerror="this.onerror=null;this.src='${avatarPlaceholder({ display_name: label, username: a.username, profile_color: a.profile_color }, 64)}'">
             <div>
-                <div class="name"${mark}>${a.display_name || a.username}${a.is_anon ? ' <i class="fa-solid fa-user-secret" style="font-size:12px"></i>' : ''}</div>
-                <div class="meta">${a.is_anon ? 'Anonymous #' + (a.anon_number || '?') : '@' + a.username}</div>
+                <div class="name"${mark}>${esc(label)}${a.is_anon ? ' <i class="fa-solid fa-user-secret" style="font-size:12px"></i>' : ''}</div>
+                <div class="meta">${a.is_anon ? 'Anonymous #' + (a.anon_number || '?') : '@' + esc(username)}</div>
             </div>
             <div class="actions">
                 ${String(a.id) !== String(activeId) ? `<button class="btn btn-outline" onclick="switchAccount('${a.id}')">Switch</button>` : '<span style="font-size:11px;color:var(--success-text, var(--success));font-weight:600">Active</span>'}

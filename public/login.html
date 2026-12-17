@@ -124,9 +124,9 @@
             <div class="message" id="register-msg"></div>
             <form id="register-form" onsubmit="handleRegister(event)" novalidate>
                 <div class="field">
-                    <label>Username</label>
-                    <input type="text" name="username" placeholder="Choose a username" required minlength="3" maxlength="24" pattern="^[a-zA-Z0-9_]+$" title="Use letters, numbers, and underscores only" autocomplete="username">
-                    <small class="panel-note">Letters, numbers and underscores, 3 to 24 characters. You can pick a display name later.</small>
+                    <label for="register-username">Username</label>
+                    <input id="register-username" type="text" name="username" placeholder="Choose a username" required autocapitalize="none" spellcheck="false" autocomplete="username" aria-describedby="register-username-rule">
+                    <small class="panel-note" id="register-username-rule">Use letters, digits and underscores. You can edit capitalization later.</small>
                 </div>
                 <div class="field">
                     <label>Email <span style="color:var(--text-dim)">(optional)</span></label>
@@ -209,6 +209,7 @@
 <div class="login-toast" id="toast"></div>
 
 <script src="/js/passkeys.js" defer></script>
+<script src="/js/username-input.js" defer></script>
 <script src="/js/login.js" defer></script>
   <script src="/js/account-safety.js" defer></script>
   <script src="/shared/ov-mark.js" async></script>

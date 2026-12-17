@@ -71,7 +71,8 @@ const ended = (streamId, startedAt, minutes, stats) => ({
         assert.ok(validate('network.creator-analytics-result@1', r.body).valid, JSON.stringify(validate('network.creator-analytics-result@1', r.body).errors));
         assert.deepStrictEqual([r.body.full, r.body.totals], [false, { streams: 3, stream_seconds: 6300, peak_viewers: 20 }]);
         assert.ok(!r.body.streams.some((s) => 'messages' in s || 'unique_chatters' in s));
-        assert.match(r.cache, /public/);
+        assert.match(r.cache, /private/, 'mutable handles cannot retain analytics after reassignment');
+        assert.match((await call(`/api/v1/creators/${CAROL}/analytics?days=30`)).cache, /public/, 'immutable public aggregates remain cacheable');
         assert.strictEqual(r.body.daily.reduce((n, d) => n + d.streams, 0), 3);
 
         // The creator, and Live's service token: full figures. Another person: public only. A service without the grant: refused.

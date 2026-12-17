@@ -361,7 +361,7 @@ function createAiConfigProxy(opts = {}) {
     }
 
     /**
-     * One operator alert per change, for the owner and OPERATOR_ALERT_USERNAMES: the same notification type Host's
+     * One operator alert per change, for the owner and OPERATOR_ALERT_SUBJECTS: the same notification type Host's
      * alerts use, so it reaches the bell and web push and no block hides it. It names the service, namespace, key,
      * action and actor; a value is never in it.
      */

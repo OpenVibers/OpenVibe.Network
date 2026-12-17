@@ -13,20 +13,19 @@ const pageLinks = require('../frame/page-links');
 // achievements from OpenVibe.Play's public read (GET /api/v1/people/:subject/achievements): every game's unlocks, so a
 // profile is the person's Steam-style page wherever they play.
 //
-// Who has one: a real account (not anonymous, banned, merged into another or deleted); anyone else is a 404. An old
-// username answers 301 to the current one. A person can hide theirs (users.profile_public = 0, the account hub's Edit
+// Who has one: a real account (not anonymous, banned, merged into another or deleted); anyone else is a 404. A
+// reserved username temporarily redirects directly to the current one. A person can hide theirs (users.profile_public = 0, the account hub's Edit
 // Profile card): the page then shows only their name and picture, is not indexed, and the JSON says private: true.
 // ═══════════════════════════════════════════════════════════════
 const express = require('express');
 const seo = require('openvibe-shared/seo');
-const cache = require('openvibe-shared/cache-policy');
 const usernames = require('../identity/usernames');
 const { nameAttr } = require('../identity/name-mark');
 const glyphs = require('openvibe-shared/glyphs');
 const { siteForHost, fullName } = require('../frame/sites');
 
 const esc = seo.esc;
-const SITE = 'https://openvibe.network';
+const { SUBJECT_RE, SITE, publicSubject, profileUrl, avatarUrl } = require('./links');
 const SPACE_SITE = 'https://openvibe.space';
 const COMMUNITY_SITE = 'https://openvibe.community';
 const INVENTORY_SITE = 'https://openvibe.my/inventory';
@@ -40,15 +39,12 @@ const TIMEOUT_MS = 4000;
 const PUBLIC_PLACE_TIMEOUT_MS = 2000;
 const PUBLIC_PLACE_TTL_MS = 5 * 60_000;
 const MAX_ITEMS = 400;   // two pages of Inventory's 200; the rest is one link away on OpenVibe.Inventory
-const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const NAME_FX_RE = /^name-fx-[a-z]{2,24}$/;   // live.name_effect.css@1 tokens (openvibe-shared items.css)
 const RARITY = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
 const RARITY_LABEL = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', epic: 'Epic', legendary: 'Legendary' };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-const profileUrl = (username) => `${SITE}/@${encodeURIComponent(username)}`;
-const avatarUrl = (username, size = 160) => `${SITE}/avatar/${encodeURIComponent(username)}?s=${size}`;
 const itemUrl = (definitionId) => `${INVENTORY_SITE}/${encodeURIComponent(definitionId)}`;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const rarityRank = (r) => Math.max(0, RARITY.indexOf(r));
@@ -64,7 +60,8 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
     const itemsCache = new Map();   // subject → { at, value }
     const badgesCache = new Map();  // subject → { at, value }
     const achievementsCache = new Map();  // subject → { at, value }
-    const placesCache = new Map();         // username → { at, value }
+    const placesCache = new Map();         // subject + identity version → { at, value }
+    const placesPending = new Map();
     const liveBase = String(liveUrl).replace(/\/+$/, '');
     const communityBase = String(communityUrl).replace(/\/+$/, '');
     const spaceBase = String(spaceUrl).replace(/\/+$/, '');
@@ -204,26 +201,21 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
     }
 
     async function publicJson(url) {
-        const r = await fetchImpl(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(PUBLIC_PLACE_TIMEOUT_MS) });
+        const r = await fetchImpl(url, { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(PUBLIC_PLACE_TIMEOUT_MS) });
         if (!r.ok) throw new Error(`answered ${r.status}`);
         return await r.json();
     }
 
-    function plainHtml(s) {
-        return String(s || '').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
-    }
-
-    async function livePlace(username) {
-        const pathName = encodeURIComponent(username);
-        const [state, channel] = await Promise.all([
-            publicJson(`${liveBase}/api/streams/channel/${pathName}/live`),
-            publicJson(`${liveBase}/api/streams/channel/${pathName}?vodLimit=3&vodOrderBy=newest&clipLimit=1`),
-        ]);
-        const ch = state.channel || channel.channel;
-        if (!ch || typeof ch.username !== 'string') return null;
-        const streams = Array.isArray(state.streams) ? state.streams : [];
+    // Never infer ownership from the current spelling of a username. A cached page from another
+    // service can outlive a reservation. The Live endpoint is keyed by the original account.
+    async function livePlace(user) {
+        const subject = user.subject_id;
+        const channel = await publicJson(`${liveBase}/api/streams/channel/by-subject/${subject}?vodLimit=3&vodOrderBy=newest&clipLimit=1`);
+        const ch = channel.channel;
+        if (!ch || (ch.subject_id || ch.subject) !== subject) return null;
+        const streams = Array.isArray(channel.streams) ? channel.streams : [];
         return {
-            live: { title: ch.display_name || ch.username, username: ch.username, is_live: streams.length > 0, url: `https://openvibe.live/@${encodeURIComponent(ch.username)}` },
+            live: { title: user.display_name, username: user.username, is_live: streams.length > 0, url: `https://openvibe.live/u/${subject}` },
             videos: (Array.isArray(channel.vods) ? channel.vods : []).filter((v) => v && v.visibility === 'public' && (v.id || v.vod_id) && (v.title || v.name)).slice(0, 3).map((v) => ({
                 // Video's watch page by its public id (Track U); /v/<number> 301s there for a recording without one yet.
                 title: String(v.title || v.name).slice(0, 100), url: /^[A-Za-z0-9_-]{11}$/.test(String(v.watch_id || ''))
@@ -237,9 +229,10 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         };
     }
 
-    async function communityPlaces(username) {
+    async function communityPlaces({ username, subject_id }) {
         const body = await publicJson(`${communityBase}/api/pastes/by-user/${encodeURIComponent(username)}?limit=10`);
-        return (Array.isArray(body.pastes) ? body.pastes : []).filter((p) => p && p.visibility === 'public' && typeof p.slug === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(p.slug) && typeof p.title === 'string' && p.title
+        if (body.subject_id !== subject_id) return [];
+        return (Array.isArray(body.pastes) ? body.pastes : []).filter((p) => p && p.subject_id === subject_id && p.visibility === 'public' && typeof p.slug === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(p.slug) && typeof p.title === 'string' && p.title
             // A screenshot an avatar upload left behind keeps its default title: not something the person shared.
             && !(p.type === 'screenshot' && p.title === 'Avatar upload')).slice(0, 3).map((p) => ({
             title: String(p.title).slice(0, 100), url: `${COMMUNITY_SITE}/p/${encodeURIComponent(p.slug)}`,
@@ -248,22 +241,11 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         }));
     }
 
-    async function spacePlaces(username) {
-        const url = `${spaceBase}/spaces?q=${encodeURIComponent(username)}`;
-        const r = await fetchImpl(url, { headers: { Accept: 'text/html' }, signal: AbortSignal.timeout(PUBLIC_PLACE_TIMEOUT_MS) });
-        if (!r.ok) throw new Error(`answered ${r.status}`);
-        const html = await r.text();
-        const out = [];
-        for (const [, card] of html.matchAll(/<article class="sp-card">([\s\S]*?)<\/article>/g)) {
-            const owner = /<footer><span>by @([^<]+)<\/span>/.exec(card);
-            if (!owner || owner[1].toLowerCase() !== username.toLowerCase()) continue;
-            const href = /<a class="sp-card-main" href="\/spaces\/([a-z0-9][a-z0-9_-]{0,79})">/.exec(card);
-            const badge = /<span class="sp-card-badge[^\"]*">([^<]+)<\/span>/.exec(card);
-            const title = /<h3>([\s\S]*?)<\/h3>/.exec(card);
-            if (!href || !title || !badge || plainHtml(badge[1]) !== 'Published') continue;
-            out.push({ title: plainHtml(title[1]).slice(0, 100), url: `${SPACE_SITE}/spaces/${encodeURIComponent(href[1])}` });
-        }
-        return out.slice(0, 8);
+    async function spacePlaces(subject) {
+        const body = await publicJson(`${spaceBase}/api/v1/people/${subject}/spaces`);
+        return (Array.isArray(body.spaces) ? body.spaces : []).filter(s => s && typeof s.name === 'string'
+            && typeof s.slug === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(s.slug)).slice(0, 8)
+            .map(s => ({ title: s.name.slice(0, 100), url: `${SPACE_SITE}/spaces/${s.slug}` }));
     }
 
     // The person's hosted websites (<name>.openvibe.website), live now: Space's public read (plan §AD.10 step 6).
@@ -275,16 +257,27 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             .map((s) => ({ name: s.name, hostname: s.hostname, url: s.url }));
     }
 
-    async function placesOf(username, choices = {}, subject = null) {
-        const hit = placesCache.get(username);
+    async function placesOf(user, choices) {
+        const subject = user.subject_id;
+        if (!SUBJECT_RE.test(String(subject || ''))) return { spaces: [], sites: [], community: [], videos: [] };
+        const key = JSON.stringify([subject, user.identity_version, user.username]);
+        const hit = placesCache.get(key);
         let all = hit && now() - hit.at < PUBLIC_PLACE_TTL_MS ? hit.value : null;
         if (!all) {
-            const [live, community, spaces, sites] = await Promise.all([
-                livePlace(username).catch(() => null), communityPlaces(username).catch(() => []), spacePlaces(username).catch(() => []),
-                hostedSites(subject).catch(() => []),
-            ]);
-            all = { live: live?.live || null, videos: live?.videos || [], spaces: spaces || [], sites: sites || [], community: community || [] };
-            placesCache.set(username, { at: now(), value: all });
+            // Single-flight the public reads, but apply each request's privacy choices separately.
+            if (!placesPending.has(key)) {
+                const task = Promise.all([
+                    livePlace(user).catch(() => null), communityPlaces(user).catch(() => []), spacePlaces(subject).catch(() => []),
+                    hostedSites(subject).catch(() => []),
+                ]).then(([live, community, spaces, sites]) => {
+                    const value = { live: live?.live || null, videos: live?.videos || [], spaces, sites, community };
+                    placesCache.set(key, { at: now(), value });
+                    if (placesCache.size > 2000) placesCache.delete(placesCache.keys().next().value);
+                    return value;
+                }).finally(() => placesPending.delete(key));
+                placesPending.set(key, task);
+            }
+            all = await placesPending.get(key);
         }
         const value = {
             ...(choices.live === false ? {} : (all.live ? { live: all.live } : {})),
@@ -293,27 +286,54 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             sites: choices.space === false ? [] : (all.sites || []),
             community: choices.community === false ? [] : all.community,
         };
-        if (placesCache.size > 2000) placesCache.delete(placesCache.keys().next().value);
         return value;
     }
 
     /** → { moved: current } | { user } | null */
     async function find(name) {
-        const rec = await usernames.lookup(db, name);
+        // One indexed snapshot: a rename between separate owner and profile reads cannot combine two identities.
+        const rec = await usernames.lookup(db, name, { profile: true });
         if (!rec) return null;
         if (rec.renamed) return { moved: rec.current };
-        const u = await db.prepare(`SELECT id, username, display_name, bio, public_page_bio, public_page_links, public_page_places, profile_color, created_at, subject_id, profile_public, is_test,
-            is_anon, merged_into, deleted_at FROM users WHERE id = ?`).get(rec.network_id);
-        if (!u || Number(u.is_anon) || u.merged_into || u.deleted_at) return null;
-        return { user: u };
+        return { user: rec };
+    }
+
+    // Only public page selectors and attribution parameters cross hosts or name changes. Never
+    // carry an arbitrary return URL, token, code or nested query from an old address.
+    function query(req) {
+        const values = new URLSearchParams();
+        const original = req.query;
+        for (const key of ['tab', 'ref', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) {
+            const value = original?.[key];
+            if (typeof value === 'string' && value.length <= 200 && !/[\x00-\x1f\x7f]/.test(value)) values.set(key, value);
+        }
+        return values.size ? '?' + values.toString() : '';
+    }
+    function move(req, res, canonical) {
+        const origin = String(req.hostname || '').toLowerCase() === 'openvibe.my' ? SITE : '';
+        return res.set('Cache-Control', 'no-store').redirect(302, `${origin}/@${encodeURIComponent(canonical)}${query(req)}`);
+    }
+    async function subjectHandler(req, res, next) {
+        try {
+            res.set('Cache-Control', 'no-store');
+            const subject = String(req.params.subject_id || '');
+            if (!SUBJECT_RE.test(subject)) return next();
+            const row = await db.prepare(`SELECT r.canonical FROM users u JOIN username_registry r
+                ON r.user_id = u.id AND r.state = 'active' AND r.canonical = lower(u.username)
+                WHERE u.subject_id = ? AND u.deleted_at IS NULL AND u.merged_into IS NULL AND COALESCE(u.is_banned, 0) = 0
+                AND COALESCE(u.is_anon, 0) = 0 AND u.profile_public = 1`).get(subject);
+            if (!row) return next();
+            return move(req, res, row.canonical);
+        } catch (err) { next(err); }
     }
 
     async function pageOf(u) {
         let links = [], choices = { live: true, media: true, space: true, community: true };
         try { links = typeof u.public_page_links === 'string' ? JSON.parse(u.public_page_links) : (u.public_page_links || []); } catch {}
         try { choices = { ...choices, ...(typeof u.public_page_places === 'string' ? JSON.parse(u.public_page_places) : (u.public_page_places || {})) }; } catch {}
-        const places = Number(u.profile_public) ? await placesOf(u.username, choices, u.subject_id) : { spaces: [], sites: [], community: [], videos: [] };
-        return { username: u.username, display_name: u.display_name || u.username, avatar_url: avatarUrl(u.username), profile_url: `${SITE}/@${encodeURIComponent(u.username)}`, bio: Number(u.profile_public) ? String(u.public_page_bio || '').slice(0, 280) : '', links: Number(u.profile_public) && Array.isArray(links) ? links.slice(0, 8) : [], places };
+        const places = Number(u.profile_public) ? await placesOf(u, choices) : { spaces: [], sites: [], community: [], videos: [] };
+        return { ...(publicSubject(u) ? { subject: u.subject_id, identity_version: u.identity_version } : {}),
+            username: u.username, display_name: u.display_name || u.username, avatar_url: avatarUrl(u), profile_url: profileUrl(u.username), bio: Number(u.profile_public) ? String(u.public_page_bio || '').slice(0, 280) : '', links: Number(u.profile_public) && Array.isArray(links) ? links.slice(0, 8) : [], places };
     }
 
     /** profile@1: what every site may show about a person. */
@@ -321,7 +341,7 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         const out = {
             username: u.username,
             display_name: u.display_name || u.username,
-            avatar_url: avatarUrl(u.username),
+            avatar_url: avatarUrl(u),
             profile_url: profileUrl(u.username),
             private: !Number(u.profile_public),
             level: await require('../levels/store').total(db, u.id),
@@ -338,6 +358,7 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             items: { count: inv.total, more: inv.more, by_kind: [...counts.values()], unavailable: !!inv.unavailable },
             inventory_url: SUBJECT_RE.test(String(u.subject_id || '')) ? `${INVENTORY_SITE}/u/${u.subject_id}` : null,
             // §Z.3 (11-13): a public profile's subject (its inventory_url already carries it), so the name wears its effect.
+            identity_version: u.identity_version,
             subject: SUBJECT_RE.test(String(u.subject_id || '')) ? u.subject_id : null,
             badges: inv.badges,
             ...(inv.badgesUnavailable ? { badges_unavailable: true } : {}),
@@ -374,19 +395,16 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
 
     async function pageHandler(req, res, next) {
         try {
-            if (String(req.hostname || '').toLowerCase() === 'openvibe.my') {
-                return res.redirect(301, `${SITE}/@${encodeURIComponent(String(req.params.username || ''))}`);
-            }
+            res.set('Cache-Control', 'no-store');
             const found = await find(req.params.username);
-            if (!found) return next();   // the shared 404 page
-            // A browser keeps a 301 for good unless told otherwise, and a renamed person's old name can be taken by
-            // someone else later: the move is cached an hour at most (11-14, the cached-301 audit).
-            if (found.moved) return res.set('Cache-Control', 'public, max-age=3600').redirect(301, `/@${encodeURIComponent(found.moved)}`);
+            if (!found) return next();
+            const canonical = found.moved || found.user.username;
+            if (found.moved || req.params.username !== canonical || String(req.hostname || '').toLowerCase() === 'openvibe.my') {
+                return move(req, res, canonical);
+            }
             const u = found.user;
-            if (String(req.params.username) !== String(u.username)) return res.redirect(301, `/@${encodeURIComponent(u.username)}`);
             const [inv, page, recent] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : []]);
             res.set('Content-Type', 'text/html; charset=utf-8');
-            res.set('Cache-Control', cache.htmlHeaders({ maxAge: 60 }));
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
             res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent));
@@ -397,10 +415,10 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
     api.get('/:username', async (req, res, next) => {
         try {
             const found = await find(req.params.username);
-            res.set('Cache-Control', 'public, max-age=60');
+            res.set('Cache-Control', 'no-store');
             if (!found) return res.status(404).json({ error: 'not_found' });
             // An API answer is never cached as a permanent move (11-14): 307, no-store.
-            if (found.moved) return res.status(307).set('Cache-Control', 'no-store').set('Location', `/api/v1/profiles/${encodeURIComponent(found.moved)}`).json({ moved_to: found.moved });
+            if (found.moved) return res.status(307).set('Location', `/api/v1/profiles/${encodeURIComponent(found.moved)}${query(req)}`).json({ moved_to: found.moved });
             res.json({ profile: await profileOf(found.user) });
         } catch (err) { next(err); }
     });
@@ -409,15 +427,15 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
     const pageApi = async (req, res, next) => {
         try {
             const found = await find(req.params.handle);
-            res.set('Cache-Control', 'public, max-age=60');
+            res.set('Cache-Control', 'no-store');
             if (!found) return res.status(404).json({ error: 'not_found' });
-            if (found.moved) return res.status(307).set('Cache-Control', 'no-store').set('Location', `/api/v1/people/@${encodeURIComponent(found.moved)}/page`).json({ moved_to: found.moved });
-            if (req.params.handle !== found.user.username) return res.status(301).set('Location', `/api/v1/people/@${encodeURIComponent(found.user.username)}/page`).json({ moved_to: found.user.username });
+            if (found.moved) return res.status(307).set('Location', `/api/v1/people/@${encodeURIComponent(found.moved)}/page${query(req)}`).json({ moved_to: found.moved });
+            if (req.params.handle !== found.user.username) return res.status(307).set('Location', `/api/v1/people/@${encodeURIComponent(found.user.username)}/page${query(req)}`).json({ moved_to: found.user.username });
             res.json({ person: await pageOf(found.user) });
         } catch (err) { next(err); }
     };
 
-    return { pageHandler, pageApi, api, find, pageOf, profileOf, itemsOf, badgesOf, achievementsOf };
+    return { pageHandler, subjectHandler, pageApi, api, find, pageOf, profileOf, itemsOf, badgesOf, achievementsOf };
 }
 
 // ── The page ───────────────────────────────────────────────────
@@ -563,7 +581,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const bio = isPublic ? String(u.public_page_bio || u.bio || '').trim().slice(0, 280) : '';
     let publicLinks = [];
     try { publicLinks = typeof u.public_page_links === 'string' ? JSON.parse(u.public_page_links) : (u.public_page_links || []); } catch {}
-    const indexable = isPublic && (!!String(u.public_page_bio || '').trim() || (Array.isArray(publicLinks) && publicLinks.length > 0));
+    const indexable = isPublic && !isTest && (!!String(u.public_page_bio || '').trim() || (Array.isArray(publicLinks) && publicLinks.length > 0));
     const title = `${name} (@${u.username}) · OpenVibe`;
     const description = !isPublic
         ? `${name} on OpenVibe. This profile is private.`
@@ -578,7 +596,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const ld = isPublic ? seo.jsonLdTag({
         '@context': 'https://schema.org', '@type': 'ProfilePage', url: canonicalUrl, name: title,
         ...(String(u.created_at || '').length >= 10 ? { dateCreated: String(u.created_at).slice(0, 10) } : {}),
-        mainEntity: { '@type': 'Person', name, alternateName: `@${u.username}`, image: avatarUrl(u.username, 256), url: canonicalUrl, ...(bio ? { description: bio } : {}) },
+        mainEntity: { '@type': 'Person', name, alternateName: `@${u.username}`, image: avatarUrl(u, 256), url: canonicalUrl, ...(bio ? { description: bio } : {}) },
     }) : '';
     return `<!DOCTYPE html>
 <html lang="en">
@@ -593,7 +611,7 @@ ${indexable ? '' : '<meta name="robots" content="noindex">'}
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
 <meta property="og:url" content="${esc(canonicalUrl)}">
-<meta property="og:image" content="${esc(avatarUrl(u.username, 256))}">
+<meta property="og:image" content="${esc(avatarUrl(u, 256))}">
 <meta property="profile:username" content="${esc(u.username)}">
 <link rel="alternate" type="application/json" href="/api/v1/profiles/${esc(encodeURIComponent(u.username))}">
 ${require('openvibe-shared/app-icon').headTags({ site: 'network', iconBase: '/assets' })}
@@ -670,7 +688,7 @@ ${require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links
 <section class="pf-hero" aria-label="Profile">
 <div class="pf-banner" aria-hidden="true"></div>
 <div class="pf-head">
-<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u.username))}" alt="" width="112" height="112">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
+<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u))}" alt="" width="112" height="112">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
 <div class="pf-who">${level ? `<p><a href="https://openvibe.quest/levels">Level ${level.level}</a> · ${level.xp} experience <progress aria-label="Experience to next level" value="${level.into}" max="${level.span}"></progress></p>` : ''}<h1>${badgeId ? `<img class="pf-name-badge" src="https://openvibe.media/o/${badgeId}?w=96&amp;fmt=webp" alt="" title="${esc(badge.name)}" width="32" height="32">` : ''}${fxClass ? `<span class="ov-fx ${fxClass}" title="${esc(fx.name)}"${mark}>${esc(name)}</span>` : mark ? `<span${mark}>${esc(name)}</span>` : esc(name)}</h1><p class="pf-handle">@${esc(u.username)}${isTest ? '<span class="pf-test-tag" title="A test account: it is hidden from public lists and never reaches a public feed">Test account</span>' : ''}</p></div>
 </div>
 ${bio ? `<p class="pf-bio">${esc(bio)}</p>` : ''}

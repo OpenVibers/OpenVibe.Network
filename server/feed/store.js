@@ -8,7 +8,7 @@
  * said unless the source says `touch` (a wiki page edited again, a busy chat hour still filling).
  *
  * Live is the exception: a dropped connection starts a new Live session (a new stream id) but it is
- * the same broadcast. upsertLiveItem keeps one item for the same person (or channel URL) and title
+ * the same broadcast. upsertLiveItem keeps one item for the same immutable creator and title
  * within six hours and moves its time to the newest start. A stream still on air is never "the same
  * broadcast" as another one: one person with two streams live at once has two items (plan §I.10).
  *
@@ -125,13 +125,11 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
         if (had) return { item: had, created: false };
         const at = ms(it.occurred_at);
         const actor = it.actor_subject || null;
-        if (Number.isFinite(at)) {
-            const candidates = actor
-                ? await db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = 'live' AND source_type = 'stream'
-                        AND title = ? AND ((actor_subject IS NOT NULL AND actor_subject = ?) OR url = ?)
-                        ORDER BY occurred_at DESC, id DESC`).all(it.title, actor, it.url)
-                : await db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = 'live' AND source_type = 'stream'
-                        AND title = ? AND url = ? ORDER BY occurred_at DESC, id DESC`).all(it.title, it.url);
+        if (Number.isFinite(at) && actor) {
+            // A matching channel URL can be a different person after reassignment.
+            const candidates = await db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = 'live' AND source_type = 'stream'
+                    AND title = ? AND actor_subject = ? AND occurred_at BETWEEN ? AND ?
+                    ORDER BY occurred_at DESC, id DESC LIMIT 32`).all(it.title, actor, new Date(at - LIVE_WINDOW_MS).toISOString(), new Date(at).toISOString());
             let prior = null; let priorAt = -Infinity;
             for (const c of candidates) {
                 // Another stream that is live right now is a second broadcast, not the one this reconnected.

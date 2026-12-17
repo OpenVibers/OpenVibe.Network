@@ -75,6 +75,32 @@ const catSid = await subjects.ensureUserSubject(db, cat);
 assert.ok(/^usr_/.test(catSid) && cat.subject_id === catSid);
 assert.strictEqual(await subjects.ensureUserSubject(db, cat), catSid, 'idempotent');
 
+// Batches preserve the single resolver's response, including guests and unknown references.
+await assert.rejects(db.prepare("UPDATE users SET display_name = 'Someone Else' WHERE id = 1").run(), /display must be username capitalization/);
+await db.prepare("UPDATE users SET display_name = 'ALex', identity_version = 7 WHERE id = 1").run();
+const userResult = await subjects.resolve(db, { subject_id: before });
+assert.strictEqual(userResult.display_name, 'ALex', 'the authoritative projection preserves capitalization');
+assert.strictEqual(userResult.identity_version, 7);
+await db.prepare("UPDATE users SET display_name = 'Alex' WHERE id = 1").run();
+assert.strictEqual((await subjects.resolveUsername(db, 'ALEX')).display_name, 'Alex');
+const weird = ['__proto__', 'constructor', 'usr_unknown'];
+const batch = await subjects.resolveBatch(db, { subject_ids: [before, catSid, guest.subject_id, before, ...weird] });
+for (const sid of [before, catSid, guest.subject_id]) assert.deepStrictEqual(batch[sid], await subjects.resolve(db, { subject_id: sid }));
+for (const key of weird) assert.ok(Object.hasOwn(batch, key) && batch[key] === null);
+const projected = await subjects.resolveBatch(db, { source_system: 'network', source_ids: ['1', '01', '2', 'missing'] });
+assert.strictEqual(projected['1'].subject.id, before);
+assert.deepStrictEqual(projected['01'], projected['1']);
+assert.strictEqual(projected.missing, null);
+
+// Count SQL statements without depending on local machine timing; one projection query and one legacy-map query.
+let statements = 0;
+const counted = { prepare(sql) { statements++; return db.prepare(sql); } };
+const large = await subjects.resolveBatch(counted, {
+    subject_ids: [before, ...Array.from({ length: 499 }, (_, i) => `usr_unknown_${i}`)],
+});
+assert.strictEqual(Object.keys(large).length, 500);
+assert.strictEqual(statements, 2, 'batch uses a constant number of SQL queries');
+
 // ── Legacy map writes ──
 let r = await subjects.upsertLegacy(db, [
     { network_user_id: 2, source_system: 'live', source_type: 'user', source_id: 88, verified: true },
@@ -127,6 +153,7 @@ const { signToken } = require('../server/auth/routes');
     h = await call('/resolve-batch', { method: 'POST', body: JSON.stringify({ system: 'live', type: 'user', ids: ['77', '321', '404404'] }) });
     assert.strictEqual(h.status, 200);
     assert.strictEqual(h.body.results['77'].subject.id, before);
+    assert.strictEqual(h.body.results['77'].identity_version, 7);
     assert.strictEqual(h.body.results['321'].subject.id, beth.subject_id);
     assert.strictEqual(h.body.results['404404'], null, 'unknown ids resolve to null, not an error');
     h = await call('/resolve-batch', { method: 'POST', body: JSON.stringify({ subject_ids: [before, 'usr_01JAB2C3D4E5F6G7H8J9K0ZZZZ'] }) });

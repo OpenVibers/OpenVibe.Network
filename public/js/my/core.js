@@ -83,7 +83,7 @@ async function _bootstrapFromCookie() {
             const data = await res.json();
             const user = data.user || data;
             // Bootstrap openvibe_accounts + openvibe_active_account
-            const accounts = [{ id: user.id, username: user.username, display_name: user.display_name || user.username, avatar_url: user.avatar_url || null, email: user.email || null, is_anon: false, token: cookieToken, added_at: Date.now() }];
+            const accounts = [{ id: user.id, username: user.username, display_name: usernameInput.label(user), subject_id: user.subject_id, identity_version: user.identity_version, avatar_url: user.avatar_url || null, email: user.email || null, is_anon: false, token: cookieToken, added_at: Date.now() }];
             localStorage.setItem('openvibe_accounts', JSON.stringify(accounts));
             localStorage.setItem('openvibe_active_account', String(user.id));
         } else if (res.status === 401) {
@@ -100,7 +100,7 @@ async function _bootstrapFromCookie() {
                     document.cookie = `ov_token=${refreshData.token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
                     const user = refreshData.user;
                     if (user) {
-                        const accounts = [{ id: user.id, username: user.username, display_name: user.display_name || user.username, avatar_url: user.avatar_url || null, email: user.email || null, is_anon: false, token: refreshData.token, added_at: Date.now() }];
+                        const accounts = [{ id: user.id, username: user.username, display_name: usernameInput.label(user), subject_id: user.subject_id, identity_version: user.identity_version, avatar_url: user.avatar_url || null, email: user.email || null, is_anon: false, token: refreshData.token, added_at: Date.now() }];
                         localStorage.setItem('openvibe_accounts', JSON.stringify(accounts));
                         localStorage.setItem('openvibe_active_account', String(user.id));
                     }
@@ -141,7 +141,8 @@ async function apiFetch(path, opts = {}) {
     // two days after nginx was fixed (11-14). A cached redirect is not followed in no-store mode.
     // A read that the connection dropped, or that came back 429 or 5xx, is tried once more after a short pause: a phone on
     // a weak signal with many OpenVibe tabs open lost the whole account page to one failed request (the owner, 12-05).
-    const read = !opts.method || /^(GET|HEAD)$/i.test(opts.method);
+    // A stale availability retry can race the next keystroke and amplify throttling.
+    const read = (!opts.method || /^(GET|HEAD)$/i.test(opts.method)) && !path.startsWith('/api/auth/username/availability?');
     let res;
     try {
         res = await fetchWithTimeout(API + path, { cache: 'no-store', ...opts, headers, credentials: API_CREDENTIALS });
@@ -152,7 +153,7 @@ async function apiFetch(path, opts = {}) {
         res = await fetchWithTimeout(API + path, { cache: 'no-store', ...opts, headers, credentials: API_CREDENTIALS });
     }
     // Sliding sessions: the server hands back a renewed token when the old one is due.
-    try { const fresh = res.headers.get('X-OV-Token'); if (fresh) { localStorage.setItem('ov_token', fresh); document.cookie = `ov_token=${fresh};path=/;max-age=${60*60*24*90};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`; } } catch { /* */ }
+    try { const fresh = res.headers.get('X-OV-Token'); if (fresh && getAuthToken() === authToken) { localStorage.setItem('ov_token', fresh); document.cookie = `ov_token=${fresh};path=/;max-age=${60*60*24*90};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`; } } catch { /* */ }
     let data = {};
     try { data = await res.json(); } catch { /* non-JSON (e.g. proxy error page) */ }
     if (!res.ok) { const err = new Error(data.detail || data.error || res.statusText || 'Request failed'); err.status = res.status; err.code = data.code || data.error; err.reauth_url = data.reauth_url; throw err; }
@@ -189,6 +190,11 @@ function showSection(id, btn) {
 if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('hashchange', () => {
         const id = window.location.hash.replace(/^#/, '');
+        if (id === 'username' && !isAnonSession()) {
+            showSection('profile');
+            document.getElementById('username')?.scrollIntoView?.({ block: 'start' });
+            return;
+        }
         if (!id || !document.getElementById('sec-' + id)) return;
         showSection(id);
         document.getElementById('sec-' + id)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
@@ -199,7 +205,7 @@ function openInitialSection() {
     const pathSection = { '/themes': 'themes', '/notifications': 'notifications', '/verify-email': 'notifications', '/linked': 'linked', '/security': 'security', '/machines': 'machines', '/profile': 'profile', '/history': 'history' }[window.location.pathname];
     // #delete is the re-authentication return target: the delete step lives in the accounts section.
     const hash = window.location.hash.replace(/^#/, '');
-    const routeSection = pathSection || (hash === 'delete' ? 'accounts' : hash === 'pair' ? 'machines' : hash) || 'profile';
+    const routeSection = pathSection || (hash === 'delete' ? 'accounts' : hash === 'pair' ? 'machines' : hash === 'username' ? 'profile' : hash) || 'profile';
     if (window.location.pathname === '/verify-email') setTimeout(handleVerifyEmailToken, 50);
     if (isAnonSession() && ['notifications','linked','security','data','content','approvals','machines','apps'].includes(routeSection)) {
         return showSection('anon');
@@ -245,9 +251,9 @@ function applyAnonModeUI(user) {
     document.getElementById('pf-bio').placeholder = 'Anonymous mode does not store bios.';
     document.getElementById('pf-email').placeholder = 'Anonymous mode does not use email addresses';
     const emailHint = document.querySelector('#sec-profile .hint');
-    if (emailHint) emailHint.textContent = 'Anonymous mode only stores lightweight preferences like your display name.';
+    if (emailHint) emailHint.textContent = 'Sign in with a full account to choose a username and edit your profile.';
     const saveButton = document.querySelector('#profile-form .btn-primary');
-    if (saveButton) saveButton.textContent = 'Save Anon Preferences';
+    if (saveButton) saveButton.hidden = true;
 
     const notifTab = [...document.querySelectorAll('.section-tabs button')].find((button) => button.getAttribute('onclick')?.includes("'notifications'"));
     const linkedTab = [...document.querySelectorAll('.section-tabs button')].find((button) => button.getAttribute('onclick')?.includes("'linked'"));

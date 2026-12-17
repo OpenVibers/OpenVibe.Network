@@ -27,6 +27,20 @@ function previewFromVars(vars) {
     });
 }
 
+// The SDK can return normally with an earlier contract held for the N-1
+// deployment window. Do not start an issuer which cannot enforce the registry.
+// Unrelated future contracts may still be held after this required migration.
+async function migrateNetwork(db, log = console) {
+    const result = await db.migrate({ dir: MIGRATIONS, log });
+    const ready = await db.prepare("SELECT id FROM ov_migrations WHERE id = '0097' AND name = 'username_backfill'").get();
+    if (!ready) {
+        const held = result.held.map(m => m.id).join(', ');
+        throw new Error('[DB] Username registry not ready: migration 0097 is required' +
+            (held ? ' (held: ' + held + ')' : '') + '. See docs/security/username-backfill.md.');
+    }
+    return result;
+}
+
 /**
  * The serving handle: DATABASE_URL through PgBouncer; in development without it, an embedded PGlite
  * database in config.db.pgliteDir. Migrations run first, as the owner (DATABASE_DIRECT_URL), or on the
@@ -39,12 +53,12 @@ async function openDb(cfg = config, { log = console, registry } = {}) {
         log.warn(`[DB] DATABASE_URL unset: embedded PGlite database in ${dir} (development only, one process)`);
         fs.mkdirSync(dir, { recursive: true });
         const db = createDb({ pglite: dir, service: 'network', registry, log });
-        await db.migrate({ dir: MIGRATIONS, log });
+        try { await migrateNetwork(db, log); } catch (error) { await db.close(); throw error; }
         return db;
     }
     if (!cfg.db.directUrl) throw new Error('DATABASE_DIRECT_URL is not set: migrations run with the owner role on a direct connection');
     const owner = createDb({ url: cfg.db.directUrl, service: 'network-migrate', max: 1, log });
-    try { await owner.migrate({ dir: MIGRATIONS, log }); } finally { await owner.close(); }
+    try { await migrateNetwork(owner, log); } finally { await owner.close(); }
     return createDb({ url: cfg.db.url, service: 'network', registry, log });
 }
 
@@ -481,4 +495,4 @@ function attachHelpers(db) {
     return db;
 }
 
-module.exports = { openDb, initDb, getDb, setDb, seedDb, attachHelpers, MIGRATIONS, mergeRedirectUris };
+module.exports = { openDb, migrateNetwork, initDb, getDb, setDb, seedDb, attachHelpers, MIGRATIONS, mergeRedirectUris };

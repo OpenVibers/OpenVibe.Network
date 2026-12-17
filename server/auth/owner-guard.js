@@ -3,19 +3,33 @@
 // ═══════════════════════════════════════════════════════════════
 // Owner guard + secret-key detection for openvibe.network.
 //
-// Owner = the configured OpenVibe owner account (OWNER_USERNAME,
-// default 'alex', goosely until 2026-11-29). Admins run the network day-to-day but must NOT be
-// able to view or change API keys / payment credentials / other secrets.
-// This module centralises that rule so every secret-touching route uses
-// the same definition (mirrors OpenVibe.Live's server/auth/permissions.js).
-// ═══════════════════════════════════════════════════════════════
+// Owner authority follows the existing immutable account subject, never a username, an old
+// URL, a client-provided is_owner flag or a token's presentation fields. Call with the live
+// users row from verifySession(). Missing/malformed configuration grants no privileges.
+const USER_SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 
-function ownerName() {
-    return (process.env.OWNER_USERNAME || 'alex').toLowerCase();
+function ownerSubject(env = process.env) {
+    return USER_SUBJECT.test(env.OWNER_SUBJECT || '') ? env.OWNER_SUBJECT : null;
 }
 
-function isOwner(user) {
-    return !!(user && user.username && String(user.username).toLowerCase() === ownerName());
+function subjectList(value) {
+    return [...new Set(String(value || '').split(',').map((s) => s.trim()).filter((s) => USER_SUBJECT.test(s)))];
+}
+
+function isOwnerSubject(user, env = process.env) {
+    const pin = ownerSubject(env);
+    return !!(pin && user && user.subject_id === pin);
+}
+
+// Target protection is different from permission to act: a suspended or demoted owner
+// is still protected. Without a pin, do not infer which admin is safe to modify.
+function protectedOwner(user, env = process.env) {
+    return isOwnerSubject(user, env) || (!ownerSubject(env) && user?.role === 'admin');
+}
+
+function isOwner(user, env = process.env) {
+    return isOwnerSubject(user, env) && user.role === 'admin' && !Number(user.is_anon) &&
+        !Number(user.is_banned) && !user.merged_into && !user.deleted_at;
 }
 
 function requireOwner(req, res, next) {
@@ -52,4 +66,4 @@ function maskSecret(v) {
     return s.length <= 8 ? '••••••••' : '••••' + s.slice(-4);
 }
 
-module.exports = { isOwner, requireOwner, isSensitiveSettingKey, maskSecret, ownerName };
+module.exports = { isOwner, requireOwner, isSensitiveSettingKey, maskSecret, ownerSubject, isOwnerSubject, protectedOwner, subjectList };

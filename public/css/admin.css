@@ -860,3 +860,17 @@ html[data-ov-motion="off"] .setup-more>summary::before{transition:none}
 .admin-more-pop button:hover, .admin-more-pop button:focus-visible { background: var(--bg-hover, rgba(255, 255, 255, .06)); outline: none; }
 .admin-more-pop button:disabled { opacity: .5; cursor: not-allowed; }
 
+
+/* Username ownership details are short-lived and live in a single modal. */
+.username-tools { overflow-wrap: anywhere; line-height: 1.45; }
+.username-tools [hidden] { display: none !important; }
+.username-tools h2 { font-size: 18px; }
+.username-tools .staff-actions, .username-tools .staff-redirect { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.username-tools .staff-redirect { flex-wrap: nowrap; min-height: 44px; }
+.username-tools .btn, .username-tools summary, .username-tools .ov-field input, .username-tools .ov-field select { min-height: 44px; }
+.username-tools .ov-field input, .username-tools .ov-field select { min-width: 0; font-size: 16px; }
+.username-tools fieldset { border: 1px solid var(--border); padding: 12px; min-width: 0; border-radius: 10px; margin: 14px 0; display: grid; gap: 10px; }
+.username-tools legend, .username-tools summary { font-weight: 600; }
+.username-tools summary { cursor: pointer; padding: 10px 0; }
+.username-tools ul { margin-left: 18px; }
+.username-tools li { margin-bottom: 8px; }

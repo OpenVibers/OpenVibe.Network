@@ -20,11 +20,11 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-opalerts-'));
 const log = console.log; console.log = () => {};
 const db = getDb();
 console.log = log;
-process.env.OWNER_USERNAME = 'Boss';
-process.env.OPERATOR_ALERT_USERNAMES = 'deputy, nobody-here';
+process.env.OWNER_SUBJECT = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA';
+process.env.OPERATOR_ALERT_SUBJECTS = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPB, missing';
 await db.prepare("UPDATE oauth_clients SET client_secret = 'host-secret' WHERE client_id = 'host'").run();
 await db.prepare("UPDATE oauth_clients SET client_secret = 'live-secret' WHERE client_id = 'live'").run();
-await db.prepare("INSERT INTO users (id, username, password_hash) VALUES (1, 'boss', 'x'), (2, 'deputy', 'x'), (3, 'someone', 'x')").run();
+await db.prepare("INSERT INTO users (id, username, password_hash, role, subject_id) VALUES (1, 'boss', 'x', 'admin', ?), (2, 'deputy', 'x', 'user', ?), (3, 'someone', 'x', 'user', NULL)").run(process.env.OWNER_SUBJECT, 'usr_01JAB2C3D4E5F6G7H8J9K0MNPB');
 
 const sent = [];
 const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
@@ -88,7 +88,7 @@ const browserAlert = {
         assert.ok(!validate('network.operator-alerts-request@1', { source: 'prometheus', alerts: [{ ...browserAlert, details: [{ route: '/' }] }] }).valid, 'a detail must say which check it is');
         assert.ok(!validate('network.operator-alerts-request@1', { source: 'prometheus', alerts: [{ ...browserAlert, details: [{ check: 'axe', page_url: 'not a url' }] }] }).valid, 'a link is a URI');
 
-        // Opens: both operators (owner by OWNER_USERNAME, case-insensitive; the extra username) are paged.
+        // Opens: both operators (pinned owner and extra operator subject) are paged.
         r = await post({ source: 'prometheus', alerts: [alert('OpenVibeBackupMissed', { service: 'host', description: 'No successful backup in 26 hours.' }), alert('OpenVibeBrowserCheckFailed', { severity: 'warning' })] }, auth);
         assert.strictEqual(r.status, 200, JSON.stringify(r.body));
         assert.ok(validate('network.operator-alerts-result@1', r.body).valid);
@@ -168,12 +168,12 @@ const browserAlert = {
         assert.ok(rows.every((x) => !('description' in x) || x.description === undefined));
 
         // No operator account: nothing is sent, nothing breaks.
-        process.env.OWNER_USERNAME = 'ghost'; process.env.OPERATOR_ALERT_USERNAMES = '';
+        delete process.env.OWNER_SUBJECT; process.env.OPERATOR_ALERT_SUBJECTS = '';
         r = await post({ source: 'prometheus', alerts: [alert('Lonely')] }, auth);
         assert.deepStrictEqual([r.status, r.body.opened, r.body.notified], [200, 1, 0]);
 
         // ── A browser-check alert says it in words (network.operator-alerts-request@1 details) ─────────
-        process.env.OWNER_USERNAME = 'Boss'; process.env.OPERATOR_ALERT_USERNAMES = '';
+        process.env.OWNER_SUBJECT = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPA'; process.env.OPERATOR_ALERT_SUBJECTS = '';
         const bc = alerts.browserCheck(browserAlert);
         assert.strictEqual(bc.title, 'openvibe.domains: 1 problem found by the browser check');
         assert.strictEqual(bc.message, 'After release 74bdff4, the automatic check of openvibe.domains found a problem on the page /. Two fold headings have no name a screen reader can say (#dev-fold, #faq-fold).');

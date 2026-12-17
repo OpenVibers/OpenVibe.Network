@@ -182,7 +182,7 @@
              the kit's snippet (a monospace value) and the kit's copy button (data-ovk-copy, /shared/kit-web.js). -->
         <div class="card" id="account-id-card">
             <h3><span class="icon"><i class="fa-solid fa-id-card"></i></span> Account ID</h3>
-            <p>For apps and robots that ask for your OpenVibe account ID. It is yours alone: nobody else can read it.</p>
+            <p>For apps and robots that ask for your OpenVibe account ID. It stays the same when you change your username. It is not a password.</p>
             <div class="ovk-snip">
                 <button type="button" class="ovk-icon-btn" data-ovk-copy="#account-id-value" hidden aria-label="Copy your account ID" title="Copy your account ID"><svg class="ovk-i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
                 <pre tabindex="0" id="account-id-value"><code>Loading…</code></pre>
@@ -203,14 +203,43 @@
             </div>
             <div id="avatar-msg" class="muted" role="status" style="margin-top:8px;min-height:1.2em"></div>
         </div>
+        <section class="card" id="username" aria-labelledby="username-title" hidden>
+            <h3 id="username-title"><span class="icon" aria-hidden="true">@</span> Username</h3>
+            <p id="username-current"></p>
+            <p id="username-eligibility"></p>
+            <form id="username-form" hidden novalidate>
+                <div class="form-field">
+                    <label for="username-input">Your username across OpenVibe</label>
+                    <input id="username-input" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" autocorrect="off" required
+                        aria-describedby="username-syntax username-url username-status">
+                    <p id="username-syntax"></p>
+                    <p id="username-url"></p>
+                </div>
+                <div class="btn-row">
+                    <button type="submit" class="btn btn-primary" id="username-submit" disabled>Review change</button>
+                    <button type="button" class="btn btn-outline" id="username-recover" hidden></button>
+                </div>
+                <div id="username-review" role="group" aria-labelledby="username-review-title" hidden>
+                    <h4 tabindex="-1" id="username-review-title"></h4>
+                    <p>Your content, followers, subscriptions and account ownership stay with you.</p>
+                    <p id="username-terms"></p>
+                    <div class="btn-row">
+                        <button type="button" id="username-confirm" class="btn btn-primary">Confirm change</button>
+                        <button type="button" id="username-cancel" class="btn btn-outline">Cancel</button>
+                    </div>
+                </div>
+            </form>
+            <p role="status" aria-live="polite" aria-atomic="true" id="username-status">Loading username…</p>
+            <button type="button" id="username-retry" class="btn btn-outline" hidden>Refresh username</button>
+            <button type="button" id="username-reauth" class="btn btn-outline" hidden>Sign in again</button>
+            <details id="username-held" hidden>
+                <summary>Reserved for your account</summary>
+                <ul id="username-reservations"></ul>
+            </details>
+        </section>
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-user"></i></span> Edit Profile</h3>
             <form id="profile-form">
-                <div class="form-field">
-                    <label>Display Name</label>
-                    <input type="text" id="pf-display-name" maxlength="50">
-                    <small class="field-hint" id="pf-display-name-hint" style="opacity:.7;font-size:12px">You can only change the capitalization of your username.</small>
-                </div>
                 <div class="form-field">
                     <label>Bio</label>
                     <textarea id="pf-bio" maxlength="500" placeholder="Tell us about yourself..."></textarea>
@@ -333,7 +362,7 @@
         </div>
         <div class="card" id="delete-card" style="margin-top:16px">
             <h3><span class="icon"><i class="fa-solid fa-user-slash"></i></span> Delete your account</h3>
-            <p>Your account stays usable for 30 days after you ask, and you can keep it at any time before then. On the day, your account here is erased and every service erases what it keeps about you: messages, posts, follows, media and settings. Replies other people wrote under your posts stay, without your name. Payment records are kept without your name, as the law requires. After that it cannot be undone, and your username becomes free for someone else.</p>
+            <p>Your account stays usable for 30 days after you ask, and you can keep it at any time before then. On the day, your account here is erased and every service erases what it keeps about you: messages, posts, follows, media and settings. Replies other people wrote under your posts stay, without your name. Payment records are kept without your name, as the law requires. After that it cannot be undone, and your username may become available after its protection ends.</p>
             <div id="delete-body" style="margin-top:12px"></div>
         </div>
     </div>
@@ -669,6 +698,7 @@
 <!-- The kit's behaviour in the page: the copy button on the Account ID (data-ovk-copy). -->
 <script src="/shared/kit-web.js" defer></script>
 
+<script src="/js/username-input.js" defer></script>
 <script src="/js/my/core.js" defer></script>
 <script src="/js/my/tools.js" defer></script>
 <script src="/js/my/today.js" defer></script>
@@ -677,6 +707,7 @@
 <script src="/js/my/access.js" defer></script>
 <script src="/js/my/themes.js" defer></script>
 <script src="/js/my/profile.js" defer></script>
+<script src="/js/my/username.js" defer></script>
 <script src="/js/my/emails.js" defer></script>
 <script src="/js/my/consent.js" defer></script>
 <script src="/js/my/labels.js" defer></script>

@@ -25,7 +25,7 @@ const { createdMs } = require('./subjects');
 const { isOwner } = require('../auth/owner-guard');
 
 const RANKS = new Set(['admin', 'global_mod', 'streamer', 'user']);
-/** The account's rank: the owner (staff-claims' rule: an admin whose name is the owner's), else its role. */
+/** The account's rank: the owner (staff-claims' rule: an admin with the configured subject), else its role. */
 function rankOf(user) {
     if (user && user.role === 'admin' && isOwner(user)) return 'owner';
     return RANKS.has(user && user.role) ? user.role : 'user';
@@ -80,7 +80,7 @@ async function trustSignals(db, subjectId, { now = Date.now() } = {}) {
         };
     }
     if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subjectId)) return null;
-    const user = await db.prepare('SELECT id, subject_id, username, role, created_at, last_seen, email_verified, deleted_at FROM users WHERE subject_id = ?').get(subjectId);
+    const user = await db.prepare('SELECT id, subject_id, is_anon, is_banned, merged_into, role, created_at, last_seen, email_verified, deleted_at FROM users WHERE subject_id = ?').get(subjectId);
     if (!user || user.deleted_at) return null;
     const born = createdMs(user.created_at);
     const ageMs = Math.max(0, now - born);
