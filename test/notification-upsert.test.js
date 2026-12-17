@@ -63,7 +63,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(await svc.getUnreadCount(1), 1, 're-surfaced once');
 
     // Resolve: shown resolved and read, row stays listed; a new sighting reactivates it.
-    const resolved = await svc.resolve(1, KEY, {});
+    const resolved = await svc.resolve(1, 'live', KEY, {});
     assert.strictEqual(resolved.state, 'resolved');
     assert.ok(resolved.resolved_at, 'resolved_at stamped');
     assert.strictEqual(await svc.getUnreadCount(1), 0, 'resolved is not unread');
@@ -73,15 +73,30 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(reactivated.notification.state, 'active');
     assert.strictEqual(reactivated.notification.resolved_at, null);
     assert.strictEqual(await svc.getUnreadCount(1), 1);
-    assert.strictEqual(await svc.resolve(1, 'no-such-key', {}), null, 'resolving a missing key is null, not an error');
+    assert.strictEqual(await svc.resolve(1, 'live', 'no-such-key', {}), null, 'resolving a missing key is null, not an error');
+
+    // Service isolation (M28 review): the same key string under another namespace is another row.
+    // A chat-scoped resolve/mute/upsert can never reach the live row, and vice versa.
+    const chatFirst = await svc.upsert({ ...base, service: 'chat', title: 'Chat-side alert' });
+    assert.strictEqual(chatFirst.created, true);
+    assert.notStrictEqual(chatFirst.notification.id, first.notification.id, 'the same key under chat is its own row');
+    const chatResolved = await svc.resolve(1, 'chat', KEY, {});
+    assert.strictEqual(chatResolved.state, 'resolved');
+    assert.strictEqual((await svc.getById(first.notification.id)).state, 'active', 'chat resolving its key leaves the live alert active');
+    await svc.mute(1, { key: KEY, service: 'chat' });
+    assert.deepStrictEqual(await svc.upsert({ ...base, service: 'chat' }), { muted: true }, 'a chat key-mute silences chat sightings');
+    assert.strictEqual((await svc.getById(chatFirst.notification.id)).count, 1, 'the muted chat sighting did not count');
+    assert.strictEqual((await svc.getById(first.notification.id)).count, 4, 'the live row is untouched by chat mutes and resolves');
+    await svc.unmute(1, { key: KEY, service: 'chat' });
+    assert.ok(await svc.resolve(1, 'live', KEY, {}), 'the owning namespace resolves its own row');
 
     // The recipient's mutes: by key and by type; resolves still land while muted.
-    await svc.mute(1, { key: KEY });
+    await svc.mute(1, { key: KEY, service: 'live' });
     const muted = await svc.upsert(base);
     assert.deepStrictEqual(muted, { muted: true });
     assert.strictEqual((await svc.getById(first.notification.id)).count, 4, 'a muted sighting does not count');
-    assert.ok(await svc.resolve(1, KEY, {}), 'resolve lands while muted');
-    await svc.unmute(1, { key: KEY });
+    assert.ok(await svc.resolve(1, 'live', KEY, {}), 'resolve lands while muted');
+    await svc.unmute(1, { key: KEY, service: 'live' });
     const afterUnmute = await svc.upsert(base);
     assert.strictEqual(afterUnmute.notification.count, 5, 'unmuted sightings count again');
     await svc.mute(1, { type: 'STREAM_ALERT' });
@@ -89,7 +104,18 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await svc.unmute(1, { type: 'STREAM_ALERT' });
     assert.ok((await svc.listMutes(1)).length === 0);
 
-    // Bad keys are refused before anything is stored.
+    // Concurrent first sightings (atomic upsert): two racers, one row, counts 1 and 2, no error
+    // and no dropped sighting.
+    const raceBase = { ...base, key: 'race:key' };
+    const [raceA, raceB] = await Promise.all([svc.upsert(raceBase), svc.upsert(raceBase)]);
+    assert.deepStrictEqual([raceA.created, raceB.created].sort(), [false, true], 'exactly one racer creates the row');
+    assert.deepStrictEqual([raceA.notification.count, raceB.notification.count].sort((a, b) => a - b), [1, 2], 'both sightings count');
+    const raceRows = await db.prepare("SELECT COUNT(*) AS c FROM notifications WHERE user_id = 1 AND service = 'live' AND notif_key = 'race:key'").get();
+    assert.strictEqual(Number(raceRows.c), 1, 'one stored row for the raced key');
+
+    // Bad keys and a missing namespace are refused before anything is stored.
+    await assert.rejects(() => svc.upsert({ ...base, key: 'race:key', service: '' }), (e) => e.status === 400, 'the namespace is required');
+    await assert.rejects(() => svc.resolve(1, '', KEY, {}), (e) => e.status === 400, 'resolve is namespace-scoped too');
     await assert.rejects(() => svc.upsert({ ...base, key: 'Bad Key!' }), (e) => e.status === 400);
     await assert.rejects(() => svc.upsert({ user_id: 1, type: 'STREAM_ALERT' }), (e) => e.status === 400);
 

@@ -209,7 +209,7 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
 
     router.post('/mute', requireDock('activity'), async (req, res) => {
         try {
-            const mute = await notificationService.mute(req.user.id, { key: req.body?.key || null, type: req.body?.type || null });
+            const mute = await notificationService.mute(req.user.id, { key: req.body?.key || null, type: req.body?.type || null, service: req.body?.service ? String(req.body.service) : '' });
             res.json({ ok: true, mute });
         } catch (err) {
             res.status(err.status === 400 ? 400 : 500).json({ ok: false, error: err.status === 400 ? err.message : 'Failed to mute' });
@@ -218,7 +218,7 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
 
     router.post('/unmute', requireDock('activity'), async (req, res) => {
         try {
-            const mute = await notificationService.unmute(req.user.id, { key: req.body?.key || null, type: req.body?.type || null });
+            const mute = await notificationService.unmute(req.user.id, { key: req.body?.key || null, type: req.body?.type || null, service: req.body?.service ? String(req.body.service) : '' });
             res.json({ ok: true, mute });
         } catch (err) {
             res.status(err.status === 400 ? 400 : 500).json({ ok: false, error: err.status === 400 ? err.message : 'Failed to unmute' });

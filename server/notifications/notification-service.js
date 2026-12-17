@@ -59,11 +59,14 @@ class NotificationService {
         `);
 
         this._getById = db.prepare('SELECT * FROM notifications WHERE id = ?');
-        this._getByKey = db.prepare('SELECT * FROM notifications WHERE user_id = ? AND notif_key = ?');
-        this._muteGet = db.prepare("SELECT 1 AS muted FROM notification_mutes WHERE user_id = ? AND ((kind = 'key' AND target = ?) OR (kind = 'type' AND target = ?))");
-        this._muteAdd = db.prepare("INSERT INTO notification_mutes (user_id, target, kind) VALUES (?, ?, ?) ON CONFLICT (user_id, target, kind) DO NOTHING");
-        this._muteDel = db.prepare('DELETE FROM notification_mutes WHERE user_id = ? AND target = ? AND kind = ?');
-        this._listMutes = db.prepare('SELECT target, kind, created_at FROM notification_mutes WHERE user_id = ? ORDER BY created_at DESC');
+        this._getByKey = db.prepare('SELECT * FROM notifications WHERE user_id = ? AND service = ? AND notif_key = ?');
+        // Mute identity is scoped to the alert's service (a key mute recorded under 'live' does not
+        // silence 'chat' reusing the key string); a TYPE mute recorded with no service ('') is the
+        // person's global "never this kind", so it covers every service.
+        this._muteGet = db.prepare("SELECT 1 AS muted FROM notification_mutes WHERE user_id = ? AND ((service = ? AND kind = 'key' AND target = ?) OR (kind = 'type' AND target = ? AND (service = ? OR service = '')))");
+        this._muteAdd = db.prepare("INSERT INTO notification_mutes (user_id, service, target, kind) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, service, target, kind) DO NOTHING");
+        this._muteDel = db.prepare('DELETE FROM notification_mutes WHERE user_id = ? AND service = ? AND target = ? AND kind = ?');
+        this._listMutes = db.prepare('SELECT service, target, kind, created_at FROM notification_mutes WHERE user_id = ? ORDER BY created_at DESC');
 
         this._getForUser = db.prepare(`
             SELECT * FROM notifications
@@ -310,20 +313,20 @@ class NotificationService {
 
     // ─── Keyed upsert / resolve / mute (M28) ───────────────────────────────────
 
-    /** The recipient muted this key (or this type): upserts for it are skipped, resolves still land. */
-    async isMuted(userId, key, type) {
-        return !!(await this._muteGet.get(userId, key || '', type || ''));
+    /** The recipient muted this key under this service (or this type): upserts skip, resolves land. */
+    async isMuted(userId, service, key, type) {
+        return !!(await this._muteGet.get(userId, String(service || ''), key || '', type || '', String(service || '')));
     }
 
-    async mute(userId, { key = null, type = null } = {}) {
-        if (key) { if (!KEY_RE.test(key)) throw badRequest('key is invalid'); await this._muteAdd.run(userId, key, 'key'); return { key, kind: 'key' }; }
-        if (type) { await this._muteAdd.run(userId, String(type), 'type'); return { type: String(type), kind: 'type' }; }
+    async mute(userId, { key = null, type = null, service = '' } = {}) {
+        if (key) { if (!KEY_RE.test(key)) throw badRequest('key is invalid'); const svc = String(service || ''); await this._muteAdd.run(userId, svc, key, 'key'); return { key, kind: 'key', service: svc }; }
+        if (type) { const svc = String(service || ''); await this._muteAdd.run(userId, svc, String(type), 'type'); return { type: String(type), kind: 'type', service: svc }; }
         throw badRequest('mute needs a key or a type');
     }
 
-    async unmute(userId, { key = null, type = null } = {}) {
-        if (key) { await this._muteDel.run(userId, key, 'key'); return { key, kind: 'key' }; }
-        if (type) { await this._muteDel.run(userId, String(type), 'type'); return { type: String(type), kind: 'type' }; }
+    async unmute(userId, { key = null, type = null, service = '' } = {}) {
+        if (key) { const svc = String(service || ''); await this._muteDel.run(userId, svc, key, 'key'); return { key, kind: 'key', service: svc }; }
+        if (type) { const svc = String(service || ''); await this._muteDel.run(userId, svc, String(type), 'type'); return { type: String(type), kind: 'type', service: svc }; }
         throw badRequest('unmute needs a key or a type');
     }
 
@@ -344,6 +347,10 @@ class NotificationService {
         const db = this.db;
         if (!data || !KEY_RE.test(String(data.key || ''))) throw badRequest('key is required and must match [a-z0-9][a-z0-9:._-]{0,127}');
         const key = String(data.key);
+        // The row identity is (recipient, AUTHENTICATED service namespace, key): the internal routes
+        // force data.service to the token's own namespace, so one service can never reach another's row.
+        const service = String(data.service || '');
+        if (!service) throw badRequest('service namespace is required (the authenticated caller, e.g. live)');
         const userId = data.user_id;
         const type = data.type || 'GENERIC';
         const typeDef = TYPES[type] || {};
@@ -352,71 +359,80 @@ class NotificationService {
         const pref = await this._getPrefByCategory.get(userId, category);
         if (pref && !pref.enabled) return null;
         if (!BLOCK_EXEMPT_CATEGORIES.has(category) && await this.fromBlockedActor({ ...data, user_id: userId })) return null;
-        if (await this.isMuted(userId, key, type)) return { muted: true };
+        if (await this.isMuted(userId, service, key, type)) return { muted: true };
 
         const severity = data.severity != null ? String(data.severity) : null;
         if (severity != null && !SEVERITIES.has(severity)) throw badRequest("severity must be 'info', 'warning' or 'error'");
         const actions = data.actions != null ? JSON.stringify(data.actions).slice(0, 4000) : null;
         const resolved = data.state === 'resolved';
-        const existing = await this._getByKey.get(userId, key);
-        if (existing) {
-            const sets = ['count = count + 1', 'last_at = ?', 'is_read = ?', 'is_dismissed = 0'];
-            const args = [now, resolved ? 1 : 0];
-            const put = (col, v, slice) => { if (v !== undefined) { sets.push(`${col} = ?`); args.push(slice ? String(v).slice(0, slice) : v); } };
-            put('title', data.title, 200); put('message', data.message); put('icon', data.icon);
-            put('url', data.url); put('priority', data.priority); put('category', data.category, 50);
-            if (data.severity !== undefined) { sets.push('severity = ?'); args.push(severity); }
-            if (data.actions !== undefined) { sets.push('actions = ?'); args.push(actions); }
-            if (data.expires_at !== undefined) { sets.push('expires_at = ?'); args.push(data.expires_at); }
-            if (data.rich_content !== undefined) { sets.push('rich_content = ?'); args.push(JSON.stringify(data.rich_content)); }
-            if (resolved) { sets.push("state = 'resolved'", 'resolved_at = ?'); args.push(now); }
-            else { sets.push("state = 'active'", 'resolved_at = NULL'); }
-            args.push(existing.id);
-            await db.tx(async () => {
-                await db.prepare(`UPDATE notifications SET ${sets.join(', ')} WHERE id = ?`).run(...args);
-                const row = await this._getById.get(existing.id);
-                await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
-            });
-            eventRelay.outboxFor(db)?.kick();
-            return { notification: this._decorate(await this._getById.get(existing.id)), created: false };
-        }
-
         const id = uuidv4();
         const priority = data.priority || typeDef.priority || 'normal';
         const icon = data.icon || typeDef.icon || null;
         const title = (data.title || typeDef.title || 'Notification').slice(0, 200);
         const expires = data.expires_at || typeDef.expiryDays ? (data.expires_at || expiryFor(typeDef.expiryDays)) : null;
-        const row = await db.tx(async () => {
-            await db.prepare(`INSERT INTO notifications
+
+        // Atomic first sighting (M28 review): the INSERT itself decides creation against the
+        // (user_id, service, notif_key) unique index — simultaneous first sightings cannot both
+        // insert, and the loser falls through to the in-place update below instead of dropping
+        // its sighting on a unique violation.
+        const inserted = await db.tx(async () => {
+            const row = await db.prepare(`INSERT INTO notifications
                 (id, user_id, type, category, priority, title, message, icon, sender_id, sender_name, sender_avatar, service, url, rich_content, is_read, is_dismissed, expires_at, created_at, notif_key, count, first_at, last_at, state, severity, actions, resolved_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`)
-                .run(id, userId, type, category, priority, title, data.message || null, icon,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (user_id, service, notif_key) WHERE notif_key IS NOT NULL DO NOTHING RETURNING *`)
+                .get(id, userId, type, category, priority, title, data.message || null, icon,
                     data.sender_id || null, data.sender_name || null, data.sender_avatar || null,
-                    data.service || null, data.url || null, data.rich_content ? JSON.stringify(data.rich_content) : null,
+                    service, data.url || null, data.rich_content ? JSON.stringify(data.rich_content) : null,
                     0, 0, expires, now, key, now, now, resolved ? 'resolved' : 'active', severity, actions, resolved ? now : null);
-            const stored = await this._getById.get(id);
-            await this._announce({ id: stored.id, userId: stored.user_id, type: stored.type, category: stored.category, priority: stored.priority, service: stored.service, createdAt: new Date().toISOString() });
-            return stored;
+            if (!row) return null;
+            await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
+            return row;
+        });
+        if (inserted) {
+            eventRelay.outboxFor(db)?.kick();
+            // Browser push only on first creation, under the same quiet-hours rule as create():
+            // updates move the badge, they never re-push (M28).
+            if (!resolved && !data.silent) {
+                let held = false;
+                if (priority !== PRIORITY.CRITICAL) { try { held = await this.inQuietHours(userId); } catch { /* no quiet window */ } }
+                if (!held) try {
+                    require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type });
+                } catch (_) { /* push module not available */ }
+            }
+            return { notification: this._decorate(inserted), created: true };
+        }
+
+        // The row already exists (or a concurrent first sighting just created it): update in place.
+        const existing = await this._getByKey.get(userId, service, key);
+        if (!existing) return null;
+        const sets = ['count = count + 1', 'last_at = ?', 'is_read = ?', 'is_dismissed = 0'];
+        const args = [now, resolved ? 1 : 0];
+        const put = (col, v, slice) => { if (v !== undefined) { sets.push(`${col} = ?`); args.push(slice ? String(v).slice(0, slice) : v); } };
+        put('title', data.title, 200); put('message', data.message); put('icon', data.icon);
+        put('url', data.url); put('priority', data.priority); put('category', data.category, 50);
+        if (data.severity !== undefined) { sets.push('severity = ?'); args.push(severity); }
+        if (data.actions !== undefined) { sets.push('actions = ?'); args.push(actions); }
+        if (data.expires_at !== undefined) { sets.push('expires_at = ?'); args.push(data.expires_at); }
+        if (data.rich_content !== undefined) { sets.push('rich_content = ?'); args.push(JSON.stringify(data.rich_content)); }
+        if (resolved) { sets.push("state = 'resolved'", 'resolved_at = ?'); args.push(now); }
+        else { sets.push("state = 'active'", 'resolved_at = NULL'); }
+        args.push(existing.id);
+        await db.tx(async () => {
+            await db.prepare(`UPDATE notifications SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+            const row = await this._getById.get(existing.id);
+            await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
         });
         eventRelay.outboxFor(db)?.kick();
-        // Browser push only on first creation, under the same quiet-hours rule as create():
-        // updates move the badge, they never re-push (M28).
-        if (!resolved && !data.silent) {
-            let held = false;
-            if (priority !== PRIORITY.CRITICAL) { try { held = await this.inQuietHours(userId); } catch { /* no quiet window */ } }
-            if (!held) try {
-                require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type });
-            } catch (_) { /* push module not available */ }
-        }
-        return { notification: this._decorate(row), created: true };
+        return { notification: this._decorate(await this._getById.get(existing.id)), created: false };
     }
 
     /**
      * Resolve one keyed notification: shown resolved and read, fading out at expires_at when the
      * caller sets one (the row's own expiry then deletes it like any other). Null when no such row.
      */
-    async resolve(userId, key, { expires_at = null } = {}) {
-        const existing = await this._getByKey.get(userId, String(key || ''));
+    async resolve(userId, service, key, { expires_at = null } = {}) {
+        if (!service) throw badRequest('service namespace is required (the authenticated caller, e.g. live)');
+        const existing = await this._getByKey.get(userId, String(service), String(key || ''));
         if (!existing) return null;
         const now = new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
         const sets = ["state = 'resolved'", 'resolved_at = ?', 'last_at = ?', 'is_read = 1'];
