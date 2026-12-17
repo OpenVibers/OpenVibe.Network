@@ -818,6 +818,15 @@ app.get('/', (req, res, next) => {
     if (getRequestHost(req) === 'node.openvibe.network') return res.redirect(302, 'https://openvibe.link/machines');
     return next();
 });
+// The MCP notes as Markdown for agents that do not parse JSON-RPC descriptions (UI note #2446).
+app.get('/.well-known/mcp.md', (_req, res) => res.type('text/markdown').set('Cache-Control', 'public, max-age=3600').send([
+    '# OpenVibe MCP',
+    '',
+    'OpenVibe Connect exposes MCP over streamable HTTP at https://connect.openvibe.network/mcp.',
+    'Create a key at https://connect.openvibe.network/ and point an MCP client (Claude Code, Codex, Cursor) at that URL.',
+    '',
+    'All of OpenVibe is also available in two tools at https://connect.openvibe.network/mcp/all: search and execute.',
+].join('\n')));
 // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the public pages as Markdown twins. It
 // answers their HTML as well, with the discovery tags in the head, so it mounts before the routes for those pages.
 require('openvibe-shared/agent-layer').mount(app, {
@@ -1238,13 +1247,11 @@ app.get('/llms-full.txt', (_req, res) => res.type('text/plain').set('Cache-Contr
 // The crawl files the front door owes crawlers, built from openvibe-shared/seo (plan T11 lane D), ahead
 // of express.static below so they answer the generated copy rather than public/.
 app.use(require('./seo/routes').createSeoRoutes({ release, db }));
-// IndexNow key file (openvibe-shared/indexnow), from INDEXNOW_KEY; unset → off, nothing served. The
-// public page set is the fixed seo/routes PAGES list, so no hook pings; the client stays for one that will.
-const indexnow = require('openvibe-shared/indexnow').createIndexNow({ host: config.baseUrl, key: config.indexnow.key });
-const myIndexNow = require('openvibe-shared/indexnow').createIndexNow({ host: config.my.baseUrl, key: config.indexnow.key });
-if (indexnow.enabled) app.use(indexnow.keyFile);
-if (myIndexNow.enabled) app.use(myIndexNow.keyFile);
-app.locals.publicPageIndexNow = myIndexNow;
+// Serve the verification file on Network's hosts independently of whether outbound pings are enabled.
+const { createIndexNow, keyRoute } = require('openvibe-shared/indexnow');
+const indexNowKey = config.indexnow.key.trim();
+if (indexNowKey) keyRoute(app, indexNowKey, { host: config.baseUrl });
+app.locals.publicPageIndexNow = createIndexNow({ host: config.my.baseUrl, key: indexNowKey });
 
 // The wallet (MONEY.md D12) and the Vibes Pay sheet: their own pages, in the account pages' style. A guest is sent
 // to sign in from the page, which then returns them to the same link.

@@ -14,6 +14,7 @@ const { writerFor } = require('../server/developer/event-relay');
     const add = (name, role = 'user', display = name) => db.prepare(`INSERT INTO users
         (username, display_name, subject_id, password_hash, role)
         VALUES (?, ?, ?, 'x', ?) RETURNING *`).get(name, display, subjects.newUserSubjectId(), role);
+    const reuse = fn => db.tx(async () => { await u.setReuse(db, p); return fn(); });
     const fresh = () => ({ auth_time: Math.floor(Date.now() / 1000), iat: Math.floor(Date.now() / 1000) });
     const get = (user, opts) => u.status(db, user.id, { p, ...opts });
     const submit = (user, version, name, options = {}) => u.change(db, user.id, {
@@ -41,6 +42,12 @@ const { writerFor } = require('../server/developer/event-relay');
     assert.equal(policy.deadline('INDEFINITE_RESERVATION', 1, p), null);
     assert.equal(policy.deadline('EXTENDED_RESERVATION', 1, p), 1 + p.extended_days * DAY);
     const ann = await add('Ann_old', 'user', 'Ann_Old');
+    const legacy = name => u.resolveLegacyLink(db, name, p);
+    const dark = name => u.resolveLegacyLink(db, name, u.policy({}));
+    assert.equal((await dark('Ann_old')).subject_id, ann.subject_id, 'intact links work before enablement');
+    assert.equal(await legacy('Ann_old'), null, 'reuse without attestation denies the same link');
+    await db.exec('INSERT INTO username_legacy_coverage VALUES (true)'); // synthetic history only
+    assert.equal((await legacy('Ann_old')).subject_id, ann.subject_id);
     const bob = await add('bob', 'user', 'Someone else');
     assert.equal(bob.display_name, 'bob', 'legacy imports cannot supply an unrelated public name');
     await assert.rejects(add('ANN_OLD'), { code: '23505' });
@@ -85,6 +92,7 @@ const { writerFor } = require('../server/developer/event-relay');
     try { await assert.rejects(submit(ann, 2, 'Ann_New', idempotent), /outbox not writable/); }
     finally { writer.enqueue = enqueue; }
     assert.equal(await u.lookup(db, 'Ann_New'), null);
+    assert.equal((await legacy('Ann_old')).subject_id, ann.subject_id, 'failed rename rolled back the marker too');
     assert.equal((await get(ann)).identity_version, 2);
     assert.equal(await count('username_history', ann.id), 0);
     assert.equal(await count('username_eligibility', ann.id), 0);
@@ -109,6 +117,9 @@ const { writerFor } = require('../server/developer/event-relay');
     const alias = await u.lookup(db, 'ANN_old');
     assert.deepEqual(alias, { current: 'ann_new', display_name: 'Ann_New', network_id: ann.id,
         subject_id: ann.subject_id, renamed: true, identity_version: 3 });
+    await db.exec("UPDATE username_registry SET suppress_redirect = true WHERE canonical = 'ann_new'");
+    assert.equal(await legacy('Ann_Old'), null, 'an alias cannot bypass a suppressed current claim');
+    await db.exec("UPDATE username_registry SET suppress_redirect = false WHERE canonical = 'ann_new'");
     assert.equal(await subjects.resolveUsername(db, '@ann_old'), null, 'new mentions never bind to a held name');
     assert.equal((await subjects.resolveUsername(db, '@ANN_new')).subject.id, ann.subject_id);
     assert.equal(await u.problemWith(db, 'ANN_old', ann.id), null);
@@ -125,6 +136,8 @@ const { writerFor } = require('../server/developer/event-relay');
     assert.deepEqual(during.reservations, renamed.reservations);
     const recovered = await submit(ann, 4, undefined, { mode: 'recover' });
     assert.equal(recovered.username, 'ann_old');
+    assert.equal((await legacy('Ann_Old')).subject_id, ann.subject_id, 'recovery is the same owner');
+    assert.equal((await legacy('Ann_New')).current, 'ann_old');
     assert.equal(recovered.display_name, 'aNN_OLD');
     assert.equal(recovered.next_change_at, renamed.next_change_at);
     assert.equal(recovered.recovery, null);
@@ -155,10 +168,12 @@ const { writerFor } = require('../server/developer/event-relay');
     assert.equal(reclaimed.username, 'ann_old');
     assert.equal(reclaimed.can_change, false);
     await expire('ann_new');
-    assert.equal(await u.lookup(db, 'ann_new'), null, 'expires without sweeper');
-    assert.equal(await u.problemWith(db, 'ann_new'), null);
-    const newOwner = await add('Ann_New');
+    assert.equal(await u.lookup(db, 'ann_new', { p }), null, 'expires without sweeper when enabled');
+    assert.equal(await u.problemWith(db, 'ann_new', null, p), null);
+    const newOwner = await reuse(() => add('Ann_New'));
     assert.equal((await u.lookup(db, 'ann_new')).subject_id, newOwner.subject_id);
+    assert.equal(await legacy('ann_new'), null, 'expired hold replaced via sign-up without a sweep');
+    assert.equal(await dark('ann_new'), null, 'known reassignment stays refused on rollback');
     assert.equal((await subjects.projection(db, alias.subject_id)).username, 'ann_old', 'a durable original reference does not move');
     assert.equal((await db.prepare('SELECT followed_id FROM follows WHERE follower_id = ?').get(bob.id)).followed_id, ann.id);
     const swept = await u.maintenance(db, p);
@@ -170,6 +185,8 @@ const { writerFor } = require('../server/developer/event-relay');
     await expire('ann_third');
     assert.deepEqual(await u.maintenance(db, p), { sent: 1, expired: 1, receipts: 0 });
     assert.equal((await u.lookup(db, 'ann_third')), null);
+    await reuse(() => add('Ann_third'));
+    assert.equal(await legacy('ann_third'), null, 'recreation after maintenance stays ambiguous');
 
     const owner = await add('operator123', 'admin');
     const staff = await add('moderator123', 'admin');
@@ -185,6 +202,7 @@ const { writerFor } = require('../server/developer/event-relay');
     const held = await submit(bob, 2, 'bob', control);
     assert.equal(held.reservations[0].expires_at, null);
     assert.equal(await u.lookup(db, 'bob'), null);
+    assert.equal(await legacy('bob'), null);
     assert.ok(await u.problemWith(db, 'bob'));
     await reject(submit(bob, 3, 'newbob', { ...control, body: { ...control.body, release: true } }), 'active');
     const blocked = await submit(bob, 3, 'newbob', { ...control, body: { ...control.body, protection: 'MODERATION_RESTRICTED' } });
@@ -193,15 +211,16 @@ const { writerFor } = require('../server/developer/event-relay');
     const inspected = await u.inspect(db, bob.id, { actorId: staff.id, claims: fresh(), reason: 'Look into an impersonation report' });
     assert.equal(inspected.history.length, 1);
     await submit(bob, 4, 'bob', { ...control, body: { ...control.body, release: true } });
-    assert.equal(await u.problemWith(db, 'bob'), null);
-    const action = { actorId: owner.id, claims: fresh(), body: { identity_version: 1, protection: 'SYSTEM_RESERVED',
+    assert.equal(await u.problemWith(db, 'bob', null, p), null);
+    const action = { actorId: owner.id, claims: fresh(), p, body: { identity_version: 1, protection: 'SYSTEM_RESERVED',
         reason: 'Hold upcoming product username', idempotency_key: 'future-brand' } };
     await u.restrict(db, 'futurebrand', action);
     assert.equal((await u.restrict(db, 'futurebrand', action)).replayed, true);
     await assert.rejects(add('futurebrand'), { code: '23505' });
     await reject(u.restrict(db, 'ann_new', { ...action, body: { ...action.body, idempotency_key: 'occupied-brand' } }), 'unavailable');
     await u.restrict(db, 'futurebrand', { ...action, body: { ...action.body, idempotency_key: 'release-brand', release: true } });
-    assert.equal(await u.problemWith(db, 'futurebrand'), null);
+    assert.equal(await u.problemWith(db, 'futurebrand', null, p), null);
+    assert.ok(await u.problemWith(db, 'futurebrand'), 'a marked vacant spelling remains blocked off');
     assert.ok(await count('audit_log', staff.id) >= 5);
 
     const secure = await add('secure_person');
@@ -212,7 +231,26 @@ const { writerFor } = require('../server/developer/event-relay');
     await submit(secure, 1, 'secure_person2', { claims });
     await db.prepare('UPDATE users SET is_banned = 1 WHERE id = ?').run(secure.id);
     assert.equal(await u.lookup(db, 'secure_person2'), null);
+    assert.equal(await legacy('secure_person2'), null);
     await reject(submit(secure, 2, 'SECURE_PERSON2'), 'forbidden');
+    const gone = await add('HardDelete');
+    await db.prepare('DELETE FROM users WHERE id = ?').run(gone.id);
+    await reuse(() => db.exec("DELETE FROM username_registry WHERE canonical = 'harddelete'"));
+    await assert.rejects(add('HardDelete'), { code: '23505' });
+    await reuse(() => add('HardDelete'));
+    assert.equal(await legacy('HardDelete'), null, 'deletion cannot clear old-link ambiguity');
+    const retired = await add('Erased');
+    await submit(retired, 1, 'ErasedNew');
+    await u.retire(db, retired, Date.now(), p);
+    await db.prepare('DELETE FROM username_history WHERE user_id = ?').run(retired.id);
+    await db.prepare("UPDATE users SET username = ?, display_name = NULL, deleted_at = ov_now() WHERE id = ?")
+        .run('tombstone' + retired.id, retired.id);
+    for (const name of ['erased', 'erasednew']) {
+        await expire(name);
+        const replacement = await reuse(() => add(name));
+        assert.equal((await u.lookup(db, name)).subject_id, replacement.subject_id);
+        assert.equal(await legacy(name), null, 'erasure of a hold or active owner cannot resurrect a link');
+    }
     console.log('usernames: registration, identity, holds, UTC windows, one-shot recovery, privacy, durable events, outbox rollback, privilege and anti-abuse passed');
     process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });

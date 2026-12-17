@@ -2,7 +2,7 @@
 
 const bcrypt = require('bcryptjs');
 const { newUserSubjectId } = require('../identity/subjects');
-const { canonical, policy, validation } = require('../identity/username-policy');
+const { canonical, policy, validation, setReuse } = require('../identity/username-policy');
 const { isOwner, ownerSubject } = require('../auth/owner-guard');
 
 async function hasAdmin(db) {
@@ -23,6 +23,7 @@ async function createFirstAdmin(db, username, password) {
     return db.tx(async () => {
         await db.prepare("SELECT pg_advisory_xact_lock(hashtext('network.first-admin'))").get();
         if (await hasAdmin(db)) return 'already_initialized';
+        await setReuse(db, bounds);
         const user = await db.prepare(`
             INSERT INTO users (username, password_hash, display_name, role, profile_color, subject_id)
             VALUES (?, ?, ?, 'admin', '#8b5cf6', ?) ON CONFLICT DO NOTHING RETURNING id, subject_id
@@ -31,7 +32,7 @@ async function createFirstAdmin(db, username, password) {
         await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
             .run(null, 'bootstrap_admin', JSON.stringify({ targetId: user.id, targetSubject: user.subject_id }));
         return 'created';
-    }).catch((err) => {
+    }, { retries: 1 }).catch((err) => {
         // A held or protected handle also blocks the bootstrap INSERT.
         if (err.code === '23505' && err.constraint === 'username_registry_pkey') return 'name_unavailable';
         throw err;

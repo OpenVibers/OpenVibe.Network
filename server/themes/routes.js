@@ -159,17 +159,19 @@ router.get('/me/active', (req, res, next) => {
     const prefs = await db.prepare('SELECT theme_id, custom_theme_variables FROM user_preferences WHERE user_id = ?').get(userId);
     let display = null;
     try { const d = await db.prepare('SELECT display_prefs FROM user_preferences WHERE user_id = ?').get(userId); display = cleanDisplay(d && d.display_prefs ? JSON.parse(d.display_prefs) : null); } catch { /* column arrives with the migration */ }
+    let player = null;
+    try { const d = await db.prepare('SELECT player_prefs FROM user_preferences WHERE user_id = ?').get(userId); player = cleanPlayer(d && d.player_prefs ? JSON.parse(d.player_prefs) : null); } catch { /* column arrives with the migration */ }
     const { display_at, theme_at } = await lookDates(db, userId);
     const dated = { ...(display_at ? { display_at } : {}) };
     // The shared menu also reads its Feed preview choice from here (server/preferences/feed-previews.js).
     const feed_previews = await require('../preferences/feed-previews').read(db, userId);
     const menu = { feed_previews };
-    if (override) return res.json({ theme_id: override.theme_id, custom_variables: varsOf(override.custom_variables), display, ...dated, ...menu, override: true, service });
+    if (override) return res.json({ theme_id: override.theme_id, custom_variables: varsOf(override.custom_variables), display, player, ...dated, ...menu, override: true, service });
     if (!prefs) return res.json({ theme_id: 'vibe', custom_variables: null, override: false, ...menu });
 
     let custom = null;
     try { custom = prefs.custom_theme_variables ? JSON.parse(prefs.custom_theme_variables) : null; } catch {}
-    res.json({ theme_id: prefs.theme_id, custom_variables: custom, display, ...dated, ...(theme_at ? { theme_at } : {}), ...menu, override: false });
+    res.json({ theme_id: prefs.theme_id, custom_variables: custom, display, player, ...dated, ...(theme_at ? { theme_at } : {}), ...menu, override: false });
 });
 
 // ── Display preferences — follow the account to every site ──
@@ -212,6 +214,52 @@ router.put('/me/display', requireAuth, async (req, res) => {
         ON CONFLICT(user_id) DO UPDATE SET display_prefs = excluded.display_prefs, updated_at = ov_now()`).run(userId, JSON.stringify(display));
     await setLookDate(db, userId, 'display_at', at);
     res.json({ ok: true, display, display_at: at });
+});
+
+// ── Player preferences (M25) — the same store, beside display: one record { v, at } with a timestamp per
+// setting. Validation mirrors okValue in openvibe-shared/player-prefs.js exactly; anything outside it drops.
+// A write merges per setting by stamp (the newest change wins), so a stale tab cannot overwrite a newer
+// choice made on another device; the merged record is the answer. ──
+const PLAYER_BOOL = ['captions', 'mute', 'theater', 'autoplayNext', 'chatReplay', 'timelineCards'];
+const PLAYER_HEIGHTS = [144, 240, 360, 480, 720, 1080, 1440, 2160];
+function cleanPlayer(rec) {
+    if (!rec || typeof rec !== 'object') return null;
+    const v = rec.v && typeof rec.v === 'object' ? rec.v : {};
+    const at = rec.at && typeof rec.at === 'object' ? rec.at : {};
+    const out = { v: {}, at: {} };
+    for (const k of PLAYER_BOOL) if (typeof v[k] === 'boolean') out.v[k] = v[k];
+    if (v.captionLang === 'auto' || (typeof v.captionLang === 'string' && v.captionLang.length <= 20 && /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/.test(v.captionLang.toLowerCase()))) out.v.captionLang = String(v.captionLang).toLowerCase();
+    if (['small', 'medium', 'large'].includes(v.captionSize)) out.v.captionSize = v.captionSize;
+    if (typeof v.volume === 'number' && Number.isFinite(v.volume) && v.volume >= 0 && v.volume <= 1) out.v.volume = v.volume;
+    if (typeof v.rate === 'number' && Number.isFinite(v.rate) && v.rate >= 0.25 && v.rate <= 4 && Math.round(v.rate * 4) / 4 === v.rate) out.v.rate = v.rate;
+    if (v.quality === 'auto' || PLAYER_HEIGHTS.includes(+v.quality)) out.v.quality = v.quality === 'auto' ? 'auto' : +v.quality;
+    for (const k of Object.keys(out.v)) if (Number.isFinite(+at[k]) && +at[k] >= 0) out.at[k] = Math.floor(+at[k]);
+    return Object.keys(out.v).length ? out : null;
+}
+function mergePlayer(stored, incoming) {
+    const out = { v: { ...(stored ? stored.v : {}) }, at: { ...(stored ? stored.at : {}) } };
+    if (!incoming) return Object.keys(out.v).length ? out : null;
+    for (const k of Object.keys(incoming.v)) {
+        const st = k in out.at ? out.at[k] : -1;
+        const it = k in incoming.at ? incoming.at[k] : -1;
+        if (it > st) { out.v[k] = incoming.v[k]; out.at[k] = incoming.at[k]; }
+    }
+    return Object.keys(out.v).length ? out : null;
+}
+async function readPlayer(db, userId) {
+    try { const d = await db.prepare('SELECT player_prefs FROM user_preferences WHERE user_id = ?').get(userId); return cleanPlayer(d && d.player_prefs ? JSON.parse(d.player_prefs) : null); } catch { return null; }
+}
+router.get('/me/player', requireAuth, async (req, res) => {
+    const db = await getDb(req);
+    res.json({ player: await readPlayer(db, req.user.sub || req.user.id) });
+});
+router.put('/me/player', requireAuth, async (req, res) => {
+    const db = await getDb(req);
+    const userId = req.user.sub || req.user.id;
+    const player = mergePlayer(await readPlayer(db, userId), cleanPlayer(req.body)) || { v: {}, at: {} };
+    await db.prepare(`INSERT INTO user_preferences (user_id, player_prefs, updated_at) VALUES (?, ?, ov_now())
+        ON CONFLICT(user_id) DO UPDATE SET player_prefs = excluded.player_prefs, updated_at = ov_now()`).run(userId, JSON.stringify(player));
+    res.json({ ok: true, player });
 });
 
 // ── Your sites in the site switcher (openvibe-shared switcher.js, 2026-10-30) ──
