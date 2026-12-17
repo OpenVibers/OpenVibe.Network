@@ -97,7 +97,8 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
         } catch { /* a fresh database without the namespace: no buttons, the page still works */ }
     }
     let html = render(source(file), providers);
-    if (path === '/login' && String(returnTo).startsWith('/wallet')) {
+    const walletPath = /^\/wallet(?:[/?#]|$)/.test(String(returnTo));
+if (path === '/login' && walletPath) {
         html = html.replace('<p class="login-purpose" id="login-purpose" hidden></p>', '<p class="login-purpose" id="login-purpose">Sign in to open your Wallet and see your balance.</p>');
     }
     return { html, providers };

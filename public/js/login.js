@@ -37,7 +37,8 @@ function showLoginPurpose() {
     if (!el) return;
     const id = params.get('client_id');
     const returnPath = params.get('return') || '';
-    const walletReturn = /^\/?wallet(?:[/?#]|$)/.test(returnPath);
+    const onLogin = location.pathname === '/login';
+    const walletReturn = onLogin && (returnPath === '/wallet' || returnPath.startsWith('/wallet/') || returnPath.startsWith('/wallet?') || returnPath.startsWith('/wallet#'));
     const purpose = PURPOSE_BY_CLIENT[id] || '';
     const site = clientName || (walletReturn ? 'your Wallet' : '');
     if (!site && !purpose) return;
