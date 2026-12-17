@@ -241,6 +241,15 @@ async function seedDb(db, { log = console } = {}) {
             { client_id: 'link', name: 'OpenVibe Link', public: true, session: true,
                 allowed_scopes: 'profile theme', access_token_ttl_s: 86400,
                 redirect_uris: ['https://openvibe.network/link/auth', 'openvibe-link://auth'] },
+            // The owner's ChatGPT dot (agent plan section 19, 12-17): a public first-party client with no
+            // secret — the dot's computer cannot keep one either — PKCE S256, scoped to agents.tasks only.
+            // Its tokens are the scoped public-client kind (private issuer, scope claim, no role), accepted
+            // only by OpenVibe.Events' agent bridge, which checks the scope and the client. The redirect
+            // URI is the dot connector's callback: add it to this list when the connector is created
+            // (the seed list is authoritative at boot); never guess one.
+            { client_id: 'dot', name: "Owner's ChatGPT dot", public: true,
+                allowed_scopes: 'agents.tasks', access_token_ttl_s: 3600,
+                redirect_uris: [] },
         ];
         let seededAny = false;
         for (const c of contractClients) {
