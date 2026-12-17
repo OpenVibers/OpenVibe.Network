@@ -141,15 +141,17 @@ const RECIPES = [
     },
     {
         title: 'Post on Community for a person',
-        body: 'With the person\'s sign-in token, a post is theirs. An agent posting through a service token names the person in X-OV-Subject and says it is the agent with X-OV-Origin: ai — the post is then labelled as AI output, never as the person\'s own words.',
+        body: 'With the person\'s sign-in token, a post is theirs. An agent the person authorized posts as that person too — an OpenVibe agent token or a delegated person token (scope write) with X-OV-Origin: agent — and every post or comment it makes is labelled "via <agent name>" beside the person\'s name, under the person\'s own limits and moderation. The person revokes the agent from their account and its posting stops at once. Community\'s llms.txt has the full "Posting for a person" section with every call: https://openvibe.community/llms.txt',
         calls: [
             "# the person posting (their Network sign-in token)",
             'curl -s -X POST https://openvibe.community/api/v1/spaces/<space>/threads \\',
             '  -H "Authorization: Bearer $TOKEN" -H \'Content-Type: application/json\' \\',
             '  -d \'{"title":"Hello","body":"Markdown here"}\'',
             '',
-            '# an agent posting for a person, labelled as AI',
-            "# service token (community.post.create) + X-OV-Subject: <the person's usr_ subject> + X-OV-Origin: ai",
+            '# an agent posting for a person (their agent token; the post is the person\'s, labelled "via <agent>")',
+            'curl -s -X POST https://openvibe.community/api/v1/spaces/general/threads \\',
+            '  -H "Authorization: Bearer $AGENT_TOKEN" -H \'X-OV-Origin: agent\' -H \'Content-Type: application/json\' \\',
+            '  -d \'{"title":"Hello","body":"Markdown here"}\'',
         ],
     },
     {

@@ -64,7 +64,7 @@ const fakeFetch = async (url, init) => {
         'https://openvibe.live/api/streams', '/api/chat/ai/user/', '/api/chat/ai/global',
         'https://openvibe.tools/api/v1/tools?q=base64', '/api/v1/tools/base64/run',
         'https://openvibe.wiki/index.md',
-        'https://openvibe.community/api/v1/spaces/', 'X-OV-Origin: ai',
+        'https://openvibe.community/api/v1/spaces/', 'X-OV-Origin: agent', 'via &lt;agent name&gt;', 'https://openvibe.community/llms.txt',
         '/api/streams/channel/', '/follow',
         '"@type":"WebPage"', '"@type":"ItemList"',
     ]) assert.ok(html.includes(needle), `page carries: ${needle}`);
