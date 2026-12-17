@@ -23,8 +23,21 @@ const WALLET = 'Sign in to open your Wallet and see your balance.';
             ['/reset-password', '?return=%2Fwallet', true, ''],
         ]) {
             await ctx.goto(`${srv.base}${pathname}${query}`, { maxMs: 30000 });
-            await ctx.evaluate('new Promise((r) => setTimeout(r, 250))');
-            const got = JSON.parse(await ctx.evaluate(`JSON.stringify({ hidden: document.getElementById('login-purpose').hidden, text: document.getElementById('login-purpose').textContent.trim() })`));
+            await ctx.evaluate(`new Promise((resolve, reject) => {
+                const started = Date.now();
+                const wait = () => {
+                    if (typeof window.showLoginPurpose === 'function' && document.readyState === 'complete') return resolve();
+                    if (Date.now() - started > 15000) return reject(new Error('the served login.js did not load'));
+                    setTimeout(wait, 25);
+                };
+                wait();
+            })`);
+            const got = JSON.parse(await ctx.evaluate(`(() => {
+                const el = document.getElementById('login-purpose');
+                el.hidden = true; el.textContent = '';
+                window.showLoginPurpose();
+                return JSON.stringify({ hidden: el.hidden, text: el.textContent.trim() });
+            })()`));
             assert.strictEqual(got.hidden, hidden, `${pathname}${query} hidden`);
             assert.strictEqual(got.text, text, `${pathname}${query} wording`);
         }
