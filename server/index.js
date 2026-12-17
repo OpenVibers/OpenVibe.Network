@@ -818,6 +818,15 @@ app.get('/', (req, res, next) => {
     if (getRequestHost(req) === 'node.openvibe.network') return res.redirect(302, 'https://openvibe.link/machines');
     return next();
 });
+// The MCP notes as Markdown for agents that do not parse JSON-RPC descriptions (UI note #2446).
+app.get('/.well-known/mcp.md', (_req, res) => res.type('text/markdown').set('Cache-Control', 'public, max-age=3600').send([
+    '# OpenVibe MCP',
+    '',
+    'OpenVibe Connect exposes MCP over streamable HTTP at https://connect.openvibe.network/mcp.',
+    'Create a key at https://connect.openvibe.network/ and point an MCP client (Claude Code, Codex, Cursor) at that URL.',
+    '',
+    'All of OpenVibe is also available in two tools at https://connect.openvibe.network/mcp/all: search and execute.',
+].join('\n')));
 // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the public pages as Markdown twins. It
 // answers their HTML as well, with the discovery tags in the head, so it mounts before the routes for those pages.
 require('openvibe-shared/agent-layer').mount(app, {
