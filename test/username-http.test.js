@@ -170,8 +170,14 @@ const { bootServer } = require('./helpers/boot-server');
         // Simulate expiration in this disposable fixture only. The sign-up
         // trigger must not restore a saved link when a new account wins.
         await db.exec("UPDATE username_registry SET expires_at = 1 WHERE canonical = 'identitytrial'");
-        const replacement = require('../server/identity/subjects').newUserSubjectId();
-        await db.prepare("INSERT INTO users (username, display_name, subject_id, password_hash) VALUES ('identitytrial', 'IdentityTrial', ?, 'x')").run(replacement);
+        const previousFlag = process.env.NETWORK_USERNAME_ENABLED;
+        try {
+            process.env.NETWORK_USERNAME_ENABLED = '0';
+            assert.equal((await call('/api/auth/register', post('IdentityTrial'))).status, 409, 'signup cannot claim an elapsed hold with reuse off');
+        } finally { process.env.NETWORK_USERNAME_ENABLED = previousFlag; }
+        const signup = await call('/api/auth/register', post('IdentityTrial'));
+        assert.equal(signup.status, 201, 'signup applies the configured ON policy transaction-locally');
+        const replacement = signup.data.user.subject_id;
         assert.equal((await call('/api/v1/users/names/identitytrial')).data.subject_id, replacement);
         const reused = await savedLink();
         assert.equal(reused.status, 404);

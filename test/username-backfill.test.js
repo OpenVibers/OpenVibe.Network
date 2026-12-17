@@ -134,7 +134,13 @@ const quiet = { log() {}, warn() {}, error() {} };
         await db.prepare('DELETE FROM username_history WHERE user_id = ?').run(current.id);
         assert.equal(await names.resolveLegacyLink(db, 'OtherSignup'), null);
         assert.equal(await names.resolveLegacyLink(db, 'SecondOne'), null);
-        await add('Expired');
+        // 0103 preserves remembered vacant spellings even if 0097 did not
+        // retain their already elapsed registry holds.
+        await assert.rejects(add('Expired'), { code: '23505' });
+        await db.tx(async () => {
+            await names.setReuse(db, enabled);
+            await add('Expired');
+        });
         assert.equal(await names.resolveLegacyLink(db, 'Expired'), null, 'history with no registry row was not lost');
         assert.deepEqual((await migrate()).applied, []);
         assert.equal(await names.resolveLegacyLink(db, 'OtherSignup'), null, 'restart cannot bless ambiguous history');

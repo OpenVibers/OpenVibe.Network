@@ -43,6 +43,7 @@ module.exports = async function live(load, { before, held, after, wallet, legacy
     // Only this disposable test process, with no deployment env or external network.
     process.env.OV_NETWORK_INTERNAL_URL = await listen(net);
     process.env.LIVE_NETWORK_HANDLES = '1';
+    process.env.LIVE_LEGACY_PROFILE_STRICT = '1'; // must survive rollback of the lookup flag
     let server;
     try {
         const db = load('./server/db/database');
@@ -116,9 +117,9 @@ module.exports = async function live(load, { before, held, after, wallet, legacy
         process.env.LIVE_NETWORK_HANDLES = '0';
         await get(handle, 404);
         assert.equal(await owner(subject, after.a), 'A');
-        process.env.LIVE_NETWORK_HANDLES = '1';
         offline = true;
         for (const path of [subject, handle, '/@' + after.a.username, '/u/' + after.b.subject]) await get(path, 503);
+        process.env.LIVE_NETWORK_HANDLES = '1';
         assert.equal(await names.activeUser(after.a.username, after.a.subject), null);
         await local('Live', db.getDb(), { before, after });
         return { saved, refreshed, immutable, legacy: 'gone' };

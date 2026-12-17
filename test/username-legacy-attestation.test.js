@@ -16,6 +16,10 @@ const verified = text => inventory(Buffer.from(text), hash(text));
     const add = (name, subject) => db.prepare(`INSERT INTO users (username, subject_id, password_hash)
         VALUES (?, ?, 'x') RETURNING id`).pluck().get(name, subject);
     const covered = () => db.value('SELECT count(*) FROM username_legacy_coverage');
+    const rewriteFixture = sql => db.tx(async t => {
+        await t.exec("SELECT set_config('openvibe.username_reuse', pg_current_xact_id()::text, true)");
+        return t.exec(sql);
+    });
     const a = newUserSubjectId(), b = newUserSubjectId();
     const claims = header + entry('FirstName', a) + entry('SecondName', b);
     const evidence = verified(claims);
@@ -63,13 +67,13 @@ const verified = text => inventory(Buffer.from(text), hash(text));
     await assert.rejects(reconcile(racing, evidence, true), /inventory and continuity/);
     assert.equal(await covered(), 0);
     await db.prepare('DELETE FROM users WHERE subject_id = ?').run(c);
-    await db.exec("DELETE FROM username_registry WHERE canonical = 'racer'");
+    await rewriteFixture("DELETE FROM username_registry WHERE canonical = 'racer'");
     await assert.rejects(reconcile(db, verified(claims + entry('Racer', c)), true), /inventory and continuity/);
     const complete = verified(claims + entry('Racer'));
-    await db.exec("UPDATE username_registry SET canonical = 'detached' WHERE canonical = 'firstname'");
+    await rewriteFixture("UPDATE username_registry SET canonical = 'detached' WHERE canonical = 'firstname'");
     await assert.rejects(reconcile(db, complete, true), /anchors/);
     assert.equal(await covered(), 0);
-    await db.exec("UPDATE username_registry SET canonical = 'firstname' WHERE canonical = 'detached'");
+    await rewriteFixture("UPDATE username_registry SET canonical = 'firstname' WHERE canonical = 'detached'");
     // No repair: disconnecting and reconnecting even the same account burned both spellings.
     await assert.rejects(reconcile(db, complete, true), /inventory and continuity/);
     const audited = verified(header + entry('FirstName') + entry('Detached') + entry('Racer') + entry('SecondName', b));

@@ -1,12 +1,19 @@
 # Username reuse release gate
 
 Keep the rollout switches off. This gate is independent of `npm run username:preflight`:
-preflight checks whether 0097 can run; this checks identity after 0096–0101.
+preflight checks whether 0097 can run; this checks identity after 0096–0103.
 It never enables a deployment, changes a service configuration or authorizes release.
 
 ## Legacy links and deployment order
 
-1. Apply Network first, including [migration 0101](../migrations/0101_username_legacy_links.sql).
+1. Apply Network first, including [migration 0101](../migrations/0101_username_legacy_links.sql)
+   and the [0103 forward lock-order fix](../migrations/0103_username_lock_order.sql).
+   Leave the switches off until all Network writers are on the matched code and
+   migrations. Old application code can still register with 0103, but its rename
+   and maintenance paths do not coordinate the new name locks. Do not enable reuse
+   on a mixed-version fleet, or roll back to an older writer after enabling it.
+   Pause operator name edits and bulk imports during the writer cutover. Bulk
+   SQL must take the same sorted per-name guards before touching the registry.
    The additive trigger follows the registry even for older writers. It records one
    continuity bit per canonical-name fingerprint, not a sequence of owners. Treat
    these deterministic hashes as private, not anonymous. Both sides of surviving
@@ -19,7 +26,13 @@ It never enables a deployment, changes a service configuration or authorizes rel
    is on, those same URLs require a verified baseline as well. The per-name
    continuity guard remains mandatory in both modes: a rollback after reuse
    cannot send an old link to B. Direct subject links and fresh name searches
-   are unaffected. Before enabling reuse, follow the [one-time operator
+   are unaffected. While reuse is off, elapsed holds remain reserved: signup,
+   rename and expiry cannot hand the name to somebody else. A continuous alias
+   can still lead to its holder; privacy suppression and the separate recovery
+   deadline still apply. A burned marker never restores a bare link. The flag
+   enables expiry by an opt-in confined to the current writer transaction; old
+   writers, an unset flag and new transactions default to off. Before enabling
+   reuse, follow the [one-time operator
    reconciliation](username-legacy-attestation.md). Never infer coverage from
    an empty history or a successful 0097 preflight. If evidence is incomplete,
    leave the attestation absent and the switch off.
@@ -34,7 +47,9 @@ It never enables a deployment, changes a service configuration or authorizes rel
    hrefs and the equivalent Tips and VIP pages. Include rollout-off and N−1 reader
    tests in consumer reviews. VIP's suite is separate, not one of the twelve probes.
    Invalidate old edge redirects and verify cache bypass before considering reuse.
-   Keep guarded readers in place on rollback. A local GO is not a release decision.
+   Set `LIVE_LEGACY_PROFILE_STRICT=1` and `TIPS_LEGACY_PROFILE_STRICT=1` on all
+   their instances and rollback configurations before enabling reuse. Keep these
+   guarded readers strict after any reuse. A local GO is not a release decision.
 
 ## 1. Disposable rehearsal
 
@@ -107,7 +122,7 @@ REPORT. Never put connection strings or tokens in the manifest or command line.
 There is no fallback to application credentials. All checks use parameterized SELECTs
 in read-only repeatable-read transactions, one service at a time. Network must verify
 both test markers, the two ordered rename records, the two active registry bindings,
-verified coverage, a continuous new name and a discontinuous reused name
+migration 0103, verified coverage, a continuous new name and a discontinuous reused name
 before any consumer is read. Only match/hold results are printed.
 
 Supply a private JSON object on stdin. All values are strings. Use exactly these fields:

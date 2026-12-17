@@ -79,4 +79,10 @@ function deadline(level, at, p) {
     if (level === 'EXTENDED_RESERVATION') return at + p.extended_days * DAY;
     return null;
 }
-module.exports = { DAY, NAME_RE, LEVELS, administrative, policy, publicPolicy, canonical, validation, protection, deadline };
+// Database writers default to OFF (including an older binary or direct SQL).
+// Only a writer transaction whose trusted config enables reuse can opt in.
+async function setReuse(db, p = policy()) {
+    await db.prepare("SELECT set_config('openvibe.username_reuse', CASE WHEN ? THEN pg_current_xact_id()::text ELSE '' END, true)")
+        .get(p.enabled === true);
+}
+module.exports = { DAY, NAME_RE, LEVELS, administrative, policy, publicPolicy, canonical, validation, protection, deadline, setReuse };

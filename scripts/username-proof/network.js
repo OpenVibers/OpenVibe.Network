@@ -70,8 +70,11 @@ module.exports = async function network(load) {
     const expired = await db.prepare(`UPDATE username_registry SET expires_at = floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint
         WHERE canonical = ? AND state = 'reserved' AND user_id = ? AND expires_at IS NOT NULL`).run(old, a.id);
     assert.equal(expired.changes, 1);
-    assert.equal(await u.lookup(db, old), null);
+    assert.equal(await u.lookup(db, old, { p }), null);
     assert.equal(await u.resolveLegacyLink(db, old, p), null);
+    assert.equal((await u.resolveLegacyLink(db, old, off)).subject_id, a.subject_id, 'off retains a continuous alias');
+    assert.equal((await u.maintenance(db, off)).expired, 0);
+    assert.ok(await u.problemWith(db, old, null, off), 'off does not make an elapsed hold available');
     await u.change(db, b.id, request(b, 'ProofFirst'));
     assert.equal((await u.maintenance(db, p)).sent, 1);
     const after = await snapshot();
