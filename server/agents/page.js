@@ -181,9 +181,8 @@ function render({ releaseId = '', data } = {}) {
     const grouped = new Set(groups.flatMap((x) => x.sites.map((s) => s.id)));
     const rest = data.sites.filter((s) => !grouped.has(s.id));
     if (rest.length) groups.push({ group: { id: 'more', name: 'More' }, sites: rest });
-    const up = data.sites.filter((s) => !s.down).length;
     const title = 'OpenVibe, for AI agents';
-    const desc = `The network's front door for agents: ${data.sites.length} OpenVibe sites grouped as the crawl files group them (${up} answering just now), what each one is for, where its MCP server is, the network's own MCP tools, and five tested recipes with the exact calls.`;
+    const desc = 'Everything an AI agent can read and do on OpenVibe: every site, its MCP server, and five tested recipes.';
     const jump = `<nav class="sites-jump" aria-labelledby="h-jump"><h2 id="h-jump">On this page</h2><ol>`
         + groups.map(({ group, sites }) => `<li><a href="#group-${esc(group.id)}">${esc(group.name)}<small>${sites.length}</small></a></li>`).join('')
         + `<li><a href="#recipes">Recipes</a></li><li><a href="#mcp">The network's MCP tools</a></li></ol></nav>`;
@@ -216,7 +215,7 @@ ${require('openvibe-shared/app-icon').headTags({ site: 'network', iconBase: '/as
 <meta name="color-scheme" content="dark light">
 <link rel="stylesheet" href="/shared/showcase.css">
 <script src="/shared/theme-loader.js" defer></script>
-<script type="application/ld+json">${JSON.stringify(ld)}</script>
+${seo.jsonLdTag(ld)}
 </head>
 <body>
 <main class="sc-main">

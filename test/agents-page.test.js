@@ -69,6 +69,13 @@ const fakeFetch = async (url, init) => {
         '"@type":"WebPage"', '"@type":"ItemList"',
     ]) assert.ok(html.includes(needle), `page carries: ${needle}`);
 
+    // JSON-LD text comes from other sites' agent.json, so it must never close the script element (12-17).
+    const evil = JSON.parse(JSON.stringify(data));
+    evil.sites[0].purpose = '</script><script>alert(1)</script>';
+    const evilHtml = page.render({ releaseId: 'test', data: evil });
+    assert.ok(!evilHtml.includes('</script><script>alert(1)'), 'site text cannot break out of the JSON-LD script');
+    assert.ok(evilHtml.includes('\\u003c/script>'), 'the < in site text is unicode-escaped in JSON-LD');
+
     page.resetCache();
     const rendered = await page.renderPage({ releaseId: 'test', fetchImpl: fakeFetch, now });
     assert.ok(rendered.includes('For AI agents') === false, 'title is not the footer label');
