@@ -76,6 +76,16 @@ const cache = require('openvibe-shared/cache-policy');
         assert.ok(indexedLocs.includes('https://openvibe.live/sitemap.xml') && indexedLocs.includes('https://openvibe.report/sitemap.xml'), 'leaf site sitemaps are in the index');
         assert.ok(!indexedLocs.includes('https://openvibe.blog/sitemap.xml') && indexedLocs.includes('https://openvibe.blog/sitemaps/posts.xml'), 'an index-owning site contributes its verified leaf children, not its index');
         assert.ok(indexedLocs.includes('https://openvibe.deals/sitemap-0.xml'), 'deals leaves are listed');
+        // An external site with more than one leaf: News has four leaf sitemaps in the dated snapshot, never its index.
+        const newsLocs = indexedLocs.filter((loc) => loc.startsWith('https://openvibe.news/'));
+        assert.deepStrictEqual(newsLocs, [
+            'https://openvibe.news/sitemaps/pages.xml',
+            'https://openvibe.news/sitemaps/stories.xml',
+            'https://openvibe.news/sitemaps/topics.xml',
+            'https://openvibe.news/sitemaps/briefs.xml',
+        ], 'an external site with several leaf sitemaps lists each one');
+        assert.ok(!newsLocs.includes('https://openvibe.news/sitemap.xml'), 'the News index is not listed');
+        assert.strictEqual(seoRoutes.LEAF_SITEMAPS_VERIFIED, '2026-12-17', 'the static external leaf list is labelled with its verification date');
         assert.ok(!indexedLocs.some((loc) => /\/(?:status|admin|login)\.xml|sitemap-index\.xml/.test(loc)), 'the index lists no private pages or itself');
         assert.strictEqual((await get('/sitemap-index.xml')).body, index.body, 'two requests a moment apart produce the same sitemap directory');
 

@@ -30,8 +30,10 @@ function robotsTxt() {
     return seo.robotsTxt({ sitemaps: [`${HOST}/sitemap.xml`] }) + `# Agent manifest: ${HOST}/.well-known/agent.json\n`;
 }
 
-// Verified leaf sitemap URLs for sites whose own /sitemap.xml is a sitemap index (checked in production,
-// 2026-12-17). A sitemap index may only point at leaf sitemaps, never another index.
+// Verified leaf sitemap URLs for sites whose own /sitemap.xml is a sitemap index. This is a dated snapshot
+// (LEAF_SITEMAPS_VERIFIED): a growing site such as Wiki emits more pages-N.xml shards over time, so refresh this
+// list when a site adds shards. A sitemap index may only point at leaf sitemaps, never another index.
+const LEAF_SITEMAPS_VERIFIED = '2026-12-17';
 const LEAF_SITEMAPS = {
     'openvibe.blog': ['/sitemaps/posts.xml', '/sitemaps/blogs.xml'],
     'openvibe.coupons': ['/sitemaps/pages.xml', '/sitemaps/merchants.xml', '/sitemaps/coupons.xml'],
@@ -141,4 +143,4 @@ function createSeoRoutes({ release = null, db = null } = {}) {
     return r;
 }
 
-module.exports = { createSeoRoutes, robotsTxt, sitemapXml, sitemapIndexXml, leafSitemapUrls, LEAF_SITEMAPS, PAGES, HOST };
+module.exports = { createSeoRoutes, robotsTxt, sitemapXml, sitemapIndexXml, leafSitemapUrls, LEAF_SITEMAPS, LEAF_SITEMAPS_VERIFIED, PAGES, HOST };
