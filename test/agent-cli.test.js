@@ -67,6 +67,16 @@ const { bootServer } = require('./helpers/boot-server');
         assert.ok(full.text.indexOf('## Command line') < full.text.indexOf('\n## Pages\n'), 'recipes come before the pages');
         assert.ok(full.text.includes('curl -fsS "https://openvibe.network/api/v1/stats/pageviews.csv?days=7" | head -3'), 'llms-full carries the recipes');
 
+        // Near the 512 KiB cap, the inserted Command line block must still fit inside the cap.
+        const render = require('../server/home/render');
+        const cap = render.LLMS_FULL_MAX_BYTES;
+        const baseOut = render.llmsFullTxt({ pageText: { '/': () => '' } });
+        const pageSize = cap - Buffer.byteLength(baseOut) - 10;
+        const near = render.llmsFullTxt({ pageText: { '/': () => 'x'.repeat(pageSize) } });
+        assert.ok(Buffer.byteLength(near) <= cap, `llms-full stays within 512 KiB near the cap (${Buffer.byteLength(near)} > ${cap})`);
+        assert.ok(Buffer.byteLength(near) > cap - 1000, 'the near-cap fixture fills the budget');
+        assert.ok(near.includes('## Command line') && near.includes('x'.repeat(100)), 'both the page and the Command line block are present');
+
         const cmds = cli.split('\n').filter((l) => l.startsWith('curl -fsS '));
         assert.strictEqual(cmds.length, 4, 'four published commands');
         const run = async (cmd) => {

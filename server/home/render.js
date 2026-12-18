@@ -670,14 +670,15 @@ const LLMS_PAGE_TEXT = {
 const LLMS_PAGE_TITLE = { '/': 'OpenVibe.Network', '/updates': 'Updates', '/stats': 'Open stats', '/sites': 'All the sites', '/agents': 'For AI agents', '/how-it-works': 'How OpenVibe works', '/bot': 'OpenVibeBot', '/terms': 'Terms of Service', '/privacy': 'Privacy Policy', '/dmca': 'DMCA' };
 const LLMS_FULL_MAX_BYTES = 512 * 1024;
 
-function llmsFullTxt({ baseUrl = 'https://openvibe.network' } = {}) {
-    const pages = require('../seo/routes').PAGES.filter((page) => LLMS_PAGE_TEXT[page.path])
-        .map((page) => ({ title: LLMS_PAGE_TITLE[page.path], url: page.path, text: LLMS_PAGE_TEXT[page.path]() }));
-    const full = seo.llmsFull({ site: 'OpenVibe Network', summary: llmsSummary(), base: baseUrl, maxBytes: LLMS_FULL_MAX_BYTES,
-        sections: [{ title: 'Pages', pages }, { title: 'Your account ID', url: ACCOUNT_ID_LINK.url, body: ACCOUNT_ID_TEXT }] });
+function llmsFullTxt({ baseUrl = 'https://openvibe.network', pageText = LLMS_PAGE_TEXT, maxBytes = LLMS_FULL_MAX_BYTES } = {}) {
     const block = commandLineBlock();
+    // The Command line block is added after generation, so its bytes are reserved from the full-text cap up front.
+    const pages = require('../seo/routes').PAGES.filter((page) => pageText[page.path])
+        .map((page) => ({ title: LLMS_PAGE_TITLE[page.path], url: page.path, text: pageText[page.path]() }));
+    const full = seo.llmsFull({ site: 'OpenVibe Network', summary: llmsSummary(), base: baseUrl, maxBytes: maxBytes - Buffer.byteLength(block),
+        sections: [{ title: 'Pages', pages }, { title: 'Your account ID', url: ACCOUNT_ID_LINK.url, body: ACCOUNT_ID_TEXT }] });
     const first = full.indexOf('\n## ');
     return first >= 0 ? full.slice(0, first + 1) + block + full.slice(first + 1) : block + full;
 }
 
-module.exports = { SAME_AS, withSameAs, sendHome, render, llmsTxt, llmsFullTxt, LLMS_FULL_MAX_BYTES, INTENTS };
+module.exports = { SAME_AS, withSameAs, sendHome, render, llmsTxt, llmsFullTxt, commandLineBlock, LLMS_FULL_MAX_BYTES, INTENTS };
