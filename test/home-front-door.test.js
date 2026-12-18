@@ -86,6 +86,19 @@ const job = activity.jobs({ results: [
 assert.deepStrictEqual(job, [{ title: 'Engineer at Acme', url: 'https://openvibe.work/jobs/1', where: 'Remote · Berlin', board: 'Arbeitnow' }]);
 const code = activity.coupons({ results: [{ visibility: 'public', title: 'FALL10 — 10% off a watch', canonical_url: 'https://openvibe.coupons/c/1' }] });
 assert.deepStrictEqual(code, [{ code: 'FALL10', title: '10% off a watch', url: 'https://openvibe.coupons/c/1' }]);
+// 12-18 (the owner: "data aggregates sites, deals, compare, reviews"): the newest active deals and places to review.
+const deal = activity.deals({ results: [
+    { visibility: 'public', title: 'Nike Zoom Skylon 11', canonical_url: 'https://openvibe.deals/d/nike-1', facets: { store: 'footlocker.com', status: 'active' } },
+    { visibility: 'public', title: 'Expired thing', canonical_url: 'https://openvibe.deals/d/old', facets: { store: 'x.com', status: 'expired' } },
+    { visibility: 'public', title: 'Elsewhere', canonical_url: 'https://example.com/d/3' },
+] });
+assert.deepStrictEqual(deal, [{ title: 'Nike Zoom Skylon 11', url: 'https://openvibe.deals/d/nike-1', store: 'footlocker.com' }], 'active deals on their own site only');
+const place = activity.places({ results: [
+    { visibility: 'public', title: 'Lexington Publick', summary: '1504 Lexington Avenue, Manhattan, NY', canonical_url: 'https://openvibe.reviews/e/lex', facets: { kind: 'restaurant', has_aggregate: false } },
+    { visibility: 'public', title: 'Rated Diner', summary: 'Main St, Austin, TX', canonical_url: 'https://openvibe.reviews/e/rated', facets: { kind: 'restaurant', has_aggregate: true } },
+] });
+assert.deepStrictEqual(place.map((x) => x.title), ['Rated Diner', 'Lexington Publick'], 'places with reviews come first');
+assert.deepStrictEqual(place[1], { title: 'Lexington Publick', url: 'https://openvibe.reviews/e/lex', kind: 'restaurant', where: '1504 Lexington Avenue, Manhattan, NY', rated: false });
 
 // The page with nothing live: the empty state invites a browser go-live.
 activity._set({ live: [], pastes: [], posts: [] });
@@ -155,13 +168,15 @@ assert.ok(!/Latest recordings|New jobs|Fresh coupon codes/.test(html), 'an empty
 assert.ok(/<meta property="og:image" content="https:\/\/openvibe\.network\/shared\/social\/network\.jpg\?v=/.test(html) && !html.includes('__OV_CARD__'), "the share card is the network's own");
 
 // With activity: the items render, escaped.
-activity._set({ live: [{ name: 'Al<b>ice', title: 'Hi & bye', url: 'https://openvibe.live/@alice', thumb: 'https://openvibe.live/t.jpg', avatar: 'https://openvibe.media/a', viewers: 1500, category: '' }], liveCount: 1, pastes, posts, recordings: recs, jobs: job, codes: code, counts: { accounts: 1234, services: { up: 37, live: 38 } } });
+activity._set({ live: [{ name: 'Al<b>ice', title: 'Hi & bye', url: 'https://openvibe.live/@alice', thumb: 'https://openvibe.live/t.jpg', avatar: 'https://openvibe.media/a', viewers: 1500, category: '' }], liveCount: 1, pastes, posts, recordings: recs, jobs: job, codes: code, deals: deal, places: place, counts: { accounts: 1234, services: { up: 37, live: 38 } } });
 ({ html } = home.render());
 assert.ok(html.includes('LIVE · 1.5k') && html.includes('Al&lt;b&gt;ice') && html.includes('Hi &amp; bye'), 'viewers, names and titles render escaped');
 assert.ok(html.includes('data-fallback="https://openvibe.media/a"'), 'a broken thumbnail falls back to the avatar');
 assert.ok(html.includes('href="https://openvibe.community/p/one"') && html.includes('href="https://openvibe.blog/@a/b"'));
 assert.ok(html.includes('href="https://openvibe.video/v/9"') && html.includes('<code class="now-code">FALL10</code>') && html.includes('Remote · Berlin · via Arbeitnow'), 'recordings, codes and jobs render');
 assert.ok(html.includes('<span data-ov-user="gus">gus</span>'), 'a recording\'s channel name carries its username');
+assert.ok(html.includes('href="https://openvibe.deals/d/nike-1"') && html.includes('<small>footlocker.com</small>') && html.includes('href="https://openvibe.reviews/e/rated"') && html.includes('Restaurant · Main St, Austin, TX'), 'deals and places to review render, with the store and the kind and place');
+assert.ok(html.indexOf('Fresh deals') < html.indexOf('Fresh coupon codes') && html.indexOf('Fresh coupon codes') < html.indexOf('Places to review'), 'the data sites sit together');
 // A Media object is asked for the width drawn (a 36 px face: 96; a 320 px card picture: 640), keeps the full-size
 // address and retries it once before the existing fallback. Other picture hosts are used unchanged.
 {
