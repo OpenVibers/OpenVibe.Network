@@ -262,7 +262,9 @@ const MY = 'openvibe.my';
             const link = res.body.match(/id="my-fanout-next" href="([^"]+)"/)[1].replaceAll('&amp;', '&');
             const action = res.body.match(/data-action="(login|logout)"/)[1];
             const urls = [];
-            vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'public/js/my/fanout-complete.js'), 'utf8'), {
+            const script = '/js/my-fanout-complete.js';
+            assert.ok(res.body.includes(`<script src="${script}" defer></script>`), 'the hop loads its own deferred script, not a My page module');
+            vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'public', script.slice(1)), 'utf8'), {
                 URL, location: { origin: 'https://openvibe.my', pathname: placement.pathname, replace: (u) => urls.push(u) },
                 document: { body: { dataset: { action } }, getElementById: () => ({ href: link }) },
                 localStorage: { removeItem: (k) => { if (storageThrows) throw new Error('storage blocked'); storage.delete(k); },

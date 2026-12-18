@@ -229,7 +229,7 @@ async function myFanoutHop(req, res, client, complete = false) {
         // The server observed the expected cookie state; My's browser must still clear its cached auth
         // before confirming the hop. No token or account identifier is put in HTML or a continuation.
         const dest = escapeAttr(ack(next, 'unconfirmed'));
-        return res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Finishing OpenVibe.My</title><script src="/js/my/fanout-complete.js" defer></script></head><body data-action="${action}"><p>Finishing on OpenVibe.My. <a id="my-fanout-next" href="${dest}">Continue</a></p></body></html>`);
+        return res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Finishing OpenVibe.My</title><script src="/js/my-fanout-complete.js" defer></script></head><body data-action="${action}"><p>Finishing on OpenVibe.My. <a id="my-fanout-next" href="${dest}">Continue</a></p></body></html>`);
     }
     // The ordinary silent SDK contract deliberately preserves a different valid local account.
     // Never force it to switch from a public GET or pretend that it matched the Network account.

@@ -157,6 +157,8 @@ const REVIEWED = {
     'server/developer/event-relay.js sdk client': [4, 'OV_EVENTS_INTERNAL_URL (operator config)'],
     'server/discord/discord-service.js fetch': [2, 'discord.js channels.fetch: Discord API only'],
     'server/discord/discord-service.js discord.js': [1, 'discord.js login: Discord gateway only'],
+    // The generic .login matcher also catches the SDK's non-Discord handler.
+    'server/my/routes.js discord.js': [1, 'My’s SDK silent SSO redirects the browser to Network’s configured OAuth endpoint, not Discord; the next value is the local completion path carrying a validated Network fanout return, never an outbound destination'],
     'server/domains/catalog.js fetch': [3, 'the tools catalog URL from operator config'],
     'server/today/live-follows.js fetch': [1, 'Live\'s internal URL from config (OV_LIVE_INTERNAL_URL): its public list of live streams, fixed path, 2.5 s timeout, held 10 s; never a request value'],
     'server/money/reasons.js fetch': [1, 'Quest\'s public catalog URL from operator config (QUESTS_URL, default https://openvibe.quest): the fixed /api/v1/quests path, 2.5 s timeout, held 10 minutes; it only names a quest id already in a ledger reason, and no request value names a host'],
@@ -247,6 +249,8 @@ function inventory(root) {
     const inv = inventory(path.join(__dirname, '..'));
     const unreviewed = Object.entries(inv).filter(([k, n]) => !REVIEWED[k] || REVIEWED[k][0] !== n).map(([k, n]) => `${k}: ${n} call site(s)${REVIEWED[k] ? ` (reviewed: ${REVIEWED[k][0]})` : ' (not reviewed)'}`);
     assert.deepStrictEqual(unreviewed, [], `outbound call sites changed; review each and update REVIEWED in this file:\n${unreviewed.join('\n')}`);
+    const myRoutes = fs.readFileSync(path.join(__dirname, '..', 'server', 'my', 'routes.js'), 'utf8');
+    assert.match(stripComments(myRoutes), /\breturn\s+client\.handlers\.login\(routed, res\)/, 'the one reviewed My login is the SDK handler, not a different outbound login');
     const gone = Object.keys(REVIEWED).filter((k) => !inv[k]);
     assert.deepStrictEqual(gone, [], `reviewed call sites no longer exist; drop them from REVIEWED:\n${gone.join('\n')}`);
 

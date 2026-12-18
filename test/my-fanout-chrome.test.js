@@ -79,7 +79,7 @@ const cookie = (req, name) => String(req.headers.cookie || '').split(/;\s*/).som
         return res.json({ ok: true });
     });
     app.get('/sso/fanout', (_req, res) => res.sendFile(path.join(ROOT, 'public', 'sso-fanout.html')));
-    app.get('/js/my/fanout-complete.js', (_req, res) => res.sendFile(path.join(ROOT, 'public', 'js', 'my', 'fanout-complete.js')));
+    app.get('/js/my-fanout-complete.js', (_req, res) => res.sendFile(path.join(ROOT, 'public', 'js', 'my-fanout-complete.js')));
     app.get('/_return-fixture', (req, res) => { returns++; retainedAtReturn = cookie(req, 'ov_sso'); res.type('html').send('<title>Returned</title>'); });
 
     const web = https.createServer(tls, app);
