@@ -135,6 +135,7 @@ app.use(helmet({
                 "https://openvibe.media",
                 "https://openvibe.community",
                 "https://openvibe.space",
+                "https://openvibe.my",     // the sign-in/out chain (/sso/fanout) checks each site answers before it hops there
                 "https://openvibe.blog",
                 "https://openvibe.chat",   // the admin AI tab's staff room queue (OpenVibe.Chat's /api/chat/rooms/staff/tasks)
                 "https://cloudflareinsights.com", // Cloudflare Web Analytics reports here (see script-src)

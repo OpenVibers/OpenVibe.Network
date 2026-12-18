@@ -497,8 +497,8 @@ async function signOutEverywhere() {
     catch (err) { alert('Error: ' + err.message); return; }
     try { localStorage.removeItem('ov_token'); } catch { /* storage may be blocked */ }
     if (MY_HOST) {
-        const fanout = 'https://openvibe.network/sso/fanout?action=logout&next=' + encodeURIComponent('https://openvibe.my/?sso=none');
-        location.href = '/auth/logout?next=' + encodeURIComponent(fanout);
+        // This My-local completion clears browser auth before continuing to Network fanout.
+        location.href = '/sso/fanout?action=logout&next=%2F';
         return;
     }
     location.href = '/sso/fanout?action=logout&next=%2Flogin';

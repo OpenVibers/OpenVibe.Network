@@ -54,7 +54,8 @@ li.now .dot i{animation:breathe 1.2s var(--ov-ease-in-out, ease-in-out) infinite
 @keyframes breathe{50%{opacity:.35;transform:scale(.8)}}
 @keyframes pop{0%{transform:scale(.5)}60%{transform:scale(1.15)}100%{transform:scale(1)}}
 .foot{display:flex;justify-content:space-between;align-items:center;margin-top:16px;font-size:12px;color:var(--text-muted);position:relative}
-.foot a{color:var(--accent-light);text-decoration:none;font-weight:600}
+.foot button{color:var(--accent-light);background:none;border:0;padding:0;font:inherit;font-weight:600;cursor:pointer}
+.foot button:disabled{opacity:.55;cursor:default}
 .ov-mark{width:38px;height:38px;flex:none}
 </style>
 <!-- The OpenVibe glyphs draw every fa- icon here (no Font Awesome since 2026-11-01). -->
@@ -62,17 +63,19 @@ li.now .dot i{animation:breathe 1.2s var(--ov-ease-in-out, ease-in-out) infinite
 </head>
 <body>
 <section class="card" aria-live="polite">
-  <div class="head"><span class="ov-mark" data-size="38"></span><div><h1 id="h">Signing you in across OpenVibe</h1><p id="p">One account, every site — this takes a moment.</p></div></div>
+  <div class="head"><span class="ov-mark" data-size="38"></span><div><h1 id="h">Signing you in across OpenVibe</h1><p id="p">Visiting participating OpenVibe sites.</p></div></div>
   <div class="bar"><i id="bar"></i></div>
   <ul id="list"></ul>
-  <div class="foot"><span id="note">Each site gets its own session; nothing is shared between them.</span><a id="skip" href="/">Skip</a></div>
+  <div class="foot"><span id="note">Each site gets its own session; nothing is shared between them.</span><button id="skip" type="button">Skip</button></div>
 </section>
 <script src="/shared/ov-mark.js" async></script>
 <script>
 (function () {
   const q = new URLSearchParams(location.search);
   const action = q.get('action') === 'logout' ? 'logout' : 'login';
-  const skipId = q.get('skip') || '';
+  const skipIds = (q.get('skip') || '').split(',').filter((id) => /^[a-z0-9_-]{1,40}$/.test(id));
+  const myStatus = ['signed-in', 'signed-out', 'existing', 'unconfirmed'].includes(q.get('my_status')) ? q.get('my_status') : '';
+  const myConfirmed = myStatus === (action === 'logout' ? 'signed-out' : 'signed-in');
   const step = Math.max(0, parseInt(q.get('step') || '0', 10) || 0);
   const doneIds = (q.get('done') || '').split(',').filter(Boolean);
   const skippedIds = (q.get('skipped') || '').split(',').filter(Boolean);
@@ -99,39 +102,97 @@ li.now .dot i{animation:breathe 1.2s var(--ov-ease-in-out, ease-in-out) infinite
   }
   // safe-redirect:end
   const next = safeNext(nextRaw);
-  document.getElementById('skip').href = next;
-  if (action === 'logout') { document.getElementById('h').textContent = 'Signing you out everywhere'; document.getElementById('p').textContent = 'Closing your session on every OpenVibe site.'; }
-
+  const onward = document.getElementById('skip');
+  if (action === 'logout') {
+    document.title = 'Signing you out across OpenVibe';
+    document.getElementById('h').textContent = document.title;
+    document.getElementById('p').textContent = 'Visiting participating OpenVibe sites.';
+    onward.textContent = 'Skip other sites';
+  }
   const list = document.getElementById('list'), bar = document.getElementById('bar');
+  const note = document.getElementById('note');
   const hasNetworkSession = () => /(^|; )ov_token=/.test(document.cookie);
-  const finish = () => {
-    try { localStorage.setItem('ov_sso_hint', action === 'login' ? 'account' : 'guest'); } catch (e) { /* */ }
+  let myNote = myConfirmed ? (action === 'logout' ? 'OpenVibe.My confirmed sign-out.' : 'OpenVibe.My confirmed sign-in.')
+    : myStatus === 'existing' ? 'OpenVibe.My kept its existing account. To switch, sign it out first.'
+    : myStatus === 'unconfirmed' || skippedIds.includes('my') ? 'OpenVibe.My did not confirm the change.' : '';
+  if (myNote) note.textContent = myNote + ' Other sites may not confirm.';
+  let finishing = false, hopsClosed = false, hardStop;
+  let localLogoutConfirmed = false, myUnconfirmed = myStatus === 'unconfirmed' || skippedIds.includes('my');
+  const finish = async () => {
+    if (finishing || localLogoutConfirmed) return;
+    finishing = hopsClosed = true;
+    clearTimeout(hardStop);
     if (action === 'logout') {
-      // The network's own session goes last, after every site had its turn.
+      let confirmed = false;
+      onward.disabled = true;
+      onward.textContent = 'Signing out of Network…';
       try { for (const k of ['ov_token', 'openvibe_accounts', 'openvibe_active_account', 'openvibe_anon_token', 'openvibe_anon_tokens']) localStorage.removeItem(k); } catch (e) { /* */ }
       document.cookie = 'ov_token=;path=/;max-age=0;SameSite=Lax;Secure';
-      try { fetch('/api/auth/logout', { method: 'POST', credentials: 'include', keepalive: true }).catch(() => {}); } catch (e) { /* */ }
+      // The server must clear the HttpOnly SSO cookie too. Don't send the browser back
+      // into a silent sign-in while this request is still outstanding.
+      try {
+        const service = new AbortController();
+        let timer;
+        try {
+          confirmed = await Promise.race([
+            fetch('/api/auth/logout', { method: 'POST', credentials: 'include', keepalive: true, signal: service.signal })
+              .then(async (r) => r.ok && (await r.json()).ok === true).catch(() => false),
+            new Promise((resolve) => { timer = setTimeout(() => { service.abort(); resolve(false); }, 3000); }),
+          ]);
+        } finally { clearTimeout(timer); }
+      } catch { /* preserve unconfirmed result */ }
+      if (!confirmed) {
+        note.textContent = [myNote, 'OpenVibe.Network did not confirm sign-out. Try again before leaving.'].filter(Boolean).join(' ');
+        onward.disabled = false;
+        onward.textContent = 'Retry Network sign-out';
+        finishing = false;
+        return;   // an unverified Network session must never auto-resume at the original destination
+      }
+      localLogoutConfirmed = true;
+    }
+    try { localStorage.setItem('ov_sso_hint', action === 'login' ? 'account' : 'guest'); } catch (e) { /* */ }
+    if (myStatus === 'existing' || myUnconfirmed) {
+      note.textContent = [myNote, 'Other sites may not confirm.'].filter(Boolean).join(' ');
+      onward.disabled = false;
+      onward.textContent = 'Continue';
+      // Preserve a bounded return even if the person does not tap Continue.
+      return setTimeout(() => location.replace(next), 1600);
     }
     location.replace(next);
   };
 
+  onward.addEventListener('click', () => {
+    if (action === 'login' || localLogoutConfirmed) { hopsClosed = true; clearTimeout(hardStop); location.replace(next); }
+    else finish();   // Skip can bypass the remote hops, never this site's own session cleanup
+  });
   fetch('/api/sso/targets', { cache: 'no-store' }).then(r => r.json()).then(({ targets }) => {
-    let all = (targets || []).filter(t => t.id !== skipId && (action === 'login' ? t.login : t.logout));
+    if (hopsClosed) return;
+    let all = (targets || []).filter(t => !skipIds.includes(t.id) && (action === 'login' ? t.login : t.logout));
     if (!all.length || (action === 'login' && !hasNetworkSession())) return finish();
     const idx = Math.min(step, all.length);
+    const myIdx = all.findIndex((t) => t.id === 'my');
+    if (!myStatus && myIdx >= 0 && idx > myIdx) {
+      myUnconfirmed = true;
+      myNote = 'OpenVibe.My did not confirm the change.';
+    }
     list.innerHTML = all.map((t, i) => {
-      const st = doneIds.includes(t.id) ? 'done' : skippedIds.includes(t.id) ? 'skip' : i === idx ? 'now' : '';
+      const confirmed = t.id === 'my' && myConfirmed;
+      const status = confirmed ? 'Confirmed' : skippedIds.includes(t.id) || (t.id === 'my' && (myStatus || myUnconfirmed)) ? 'Not confirmed'
+        : doneIds.includes(t.id) ? 'Visited' : i === idx ? 'In progress' : '';
+      const st = confirmed ? 'done' : status === 'Not confirmed' || status === 'Visited' ? 'skip' : i === idx ? 'now' : '';
       const ico = st === 'done' ? 'fa-check' : st === 'skip' ? 'fa-minus' : st === 'now' ? 'fa-circle-notch' : 'fa-circle';
-      return `<li class="${st}" data-id="${t.id}"><span class="dot"><i class="fa-solid ${ico}"></i></span><span>${t.name}</span></li>`;
+      return `<li class="${st}" data-id="${t.id}"><span class="dot"><i class="fa-solid ${ico}"></i></span><span>${t.name}${status ? ' · ' + status : ''}</span></li>`;
     }).join('');
     bar.style.setProperty('--w', Math.round((idx / all.length) * 100) + '%');
-    if (idx >= all.length) { bar.style.setProperty('--w', '100%'); return setTimeout(finish, 450); }
+    if (idx >= all.length) { bar.style.setProperty('--w', '100%'); return setTimeout(() => { if (!hopsClosed) finish(); }, 450); }
 
     const t = all[idx];
-    // Mark the previous hop done (the hop that sent us here is idx-1 unless it was skipped).
+    // Older targets return only a visit, not proof of a session change. My reports separately.
     const cont = (extra) => {
       const u = new URL('/sso/fanout', location.origin);
-      u.searchParams.set('action', action); u.searchParams.set('next', next); if (skipId) u.searchParams.set('skip', skipId);
+      u.searchParams.set('action', action); u.searchParams.set('next', next);
+      if (skipIds.length) u.searchParams.set('skip', skipIds.join(','));
+      if (myStatus) u.searchParams.set('my_status', myStatus);
       u.searchParams.set('step', String(idx + 1));
       u.searchParams.set('done', doneIds.concat(extra.done || []).join(','));
       u.searchParams.set('skipped', skippedIds.concat(extra.skipped || []).join(','));
@@ -141,17 +202,19 @@ li.now .dot i{animation:breathe 1.2s var(--ov-ease-in-out, ease-in-out) infinite
     // no-cors response resolves; a connection failure rejects) and skip it when it does not answer.
     const probe = new Promise((resolve) => {
       const c = new AbortController(); const tm = setTimeout(() => { c.abort(); resolve(false); }, 2500);
-      fetch((t.origin || new URL(t.login).origin) + '/', { mode: 'no-cors', cache: 'no-store', signal: c.signal }).then(() => { clearTimeout(tm); resolve(true); }).catch(() => { clearTimeout(tm); resolve(false); });
+      fetch((t.origin || new URL(t.login).origin) + (t.id === 'my' ? '/robots.txt' : '/'),
+        { mode: 'no-cors', cache: 'no-store', signal: c.signal }).then(() => { clearTimeout(tm); resolve(true); }).catch(() => { clearTimeout(tm); resolve(false); });
     });
     probe.then((up) => {
+      if (hopsClosed) return;
       if (!up) { location.replace(cont({ skipped: [t.id] })); return; }
-      const hop = (action === 'login' ? t.login : t.logout).replace('{next}', encodeURIComponent(cont({ done: [t.id] })));
-      setTimeout(() => location.replace(hop), 250);
+      const hop = (action === 'login' ? t.login : t.logout).replace('{next}', encodeURIComponent(cont({ done: t.id === 'my' ? [] : [t.id] })));
+      setTimeout(() => { if (!hopsClosed) location.replace(hop); }, 250);
     });
-  }).catch(finish);
+  }).catch(() => { if (!hopsClosed) finish(); });
 
-  // Hard stop: never hold the user more than 20s on this page.
-  setTimeout(finish, 20000);
+  // Stop probing/hopping after 20s per page. A pending final sign-out has its own short timeout.
+  hardStop = setTimeout(finish, 20000);
 })();
 </script>
 </body>
