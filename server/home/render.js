@@ -586,9 +586,30 @@ const ACCOUNT_ID_TEXT = 'GET /api/auth/me with a person\'s token answers { user:
 // Markdown link, so an agent (or a checker doing a GET) does not ask for the literal @handle address.
 const API_ROUTE_TEXT = 'API routes with a variable in the path are code, not pages to fetch: `GET /api/v1/people/@handle/page` is the signed-out profile at https://openvibe.network/@handle, including its public OpenVibe places. The composer\'s model sheet is `GET /api/frame/choices?task=chat|agent|code|image|research`; a question is `POST /api/frame/ask`, and its AG-UI answer streams at `GET /api/v1/runs/<id>/events` (Last-Event-ID resumes). The composer\'s `/` menu is `GET /api/frame/commands?site=<host>&q=` (the site\'s own, the network\'s /ask, /do, /remind and /timer, and a signed-in person\'s saved commands) and its `@` menu is `GET /api/frame/mentions?q=&site=` (public people first, then the person\'s agents and OpenVibe places, at most eight).';
 
+// The curl + jq recipes and agent links for /llms.txt and /llms-full.txt (plan-seo-agents section 2, command line).
+function commandLineBlock() {
+    return [
+        '## Command line', '',
+        'Public numbers and Markdown with curl and jq:', '',
+        '```sh',
+        `curl -fsS "https://openvibe.network/api/v1/stats?days=7" | jq '{window_days, accounts: .totals.accounts, sites: (.sites | length)}'`,
+        `curl -fsS "https://openvibe.network/api/v1/stats/pageviews.csv?days=7" | head -3`,
+        `curl -fsS -H "Accept: text/markdown" "https://openvibe.network/stats" | head -20`,
+        `curl -fsS "https://openvibe.network/llms.txt" | grep -A 20 '^## Command line'`,
+        '```', '',
+        'Agent descriptor: https://openvibe.network/.well-known/agent.json',
+        'MCP servers: https://openvibe.network/.well-known/mcp.json',
+        'MCP server: https://openvibe.services/mcp',
+        'OpenAPI: https://openvibe.services/docs/api/network.json',
+        'Agent front door: https://openvibe.network/agents',
+        'The whole network for agents: https://openvibe.network/llms.txt',
+        '', '',
+    ].join('\n');
+}
+
 function llmsTxt() {
     const { catalog } = toolsCatalog.peek();
-    return seo.llmsTxt({ name: 'OpenVibe Network', summary: llmsSummary(), details: API_ROUTE_TEXT, markdown: true, base: 'https://openvibe.network',
+    const txt = seo.llmsTxt({ name: 'OpenVibe Network', summary: llmsSummary(), details: API_ROUTE_TEXT, markdown: true, base: 'https://openvibe.network',
         sections: [
             { title: 'Sites', links: OPEN.map((site) => ({ title: siteName(site), url: `https://${site.host}/`, note: site.what })) },
             // A person's account ID: the endpoint an agent needs when it works for someone.
@@ -628,6 +649,9 @@ function llmsTxt() {
             { title: 'Tools llms.txt', url: 'https://openvibe.tools/llms.txt' },
             { title: 'Network sitemap directory', url: 'https://openvibe.network/sitemap-index.xml', note: 'every OpenVibe site\'s leaf sitemaps as one directory (snapshot verified 2026-12-17); each site submits its own sitemap' },
         ].filter((l) => l.url) });
+    const block = commandLineBlock();
+    const optionalAt = txt.indexOf('\n## Optional\n');
+    return optionalAt >= 0 ? txt.slice(0, optionalAt + 1) + block + txt.slice(optionalAt + 1) : txt + '\n' + block;
 }
 
 // /llms-full.txt: the public pages the sitemap lists (server/seo/routes.js PAGES), each with its text.
@@ -649,8 +673,11 @@ const LLMS_FULL_MAX_BYTES = 512 * 1024;
 function llmsFullTxt({ baseUrl = 'https://openvibe.network' } = {}) {
     const pages = require('../seo/routes').PAGES.filter((page) => LLMS_PAGE_TEXT[page.path])
         .map((page) => ({ title: LLMS_PAGE_TITLE[page.path], url: page.path, text: LLMS_PAGE_TEXT[page.path]() }));
-    return seo.llmsFull({ site: 'OpenVibe Network', summary: llmsSummary(), base: baseUrl, maxBytes: LLMS_FULL_MAX_BYTES,
+    const full = seo.llmsFull({ site: 'OpenVibe Network', summary: llmsSummary(), base: baseUrl, maxBytes: LLMS_FULL_MAX_BYTES,
         sections: [{ title: 'Pages', pages }, { title: 'Your account ID', url: ACCOUNT_ID_LINK.url, body: ACCOUNT_ID_TEXT }] });
+    const block = commandLineBlock();
+    const first = full.indexOf('\n## ');
+    return first >= 0 ? full.slice(0, first + 1) + block + full.slice(first + 1) : block + full;
 }
 
 module.exports = { SAME_AS, withSameAs, sendHome, render, llmsTxt, llmsFullTxt, LLMS_FULL_MAX_BYTES, INTENTS };
