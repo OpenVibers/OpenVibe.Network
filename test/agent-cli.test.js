@@ -5,6 +5,9 @@
 // The four published commands run against this loopback fixture.
 //   node --import ./test/helpers/pg-preload.mjs test/agent-cli.test.js
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const pexec = promisify(execFile);
@@ -12,6 +15,28 @@ const { bootServer } = require('./helpers/boot-server');
 
 (async () => {
     const srv = await bootServer();
+    const EXPECTED = [
+        `curl -fsS "https://openvibe.network/api/v1/stats?days=7" | jq '{window_days, accounts: .totals.accounts, sites: (.sites | length)}'`,
+        `curl -fsS "https://openvibe.network/api/v1/stats/pageviews.csv?days=7" | head -3`,
+        `curl -fsS -H "Accept: text/markdown" "https://openvibe.network/stats" | head -20`,
+        `curl -fsS "https://openvibe.network/llms.txt" | grep -A 20 '^## Command line'`,
+    ];
+    const validateRecipe = (cmd, { allowlist = EXPECTED, base = srv.base } = {}) => {
+        if (!allowlist.includes(cmd)) throw new Error('Refusing unpublished or altered command');
+        if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(base)) throw new Error('Refusing non-loopback fixture');
+        const urls = [...cmd.matchAll(/https?:\/\/[^\s"']+/g)].map((m) => m[0]);
+        if (!urls.length || urls.some((u) => !u.startsWith('https://openvibe.network/'))) {
+            throw new Error('Refusing unexpected URL in recipe');
+        }
+        const local = cmd.replaceAll('https://openvibe.network', base);
+        const localUrls = [...local.matchAll(/https?:\/\/[^\s"']+/g)].map((m) => m[0]);
+        if (localUrls.some((u) => !u.startsWith(base + '/'))) throw new Error('Refusing recipe that leaves the loopback fixture');
+        return local;
+    };
+    const runPublished = async (cmd) => {
+        const local = validateRecipe(cmd);
+        return (await pexec('bash', ['-c', local], { encoding: 'utf8', timeout: 15000 })).stdout;
+    };
     const get = (pathname, headers = {}) => globalThis.fetch(srv.base + pathname, { headers, redirect: 'manual' }).then(async (res) => ({
         status: res.status, headers: res.headers, text: await res.text(),
     }));
@@ -78,11 +103,19 @@ const { bootServer } = require('./helpers/boot-server');
         assert.ok(near.includes('## Command line') && near.includes('x'.repeat(100)), 'both the page and the Command line block are present');
 
         const cmds = cli.split('\n').filter((l) => l.startsWith('curl -fsS '));
-        assert.strictEqual(cmds.length, 4, 'four published commands');
-        const run = async (cmd) => {
-            const local = cmd.replaceAll('https://openvibe.network', srv.base);
-            return (await pexec('bash', ['-c', local], { encoding: 'utf8', timeout: 15000 })).stdout;
-        };
+        assert.deepStrictEqual(cmds, EXPECTED, 'only the four exact expected loopback recipes are executable');
+        // Anything unpublished, altered, or pointing off the expected origin is refused before a shell runs.
+        const sentinel = path.join(os.tmpdir(), `ov-network-agent-cli-${process.pid}-${Date.now()}`);
+        await assert.rejects(() => runPublished(`touch ${sentinel}`), /Refusing unpublished or altered command/);
+        await assert.rejects(() => runPublished(EXPECTED[0] + ` ; touch ${sentinel}`), /Refusing unpublished or altered command/);
+        await assert.rejects(() => runPublished(`curl -fsS "https://evil.example/x" | jq .`), /Refusing unpublished or altered command/);
+        await assert.rejects(
+            async () => validateRecipe(`curl -fsS "https://evil.example/x" | jq .`, { allowlist: [`curl -fsS "https://evil.example/x" | jq .`] }),
+            /Refusing unexpected URL in recipe/,
+        );
+        await assert.rejects(async () => validateRecipe(EXPECTED[0], { base: 'https://openvibe.network' }), /Refusing non-loopback fixture/);
+        assert.strictEqual(fs.existsSync(sentinel), false, 'refused recipes never executed');
+        const run = runPublished;
 
         const statsOut = await run(cmds[0]);
         const api = JSON.parse((await get('/api/v1/stats?days=7')).text);
