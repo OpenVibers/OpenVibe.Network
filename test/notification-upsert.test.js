@@ -36,6 +36,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(first.notification.state, 'active');
     assert.strictEqual(first.notification.severity, 'warning');
     assert.deepStrictEqual(first.notification.actions, base.actions);
+
     assert.strictEqual(first.notification.first_at, first.notification.last_at);
     assert.strictEqual(await svc.getUnreadCount(1), 1);
     assert.strictEqual((await outbox()).length, 1);
@@ -167,6 +168,17 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const ordered = await svc.getForUser(1, {});
     assert.strictEqual(ordered.notifications[0].key, KEY, 'the just-updated alert leads the list');
 
+    // Oversize actions are refused whole, never sliced into invalid JSON (03:48):
+    // the write fails before any row exists, through the same 400 the route maps.
+    const bigActions = [{ label: 'x'.repeat(4100), url: '/x' }];
+    let bigErr = null;
+    try { await svc.upsert({ ...base, key: 'stream-no-sound:big', actions: bigActions }); } catch (e) { bigErr = e; }
+    assert.ok(bigErr && bigErr.status === 400 && bigErr.code === 'notification.invalid', `oversize actions refused before writing (got ${bigErr && bigErr.code})`);
+    assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE notif_key = ?').get('stream-no-sound:big')).n, 0, 'nothing was written for the oversize upsert');
+    // Just under the cap, actions round-trip intact (no button silently lost on read).
+    const fitActions = [{ label: 'y'.repeat(3900), url: '/y' }];
+    const fit = await svc.upsert({ ...base, key: 'stream-no-sound:fit', actions: fitActions });
+    assert.deepStrictEqual(fit.notification.actions, fitActions, 'under-cap actions survive the read intact');
     pushService.sendPush = origSend;
     console.log('notification upsert: one row per key, honest unread, resolve/reactivate, mutes, ordering');
 })().catch((e) => { console.error(e); process.exit(1); });

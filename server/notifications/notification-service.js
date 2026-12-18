@@ -373,7 +373,14 @@ class NotificationService {
 
         const severity = data.severity != null ? String(data.severity) : null;
         if (severity != null && !SEVERITIES.has(severity)) throw badRequest("severity must be 'info', 'warning' or 'error'");
-        const actions = data.actions != null ? JSON.stringify(data.actions).slice(0, 4000) : null;
+        // Never slice serialized JSON (03:48): a cut actions payload decodes to
+        // nothing on read and silently drops every button. Oversize is refused
+        // before writing; the route answers the same 400 bad_request.
+        let actions = null;
+        if (data.actions != null) {
+            actions = JSON.stringify(data.actions);
+            if (actions.length > 4000) throw badRequest('actions is too large');
+        }
         const resolved = data.state === 'resolved';
         const id = uuidv4();
         const priority = data.priority || typeDef.priority || 'normal';
