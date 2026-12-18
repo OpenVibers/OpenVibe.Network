@@ -49,10 +49,12 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('accou
         await page.evaluate("document.querySelector('#pf-color').focus()");
         const key = async (k, code, vk) => { await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: vk }); await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk }); };
         await key('Tab', 'Tab', 9);
-        assert.strictEqual(await page.evaluate('document.activeElement.id'), 'pf-public', 'Tab reaches Public profile switch');
+        assert.strictEqual(await page.evaluate('document.activeElement.id'), 'pf-public', 'Tab reaches Public profile switch before its description link');
         const before = await page.evaluate("document.querySelector('#pf-public').checked");
         await key(' ', 'Space', 32);
         assert.strictEqual(await page.evaluate("document.querySelector('#pf-public').checked"), !before, 'Space toggles the switch');
+        await key('Tab', 'Tab', 9);
+        assert.strictEqual(await page.evaluate('document.activeElement.id'), 'pf-public-link', 'Tab still reaches the public-profile link');
         await key('Tab', 'Tab', 9);
         assert.strictEqual(await page.evaluate('document.activeElement.id'), 'levels-board', 'Tab reaches leaderboard switch');
         await key('Tab', 'Tab', 9);
