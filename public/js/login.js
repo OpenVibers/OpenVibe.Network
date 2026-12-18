@@ -418,10 +418,18 @@ function renderChooser() {
     });
 }
 
+// Only approved provider HTTPS images (or loopback dev) load in the chooser: an
+// arbitrary saved URL would contact that host before any account is picked.
+const AVATAR_HOST_OK = (h) => h === 'openvibe.network' || h === 'openvibe.media' || h === 'openvibe.live'
+    || h.endsWith('.googleusercontent.com') || h === 'avatars.githubusercontent.com'
+    || h === 'cdn.discordapp.com' || h.endsWith('.fbcdn.net') || h === 'graph.facebook.com';
 function safeHttpUrl(v) {
     try {
         const u = new URL(String(v || ''));
-        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+        if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
+            return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+        }
+        return u.protocol === 'https:' && AVATAR_HOST_OK(u.hostname) ? u.href : null;
     } catch { return null; }
 }
 

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>OpenVibe account photo sync</title></head>
+<body>
+<script>
+// Cross-origin storage bridge (audit B round 2): the account hub on openvibe.my
+// cannot write this origin's localStorage, so it posts the current account's new
+// photo here and this page -- on the chooser's own origin -- refreshes the saved
+// account entry. Origin-checked; only the hub (and loopback dev) may write.
+'use strict';
+addEventListener('message', (e) => {
+    const ok = e.origin === 'https://openvibe.my' || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(e.origin);
+    if (!ok) return;
+    const d = e.data || {};
+    if (d.type !== 'ov-account-photo' || d.id == null) return;
+    try {
+        const all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
+        let changed = false;
+        for (const a of all) {
+            if (a && String(a.id) === String(d.id)) { a.avatar_url = d.avatar_url || null; changed = true; }
+        }
+        if (changed) localStorage.setItem('openvibe_accounts', JSON.stringify(all));
+        if (e.source) e.source.postMessage({ type: 'ov-account-photo:done', id: d.id }, e.origin);
+    } catch { /* storage unavailable: the chooser keeps its saved photo */ }
+});
+</script>
+</body>
+</html>
