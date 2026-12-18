@@ -16,6 +16,7 @@ const childProcess = require('child_process');
 const urlRegistry = require('../url-registry');
 const { URL_DEFINITIONS } = require('openvibe-shared/url-resolver');
 const { isOwner, protectedOwner, requireOwner, isSensitiveSettingKey, maskSecret } = require('../auth/owner-guard');
+const { KEY: HELP_ALIAS, canonicalAlias } = require('../settings/help-alias');
 const secrets = require('../secrets');
 const { issueResetToken } = require('../auth/reset-tokens');
 const { checkAdminLimit, recordAdminAction } = require('../auth/admin-limits');
@@ -375,7 +376,7 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
                 return res.status(403).json({ ok: false, error: 'Owner access required to change this setting' });
             }
             // Prevent overwriting secrets with masked values
-            if (typeof value === 'string' && /^••••/.test(value)) {
+            if (key !== HELP_ALIAS && typeof value === 'string' && /^••••/.test(value)) {
                 return res.json({ ok: true, skipped: true });
             }
             // A provider secret is environment-only: never saved into the database.
@@ -388,14 +389,15 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
             }
             let revision = null;
             if (siteConfig.isConfigKey(key)) {
-                revision = (await (await siteConfig.forDb(db)).change({ set: { [key]: String(value) }, types: { [key]: type || 'string' } }, { actor: siteConfig.actorOf(req.user), reason: String(req.body.reason || `setting ${key}`).slice(0, 300) })).revision;
+                const input = key === HELP_ALIAS ? value : String(value);
+                revision = (await (await siteConfig.forDb(db)).change({ set: { [key]: input }, types: { [key]: type || 'string' } }, { actor: siteConfig.actorOf(req.user), reason: String(req.body.reason || `setting ${key}`).slice(0, 300) })).revision;
             } else {
                 await db.prepare('INSERT INTO site_settings (key, value, type) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, type = excluded.type').run(key, String(value), type || 'string');
             }
             await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(
                 req.user.id, 'setting_update', JSON.stringify({ key })
             );
-            res.json({ ok: true, ...(revision ? { revision } : {}) });
+            res.json({ ok: true, ...(revision ? { revision } : {}), ...(key === HELP_ALIAS ? { value: canonicalAlias(value) } : {}) });
         } catch (err) {
             if (err && err.status && err.code) return res.status(err.status).json({ ok: false, error: err.message, code: err.code, errors: err.errors });
             res.status(500).json({ ok: false, error: err.message });

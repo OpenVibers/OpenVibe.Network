@@ -10,7 +10,7 @@ const ADMIN_SETTING_COPY = {
     ],
     "help_answers_alias": [
         "Answer page short link (OpenVibe.Help)",
-        "A second address on OpenVibe.Help that sends people to its answer page, /citation-needed; empty means none. Lowercase letters, digits and hyphens only, for example short-link (becomes openvibe.help/short-link)."
+        "A public second address for /citation-needed. Enter an unused Help address of up to 80 letters, digits or hyphens, starting with a letter or digit. For example, short-link becomes openvibe.help/short-link. Leave blank to remove it."
     ],
     "default_theme": [
         "Starting appearance",
@@ -387,8 +387,13 @@ async function saveToolsSettings() {
     if (!changed.length) { toast('No changes to save', 'info'); return; }
     try {
         for (const { key, value, type } of changed) {
-            await api('/api/admin/settings', { method: 'PUT', body: { key, value, type } });
-            _toolsSettingsOriginal[key] = value;
+            const saved = await api('/api/admin/settings', { method: 'PUT', body: { key, value, type } });
+            const alias = key === 'help_answers_alias' && typeof saved?.value === 'string';
+            _toolsSettingsOriginal[key] = alias ? saved.value : value;
+            if (alias) {
+                const field = document.getElementById('ts-help_answers_alias');
+                if (field && field.value === value) field.value = saved.value;
+            }
         }
         toast(`Saved ${changed.length} setting${changed.length === 1 ? '' : 's'}: ${changed.map(c => c.key).join(', ')}`, 'success');
     } catch (e) { toast(e.message, 'error'); }

@@ -94,8 +94,30 @@ const quiet = async (fn) => { const l = console.log, w = console.warn; console.l
     assert.deepStrictEqual([(await row('stream_live_daily_cap')).value, (await row('email_daily_cap')).value, (await row('discord_bot_token')).value], ['9', '777', 'example-bot-token-not-real']);
     assert.strictEqual((await call('POST', '/api/admin/config/other.namespace/rollback', {})).status, 404);
 
+    // The owner enables/removes an alias through the real, authenticated settings entry point.
+    const alias = (value, type = 'string') => quiet(() => call('PUT', '/api/admin/settings', { key: 'help_answers_alias', value, type }));
+    const publicRoute = require('../server/settings/public').createPublicSettings({ db });
+    app.use(publicRoute);
+    const canonical = await alias(' /My-Link ');
+    assert.strictEqual(canonical.status, 200);
+    assert.strictEqual(canonical.body.value, 'my-link', 'save can show the exact public address');
+    assert.deepStrictEqual(await row('help_answers_alias'), { value: 'my-link', type: 'string' });
+    assert.strictEqual((await call('GET', '/api/v1/settings/public')).body.settings.help_answers_alias, 'my-link');
+    const beforeBadAlias = cfg.store.revision();
+    for (const value of ['docs', 'internal', 'how-it-works', 'contact', 'two/parts', '//twoslashes', 'a/', '%61', '••••', true, 'a'.repeat(81)]) {
+        const refused = await alias(value);
+        assert.strictEqual(refused.status, 422, JSON.stringify(refused.body));
+        assert.strictEqual(refused.body.code, 'settings.invalid_help_answers_alias');
+    }
+    assert.strictEqual((await alias('new-alias', 'boolean')).status, 422);
+    assert.strictEqual(cfg.store.revision(), beforeBadAlias, 'invalid aliases never write a revision');
+    assert.strictEqual((await call('GET', '/api/v1/settings/public')).body.settings.help_answers_alias, 'my-link');
+    assert.strictEqual((await alias('   ')).status, 200);
+    assert.strictEqual((await call('GET', '/api/v1/settings/public')).body.settings.help_answers_alias, '');
+
     // Only the owner reads or rolls back the configuration.
     who = { id: 2, username: 'helper', role: 'admin', subject_id: 'usr_01KRMBAEEGCF1Z34D5WXXAP3TA' };
+    assert.strictEqual((await alias('new-alias')).status, 403);
     assert.strictEqual((await call('GET', '/api/admin/config')).status, 403);
     assert.strictEqual((await call('POST', '/api/admin/config/network.site_settings/rollback', {})).status, 403);
 

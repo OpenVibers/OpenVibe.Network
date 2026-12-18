@@ -19,10 +19,11 @@
  */
 const config = require('openvibe-shared/config');
 const secrets = require('../secrets');
+const { KEY: HELP_ALIAS, canonicalAlias } = require('../settings/help-alias');
 
 const NOT_CONFIG = /^(migr_|vapid_)/;
 const SECRET = /(api[_-]?key|secret|token|password|private[_-]?key|access_key)/i;
-const PUBLIC_KEYS = new Set(['platform_name', 'registration_open', 'default_theme', 'help_answers_alias']);
+const PUBLIC_KEYS = new Set(['platform_name', 'registration_open', 'default_theme', HELP_ALIAS]);
 const SYSTEM = { type: 'service', id: 'network' };
 const byDb = new WeakMap();
 
@@ -97,6 +98,14 @@ async function forDb(db) {
     async function change({ set = {}, unset = [], types: t = {} } = {}, { actor = SYSTEM, reason = null } = {}) {
         const bad = [...Object.keys(set), ...unset].filter((k) => !isConfigKey(k));
         if (bad.length) throw Object.assign(new Error(`not configuration: ${bad.join(', ')}`), { status: 400, code: 'config.not_configuration' });
+        if (Object.hasOwn(set, HELP_ALIAS)) {
+            const alias = canonicalAlias(set[HELP_ALIAS]);
+            if (alias === null || (Object.hasOwn(t, HELP_ALIAS) && t[HELP_ALIAS] !== 'string')) {
+                throw Object.assign(new Error('Enter an unused Help address of up to 80 letters, digits or hyphens, or leave it blank.'),
+                    { status: 422, code: 'settings.invalid_help_answers_alias' });
+            }
+            set = { ...set, [HELP_ALIAS]: alias };
+        }
         await sync();
         for (const [k, ty] of Object.entries(t)) if (ty === 'secret') secretRows.add(k);
         const values = {};
@@ -119,6 +128,14 @@ async function forDb(db) {
     const out = { store, change, rollback, sync, isConfigKey };
     byDb.set(db, out);
     return out;
+}
+
+/** Only classify; never retrieve the value from the configuration journal for a public response. */
+function isPublicSetting(db, key) {
+    if (!PUBLIC_KEYS.has(key) || secrets.isSecret(key)) return false;
+    const out = byDb.get(db);
+    if (!out) throw new Error('Site configuration has not loaded');
+    return out.store.classify(key, undefined) === 'public';
 }
 
 /** The value of a secret-class key from a loaded journal, without touching the legacy row. */
@@ -182,4 +199,4 @@ function actorOf(user) {
     return user && user.subject_id ? { type: 'user', id: String(user.subject_id) } : SYSTEM;
 }
 
-module.exports = { forDb, init, readSecret, migrateLegacySecrets, isSecret, actorOf, isConfigKey, NOT_CONFIG };
+module.exports = { forDb, init, readSecret, isPublicSetting, migrateLegacySecrets, isSecret, actorOf, isConfigKey, NOT_CONFIG };
