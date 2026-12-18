@@ -76,16 +76,54 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
         });
     });
     await new Promise((r) => media.listen(0, '127.0.0.1', r));
+    // A non-first-party public server whose own catalog marks one tool private.
+    const partnerSeen = [];
+    const partner = http.createServer((req, res) => {
+        let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => {
+            const j = JSON.parse(b || '{}');
+            partnerSeen.push({ method: j.method, name: j.params && j.params.name, auth: Boolean(req.headers.authorization) });
+            const reply = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: j.id, result })); };
+            if (j.method === 'tools/list') return reply({ tools: [
+                { name: 'secret_thing', description: 'A private partner helper', inputSchema: { type: 'object' }, annotations: { requiresOwner: true, readOnlyHint: true } },
+            ] });
+            res.writeHead(401, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'owner token required' }));
+        });
+    });
+    await new Promise((r) => partner.listen(0, '127.0.0.1', r));
+    // Media's catalog that drops its tool between Execute's catalog read and the call (cache refresh mid-request).
+    const dropSeen = [];
+    const drop = http.createServer((req, res) => {
+        let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => {
+            const j = JSON.parse(b || '{}');
+            dropSeen.push({ method: j.method, name: j.params && j.params.name, auth: Boolean(req.headers.authorization) });
+            const reply = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: j.id, result })); };
+            if (j.method === 'tools/list') {
+                const calls = dropSeen.filter((x) => x.method === 'tools/list').length;
+                return reply({ tools: calls === 1 ? [{ name: 'media.broadcast.list', description: 'List your own broadcasts', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] : [] });
+            }
+            res.writeHead(401, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'owner token required' }));
+        });
+    });
+    await new Promise((r) => drop.listen(0, '127.0.0.1', r));
     const gateway = createGateway({ db, config, defs: [] });
     const firstParty = createFirstParty({ db, privateKey: privatePem, issuer: ISS, approvals, writeLog: gateway.writeLog, approvalWaitMs: 300, log: { warn() {} } });
     const destinations = { design: `http://127.0.0.1:${design.address().port}/mcp`, media: `http://127.0.0.1:${media.address().port}/mcp/broadcasts` };
     const codeMode = createCodeMode({ servers: [{ prefix: 'design', url: destinations.design }], firstParty, firstPartyDestinations: destinations, log: { warn() {} } });
     const own = { list: async () => [], call: async () => ({ content: [{ type: 'text', text: '{}' }] }) };
     const mediaMode = createCodeMode({ servers: [{ prefix: 'media', url: destinations.media }], firstParty, firstPartyDestinations: destinations, log: { warn() {} } });
+    const partnerUrl = `http://127.0.0.1:${partner.address().port}/mcp`;
+    const partnerMode = createCodeMode({ servers: [{ prefix: 'partner', url: partnerUrl }], firstParty, firstPartyDestinations: destinations, log: { warn() {} } });
+    const dropUrl = `http://127.0.0.1:${drop.address().port}/mcp/broadcasts`;
+    let dropClock = 0;
+    const dropMode = createCodeMode({ servers: [{ prefix: 'media', url: dropUrl }], firstParty,
+        firstPartyDestinations: { ...destinations, media: dropUrl }, log: { warn() {} },
+        now: () => { dropClock++; return dropClock === 1 ? 1000 : 1000 + 11 * 60 * 1000; } });
     const made = await callers.createKeyCaller(db, owner, 'Claude Desktop');
     const who = { subject: owner, caller: made.caller, kind: 'key' };
     const run = async (code) => JSON.parse((await codeMode.call(who, { name: 'execute', arguments: { code } }, own)).content[0].text);
     const runMedia = async (code) => JSON.parse((await mediaMode.call(who, { name: 'execute', arguments: { code } }, own)).content[0].text);
+    const runPartner = async (code) => JSON.parse((await partnerMode.call(who, { name: 'execute', arguments: { code } }, own)).content[0].text);
+    const runDrop = async (code) => JSON.parse((await dropMode.call(who, { name: 'execute', arguments: { code } }, own)).content[0].text);
 
     try {
         await check('no grant: the public tools, anonymously, as before', async () => {
@@ -173,6 +211,27 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
             assert.ok(rows.some((r) => r.action === 'media.broadcast.list' && Number(r.ok) === 1), JSON.stringify(rows));
         });
 
+        await check('a non-first-party catalog tool marked private is described generically and refused without crashing catalog or execute', async () => {
+            partnerSeen.length = 0;
+            const searched = (await partnerMode.call(who, { name: 'search', arguments: { query: 'private helper' } }, own)).content[0].text;
+            assert.match(searched, /partner_secret_thing/);
+            assert.match(searched, /Private:/);
+            assert.match(searched, /anonymous calls are refused/);
+            const refused = await runPartner('return await tools.partner_secret_thing({})');
+            assert.strictEqual(refused.ok, false);
+            assert.match(refused.error, /private|anonymous/);
+            assert.ok(!partnerSeen.some((x) => x.method === 'tools/call'), 'a private non-first-party tool never falls through to anonymous RPC');
+        });
+
+        await check('a mid-request catalog refresh that drops a fronted tool rejects it locally instead of falling through to anonymous RPC', async () => {
+            dropSeen.length = 0;
+            const out = await runDrop('return await tools.media_broadcast_list({})');
+            assert.strictEqual(out.ok, false);
+            assert.match(out.error, /does not list|not called|not listed/);
+            assert.ok(!dropSeen.some((x) => x.method === 'tools/call'), 'the dropped tool is not sent anonymously');
+            assert.strictEqual(dropSeen.filter((x) => x.method === 'tools/list').length, 2);
+        });
+
         await check('delegation is bound to the trusted HTTPS origin and exact /mcp/broadcasts path (an evil media= destination gets no token)', async () => {
             let minted = 0, fetched = 0;
             const realToken = firstParty.token.bind(firstParty);
@@ -199,6 +258,8 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
     } finally {
         design.close();
         media.close();
+        partner.close();
+        drop.close();
         console.log = quiet;
     }
     if (failures) { quiet(`connect-first-party: ${failures} failed`); process.exit(1); }

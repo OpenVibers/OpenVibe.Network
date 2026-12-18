@@ -135,14 +135,18 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         const mine = await own.list().catch(() => []);
         const theirs = await Promise.all(remote.map(remoteTools));
         const grants = await grantsFor(who);
+        const appLabel = (prefix) => (FIRST_PARTY[prefix] && FIRST_PARTY[prefix].name) || prefix;
         const said = (t, prefix) => {
             const level = grants[prefix];
             if (!level) {
-                if (t.private) return `${t.description} [Private in ${FIRST_PARTY[prefix].name}: runs as you and needs a grant there; anonymous calls are refused.]`;
+                if (t.private) {
+                    const app = FIRST_PARTY[prefix];
+                    return `${t.description} [Private${app ? ` in ${app.name}` : ''}: runs as you and needs a grant there; anonymous calls are refused.]`;
+                }
                 return t.description;
             }
             const read = t.annotations && t.annotations.readOnlyHint;
-            return `${t.description} [Runs as you in ${FIRST_PARTY[prefix].name}${!read && level !== 'write' ? '; this key may only read there, so it refuses' : t.annotations && t.annotations.destructiveHint ? '; asks the person first' : ''}.]`;
+            return `${t.description} [Runs as you in ${appLabel(prefix)}${!read && level !== 'write' ? '; this key may only read there, so it refuses' : t.annotations && t.annotations.destructiveHint ? '; asks the person first' : ''}.]`;
         };
         return [...mine.map((t) => ({ name: t.name, description: t.description || t.title || '', inputSchema: t.inputSchema || { type: 'object' } })),
             ...theirs.flatMap((list, i) => list.map((t) => ({ name: t.name, description: said(t, remote[i].prefix), inputSchema: t.inputSchema })))];
@@ -150,21 +154,24 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
     /** A first-party tool as the person: the grant, read-only tools for a read grant, ask first, one token per call. */
     async function asPerson(server, name, input, who, level) {
         const prefix = server.prefix;
-        if (!trustedDestination(prefix, server.url)) return { ok: false, error: `${FIRST_PARTY[prefix].name} is not at its trusted endpoint` };
+        const app = FIRST_PARTY[prefix];
+        const appName = (app && app.name) || prefix;
+        if (!trustedDestination(prefix, server.url)) return { ok: false, error: `${appName} is not at its trusted endpoint` };
         const def = (await remoteTools(server)).find((t) => t.name === name);
-        const remoteName = (def && def.remoteName) || name.slice(prefix.length + 1);
+        if (!def) return { ok: false, error: `${appName} does not list ${name} now; it is not called` };
+        const remoteName = def.remoteName || name.slice(prefix.length + 1);
         const short = remoteName.startsWith(`${prefix}.`) ? remoteName.slice(prefix.length + 1) : remoteName;
         const ann = (def && def.annotations) || {};
         const risk = ann.readOnlyHint ? 'read' : ann.destructiveHint ? 'delete' : 'write';
         if (risk !== 'read' && level !== 'write') {
-            return { ok: false, error: `this key may only read in ${FIRST_PARTY[prefix].name}, and ${short} changes things: the person can give it read and write on the Apps page` };
+            return { ok: false, error: `this key may only read in ${appName}, and ${short} changes things: the person can give it read and write on the Apps page` };
         }
         if (ann.destructiveHint) {
             const asked = await firstParty.ask(who, prefix, short, input);
             if (!asked.ok) { await firstParty.log(who, prefix, short, risk, false, 403); return { ok: false, error: asked.error }; }
         }
         const token = await firstParty.token(who, prefix, level);
-        if (!token) return { ok: false, error: `${FIRST_PARTY[prefix].name} could not be used as the person just now` };
+        if (!token) return { ok: false, error: `${appName} could not be used as the person just now` };
         let result;
         try { result = await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} }, token); } catch (err) {
             await firstParty.log(who, prefix, short, risk, false, 502);
@@ -178,20 +185,27 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         const def = server ? (await remoteTools(server)).find((t) => t.name === name) : null;
         const remoteName = def ? def.remoteName : (server ? name.slice(server.prefix.length + 1) : name);
         let result;
-        if (server && isFirstParty(server.prefix)) {
-            const level = firstParty && who ? await firstParty.grantOf(who, server.prefix).catch(() => null) : null;
-            if (level) {
+        if (server) {
+            const app = FIRST_PARTY[server.prefix];
+            const appName = (app && app.name) || server.prefix;
+            const privateBoundary = Boolean((app && app.private) || (def && def.private));
+            const level = firstParty && who && isFirstParty(server.prefix)
+                ? await firstParty.grantOf(who, server.prefix).catch(() => null) : null;
+            if (isFirstParty(server.prefix) && level) {
+                if (!def) return { ok: false, error: `${appName} does not list ${name} now; it is not called` };
                 result = await asPerson(server, name, input, who, level);
                 if (result && result.ok === false) return result;
-            } else if (def && def.private) {
-                return { ok: false, error: `${FIRST_PARTY[server.prefix].name} tools are private: they run as you and need a grant there; anonymous calls are refused` };
+            } else if (privateBoundary) {
+                return { ok: false, error: app
+                    ? `${appName} tools are private: they run as you and need a grant there; anonymous calls are refused`
+                    : `${name} is private and needs a grant for ${server.prefix}; anonymous calls are refused` };
+            } else if (!def) {
+                return { ok: false, error: `${server.prefix} does not list ${name} now; it is not called` };
             } else {
                 result = await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} });
             }
         } else {
-            result = server
-                ? await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} })
-                : await own.call({ name, arguments: input || {} });
+            result = await own.call({ name, arguments: input || {} });
         }
         if (result && result.isError) return { ok: false, error: textOf(result).slice(0, 500) || 'the tool failed' };
         return { ok: true, value: valueOf(result) };
