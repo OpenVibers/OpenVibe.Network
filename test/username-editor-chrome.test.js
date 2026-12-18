@@ -28,6 +28,8 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
     <script src="/js/username-input.js"></script><script src="/js/${page}/core.js"></script>`;
 (async () => {
     const db = getDb();
+    await globalThis.__ovNetworkDdl('INSERT INTO username_legacy_coverage VALUES (true)');
+    await require('../server/identity/username-policy').initializeActivation(db);
     const add = (name, role) => db.prepare(`INSERT INTO users(username, display_name, password_hash, subject_id, role)
         VALUES (?, ?, 'x', ?, ?) RETURNING id, subject_id, username, display_name, role`).get(name.toLowerCase(), name, newUserSubjectId(), role);
     const member = await add('EditorTest', 'user');
