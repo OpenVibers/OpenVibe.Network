@@ -101,6 +101,8 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
         await check("document.getElementById('username-migration-notice').hidden");
         await page.goto(base + '/account/username?notice-reopened=1#username', { maxMs: 8000 });
         await check("document.activeElement.id === 'username-input' && document.getElementById('username-migration-notice').hidden");
+        await edit('EditorTest');
+        await check("document.getElementById('username-status').textContent.includes('32-day change')");
         await edit('Kevin');
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-invalid')"), 'true');
         await edit('EditorTest ');
