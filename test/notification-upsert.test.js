@@ -75,6 +75,15 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(await svc.getUnreadCount(1), 1);
     assert.strictEqual(await svc.resolve(1, 'live', 'no-such-key', {}), null, 'resolving a missing key is null, not an error');
 
+    // A first sighting that arrives already resolved is born read (22:04): the unread bit
+    // belongs to active rows, whichever path created them -- the insert must not leave a
+    // resolved row counting against the badge.
+    const bornResolved = await svc.upsert({ ...base, user_id: 2, key: 'born-resolved:key', state: 'resolved' });
+    assert.strictEqual(bornResolved.created, true);
+    assert.strictEqual(bornResolved.notification.state, 'resolved');
+    assert.ok(bornResolved.notification.resolved_at, 'resolved_at stamped on creation');
+    assert.strictEqual(await svc.getUnreadCount(2), 0, 'a resolved first sighting is not unread');
+
     // Service isolation (M28 review): the same key string under another namespace is another row.
     // A chat-scoped resolve/mute/upsert can never reach the live row, and vice versa.
     const chatFirst = await svc.upsert({ ...base, service: 'chat', title: 'Chat-side alert' });

@@ -383,7 +383,7 @@ class NotificationService {
                 .get(id, userId, type, category, priority, title, data.message || null, icon,
                     data.sender_id || null, data.sender_name || null, data.sender_avatar || null,
                     service, data.url || null, data.rich_content ? JSON.stringify(data.rich_content) : null,
-                    0, 0, expires, now, key, now, now, resolved ? 'resolved' : 'active', severity, actions, resolved ? now : null);
+                    resolved ? 1 : 0, 0, expires, now, key, now, now, resolved ? 'resolved' : 'active', severity, actions, resolved ? now : null);
             if (!row) return null;
             await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
             return row;
