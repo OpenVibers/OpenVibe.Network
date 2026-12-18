@@ -321,13 +321,13 @@ class NotificationService {
     }
 
     async mute(userId, { key = null, type = null, service = '' } = {}) {
-        if (key) { if (!KEY_RE.test(key)) throw badRequest('key is invalid'); const svc = String(service || ''); await this._muteAdd.run(userId, svc, key, 'key'); return { key, kind: 'key', service: svc }; }
+        if (key) { if (!KEY_RE.test(key)) throw badRequest('key is invalid'); const svc = String(service || ''); if (!svc) throw badRequest('a keyed mute needs its service'); await this._muteAdd.run(userId, svc, key, 'key'); return { key, kind: 'key', service: svc }; }
         if (type) { const svc = String(service || ''); await this._muteAdd.run(userId, svc, String(type), 'type'); return { type: String(type), kind: 'type', service: svc }; }
         throw badRequest('mute needs a key or a type');
     }
 
     async unmute(userId, { key = null, type = null, service = '' } = {}) {
-        if (key) { const svc = String(service || ''); await this._muteDel.run(userId, svc, key, 'key'); return { key, kind: 'key', service: svc }; }
+        if (key) { const svc = String(service || ''); if (!svc) throw badRequest('a keyed unmute needs its service'); await this._muteDel.run(userId, svc, key, 'key'); return { key, kind: 'key', service: svc }; }
         if (type) { const svc = String(service || ''); await this._muteDel.run(userId, svc, String(type), 'type'); return { type: String(type), kind: 'type', service: svc }; }
         throw badRequest('unmute needs a key or a type');
     }
@@ -415,10 +415,14 @@ class NotificationService {
         if (data.severity !== undefined) { sets.push('severity = ?'); args.push(severity); }
         if (data.actions !== undefined) { sets.push('actions = ?'); args.push(actions); }
         if (data.expires_at !== undefined) { sets.push('expires_at = ?'); args.push(data.expires_at); }
-        else if (!resolved && existing.state === 'resolved') {
-            // Reactivation drops the resolution fade-out deadline (01:40): the row takes the
-            // fresh expiry this sighting computes (its type's, if any), never the old one.
-            sets.push('expires_at = ?'); args.push(expires);
+        else if (!resolved) {
+            // Reactivation drops the resolution fade-out deadline (01:40), decided
+            // ATOMICALLY in the UPDATE (02:08): `existing` was read before this write,
+            // so a resolve landing between that read and here would leave the row
+            // active under the resolver's old expiry. The CASE reads the row's state
+            // as the UPDATE sees it: resolved rows take the fresh expiry, active
+            // rows keep theirs.
+            sets.push("expires_at = CASE WHEN state = 'resolved' THEN ? ELSE expires_at END"); args.push(expires);
         }
         if (data.rich_content !== undefined) { sets.push('rich_content = ?'); args.push(JSON.stringify(data.rich_content)); }
         if (resolved) { sets.push("state = 'resolved'", 'resolved_at = ?'); args.push(now); }

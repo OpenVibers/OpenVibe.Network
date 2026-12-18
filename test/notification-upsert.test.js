@@ -145,6 +145,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // Bad keys and a missing namespace are refused before anything is stored.
     await assert.rejects(() => svc.upsert({ ...base, key: 'race:key', service: '' }), (e) => e.status === 400, 'the namespace is required');
     await assert.rejects(() => svc.resolve(1, '', KEY, {}), (e) => e.status === 400, 'resolve is namespace-scoped too');
+    await assert.rejects(() => svc.mute(1, { key: KEY }), (e) => e.status === 400, 'a keyed mute without its service is refused (02:08)');
+    await assert.rejects(() => svc.unmute(1, { key: KEY, service: '' }), (e) => e.status === 400, 'a keyed unmute without its service is refused');
     await assert.rejects(() => svc.upsert({ ...base, key: 'Bad Key!' }), (e) => e.status === 400);
     await assert.rejects(() => svc.upsert({ user_id: 1, type: 'STREAM_ALERT' }), (e) => e.status === 400);
 
