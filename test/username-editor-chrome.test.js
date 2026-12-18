@@ -106,7 +106,7 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
         await edit('EditorTest ');
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-invalid')"), 'true');
         await edit('EDITORTeST');
-        await check("document.getElementById('username-submit').textContent === 'Save capitalization'");
+        await check("document.getElementById('username-submit').textContent === 'Save capital letters (free)'");
         assert.equal(checks.length, 0, 'no lookups for invalid, no-op or capitalization');
         // A doubtful response: refresh before retry, keep the exact operation key.
         reject = true;
