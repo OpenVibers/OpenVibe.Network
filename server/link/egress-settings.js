@@ -10,13 +10,13 @@
     const sayNow = () => {
         if (now) now.textContent = form.elements.enabled.checked
             ? 'On: while this computer is on, your agents browse from its internet.'
-            : "Off: your agents always use OpenVibe's address.";
+            : "Off: your agents use OpenVibe's internet address, not this computer's.";
     };
     form.elements.enabled.addEventListener('change', sayNow);
     fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(async r => {
         if (!r.ok) throw Error('Sign in to change your browsing settings.');
         const p = await r.json();
-        form.elements.enabled.checked = p.egress_via_link;
+        form.elements.enabled.checked = p.egress_via_link === true;
         form.elements.offline.value = p.offline_choice;
         form.elements.cap.value = p.monthly_bytes / 1e9;
         form.elements.sites.value = p.excluded_sites.join(', ');
