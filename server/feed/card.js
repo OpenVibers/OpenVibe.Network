@@ -225,6 +225,18 @@ const BULK_WORD = { deal: ['deal', 'deals'], news: ['story', 'stories'], event: 
 const RUN_PAGE = { deals: 'https://openvibe.deals/new', news: 'https://openvibe.news/', today: 'https://openvibe.today/', work: 'https://openvibe.work/jobs' };
 // A run of deals shows its first rows: the ones with a picture go first (plan §AB.43), the rest keep their order.
 const withPicturesFirst = (cards) => [...cards.filter((c) => c.media && c.media.thumb), ...cards.filter((c) => !(c.media && c.media.thumb))];
+// An hourly deal run shows a product title once, even when a shop offers each size separately.
+// Pick pictures first; the run still counts every offer. Other kinds may have distinct links with the same title.
+const distinctDealRows = (cards) => {
+    const seen = new Set();
+    return withPicturesFirst(cards).filter((c) => {
+        const key = titleKey(c);
+        if (!key) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+};
 // What a person did, said the way the single card says it (2026-11-14, the owner: "'added' instead of like completed
 // … is weird" under "krissy_sweet added 2 quests" / "finished a quest").
 const BURST_SAY = {
@@ -295,7 +307,7 @@ function foldCards(cards, now = Date.now()) {
                 ...(RUN_PAGE[g.site] ? { url: RUN_PAGE[g.site] } : {}),
                 title: `${g.cards.length} new ${many} this hour`,
                 media: null,   // each row shows its own picture
-                group: { count: g.cards.length, items: (g.card.kind === 'deal' ? withPicturesFirst(g.cards) : g.cards).slice(0, 20).map(groupItem), ...withViews(g.cards) },
+                group: { count: g.cards.length, items: (g.card.kind === 'deal' ? distinctDealRows(g.cards) : g.cards).slice(0, 20).map(groupItem), ...withViews(g.cards) },
                 counts: { ...g.card.counts, people: g.cards.length },
             };
         }

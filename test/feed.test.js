@@ -7,7 +7,7 @@ const contracts = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
 const store = require('../server/feed/store');
 const { eventToItems } = require('../server/feed/events');
-const { foldWatched, foldEpisodes, cardOf, oneCardPerThing, foldCards, rankCards, searchMatches } = require('../server/feed/card');
+const { foldWatched, foldEpisodes, cardOf, oneCardPerThing, foldCards, rankCards, searchMatches, titleKey } = require('../server/feed/card');
 const { createFeedApi } = require('../server/feed/api');
 const { createFrameService } = require('../server/frame/service');
 
@@ -80,6 +80,20 @@ const envelope = (type, payload, over = {}) => ({
     assert.strictEqual(jobs.length, 1);
     assert.strictEqual(jobs[0].title, '3 new jobs this hour');
     assert.strictEqual(jobs[0].group.count, 3);
+    // The same title can refer to distinct jobs, stories and events. Keep both links and the source order, even with pictures.
+    for (const [site, kind, sourceType, title, runTitle] of [
+        ['work', 'work', 'job', 'Support Engineer', '2 new jobs this hour'],
+        ['news', 'news', 'story', 'City budget update', '2 new stories this hour'],
+        ['today', 'event', 'event', 'Open studio', '2 new events this hour'],
+    ]) {
+        const links = [`https://openvibe.${site}/item-a`, `https://openvibe.${site}/item-b`];
+        const [grouped] = foldCards(links.map((url, i) => cardOf({ source_service: site, source_type: sourceType, source_id: String(i), kind,
+            title, url, site, counts: {}, occurred_at: '2026-11-12T09:00:00.000Z',
+            ...(i === 1 ? { picture_url: `https://openvibe.${site}/fixture.jpg` } : {}) })));
+        assert.strictEqual(grouped.title, runTitle);
+        assert.strictEqual(grouped.group.count, 2);
+        assert.deepStrictEqual(grouped.group.items.map((item) => [item.title, item.url]), [[title, links[0]], [title, links[1]]], `${site}: equal titles keep both links in order`);
+    }
     // A stream's watched card folds into its recording (11-20, register #908 "why are these duplicated?").
     {
         const A = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RM', B = 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RN';
@@ -117,6 +131,19 @@ const envelope = (type, payload, over = {}) => ({
     const deals = foldCards([1, 2, 3].map((n) => cardOf({ source_service: 'deals', source_type: 'offer', source_id: `d${n}`, kind: 'deal', title: `Deal ${n}`, url: 'https://openvibe.deals/d/x', site: 'deals', site_name: 'Deals', counts: {}, occurred_at: '2026-11-12T09:00:00.000Z' })));
     assert.strictEqual(deals.length, 1, 'a poll of deals is one card');
     assert.strictEqual(deals[0].title, '3 new deals this hour');
+    // Four size listings share a title after case and whitespace normalization. One has the representative picture.
+    const dealTitles = ["  MEN'S VARSITY AIRY - BLIZZARD (BLIZZARD SOLE)  ", "Men's Varsity Airy - Blizzard (Blizzard Sole)",
+        "Men's  Varsity Airy - Blizzard (Blizzard Sole)", "men's varsity airy - blizzard (blizzard sole)", 'Wool Runner'];
+    const dealPicture = 'https://m.media-amazon.com/images/I/fixture.jpg';
+    const [sizes] = foldCards(dealTitles.map((title, i) => cardOf({ source_service: 'deals', source_type: 'offer', source_id: `s${i}`, kind: 'deal',
+        title, url: `https://openvibe.deals/d/s${i}`, site: 'deals', site_name: 'Deals', counts: { views: i + 1 },
+        ...(i === 1 ? { picture_url: dealPicture } : {}), occurred_at: '2026-11-12T09:00:00.000Z' })));
+    assert.deepStrictEqual([sizes.title, sizes.group.count, sizes.counts.people, sizes.group.views],
+        ['5 new deals this hour', 5, 5, 15], 'all offers still count, including hidden size listings');
+    assert.deepStrictEqual(sizes.group.items.map((i) => [i.title, i.url, i.media ? i.media.thumb : null]), [
+        [dealTitles[1], 'https://openvibe.deals/d/s1', dealPicture],
+        ['Wool Runner', 'https://openvibe.deals/d/s4', null],
+    ], 'one row per normalized title, with the pictured offer as representative');
     const pictured = foldCards([1, 2].map((n) => cardOf({ source_service: 'deals', source_type: 'offer', source_id: `p${n}`, kind: 'deal', title: `Deal ${n}`, url: 'https://openvibe.deals/d/x', site: 'deals', site_name: 'Deals', picture_url: 'https://m.media-amazon.com/images/I/x.jpg', counts: {}, occurred_at: '2026-11-12T09:00:00.000Z' })));
     assert.strictEqual(pictured[0].media, null, 'a run of deals has no one picture over it (11-14: an empty frame over "321 new deals")');
     assert.ok(pictured[0].group.items[0].media.thumb, 'each row keeps its own');
@@ -224,13 +251,23 @@ const envelope = (type, payload, over = {}) => ({
     {
         const mid = new Date(Date.now() - 2 * 86400000); mid.setUTCMinutes(30, 0, 0);
         for (let i = 0; i < 30; i++) {
-            await store.upsertItem(db, { source_service: 'deals', source_type: 'offer', source_id: `burst${i}`, kind: 'deal', title: `Deal ${i}`, text: '', url: 'https://openvibe.deals/d/x', site: 'deals', site_name: 'Deals', counts: {}, occurred_at: new Date(mid.getTime() - i * 1000).toISOString(), origin: 'system' });
+            await store.upsertItem(db, { source_service: 'deals', source_type: 'offer', source_id: `burst${i}`, kind: 'deal',
+                title: i < 4 ? dealTitles[i] : `Deal ${i}`, text: '', url: `https://openvibe.deals/d/burst${i}`, site: 'deals', site_name: 'Deals',
+                ...(i === 1 ? { picture_url: dealPicture } : {}), counts: {}, occurred_at: new Date(mid.getTime() - i * 1000).toISOString(), origin: 'system' });
         }
         await store.upsertItem(db, { source_service: 'deals', source_type: 'offer', source_id: 'older', kind: 'deal', title: 'Older deal', text: '', url: 'https://openvibe.deals/d/y', site: 'deals', site_name: 'Deals', counts: {}, occurred_at: new Date(mid.getTime() - 3 * 3600000).toISOString(), origin: 'system' });
         const p1 = await get('/api/v1/feed?site=deals&limit=1');
         assert.strictEqual(p1.d.items.length, 1);
         assert.strictEqual(p1.d.items[0].title, '30 new deals this hour', 'the whole burst, counted once');
         assert.strictEqual(p1.d.items[0].label, undefined, 'named by its site, not "System"');
+        const home = await get('/api/v1/feed?limit=20');
+        const homeRun = home.d.items.find((item) => item.id === p1.d.items[0].id);
+        assert.ok(homeRun, 'the general/home feed hydrates the same hourly run');
+        for (const run of [p1.d.items[0], homeRun]) {
+            assert.deepStrictEqual([run.title, run.group.count, run.counts.people], ['30 new deals this hour', 30, 30]);
+            const shoeLinks = run.group.items.filter((i) => titleKey(i) === titleKey({ title: dealTitles[1] })).map((i) => i.url);
+            assert.deepStrictEqual(shoeLinks, ['https://openvibe.deals/d/burst1'], 'filtered and hydrated runs keep one pictured size row');
+        }
         assert.ok(p1.d.next_cursor, 'more after it');
         const p2 = await get(`/api/v1/feed?site=deals&limit=1&cursor=${encodeURIComponent(p1.d.next_cursor)}`);
         assert.ok(p2.d.items.length >= 1 && p2.d.items[0].id !== p1.d.items[0].id, 'the next page is not the same burst again');
