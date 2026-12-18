@@ -32,6 +32,10 @@ const DEFAULT_TARGETS = [
     { id: 'space', name: 'OpenVibe.Space', origin: 'https://openvibe.space',
       login: 'https://openvibe.space/auth/login?silent=1&next={next}',
       logout: 'https://openvibe.space/auth/logout?next={next}' },
+    // My stores its own session and browser account state. Complete there before acknowledging the hop.
+    { id: 'my', name: 'OpenVibe.My', origin: 'https://openvibe.my',
+      login: 'https://openvibe.my/sso/fanout-hop?action=login&next={next}',
+      logout: 'https://openvibe.my/sso/fanout-hop?action=logout&next={next}' },
 ];
 
 /**

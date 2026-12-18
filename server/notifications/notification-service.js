@@ -18,6 +18,28 @@ const { DIGEST_PERIODS } = require('./digest');
 const BLOCK_EXEMPT_CATEGORIES = new Set(['moderation', 'system', 'admin']);
 
 /** A validation failure the routes answer 400 to. */
+/** The default expiry instant for a type that carries expiryDays: that many days from
+ *  now, in the rows' datetime format. Restored (03:27): the keyed upsert called this
+ *  helper without it ever being defined, so any upsert carrying an explicit expires_at
+ *  threw instead of storing. */
+function expiryFor(days) {
+    return new Date(Date.now() + Number(days) * 86400000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+}
+
+/** Normalize a caller-supplied expiry to the rows' format (05:46): 'YYYY-MM-DD HH:MM:SS' UTC.
+ *  Cleanup compares expires_at as TEXT against datetime('now'), and an ISO 'T…Z' value sorts
+ *  after every same-day space-separated cutoff ('T' > ' '), lingering until tomorrow. Both
+ *  write paths (upsert, resolve, create) go through here; unparseable values pass through. */
+function normalizeExpires(v) {
+    if (v == null) return null;
+    let text = String(v).trim();
+    if (!text) return null;
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(text)) text = `${text.replace(' ', 'T')}Z`;
+    const time = new Date(text).getTime();
+    if (Number.isNaN(time)) return String(v);
+    return new Date(time).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+}
+
 function badRequest(message) {
     const err = new Error(message);
     err.status = 400;
@@ -35,6 +57,9 @@ function badRequest(message) {
  * message, link or sender. Guests and accounts without a usr_ subject get no event.
  */
 const NOTIFICATION_EVENT = 'network.notification.created';
+// A keyed notification's per-recipient key (the upsert contract's pattern): stream-no-sound:kim.
+const KEY_RE = /^[a-z0-9][a-z0-9:._-]{0,127}$/;
+const SEVERITIES = new Set(['info', 'warning', 'error']);
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PRIORITIES = new Set(['low', 'normal', 'high', 'critical']);
 // Checked against its contract once the installed openvibe-contracts knows it (0.61.0+).
@@ -56,6 +81,14 @@ class NotificationService {
         `);
 
         this._getById = db.prepare('SELECT * FROM notifications WHERE id = ?');
+        this._getByKey = db.prepare('SELECT * FROM notifications WHERE user_id = ? AND service = ? AND notif_key = ?');
+        // Mute identity is scoped to the alert's service (a key mute recorded under 'live' does not
+        // silence 'chat' reusing the key string); a TYPE mute recorded with no service ('') is the
+        // person's global "never this kind", so it covers every service.
+        this._muteGet = db.prepare("SELECT 1 AS muted FROM notification_mutes WHERE user_id = ? AND ((service = ? AND kind = 'key' AND target = ?) OR (kind = 'type' AND target = ? AND (service = ? OR service = '')))");
+        this._muteAdd = db.prepare("INSERT INTO notification_mutes (user_id, service, target, kind) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, service, target, kind) DO NOTHING");
+        this._muteDel = db.prepare('DELETE FROM notification_mutes WHERE user_id = ? AND service = ? AND target = ? AND kind = ?');
+        this._listMutes = db.prepare('SELECT service, target, kind, created_at FROM notification_mutes WHERE user_id = ? ORDER BY created_at DESC');
 
         this._getForUser = db.prepare(`
             SELECT * FROM notifications
@@ -105,7 +138,9 @@ class NotificationService {
         this._markEmailed = db.prepare('UPDATE notifications SET is_emailed = 1 WHERE id = ?');
 
         this._deleteExpired = db.prepare("DELETE FROM notifications WHERE expires_at IS NOT NULL AND expires_at < datetime('now')");
-        this._deleteOld = db.prepare("DELETE FROM notifications WHERE created_at < datetime('now', ?)");
+        // Keyed rows age by last activity (01:40): a frequently refreshed alert's creation
+        // date would let cleanup delete it under its owner and push it again as new.
+        this._deleteOld = db.prepare("DELETE FROM notifications WHERE COALESCE(CASE WHEN notif_key IS NOT NULL THEN last_at END, created_at) < datetime('now', ?)");
 
         this._getPrefs = db.prepare('SELECT * FROM notification_preferences WHERE user_id = ?');
         this._getPrefByCategory = db.prepare('SELECT * FROM notification_preferences WHERE user_id = ? AND category = ?');
@@ -219,7 +254,7 @@ class NotificationService {
                 title, data.message || null, icon,
                 data.sender_id || null, data.sender_name || null, data.sender_avatar || null,
                 data.service || null, data.url || null, richContent,
-                data.expires_at || null,
+                normalizeExpires(data.expires_at || null),
             );
             announced = await this._announce({ id, userId: data.user_id, type: data.type, category, priority, service: data.service, createdAt });
         });
@@ -300,6 +335,163 @@ class NotificationService {
         } catch { return false; }
     }
 
+    // ─── Keyed upsert / resolve / mute (M28) ───────────────────────────────────
+
+    /** The recipient muted this key under this service (or this type): upserts skip, resolves land. */
+    async isMuted(userId, service, key, type) {
+        return !!(await this._muteGet.get(userId, String(service || ''), key || '', type || '', String(service || '')));
+    }
+
+    async mute(userId, { key = null, type = null, service = '' } = {}) {
+        if (key) { if (!KEY_RE.test(key)) throw badRequest('key is invalid'); const svc = String(service || ''); if (!svc) throw badRequest('a keyed mute needs its service'); await this._muteAdd.run(userId, svc, key, 'key'); return { key, kind: 'key', service: svc }; }
+        if (type) { const svc = String(service || ''); await this._muteAdd.run(userId, svc, String(type), 'type'); return { type: String(type), kind: 'type', service: svc }; }
+        throw badRequest('mute needs a key or a type');
+    }
+
+    async unmute(userId, { key = null, type = null, service = '' } = {}) {
+        if (key) { const svc = String(service || ''); if (!svc) throw badRequest('a keyed unmute needs its service'); await this._muteDel.run(userId, svc, key, 'key'); return { key, kind: 'key', service: svc }; }
+        if (type) { const svc = String(service || ''); await this._muteDel.run(userId, svc, String(type), 'type'); return { type: String(type), kind: 'type', service: svc }; }
+        throw badRequest('unmute needs a key or a type');
+    }
+
+    async listMutes(userId) {
+        return await this._listMutes.all(userId);
+    }
+
+    /**
+     * Upsert one keyed notification for its recipient (network.notification-upsert-request@1): the
+     * same (user, key) is the same row. First sighting inserts (count 1, first_at = last_at, the
+     * one browser push); later sightings update in place (count+1, last_at moves, fields refresh,
+     * read/dismissed reset so it re-surfaces once) and announce for the badge without re-pushing.
+     * state 'resolved' marks it resolved and read; a later active upsert reactivates it. A muted
+     * key/type skips entirely ({ muted: true }); a disabled category or blocked actor is create()'s
+     * null. Returns { notification, created } or { muted: true } or null.
+     */
+    async upsert(data) {
+        const db = this.db;
+        if (!data || !KEY_RE.test(String(data.key || ''))) throw badRequest('key is required and must match [a-z0-9][a-z0-9:._-]{0,127}');
+        const key = String(data.key);
+        // The row identity is (recipient, AUTHENTICATED service namespace, key): the internal routes
+        // force data.service to the token's own namespace, so one service can never reach another's row.
+        const service = String(data.service || '');
+        if (!service) throw badRequest('service namespace is required (the authenticated caller, e.g. live)');
+        const userId = data.user_id;
+        const type = data.type || 'GENERIC';
+        const typeDef = TYPES[type] || {};
+        const category = data.category || typeDef.category || 'system';
+        const now = new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+        const pref = await this._getPrefByCategory.get(userId, category);
+        if (pref && !pref.enabled) return null;
+        if (!BLOCK_EXEMPT_CATEGORIES.has(category) && await this.fromBlockedActor({ ...data, user_id: userId })) return null;
+        if (await this.isMuted(userId, service, key, type)) return { muted: true };
+
+        const severity = data.severity != null ? String(data.severity) : null;
+        if (severity != null && !SEVERITIES.has(severity)) throw badRequest("severity must be 'info', 'warning' or 'error'");
+        // Never slice serialized JSON (03:48): a cut actions payload decodes to
+        // nothing on read and silently drops every button. Oversize is refused
+        // before writing; the route answers the same 400 bad_request.
+        let actions = null;
+        if (data.actions != null) {
+            actions = JSON.stringify(data.actions);
+            if (actions.length > 4000) throw badRequest('actions is too large');
+        }
+        const resolved = data.state === 'resolved';
+        const id = uuidv4();
+        const priority = data.priority || typeDef.priority || 'normal';
+        const icon = data.icon || typeDef.icon || null;
+        const title = (data.title || typeDef.title || 'Notification').slice(0, 200);
+        const expires = data.expires_at ? normalizeExpires(data.expires_at) : (typeDef.expiryDays ? expiryFor(typeDef.expiryDays) : null);
+
+        // Atomic first sighting (M28 review): the INSERT itself decides creation against the
+        // (user_id, service, notif_key) unique index — simultaneous first sightings cannot both
+        // insert, and the loser falls through to the in-place update below instead of dropping
+        // its sighting on a unique violation.
+        const inserted = await db.tx(async () => {
+            const row = await db.prepare(`INSERT INTO notifications
+                (id, user_id, type, category, priority, title, message, icon, sender_id, sender_name, sender_avatar, service, url, rich_content, is_read, is_dismissed, expires_at, created_at, notif_key, count, first_at, last_at, state, severity, actions, resolved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (user_id, service, notif_key) WHERE notif_key IS NOT NULL DO NOTHING RETURNING *`)
+                .get(id, userId, type, category, priority, title, data.message || null, icon,
+                    data.sender_id || null, data.sender_name || null, data.sender_avatar || null,
+                    service, data.url || null, data.rich_content ? JSON.stringify(data.rich_content) : null,
+                    resolved ? 1 : 0, 0, expires, now, key, now, now, resolved ? 'resolved' : 'active', severity, actions, resolved ? now : null);
+            if (!row) return null;
+            await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
+            return row;
+        });
+        if (inserted) {
+            eventRelay.outboxFor(db)?.kick();
+            // Browser push only on first creation, under the same quiet-hours rule as create():
+            // updates move the badge, they never re-push (M28).
+            if (!resolved && !data.silent) {
+                let held = false;
+                if (priority !== PRIORITY.CRITICAL) { try { held = await this.inQuietHours(userId); } catch { /* no quiet window */ } }
+                if (!held) try {
+                    require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type });
+                } catch (_) { /* push module not available */ }
+            }
+            return { notification: this._decorate(inserted), created: true };
+        }
+
+        // The row already exists (or a concurrent first sighting just created it): update in place.
+        const existing = await this._getByKey.get(userId, service, key);
+        if (!existing) return null;
+        const sets = ['count = count + 1', 'last_at = ?', 'is_read = ?', 'is_dismissed = 0'];
+        const args = [now, resolved ? 1 : 0];
+        const put = (col, v, slice) => { if (v !== undefined) { sets.push(`${col} = ?`); args.push(slice ? String(v).slice(0, slice) : v); } };
+        put('title', data.title, 200); put('message', data.message); put('icon', data.icon);
+        put('url', data.url); put('priority', data.priority); put('category', data.category, 50);
+        if (data.severity !== undefined) { sets.push('severity = ?'); args.push(severity); }
+        if (data.actions !== undefined) { sets.push('actions = ?'); args.push(actions); }
+        if (data.expires_at !== undefined) { sets.push('expires_at = ?'); args.push(normalizeExpires(data.expires_at)); }
+        else if (!resolved) {
+            // Reactivation drops the resolution fade-out deadline (01:40), decided
+            // ATOMICALLY in the UPDATE (02:08): `existing` was read before this write,
+            // so a resolve landing between that read and here would leave the row
+            // active under the resolver's old expiry. The CASE reads the row's state
+            // as the UPDATE sees it: resolved rows take the fresh expiry, active
+            // rows keep theirs.
+            sets.push("expires_at = CASE WHEN state = 'resolved' THEN ? ELSE expires_at END"); args.push(expires);
+        }
+        if (data.rich_content !== undefined) { sets.push('rich_content = ?'); args.push(JSON.stringify(data.rich_content)); }
+        if (resolved) { sets.push("state = 'resolved'", 'resolved_at = ?'); args.push(now); }
+        else { sets.push("state = 'active'", 'resolved_at = NULL'); }
+        args.push(existing.id);
+        await db.tx(async () => {
+            await db.prepare(`UPDATE notifications SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+            const row = await this._getById.get(existing.id);
+            if (row) await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
+        });
+        eventRelay.outboxFor(db)?.kick();
+        // A cleanup that removed the row under this sighting is a null, never a throw (01:40).
+        const freshRow = await this._getById.get(existing.id);
+        if (!freshRow) return null;
+        return { notification: this._decorate(freshRow), created: false };
+    }
+
+    /**
+     * Resolve one keyed notification: shown resolved and read, fading out at expires_at when the
+     * caller sets one (the row's own expiry then deletes it like any other). Null when no such row.
+     */
+    async resolve(userId, service, key, { expires_at = null } = {}) {
+        if (!service) throw badRequest('service namespace is required (the authenticated caller, e.g. live)');
+        const existing = await this._getByKey.get(userId, String(service), String(key || ''));
+        if (!existing) return null;
+        const now = new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+        const sets = ["state = 'resolved'", 'resolved_at = ?', 'last_at = ?', 'is_read = 1'];
+        const args = [now, now];
+        if (expires_at !== undefined && expires_at !== null) { sets.push('expires_at = ?'); args.push(normalizeExpires(expires_at)); }
+        args.push(existing.id);
+        await this.db.tx(async () => {
+            await this.db.prepare(`UPDATE notifications SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+            const row = await this._getById.get(existing.id);
+            if (row) await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
+        });
+        eventRelay.outboxFor(this.db)?.kick();
+        const freshRow = await this._getById.get(existing.id);
+        return freshRow ? this._decorate(freshRow) : null;
+    }
+
     /**
      * Bulk-create notifications for multiple users (e.g., broadcast).
      */
@@ -317,10 +509,17 @@ class NotificationService {
 
     // ─── Read ──────────────────────────────────────────────────
 
-    async getById(id) {
-        const n = await this._getById.get(id);
-        if (n && n.rich_content) n.rich_content = JSON.parse(n.rich_content);
+    /** Row decoration for API answers: JSON fields parsed, the upsert key under its contract name. */
+    _decorate(n) {
+        if (!n) return n;
+        if (n.rich_content) { try { n.rich_content = JSON.parse(n.rich_content); } catch { n.rich_content = null; } }
+        if (n.actions) { try { n.actions = JSON.parse(n.actions); } catch { n.actions = null; } }
+        if (n.notif_key != null) n.key = n.notif_key;
         return n;
+    }
+
+    async getById(id) {
+        return this._decorate(await this._getById.get(id));
     }
 
     /**
@@ -345,19 +544,13 @@ class NotificationService {
             where.push("(title LIKE ? ESCAPE '\\' OR message LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\')");
             params.push(like, like, like);
         }
-        const sql = `SELECT * FROM notifications WHERE ${where.join(' AND ')} ORDER BY created_at DESC, seq DESC LIMIT ? OFFSET ?`;
+        const sql = `SELECT * FROM notifications WHERE ${where.join(' AND ')} ORDER BY COALESCE(last_at, created_at) DESC, created_at DESC, seq DESC LIMIT ? OFFSET ?`;
         const rows = await this.db.prepare(sql).all(...params, limit + 1, offset);
         const has_more = rows.length > limit;
         if (has_more) rows.length = limit;
         const total = (await this.db.prepare(`SELECT COUNT(*) AS c FROM notifications WHERE ${where.join(' AND ')}`).get(...params))?.c || 0;
-        const notifications = rows.map(n => {
-            // Defensive: a single corrupt row must never 500 the whole dropdown.
-            if (n.rich_content) {
-                try { n.rich_content = JSON.parse(n.rich_content); }
-                catch { n.rich_content = null; }
-            }
-            return n;
-        });
+        // Defensive: a single corrupt row must never 500 the whole dropdown (_decorate never throws).
+        const notifications = rows.map(n => this._decorate(n));
         return { notifications, has_more, total };
     }
 
@@ -385,9 +578,7 @@ class NotificationService {
     }
 
     async getNewest(userId) {
-        const n = await this._newestForUser.get(userId);
-        if (n && n.rich_content) n.rich_content = JSON.parse(n.rich_content);
-        return n;
+        return this._decorate(await this._newestForUser.get(userId));
     }
 
     // ─── Update ────────────────────────────────────────────────
