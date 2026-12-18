@@ -321,26 +321,11 @@ function renderAccountId(user) {
             }
             if (changed) localStorage.setItem('openvibe_accounts', JSON.stringify(all));
         } catch { /* the chooser keeps its saved photo */ }
-        // The chooser reads the NETWORK origin's storage, not this hub's: refresh it
-        // there too, through the storage bridge framed from this page (audit B).
-        try {
-            const bridgeUrl = window.STORAGE_BRIDGE_URL || 'https://openvibe.network/storage-bridge.html';
-            const origin = new URL(bridgeUrl).origin;
-            const frame = document.createElement('iframe');
-            frame.style.display = 'none';
-            const done = () => { clearTimeout(to); removeEventListener('message', onDone); frame.remove(); };
-            const to = setTimeout(done, 4000);
-            const onDone = (e) => {
-                if (e.origin === origin && e.data && e.data.type === 'ov-account-photo:done' && String(e.data.id) === String(currentUser && currentUser.id)) done();
-            };
-            addEventListener('message', onDone);
-            frame.addEventListener('load', () => {
-                try { frame.contentWindow.postMessage({ type: 'ov-account-photo', id: currentUser && currentUser.id, avatar_url: url || null }, origin); }
-                catch { done(); }
-            });
-            frame.src = bridgeUrl;
-            document.body.appendChild(frame);
-        } catch { /* the chooser keeps its saved photo */ }
+        // The chooser reads the NETWORK origin's storage, not this hub's, and a
+        // hidden cross-origin iframe here would write partitioned storage the
+        // top-level chooser never reads. So nothing is written across origins:
+        // the chooser refreshes the saved photo authoritatively from
+        // /api/auth/me with the account's saved token when it renders.
     };
     const apply = async (method, body) => {
         save.disabled = clear.disabled = true; msg.textContent = method === 'PUT' ? 'Checking the picture…' : '';

@@ -1343,11 +1343,6 @@ app.get(['/sso/fanout', '/sso/fanout.html'], (req, res) => {
 // file name (public/*.html) get it here, ahead of express.static below (plan L42).
 app.use(lookBoot.middleware());
 app.use('/vendor/passkeys', express.static(path.join(path.dirname(require.resolve('@simplewebauthn/browser')), '../esm')));
-// The cross-origin storage bridge (audit B): framable by the account hub only.
-app.get('/storage-bridge.html', (req, res) => {
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://openvibe.my http://127.0.0.1:* http://localhost:*");
-    res.sendFile(path.join(__dirname, '..', 'public', 'storage-bridge.html'));
-});
 app.use(express.static(path.join(__dirname, '..', 'public'), { setHeaders: require('./static-headers').publicStaticHeaders }));
 
 // openvibe-shared: the OpenVibe.Shared release package.json pins, from node_modules.

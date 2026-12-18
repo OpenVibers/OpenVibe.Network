@@ -416,17 +416,57 @@ function renderChooser() {
         item.addEventListener('click', () => selectAccount(account));
         list.appendChild(item);
     });
+    refreshSavedAvatars(accounts);
 }
 
-// Only approved provider HTTPS images (or loopback dev) load in the chooser: an
-// arbitrary saved URL would contact that host before any account is picked.
+// The chooser refreshes each saved photo authoritatively, on its own (Network)
+// origin: with that account's saved token it reads the current avatar from
+// /api/auth/me and writes it back only when the returned immutable id matches
+// the saved account's. No other page can write this origin's storage -- a
+// hidden cross-origin iframe would land in partitioned storage the top-level
+// chooser never reads -- and no local write races this: the server's current
+// photo (replaced, or removed) is what the next chooser render shows.
+let savedAvatarRefreshInFlight = false;
+async function refreshSavedAvatars(accounts) {
+    if (savedAvatarRefreshInFlight) return;
+    savedAvatarRefreshInFlight = true;
+    let changed = false;
+    let all = [];
+    try { all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]'); } catch { all = []; }
+    try {
+        for (const account of accounts) {
+            if (!account || account.id == null || !account.token) continue;
+            try {
+                const res = await fetch(API_BASE + '/api/auth/me', { headers: { Authorization: 'Bearer ' + account.token } });
+                if (!res.ok) continue;
+                const { user } = await res.json();
+                if (!user || String(user.id) !== String(account.id)) continue;
+                const fresh = user.avatar_url || null;
+                const entry = all.find(a => a && String(a.id) === String(account.id));
+                if (entry && (entry.avatar_url || null) !== fresh) { entry.avatar_url = fresh; changed = true; }
+            } catch { /* offline: the saved photo stands */ }
+        }
+        if (changed) {
+            try { localStorage.setItem('openvibe_accounts', JSON.stringify(all)); } catch { /* storage unavailable: the saved photo stands */ }
+        }
+    } finally {
+        savedAvatarRefreshInFlight = false;
+    }
+    if (changed) renderChooser();
+}
+
+// Only approved provider HTTPS images load in the chooser: an arbitrary saved
+// URL would contact that host before any account is picked. Extra hosts (for
+// example loopback in a browser test) are allow-listed only by the page's own
+// test configuration, never by default -- deployed code trusts no loopback.
+const AVATAR_TEST_HOSTS = (typeof window !== 'undefined' && Array.isArray(window.OV_TEST_AVATAR_HOSTS)) ? window.OV_TEST_AVATAR_HOSTS : [];
 const AVATAR_HOST_OK = (h) => h === 'openvibe.network' || h === 'openvibe.media' || h === 'openvibe.live'
     || h.endsWith('.googleusercontent.com') || h === 'avatars.githubusercontent.com'
     || h === 'cdn.discordapp.com' || h.endsWith('.fbcdn.net') || h === 'graph.facebook.com';
 function safeHttpUrl(v) {
     try {
         const u = new URL(String(v || ''));
-        if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
+        if (AVATAR_TEST_HOSTS.includes(u.hostname)) {
             return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
         }
         return u.protocol === 'https:' && AVATAR_HOST_OK(u.hostname) ? u.href : null;
