@@ -9,6 +9,7 @@ const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const vm = require('node:vm');
 const path = require('path');
 const express = require('express');
 const jwt = require('jsonwebtoken');
@@ -38,11 +39,13 @@ const MY = 'openvibe.my';
             if (req.url !== '/oauth/token') return json(404, { error: 'not_found' });
             if (data.client_id !== 'my' || data.client_secret !== 'test-secret') return json(401, { error: 'invalid_client' });
             if (data.grant_type !== 'authorization_code') return json(400, { error: 'invalid_grant' });
-            if (data.code !== 'good-code' || !/^[A-Za-z0-9_-]{43,128}$/.test(String(data.code_verifier || ''))) {
+            if (!['good-code', 'second-code'].includes(data.code) || !/^[A-Za-z0-9_-]{43,128}$/.test(String(data.code_verifier || ''))) {
                 return json(400, { error: 'invalid_grant' });
             }
+            const second = data.code === 'second-code';
             const access = jwt.sign({
-                sub: 7, id: 7, subject_id: 'usr_01JAB2C3D4E5F6G7H8J9K0MNPQ', username: 'alice', display_name: 'Alice', role: 'user',
+                sub: second ? 8 : 7, id: second ? 8 : 7, subject_id: second ? 'usr_01JAB2C3D4E5F6G7H8J9K0MNPR' : 'usr_01JAB2C3D4E5F6G7H8J9K0MNPQ',
+                username: second ? 'robin' : 'alice', display_name: second ? 'Robin' : 'Alice', role: 'user',
             }, keys.privateKey, { algorithm: 'RS256', issuer: 'https://openvibe.network', audience: ['openvibe.network'], expiresIn: '1h' });
             return json(200, { access_token: access, refresh_token: 'refresh-1', token_type: 'Bearer', expires_in: 3600 });
         });
@@ -232,17 +235,96 @@ const MY = 'openvibe.my';
         assert.ok(r.setCookies.some((c) => String(c).startsWith('ov_sso_hint=guest')), 'the browser is remembered as a guest');
         assert.ok(!/access_token|refresh_token|[?&]token=/.test(r.headers.location), 'no token in the sign-out URL');
 
-        // The hub's "sign out everywhere" goes through Network's fanout after clearing this origin.
-        r = await get('/sso/fanout?action=logout&next=%2Flinked', MY);
+        // The hub visits My first and preserves prior skips without bouncing through My again.
+        r = await get('/sso/fanout?action=logout&next=%2Flinked&skip=tools&step=1&done=live', MY);
         assert.strictEqual(r.status, 302);
-        const logoutFanout = new URL(r.headers.location, 'https://openvibe.my');
-        assert.strictEqual(logoutFanout.pathname, '/auth/logout');
-        const fanout = new URL(logoutFanout.searchParams.get('next'));
+        const localLogout = new URL(r.headers.location, 'https://openvibe.my');
+        assert.strictEqual(localLogout.pathname, '/sso/fanout-hop');
+        assert.strictEqual(localLogout.searchParams.get('action'), 'logout');
+        const fanout = new URL(localLogout.searchParams.get('next'));
         assert.strictEqual(fanout.origin, 'https://openvibe.network');
         assert.strictEqual(fanout.pathname, '/sso/fanout');
         assert.strictEqual(fanout.searchParams.get('action'), 'logout');
-        assert.strictEqual(fanout.searchParams.get('next'), 'https://openvibe.my/linked?sso=none', 'it comes back to the hub quietly, not into a silent sign-in');
-        assert.strictEqual(fanout.searchParams.get('skip'), 'my', 'the hub cleared itself first, so the chain skips it');
+        assert.strictEqual(fanout.searchParams.get('next'), 'https://openvibe.my/linked?sso=none', 'hub return remains quiet');
+        assert.deepStrictEqual(fanout.searchParams.get('skip').split(','), ['tools', 'my']);
+        assert.strictEqual(fanout.searchParams.get('step'), '1');
+        assert.strictEqual(fanout.searchParams.get('done'), 'live');
+        const target = (action) => `/sso/fanout-hop?${new URLSearchParams({ action, next: `https://openvibe.network/sso/fanout?action=${action}&step=2&skip=tools&next=%2Fwallet` })}`;
+        const cookie = (m, name) => `${name}=${encodeURIComponent(cookieValue(m.setCookies, name))}`;
+        const initialAuth = [accessCookie.split(';')[0], refreshCookie.split(';')[0]];
+        const accessA = cookieValue([accessCookie], 'ov_token');
+        const storage = new Map([['ov_token', accessA], ['openvibe_active_account', '7'], ['openvibe_accounts', '[]'],
+            ['openvibe_anon_token', 'old test guest'], ['my_theme', 'keep']]);
+        const runCompletion = (res, placement, { storageThrows = false } = {}) => {
+            assert.strictEqual(res.status, 200);
+            assert.strictEqual(res.headers['cache-control'], 'private, no-store');
+            assert.ok(!/access_token|refresh_token|[?&]token=/.test(res.body));
+            const link = res.body.match(/id="my-fanout-next" href="([^"]+)"/)[1].replaceAll('&amp;', '&');
+            const action = res.body.match(/data-action="(login|logout)"/)[1];
+            const urls = [];
+            vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'public/js/my/fanout-complete.js'), 'utf8'), {
+                URL, location: { origin: 'https://openvibe.my', pathname: placement.pathname, replace: (u) => urls.push(u) },
+                document: { body: { dataset: { action } }, getElementById: () => ({ href: link }) },
+                localStorage: { removeItem: (k) => { if (storageThrows) throw new Error('storage blocked'); storage.delete(k); },
+                    setItem: (k, v) => storage.set(k, v) },
+            });
+            assert.strictEqual(urls.length, 1);
+            return new URL(urls[0]);
+        };
+
+        // Two fictional accounts: an existing valid My Alice is NOT silently overwritten by a request to sign in again.
+        const beforeGrants = grants.length;
+        let hop = await get(target('login'), MY, initialAuth);
+        assert.strictEqual(hop.status, 302);
+        assert.strictEqual(new URL(hop.headers.location).searchParams.get('my_status'), 'existing');
+        assert.strictEqual(grants.length, beforeGrants, 'no forced OAuth interaction for an existing account');
+        assert.strictEqual(storage.get('ov_token'), accessA);
+
+        // Network-initiated logout uses the real SDK and does not confirm before browser auth storage is cleared.
+        hop = await get(target('logout'), MY, initialAuth);
+        assert.strictEqual(hop.status, 302);
+        assert.strictEqual(hop.headers['cache-control'], 'private, no-store');
+        assert.ok(hop.setCookies.some((c) => c.startsWith('ov_token=;')));
+        assert.ok(hop.setCookies.some((c) => c.startsWith('ov_refresh=;')));
+        const outTarget = new URL(hop.headers.location, 'https://openvibe.my');
+        assert.strictEqual(outTarget.pathname, '/sso/fanout-hop/complete');
+        const outFlow = cookie(hop, 'ov_my_fanout');
+        const prevented = await get(hop.headers.location, MY);
+        assert.strictEqual(new URL(prevented.headers.location).searchParams.get('my_status'), 'unconfirmed');
+        const outPage = await get(hop.headers.location, MY, [outFlow]);
+        assert.strictEqual(runCompletion(outPage, outTarget, { storageThrows: true }).searchParams.get('my_status'), 'unconfirmed');
+        const outAck = runCompletion(outPage, outTarget);
+        assert.strictEqual(outAck.searchParams.get('my_status'), 'signed-out');
+        assert.strictEqual(outAck.searchParams.get('skip'), 'tools');
+        assert.strictEqual(storage.has('ov_token'), false);
+        assert.strictEqual(storage.has('openvibe_active_account'), false);
+        assert.strictEqual(storage.get('ov_sso_hint'), 'guest');
+        assert.strictEqual(storage.get('my_theme'), 'keep');
+        const guest = await get('/auth/me', MY);
+        assert.strictEqual(JSON.parse(guest.body).user, null);
+
+        // The next explicit sign-in while My is guest takes Network's synthetic Robin, still prompt=none.
+        hop = await get(target('login'), MY);
+        const signIn = new URL(hop.headers.location);
+        assert.strictEqual(signIn.origin, 'https://openvibe.network');
+        assert.strictEqual(signIn.searchParams.get('prompt'), 'none');
+        const inFlow = cookie(hop, 'ov_my_fanout');
+        const inCookies = ['ov_oauth_next', 'ov_oauth_state', 'ov_oauth_verifier', 'ov_oauth_silent'].map((n) => cookie(hop, n));
+        const syncState = signIn.searchParams.get('state');
+        let cb = await get(`/auth/callback?error=login_required&state=${syncState}`, MY, inCookies);
+        assert.strictEqual(new URL(cb.headers.location, 'https://openvibe.my').searchParams.get('sso'), 'none');
+        const miss = await get(cb.headers.location, MY, [inFlow]);
+        assert.strictEqual(new URL(miss.headers.location).searchParams.get('my_status'), 'unconfirmed');
+        cb = await get(`/auth/callback?code=second-code&state=${syncState}`, MY, inCookies);
+        assert.strictEqual(cb.status, 302);
+        const accessB = cookie(cb, 'ov_token');
+        const inPage = await get(cb.headers.location, MY, [inFlow, accessB]);
+        assert.strictEqual(runCompletion(inPage, new URL(cb.headers.location, 'https://openvibe.my')).searchParams.get('my_status'), 'signed-in');
+        const newAccount = await get('/auth/me', MY, [accessB]);
+        assert.strictEqual(JSON.parse(newAccount.body).user.username, 'robin');
+        assert.strictEqual(storage.has('ov_token'), false, 'the hub will hydrate from the new cookie rather than Alice');
+        assert.strictEqual(storage.get('ov_sso_hint'), 'account');
+        assert.strictEqual(storage.get('my_theme'), 'keep');
 
         // The old /login links are the SDK's sign-in, with prompt for reauth / another account.
         r = await get('/login?reauth=1&return=%2Fmy%23delete', MY);
@@ -272,7 +354,8 @@ const MY = 'openvibe.my';
         assert.ok(profile.includes("el('a', 'my-out-all', 'Sign out everywhere')"), 'signing out everywhere is a quiet line, not a second button');
         assert.ok(fs.readFileSync(path.join(ROOT, 'public', 'css', 'my.css'), 'utf8').includes('.my-out-list li{'), 'and it is styled');
         const security = fs.readFileSync(path.join(ROOT, 'public', 'js', 'my', 'security.js'), 'utf8');
-        assert.ok(security.includes("'https://openvibe.network/sso/fanout?action=logout&next='"), 'signing out everywhere still offers Network\'s fanout');
+        assert.ok(security.includes("location.href = '/sso/fanout?action=logout&next=%2F'"), 'the all-device action first uses My\'s acknowledged local handoff');
+        assert.ok(security.includes("apiFetch('/api/auth/sign-out-everywhere', { method: 'POST' })"), 'the separate all-device revocation remains explicit');
     } finally {
         server.close();
         fake.close();

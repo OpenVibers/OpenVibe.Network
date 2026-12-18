@@ -22,8 +22,8 @@ const t = ssoTargets({});
 assert.ok(t.find(x => x.id === 'live') && t.find(x => x.id === 'tools') && t.find(x => x.id === 'community') && t.find(x => x.id === 'space'), 'default targets');
 assert.strictEqual(t.find(x => x.id === 'space').login, 'https://openvibe.space/auth/login?silent=1&next={next}');
 assert.ok(t.every(x => x.login.includes('{next}')), 'every login hop carries the continuation');
-// 12-18: the account hub is in the chain, so signing out on Network clears it and the next sign-in matches everywhere.
-assert.deepStrictEqual(t.find(x => x.id === 'my'), { id: 'my', name: 'OpenVibe.my', origin: 'https://openvibe.my', login: 'https://openvibe.my/auth/login?silent=1&next={next}', logout: 'https://openvibe.my/auth/logout?next={next}' });
+// My acknowledges its own completion; a silent hop that preserves an existing account does not claim to switch it.
+assert.deepStrictEqual(t.find(x => x.id === 'my'), { id: 'my', name: 'OpenVibe.My', origin: 'https://openvibe.my', login: 'https://openvibe.my/sso/fanout-hop?action=login&next={next}', logout: 'https://openvibe.my/sso/fanout-hop?action=logout&next={next}' });
 assert.strictEqual(safeNext('https://openvibe.my/security'), 'https://openvibe.my/security', 'the chain may end on the hub');
 assert.deepStrictEqual(ssoTargets({ OV_SSO_TARGETS_DISABLED: 'games, community' }).map(x => x.id), ['live', 'tools', 'space', 'my'], 'disabled targets are dropped');
 assert.strictEqual(safeNext('https://openvibe.space/s/general'), 'https://openvibe.space/s/general');

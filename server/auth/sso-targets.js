@@ -32,13 +32,10 @@ const DEFAULT_TARGETS = [
     { id: 'space', name: 'OpenVibe.Space', origin: 'https://openvibe.space',
       login: 'https://openvibe.space/auth/login?silent=1&next={next}',
       logout: 'https://openvibe.space/auth/logout?next={next}' },
-    // The account hub (openvibe.my) keeps its own session (openvibe-sdk/sso), and a silent sign-in there keeps the
-    // session it has: so it stayed on one account while Network was on another (the owner, 12-18: "openvibe.network
-    // isnt logged into the right account but openvibe.my is logged into alex"). In the chain, a sign-out here clears it
-    // too and the next sign-in puts it on the same account as everything else.
-    { id: 'my', name: 'OpenVibe.my', origin: 'https://openvibe.my',
-      login: 'https://openvibe.my/auth/login?silent=1&next={next}',
-      logout: 'https://openvibe.my/auth/logout?next={next}' },
+    // My stores its own session and browser account state. Complete there before acknowledging the hop.
+    { id: 'my', name: 'OpenVibe.My', origin: 'https://openvibe.my',
+      login: 'https://openvibe.my/sso/fanout-hop?action=login&next={next}',
+      logout: 'https://openvibe.my/sso/fanout-hop?action=logout&next={next}' },
 ];
 
 /**

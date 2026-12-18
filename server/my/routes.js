@@ -20,6 +20,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 const path = require('path');
+const { createHash, randomBytes, timingSafeEqual } = require('crypto');
 const express = require('express');
 const { createSsoClient, COOKIES } = require('openvibe-sdk/sso');
 const { issueTicketForUser } = require('../auth/handoff');
@@ -165,13 +166,80 @@ function fanoutRedirect(req, res) {
     const fanout = new URL('https://openvibe.network/sso/fanout');
     fanout.searchParams.set('action', action);
     fanout.searchParams.set('next', back);
-    for (const k of ['step', 'done', 'skipped', 'skip']) {
+    for (const k of ['step', 'done', 'skipped']) {
         if (req.query[k] != null) fanout.searchParams.set(k, String(req.query[k]));
     }
-    // This origin is done first (below), so the chain need not come back to it (openvibe.my is a target since 12-18).
-    if (!fanout.searchParams.has('skip')) fanout.searchParams.set('skip', 'my');
-    const base = action === 'logout' ? '/auth/logout' : '/auth/login?silent=1';
-    return res.redirect(302, `${base}${base.includes('?') ? '&' : '?'}next=${encodeURIComponent(fanout.toString())}`);
+    // My is visited here first, including when a prior origin was already skipped.
+    const skips = new Set(String(req.query.skip || '').split(',').filter((s) => /^[a-z0-9_-]{1,40}$/.test(s)));
+    skips.add('my');
+    fanout.searchParams.set('skip', [...skips].join(','));
+    return res.redirect(302, `/sso/fanout-hop?action=${action}&next=${encodeURIComponent(fanout.toString())}`);
+}
+
+const COMPLETE = '/sso/fanout-hop/complete';
+const FLOW_COOKIE = 'ov_my_fanout';
+const flowCookieOptions = { path: COMPLETE, httpOnly: true, secure: true, sameSite: 'lax' };
+const hashFlow = (action, next, state) => createHash('sha256').update(JSON.stringify([action, next, state])).digest('hex');
+
+function networkContinuation(action, raw) {
+    if (!['login', 'logout'].includes(action) || typeof raw !== 'string' || raw.length > 3000
+        || /[\\\u0000-\u001f\u007f]/.test(raw)) return null;
+    try {
+        const next = new URL(raw);
+        if (!['https://openvibe.network', 'https://www.openvibe.network'].includes(next.origin) || next.username || next.password
+            || next.pathname !== '/sso/fanout' || next.hash || next.searchParams.get('action') !== action) return null;
+        return next;
+    } catch { return null; }
+}
+
+function ack(next, status) {
+    next.searchParams.set('my_status', status);
+    return next.toString();
+}
+
+function escapeAttr(value) {
+    const chars = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    return value.replace(/[&<>"']/g, (c) => chars[c]);
+}
+
+async function myFanoutHop(req, res, client, complete = false) {
+    res.set('Cache-Control', 'private, no-store');
+    if (req.method !== 'GET') return res.status(405).type('text').send('This is a browser navigation.');
+    const action = req.query.action;
+    const next = networkContinuation(action, req.query.next);
+    if (!next) return res.status(400).type('text').send('This sign-in or sign-out continuation is unavailable.');
+    const stored = complete ? readCookie(req, FLOW_COOKIE) : null;
+    const state = complete && typeof req.query.state === 'string' ? req.query.state : '';
+    if (complete) {
+        // Correlate the return to this browser's own SDK hop. This is not an auth credential.
+        if (!/^[a-f0-9]{32}$/.test(state) || !/^[a-f0-9]{64}$/.test(stored || '')
+            || !timingSafeEqual(Buffer.from(stored), Buffer.from(hashFlow(action, next.toString(), state)))) {
+            return res.redirect(302, ack(next, 'unconfirmed'));
+        }
+        res.clearCookie(FLOW_COOKIE, flowCookieOptions);
+        if (req.query.sso === 'none') return res.redirect(302, ack(next, 'unconfirmed'));
+    }
+    let claims;
+    try { claims = await client.verify(readCookie(req, COOKIES.access)); }
+    catch { return res.redirect(302, ack(next, 'unconfirmed')); }
+    if (complete) {
+        if (Boolean(claims) !== (action === 'login')) return res.redirect(302, ack(next, 'unconfirmed'));
+        // The server observed the expected cookie state; My's browser must still clear its cached auth
+        // before confirming the hop. No token or account identifier is put in HTML or a continuation.
+        const dest = escapeAttr(ack(next, 'unconfirmed'));
+        return res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Finishing OpenVibe.My</title><script src="/js/my/fanout-complete.js" defer></script></head><body data-action="${action}"><p>Finishing on OpenVibe.My. <a id="my-fanout-next" href="${dest}">Continue</a></p></body></html>`);
+    }
+    // The ordinary silent SDK contract deliberately preserves a different valid local account.
+    // Never force it to switch from a public GET or pretend that it matched the Network account.
+    if (action === 'login' && claims) return res.redirect(302, ack(next, 'existing'));
+    const fresh = randomBytes(16).toString('hex');
+    res.cookie(FLOW_COOKIE, hashFlow(action, next.toString(), fresh), { ...flowCookieOptions, maxAge: 120000 });
+    const done = `${COMPLETE}?${new URLSearchParams({ action, next: next.toString(), state: fresh })}`;
+    // Use the normal pinned SDK handlers with a server-bound target and silent mode; no new auth scope.
+    const q = action === 'login' ? { silent: '1', next: done } : { next: done };
+    const routed = Object.create(req);
+    Object.defineProperty(routed, 'query', { value: q });
+    return client.handlers[action](routed, res);
 }
 
 /**
@@ -230,6 +298,7 @@ async function createMyRoutes({ db, config = require('../config'), sso, pagePath
         if (p === '/index.html') return res.redirect(301, `/${queryOf(req)}`);
         if (['/login', '/register', '/signup', '/sign-up', '/forgot-password', '/reset-password'].includes(p)) return loginRedirect(req, res);
         if (p === '/sso/fanout' || p === '/sso/fanout.html') return fanoutRedirect(req, res);
+        if (p === '/sso/fanout-hop' || p === COMPLETE) return myFanoutHop(req, res, client, p === COMPLETE).catch(next);
         if (p === '/sso/check') return res.redirect(302, `https://openvibe.network${req.originalUrl}`);
         // openvibe.my/memory (plan §V.1, "one memory on openvibe.my"): what your assistants remember about you. The store
         // is OpenVibe.AI's and its page is on openvibe.codes/memory today (Memory M2b); this address goes there, query kept.
