@@ -431,23 +431,29 @@ async function refreshSavedAvatars(accounts) {
     if (savedAvatarRefreshInFlight) return;
     savedAvatarRefreshInFlight = true;
     let changed = false;
-    let all = [];
-    try { all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]'); } catch { all = []; }
     try {
         for (const account of accounts) {
             if (!account || account.id == null || !account.token) continue;
             try {
-                const res = await fetch(API_BASE + '/api/auth/me', { headers: { Authorization: 'Bearer ' + account.token } });
+                // Cookie-less and non-renewing: /saved-avatar only verifies the
+                // saved token -- it mints nothing and sets no session cookie, so
+                // opening the chooser never signs a remembered account in.
+                const res = await fetch(API_BASE + '/api/auth/saved-avatar', { headers: { Authorization: 'Bearer ' + account.token }, credentials: 'omit' });
                 if (!res.ok) continue;
                 const { user } = await res.json();
                 if (!user || String(user.id) !== String(account.id)) continue;
                 const fresh = user.avatar_url || null;
-                const entry = all.find(a => a && String(a.id) === String(account.id));
-                if (entry && (entry.avatar_url || null) !== fresh) { entry.avatar_url = fresh; changed = true; }
+                // Patch only this account's avatar, from storage re-read now: a
+                // late answer must not restore an account removed meanwhile or
+                // overwrite a token rotated since the request was sent.
+                let all;
+                try { all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]'); } catch { continue; }
+                const entry = all.find(a => a && String(a.id) === String(account.id) && a.token === account.token);
+                if (!entry || (entry.avatar_url || null) === fresh) continue;
+                entry.avatar_url = fresh;
+                changed = true;
+                try { localStorage.setItem('openvibe_accounts', JSON.stringify(all)); } catch { /* storage unavailable: the saved photo stands */ }
             } catch { /* offline: the saved photo stands */ }
-        }
-        if (changed) {
-            try { localStorage.setItem('openvibe_accounts', JSON.stringify(all)); } catch { /* storage unavailable: the saved photo stands */ }
         }
     } finally {
         savedAvatarRefreshInFlight = false;

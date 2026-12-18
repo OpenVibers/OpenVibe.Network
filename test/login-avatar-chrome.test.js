@@ -5,7 +5,8 @@
 //     loopback URL is rejected by default (only a page's own test configuration
 //     may allow-list a host);
 //   - the chooser (top-level on the Network origin) refreshes each saved photo
-//     authoritatively from /api/auth/me with the account's saved token when the
+//     authoritatively from /api/auth/saved-avatar (cookie-less, non-renewing)
+//     with the account's saved token when the
 //     returned immutable id matches -- nothing writes across origins, so a
 //     photo changed or removed on the account hub (a different site) reaches
 //     the chooser from the server, never from a racing cross-origin write.
@@ -86,13 +87,26 @@ localStorage.setItem('openvibe_accounts', JSON.stringify([{ id: 7, username: 'an
 </body></html>`;
 
 const type = (f) => (f.endsWith('.css') ? 'text/css' : f.endsWith('.js') ? 'application/javascript' : f.endsWith('.woff2') ? 'font/woff2' : 'application/octet-stream');
-const server = http.createServer((req, res) => {
+// Round 4 races: ana's saved-avatar answer can be held while the page changes
+// storage underneath it (account removed, token rotated).
+const seen = { savedAvatarCookie: undefined };
+let holdAna = false;
+const holdWaiters = [];
+let anaSeen = 0, anaDone = 0;
+const releaseAna = () => { holdAna = false; holdWaiters.splice(0).forEach((done) => done()); };
+const server = http.createServer(async (req, res) => {
     const port = server.address().port;
     const u = new URL(req.url, 'http://x');
     const p = u.pathname;
     const json = (obj, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); return res.end(JSON.stringify(obj)); };
-    if (p === '/api/auth/me') {
+    if (p === '/api/auth/saved-avatar') {
+        seen.savedAvatarCookie = req.headers.cookie || null;
         const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+        if (m && m[1] === 't1') {
+            anaSeen += 1;
+            if (holdAna) await new Promise((done) => holdWaiters.push(done));
+            anaDone += 1;
+        }
         const user = m ? meFor(m[1], port) : null;
         return user ? json({ user }) : json({ error: 'unauthorized' }, 401);
     }
@@ -188,6 +202,33 @@ const faceOf = (page, name) => page.evaluate(`(() => { const item = [...document
             assert.strictEqual(face && face.src, null, 'chooser falls back to the initial after removal');
             assert.ok(face && face.initial, 'initial mark after removal');
         });
+
+        // ── Late answers patch only a still-present account with the same token ──
+        holdAna = true;
+        const seenBefore = anaSeen;
+        await p.goto(`${net}/login-flag`, { maxMs: 8000 });
+        await h.eventually(async () => assert.ok(anaSeen > seenBefore, 'ana refresh in flight'));
+        await p.evaluate("localStorage.setItem('openvibe_accounts', JSON.stringify(JSON.parse(localStorage.getItem('openvibe_accounts') || '[]').filter((a) => String(a.id) !== '7'))); 1");
+        releaseAna();
+        await h.eventually(async () => {
+            assert.ok(anaDone > seenBefore, 'ana answer landed');
+            const saved = await accountsOn(p);
+            assert.strictEqual(saved.find((a) => String(a.id) === '7'), undefined, 'a removed account is not restored by a late answer');
+        });
+        holdAna = true;
+        const seenBefore2 = anaSeen;
+        await p.goto(`${net}/login-flag`, { maxMs: 8000 });
+        await h.eventually(async () => assert.ok(anaSeen > seenBefore2, 'ana refresh in flight again'));
+        await p.evaluate("const all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]'); const e = all.find((a) => String(a.id) === '7'); e.token = 't1-rotated'; localStorage.setItem('openvibe_accounts', JSON.stringify(all)); 1");
+        releaseAna();
+        await h.eventually(async () => {
+            assert.ok(anaDone > seenBefore2, 'second ana answer landed');
+            const saved = await accountsOn(p);
+            const entry = saved.find((a) => String(a.id) === '7');
+            assert.strictEqual(entry.token, 't1-rotated', 'rotated token untouched');
+            assert.strictEqual(entry.avatar_url, `http://127.0.0.1:${port}/ana.png`, 'late answer for the old token patched nothing');
+        });
+        assert.strictEqual(seen.savedAvatarCookie, null, 'chooser refresh sends no cookie');
 
         const bridgeStatus = await p.evaluate(`fetch(${JSON.stringify(net + '/storage-bridge.html')}).then((r) => r.status)`);
         assert.strictEqual(bridgeStatus, 404, 'the cross-origin storage bridge route is gone');
