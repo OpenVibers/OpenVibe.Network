@@ -244,7 +244,10 @@ function rightNow(a) {
         // A post with its cover beside it (12-12, UI note 598).
         col(a.posts, 'From the blog', (p) => `<li><a${p.image ? ' class="now-post"' : ''} href="${esc(p.url)}">${p.image ? `<span class="now-post-pic">${img(p.image, null, 112, 63)}</span>` : ''}<span class="now-post-t"><b>${esc(p.title)}</b>${p.summary ? `<small>${esc(p.summary)}</small>` : ''}</span></a></li>`, 'https://openvibe.blog/', 'OpenVibe.Blog'),
         col(a.jobs || [], 'New jobs', (j) => `<li><a href="${esc(j.url)}"><b>${esc(j.title)}</b><small>${[j.where, j.board ? `via ${j.board}` : ''].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.work/', 'Every job on OpenVibe.Work'),
+        // 12-18 (the owner: "data aggregates sites, deals, compare, reviews"): deals and places beside the coupon codes.
+        col(a.deals || [], 'Fresh deals', (d) => `<li><a href="${esc(d.url)}"><b>${esc(d.title)}</b>${d.store ? `<small>${esc(d.store)}</small>` : ''}</a></li>`, 'https://openvibe.deals/', 'OpenVibe.Deals'),
         col(a.codes || [], 'Fresh coupon codes', (c) => `<li><a href="${esc(c.url)}">${c.code ? `<code class="now-code">${esc(c.code)}</code>` : ''}<b>${esc(c.title)}</b></a></li>`, 'https://openvibe.coupons/', 'OpenVibe.Coupons'),
+        col(a.places || [], 'Places to review', (p) => `<li><a href="${esc(p.url)}"><b>${esc(p.title)}</b><small>${[p.kind ? p.kind[0].toUpperCase() + p.kind.slice(1) : '', p.summary].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.reviews/', 'OpenVibe.Reviews'),
     ].filter(Boolean);
     return `<section class="sc-sec now" aria-labelledby="h-now"><h2 id="h-now" class="now-title"><span class="now-dot" aria-hidden="true"></span>Right now on OpenVibe</h2>
 <p class="sc-lede now-lede">Live streams, new recordings and posts from across OpenVibe, updated every minute.</p>
@@ -252,7 +255,7 @@ ${live.length ? rail('Live now', 'https://openvibe.live/', 'All channels on Open
 ${nowParts([
         ['recs', 'Recordings', rail('Latest recordings', 'https://openvibe.video/', 'Watch on OpenVibe.Video', recs, 'now-recs', 'OpenVibe.Video', MARK.recs)],
         ['shots', 'Screenshots', rail('New screenshots', 'https://openvibe.community/', 'OpenVibe.Community', shots, 'now-shots', 'Community', MARK.shots)],
-        ['posts', 'Posts and jobs', cols.length ? `<div class="now-grid" data-ovk-scroll id="now-posts">${cols.join('\n')}</div>` : ''],
+        ['posts', 'Posts, jobs and deals', cols.length ? `<div class="now-grid" data-ovk-scroll id="now-posts">${cols.join('\n')}</div>` : ''],
     ])}</section>`;
 }
 

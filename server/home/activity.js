@@ -1,7 +1,8 @@
 'use strict';
 // What is happening on the network right now, for the front door (plan T11, D93): who is live on OpenVibe.Live and its
 // latest recordings (watched on OpenVibe.Video), the newest public pastes on OpenVibe.Community, the newest posts on
-// OpenVibe.Blog, and the newest jobs and coupon codes OpenVibe.Search holds for OpenVibe.Work and OpenVibe.Coupons. Each
+// OpenVibe.Blog, and the newest jobs, coupon codes, deals and places OpenVibe.Search holds for OpenVibe.Work,
+// OpenVibe.Coupons, OpenVibe.Deals and OpenVibe.Reviews. Each
 // comes from the service's own public API over loopback (fixed first-party addresses, never a URL anyone can choose), and
 // the home page never waits for them: it renders what is known, and a read older than a minute starts one refresh in
 // the background. A service that does not answer within two seconds simply contributes nothing this round.
@@ -11,6 +12,7 @@
 const contracts = require('openvibe-contracts');
 
 const TTL_MS = 60_000;
+const DISCOVERY_MAX_AGE_MS = 2 * TTL_MS;
 const TIMEOUT_MS = 2000;
 
 const origin = (id, fallback) => { const m = contracts.services.get(id); return (m && m.internalOrigin) || fallback; };
@@ -22,7 +24,7 @@ const SOURCES = {
 };
 const PUBLIC = { live: 'https://openvibe.live', video: 'https://openvibe.video', community: 'https://openvibe.community', blog: 'https://openvibe.blog', work: 'https://openvibe.work', coupons: 'https://openvibe.coupons' };
 
-const EMPTY = { live: [], liveCount: 0, recordings: [], pastes: [], posts: [], jobs: [], codes: [], counts: {}, popularity: null };
+const EMPTY = { live: [], liveCount: 0, recordings: [], pastes: [], posts: [], jobs: [], codes: [], deals: [], places: [], counts: {}, popularity: null };
 let state = { at: 0, version: 0, ...EMPTY };
 let inflight = null;
 // Tests switch the reads off; the page then shows the "nothing live" state.
@@ -197,6 +199,26 @@ function coupons(body) {
         .slice(0, 4);
 }
 
+// 12-18 (the owner: "It's also like data aggregates sites, deals, compare, reviews"): the newest deals people share on
+// OpenVibe.Deals (the product and the store) and places on OpenVibe.Reviews, from the same Search index as jobs
+// and coupons. Deals' offer documents supply both status and price-observation freshness.
+const PLACE_KINDS = new Set(['restaurant', 'place']);
+function deals(body) {
+    return searchDocs(body, 'openvibe.deals')
+        .filter((d) => !ADULT.test(`${d.title} ${d.summary || ''}`) && d.facets?.status === 'active' && d.facets.freshness === 'fresh')
+        .map((d) => ({ title: clip(d.title, 80), url: onHost(d.canonical_url, 'openvibe.deals'), store: clip((d.facets && d.facets.store) || '', 30) }))
+        .slice(0, 4);
+}
+function places(body) {
+    return searchDocs(body, 'openvibe.reviews')
+        // Reviews indexes other entities too. Its summary is editorial prose or a description, not an address.
+        .filter((d) => PLACE_KINDS.has(d.facets?.kind) && !ADULT.test(`${d.title} ${d.summary || ''}`))
+        .map((d, i) => ({ d, i, rated: d.facets?.has_aggregate === true }))
+        .sort((a, b) => (b.rated - a.rated) || (a.i - b.i))
+        .map(({ d, rated }) => ({ title: clip(d.title, 80), url: onHost(d.canonical_url, 'openvibe.reviews'), kind: clip(d.facets?.kind, 24), summary: clip(d.summary, 48), rated }))
+        .slice(0, 4);
+}
+
 /** Fill the view-store public count on each card that names a viewRef; a miss keeps the source's own fallback count. */
 async function attachPublicViews(items, fetchImpl) {
     const holders = [];
@@ -228,12 +250,12 @@ async function readCount(fn) {
     try { const v = await fn(); return v == null ? null : v; } catch { return null; }
 }
 
-/** One refresh of every source; a source that fails keeps its last good list. */
+/** One refresh of every source; older panels keep their last good list on failure. */
 async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
     if (inflight) return inflight;
     inflight = (async () => {
         const q = (owner, type) => `${SOURCES.search}/api/v1/search?owner=${owner}&type=${type}&limit=12`;
-        const [live, vods, pastes, posts, work, codes, accounts, services, popularity] = await Promise.all([
+        const [live, vods, pastes, posts, work, codes, accounts, services, popularity, offers, entities] = await Promise.all([
             getJson(`${SOURCES.live}/api/streams`, fetchImpl),
             getJson(`${SOURCES.live}/api/vods?limit=40`, fetchImpl),
             getJson(`${SOURCES.community}/api/pastes?limit=12`, fetchImpl),
@@ -243,6 +265,8 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
             readCount(readers.accounts),
             readCount(readers.services),
             readCount(readers.popularity),
+            getJson(`${q('deals', 'offer')}&facet.status=active&facet.freshness=fresh`, fetchImpl),
+            getJson(`${q('reviews', 'entity')}${[...PLACE_KINDS].map((kind) => `&facet.kind=${kind}`).join('')}`, fetchImpl),
         ]);
         const counts = { ...state.counts };
         if (Number.isFinite(Number(accounts)) && Number(accounts) > 0) counts.accounts = Number(accounts);
@@ -262,6 +286,9 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
             posts: posts ? blogPosts(posts) : state.posts,
             jobs: work ? jobs(work) : state.jobs,
             codes: codes ? coupons(codes) : state.codes,
+            // These cards describe current offers and review topics: a failed Search read cannot keep showing them.
+            deals: deals(offers),
+            places: places(entities),
             counts,
             // Visits per site this week (Network's open stats): the front door's intents are ordered by them.
             popularity: popularity && typeof popularity === 'object' ? popularity : state.popularity,
@@ -273,12 +300,18 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
 
 /** What is known now; starts a background refresh when it is older than a minute. */
 function peek() {
-    if (enabled && Date.now() - state.at > TTL_MS && !inflight) refresh().catch(() => {});   // floating-ok: refresh catches its own reads
+    const age = Date.now() - state.at;
+    // A quiet home may not have refreshed in hours. Invalidate cached HTML for these two panels even before a new
+    // background request completes; keep the other panels' existing fallback behavior and refresh timestamp.
+    if (age >= DISCOVERY_MAX_AGE_MS && (state.deals.length || state.places.length)) {
+        state = { ...state, version: state.version + 1, deals: [], places: [] };
+    }
+    if (enabled && age > TTL_MS && !inflight) refresh().catch(() => {});   // floating-ok: refresh catches its own reads
     return state;
 }
 
 module.exports = {
-    peek, refresh, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
+    peek, refresh, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
     /** server/index.js: Network's own numbers, read on each refresh ({ accounts: async () => n, services: () => ({ up, live }),
      *  popularity: async () => ({ siteId: visits this week }) }). */
     configure(r) { readers = { ...readers, ...(r || {}) }; },
