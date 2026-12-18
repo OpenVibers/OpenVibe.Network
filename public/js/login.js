@@ -385,11 +385,9 @@ function renderChooser() {
         // The chooser keeps this account's OWN saved photo: the subject picture route
         // answers a generic image for private profiles, and a username picture would
         // follow a recycled handle. No saved photo -> the initial mark below.
-        const avatarSrc = account.avatar_url || null;
+        const avatarSrc = safeHttpUrl(account.avatar_url);
         const initial = escapeHtml(String(account.display_name || account.username || '?').trim().charAt(0).toUpperCase() || '?');
-        const avatarContent = avatarSrc
-            ? `<img src="${escapeHtml(avatarSrc)}" alt="">`
-            : '<span class="ov-mark" data-size="28" data-static="1"></span>';
+        const avatarContent = '<span class="ov-mark" data-size="28" data-static="1"></span>';
         // The account is a real button (12-09, Codex's keyboard walk, UI note #368: the row was a div, so Tab went past
         // every saved account to "Use another account"). Its click bubbles to the row, which signs in; Remove is its own
         // button beside it, shown while the row has focus as well as on hover.
@@ -408,11 +406,23 @@ function renderChooser() {
             </button>
             <button type="button" class="remove-btn" title="Remove this saved account" aria-label="Remove ${shown} from this device" onclick="event.stopPropagation(); removeAccount(${account.id})"><i data-ov-icon="close" aria-hidden="true"></i></button>
         `;
-        const img = item.querySelector('.avatar img');
-        if (img) img.addEventListener('error', () => { img.parentElement.innerHTML = `<span class="avatar-initial">${initial}</span>`; }, { once: true });
+        if (avatarSrc) {
+            const img = document.createElement('img');
+            img.alt = '';
+            img.addEventListener('error', () => { img.parentElement.innerHTML = `<span class="avatar-initial">${initial}</span>`; }, { once: true });
+            img.src = avatarSrc;
+            item.querySelector('.avatar').replaceChildren(img);
+        }
         item.addEventListener('click', () => selectAccount(account));
         list.appendChild(item);
     });
+}
+
+function safeHttpUrl(v) {
+    try {
+        const u = new URL(String(v || ''));
+        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+    } catch { return null; }
 }
 
 function escapeHtml(str) {
