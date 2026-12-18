@@ -382,10 +382,10 @@ function renderChooser() {
     accounts.forEach(account => {
         const item = document.createElement('div');
         item.className = 'account-item' + (String(account.id) === String(activeId) ? ' active-account' : '');
-        // The picture by username (/avatar/<name> answers the current one): a remembered avatar_url goes stale when the
-        // person changes it, and showed as a broken image. If none loads, the initial.
-        const avatarSrc = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(account.subject_id || '')) ? `${API_BASE}/avatar/u/${account.subject_id}`
-            : account.username ? `${API_BASE}/avatar/${encodeURIComponent(account.username)}` : account.avatar_url;
+        // The chooser keeps this account's OWN saved photo: the subject picture route
+        // answers a generic image for private profiles, and a username picture would
+        // follow a recycled handle. No saved photo -> the initial mark below.
+        const avatarSrc = account.avatar_url || null;
         const initial = escapeHtml(String(account.display_name || account.username || '?').trim().charAt(0).toUpperCase() || '?');
         const avatarContent = avatarSrc
             ? `<img src="${escapeHtml(avatarSrc)}" alt="">`

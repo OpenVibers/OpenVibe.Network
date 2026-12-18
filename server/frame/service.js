@@ -629,7 +629,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             let rows = [];
             if (subjects.length) {
                 try {
-                    rows = await db.prepare(`SELECT u.username, u.display_name, u.subject_id, u.is_test, p.show_status, p.state
+                    rows = await db.prepare(`SELECT u.username, u.display_name, u.subject_id, u.is_test, u.profile_public, p.show_status, p.state
                         FROM person_presence p JOIN users u ON u.subject_id = p.subject_id
                         WHERE p.subject_id = ANY(?) AND COALESCE(u.is_banned, 0) = 0 AND COALESCE(u.deleted_at, '') = ''`).all(subjects);
                 } catch { rows = []; }
@@ -649,7 +649,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 const name = SITE_TEXT(r.display_name || username, 60) || username;
                 const at = entry.site ? SITES.find((s) => s.id === entry.site) : null;
                 // §Z.3 (11-13): the subject, so the name wears its effect (only people who chose to be named are here).
-                visible.push({ name, username, subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? subject : null, avatar: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? `https://openvibe.network/avatar/u/${subject}?s=64` : `https://openvibe.network/avatar/${encodeURIComponent(username)}?s=64`, site: at ? at.name : null, at: entry.at });
+                visible.push({ name, username, subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? subject : null, avatar: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) && Number(r.profile_public) ? `https://openvibe.network/avatar/u/${subject}?s=64` : null, site: at ? at.name : null, at: entry.at });
             }
             const live = await readLive(nowMs);
             // Someone who is live now says so (11-14, the owner: "detect if … a user's live and make them red"), and goes first.
