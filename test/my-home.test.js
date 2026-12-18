@@ -281,17 +281,23 @@ const MY = 'openvibe.my';
         assert.strictEqual(storage.get('ov_token'), accessA);
 
         // Network-initiated logout uses the real SDK and does not confirm before browser auth storage is cleared.
-        hop = await get(target('logout'), MY, initialAuth);
+        hop = await get(target('logout'), MY, [initialAuth[0]]);   // /sso cannot receive the /auth refresh cookie
         assert.strictEqual(hop.status, 302);
         assert.strictEqual(hop.headers['cache-control'], 'private, no-store');
-        assert.ok(hop.setCookies.some((c) => c.startsWith('ov_token=;')));
-        assert.ok(hop.setCookies.some((c) => c.startsWith('ov_refresh=;')));
-        const outTarget = new URL(hop.headers.location, 'https://openvibe.my');
-        assert.strictEqual(outTarget.pathname, '/sso/fanout-hop/complete');
+        const sdkLogout = new URL(hop.headers.location, 'https://openvibe.my');
+        assert.strictEqual(sdkLogout.pathname, '/auth/logout', 'browser must navigate to /auth with its path-scoped refresh cookie');
+        assert.ok(!/access_token|refresh_token|[?&]token=/.test(sdkLogout.href), 'the redirect contains no credentials');
+        assert.ok(!hop.setCookies.some((c) => c.startsWith('ov_token=;')), 'no fake logout before the SDK hop');
         const outFlow = cookie(hop, 'ov_my_fanout');
-        const prevented = await get(hop.headers.location, MY);
+        const signedOut = await get(hop.headers.location, MY, initialAuth);
+        assert.ok(signedOut.setCookies.some((c) => c.startsWith('ov_token=;')));
+        assert.ok(signedOut.setCookies.some((c) => c.startsWith('ov_refresh=;')));
+        assert.ok(grants.some((g) => g.path === '/oauth/revoke' && g.data.token === 'refresh-1'), 'the normal SDK hop revoked the path-scoped refresh token');
+        const outTarget = new URL(signedOut.headers.location, 'https://openvibe.my');
+        assert.strictEqual(outTarget.pathname, '/sso/fanout-hop/complete');
+        const prevented = await get(signedOut.headers.location, MY);
         assert.strictEqual(new URL(prevented.headers.location).searchParams.get('my_status'), 'unconfirmed');
-        const outPage = await get(hop.headers.location, MY, [outFlow]);
+        const outPage = await get(signedOut.headers.location, MY, [outFlow]);
         assert.strictEqual(runCompletion(outPage, outTarget, { storageThrows: true }).searchParams.get('my_status'), 'unconfirmed');
         const outAck = runCompletion(outPage, outTarget);
         assert.strictEqual(outAck.searchParams.get('my_status'), 'signed-out');

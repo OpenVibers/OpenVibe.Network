@@ -220,8 +220,10 @@ async function myFanoutHop(req, res, client, complete = false) {
         if (req.query.sso === 'none') return res.redirect(302, ack(next, 'unconfirmed'));
     }
     let claims;
-    try { claims = await client.verify(readCookie(req, COOKIES.access)); }
-    catch { return res.redirect(302, ack(next, 'unconfirmed')); }
+    if (complete || action === 'login') {
+        try { claims = await client.verify(readCookie(req, COOKIES.access)); }
+        catch { return res.redirect(302, ack(next, 'unconfirmed')); }
+    }
     if (complete) {
         if (Boolean(claims) !== (action === 'login')) return res.redirect(302, ack(next, 'unconfirmed'));
         // The server observed the expected cookie state; My's browser must still clear its cached auth
@@ -235,11 +237,12 @@ async function myFanoutHop(req, res, client, complete = false) {
     const fresh = randomBytes(16).toString('hex');
     res.cookie(FLOW_COOKIE, hashFlow(action, next.toString(), fresh), { ...flowCookieOptions, maxAge: 120000 });
     const done = `${COMPLETE}?${new URLSearchParams({ action, next: next.toString(), state: fresh })}`;
-    // Use the normal pinned SDK handlers with a server-bound target and silent mode; no new auth scope.
-    const q = action === 'login' ? { silent: '1', next: done } : { next: done };
+    // The refresh cookie is scoped to /auth. Let the browser send it to the normal SDK
+    // logout so it can revoke as well as clear the session, then return to this bound completion.
+    if (action === 'logout') return res.redirect(302, `/auth/logout?${new URLSearchParams({ next: done })}`);
     const routed = Object.create(req);
-    Object.defineProperty(routed, 'query', { value: q });
-    return client.handlers[action](routed, res);
+    Object.defineProperty(routed, 'query', { value: { silent: '1', next: done } });
+    return client.handlers.login(routed, res);
 }
 
 /**
