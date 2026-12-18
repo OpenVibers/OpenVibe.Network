@@ -562,6 +562,7 @@ const CSS = `
 .os-tabs a[aria-current]{background:var(--accent-strong,var(--accent));color:var(--on-accent-strong,#fff)}
 .os-data{margin:12px 0 0;font-size:.84rem;color:var(--text-muted)}
 .os-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:22px 0 8px}
+@media (min-width:601px) and (max-width:1100px){.os-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .os-tile{position:relative;display:flex;flex-direction:column;gap:4px;padding:16px 16px 14px;border-radius:16px;background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 10%,transparent),transparent 70%),var(--bg-card);border:1px solid var(--border);min-height:112px}
 .os-tile-l{font-size:.76rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--text-muted)}
 .os-tile-v{font-size:1.9rem;font-weight:850;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
