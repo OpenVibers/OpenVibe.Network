@@ -29,13 +29,15 @@ function previewFromVars(vars) {
 
 // The SDK can return normally with an earlier contract held for the N-1
 // deployment window. Do not start an issuer which cannot enforce the registry.
-// Unrelated future contracts may still be held after this required migration.
+// Unrelated future contracts may still be held after the required migrations.
 async function migrateNetwork(db, log = console) {
     const result = await db.migrate({ dir: MIGRATIONS, log });
-    const ready = await db.prepare("SELECT id FROM ov_migrations WHERE id = '0097' AND name = 'username_backfill'").get();
-    if (!ready) {
+    const ready = await db.prepare(`SELECT id FROM ov_migrations WHERE (id = '0097' AND name = 'username_backfill')
+        OR (id = '0103' AND name = 'username_lock_order')`).pluck().all();
+    const missing = ['0097', '0103'].find(id => !ready.includes(id));
+    if (missing) {
         const held = result.held.map(m => m.id).join(', ');
-        throw new Error('[DB] Username registry not ready: migration 0097 is required' +
+        throw new Error('[DB] Username registry not ready: migration ' + missing + ' is required' +
             (held ? ' (held: ' + held + ')' : '') + '. See docs/security/username-backfill.md.');
     }
     return result;

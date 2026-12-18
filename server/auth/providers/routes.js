@@ -410,12 +410,13 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         let user;
         try {
             user = await db.tx(async () => {
+                await usernames.setReuse(db);
                 const created = await createAccount(db, providerId, identity, { ip: req.ip });
                 const linked = await link(db, created.id, providerId, identity);
                 // A callback racing a winning link must roll back the losing account and its name.
                 if (!linked.ok) throw new Error('Provider identity already linked');
                 return created;
-            });
+            }, { retries: 1 }); // retry only the DB unit, never the provider exchange or token delivery
         } catch {
             return fail('registration_unavailable');
         }

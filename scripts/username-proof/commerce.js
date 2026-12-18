@@ -22,10 +22,12 @@ function directory(fallback, old) {
         async fetchImpl(url, init) {
             const { pathname: path, searchParams } = new URL(url);
             if (path === '/internal/identity/resolve' && old) {
-                if (offline) return new Response(null, { status: 503 });
                 assert.equal(searchParams.get('legacy_username'), old);
-                assert.equal(init.redirect, 'error');
+                // Either strategy must keep the service token on its original
+                // origin. Newer Tips inspects redirects without following them.
+                assert.ok(['error', 'manual'].includes(init.redirect));
                 assert.match(new Headers(init.headers).get('authorization'), /^Bearer .+/);
+                if (offline) return new Response(null, { status: 503 });
                 return link ? Response.json(link) : new Response(null, { status: 404 });
             }
             if (path === '/internal/identity/resolve-batch') {
@@ -46,7 +48,8 @@ function directory(fallback, old) {
 async function Tips(load, { before, held, after, legacy }) {
     const { boot } = load('./test/helpers/app');
     const network = directory(fetch, before.a.username);
-    const opts = { env: { TIPS_NETWORK_USERNAMES: 'on' }, appOpts: { fetchImpl: network.fetchImpl, liveNow: { list: async () => [] } } };
+    const opts = { env: { TIPS_NETWORK_USERNAMES: 'on', TIPS_LEGACY_PROFILE_STRICT: '1' },
+        appOpts: { fetchImpl: network.fetchImpl, liveNow: { list: async () => [] } } };
     const t = await boot(opts);
     try {
         const enable = async user => assert.equal((await t.call('PATCH', '/api/v1/profiles/me', { user, body: { page_enabled: true } })).status, 200);
@@ -101,12 +104,13 @@ async function Tips(load, { before, held, after, legacy }) {
         assert.equal(stored.supporter_subject, after.b.subject);
         await local('Tips', t.db, { before, after }, { interaction: stored.id, transaction: stored.billing_txn_id });
         assert.deepEqual(t.billing.transfers().map(x => x.body.to.id), [after.a.subject]);
-        const rollback = await boot({ ...opts, env: { TIPS_NETWORK_USERNAMES: 'off' }, db: t.db, share: t });
+        const rollback = await boot({ ...opts, env: { ...opts.env, TIPS_NETWORK_USERNAMES: 'off' }, db: t.db, share: t });
         try {
             await page(rollback, handle, 404);
             assert.ok((await page(rollback, pinned, 200)).includes('action="' + pinned + '/tip"'));
+            network.stop();
+            await page(rollback, handle, 503);
         } finally { await rollback.close(); }
-        network.stop();
         const cold = await boot({ ...opts, db: t.db, share: t });
         try {
             for (const ref of [before.a.username, before.a.subject]) assert.equal((await profile(cold, ref)).status, 503);

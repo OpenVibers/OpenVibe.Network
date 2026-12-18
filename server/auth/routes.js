@@ -135,10 +135,11 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     const email = req.body.email ? String(req.body.email).trim() : undefined;
 
     if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
-    const invalid = usernames.validation(username, usernames.policy());
+    const usernamePolicy = usernames.policy();
+    const invalid = usernames.validation(username, usernamePolicy);
     if (invalid) return res.status(400).json({ error: invalid });
     if (typeof password !== 'string' || password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
-    if (await usernames.problemWith(db, username)) return res.status(409).json({ error: 'Username already taken' });
+    if (await usernames.problemWith(db, username, null, usernamePolicy)) return res.status(409).json({ error: 'Username already taken' });
 
     if (email) {
         const emailExists = await db.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(email);
@@ -150,13 +151,14 @@ router.post('/register', usernameRoutes.registerLimit, async (req, res) => {
     try {
         user = await db.tx(async () => {
             // username_claim arbitrates against concurrent claims and holds inside this insert.
+            await usernames.setReuse(db, usernamePolicy);
             const created = await db.prepare(`
                 INSERT INTO users (username, email, password_hash, display_name, profile_color, subject_id, is_test)
                 VALUES (?, ?, ?, ?, '#8b5cf6', ?, ?) RETURNING *
             `).get(usernames.canonical(username), email || null, passwordHash, username, subjects.newUserSubjectId(), subjects.isTestUsername(username) ? 1 : 0);
             await db.prepare('INSERT INTO user_preferences (user_id) VALUES (?) ON CONFLICT DO NOTHING').run(created.id);
             return created;
-        });
+        }, { retries: 1 }); // only the committed account can receive the welcome/verification notices
     } catch (e) {
         if (e.code === '23505') return res.status(409).json({ error: 'Registration details unavailable.' });
         throw e;

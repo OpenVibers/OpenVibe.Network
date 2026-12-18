@@ -1,4 +1,5 @@
 'use strict';
+process.env.NETWORK_USERNAME_ENABLED = '1'; // disposable expiry behavior fixture
 // Public profiles (server/profile/public.js, plan T21 step 3): openvibe.network/@<username> and
 // GET /api/v1/profiles/:username, with the items from a stand-in OpenVibe.Inventory read with the Network's own
 // service token. A public profile shows the picture, name, escaped bio, member since, what the person wears and their
@@ -43,6 +44,8 @@ const INSTANCES = [
     assert.match(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0022_public_profiles.sql'), 'utf8'), /^-- phase: expand$/m);
 
     const db = getDb();
+    await globalThis.__ovNetworkDdl('INSERT INTO username_legacy_coverage VALUES (true)');
+    await require('../server/identity/username-policy').initializeActivation(db);
     await db.prepare(`INSERT INTO users (username, password_hash, display_name, bio, profile_color, created_at, subject_id, profile_public, is_anon, deleted_at) VALUES
         ('Ana', 'x', 'Ana', 'I stream <script>alert(1)</script> & paint', '#ff0066', '2026-10-01 10:00:00', '${A}', 1, 0, NULL),
         ('hidden', 'x', 'Hidden', 'secret bio', '#00ff00', '2026-09-01 10:00:00', 'usr_01JZ0000000000000000000BBB', 0, 0, NULL),
@@ -253,7 +256,10 @@ const INSTANCES = [
         await db.prepare("UPDATE username_registry SET suppress_redirect = false, expires_at = ? WHERE canonical = 'oldana'").run(Date.now() - 1);
         assert.strictEqual((await get('/@oldana')).status, 404, 'expired before any cleanup');
         const replacement = 'usr_01JZ0000000000000000000CCC';
-        await db.prepare("INSERT INTO users(username, display_name, password_hash, subject_id) VALUES ('oldana', 'OldAna', 'x', ?)").run(replacement);
+        await db.tx(async t => {
+            await require('../server/identity/username-policy').setReuse(t);
+            await t.prepare("INSERT INTO users(username, display_name, password_hash, subject_id) VALUES ('oldana', 'OldAna', 'x', ?)").run(replacement);
+        });
         r = await get('/api/v1/profiles/oldana');
         assert.strictEqual(r.status, 200);
         assert.strictEqual(JSON.parse(r.text).profile.subject, replacement, 'the newly claimed spelling is no longer an alias');

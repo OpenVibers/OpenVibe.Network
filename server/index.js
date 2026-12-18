@@ -318,6 +318,7 @@ app.use('/api/auth/', rateLimit({ windowMs: 15 * 60_000, max: 30, skipSuccessful
 
 // ── Database ─────────────────────────────────────────────────
 const db = await initDb();
+await require('./identity/username-policy').initializeActivation(db);
 // D11: load the configuration journal, reseal old plaintext under the KEK, then blank the legacy secret
 // copies it holds (provider secrets stay environment-only). Without a KEK nothing is blanked.
 await require('./admin/site-config').init(db);
@@ -818,6 +819,15 @@ app.get('/', (req, res, next) => {
     if (getRequestHost(req) === 'node.openvibe.network') return res.redirect(302, 'https://openvibe.link/machines');
     return next();
 });
+// The MCP notes as Markdown for agents that do not parse JSON-RPC descriptions (UI note #2446).
+app.get('/.well-known/mcp.md', (_req, res) => res.type('text/markdown').set('Cache-Control', 'public, max-age=3600').send([
+    '# OpenVibe MCP',
+    '',
+    'OpenVibe Connect exposes MCP over streamable HTTP at https://connect.openvibe.network/mcp.',
+    'Create a key at https://connect.openvibe.network/ and point an MCP client (Claude Code, Codex, Cursor) at that URL.',
+    '',
+    'All of OpenVibe is also available in two tools at https://connect.openvibe.network/mcp/all: search and execute.',
+].join('\n')));
 // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the public pages as Markdown twins. It
 // answers their HTML as well, with the discovery tags in the head, so it mounts before the routes for those pages.
 require('openvibe-shared/agent-layer').mount(app, {
@@ -1407,7 +1417,7 @@ app.get(['/login', '/forgot-password', '/reset-password'], async (req, res, next
     try {
         // Only the sign-in view carries the buttons: /forgot-password and /reset-password are the same file, and a
         // reset page that says "sign in with Google" would be a trap.
-        const { html } = await require('./auth/providers/page').signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login' });
+        const { html } = await require('./auth/providers/page').signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login', path: req.path, returnTo: req.path === '/login' ? String(req.query.return || req.query.next || '') : '' });
         // A minute of shared caching: the provider list changes only when the owner sets a key, and the page stays
         // indexable (no private, no no-store).
         res.type('html').set('Cache-Control', cache.htmlHeaders({ maxAge: 60 })).send(html);
@@ -1423,6 +1433,9 @@ app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter
 app.get(['/admin', '/admin/*'], (req, res) => {
     lookBoot.send(res, 'admin.html');
 });
+
+// The direct feed entry: send readers to the same public feed the menu consumes.
+app.get('/feed', (req, res) => res.redirect(302, '/api/v1/feed' + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '')));
 
 // Anything no route above answered is a 404: JSON under /api, /internal and /oauth, otherwise a small
 // noindex page (server/not-found.js). The account hub is served only at its own paths.

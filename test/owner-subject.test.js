@@ -80,6 +80,7 @@ const cli = require('../server/grant-admin');
     const key = require('node:crypto').randomBytes(32).toString('hex');
     const token = jwt.sign({ sub: String(owner.id), username: owner.username }, key, { issuer: cfg.jwt.issuer, expiresIn: '1h' });
     await db.tx(async () => {
+        await db.exec("SELECT set_config('openvibe.username_reuse', pg_current_xact_id()::text, true)"); // synthetic rename only
         await db.prepare("UPDATE username_registry SET canonical = 'freshname' WHERE user_id = ? AND state = 'active'").run(owner.id);
         await db.prepare("UPDATE users SET username = 'freshname', display_name = 'FreshName' WHERE id = ?").run(owner.id);
         await db.prepare("INSERT INTO users (id, username, role, password_hash, subject_id) VALUES (2, ?, 'admin', 'x', ?)").run(owner.username, newHolder);

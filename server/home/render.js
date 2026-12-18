@@ -418,7 +418,8 @@ ${icons.CSS}
   .home-chips>li>a { min-height: 44px; }
   /* .orb-node is already position: absolute (the orbit places it); making it relative turns the link inline and
      each icon fills the orbit. */
-  .orb-node::after { content: ''; position: absolute; left: -9px; right: -9px; top: -9px; bottom: -9px; }
+  .orb-node { min-width: 28px; min-height: 28px; }
+  .orb-node::after { content: ''; position: absolute; left: -12px; right: -12px; top: -12px; bottom: -12px; }
   .now-more { position: relative; }
   .now-more::after { content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px; }
   .home-more a:only-child { position: relative; display: inline-block; }
@@ -503,7 +504,7 @@ ${chips(SOON.map((site) => [`https://${site.host}/`, site.tagline, site.icon, si
             { icon: 'ov:blog', title: 'llms.txt', text: 'A plain-text map of the network for AI assistants, with the full text beside it.', href: '/llms.txt' },
             { icon: 'fa-code-branch', title: 'Source on GitHub', text: 'Every OpenVibe service is open source under the OpenVibers organization.', href: 'https://github.com/OpenVibers' },
         ],
-    }), '<p class="home-more">Machine-readable: <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="https://openvibe.tools/llms.txt">openvibe.tools/llms.txt</a></p>');
+    }), '<p class="home-more">Machine-readable: <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a> · <a href="https://openvibe.tools/llms.txt">openvibe.tools/llms.txt</a> · <a href="/agents">For AI agents</a></p>');
     const dev = `<section class="sc-sec home-dev" id="developers" aria-label="For developers"><details class="home-fold"><summary>For developers and crawlers<span>API, SDK, llms.txt, source</span></summary>${devCards.replace(/^<section[^>]*>/, '<div>').replace(/<\/section>$/, '</div>')}</details></section>`;
     const faq = `<section class="sc-sec" id="faq" aria-labelledby="h-faq"><h2 id="h-faq" class="ovk-titled">${sectionIcon('help')}Questions people ask</h2><p class="sc-lede">The short answers. Every OpenVibe site has its own page of answers on OpenVibe.Help.</p>
 <div class="faq-grid">${faqPairs().map((p, i) => `<details class="faq-item"${i === 0 ? ' open' : ''}><summary><h3 class="ovk-titled">${sectionIcon('help')}${esc(p.q)}</h3></summary><p>${esc(p.a)}</p></details>`).join('')}</div><p class="home-more"><a href="https://openvibe.help/sites/openvibe.network">More answers about your account on OpenVibe.Help ${arrowRight}</a></p></section>`;
@@ -585,9 +586,30 @@ const ACCOUNT_ID_TEXT = 'GET /api/auth/me with a person\'s token answers { user:
 // Markdown link, so an agent (or a checker doing a GET) does not ask for the literal @handle address.
 const API_ROUTE_TEXT = 'API routes with a variable in the path are code, not pages to fetch: `GET /api/v1/people/@handle/page` is the signed-out profile at https://openvibe.network/@handle, including its public OpenVibe places. The composer\'s model sheet is `GET /api/frame/choices?task=chat|agent|code|image|research`; a question is `POST /api/frame/ask`, and its AG-UI answer streams at `GET /api/v1/runs/<id>/events` (Last-Event-ID resumes). The composer\'s `/` menu is `GET /api/frame/commands?site=<host>&q=` (the site\'s own, the network\'s /ask, /do, /remind and /timer, and a signed-in person\'s saved commands) and its `@` menu is `GET /api/frame/mentions?q=&site=` (public people first, then the person\'s agents and OpenVibe places, at most eight).';
 
+// The curl + jq recipes and agent links for /llms.txt and /llms-full.txt (plan-seo-agents section 2, command line).
+function commandLineBlock() {
+    return [
+        '## Command line', '',
+        'Public numbers and Markdown with curl and jq:', '',
+        '```sh',
+        `curl -fsS "https://openvibe.network/api/v1/stats?days=7" | jq '{window_days, accounts: .totals.accounts, sites: (.sites | length)}'`,
+        `curl -fsS "https://openvibe.network/api/v1/stats/pageviews.csv?days=7" | head -3`,
+        `curl -fsS -H "Accept: text/markdown" "https://openvibe.network/stats" | head -20`,
+        `curl -fsS "https://openvibe.network/llms.txt" | grep -A 20 '^## Command line'`,
+        '```', '',
+        'Agent descriptor: https://openvibe.network/.well-known/agent.json',
+        'MCP servers: https://openvibe.network/.well-known/mcp.json',
+        'MCP server: https://openvibe.services/mcp',
+        'OpenAPI: https://openvibe.services/docs/api/network.json',
+        'Agent front door: https://openvibe.network/agents',
+        'The whole network for agents: https://openvibe.network/llms.txt',
+        '', '',
+    ].join('\n');
+}
+
 function llmsTxt() {
     const { catalog } = toolsCatalog.peek();
-    return seo.llmsTxt({ name: 'OpenVibe Network', summary: llmsSummary(), details: API_ROUTE_TEXT, markdown: true, base: 'https://openvibe.network',
+    const txt = seo.llmsTxt({ name: 'OpenVibe Network', summary: llmsSummary(), details: API_ROUTE_TEXT, markdown: true, base: 'https://openvibe.network',
         sections: [
             { title: 'Sites', links: OPEN.map((site) => ({ title: siteName(site), url: `https://${site.host}/`, note: site.what })) },
             // A person's account ID: the endpoint an agent needs when it works for someone.
@@ -598,6 +620,11 @@ function llmsTxt() {
                     note: 'one program on your computer, server, phone or robot: run your agents and code on it, offer your models or GPU to the network and earn credits, drive robots, and keep your memory read-only' },
                 { title: 'Install Link', url: 'https://openvibe.link/install',
                     note: 'the installer of the latest release, as a script to run: curl -fsSL https://openvibe.link/install | sh' },
+            ] },
+            // The front door for agents (12-17, M19): every site, the network MCP tools, tested recipes.
+            { title: 'For AI agents', links: [
+                { title: 'OpenVibe for AI agents', url: 'https://openvibe.network/agents',
+                    note: 'every open site grouped as the crawl files group them, what each answers to (agent.json, MCP server), whether it answered just now, the network\'s MCP tools live from openvibe.services, and five recipes with the exact calls (live-now and chat summary, Tools search and run, wiki Markdown twins, a labelled Community post, a follow)' },
             ] },
             // The JSON an agent came for is a main section, not something to skip (AGT-5 review).
             { title: 'Machine-readable', links: [
@@ -620,7 +647,11 @@ function llmsTxt() {
         optional: [
             ...catalog.families.filter(f => f.url).map(f => ({ title: f.name, url: f.path ? 'https://openvibe.tools' + f.path : f.url, note: f.tagline })),
             { title: 'Tools llms.txt', url: 'https://openvibe.tools/llms.txt' },
+            { title: 'Network sitemap directory', url: 'https://openvibe.network/sitemap-index.xml', note: 'every OpenVibe site\'s leaf sitemaps as one directory (snapshot verified 2026-12-17); each site submits its own sitemap' },
         ].filter((l) => l.url) });
+    const block = commandLineBlock();
+    const optionalAt = txt.indexOf('\n## Optional\n');
+    return optionalAt >= 0 ? txt.slice(0, optionalAt + 1) + block + txt.slice(optionalAt + 1) : txt + '\n' + block;
 }
 
 // /llms-full.txt: the public pages the sitemap lists (server/seo/routes.js PAGES), each with its text.
@@ -629,20 +660,30 @@ const LLMS_PAGE_TEXT = {
     '/updates': () => "Every change deployed to the OpenVibe network, newest first: each site's commits as they ship, and the Patch notes posts that gather them.",
     '/stats': () => "Open stats: page views, people, streams, OpenCoins and how fast each service answers, for every OpenVibe site, public and reusable as JSON (https://openvibe.network/api/v1/stats) or CSV. Counts only, never about a person.",
     '/sites': () => require('../sites/page').llmsText(),
+    '/agents': () => 'OpenVibe for AI agents: every open site grouped, what each is for and whether it answered, its MCP server where it has one, the network\'s MCP tools, and five tested recipes with the exact calls (live streams and chat summaries, Tools search and run, wiki Markdown twins, a labelled Community post, following a streamer).',
     '/how-it-works': () => 'What OpenVibe is, what a page does on your device, where it runs, and what can be shared, only if you choose to.',
     '/bot': () => 'OpenVibeBot, OpenVibe\'s crawler: its user agent, what it reads (sitemaps, feeds, schema.org JSON-LD), what it obeys (robots.txt for OpenVibeBot or OpenVibeSources, Crawl-delay, noindex, Retry-After), and how to block it, slow it or offer a feed instead. As JSON: https://openvibe.network/bot.json',
     '/terms': () => 'The rules for using OpenVibe.Network, in plain language.',
     '/privacy': () => 'What OpenVibe.Network collects, why, and the choices you have.',
     '/dmca': () => 'How to report copyright infringement on OpenVibe.Network, and how to respond to a report.',
 };
-const LLMS_PAGE_TITLE = { '/': 'OpenVibe.Network', '/updates': 'Updates', '/stats': 'Open stats', '/sites': 'All the sites', '/how-it-works': 'How OpenVibe works', '/bot': 'OpenVibeBot', '/terms': 'Terms of Service', '/privacy': 'Privacy Policy', '/dmca': 'DMCA' };
+const LLMS_PAGE_TITLE = { '/': 'OpenVibe.Network', '/updates': 'Updates', '/stats': 'Open stats', '/sites': 'All the sites', '/agents': 'For AI agents', '/how-it-works': 'How OpenVibe works', '/bot': 'OpenVibeBot', '/terms': 'Terms of Service', '/privacy': 'Privacy Policy', '/dmca': 'DMCA' };
 const LLMS_FULL_MAX_BYTES = 512 * 1024;
 
-function llmsFullTxt({ baseUrl = 'https://openvibe.network' } = {}) {
-    const pages = require('../seo/routes').PAGES.filter((page) => LLMS_PAGE_TEXT[page.path])
-        .map((page) => ({ title: LLMS_PAGE_TITLE[page.path], url: page.path, text: LLMS_PAGE_TEXT[page.path]() }));
-    return seo.llmsFull({ site: 'OpenVibe Network', summary: llmsSummary(), base: baseUrl, maxBytes: LLMS_FULL_MAX_BYTES,
+function llmsFullTxt({ baseUrl = 'https://openvibe.network', pageText = LLMS_PAGE_TEXT, maxBytes = LLMS_FULL_MAX_BYTES } = {}) {
+    const block = commandLineBlock();
+    // The Command line block is added after generation; seo.llmsFull appends the fixed Your account ID section when
+    // every page fits, or a truncation notice when it skips pages, neither counted against maxBytes. Reserve the
+    // Command line block plus the larger of those two trailing pieces from the full-text cap up front (UTF-8 bytes).
+    const pages = require('../seo/routes').PAGES.filter((page) => pageText[page.path])
+        .map((page) => ({ title: LLMS_PAGE_TITLE[page.path], url: page.path, text: pageText[page.path]() }));
+    const notice = `\n(truncated: ${pages.length} more page${pages.length === 1 ? '' : 's'} at ${seo.absolute('/llms.txt', baseUrl)})\n`;
+    const accountSection = `\n## Your account ID\n\n${seo.absolute(ACCOUNT_ID_LINK.url, baseUrl)}\n\n${ACCOUNT_ID_TEXT.trim()}\n`;
+    const reserved = Buffer.byteLength(block) + Math.max(Buffer.byteLength(notice), Buffer.byteLength(accountSection));
+    const full = seo.llmsFull({ site: 'OpenVibe Network', summary: llmsSummary(), base: baseUrl, maxBytes: Math.max(0, maxBytes - reserved),
         sections: [{ title: 'Pages', pages }, { title: 'Your account ID', url: ACCOUNT_ID_LINK.url, body: ACCOUNT_ID_TEXT }] });
+    const first = full.indexOf('\n## ');
+    return first >= 0 ? full.slice(0, first + 1) + block + full.slice(first + 1) : block + full;
 }
 
-module.exports = { SAME_AS, withSameAs, sendHome, render, llmsTxt, llmsFullTxt, LLMS_FULL_MAX_BYTES, INTENTS };
+module.exports = { SAME_AS, withSameAs, sendHome, render, llmsTxt, llmsFullTxt, commandLineBlock, LLMS_FULL_MAX_BYTES, INTENTS };

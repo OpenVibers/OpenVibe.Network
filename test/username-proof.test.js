@@ -61,6 +61,14 @@ const { run, validate } = require('../scripts/username-proof/read-only');
     assert.equal(await run(f, connect, write), true);
     assert.equal(count, 12);
     assert.equal(new Set(closed).size, count);
+    // An installation with only 0101 must not pass the reuse release gate.
+    // Point the proof's read at the old ledger shape without editing a ledger.
+    const oldNetwork = name => name === 'Network'
+        ? { async close() {}, tx: (fn, opts) => db.tx(t => fn({ ...t, many: (sql, args) =>
+            t.many(sql.replace("id = '0103'", "id = '9999'"), args) }), opts) }
+        : (() => { assert.fail('no downstream read before lock-order migration'); })();
+    assert.equal(await run(f, oldNetwork, write), false);
+    assert.equal(output.at(-1), 'HOLD Network: check the fixture, schema or read-only connection');
     await db.exec('DELETE FROM username_legacy_coverage');
     count = 0;
     assert.equal(await run(f, connect, write), false);

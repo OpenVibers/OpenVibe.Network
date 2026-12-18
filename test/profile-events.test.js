@@ -46,6 +46,7 @@ assert.strictEqual(ev[1].payload.role, 'global_mod'); assert.strictEqual(ev[1].p
 assert.strictEqual(await profile.drain(db), 0, 'last_seen is not a profile change');
 
 await db.tx(async () => {
+    await db.exec("SELECT set_config('openvibe.username_reuse', pg_current_xact_id()::text, true)"); // synthetic rename only
     await db.prepare("UPDATE username_registry SET canonical = 'alex2' WHERE user_id = 7 AND state = 'active'").run();
     await db.prepare("UPDATE users SET is_banned = 1, username = 'alex2', display_name = 'Alex2' WHERE id = 7").run();
 });

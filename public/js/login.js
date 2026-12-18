@@ -36,9 +36,16 @@ function showLoginPurpose() {
     const el = document.getElementById('login-purpose');
     if (!el) return;
     const id = params.get('client_id');
-    const returnPath = params.get('return') || '';
-    const walletReturn = /^\/?wallet(?:[/?#]|$)/.test(returnPath);
+    const returnPath = params.get('return') || params.get('next') || '';
+    const onLogin = location.pathname === '/login';
+    const walletReturn = onLogin && /^\/wallet(?:[/?#]|$)/.test(returnPath);
     const purpose = PURPOSE_BY_CLIENT[id] || '';
+    // The server already sent the requested Wallet sentence; do not replace it with a shorter one.
+    if (!clientName && !purpose && walletReturn) {
+        if (!el.textContent.trim()) el.textContent = 'Sign in to open your Wallet and see your balance.';
+        el.hidden = false;
+        return;
+    }
     const site = clientName || (walletReturn ? 'your Wallet' : '');
     if (!site && !purpose) return;
     el.textContent = site ? `Sign in to ${site}${purpose ? ` to ${purpose}` : ''}.` : `Sign in to OpenVibe to ${purpose}.`;
