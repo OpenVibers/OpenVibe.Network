@@ -112,6 +112,16 @@ const { bootServer } = require('./helpers/boot-server');
         }
         assert.ok(sawUtf8Page, 'a UTF-8 near-cap fixture keeps its page text');
         assert.ok(sawTruncated, 'a UTF-8 near-cap fixture exercises the truncation notice');
+        // The all-pages-fit boundary: every page, the fixed account-ID section and the Command line block fit exactly
+        // inside the cap; one byte more truncates the pages and still stays inside the cap.
+        const allFitBase = render.llmsFullTxt({ pageText: { '/': () => 'x', '/terms': () => 'x' } });
+        const fitted = 'x'.repeat(cap - Buffer.byteLength(allFitBase) + 1);   // non-empty page text adds the two surrounding newlines
+        const exact = render.llmsFullTxt({ pageText: { '/': () => fitted, '/terms': () => 'x' } });
+        assert.strictEqual(Buffer.byteLength(exact), cap, `the all-pages-fit boundary lands exactly on the cap (${Buffer.byteLength(exact)} vs ${cap})`);
+        assert.ok(!exact.includes('(truncated:') && exact.includes('## Your account ID') && exact.includes('## Command line'), 'all pages, the account-ID section and the Command line block fit at the boundary');
+        const over = render.llmsFullTxt({ pageText: { '/': () => fitted + 'x', '/terms': () => 'x' } });
+        assert.ok(Buffer.byteLength(over) <= cap, `one byte over the all-pages-fit boundary stays within the cap (${Buffer.byteLength(over)} > ${cap})`);
+        assert.ok(over.includes('## Command line'), 'the Command line block survives the boundary truncation');
 
         // The whole fenced shell block must be exactly the allowlist, not just its curl lines.
         const fences = [...cli.matchAll(/```sh\n([\s\S]*?)\n```/g)];

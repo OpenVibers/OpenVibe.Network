@@ -672,12 +672,14 @@ const LLMS_FULL_MAX_BYTES = 512 * 1024;
 
 function llmsFullTxt({ baseUrl = 'https://openvibe.network', pageText = LLMS_PAGE_TEXT, maxBytes = LLMS_FULL_MAX_BYTES } = {}) {
     const block = commandLineBlock();
-    // The Command line block is added after generation, and seo.llmsFull appends a truncation notice when it skips
-    // pages without counting it against maxBytes: reserve both from the full-text cap up front (UTF-8 byte lengths).
+    // The Command line block is added after generation; seo.llmsFull appends the fixed Your account ID section when
+    // every page fits, or a truncation notice when it skips pages, neither counted against maxBytes. Reserve the
+    // Command line block plus the larger of those two trailing pieces from the full-text cap up front (UTF-8 bytes).
     const pages = require('../seo/routes').PAGES.filter((page) => pageText[page.path])
         .map((page) => ({ title: LLMS_PAGE_TITLE[page.path], url: page.path, text: pageText[page.path]() }));
     const notice = `\n(truncated: ${pages.length} more page${pages.length === 1 ? '' : 's'} at ${seo.absolute('/llms.txt', baseUrl)})\n`;
-    const reserved = Buffer.byteLength(block) + Buffer.byteLength(notice);
+    const accountSection = `\n## Your account ID\n\n${seo.absolute(ACCOUNT_ID_LINK.url, baseUrl)}\n\n${ACCOUNT_ID_TEXT.trim()}\n`;
+    const reserved = Buffer.byteLength(block) + Math.max(Buffer.byteLength(notice), Buffer.byteLength(accountSection));
     const full = seo.llmsFull({ site: 'OpenVibe Network', summary: llmsSummary(), base: baseUrl, maxBytes: Math.max(0, maxBytes - reserved),
         sections: [{ title: 'Pages', pages }, { title: 'Your account ID', url: ACCOUNT_ID_LINK.url, body: ACCOUNT_ID_TEXT }] });
     const first = full.indexOf('\n## ');
