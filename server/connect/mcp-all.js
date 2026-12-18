@@ -4,7 +4,7 @@
  * 2": "Analyze and use to improve openvibe"): https://connect.openvibe.network/mcp/all.
  *
  *   search  { query, limit? }  the tools that match, from the person's own apps (Connect's actions, with this caller's
- *                              grants) and from OpenVibe's public MCP servers (Tools' catalogue, Design, Vision), each as a
+ *                              grants) and from OpenVibe's public MCP servers (Tools' catalogue, Design, Vision, Media), each as a
  *                              typed signature to call from a script
  *   execute { code }           a JavaScript script, run in openvibe-sdk/code-mode's sandbox (no files, network or
  *                              processes; 30 s, 30 calls, 64 MB), whose only way out is `await tools.<name>(input)` for
@@ -14,7 +14,7 @@
  * grants, so a send, a delete or a pay action still asks the person first. The public servers are called anonymously,
  * so a script reaches only their public tools.
  *
- * OpenVibe's own apps (2026-11-18, ./first-party.js): when this caller holds a grant in OpenVibe Design or Vision, their
+ * OpenVibe's own apps (2026-11-18, ./first-party.js): when this caller holds a grant in OpenVibe Design, Vision or Media, their
  * tools run as the person, with a delegated person token minted for that one call and service (SDK 0.187). A read grant
  * reaches only the tools marked read-only; a destructive one asks the person first; each call is in the Connect log.
  * The token goes to that service's /mcp only and never to the script.
@@ -28,7 +28,7 @@ const cm = require('openvibe-sdk/code-mode');
 const SEARCH = {
     name: 'search',
     description: 'Find OpenVibe tools by words: your own connected apps (send, read, create …), OpenVibe.Tools\' catalogue (convert, '
-        + 'measure, generate, look up), Design\'s rules and page audits, Vision\'s image tools, Finance\'s read-only money tools (accounts, months, bills, '
+        + 'measure, generate, look up), Design\'s rules and page audits, Vision\'s image tools, Media\'s own broadcasts, parts and timeline events, Finance\'s read-only money tools (accounts, months, bills, '
         + 'goals, what if), Bot\'s crowd mixers for your own robots (write, replay, use), Blog\'s notes and drafts for your own blogs (feed, draft). Answers each tool\'s typed signature, to call from execute.',
     inputSchema: { type: 'object', properties: { query: { type: 'string', maxLength: 300 }, limit: { type: 'integer', minimum: 1, maximum: 30 } }, required: ['query'], additionalProperties: false },
     annotations: { title: 'Find OpenVibe tools', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -43,6 +43,17 @@ const EXECUTE = {
 };
 const TTL_MS = 10 * 60 * 1000;
 const NAME = /^[a-z][a-z0-9_]{0,20}$/;
+// A first-party server is only the intended service endpoint when its URL is the exact trusted HTTPS origin and path.
+// Delegated person tokens are sent only there; a stray `media=https://…` in CONNECT_MCP_ALL_SERVERS cannot collect them.
+const FIRST_PARTY_DEST = Object.freeze({
+    design: 'https://openvibe.design/mcp',
+    vision: 'https://openvibe.vision/mcp',
+    media: 'https://openvibe.media/mcp/broadcasts',
+    finance: 'https://openvibe.finance/mcp',
+    tools: 'https://openvibe.tools/mcp',
+    bot: 'https://openvibe.bot/mcp',
+    blog: 'https://openvibe.blog/mcp',
+});
 
 function textOf(result) {
     if (!result || typeof result !== 'object') return String(result == null ? '' : result);
@@ -55,9 +66,27 @@ function valueOf(result) {
     try { return JSON.parse(text); } catch { return text; }
 }
 
-function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date.now, log = console, firstParty = null } = {}) {
+function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date.now, log = console, firstParty = null, firstPartyDestinations = null } = {}) {
     const { FIRST_PARTY, isFirstParty } = require('./first-party');
-    const remote = servers.filter((x) => x && NAME.test(String(x.prefix || '')) && /^https?:\/\//.test(String(x.url || '')));
+    function trustedDestination(prefix, url) {
+        const expected = (firstPartyDestinations && firstPartyDestinations[prefix]) || FIRST_PARTY_DEST[prefix];
+        if (!expected) return false;
+        try {
+            const u = new URL(String(url));
+            const e = new URL(String(expected));
+            const https = Boolean(firstPartyDestinations && firstPartyDestinations[prefix]) || u.protocol === 'https:';
+            return https && u.protocol === e.protocol && u.origin === e.origin && u.pathname === e.pathname
+                && !u.username && !u.password && !u.search && !u.hash;
+        } catch (e) { return false; }
+    }
+    const remote = servers.filter((x) => {
+        if (!x || !NAME.test(String(x.prefix || '')) || !/^https?:\/\//.test(String(x.url || ''))) return false;
+        if (firstParty && isFirstParty(x.prefix) && !trustedDestination(x.prefix, x.url)) {
+            if (log && log.warn) log.warn(`[mcp/all] ${x.prefix} is not at its trusted endpoint; not using it`);
+            return false;
+        }
+        return true;
+    });
     const kept = new Map();   // prefix → { at, tools }
 
     async function rpc(server, method, params, token = null) {
@@ -80,7 +109,14 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         try {
             const r = await rpc(server, 'tools/list', {});
             const tools = (Array.isArray(r && r.tools) ? r.tools : []).filter((t) => t && typeof t.name === 'string' && t.name)
-                .slice(0, 400).map((t) => ({ name: `${server.prefix}.${t.name}`, description: String(t.description || '').slice(0, 600), inputSchema: t.inputSchema || { type: 'object' }, annotations: t.annotations && typeof t.annotations === 'object' ? t.annotations : {} }));
+                .slice(0, 400).map((t) => {
+                    // Media's tools are already `<service>.<tool>`; do not double the server prefix on the catalog name.
+                    const name = t.name.startsWith(`${server.prefix}.`) ? t.name : `${server.prefix}.${t.name}`;
+                    return { name, remoteName: t.name, description: String(t.description || '').slice(0, 600), inputSchema: t.inputSchema || { type: 'object' },
+                        annotations: t.annotations && typeof t.annotations === 'object' ? t.annotations : {},
+                        private: Boolean(t.annotations && (t.annotations.requiresOwner === true || t.annotations.private === true))
+                            || Boolean(FIRST_PARTY[server.prefix] && FIRST_PARTY[server.prefix].private) };
+                });
             kept.set(server.prefix, { at: now(), tools });
             return tools;
         } catch (err) {
@@ -99,11 +135,18 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         const mine = await own.list().catch(() => []);
         const theirs = await Promise.all(remote.map(remoteTools));
         const grants = await grantsFor(who);
+        const appLabel = (prefix) => (FIRST_PARTY[prefix] && FIRST_PARTY[prefix].name) || prefix;
         const said = (t, prefix) => {
             const level = grants[prefix];
-            if (!level) return t.description;
+            if (!level) {
+                if (t.private) {
+                    const app = FIRST_PARTY[prefix];
+                    return `${t.description} [Private${app ? ` in ${app.name}` : ''}: runs as you and needs a grant there; anonymous calls are refused.]`;
+                }
+                return t.description;
+            }
             const read = t.annotations && t.annotations.readOnlyHint;
-            return `${t.description} [Runs as you in ${FIRST_PARTY[prefix].name}${!read && level !== 'write' ? '; this key may only read there, so it refuses' : t.annotations && t.annotations.destructiveHint ? '; asks the person first' : ''}.]`;
+            return `${t.description} [Runs as you in ${appLabel(prefix)}${!read && level !== 'write' ? '; this key may only read there, so it refuses' : t.annotations && t.annotations.destructiveHint ? '; asks the person first' : ''}.]`;
         };
         return [...mine.map((t) => ({ name: t.name, description: t.description || t.title || '', inputSchema: t.inputSchema || { type: 'object' } })),
             ...theirs.flatMap((list, i) => list.map((t) => ({ name: t.name, description: said(t, remote[i].prefix), inputSchema: t.inputSchema })))];
@@ -111,21 +154,26 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
     /** A first-party tool as the person: the grant, read-only tools for a read grant, ask first, one token per call. */
     async function asPerson(server, name, input, who, level) {
         const prefix = server.prefix;
-        const short = name.slice(prefix.length + 1);
+        const app = FIRST_PARTY[prefix];
+        const appName = (app && app.name) || prefix;
+        if (!trustedDestination(prefix, server.url)) return { ok: false, error: `${appName} is not at its trusted endpoint` };
         const def = (await remoteTools(server)).find((t) => t.name === name);
+        if (!def) return { ok: false, error: `${appName} does not list ${name} now; it is not called` };
+        const remoteName = def.remoteName || name.slice(prefix.length + 1);
+        const short = remoteName.startsWith(`${prefix}.`) ? remoteName.slice(prefix.length + 1) : remoteName;
         const ann = (def && def.annotations) || {};
         const risk = ann.readOnlyHint ? 'read' : ann.destructiveHint ? 'delete' : 'write';
         if (risk !== 'read' && level !== 'write') {
-            return { ok: false, error: `this key may only read in ${FIRST_PARTY[prefix].name}, and ${short} changes things: the person can give it read and write on the Apps page` };
+            return { ok: false, error: `this key may only read in ${appName}, and ${short} changes things: the person can give it read and write on the Apps page` };
         }
         if (ann.destructiveHint) {
             const asked = await firstParty.ask(who, prefix, short, input);
             if (!asked.ok) { await firstParty.log(who, prefix, short, risk, false, 403); return { ok: false, error: asked.error }; }
         }
         const token = await firstParty.token(who, prefix, level);
-        if (!token) return { ok: false, error: `${FIRST_PARTY[prefix].name} could not be used as the person just now` };
+        if (!token) return { ok: false, error: `${appName} could not be used as the person just now` };
         let result;
-        try { result = await rpc(server, 'tools/call', { name: short, arguments: input || {} }, token); } catch (err) {
+        try { result = await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} }, token); } catch (err) {
             await firstParty.log(who, prefix, short, risk, false, 502);
             throw err;
         }
@@ -134,15 +182,30 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
     }
     async function callOne(name, input, own, who = null) {
         const server = remote.find((x) => name.startsWith(`${x.prefix}.`));
+        const def = server ? (await remoteTools(server)).find((t) => t.name === name) : null;
+        const remoteName = def ? def.remoteName : (server ? name.slice(server.prefix.length + 1) : name);
         let result;
-        if (server && firstParty && who && isFirstParty(server.prefix)) {
-            const level = await firstParty.grantOf(who, server.prefix);
-            result = level ? await asPerson(server, name, input, who, level) : await rpc(server, 'tools/call', { name: name.slice(server.prefix.length + 1), arguments: input || {} });
-            if (result && result.ok === false) return result;
+        if (server) {
+            const app = FIRST_PARTY[server.prefix];
+            const appName = (app && app.name) || server.prefix;
+            const privateBoundary = Boolean((app && app.private) || (def && def.private));
+            const level = firstParty && who && isFirstParty(server.prefix)
+                ? await firstParty.grantOf(who, server.prefix).catch(() => null) : null;
+            if (isFirstParty(server.prefix) && level) {
+                if (!def) return { ok: false, error: `${appName} does not list ${name} now; it is not called` };
+                result = await asPerson(server, name, input, who, level);
+                if (result && result.ok === false) return result;
+            } else if (privateBoundary) {
+                return { ok: false, error: app
+                    ? `${appName} tools are private: they run as you and need a grant there; anonymous calls are refused`
+                    : `${name} is private and needs a grant for ${server.prefix}; anonymous calls are refused` };
+            } else if (!def) {
+                return { ok: false, error: `${server.prefix} does not list ${name} now; it is not called` };
+            } else {
+                result = await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} });
+            }
         } else {
-            result = server
-                ? await rpc(server, 'tools/call', { name: name.slice(server.prefix.length + 1), arguments: input || {} })
-                : await own.call({ name, arguments: input || {} });
+            result = await own.call({ name, arguments: input || {} });
         }
         if (result && result.isError) return { ok: false, error: textOf(result).slice(0, 500) || 'the tool failed' };
         return { ok: true, value: valueOf(result) };
