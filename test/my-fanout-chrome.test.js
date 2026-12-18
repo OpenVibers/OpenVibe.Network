@@ -88,6 +88,11 @@ const cookie = (req, name) => String(req.headers.cookie || '').split(/;\s*/).som
     const proxy = http.createServer((_req, res) => res.writeHead(403).end());
     proxy.on('connect', (req, client, head) => {
         if (!['openvibe.my:443', 'openvibe.network:443'].includes(req.url)) {
+            // CONNECT hands us the raw socket, even for a denied request. Chrome can
+            // cancel its speculative connection before it reads the denial.
+            client.on('error', (err) => {
+                if (err.code !== 'ECONNRESET') throw err;
+            });
             client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
             return;
         }
@@ -133,11 +138,15 @@ const cookie = (req, name) => String(req.headers.cookie || '').split(/;\s*/).som
         assert.strictEqual(await page.evaluate("localStorage.getItem('ov_token')"), null);
         assert.strictEqual(await page.evaluate("localStorage.getItem('keep-theme')"), 'yes');
         await ctx.dispose();
-        console.log('my-fanout-chrome: real separate origins; SDK refresh revocation, truthful 503 retry, HttpOnly clear before return');
+        // The shared harness's close() forcibly stops Chrome. Let Chrome complete its
+        // own DevTools shutdown first, rather than interrupting the socket handshake.
+        await browser.send('Browser.close', {}, undefined, 5000);
+        await h.eventually(() => assert.ok(browser.closed, 'Chrome disconnected after Browser.close'), { timeout: 5000 });
     } finally {
         await browser?.close();
         await close(proxy);
         await close(web);
         await close(fake);
     }
+    console.log('my-fanout-chrome: real separate origins; SDK refresh revocation, truthful 503 retry, HttpOnly clear before return');
 })().catch(err => { console.error(err); process.exitCode = 1; });
