@@ -111,13 +111,14 @@ html[data-theme-mode="light"] .hw{background-image:linear-gradient(180deg,var(--
 .app-panel{padding:18px 14px 14px;border-radius:24px;border:1px solid var(--border-light);background:linear-gradient(160deg,color-mix(in srgb,var(--bg-secondary) 94%,transparent),color-mix(in srgb,var(--bg-secondary) 72%,transparent));box-shadow:0 24px 60px rgba(0,0,0,.28);margin-bottom:16px}
 .ap-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px 4px}
 .ap-app{display:grid;justify-items:center;gap:7px;min-width:0;padding:4px 0;border-radius:14px;text-decoration:none;color:var(--text-primary);font-size:13px;font-weight:650}
-.ap-app>span:last-child{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ap-app>span:last-child{max-width:100%;text-align:center;overflow-wrap:anywhere}
 .ap-ti{position:relative;transition:transform var(--ov-dur-2,.15s)}
 .ap-app:hover .ap-ti,.ap-app:focus-visible .ap-ti{transform:translateY(calc(-3px * var(--ov-move,1)))}
 .ap-bd{position:absolute;top:-8px;right:-12px;padding:2px 7px;border-radius:999px;font-size:12px;line-height:1.2;font-weight:800;letter-spacing:.04em;color:#fff;box-shadow:0 4px 12px rgba(0,0,0,.35)}
 .ap-live{background:var(--live-red,#e5484d)}.ap-ai{background:linear-gradient(135deg,var(--accent),var(--secondary))}
 .ap-more{width:64px;height:64px;border-radius:18px;display:grid;place-items:center;font-size:20px;font-weight:800;color:var(--on-accent,#fff);background:linear-gradient(135deg,var(--accent),var(--secondary));box-shadow:0 8px 22px color-mix(in srgb,var(--accent) 35%,transparent)}
-@media (max-width:420px){.ap-ti .ov-appicon,.ap-more{width:52px!important;height:52px!important}.ap-app{font-size:12px}.ap-app>span:last-child{overflow:visible;text-overflow:clip;max-width:none;letter-spacing:-.01em}}
+@media (max-width:470px){.ap-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.ap-ti .ov-appicon,.ap-more{width:52px!important;height:52px!important}.ap-app{font-size:12px}}
+@media (max-width:370px){.ap-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:900px){.hero-words{text-align:center}}
 /* Site belt: the unenhanced and paused versions are native scroll regions. */
 .belt{margin:0 -24px 30px}
