@@ -109,10 +109,22 @@ assert.ok(/<a class="pop-row" href="https:\/\/openvibe\.live\/"><span class="pop
 assert.ok(!/class="pop-n/.test(html.slice(html.indexOf('id="popular"'), html.indexOf('</ol>', html.indexOf('id="popular"')))), 'the fallback list has no numbers, so it shows none');
 assert.ok(/Nobody is live right now/.test(html) && /Go live from your browser/.test(html), 'an honest empty state');
 const open = sites.filter((s) => s.status === 'open' && s.id !== 'network');
-// The hero's orbit (2026-10-28): the most used sites around the mark, the count of every site in its middle.
-assert.ok(html.includes('<div class="orbit" role="group"'), 'the orbit is drawn');
-for (const s of open.slice(0, 16)) assert.ok(html.includes(`href="https://${s.host}/" style="--i:`), `the orbit links ${s.host}`);
-assert.ok(html.includes(`<b>${open.length + 1} sites</b><small>one account</small>`), 'the orbit says how many sites');
+// The hero (12-18, the owner: "AI. Agents. Bots. Code. Community. Compare. Games. Live. Video. Services. Exchange. And way
+// more"): each word links to its own site, the pill counts the rest, the panel and the belt are real links to every site.
+const hostOf = (id) => sites.find((s) => s.id === id).host;
+const h1 = (/<h1 class="hero-words">[\s\S]*?<\/h1>/.exec(html) || [''])[0];
+const words = [['AI', 'expert'], ['Agents', 'actor'], ['Bots', 'bot'], ['Code', 'codes'], ['Community', 'community'], ['Compare', 'compare'], ['Games', 'games'], ['Live', 'live'], ['Video', 'media-hub'], ['Services', 'services'], ['Exchange', 'exchange']];
+for (const [w, id] of words) assert.ok(new RegExp(`<a class="hw" href="https://${hostOf(id).replace(/\./g, '\\.')}/"[^>]*>${w}\\.</a>`).test(h1), `the headline's "${w}." links ${hostOf(id)}`);
+assert.ok(h1.includes(`<a class="hw-more" href="#network">+${open.length + 1 - words.length} more</a>`), 'the pill counts every other site and opens the list');
+const panel = (/<nav class="app-panel"[\s\S]*?<\/nav>/.exec(html) || [''])[0];
+for (const id of ['live', 'actor', 'codes', 'bot', 'community', 'compare', 'games', 'services', 'exchange']) assert.ok(panel.includes(`href="https://${hostOf(id)}/"`), `the panel links ${id}`);
+assert.ok(panel.includes('>LIVE VIDEO</b>') && !panel.includes('ap-live">LIVE</b>') && (panel.match(/class="ap-bd ap-ai">AI/g) || []).length === 2, 'Live is a capability label, AI on Actor and Codes');
+const beltHtml = (/<div class="belt"[\s\S]*?<\/div><\/div><\/div>/.exec(html) || [''])[0];
+for (const s of sites.filter((site) => site.status === 'open')) assert.strictEqual((beltHtml.match(new RegExp(`href="https://${s.host.replace(/\./g, '\\.')}/"`, 'g')) || []).length, 1, `the belt links ${s.host} once (the browser copies the row for the loop)`);
+assert.ok(beltHtml.includes('role="region" aria-label="Every OpenVibe site" tabindex="0"') && beltHtml.includes('aria-controls="home-site-belt" hidden'), 'the server renders a named, native scroll region and leaves the animation control hidden until enhanced');
+assert.ok(!beltHtml.includes('belt-copy'), 'server-rendered links are never duplicated');
+for (const ref of new Set((html.match(/<use href="#(ovi-[a-z0-9-]+)"/g) || []).map((m) => m.slice(12, -1)))) assert.ok(html.includes(`<symbol id="${ref}"`), `the sprite has ${ref}`);
+assert.ok(/<b>\d+ open apps<\/b>, one free account\./.test(html), 'the line under the headline counts the open apps');
 assert.ok(!/OpenVibe\.OpenRestream/.test(html), 'OpenRestream is its own name');
 assert.ok(!/class="hero-badge"/.test(html), 'no pill above the headline (wasted space on a phone)');
 assert.ok(!/streams live now/.test(html), 'a number that reads zero is left out');
@@ -133,7 +145,7 @@ assert.strictEqual(siteLd.potentialAction['query-input'], 'required name=search_
 // A tagline that already ends a sentence ("What should we eat?") gets no second period; a family of one is "1 tool".
 assert.ok(!/[.?!]\. /.test(html.replace(/<[^>]+>/g, ' ')), 'no doubled sentence end after a site tagline');
 assert.ok(!/\b1 tools\b/.test(html), 'one tool is "1 tool"');
-assert.ok(/<h1>Explore OpenVibe apps with one free account<\/h1>/.test(html) && /Stream from a browser tab, no OBS\./.test(html), 'the hero leads with the network apps and going live from a browser');
+assert.ok(/<span class="hero-eyebrow">OpenVibe is<\/span>/.test(h1), 'the hero says what OpenVibe is, in words that are links');
 const launcher = (/<section class="sc-sec sc-apps-sec" id="network"[\s\S]*?<\/section>/.exec(html) || [''])[0];
 for (const s of open) assert.ok(launcher.includes(`<a href="https://${s.host}/">`), `the sites launcher links ${s.host}`);
 // One plain link to the hub of every site (SEO-9), in the sites section the home already has, with the real count.

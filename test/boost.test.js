@@ -36,7 +36,7 @@ function boosted(html, page, releaseId) {
     assert.strictEqual(count(html, '</head>'), 1, 'exactly one </head>');
     assert.strictEqual((html.match(/<h1[\s>]/g) || []).length, 1, 'exactly one <h1>');
     const open = html.indexOf('<main id="main">'), close = html.indexOf('</main>');
-    for (const [what, at] of [['the hero', html.indexOf('<section class="hero">')], ['the intents', html.indexOf('<ul class="intents"')], ['the constellation', html.indexOf('<div class="hero-sky">')], ['the <h1>', html.indexOf('<h1>')]]) {
+    for (const [what, at] of [['the hero', html.indexOf('<section class="hero">')], ['the intents', html.indexOf('<ul class="intents"')], ['the constellation', html.indexOf('<div class="hero-sky">')], ['the <h1>', html.search(/<h1[\s>]/)]]) {
         assert.ok(at > 0 && at < open, `${what} stays outside #main`);
     }
     for (const [what, at] of [['the home body', html.indexOf('aria-labelledby="h-now"')], ['the sites', html.indexOf('id="network"')], ['the shipped strip', html.indexOf('id="ov-shipped"')]]) {
