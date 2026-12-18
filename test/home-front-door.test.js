@@ -118,9 +118,11 @@ for (const [w, id] of words) assert.ok(new RegExp(`<a class="hw" href="https://$
 assert.ok(h1.includes(`<a class="hw-more" href="#network">+${open.length + 1 - words.length} more</a>`), 'the pill counts every other site and opens the list');
 const panel = (/<nav class="app-panel"[\s\S]*?<\/nav>/.exec(html) || [''])[0];
 for (const id of ['live', 'actor', 'codes', 'bot', 'community', 'compare', 'games', 'services', 'exchange']) assert.ok(panel.includes(`href="https://${hostOf(id)}/"`), `the panel links ${id}`);
-assert.ok(/LIVE<\/b>/.test(panel) && (panel.match(/class="ap-bd ap-ai">AI</g) || []).length === 2, 'LIVE on Live, AI on Actor and Codes');
+assert.ok(panel.includes('>LIVE VIDEO</b>') && !panel.includes('ap-live">LIVE</b>') && (panel.match(/class="ap-bd ap-ai">AI/g) || []).length === 2, 'Live is a capability label, AI on Actor and Codes');
 const beltHtml = (/<div class="belt"[\s\S]*?<\/div><\/div><\/div>/.exec(html) || [''])[0];
-for (const s of open) assert.strictEqual((beltHtml.match(new RegExp(`href="https://${s.host.replace(/\./g, '\\.')}/"`, 'g')) || []).length, 1, `the belt links ${s.host} once (the browser copies the row for the loop)`);
+for (const s of sites.filter((site) => site.status === 'open')) assert.strictEqual((beltHtml.match(new RegExp(`href="https://${s.host.replace(/\./g, '\\.')}/"`, 'g')) || []).length, 1, `the belt links ${s.host} once (the browser copies the row for the loop)`);
+assert.ok(beltHtml.includes('role="region" aria-label="Every OpenVibe site" tabindex="0"') && beltHtml.includes('aria-controls="home-site-belt" hidden'), 'the server renders a named, native scroll region and leaves the animation control hidden until enhanced');
+assert.ok(!beltHtml.includes('belt-copy'), 'server-rendered links are never duplicated');
 for (const ref of new Set((html.match(/<use href="#(ovi-[a-z0-9-]+)"/g) || []).map((m) => m.slice(12, -1)))) assert.ok(html.includes(`<symbol id="${ref}"`), `the sprite has ${ref}`);
 assert.ok(/<b>\d+ open apps<\/b>, one free account\./.test(html), 'the line under the headline counts the open apps');
 assert.ok(!/OpenVibe\.OpenRestream/.test(html), 'OpenRestream is its own name');

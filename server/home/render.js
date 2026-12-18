@@ -134,7 +134,7 @@ const SITE_BY_ID = new Map(LISTED.map((site) => [site.id, site]));
 const appIcon = (site) => (site.id === 'media-hub' ? 'video' : site.icon || site.id);
 // A tile points at one shared symbol (ovIcons.use + the page's sprite, emitted once with the belt): the menu's look at
 // a fraction of the bytes (appHtml inlines each SVG: 61 sites twice in the belt made the page 350 KB).
-const tileName = (name, size) => `<span class="ov-appicon" style="--ova-h:${ovIcons.hue(name)};--ova-size:${size}px" aria-hidden="true"><span class="ov-icon" data-icon="${esc(ovIcons.resolve(name))}" data-ovi="${esc(ovIcons.resolve(name))}" data-fx="none"><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(name))}"/></svg></span></span>`;   // data-ovi: already drawn, the page's icon script leaves it
+const tileName = (name, size) => `<span class="ov-appicon" style="--ova-h:${ovIcons.hue(name)};--ova-size:${size}px" aria-hidden="true"><span class="ov-icon"><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(name))}"/></svg></span></span>`;   // the resolved SVG needs no runtime icon attributes
 const tileOf = (site, size) => tileName(appIcon(site), size);
 const HERO_WORDS = [
     ['AI', 'expert', '#d9c8ff', '#a77bff', '#6d3fd6'], ['Agents', 'actor', '#c7d2ff', '#7c8cff', '#3f4fd0'],
@@ -162,22 +162,24 @@ function heroWords() {
     return `<h1 class="hero-words"><span class="hero-eyebrow">OpenVibe is</span> ${words.join(' ')} <a class="hw-more" href="#network">+${more} more</a></h1>`;
 }
 const PANEL = ['live', 'actor', 'codes', 'bot', 'community', 'compare', 'games', 'services', 'exchange'];
-const BADGE = { live: '<b class="ap-bd ap-live">LIVE</b>', actor: '<b class="ap-bd ap-ai">AI</b>', codes: '<b class="ap-bd ap-ai">AI</b>' };
+const BADGE = { live: '<b class="ap-bd ap-live">LIVE VIDEO</b>', actor: '<b class="ap-bd ap-ai">AI</b>', codes: '<b class="ap-bd ap-ai">AI</b>' };
 function appPanel() {
     const sites = PANEL.map((id) => SITE_BY_ID.get(id)).filter((site) => site && site.status === 'open');
     const cell = (site) => `<a class="ap-app" href="https://${esc(site.host)}/" title="${esc(site.tagline || '')}"><span class="ap-ti">${tileOf(site, 64)}${BADGE[site.id] || ''}</span><span>${esc(SHORT(site))}</span></a>`;
     return `<nav class="app-panel" aria-label="Popular OpenVibe sites"><div class="ap-grid">${sites.map(cell).join('')}<a class="ap-app" href="#network"><span class="ap-more">+${Math.max(0, SITE_COUNT - sites.length)}</span><span>more</span></a></div></nav>`;
 }
-/** Every open site as a tile, in two slow rows that drift in opposite directions (paused on hover or focus; Calm slows
- *  them, motion off stops them). Each tile is a link with the site's name for screen readers and crawlers. */
+const BELT_SCRIPT = fs.readFileSync(path.join(__dirname, 'belt-client.js'), 'utf8');
+/** A static, scrollable list of every open site. The browser may animate copies, never the only links. */
 function belt() {
-    const tile = (site) => `<a class="belt-app" href="https://${esc(site.host)}/" title="${esc(site.tagline || '')}" aria-label="${esc(siteName(site))}">${tileOf(site, 48)}</a>`;
-    const half = Math.ceil(OPEN.length / 2);
-    // One track per row; the browser copies it once for the seamless loop (no copy, no motion: a still row of tiles).
+    const sites = LISTED.filter((site) => site.status === 'open');
+    const tile = (site) => {
+        const name = esc(siteName(site));
+        return `<a class="belt-app" href="https://${esc(site.host)}/" title="${name}" aria-label="${name}">${tileOf(site, 48)}</a>`;
+    };
+    const half = Math.ceil(sites.length / 2);
     const row = (list, dir) => `<div class="belt-row belt-${dir}"><div class="belt-track">${list.map(tile).join('')}</div></div>`;
-    const loop = '<script>document.querySelectorAll(".belt-row").forEach(function(r){var t=r.firstElementChild,c=t.cloneNode(true);c.setAttribute("aria-hidden","true");c.querySelectorAll("a").forEach(function(a){a.tabIndex=-1});r.appendChild(c);r.classList.add("is-loop")})</script>';
-    const names = [...new Set([...OPEN.map(appIcon), ...INTENTS.map(([id]) => intentIcon(id))])];
-    return `${ovIcons.sprite(names)}<div class="belt" role="group" aria-label="Every OpenVibe site">${row(OPEN.slice(0, half), 'l')}${row(OPEN.slice(half), 'r')}</div>${loop}`;
+    const names = [...new Set([...sites.map(appIcon), ...INTENTS.map(([id]) => intentIcon(id))])];
+    return `${ovIcons.sprite(names)}<div class="belt"><button class="belt-toggle" type="button" aria-controls="home-site-belt" hidden>Pause motion</button><div class="belt-window" id="home-site-belt" role="region" aria-label="Every OpenVibe site" tabindex="0"><div class="belt-lanes">${row(sites.slice(0, half), 'l')}${row(sites.slice(half), 'r')}</div></div></div><script id="home-site-belt-script">${BELT_SCRIPT}</script>`;
 }
 
 const fmtViewers = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
@@ -472,10 +474,6 @@ ${icons.CSS}
 /* Touch targets on phones (fleet audit, 2026-10-29): touch pointers only. */
 @media (pointer: coarse) {
   .home-chips>li>a { min-height: 44px; }
-  /* .orb-node is already position: absolute (the orbit places it); making it relative turns the link inline and
-     each icon fills the orbit. */
-  .orb-node { min-width: 28px; min-height: 28px; }
-  .orb-node::after { content: ''; position: absolute; left: -12px; right: -12px; top: -12px; bottom: -12px; }
   .now-more { position: relative; }
   .now-more::after { content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px; }
   .home-more a:only-child { position: relative; display: inline-block; }

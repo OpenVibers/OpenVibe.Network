@@ -1,49 +1,139 @@
 'use strict';
-// The home's belt of every OpenVibe site (12-18, the owner: the home "that cool", "way more than streaming"), in real
-// Chrome against the real server: each row is sent once and the browser copies it for the seamless loop; the copy is
-// hidden from screen readers and skipped by the keyboard; only a copied row moves; hovering pauses it; motion off
-// stops it; every tile is a named link; the headline's words are links; nothing overflows at 390 or 1280.
-const assert = require('assert'), os = require('os'), fs = require('fs'), path = require('path');
-const h = require('openvibe-shared/browser-harness');
+// Exercise the real Network home, with only synthetic loopback accounts/services.
+const assert = require('node:assert/strict');
 const { bootServer } = require('./helpers/boot-server');
+const h = require('openvibe-shared/browser-harness');
+const { LISTED } = require('../server/frame/sites');
+const urls = LISTED.filter((s) => s.status === 'open').map((s) => `https://${s.host}/`);
 if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('home-belt-chrome: skipped (no Chrome)'); process.exit(0); }
+
+const snapshot = `(() => {
+    const belt = document.querySelector('.belt'), viewport = belt.querySelector('.belt-window'), r = viewport.getBoundingClientRect();
+    const rows = [...belt.querySelectorAll('.belt-row')];
+    const real = rows.flatMap(row => [...row.querySelectorAll('.belt-track:not(.belt-copy) a')]);
+    const visible = real.filter(a => getComputedStyle(a).display !== 'none' && a.getBoundingClientRect().width);
+    const copies = [...belt.querySelectorAll('.belt-copy')];
+    const link = real.at(-1), last = link.getBoundingClientRect();
+    return { urls: real.map(a => a.href), visible: visible.length, copies: copies.length,
+        cloneSafe: copies.every(c => c.inert && c.getAttribute('aria-hidden') === 'true' && !c.querySelector('[href]:not(use)') && [...c.querySelectorAll('a')].every(a => a.tabIndex === -1)),
+        moving: rows.map(row => getComputedStyle(row).animationName), duration: getComputedStyle(rows[0]).animationDuration,
+        plays: getComputedStyle(rows[0]).animationPlayState, mode: document.documentElement.dataset.ovMotion || '',
+        scroll: viewport.scrollLeft, scrollWidth: viewport.scrollWidth, client: viewport.clientWidth,
+        overflow: getComputedStyle(viewport).overflowX, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + 20),
+        lastInView: last.right <= r.right + 1 && last.left >= r.left - 1 && last.width > 0,
+        control: belt.querySelector('.belt-toggle').textContent, controlHidden: belt.querySelector('.belt-toggle').hidden,
+        wide: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        fits: r.left >= -1 && r.right <= document.documentElement.clientWidth + 1 };
+})()`;
+
+function full(x, pageFit = true) {
+    assert.deepStrictEqual(x.urls, urls, 'the registry, including Network itself, is linked exactly once');
+    assert.equal(x.visible, urls.length, 'no site is cut from the layout at this width');
+    assert.equal(x.fits, true, 'the scroll region fits the viewport');
+    if (pageFit) assert.equal(x.wide, false, 'only the belt can scroll sideways');
+}
+function still(x, pageFit = true) {
+    full(x, pageFit);
+    assert.ok(x.moving.every(a => a === 'none'), 'no motion');
+    assert.equal(x.overflow, 'auto');
+}
+async function reachEnd(p) {
+    const x = await p.evaluate(snapshot);
+    await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: x.x, y: x.y, deltaX: x.scrollWidth, deltaY: 0 });
+    await h.eventually(async () => {
+        const end = await p.evaluate(snapshot);
+        assert.ok(end.scroll > 0 && end.lastInView, 'the last real link is reachable by ordinary horizontal scrolling');
+    }, { timeout: 3500 });
+}
+const tab = async (p) => {
+    const e = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 };
+    await p.send('Input.dispatchKeyEvent', { ...e, type: 'keyDown' });
+    await p.send('Input.dispatchKeyEvent', { ...e, type: 'keyUp' });
+};
 
 (async () => {
     const t = await bootServer({ child: true });
-    const b = await h.launch({ tmpDir: fs.mkdtempSync(path.join(os.tmpdir(), 'net-belt-')) });
+    const b = await h.launch();
     try {
         for (const width of [390, 1280]) {
             const p = await h.openPage(b, await b.newContext(), { width, height: 900 });
-            await p.goto(`${t.base}/`, { maxMs: 20000 });
-            await h.eventually(async () => assert.ok(await p.evaluate("document.querySelectorAll('.belt-row.is-loop').length === 2"), 'both rows are copied for the loop'), { timeout: 8000 });
-            const r = JSON.parse(await p.evaluate(`JSON.stringify((() => {
-                const rows = [...document.querySelectorAll('.belt-row')];
-                const first = rows[0], copy = first.children[1];
-                const named = [...first.children[0].querySelectorAll('a.belt-app')].every((a) => a.getAttribute('aria-label') && a.href.startsWith('https://'));
-                const anim = getComputedStyle(first).animationName;
-                const words = [...document.querySelectorAll('h1.hero-words a.hw')].map((a) => a.textContent);
-                return { tracks: first.children.length, copyHidden: copy.getAttribute('aria-hidden'), copyTab: [...copy.querySelectorAll('a')].every((a) => a.tabIndex === -1),
-                    named, anim, words, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth,
-                    visibleRows: rows.filter((x) => getComputedStyle(x).display !== 'none').length };
-            })())`));
-            assert.strictEqual(r.tracks, 2, `${width}: one row sent, one copy made`);
-            assert.strictEqual(r.copyHidden, 'true', `${width}: the copy is hidden from screen readers`);
-            assert.ok(r.copyTab, `${width}: the keyboard skips the copy`);
-            assert.ok(r.named, `${width}: every tile is a named link`);
-            assert.ok(/belt-l/.test(r.anim), `${width}: a copied row moves (${r.anim})`);
-            assert.deepStrictEqual(r.words.slice(0, 3), ['AI.', 'Agents.', 'Bots.'], `${width}: the headline's words are links`);
-            assert.ok(r.sw <= r.cw, `${width}: no sideways scroll (${r.sw} > ${r.cw})`);
-            assert.strictEqual(r.visibleRows, width <= 600 ? 1 : 2, `${width}: ${width <= 600 ? 'one row on a phone' : 'two rows on a computer'}`);
-            if (width === 1280) {
-                // Hover pauses; motion off stops.
-                const rect = JSON.parse(await p.evaluate("JSON.stringify(document.querySelector('.belt').getBoundingClientRect())"));
-                await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + 20) });
-                await h.eventually(async () => assert.strictEqual(await p.evaluate("getComputedStyle(document.querySelector('.belt-row')).animationPlayState"), 'paused', 'hovering pauses the belt'), { timeout: 3000 });
-                await p.evaluate("document.documentElement.setAttribute('data-ov-motion', 'off'), true");
-                assert.strictEqual(await p.evaluate("getComputedStyle(document.querySelector('.belt-row')).animationName"), 'none', 'motion off stops it');
-            }
+            const go = () => p.goto(`${t.base}/`, { maxMs: 20000 });
+            await go();
+            await h.eventually(async () => assert.equal((await p.evaluate(snapshot)).copies, 2), { timeout: 8000 });
+            const moving = await p.evaluate(snapshot);
+            full(moving);
+            assert.equal(moving.cloneSafe, true);
+            assert.equal(moving.moving[0], 'belt-l');
+            assert.deepStrictEqual(await p.evaluate("[...document.querySelectorAll('h1.hero-words a.hw')].slice(0,3).map(a=>a.textContent)"), ['AI.', 'Agents.', 'Bots.']);
+
+            await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: moving.x, y: moving.y });
+            await h.eventually(async () => assert.equal((await p.evaluate(snapshot)).plays, 'paused'), { timeout: 3500 });
+            await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: width - 1, y: 2 });
+            await p.evaluate("document.documentElement.dataset.ovMotion='calm'");
+            assert.equal((await p.evaluate(snapshot)).duration, '240s', 'Calm slows rather than disables a moving belt');
+            await p.evaluate("document.documentElement.dataset.ovMotion='full';document.querySelector('.belt-toggle').focus()");
+            await tab(p);
+            await h.eventually(async () => still(await p.evaluate(snapshot)), { timeout: 3500 });
+            assert.equal(await p.evaluate('document.activeElement.id'), 'home-site-belt');
+            // Keyboard focus on a remote original scrolls it into view instead of locking the animation offscreen.
+            const lastHref = await p.evaluate(`(() => {
+                const links=[...document.querySelectorAll('.belt-track:not(.belt-copy) a')];
+                links.at(-1).focus(); return document.activeElement.href;
+            })()`);
+            assert.equal(lastHref, urls.at(-1));
+            await h.eventually(async () => assert.equal((await p.evaluate(snapshot)).lastInView, true), { timeout: 3500 });
+            await p.evaluate("document.activeElement.blur();document.querySelector('.belt-toggle').click()");
+            let paused = await p.evaluate(snapshot);
+            still(paused);
+            assert.equal(paused.control, 'Resume motion');
+            await reachEnd(p);
+            await go();
+            await h.eventually(async () => {
+                paused = await p.evaluate(snapshot);
+                assert.equal(paused.control, 'Resume motion', 'pause persists after leaving the page');
+                still(paused);
+            }, { timeout: 8000 });
+
+            await p.evaluate("document.querySelector('.belt-toggle').click();document.documentElement.dataset.ovMotion='off'");
+            await h.eventually(async () => {
+                const off = await p.evaluate(snapshot);
+                still(off); assert.equal(off.controlHidden, true, 'global Off cannot be overridden from the belt');
+            });
+            await reachEnd(p);
+            await p.close();
+
+            const r = await h.openPage(b, await b.newContext(), { width, height: 900 });
+            await r.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+            await r.goto(`${t.base}/`, { maxMs: 20000 });
+            await h.eventually(async () => {
+                const reduced = await r.evaluate(snapshot);
+                still(reduced); assert.equal(reduced.controlHidden, true);
+            }, { timeout: 8000 });
+            await reachEnd(r);
+            await r.close();
+
+            const staticPage = await h.openPage(b, await b.newContext(), { width, height: 900 });
+            // Boot without executing page scripts. Re-enable DevTools evaluation only after the document is parsed.
+            await staticPage.send('Emulation.setScriptExecutionDisabled', { value: true });
+            await staticPage.goto(`${t.base}/`, { maxMs: 20000 });
+            await staticPage.send('Emulation.setScriptExecutionDisabled', { value: false });
+            const fallback = await staticPage.evaluate(snapshot);
+            still(fallback, false);
+            // Other unenhanced home content may lay wider; the belt must not add document overflow.
+            const pageWidths = await staticPage.evaluate(`(() => {
+                const belt = document.querySelector('.belt'), before = document.documentElement.scrollWidth;
+                belt.hidden = true;
+                const withoutBelt = document.documentElement.scrollWidth;
+                belt.hidden = false;
+                return [before, withoutBelt];
+            })()`);
+            assert.equal(pageWidths[0], pageWidths[1], 'the unenhanced belt contributes no overall horizontal overflow');
+            assert.equal(fallback.copies, 0);
+            assert.equal(fallback.controlHidden, true);
+            await reachEnd(staticPage);
+            await staticPage.close();
         }
-        console.log('home-belt-chrome: one row sent and copied in the browser, the copy hidden and skipped, it moves, pauses on hover, stops with motion off; words are links; no overflow');
+        console.log('home-belt-chrome: all real links at 390/1280, safe clones, keyboard visibility, hover, Calm, persistent pause, global Off and system reduce, scrollable without enhancement');
     } finally {
         await b.close().catch(() => {});
         await t.stop();
