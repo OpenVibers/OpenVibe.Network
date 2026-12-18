@@ -19,6 +19,9 @@ const { bootServer } = require('./helpers/boot-server');
     fs.writeFileSync(env.JWT_PRIVATE_KEY, keys.privateKey, { mode: 0o600 });
     fs.writeFileSync(env.JWT_PUBLIC_KEY, keys.publicKey);
     Object.assign(process.env, env);
+    if (process.env.OV_TEST_UNATTESTED !== '1') {
+        await globalThis.__ovNetworkDdl('INSERT INTO username_legacy_coverage VALUES (true)');
+    }
     const srv = await bootServer({ env }).finally(() => fs.rmSync(dir, { recursive: true, force: true }));
     const db = srv.app.locals.db;
     const auth = '/api/auth/username';
@@ -51,7 +54,7 @@ const { bootServer } = require('./helpers/boot-server');
         const one = await api(auth);
         assert.equal(one.status, 200);
         assert.equal(one.data.subject_id, user.subject_id);
-        assert.equal(one.data.enabled, true);
+        assert.equal(one.data.enabled, process.env.OV_TEST_UNATTESTED !== '1');
         assert.match(one.headers.get('cache-control'), /no-store/);
         const iat = Math.floor(Date.now() / 1000);
         const service = require('openvibe-contracts').serviceAuth.signServiceToken({
@@ -59,13 +62,37 @@ const { bootServer } = require('./helpers/boot-server');
             cap: ['identity.subject.resolve'], iat, exp: iat + 300, jti: 'tok_username_http',
         }, srv.app.locals.privateKey);
         const savedLink = () => call('/internal/identity/resolve?legacy_username=IdentityTrial', { token: service });
-        const uncovered = await savedLink();
-        assert.equal(uncovered.status, 404, 'renames enabled without historical coverage');
-        assert.equal(uncovered.data.code, 'identity.subject_not_found');
-        assert.equal(uncovered.headers.get('cache-control'), 'no-store');
-        await db.exec('INSERT INTO username_legacy_coverage VALUES (true)'); // disposable account fixture
-        assert.deepEqual((await savedLink()).data, { network_id: user.id, subject_id: user.subject_id,
+        const link = await savedLink();
+        assert.equal(link.status, 200);
+        assert.equal(link.headers.get('cache-control'), 'no-store');
+        assert.deepEqual(link.data, { network_id: user.id, subject_id: user.subject_id,
             current: 'identitytrial', renamed: false, legacy_link: true });
+        if (process.env.OV_TEST_UNATTESTED === '1') {
+            assert.match(srv.logs(), /Activation refused: legacy coverage is not attested/);
+            const attempt = await api(auth, { method: 'POST', body: {
+                username: 'TrialRename', subject_id: user.subject_id, identity_version: 1,
+                confirm: true, idempotency_key: crypto.randomUUID(),
+            } });
+            assert.equal(attempt.status, 403);
+            assert.equal(attempt.data.code, 'username.disabled');
+            const staff = await db.prepare("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1").get();
+            const { signToken } = require('../server/auth/routes');
+            const staffToken = signToken(staff, srv.app.locals.privateKey, srv.app.locals.config);
+            const staffAttempt = await call('/api/admin/users/' + user.id + '/username', { method: 'PUT', token: staffToken, body: {
+                username: 'TrialRename', identity_version: 1, reason: 'Disposable hold fixture', idempotency_key: crypto.randomUUID(),
+            } });
+            assert.equal(staffAttempt.status, 403);
+            assert.equal(staffAttempt.data.code, 'username.disabled');
+            await db.prepare(`INSERT INTO username_registry (canonical, state, user_id, protection, reserved_at, expires_at)
+                VALUES ('elapsedtest', 'reserved', ?, 'STANDARD', 0, 1)`).run(user.id);
+            assert.equal((await call('/api/auth/register', post('ElapsedTest'))).status, 409);
+            assert.equal((await savedLink()).data.subject_id, user.subject_id);
+            assert.equal(await db.prepare('SELECT count(*) FROM username_legacy_coverage').pluck().get(), 0);
+            await globalThis.__ovNetworkDdl('INSERT INTO username_legacy_coverage VALUES (true)');
+            assert.equal((await api(auth)).data.enabled, false, 'no activation without a restart');
+            console.log('username activation: unattested boot serves the legacy identity and refuses rename and expired signup');
+            return;
+        }
         assert.ok(!one.data.account_notice, 'new accounts have no migration notice');
         const secretLabel = 'Previous Label <private>';
         await db.prepare('INSERT INTO username_legacy_display (user_id, legacy_value) VALUES (?, ?)').run(user.id, secretLabel);

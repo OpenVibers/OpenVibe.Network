@@ -22,8 +22,9 @@ It never enables a deployment, changes a service configuration or authorizes rel
    continuous hold does not. Neither restart nor erasing account history resets it.
 2. **Keep reuse on HOLD without reconciled coverage.** Migration 0101 leaves
    `username_legacy_coverage` empty. While `NETWORK_USERNAME_ENABLED` is off,
-   existing intact links still resolve to their current registry holder. Once it
-   is on, those same URLs require a verified baseline as well. The per-name
+   existing intact links still resolve to their current registry holder. A request
+   to turn it on without attested coverage is logged and refused at boot. Once
+   effective, those same URLs require a verified baseline as well. The per-name
    continuity guard remains mandatory in both modes: a rollback after reuse
    cannot send an old link to B. Direct subject links and fresh name searches
    are unaffected. While reuse is off, elapsed holds remain reserved: signup,

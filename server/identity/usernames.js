@@ -5,15 +5,17 @@
 const crypto = require('crypto');
 const { ids } = require('openvibe-contracts');
 const subjects = require('./subjects');
-const { DAY, NAME_RE, LEVELS, administrative, policy, publicPolicy, canonical, validation, protection, deadline, setReuse } = require('./username-policy');
+const { DAY, NAME_RE, LEVELS, administrative, policy, enabled, activationRefused, publicPolicy, canonical, validation, protection, deadline, setReuse } = require('./username-policy');
 const events = require('./username-events');
 const { isOwner, protectedOwner } = require('../auth/owner-guard');
 const { reauthUrl } = require('../auth/reauth');
 const CLOCK_SQL = 'floor(extract(epoch FROM statement_timestamp()) * 1000)::bigint';
 const iso = at => at == null ? null : new Date(at).toISOString();
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
-const defaults = policy(); // parse and fail fast at boot; every process receives the same settings
-const publicFields = publicPolicy(defaults);
+const offPolicy = { ...policy(), enabled: false }; // parse and fail fast at boot
+const onPolicy = { ...offPolicy, enabled: true };
+const defaults = () => enabled() ? onPolicy : offPolicy;
+const publicFields = publicPolicy(offPolicy);
 const unclaimed = 'That username is unavailable.';
 
 class UsernameError extends Error {
@@ -51,7 +53,7 @@ function selfMayRename(user, p) {
 
 // The public resolver is an indexed, point-in-time read. An alias never chains or appears as
 // a second login or an input to authorization. No name history is exposed.
-async function lookup(db, name, { profile = false, legacyLink = false, p = defaults } = {}) {
+async function lookup(db, name, { profile = false, legacyLink = false, p = defaults() } = {}) {
     const key = canonical(name);
     if (!key) return null;
     const extra = profile ? `, u.id, lower(u.username) AS username, u.bio, u.public_page_bio, u.public_page_links,
@@ -77,7 +79,7 @@ async function lookup(db, name, { profile = false, legacyLink = false, p = defau
 }
 // Internal service-only projection. Never include the requested alias, history,
 // trust fields, private markers or previous owners in either outcome.
-async function resolveLegacyLink(db, name, p = defaults) {
+async function resolveLegacyLink(db, name, p = defaults()) {
     const row = await lookup(db, name, { legacyLink: true, p });
     if (!row || !Number.isSafeInteger(row.network_id) || row.network_id < 1 ||
         !ids.isSubjectId('user', row.subject_id) || canonical(row.current) !== row.current) return null;
@@ -89,7 +91,7 @@ async function renamedTo(db, name) {
     return found?.renamed ? found.current : null;
 }
 
-async function problemWith(db, name, userId = null, p = defaults) {
+async function problemWith(db, name, userId = null, p = defaults()) {
     const issue = validation(name, p);
     if (issue) return issue;
     const key = canonical(name);
@@ -105,7 +107,7 @@ async function wasHeld(db, name) {
 }
 
 // One snapshot, bounded alias reads, no join to the user's complete history.
-async function status(db, userId, { admin = false, p = defaults } = {}) {
+async function status(db, userId, { admin = false, p = defaults() } = {}) {
     const user = await db.prepare(`SELECT u.id, u.subject_id, u.username, u.display_name, u.identity_version, u.is_banned,
         u.is_anon, u.deleted_at, u.merged_into, ${CLOCK_SQL} AS at, a.protection AS active_protection,
         a.suppress_redirect AS active_suppress_redirect, e.next_change_at,
@@ -335,7 +337,7 @@ async function move(db, user, actor, active, dest, requested, kind, eligibility,
 
 // All entry points (including legacy capitalization PUTs) call this function with a
 // server-selected mode, actor and signed claims. No body field can select a staff override.
-async function change(db, userId, { actorId, claims, mode = 'self', body, p = defaults }) {
+async function change(db, userId, { actorId, claims, mode = 'self', body, p = defaults() }) {
     const admin = mode === 'admin' || mode === 'protection';
     // Retry a whole rejected transaction at most once. SDK rolls back receipts,
     // audits, notifications, outbox writes and their hooks before the new attempt.
@@ -365,6 +367,7 @@ async function change(db, userId, { actorId, claims, mode = 'self', body, p = de
         const current = user.username.toLowerCase();
         const kind = mode === 'protection' ? mode : mode === 'recover' ? 'recovery' :
             key === current ? (requested === who(user) ? 'noop' : 'capitalization') : (admin ? 'admin' : 'rename');
+        if (kind === 'admin' && activationRefused()) fail(403, 'disabled', 'Username changes are unavailable.');
         if (mode === 'legacy' && key !== current) fail(400, 'invalid', 'Only capitalization can be edited here.');
 
         const names = await lockRegistry(db, [current, key]);
@@ -412,7 +415,7 @@ async function change(db, userId, { actorId, claims, mode = 'self', body, p = de
 
 // Tombstoning keeps a time-limited anti-sniping hold with no public or private
 // account link. Cancellation before erase leaves all ownership and history intact.
-async function retire(db, people, at, p = defaults) {
+async function retire(db, people, at, p = defaults()) {
     const ids = JSON.stringify((Array.isArray(people) ? people : [people]).map(user => user.id));
     return db.tx(async db => {
         // Erasure may include merged accounts. Lock the full user and name sets,
@@ -441,7 +444,7 @@ async function retire(db, people, at, p = defaults) {
 
 // Unclaimed-name restrictions are distinct from an account-specific protection. Never
 // transfer or release anybody's live claim here, even for the Network owner.
-async function restrict(db, name, { actorId, claims, body, p = defaults }) {
+async function restrict(db, name, { actorId, claims, body, p = defaults() }) {
     const key = canonical(name);
     const reason = auditReason(body.reason);
     if (!key || (!body.release && !administrative.has(body.protection)) ||
@@ -478,7 +481,7 @@ async function restrict(db, name, { actorId, claims, body, p = defaults }) {
 
 // Bounded housekeeping, not a correctness dependency. Expiry allows other
 // claims only while reuse is enabled, whether or not this worker runs.
-async function maintenance(db, p = defaults) {
+async function maintenance(db, p = defaults()) {
     const expired = p.enabled === true ? await db.tx(async db => {
         // Take the oldest bounded candidates without locking in deadline order.
         // Skip contended keys and recheck expiry after acquiring the ordered rows.

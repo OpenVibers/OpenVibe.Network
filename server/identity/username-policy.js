@@ -20,7 +20,32 @@ function list(text) { return String(text || '').split(',').map(s => s.trim()).fi
 function skeleton(s) {
     return s.toLowerCase().replace(/_/g, '').replace(/[013457l]/g, c => ({ 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', l: 'i' })[c]);
 }
-function policy(env = process.env) {
+// A requested flag is not an activation. Latch the attestation before serving;
+// a late insert never turns on a running process.
+let bootAttested = false;
+let activationRequested = false;
+const activationRefused = () => activationRequested && !bootAttested;
+function enabled() {
+    return bootAttested && process.env.NETWORK_USERNAME_ENABLED === '1';
+}
+async function initializeActivation(db, log = console) {
+    bootAttested = false;
+    activationRequested = process.env.NETWORK_USERNAME_ENABLED === '1';
+    if (!activationRequested) return false;
+    try {
+        bootAttested = await db.tx(async t => {
+            await t.exec("SET LOCAL statement_timeout = '2s'");
+            return await t.prepare('SELECT reconciled FROM username_legacy_coverage WHERE reconciled').pluck().get() === true;
+        });
+    } catch {
+        log.warn('[Username] Activation refused: could not verify legacy coverage. Username changes and reuse remain off.');
+        return false;
+    }
+    if (!bootAttested) log.warn('[Username] Activation refused: legacy coverage is not attested. Username changes and reuse remain off.');
+    return bootAttested;
+}
+function policy(explicitEnv) {
+    const env = explicitEnv ?? process.env;
     const n = (key, fallback, min = 1, max = 10000) => {
         const raw = env['NETWORK_USERNAME_' + key];
         const v = raw === undefined ? fallback : Number(raw);
@@ -35,7 +60,7 @@ function policy(env = process.env) {
     const names = [...special, env.OWNER_USERNAME || 'alex', ...list(env.NETWORK_USERNAME_SYSTEM_NAMES)];
     return {
         min_length, max_length, cooldown_days, recovery_days, reservation_days,
-        enabled: env.NETWORK_USERNAME_ENABLED === '1',
+        enabled: explicitEnv ? env.NETWORK_USERNAME_ENABLED === '1' : enabled(),
         extended_days: n('EXTENDED_DAYS', Math.max(365, reservation_days), reservation_days),
         case_per_minute: n('CASE_PER_MINUTE', 10),
         case_per_day: n('CASE_PER_DAY', 100),
@@ -85,4 +110,4 @@ async function setReuse(db, p = policy()) {
     await db.prepare("SELECT set_config('openvibe.username_reuse', CASE WHEN ? THEN pg_current_xact_id()::text ELSE '' END, true)")
         .get(p.enabled === true);
 }
-module.exports = { DAY, NAME_RE, LEVELS, administrative, policy, publicPolicy, canonical, validation, protection, deadline, setReuse };
+module.exports = { DAY, NAME_RE, LEVELS, administrative, policy, enabled, initializeActivation, activationRefused, publicPolicy, canonical, validation, protection, deadline, setReuse };

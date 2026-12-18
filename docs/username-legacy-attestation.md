@@ -2,7 +2,12 @@
 
 Keep all three rollout switches **off**. This is not a boot, deploy or CI step.
 With reuse off, the [resolver](username-proof.md) does not need a coverage row
-for a current, continuous claim. To consider enabling reuse later, a data owner
+for a current, continuous claim. If the enable flag is set before a verified
+coverage row exists (or Network cannot read it), Network logs `Activation refused`
+and keeps changes and reuse off for that process. It still serves continuous
+legacy links; ambiguous or suppressed names still refuse. Attesting does not
+activate a running instance: restart Network only after the separate rollout GO.
+To consider enabling reuse later, a data owner
 must first establish coverage back to the **first** issued name. Neither 0097's
 preflight nor a clean 0101 installation proves that.
 
