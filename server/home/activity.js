@@ -31,6 +31,15 @@ let enabled = process.env.HOME_ACTIVITY !== 'off' && process.env.NODE_ENV !== 't
 let readers = {};
 
 const clip = (s, n) => { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t; };
+/** An explicit source view count (including an honest 0), or null when the source did not provide one. */
+function sourceView(...values) {
+    for (const v of values) {
+        if (v === null || v === undefined || v === '') continue;
+        const n = Number(v);
+        if (Number.isFinite(n) && n >= 0) return Math.round(n);
+    }
+    return null;
+}
 // An empty value is no URL (new URL('', base) is the base itself: a stream with no thumbnail drew openvibe.live's home
 // page as its picture, a blank box, instead of falling back to the streamer's avatar).
 const abs = (base, u) => { if (u == null || String(u).trim() === '') return null; try { const x = new URL(String(u), base); return /^https:$/.test(x.protocol) ? x.href : null; } catch { return null; } };
@@ -65,6 +74,9 @@ function liveStreams(body) {
             avatar: abs(PUBLIC.live, s.avatar_url),
             viewers: Math.max(0, Number(s.total_viewer_count ?? s.viewer_count) || 0),
             category: clip(s.category || '', 24),
+            // A stream's view-store ref: its impressions on the front door count under the same live:stream:<id> as
+            // the player on OpenVibe.Live (when Live sent the numeric stream id).
+            viewRef: /^\d{1,15}$/.test(String(s.id ?? '')) ? `live:stream:${s.id}` : null,
         }))
         .sort((a, b) => b.viewers - a.viewers)
         .slice(0, 4);
@@ -101,9 +113,12 @@ function recordings(body) {
             length: runtime(v.duration_seconds ?? v.duration),
             seconds: Math.round(Number(v.duration_seconds ?? v.duration) || 0),
             avatar: onHost(v.avatar_url, 'openvibe.media'),
-            views: Math.max(0, Number(v.view_count) || 0),
+            views: sourceView(v.view_count),
             at: Date.parse(v.created_at) || null,
             about: about && !LOOKS.test(about) && !ADULT.test(about) ? about : '',
+            // A recording opens on OpenVibe.Video, whose player records it as media:vod:<id>; the card shows the same
+            // public number and records its own impression under the front door's site (network).
+            viewRef: /^\d{1,15}$/.test(String(v.id ?? '')) ? `media:vod:${v.id}` : null,
         });
         if (out.length === 4) break;
     }
@@ -129,9 +144,11 @@ function publicPastes(body) {
                 by: clip(p.display_name || p.username || '', 40),
                 username: clip(p.username || '', 40),
                 avatar: onHost(p.avatar_url, 'openvibe.media'),
-                views: Math.max(0, Number(p.views ?? p.unique_views) || 0),
+                views: sourceView(p.views, p.unique_views),
                 likes: Math.max(0, Number(p.likes) || 0),
                 at: Date.parse(p.created_at) || null,
+                // Community's view-store ref for a paste is its slug (community:paste:<slug>).
+                viewRef: `community:paste:${p.slug}`,
             };
         })
         .slice(0, 4);
@@ -180,6 +197,32 @@ function coupons(body) {
         .slice(0, 4);
 }
 
+/** Fill the view-store public count on each card that names a viewRef; a miss keeps the source's own fallback count. */
+async function attachPublicViews(items, fetchImpl) {
+    const holders = [];
+    for (const it of items || []) {
+        if (!it || typeof it.viewRef !== 'string') continue;
+        const m = /^([a-z][a-z0-9-]{1,39}):([a-z][a-z0-9_]{1,39}):(.{1,200})$/.exec(it.viewRef);
+        if (!m) continue;
+        holders.push({ it, key: it.viewRef, ref: { service: m[1], kind: m[2], id: m[3] } });
+    }
+    if (!holders.length) return;
+    let counts = null;
+    try { counts = await require('../views/counts').fetchCounts(holders.map((h) => h.ref), { fetchImpl }); } catch { return; }
+    if (!counts) return;
+    for (const h of holders) {
+        const row = counts[h.key];
+        const raw = row && row.views;
+        const views = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+        if (!Number.isFinite(views) || views < 0) continue;   // missing counter: keep the source's own count
+        if (views > 0) { h.it.views = Math.round(views); continue; }
+        // Media returns 0 for both a recorded zero and a missing counter. A positive source count is kept (the view
+        // store has no record of that item yet); an explicit source zero is a real zero and stays visible; an
+        // unknown source count stays unknown rather than becoming a fake zero.
+        if (sourceView(h.it.views) === 0) h.it.views = 0;
+    }
+}
+
 async function readCount(fn) {
     if (typeof fn !== 'function') return null;
     try { const v = await fn(); return v == null ? null : v; } catch { return null; }
@@ -204,13 +247,18 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
         const counts = { ...state.counts };
         if (Number.isFinite(Number(accounts)) && Number(accounts) > 0) counts.accounts = Number(accounts);
         if (services && Number(services.live) > 0) counts.services = { up: Math.max(0, Number(services.up) || 0), live: Number(services.live) };
+        const liveNow = live ? liveStreams(live) : state.live;
+        const recordingsNow = vods ? recordings(vods) : state.recordings;
+        const pastesNow = pastes ? publicPastes(pastes) : state.pastes;
+        // The one public view store gives the cards their counts; a Media outage keeps each source's own number.
+        await attachPublicViews([...liveNow, ...recordingsNow, ...pastesNow], fetchImpl);
         state = {
             at: Date.now(),
             version: state.version + 1,
-            live: live ? liveStreams(live) : state.live,
+            live: liveNow,
             liveCount: live ? liveRows(live).length : state.liveCount,
-            recordings: vods ? recordings(vods) : state.recordings,
-            pastes: pastes ? publicPastes(pastes) : state.pastes,
+            recordings: recordingsNow,
+            pastes: pastesNow,
             posts: posts ? blogPosts(posts) : state.posts,
             jobs: work ? jobs(work) : state.jobs,
             codes: codes ? coupons(codes) : state.codes,
@@ -230,7 +278,7 @@ function peek() {
 }
 
 module.exports = {
-    peek, refresh, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, runtime, ADULT, LOOKS,
+    peek, refresh, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
     /** server/index.js: Network's own numbers, read on each refresh ({ accounts: async () => n, services: () => ({ up, live }),
      *  popularity: async () => ({ siteId: visits this week }) }). */
     configure(r) { readers = { ...readers, ...(r || {}) }; },
