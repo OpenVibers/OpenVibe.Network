@@ -242,6 +242,7 @@ const MY = 'openvibe.my';
         assert.strictEqual(fanout.pathname, '/sso/fanout');
         assert.strictEqual(fanout.searchParams.get('action'), 'logout');
         assert.strictEqual(fanout.searchParams.get('next'), 'https://openvibe.my/linked?sso=none', 'it comes back to the hub quietly, not into a silent sign-in');
+        assert.strictEqual(fanout.searchParams.get('skip'), 'my', 'the hub cleared itself first, so the chain skips it');
 
         // The old /login links are the SDK's sign-in, with prompt for reauth / another account.
         r = await get('/login?reauth=1&return=%2Fmy%23delete', MY);

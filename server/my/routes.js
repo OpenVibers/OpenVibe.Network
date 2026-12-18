@@ -168,6 +168,8 @@ function fanoutRedirect(req, res) {
     for (const k of ['step', 'done', 'skipped', 'skip']) {
         if (req.query[k] != null) fanout.searchParams.set(k, String(req.query[k]));
     }
+    // This origin is done first (below), so the chain need not come back to it (openvibe.my is a target since 12-18).
+    if (!fanout.searchParams.has('skip')) fanout.searchParams.set('skip', 'my');
     const base = action === 'logout' ? '/auth/logout' : '/auth/login?silent=1';
     return res.redirect(302, `${base}${base.includes('?') ? '&' : '?'}next=${encodeURIComponent(fanout.toString())}`);
 }
