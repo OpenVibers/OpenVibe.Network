@@ -225,12 +225,12 @@ const BULK_WORD = { deal: ['deal', 'deals'], news: ['story', 'stories'], event: 
 const RUN_PAGE = { deals: 'https://openvibe.deals/new', news: 'https://openvibe.news/', today: 'https://openvibe.today/', work: 'https://openvibe.work/jobs' };
 // A run of deals shows its first rows: the ones with a picture go first (plan §AB.43), the rest keep their order.
 const withPicturesFirst = (cards) => [...cards.filter((c) => c.media && c.media.thumb), ...cards.filter((c) => !(c.media && c.media.thumb))];
-// A run's rows name each thing once (12-18, the network home: one shop listed every size of a shoe as its own deal, and
-// "130 new deals this hour" showed "Men's Varsity Airy, $84.00" four times). The count still counts every row.
-const distinctRows = (cards) => {
+// An hourly deal run shows a product title once, even when a shop offers each size separately.
+// Pick pictures first; the run still counts every offer. Other kinds may have distinct links with the same title.
+const distinctDealRows = (cards) => {
     const seen = new Set();
-    return cards.filter((c) => {
-        const key = String(c.title || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    return withPicturesFirst(cards).filter((c) => {
+        const key = titleKey(c);
         if (!key) return true;
         if (seen.has(key)) return false;
         seen.add(key);
@@ -289,7 +289,7 @@ function foldCards(cards, now = Date.now()) {
                 url: RUN_PAGE.work,
                 title: `${g.cards.length} new jobs this hour`,
                 text: clean(g.cards.map((c) => c.title).slice(0, 3).join(' · '), 280),
-                group: { count: g.cards.length, items: distinctRows(g.cards).slice(0, 20).map(groupItem), ...withViews(g.cards) },
+                group: { count: g.cards.length, items: g.cards.slice(0, 20).map(groupItem), ...withViews(g.cards) },
                 counts: { ...g.card.counts, people: g.cards.length },
                 site: g.card.site,
                 site_name: sites.size === 1 ? [...sites][0] : g.card.site_name,
@@ -307,7 +307,7 @@ function foldCards(cards, now = Date.now()) {
                 ...(RUN_PAGE[g.site] ? { url: RUN_PAGE[g.site] } : {}),
                 title: `${g.cards.length} new ${many} this hour`,
                 media: null,   // each row shows its own picture
-                group: { count: g.cards.length, items: distinctRows(g.card.kind === 'deal' ? withPicturesFirst(g.cards) : g.cards).slice(0, 20).map(groupItem), ...withViews(g.cards) },
+                group: { count: g.cards.length, items: (g.card.kind === 'deal' ? distinctDealRows(g.cards) : g.cards).slice(0, 20).map(groupItem), ...withViews(g.cards) },
                 counts: { ...g.card.counts, people: g.cards.length },
             };
         }
