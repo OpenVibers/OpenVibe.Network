@@ -186,10 +186,11 @@ const DEFAULT_GRANTS = [
     // Media's rotation detector (pictures, 2026-11-11): it asks OpenVibe.AI's `pics.orientation` workflow about a
     // 256 px copy of a picture whose EXIF did not settle the orientation (server/images/ai-orientation.js).
     ['media', 'ai.run.create', 'openvibe.ai', ['pics.orientation']],
-    // Media's transcript translations endpoint reads stored translated caption tracks through AI's narrow internal
-    // read contract: a dedicated read-only grant scoped to the media.captions namespace alone (never a wildcard or
-    // another tenant). AI requires svc:media + ai.run.read + this namespace for the pre-authorised read.
-    ['media', 'ai.run.read', 'openvibe.ai', ['media.captions']],
+    // Media's transcript translations endpoint reads stored translated captions through AI's narrow internal read
+    // contract: a dedicated caption-read capability (not the general ai.run.read used by the seller dashboard and
+    // run readers) scoped to the media.captions namespace alone (never a wildcard or another tenant). AI requires
+    // svc:media + ai.captions.read + this namespace for the pre-authorised read and refuses it on ordinary ai.run.read routes.
+    ['media', 'ai.captions.read', 'openvibe.ai', ['media.captions']],
     // OpenVibe.Video's AI edit (MediaHub server/video/ai-edit.js): media.analyze on finished uploads, local and unpaid;
     // OpenVibe.Pics alt text (server/pics/describe.js): pics.describe_image on new pictures;
     // caption translations (ai-edit drain): ai.translate, queued by viewers and drained boundedly.
