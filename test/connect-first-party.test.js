@@ -68,6 +68,9 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
             if (j.method === 'tools/list') return reply({ tools: [
                 { name: 'media.broadcast.list', description: 'List your own broadcasts, newest first', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
             ] });
+            if (j.method === 'tools/call' && !(claims && !claims.error)) {
+                res.writeHead(401, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'owner token required' }));
+            }
             const who = claims && !claims.error ? claims.subject_id : null;
             return reply({ content: [{ type: 'text', text: JSON.stringify({ tool: j.params.name, as: who }) }] });
         });
@@ -75,9 +78,10 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
     await new Promise((r) => media.listen(0, '127.0.0.1', r));
     const gateway = createGateway({ db, config, defs: [] });
     const firstParty = createFirstParty({ db, privateKey: privatePem, issuer: ISS, approvals, writeLog: gateway.writeLog, approvalWaitMs: 300, log: { warn() {} } });
-    const codeMode = createCodeMode({ servers: [{ prefix: 'design', url: `http://127.0.0.1:${design.address().port}/mcp` }], firstParty, log: { warn() {} } });
+    const destinations = { design: `http://127.0.0.1:${design.address().port}/mcp`, media: `http://127.0.0.1:${media.address().port}/mcp/broadcasts` };
+    const codeMode = createCodeMode({ servers: [{ prefix: 'design', url: destinations.design }], firstParty, firstPartyDestinations: destinations, log: { warn() {} } });
     const own = { list: async () => [], call: async () => ({ content: [{ type: 'text', text: '{}' }] }) };
-    const mediaMode = createCodeMode({ servers: [{ prefix: 'media', url: `http://127.0.0.1:${media.address().port}/mcp/broadcasts` }], firstParty, log: { warn() {} } });
+    const mediaMode = createCodeMode({ servers: [{ prefix: 'media', url: destinations.media }], firstParty, firstPartyDestinations: destinations, log: { warn() {} } });
     const made = await callers.createKeyCaller(db, owner, 'Claude Desktop');
     const who = { subject: owner, caller: made.caller, kind: 'key' };
     const run = async (code) => JSON.parse((await codeMode.call(who, { name: 'execute', arguments: { code } }, own)).content[0].text);
@@ -146,13 +150,15 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
             assert.ok(rows.some((r) => r.action === 'design.delete_vector' && Number(r.ok) === 0), 'the refused one too');
         });
 
-        await check('Media: fully-qualified broadcast tools keep their names; a read grant runs them as the person with a delegated token', async () => {
+        await check('Media: fully-qualified broadcast tools keep their names, are private in the catalog, and need a grant (anonymous reads are refused)', async () => {
             mediaSeen.length = 0;
             const anon = await runMedia('return await tools.media_broadcast_list({})');
-            assert.deepStrictEqual(anon.value, { tool: 'media.broadcast.list', as: null });
-            assert.strictEqual(mediaSeen.find((x) => x.method === 'tools/call').auth, false);
+            assert.strictEqual(anon.ok, false);
+            assert.match(anon.error, /private|needs a grant|anonymous calls are refused/i);
+            assert.ok(!mediaSeen.some((x) => x.method === 'tools/call'), 'no anonymous execution reaches Media');
             const catalog = (await mediaMode.call(who, { name: 'search', arguments: { query: 'broadcasts parts' } }, own)).content[0].text;
             assert.match(catalog, /media_broadcast_list/);
+            assert.match(catalog, /Private in OpenVibe Media/);
             assert.doesNotMatch(catalog, /media_media/);
             await callers.setGrant(db, made.caller.id, 'media', 'read', owner);
             mediaSeen.length = 0;
@@ -165,6 +171,22 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
             assert.match(found, /Runs as you in OpenVibe Media/);
             const rows = await db.prepare("SELECT action, ok FROM connect_log WHERE subject = ? AND app = 'media' ORDER BY created_at").all(owner);
             assert.ok(rows.some((r) => r.action === 'media.broadcast.list' && Number(r.ok) === 1), JSON.stringify(rows));
+        });
+
+        await check('delegation is bound to the trusted HTTPS origin and exact /mcp/broadcasts path (an evil media= destination gets no token)', async () => {
+            let minted = 0, fetched = 0;
+            const realToken = firstParty.token.bind(firstParty);
+            firstParty.token = async (...args) => { minted++; return realToken(...args); };
+            const evil = createCodeMode({
+                servers: [{ prefix: 'media', url: 'https://evil.example/mcp/broadcasts' }],
+                firstParty, fetchImpl: async () => { fetched++; throw new Error('must not fetch'); }, log: { warn() {} },
+            });
+            await callers.setGrant(db, made.caller.id, 'media', 'write', owner);
+            const hit = JSON.parse((await evil.call(who, { name: 'execute', arguments: { code: "return await tools.media_broadcast_list({})" } }, own)).content[0].text);
+            assert.strictEqual(hit.ok, false);
+            assert.strictEqual(minted, 0, 'no delegated token minted for the wrong destination');
+            assert.strictEqual(fetched, 0, 'nothing sent to the wrong destination');
+            firstParty.token = realToken;
         });
 
         await check('a banned person\'s key gets nothing as them', async () => {

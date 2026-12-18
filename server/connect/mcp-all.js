@@ -43,6 +43,17 @@ const EXECUTE = {
 };
 const TTL_MS = 10 * 60 * 1000;
 const NAME = /^[a-z][a-z0-9_]{0,20}$/;
+// A first-party server is only the intended service endpoint when its URL is the exact trusted HTTPS origin and path.
+// Delegated person tokens are sent only there; a stray `media=https://…` in CONNECT_MCP_ALL_SERVERS cannot collect them.
+const FIRST_PARTY_DEST = Object.freeze({
+    design: 'https://openvibe.design/mcp',
+    vision: 'https://openvibe.vision/mcp',
+    media: 'https://openvibe.media/mcp/broadcasts',
+    finance: 'https://openvibe.finance/mcp',
+    tools: 'https://openvibe.tools/mcp',
+    bot: 'https://openvibe.bot/mcp',
+    blog: 'https://openvibe.blog/mcp',
+});
 
 function textOf(result) {
     if (!result || typeof result !== 'object') return String(result == null ? '' : result);
@@ -55,9 +66,27 @@ function valueOf(result) {
     try { return JSON.parse(text); } catch { return text; }
 }
 
-function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date.now, log = console, firstParty = null } = {}) {
+function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date.now, log = console, firstParty = null, firstPartyDestinations = null } = {}) {
     const { FIRST_PARTY, isFirstParty } = require('./first-party');
-    const remote = servers.filter((x) => x && NAME.test(String(x.prefix || '')) && /^https?:\/\//.test(String(x.url || '')));
+    function trustedDestination(prefix, url) {
+        const expected = (firstPartyDestinations && firstPartyDestinations[prefix]) || FIRST_PARTY_DEST[prefix];
+        if (!expected) return false;
+        try {
+            const u = new URL(String(url));
+            const e = new URL(String(expected));
+            const https = Boolean(firstPartyDestinations && firstPartyDestinations[prefix]) || u.protocol === 'https:';
+            return https && u.protocol === e.protocol && u.origin === e.origin && u.pathname === e.pathname
+                && !u.username && !u.password && !u.search && !u.hash;
+        } catch (e) { return false; }
+    }
+    const remote = servers.filter((x) => {
+        if (!x || !NAME.test(String(x.prefix || '')) || !/^https?:\/\//.test(String(x.url || ''))) return false;
+        if (firstParty && isFirstParty(x.prefix) && !trustedDestination(x.prefix, x.url)) {
+            if (log && log.warn) log.warn(`[mcp/all] ${x.prefix} is not at its trusted endpoint; not using it`);
+            return false;
+        }
+        return true;
+    });
     const kept = new Map();   // prefix → { at, tools }
 
     async function rpc(server, method, params, token = null) {
@@ -83,7 +112,10 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
                 .slice(0, 400).map((t) => {
                     // Media's tools are already `<service>.<tool>`; do not double the server prefix on the catalog name.
                     const name = t.name.startsWith(`${server.prefix}.`) ? t.name : `${server.prefix}.${t.name}`;
-                    return { name, remoteName: t.name, description: String(t.description || '').slice(0, 600), inputSchema: t.inputSchema || { type: 'object' }, annotations: t.annotations && typeof t.annotations === 'object' ? t.annotations : {} };
+                    return { name, remoteName: t.name, description: String(t.description || '').slice(0, 600), inputSchema: t.inputSchema || { type: 'object' },
+                        annotations: t.annotations && typeof t.annotations === 'object' ? t.annotations : {},
+                        private: Boolean(t.annotations && (t.annotations.requiresOwner === true || t.annotations.private === true))
+                            || Boolean(FIRST_PARTY[server.prefix] && FIRST_PARTY[server.prefix].private) };
                 });
             kept.set(server.prefix, { at: now(), tools });
             return tools;
@@ -105,7 +137,10 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         const grants = await grantsFor(who);
         const said = (t, prefix) => {
             const level = grants[prefix];
-            if (!level) return t.description;
+            if (!level) {
+                if (t.private) return `${t.description} [Private in ${FIRST_PARTY[prefix].name}: runs as you and needs a grant there; anonymous calls are refused.]`;
+                return t.description;
+            }
             const read = t.annotations && t.annotations.readOnlyHint;
             return `${t.description} [Runs as you in ${FIRST_PARTY[prefix].name}${!read && level !== 'write' ? '; this key may only read there, so it refuses' : t.annotations && t.annotations.destructiveHint ? '; asks the person first' : ''}.]`;
         };
@@ -115,6 +150,7 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
     /** A first-party tool as the person: the grant, read-only tools for a read grant, ask first, one token per call. */
     async function asPerson(server, name, input, who, level) {
         const prefix = server.prefix;
+        if (!trustedDestination(prefix, server.url)) return { ok: false, error: `${FIRST_PARTY[prefix].name} is not at its trusted endpoint` };
         const def = (await remoteTools(server)).find((t) => t.name === name);
         const remoteName = (def && def.remoteName) || name.slice(prefix.length + 1);
         const short = remoteName.startsWith(`${prefix}.`) ? remoteName.slice(prefix.length + 1) : remoteName;
@@ -142,10 +178,16 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         const def = server ? (await remoteTools(server)).find((t) => t.name === name) : null;
         const remoteName = def ? def.remoteName : (server ? name.slice(server.prefix.length + 1) : name);
         let result;
-        if (server && firstParty && who && isFirstParty(server.prefix)) {
-            const level = await firstParty.grantOf(who, server.prefix);
-            result = level ? await asPerson(server, name, input, who, level) : await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} });
-            if (result && result.ok === false) return result;
+        if (server && isFirstParty(server.prefix)) {
+            const level = firstParty && who ? await firstParty.grantOf(who, server.prefix).catch(() => null) : null;
+            if (level) {
+                result = await asPerson(server, name, input, who, level);
+                if (result && result.ok === false) return result;
+            } else if (def && def.private) {
+                return { ok: false, error: `${FIRST_PARTY[server.prefix].name} tools are private: they run as you and need a grant there; anonymous calls are refused` };
+            } else {
+                result = await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} });
+            }
         } else {
             result = server
                 ? await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} })
