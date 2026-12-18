@@ -13,7 +13,7 @@ const NODE = /^lnk_[0-9A-HJKMNP-TV-Z]{26}$/;
 const DESK = /^desk-[a-z0-9][a-z0-9-]{0,23}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const DEFAULT_BYTES = 20_000_000_000;
-const EXPLANATION = "Off unless you turn it on. Only your own agents on OpenVibe computers can use this connection; this setting does not lend it to other people.";
+const EXPLANATION = "Your Actor's browsing on OpenVibe computers goes out through this computer's internet, so sites see your usual address.";
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const fail = (status, code) => Object.assign(new Error(code), { status, code: `egress.${code}` });
 const wrap = fn => async (req, res) => {
@@ -30,7 +30,7 @@ async function settings(db, owner) {
     const row = await db.prepare('SELECT * FROM link_egress_settings WHERE owner_subject = ?').get(owner);
     return row ? { egress_via_link: row.egress_via_link, offline_choice: row.offline_choice,
         monthly_bytes: Number(row.monthly_bytes), excluded_sites: row.excluded_sites } :
-        { egress_via_link: false, offline_choice: 'openvibe', monthly_bytes: DEFAULT_BYTES, excluded_sites: [] };
+        { egress_via_link: true, offline_choice: 'openvibe', monthly_bytes: DEFAULT_BYTES, excluded_sites: [] };
 }
 
 function validateSettings(body) {
