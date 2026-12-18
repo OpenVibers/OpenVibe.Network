@@ -103,12 +103,14 @@ const shell = page => `<!doctype html><html lang="en"><head><title>Username sett
         await check("document.getElementById('username-migration-notice').hidden");
         await page.goto(base + '/account/username?notice-reopened=1#username', { maxMs: 8000 });
         await check("document.activeElement.id === 'username-input' && document.getElementById('username-migration-notice').hidden");
+        await edit('EditorTest');
+        await check("document.getElementById('username-status').textContent.includes('32-day change')");
         await edit('Kevin');
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-invalid')"), 'true');
         await edit('EditorTest ');
         assert.equal(await evaluate("document.activeElement.getAttribute('aria-invalid')"), 'true');
         await edit('EDITORTeST');
-        await check("document.getElementById('username-submit').textContent === 'Save capitalization'");
+        await check("document.getElementById('username-submit').textContent === 'Save capital letters (free)'");
         assert.equal(checks.length, 0, 'no lookups for invalid, no-op or capitalization');
         // A doubtful response: refresh before retry, keep the exact operation key.
         reject = true;
