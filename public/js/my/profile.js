@@ -312,11 +312,27 @@ function renderAccountId(user) {
     const save = document.getElementById('avatar-save'), clear = document.getElementById('avatar-clear'), src = document.getElementById('avatar-source'), msg = document.getElementById('avatar-msg'), prev = document.getElementById('avatar-preview');
     if (!save) return;
     const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) { prev.src = avatarSrc(currentUser, 96); prev.onerror = () => { prev.src = avatarPlaceholder(currentUser, 96); }; } };
+    const refreshSavedAccountPhoto = (url) => {
+        try {
+            const all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]');
+            let changed = false;
+            for (const a of all) {
+                if (a && String(a.id) === String(currentUser && currentUser.id)) { a.avatar_url = url || null; changed = true; }
+            }
+            if (changed) localStorage.setItem('openvibe_accounts', JSON.stringify(all));
+        } catch { /* the chooser keeps its saved photo */ }
+        // The chooser reads the NETWORK origin's storage, not this hub's, and a
+        // hidden cross-origin iframe here would write partitioned storage the
+        // top-level chooser never reads. So nothing is written across origins:
+        // the chooser refreshes the saved photo authoritatively from
+        // /api/auth/me with the account's saved token when it renders.
+    };
     const apply = async (method, body) => {
         save.disabled = clear.disabled = true; msg.textContent = method === 'PUT' ? 'Checking the picture…' : '';
         try {
             const data = await apiFetch('/api/profile/avatar', { method, body: body ? JSON.stringify(body) : undefined });
             currentUser = Object.assign({}, currentUser, { avatar_url: data.avatar_url });
+            refreshSavedAccountPhoto(data.avatar_url);
             renderHeader(currentUser); paint(); src.value = '';
             msg.textContent = data.avatar_url ? 'Saved. Every OpenVibe site will show it within a few minutes.' : 'Removed. Sites will show your initial.';
         } catch (err) { msg.textContent = err.message || 'That did not work'; }

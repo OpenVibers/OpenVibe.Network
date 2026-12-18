@@ -85,12 +85,13 @@ seen.seenMember(CAT, 'live', NOW - 3 * MIN);
 seen.seenMember(DAN, 'community', NOW - 4 * MIN);   // seen, but no presence row: counted, not named
 seen.seenMember(PROBE, 'live', NOW);                 // a test account: counted out and never named
 
+await db.prepare('UPDATE users SET profile_public = 1 WHERE id = 1').run();
 let o = await svc.online('live');
 assert.strictEqual(o.members, 4, 'four signed-in people were seen, including the two who hide; the test account is not one of them');
 assert.strictEqual(o.guests, 0);
 assert.deepStrictEqual(o.people.map((p) => p.username), ['ann'], 'only Ann may be named; a test account never is');
 assert.ok(!JSON.stringify(o).includes('ovprobe_frame'), 'the test account is nowhere in the public read');
-assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: 'https://openvibe.network/avatar/ann?s=64', site: 'Live' });
+assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: `https://openvibe.network/avatar/u/${ANN}?s=64`, site: 'Live' });
 assert.ok(!JSON.stringify(o).includes('bob') && !JSON.stringify(o).includes('cat'), 'a hidden member is never named');
 assert.strictEqual(o.more, 0);
 assert.deepStrictEqual(o.live, { channels: 3, watching: 22, first: [{ name: 'Eve', url: 'https://openvibe.live/@eve' }, { name: 'Fay', url: 'https://openvibe.live/@fay' }, { name: 'Hal', url: 'https://openvibe.live/@hal' }] },
@@ -108,6 +109,7 @@ await beacon('203.0.113.9', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130');
 await beacon('203.0.113.10', 'Mozilla/5.0 (Macintosh) Safari/605');
 await beacon('203.0.113.11', 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)');
 await beacon('203.0.113.12', 'curl/8.5.0');
+await db.prepare('UPDATE users SET profile_public = 0 WHERE id = 1').run();
 o = await svc.online('live');
 assert.strictEqual(o.guests, 2, 'two distinct visitors; the bot and the monitor are left out');
 assert.strictEqual(o.total, 6, 'members plus guests');
@@ -121,7 +123,7 @@ assert.deepStrictEqual(o.guest_sites, [{ id: 'live', name: 'Live', icon: 'live',
 assert.strictEqual(o.guests_list.length, 2);
 assert.ok(o.guests_list.every((g) => /^Guest \d{4}$/.test(g.label) && g.site === 'Live' && g.doing === 'watching streams' && Object.keys(g).sort().join() === 'doing,icon,label,site,url'), JSON.stringify(o.guests_list));
 assert.notStrictEqual(o.guests_list[0].label, o.guests_list[1].label);
-assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: 'https://openvibe.network/avatar/ann?s=64', site: 'Live', live: true, live_url: 'https://openvibe.live/@ann', viewers: 5 }, 'live now, with her channel');
+assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: null, site: 'Live', live: true, live_url: 'https://openvibe.live/@ann', viewers: 5 }, 'live now, with her channel');
 
 // A signed-in beacon is a member, not a guest, and it clears the guest entry the same browser left.
 NOW += 31_000;

@@ -400,6 +400,22 @@ router.get('/me', requireAuth, async (req, res) => {
     });
 });
 
+// ── Saved-account avatar read (the sign-in chooser) ──────────
+// The chooser refreshes each saved account's photo with that account's own
+// token. This read must NOT renew: behind requireAuth a due token would be
+// re-minted, set as the session cookie and handed back -- opening the chooser
+// would quietly sign a remembered account in before anyone selects it. So
+// the Bearer token is verified on its own (verifySession decides validity,
+// expiry-within-grace included) and nothing is minted, set or rotated.
+router.get('/saved-avatar', async (req, res) => {
+    const { verifySession } = require('./session');
+    const h = req.headers?.authorization;
+    const token = h && h.startsWith('Bearer ') ? h.slice(7) : null;
+    const out = await verifySession(token, { db: await getDb(req), publicKey: req.app.locals.publicKey, config: getConfig(req) });
+    if (out.error) return res.status(out.status).json(out.status === 403 ? { error: out.error, ban_reason: out.ban_reason } : { error: out.error });
+    res.set('Cache-Control', 'private, no-store').json({ user: { id: out.user.id, avatar_url: out.user.avatar_url || null } });
+});
+
 // ── Set the account-level Feed preview choice ────────────────
 // PUT /api/auth/me/preferences { feed_previews: 'on' | 'wifi' | 'off' } — what the shared menu reads from GET /me.
 // The value travels with the account (site_prefs), never in a cookie, and an old tab's unknown value is refused.

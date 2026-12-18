@@ -382,13 +382,12 @@ function renderChooser() {
     accounts.forEach(account => {
         const item = document.createElement('div');
         item.className = 'account-item' + (String(account.id) === String(activeId) ? ' active-account' : '');
-        // The picture by username (/avatar/<name> answers the current one): a remembered avatar_url goes stale when the
-        // person changes it, and showed as a broken image. If none loads, the initial.
-        const avatarSrc = account.username ? `${API_BASE}/avatar/${encodeURIComponent(account.username)}` : account.avatar_url;
+        // The chooser keeps this account's OWN saved photo: the subject picture route
+        // answers a generic image for private profiles, and a username picture would
+        // follow a recycled handle. No saved photo -> the initial mark below.
+        const avatarSrc = safeHttpUrl(account.avatar_url);
         const initial = escapeHtml(String(account.display_name || account.username || '?').trim().charAt(0).toUpperCase() || '?');
-        const avatarContent = avatarSrc
-            ? `<img src="${escapeHtml(avatarSrc)}" alt="">`
-            : '<span class="ov-mark" data-size="28" data-static="1"></span>';
+        const avatarContent = '<span class="ov-mark" data-size="28" data-static="1"></span>';
         // The account is a real button (12-09, Codex's keyboard walk, UI note #368: the row was a div, so Tab went past
         // every saved account to "Use another account"). Its click bubbles to the row, which signs in; Remove is its own
         // button beside it, shown while the row has focus as well as on hover.
@@ -407,11 +406,77 @@ function renderChooser() {
             </button>
             <button type="button" class="remove-btn" title="Remove this saved account" aria-label="Remove ${shown} from this device" onclick="event.stopPropagation(); removeAccount(${account.id})"><i data-ov-icon="close" aria-hidden="true"></i></button>
         `;
-        const img = item.querySelector('.avatar img');
-        if (img) img.addEventListener('error', () => { img.parentElement.innerHTML = `<span class="avatar-initial">${initial}</span>`; }, { once: true });
+        if (avatarSrc) {
+            const img = document.createElement('img');
+            img.alt = '';
+            img.addEventListener('error', () => { img.parentElement.innerHTML = `<span class="avatar-initial">${initial}</span>`; }, { once: true });
+            img.src = avatarSrc;
+            item.querySelector('.avatar').replaceChildren(img);
+        }
         item.addEventListener('click', () => selectAccount(account));
         list.appendChild(item);
     });
+    refreshSavedAvatars(accounts);
+}
+
+// The chooser refreshes each saved photo authoritatively, on its own (Network)
+// origin: with that account's saved token it reads the current avatar from
+// /api/auth/me and writes it back only when the returned immutable id matches
+// the saved account's. No other page can write this origin's storage -- a
+// hidden cross-origin iframe would land in partitioned storage the top-level
+// chooser never reads -- and no local write races this: the server's current
+// photo (replaced, or removed) is what the next chooser render shows.
+let savedAvatarRefreshInFlight = false;
+async function refreshSavedAvatars(accounts) {
+    if (savedAvatarRefreshInFlight) return;
+    savedAvatarRefreshInFlight = true;
+    let changed = false;
+    try {
+        for (const account of accounts) {
+            if (!account || account.id == null || !account.token) continue;
+            try {
+                // Cookie-less and non-renewing: /saved-avatar only verifies the
+                // saved token -- it mints nothing and sets no session cookie, so
+                // opening the chooser never signs a remembered account in.
+                const res = await fetch(API_BASE + '/api/auth/saved-avatar', { headers: { Authorization: 'Bearer ' + account.token }, credentials: 'omit' });
+                if (!res.ok) continue;
+                const { user } = await res.json();
+                if (!user || String(user.id) !== String(account.id)) continue;
+                const fresh = user.avatar_url || null;
+                // Patch only this account's avatar, from storage re-read now: a
+                // late answer must not restore an account removed meanwhile or
+                // overwrite a token rotated since the request was sent.
+                let all;
+                try { all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]'); } catch { continue; }
+                const entry = all.find(a => a && String(a.id) === String(account.id) && a.token === account.token);
+                if (!entry || (entry.avatar_url || null) === fresh) continue;
+                entry.avatar_url = fresh;
+                changed = true;
+                try { localStorage.setItem('openvibe_accounts', JSON.stringify(all)); } catch { /* storage unavailable: the saved photo stands */ }
+            } catch { /* offline: the saved photo stands */ }
+        }
+    } finally {
+        savedAvatarRefreshInFlight = false;
+    }
+    if (changed) renderChooser();
+}
+
+// Only approved provider HTTPS images load in the chooser: an arbitrary saved
+// URL would contact that host before any account is picked. Extra hosts (for
+// example loopback in a browser test) are allow-listed only by the page's own
+// test configuration, never by default -- deployed code trusts no loopback.
+const AVATAR_TEST_HOSTS = (typeof window !== 'undefined' && Array.isArray(window.OV_TEST_AVATAR_HOSTS)) ? window.OV_TEST_AVATAR_HOSTS : [];
+const AVATAR_HOST_OK = (h) => h === 'openvibe.network' || h === 'openvibe.media' || h === 'openvibe.live'
+    || h.endsWith('.googleusercontent.com') || h === 'avatars.githubusercontent.com'
+    || h === 'cdn.discordapp.com' || h.endsWith('.fbcdn.net') || h === 'graph.facebook.com';
+function safeHttpUrl(v) {
+    try {
+        const u = new URL(String(v || ''));
+        if (AVATAR_TEST_HOSTS.includes(u.hostname)) {
+            return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+        }
+        return u.protocol === 'https:' && AVATAR_HOST_OK(u.hostname) ? u.href : null;
+    } catch { return null; }
 }
 
 function escapeHtml(str) {

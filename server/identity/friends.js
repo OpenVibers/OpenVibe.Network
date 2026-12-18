@@ -182,13 +182,15 @@ async function circleOf(db, me) {
     for (const r of rows) { const e = out.get(r.subject) || { subject: r.subject, out: false, in: false, at: r.updated_at }; e[r.dir] = true; if (String(r.updated_at) > String(e.at)) e.at = r.updated_at; out.set(r.subject, e); }
     const subs = [...out.keys()];
     if (!subs.length) return { mutual: [], requests: [], asked: [] };
-    const users = await db.prepare(`SELECT subject_id, username, display_name, avatar_url FROM users WHERE subject_id IN (${subs.map(() => '?').join(',')})`).all(...subs);
+    const users = await db.prepare(`SELECT subject_id, username, display_name, avatar_url, profile_public FROM users WHERE subject_id IN (${subs.map(() => '?').join(',')})`).all(...subs);
     const by = new Map(users.map((u) => [u.subject_id, u]));
     let seen = new Map(); try { seen = require('../frame/seen').snapshot().members; } catch { /* no presence here */ }
     const person = (e) => {
         const u = by.get(e.subject) || {}; const on = seen.get(e.subject);
         return { subject: e.subject, username: u.username || null, display_name: u.display_name || u.username || null,
-            avatar_url: u.avatar_url || (u.username ? `https://openvibe.network/avatar/${encodeURIComponent(u.username)}?s=80` : null),
+            // The subject picture route answers a generic image for private profiles, so
+            // it is only linked for public ones; otherwise the row shows initials (14:06).
+            avatar_url: u.avatar_url || (SUBJECT_RE.test(e.subject || '') && Number(u.profile_public) ? `https://openvibe.network/avatar/u/${e.subject}?s=80` : null),
             online: !!on, site: on && on.site ? on.site : null, since: e.at || null };
     };
     const order = (a, b) => Number(b.online) - Number(a.online) || String(a.display_name || '').localeCompare(String(b.display_name || ''));
