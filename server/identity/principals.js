@@ -809,6 +809,9 @@ const DEFAULT_GRANTS = [
     // resolve channels, streams, VODs and clips through Live's /internal/lineage/resolve instead of their own
     // channel mappings.
     ...['openre', 'media', 'community'].map(c => [c, 'live.lineage.resolve', 'openvibe.live', []]),
+    // MediaHub's chapter/IndexNow sweep needs Live's bounded Rundown status, not any
+    // episode content. Only the existing MediaHub service client may ask for this read.
+    ['media-hub', 'live.episodes.status.read', 'openvibe.live', []],
     // Wave 5 remainder: Live comments on its own entities, publishes stream/VOD items to Pulse, and
     // hides a thread when it takes the entity down.
     ['live', 'community.comment.write', 'openvibe.community', []],

@@ -9,6 +9,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const express = require('express');
+const jwt = require('jsonwebtoken');
 const { capabilities, serviceAuth, validate, ids } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
 
@@ -283,6 +284,46 @@ const server = http.createServer(app);
     assert.strictEqual(t.status, 400, 'Live does not grant itself its own resolver');
     const holders = (await db.prepare("SELECT client_id FROM principal_grants WHERE capability = 'live.lineage.resolve' AND audience = 'openvibe.live' AND revoked_at IS NULL ORDER BY client_id").all()).map(x => x.client_id);
     assert.deepStrictEqual(holders, ['community', 'media', 'openre']);
+    // MediaHub's chapter sweep reads only the bounded status from Live, as its existing service principal.
+    const rundownCapability = 'live.episodes.status.read';
+    const rundownRequest = { client_id: 'media-hub', client_secret: 'media-hub-test-secret', audience: 'openvibe.live', scope: rundownCapability };
+    const rundown = await token(rundownRequest);
+    assert.strictEqual(rundown.status, 200);
+    assert.strictEqual(rundown.body.scope, rundownCapability);
+    const rundownClaims = serviceAuth.verifyServiceToken(rundown.body.access_token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.live' });
+    assert.ok(rundownClaims.ok, rundownClaims.reason);
+    assert.deepStrictEqual([rundownClaims.claims.sub, rundownClaims.claims.actor_type, rundownClaims.claims.aud, rundownClaims.claims.cap, rundownClaims.claims.ns],
+        ['svc:media-hub', 'service', ['openvibe.live'], [rundownCapability], []]);
+    assert.ok(!Object.hasOwn(rundownClaims.claims, 'on_behalf_of'));
+    const rundownGrants = await db.prepare('SELECT client_id, audience, namespaces FROM principal_grants WHERE capability = ? AND revoked_at IS NULL').all(rundownCapability);
+    assert.deepStrictEqual(rundownGrants, [{ client_id: 'media-hub', audience: 'openvibe.live', namespaces: '[]' }]);
+    for (const [client_id, client_secret] of [['live', 'live-secret'], ['media', 'media-secret'], ['openre', 'openre-secret'], ['community', 'community-secret']]) {
+        const denied = await token({ ...rundownRequest, client_id, client_secret });
+        assert.deepStrictEqual([denied.status, denied.body.error], [400, 'invalid_scope'], client_id + ' has no Rundown status grant');
+    }
+    const alias = await token({ ...rundownRequest, client_id: 'mediahub' });
+    assert.deepStrictEqual([alias.status, alias.body.error], [401, 'invalid_client']);
+    for (const bad of [{ audience: 'openvibe.media' }, { scope: 'live.episodes.*' }, { scope: 'live.episodes.status.write' }]) {
+        const denied = await token({ ...rundownRequest, ...bad });
+        assert.deepStrictEqual([denied.status, denied.body.error], [400, 'invalid_scope']);
+    }
+
+    // The same OAuth client also signs people in. A real authorization-code token, even when
+    // asked for this scope, carries no service cap; a delegated service request is refused too.
+    const redirectUri = 'https://openvibe.video/auth/callback';
+    const signedIn = jwt.sign({ sub: 7, id: 7, username: 'payee' }, keys.privateKey, { algorithm: 'RS256', issuer: ISSUER, expiresIn: '5m' });
+    const auth = await post('/oauth/confirm', { token: signedIn, client_id: 'media-hub', redirect_uri: redirectUri, scope: 'profile ' + rundownCapability }, {});
+    assert.strictEqual(auth.status, 200);
+    const person = await token({ ...rundownRequest, grant_type: 'authorization_code',
+        redirect_uri: redirectUri, code: new URL(auth.body.redirect).searchParams.get('code') });
+    assert.strictEqual(person.status, 200);
+    const personClaims = jwt.verify(person.body.access_token, keys.publicKey, { algorithms: ['RS256'], issuer: ISSUER, audience: 'openvibe.live' });
+    assert.strictEqual(personClaims.client_id, 'media-hub');
+    assert.ok(!Object.hasOwn(personClaims, 'cap') && !String(personClaims.scope).split(' ').includes(rundownCapability));
+    assert.ok(!serviceAuth.verifyServiceToken(person.body.access_token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.live' }).ok);
+    assert.match(personClaims.subject_id, /^usr_/);
+    const delegated = await token({ ...rundownRequest, on_behalf_of: personClaims.subject_id });
+    assert.deepStrictEqual([delegated.status, delegated.body.error], [403, 'invalid_scope']);
     // OpenVibe Live on by default (contracts 0.126.0): only OpenRestream binds Live slots to its streams.
     const binders = (await db.prepare("SELECT client_id FROM principal_grants WHERE capability = 'live.openre.slot.bind' AND audience = 'openvibe.live' AND revoked_at IS NULL ORDER BY client_id").all()).map(x => x.client_id);
     assert.deepStrictEqual(binders, ['openre']);
