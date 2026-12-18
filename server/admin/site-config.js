@@ -22,7 +22,7 @@ const secrets = require('../secrets');
 
 const NOT_CONFIG = /^(migr_|vapid_)/;
 const SECRET = /(api[_-]?key|secret|token|password|private[_-]?key|access_key)/i;
-const PUBLIC_KEYS = new Set(['platform_name', 'registration_open', 'default_theme']);
+const PUBLIC_KEYS = new Set(['platform_name', 'registration_open', 'default_theme', 'help_answers_alias']);
 const SYSTEM = { type: 'service', id: 'network' };
 const byDb = new WeakMap();
 

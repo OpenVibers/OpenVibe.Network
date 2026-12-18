@@ -8,6 +8,10 @@ const ADMIN_SETTING_COPY = {
         "Network name",
         "The name shown to people across Network; the default is OpenVibe. For example, keep OpenVibe for the shared network."
     ],
+    "help_answers_alias": [
+        "Answer page short link (OpenVibe.Help)",
+        "A second address on OpenVibe.Help that sends people to its answer page, /citation-needed; empty means none. Lowercase letters, digits and hyphens only, for example short-link (becomes openvibe.help/short-link)."
+    ],
     "default_theme": [
         "Starting appearance",
         "The theme used before a person chooses their own; the default is vibe. Enter a theme name such as vibe."

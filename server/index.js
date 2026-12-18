@@ -796,6 +796,7 @@ app.use('/api/v1/creators', rateLimit({ windowMs: 60_000, max: 300 }), require('
 // Incidents and maintenance (WS-N task 12): public list; staff admins or network.status.incident (ovhost) write.
 app.use('/api/v1/status/incidents', rateLimit({ windowMs: 60_000, max: 120 }), require('./status/incidents').router({ requireAuth, incidentGuard: require('./identity/principals').guard('network.status.incident') }));
 app.use(require('./status/routes').createStatusRoutes({ ecosystem, release }));
+app.use(require('./settings/public').createPublicSettings({ db }));   // public site settings for other sites (12-17)
 // Open stats (owner, 2026-10-27): every OpenVibe site's numbers, public — /stats, /api/v1/stats, /api/v1/stats/pageviews.csv.
 const openStats = require('./stats/open').createOpenStats({
     db, selfToken, release, statusRows: () => require('./status/routes').rows(ecosystem),
