@@ -16,6 +16,9 @@ function sourceFetch(url) {
     ] });
     if (u.pathname === '/api/vods') return json({ vods: [
         { id: 9, username: 'gus', display_name: 'Gus', title: 'Long one', status: 'ready', visibility: 'public', duration_seconds: 4000, thumbnail_url: 'https://openvibe.media/t/9.jpg', view_count: 5, created_at: '2026-12-17T10:00:00Z' },
+        { id: 10, username: 'zero', display_name: 'Zero', title: 'Recorded zero', status: 'ready', visibility: 'public', duration_seconds: 4000, view_count: 0, created_at: '2026-12-17T10:00:00Z' },
+        { id: 11, username: 'source', display_name: 'Source kept', title: 'Missing Media counter', status: 'ready', visibility: 'public', duration_seconds: 4000, view_count: 8, created_at: '2026-12-17T10:00:00Z' },
+        { id: 12, username: 'unknown', display_name: 'Unknown', title: 'No counter anywhere', status: 'ready', visibility: 'public', duration_seconds: 4000, created_at: '2026-12-17T10:00:00Z' },
     ] });
     if (u.pathname === '/api/pastes') return json({ pastes: [
         { slug: 'one', title: 'Screenshot one', visibility: 'public', type: 'screenshot', screenshot_url: 'https://openvibe.media/o/shot', views: 4, likes: 2, created_at: '2026-12-17T10:00:00Z' },
@@ -42,6 +45,10 @@ function sourceFetch(url) {
             return json({ counts: {
                 'live:stream:101': { views: 11 },
                 'media:vod:9': { views: 22 },
+                'media:vod:10': { views: 0 },
+                // Media returns views 0 for a missing counter too: 11 has a positive source count that must survive;
+                // 12 has no view-store entry at all and no source counter, so it stays unknown rather than a fake zero.
+                'media:vod:11': { views: 0 },
                 'community:paste:one': { views: 33 },
                 'community:paste:two': { views: 44 },
             } });
@@ -56,7 +63,11 @@ function sourceFetch(url) {
         { service: 'community', kind: 'paste', id: 'two' },
     ]) assert.ok(askedRefs.some((r) => r.service === ref.service && r.kind === ref.kind && r.id === ref.id), `asked ${ref.service}:${ref.kind}:${ref.id}`);
     assert.deepStrictEqual([st.live[0].viewRef, st.live[0].views], ['live:stream:101', 11]);
-    assert.deepStrictEqual([st.recordings[0].viewRef, st.recordings[0].views], ['media:vod:9', 22]);
+    const rec = (id) => st.recordings.find((r) => r.viewRef === `media:vod:${id}`);
+    assert.deepStrictEqual([rec(9).views, rec(10).views, rec(11).views, rec(12).views], [22, 0, 8, null],
+        'initialized positive and zero counters override; a missing counter keeps a positive source count or stays unknown');
+    assert.strictEqual(activity.sourceView(undefined, null), null);
+    assert.strictEqual(activity.sourceView('0'), 0);
     assert.deepStrictEqual(st.pastes.map((p) => [p.viewRef, p.views]), [['community:paste:one', 33], ['community:paste:two', 44]]);
 
     // The server-rendered cards carry the refs and the view-store public numbers; binary/page requests get the
@@ -67,9 +78,12 @@ function sourceFetch(url) {
         assert.ok(html.includes(`data-ov-view="${ref}" data-ov-view-site="network"`), `card carries ${ref} on site network`);
     }
     assert.ok(html.includes('22 views'), 'recording shows the view-store public count');
+    assert.ok(html.includes('0 views'), 'a recorded zero is shown as 0 views, not hidden');
+    assert.ok(html.includes('8 views'), 'a missing view-store counter keeps the positive source count');
     assert.ok(html.includes('33 views'), 'screenshot shows the view-store public count');
     assert.ok(html.includes('44 views'), 'text paste row shows the view-store public count');
     assert.ok(html.includes('LIVE · 3'), 'live badge still shows current viewers');
+    assert.ok(!/href="https:\/\/openvibe\.video\/v\/12"[\s\S]{0,700}0 views/.test(html), 'an unknown counter is not rendered as a fake zero');
 
     // A Media view-store outage leaves each source's own count (no zeroing or invented number).
     viewCounts._cache.clear();
@@ -78,6 +92,7 @@ function sourceFetch(url) {
         return sourceFetch(url);
     } });
     assert.strictEqual(down.recordings[0].views, 5, 'recording keeps its source count when Media is down');
+    assert.deepStrictEqual(down.recordings.map((r) => r.views), [5, 0, 8, null], 'explicit zeros stay zeros and unknown counts stay absent on outage');
     assert.deepStrictEqual(down.pastes.map((p) => p.views), [4, 7], 'pastes keep their source counts when Media is down');
     console.log('home view cards: view-store refs and public counts on Right now cards, source fallback on outage');
 })().catch((err) => { console.error(err); process.exit(1); });

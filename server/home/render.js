@@ -208,7 +208,12 @@ function rightNow(a) {
         const [n, u] = s < 3600 ? [Math.max(1, Math.round(s / 60)), 'minute'] : s < 86400 ? [Math.round(s / 3600), 'hour'] : s < 86400 * 30 ? [Math.round(s / 86400), 'day'] : [Math.round(s / (86400 * 30)), 'month'];
         return `${n} ${u}${n === 1 ? '' : 's'} ago`;
     };
-    const views = (n) => (n ? `${fmtViewers(n)} view${n === 1 ? '' : 's'}` : '');
+    // A number the source or the view store actually recorded, 0 included; an absent counter (null/undefined) says nothing.
+    const views = (n) => {
+        if (n === null || n === undefined || n === '') return '';
+        const v = Number(n);
+        return Number.isFinite(v) && v >= 0 ? `${fmtViewers(v)} view${v === 1 ? '' : 's'}` : '';
+    };
     const face = (src) => (src ? img(src, null, 36, 36) : '<span class="vc-noface"></span>');
     const viewAttrs = (viewRef) => (viewRef ? ` data-ov-view="${esc(viewRef)}" data-ov-view-site="network"` : '');
     const card = ({ url, thumb, badge, len, about, avatar, title, who, whoUser, line, cls = '', viewRef = null }) => {
@@ -235,7 +240,7 @@ function rightNow(a) {
     // A column with nothing to show is left out.
     const col = (items, title, render, href, more) => (items.length ? `<div class="now-col"><h3 class="ovk-titled">${sectionIcon('grid')}${title}</h3>${list(items.slice(0, 3), render)}${kit.button({ href, label: more, icon: 'forward', kind: 'quiet' })}</div>` : '');
     const cols = [
-        col(texts, 'New pastes', (p) => `<li><a href="${esc(p.url)}"${viewAttrs(p.viewRef)}><b>${esc(p.title)}</b><small>${esc(p.kind)}${p.views ? ` · ${esc(fmtViewers(p.views))} view${p.views === 1 ? '' : 's'}` : ''}${p.summary ? ` · ${esc(p.summary)}` : ''}</small></a></li>`, 'https://openvibe.community/', 'OpenVibe.Community'),
+        col(texts, 'New pastes', (p) => `<li><a href="${esc(p.url)}"${viewAttrs(p.viewRef)}><b>${esc(p.title)}</b><small>${[p.kind, views(p.views), p.summary].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.community/', 'OpenVibe.Community'),
         // A post with its cover beside it (12-12, UI note 598).
         col(a.posts, 'From the blog', (p) => `<li><a${p.image ? ' class="now-post"' : ''} href="${esc(p.url)}">${p.image ? `<span class="now-post-pic">${img(p.image, null, 112, 63)}</span>` : ''}<span class="now-post-t"><b>${esc(p.title)}</b>${p.summary ? `<small>${esc(p.summary)}</small>` : ''}</span></a></li>`, 'https://openvibe.blog/', 'OpenVibe.Blog'),
         col(a.jobs || [], 'New jobs', (j) => `<li><a href="${esc(j.url)}"><b>${esc(j.title)}</b><small>${[j.where, j.board ? `via ${j.board}` : ''].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.work/', 'Every job on OpenVibe.Work'),
