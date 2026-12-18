@@ -105,6 +105,19 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(withExp.created, true, 'creation with an explicit expiry');
     assert.strictEqual((await svc.getById(withExp.notification.id)).expires_at, explicit, 'the explicit expiry is stored as given');
 
+    // Same-day deletion (05:46): an ISO 'T…Z' expiry earlier today must normalize to the
+    // rows' space format and be deleted by cleanExpired today -- as raw text it would
+    // sort after the same-day cutoff and linger until tomorrow. Both write paths.
+    const todayIso = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+    const sameDay = await svc.upsert({ ...base, user_id: 2, key: 'expiry:same-day', expires_at: todayIso });
+    assert.strictEqual((await svc.getById(sameDay.notification.id)).expires_at, `${todayIso.slice(0, 10)} 00:00:00`, 'an ISO expiry is normalized to the rows format on upsert');
+    const sameDay2 = await svc.upsert({ ...base, user_id: 2, key: 'expiry:same-day-resolve' });
+    await svc.resolve(2, 'live', 'expiry:same-day-resolve', { expires_at: todayIso });
+    assert.strictEqual((await svc.getById(sameDay2.notification.id)).expires_at, `${todayIso.slice(0, 10)} 00:00:00`, 'an ISO expiry is normalized on resolve too');
+    await svc.cleanExpired();
+    assert.ok(!(await svc.getById(sameDay.notification.id)), 'the same-day expired alert is deleted today, not tomorrow');
+    assert.ok(!(await svc.getById(sameDay2.notification.id)), 'the resolved same-day expiry is deleted today too');
+
     // Cleanup ages keyed rows by last activity (01:40): a refreshed alert survives on its
     // last_at however old its creation, and ages out once idle past the retention.
     const ageFirst = await svc.upsert({ ...base, user_id: 2, key: 'aging:key' });

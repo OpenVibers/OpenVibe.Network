@@ -26,6 +26,20 @@ function expiryFor(days) {
     return new Date(Date.now() + Number(days) * 86400000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
 }
 
+/** Normalize a caller-supplied expiry to the rows' format (05:46): 'YYYY-MM-DD HH:MM:SS' UTC.
+ *  Cleanup compares expires_at as TEXT against datetime('now'), and an ISO 'T…Z' value sorts
+ *  after every same-day space-separated cutoff ('T' > ' '), lingering until tomorrow. Both
+ *  write paths (upsert, resolve, create) go through here; unparseable values pass through. */
+function normalizeExpires(v) {
+    if (v == null) return null;
+    let text = String(v).trim();
+    if (!text) return null;
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(text)) text = `${text.replace(' ', 'T')}Z`;
+    const time = new Date(text).getTime();
+    if (Number.isNaN(time)) return String(v);
+    return new Date(time).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+}
+
 function badRequest(message) {
     const err = new Error(message);
     err.status = 400;
@@ -240,7 +254,7 @@ class NotificationService {
                 title, data.message || null, icon,
                 data.sender_id || null, data.sender_name || null, data.sender_avatar || null,
                 data.service || null, data.url || null, richContent,
-                data.expires_at || null,
+                normalizeExpires(data.expires_at || null),
             );
             announced = await this._announce({ id, userId: data.user_id, type: data.type, category, priority, service: data.service, createdAt });
         });
@@ -386,7 +400,7 @@ class NotificationService {
         const priority = data.priority || typeDef.priority || 'normal';
         const icon = data.icon || typeDef.icon || null;
         const title = (data.title || typeDef.title || 'Notification').slice(0, 200);
-        const expires = data.expires_at || (typeDef.expiryDays ? expiryFor(typeDef.expiryDays) : null);
+        const expires = data.expires_at ? normalizeExpires(data.expires_at) : (typeDef.expiryDays ? expiryFor(typeDef.expiryDays) : null);
 
         // Atomic first sighting (M28 review): the INSERT itself decides creation against the
         // (user_id, service, notif_key) unique index — simultaneous first sightings cannot both
@@ -429,7 +443,7 @@ class NotificationService {
         put('url', data.url); put('priority', data.priority); put('category', data.category, 50);
         if (data.severity !== undefined) { sets.push('severity = ?'); args.push(severity); }
         if (data.actions !== undefined) { sets.push('actions = ?'); args.push(actions); }
-        if (data.expires_at !== undefined) { sets.push('expires_at = ?'); args.push(data.expires_at); }
+        if (data.expires_at !== undefined) { sets.push('expires_at = ?'); args.push(normalizeExpires(data.expires_at)); }
         else if (!resolved) {
             // Reactivation drops the resolution fade-out deadline (01:40), decided
             // ATOMICALLY in the UPDATE (02:08): `existing` was read before this write,
@@ -466,7 +480,7 @@ class NotificationService {
         const now = new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
         const sets = ["state = 'resolved'", 'resolved_at = ?', 'last_at = ?', 'is_read = 1'];
         const args = [now, now];
-        if (expires_at !== undefined && expires_at !== null) { sets.push('expires_at = ?'); args.push(expires_at); }
+        if (expires_at !== undefined && expires_at !== null) { sets.push('expires_at = ?'); args.push(normalizeExpires(expires_at)); }
         args.push(existing.id);
         await this.db.tx(async () => {
             await this.db.prepare(`UPDATE notifications SET ${sets.join(', ')} WHERE id = ?`).run(...args);
