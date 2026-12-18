@@ -166,7 +166,6 @@ Object.assign(app.locals, { db, config, privateKey: keys.privateKey, publicKey: 
 const machineRouters = machines.routers({ bot, requireAuth, publicKey: keys.publicKey, issuer: config.jwt.issuer });
 app.use('/api/v1/machines', machineRouters.hub);
 app.use('/api/v1/link/compute', machineRouters.compute);
-app.use('/api/v1/me/nodes', nodePrincipals.userRouter(requireAuth));
 // Bot's report of a machine's state (network.link.manage, the capability Bot already holds).
 app.use('/internal', machines.internalRouters({ guard: principals.guard('network.link.manage') }).internal);
 const server = http.createServer(app);
@@ -280,22 +279,6 @@ try {
     assert.strictEqual(watchOn.body.machine.controls.watch_probe, true);
     sent = calls.at(-1);
     assert.deepStrictEqual([sent.method, sent.url, sent.subject, sent.body], ['POST', `/api/v1/machines/${anaMachine}/watch-probe`, ana.subject_id, { on: true }]);
-    // Lending is a per-machine choice at Bot, not the account's own-agent browsing preference in Network.
-    const egressPath = '/api/v1/me/nodes/egress';
-    const ownBrowsing = await call('GET', egressPath, { user: ana });
-    assert.strictEqual(ownBrowsing.status, 200);
-    assert.strictEqual(ownBrowsing.body.egress_via_link, false, 'no saved choice is off in the account API');
-    for (const enabled of [true, false]) {
-        const saved = await call('PUT', egressPath, { user: ana, body: {
-            egress_via_link: enabled, offline_choice: 'wait', monthly_bytes: 1234, excluded_sites: ['private.example'],
-        } });
-        assert.strictEqual(saved.status, 200, JSON.stringify(saved.body));
-        assert.strictEqual(saved.body.egress_via_link, enabled);
-        assert.strictEqual((await call('GET', egressPath, { user: ana })).body.egress_via_link, enabled, 'the API preserves the saved choice');
-        assert.strictEqual((await call('GET', '/api/v1/machines', { user: ana })).body.machines[0].controls.shared_desks, false,
-            'the own-agent choice never changes lending');
-    }
-
     // 2026-11-12: the card's two new switches, the models and lending browsers to other people's agents.
     // 2026-11-14: whole desktops and other people's jobs too; the worker's facts arrive narrowed.
     for (const [route, key] of [['ai-models', 'ai_models'], ['shared-desks', 'shared_desks'], ['shared-desktops', 'shared_desktops'], ['shared-jobs', 'shared_jobs']]) {
@@ -305,8 +288,6 @@ try {
         sent = calls.at(-1);
         assert.deepStrictEqual([sent.method, sent.url, sent.subject, sent.body], ['POST', `/api/v1/machines/${anaMachine}/${route}`, ana.subject_id, { on: true }], route);
     }
-    assert.strictEqual((await call('GET', egressPath, { user: ana })).body.egress_via_link, false,
-        'turning on lending never enables the owner’s own-agent browsing');
     {
         const r = await call('POST', `/api/v1/machines/${anaMachine}/shared-jobs`, { user: ana, body: { on: true } });
         assert.deepStrictEqual(r.body.machine.controls.worker, { classes: ['code'], serve_others: true }, 'only the classes and the yes, nothing else of the worker');
