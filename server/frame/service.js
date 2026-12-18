@@ -649,7 +649,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 const name = SITE_TEXT(r.display_name || username, 60) || username;
                 const at = entry.site ? SITES.find((s) => s.id === entry.site) : null;
                 // §Z.3 (11-13): the subject, so the name wears its effect (only people who chose to be named are here).
-                visible.push({ name, username, subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? subject : null, avatar: `https://openvibe.network/avatar/${encodeURIComponent(username)}?s=64`, site: at ? at.name : null, at: entry.at });
+                visible.push({ name, username, subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? subject : null, avatar: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? `https://openvibe.network/avatar/u/${subject}?s=64` : `https://openvibe.network/avatar/${encodeURIComponent(username)}?s=64`, site: at ? at.name : null, at: entry.at });
             }
             const live = await readLive(nowMs);
             // Someone who is live now says so (11-14, the owner: "detect if … a user's live and make them red"), and goes first.

@@ -106,6 +106,12 @@ const valid = (e) => {
     // Accepting a request that was never made is refused.
     r = await call('POST', '/api/v1/me/friends/bob/accept', { headers: await as(3) });
     assert.deepStrictEqual([r.status, r.body.code], [404, 'friends.no_request']);
+    // The circle's pictures use the subject form (audit B): no stored picture -> /avatar/u/<subject>.
+    r = await call('GET', '/api/v1/me/friends', { headers: await as(1) });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    const bobPerson = r.body.mutual.find((p) => p.subject === BOB);
+    assert.ok(bobPerson, 'bob is a mutual friend in the circle');
+    assert.strictEqual(bobPerson.avatar_url, `https://openvibe.network/avatar/u/${BOB}?s=80`, 'avatar by subject, not by mutable username');
 
     // ── Removing: the friendship ends and the pair is told ──
     r = await call('DELETE', '/api/v1/me/friends/bob', { headers: await as(1) });

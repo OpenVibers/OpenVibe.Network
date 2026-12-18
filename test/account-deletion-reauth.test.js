@@ -102,6 +102,7 @@ const bannerTest = (async () => {
 // ── The delete step uses the re-authentication path, never add_account ──────
 const profile = read('public/js/my/profile.js');
 assert.match(profile, /function reauthForDeletion\(\)[\s\S]*?\/login\?reauth=1&return=/, 'the Sign in again target asks for a real re-authentication');
+assert.match(read('public/js/login.js'), /avatar\/u\/\$\{account\.subject_id\}/, 'the account chooser picture is by subject (audit B)');
 assert.match(profile, /again\.onclick = reauthForDeletion/, 'the 401 prompt signs in again through reauth');
 assert.doesNotMatch(profile, /again\.onclick = addAccount/, 'the old add_account path is gone: it reuses the session and the loop comes back');
 assert.match(profile, /Your account stays usable for 30 days after you ask, and you can keep it at any time before then/, 'the step says the account stays usable and can be kept');

@@ -188,7 +188,8 @@ async function circleOf(db, me) {
     const person = (e) => {
         const u = by.get(e.subject) || {}; const on = seen.get(e.subject);
         return { subject: e.subject, username: u.username || null, display_name: u.display_name || u.username || null,
-            avatar_url: u.avatar_url || (u.username ? `https://openvibe.network/avatar/${encodeURIComponent(u.username)}?s=80` : null),
+            avatar_url: u.avatar_url || (SUBJECT_RE.test(e.subject || '') ? `https://openvibe.network/avatar/u/${e.subject}?s=80`
+                : u.username ? `https://openvibe.network/avatar/${encodeURIComponent(u.username)}?s=80` : null),
             online: !!on, site: on && on.site ? on.site : null, since: e.at || null };
     };
     const order = (a, b) => Number(b.online) - Number(a.online) || String(a.display_name || '').localeCompare(String(b.display_name || ''));
