@@ -84,6 +84,26 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.ok(bornResolved.notification.resolved_at, 'resolved_at stamped on creation');
     assert.strictEqual(await svc.getUnreadCount(2), 0, 'a resolved first sighting is not unread');
 
+    // Reactivation drops the resolution deadline (01:40): an alert resolved with a fade-out
+    // expiry, sighted active again, must not inherit that expiry and vanish on schedule.
+    const expFirst = await svc.upsert({ ...base, user_id: 2, key: 'expiry:key' });
+    const fade = '2999-01-01 00:00:00';
+    await svc.resolve(2, 'live', 'expiry:key', { expires_at: fade });
+    assert.strictEqual((await svc.getById(expFirst.notification.id)).expires_at, fade, 'the resolution deadline is stored');
+    const reactivatedExp = await svc.upsert({ ...base, user_id: 2, key: 'expiry:key' });
+    assert.strictEqual(reactivatedExp.notification.state, 'active');
+    assert.notStrictEqual((await svc.getById(expFirst.notification.id)).expires_at, fade, 'reactivation does not inherit the old resolution timeout');
+
+    // Cleanup ages keyed rows by last activity (01:40): a refreshed alert survives on its
+    // last_at however old its creation, and ages out once idle past the retention.
+    const ageFirst = await svc.upsert({ ...base, user_id: 2, key: 'aging:key' });
+    await db.prepare("UPDATE notifications SET created_at = '2020-01-01 00:00:00', last_at = datetime('now') WHERE id = ?").run(ageFirst.notification.id);
+    await svc.cleanOld(90);
+    assert.ok(await svc.getById(ageFirst.notification.id), 'a refreshed alert survives cleanup by last activity, not creation');
+    await db.prepare("UPDATE notifications SET last_at = '2020-01-01 00:00:00' WHERE id = ?").run(ageFirst.notification.id);
+    await svc.cleanOld(90);
+    assert.ok(!(await svc.getById(ageFirst.notification.id)), 'an idle alert ages out by last activity');
+
     // Service isolation (M28 review): the same key string under another namespace is another row.
     // A chat-scoped resolve/mute/upsert can never reach the live row, and vice versa.
     const chatFirst = await svc.upsert({ ...base, service: 'chat', title: 'Chat-side alert' });

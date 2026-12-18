@@ -116,7 +116,9 @@ class NotificationService {
         this._markEmailed = db.prepare('UPDATE notifications SET is_emailed = 1 WHERE id = ?');
 
         this._deleteExpired = db.prepare("DELETE FROM notifications WHERE expires_at IS NOT NULL AND expires_at < datetime('now')");
-        this._deleteOld = db.prepare("DELETE FROM notifications WHERE created_at < datetime('now', ?)");
+        // Keyed rows age by last activity (01:40): a frequently refreshed alert's creation
+        // date would let cleanup delete it under its owner and push it again as new.
+        this._deleteOld = db.prepare("DELETE FROM notifications WHERE COALESCE(CASE WHEN notif_key IS NOT NULL THEN last_at END, created_at) < datetime('now', ?)");
 
         this._getPrefs = db.prepare('SELECT * FROM notification_preferences WHERE user_id = ?');
         this._getPrefByCategory = db.prepare('SELECT * FROM notification_preferences WHERE user_id = ? AND category = ?');
@@ -413,6 +415,11 @@ class NotificationService {
         if (data.severity !== undefined) { sets.push('severity = ?'); args.push(severity); }
         if (data.actions !== undefined) { sets.push('actions = ?'); args.push(actions); }
         if (data.expires_at !== undefined) { sets.push('expires_at = ?'); args.push(data.expires_at); }
+        else if (!resolved && existing.state === 'resolved') {
+            // Reactivation drops the resolution fade-out deadline (01:40): the row takes the
+            // fresh expiry this sighting computes (its type's, if any), never the old one.
+            sets.push('expires_at = ?'); args.push(expires);
+        }
         if (data.rich_content !== undefined) { sets.push('rich_content = ?'); args.push(JSON.stringify(data.rich_content)); }
         if (resolved) { sets.push("state = 'resolved'", 'resolved_at = ?'); args.push(now); }
         else { sets.push("state = 'active'", 'resolved_at = NULL'); }
@@ -420,10 +427,13 @@ class NotificationService {
         await db.tx(async () => {
             await db.prepare(`UPDATE notifications SET ${sets.join(', ')} WHERE id = ?`).run(...args);
             const row = await this._getById.get(existing.id);
-            await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
+            if (row) await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
         });
         eventRelay.outboxFor(db)?.kick();
-        return { notification: this._decorate(await this._getById.get(existing.id)), created: false };
+        // A cleanup that removed the row under this sighting is a null, never a throw (01:40).
+        const freshRow = await this._getById.get(existing.id);
+        if (!freshRow) return null;
+        return { notification: this._decorate(freshRow), created: false };
     }
 
     /**
@@ -442,10 +452,11 @@ class NotificationService {
         await this.db.tx(async () => {
             await this.db.prepare(`UPDATE notifications SET ${sets.join(', ')} WHERE id = ?`).run(...args);
             const row = await this._getById.get(existing.id);
-            await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
+            if (row) await this._announce({ id: row.id, userId: row.user_id, type: row.type, category: row.category, priority: row.priority, service: row.service, createdAt: new Date().toISOString() });
         });
         eventRelay.outboxFor(this.db)?.kick();
-        return this._decorate(await this._getById.get(existing.id));
+        const freshRow = await this._getById.get(existing.id);
+        return freshRow ? this._decorate(freshRow) : null;
     }
 
     /**
