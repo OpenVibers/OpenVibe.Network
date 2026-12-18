@@ -247,7 +247,7 @@ function rightNow(a) {
         // 12-18 (the owner: "data aggregates sites, deals, compare, reviews"): deals and places beside the coupon codes.
         col(a.deals || [], 'Fresh deals', (d) => `<li><a href="${esc(d.url)}"><b>${esc(d.title)}</b>${d.store ? `<small>${esc(d.store)}</small>` : ''}</a></li>`, 'https://openvibe.deals/', 'OpenVibe.Deals'),
         col(a.codes || [], 'Fresh coupon codes', (c) => `<li><a href="${esc(c.url)}">${c.code ? `<code class="now-code">${esc(c.code)}</code>` : ''}<b>${esc(c.title)}</b></a></li>`, 'https://openvibe.coupons/', 'OpenVibe.Coupons'),
-        col(a.places || [], 'Places to review', (p) => `<li><a href="${esc(p.url)}"><b>${esc(p.title)}</b><small>${[p.kind ? p.kind[0].toUpperCase() + p.kind.slice(1) : '', p.where].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.reviews/', 'OpenVibe.Reviews'),
+        col(a.places || [], 'Places to review', (p) => `<li><a href="${esc(p.url)}"><b>${esc(p.title)}</b><small>${[p.kind ? p.kind[0].toUpperCase() + p.kind.slice(1) : '', p.summary].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.reviews/', 'OpenVibe.Reviews'),
     ].filter(Boolean);
     return `<section class="sc-sec now" aria-labelledby="h-now"><h2 id="h-now" class="now-title"><span class="now-dot" aria-hidden="true"></span>Right now on OpenVibe</h2>
 <p class="sc-lede now-lede">Live streams, new recordings and posts from across OpenVibe, updated every minute.</p>

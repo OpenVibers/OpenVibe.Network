@@ -87,18 +87,25 @@ assert.deepStrictEqual(job, [{ title: 'Engineer at Acme', url: 'https://openvibe
 const code = activity.coupons({ results: [{ visibility: 'public', title: 'FALL10 — 10% off a watch', canonical_url: 'https://openvibe.coupons/c/1' }] });
 assert.deepStrictEqual(code, [{ code: 'FALL10', title: '10% off a watch', url: 'https://openvibe.coupons/c/1' }]);
 // 12-18 (the owner: "data aggregates sites, deals, compare, reviews"): the newest active deals and places to review.
-const deal = activity.deals({ results: [
-    { visibility: 'public', title: 'Nike Zoom Skylon 11', canonical_url: 'https://openvibe.deals/d/nike-1', facets: { store: 'footlocker.com', status: 'active' } },
-    { visibility: 'public', title: 'Expired thing', canonical_url: 'https://openvibe.deals/d/old', facets: { store: 'x.com', status: 'expired' } },
-    { visibility: 'public', title: 'Elsewhere', canonical_url: 'https://example.com/d/3' },
-] });
-assert.deepStrictEqual(deal, [{ title: 'Nike Zoom Skylon 11', url: 'https://openvibe.deals/d/nike-1', store: 'footlocker.com' }], 'active deals on their own site only');
-const place = activity.places({ results: [
+const offerAnswer = { results: [
+    { visibility: 'public', indexable: true, title: 'Nike Zoom Skylon 11', canonical_url: 'https://openvibe.deals/d/nike-1', facets: { store: 'footlocker.com', status: 'active', freshness: 'fresh' } },
+    { visibility: 'public', title: 'Expired thing', canonical_url: 'https://openvibe.deals/d/old', facets: { status: 'expired', freshness: 'fresh' } },
+    { visibility: 'public', title: 'Stale price observation', canonical_url: 'https://openvibe.deals/d/stale', facets: { status: 'active', freshness: 'stale' } },
+    { visibility: 'public', title: 'Unverified price freshness', canonical_url: 'https://openvibe.deals/d/unknown', facets: { status: 'active' } },
+    { visibility: 'public', indexable: false, title: 'Unlisted offer', canonical_url: 'https://openvibe.deals/d/hidden', facets: { status: 'active', freshness: 'fresh' } },
+    { visibility: 'public', title: 'Elsewhere', canonical_url: 'https://example.com/d/3', facets: { status: 'active', freshness: 'fresh' } },
+] };
+const deal = activity.deals(offerAnswer);
+assert.deepStrictEqual(deal, [{ title: 'Nike Zoom Skylon 11', url: 'https://openvibe.deals/d/nike-1', store: 'footlocker.com' }], 'only current, indexable deals on their own site');
+const placeAnswer = { results: [
+    { visibility: 'public', title: 'Widget Suite', summary: 'Photo editing with a lifetime license.', canonical_url: 'https://openvibe.reviews/e/widget', facets: { kind: 'app', has_aggregate: true } },
     { visibility: 'public', title: 'Lexington Publick', summary: '1504 Lexington Avenue, Manhattan, NY', canonical_url: 'https://openvibe.reviews/e/lex', facets: { kind: 'restaurant', has_aggregate: false } },
-    { visibility: 'public', title: 'Rated Diner', summary: 'Main St, Austin, TX', canonical_url: 'https://openvibe.reviews/e/rated', facets: { kind: 'restaurant', has_aggregate: true } },
-] });
-assert.deepStrictEqual(place.map((x) => x.title), ['Rated Diner', 'Lexington Publick'], 'places with reviews come first');
-assert.deepStrictEqual(place[1], { title: 'Lexington Publick', url: 'https://openvibe.reviews/e/lex', kind: 'restaurant', where: '1504 Lexington Avenue, Manhattan, NY', rated: false });
+    { visibility: 'public', title: 'Rated Diner', summary: 'Cozy breakfast & an open kitchen.', canonical_url: 'https://openvibe.reviews/e/rated', facets: { kind: 'restaurant', has_aggregate: true } },
+    { visibility: 'public', indexable: false, title: 'Hidden place', canonical_url: 'https://openvibe.reviews/e/hidden', facets: { kind: 'place' } },
+] };
+const place = activity.places(placeAnswer);
+assert.deepStrictEqual(place.map((x) => x.title), ['Rated Diner', 'Lexington Publick'], 'only public places, rated first; an app is not a place');
+assert.deepStrictEqual(place[0], { title: 'Rated Diner', url: 'https://openvibe.reviews/e/rated', kind: 'restaurant', summary: 'Cozy breakfast & an open kitchen.', rated: true }, 'editorial prose is a summary, not a location');
 
 // The page with nothing live: the empty state invites a browser go-live.
 activity._set({ live: [], pastes: [], posts: [] });
@@ -187,7 +194,8 @@ assert.ok(html.includes('data-fallback="https://openvibe.media/a"'), 'a broken t
 assert.ok(html.includes('href="https://openvibe.community/p/one"') && html.includes('href="https://openvibe.blog/@a/b"'));
 assert.ok(html.includes('href="https://openvibe.video/v/9"') && html.includes('<code class="now-code">FALL10</code>') && html.includes('Remote · Berlin · via Arbeitnow'), 'recordings, codes and jobs render');
 assert.ok(html.includes('<span data-ov-user="gus">gus</span>'), 'a recording\'s channel name carries its username');
-assert.ok(html.includes('href="https://openvibe.deals/d/nike-1"') && html.includes('<small>footlocker.com</small>') && html.includes('href="https://openvibe.reviews/e/rated"') && html.includes('Restaurant · Main St, Austin, TX'), 'deals and places to review render, with the store and the kind and place');
+assert.ok(html.includes('href="https://openvibe.deals/d/nike-1"') && html.includes('<small>footlocker.com</small>') && html.includes('href="https://openvibe.reviews/e/rated"') && html.includes('Restaurant · Cozy breakfast &amp; an open kitchen.'), 'a deal shows its store; a place shows its kind and a safe summary excerpt');
+assert.ok(!html.includes('https://openvibe.reviews/e/widget'), 'no app card in Places to review');
 assert.ok(html.indexOf('Fresh deals') < html.indexOf('Fresh coupon codes') && html.indexOf('Fresh coupon codes') < html.indexOf('Places to review'), 'the data sites sit together');
 // A Media object is asked for the width drawn (a 36 px face: 96; a 320 px card picture: 640), keeps the full-size
 // address and retries it once before the existing fallback. Other picture hosts are used unchanged.
@@ -246,4 +254,57 @@ assert.ok(/<b>1,234<\/b><span>accounts/.test(html) && /<b>37<\/b><span>services 
     assert.deepStrictEqual(plainOrder.slice(0, 3), ['vibe', 'live', 'tools'], 'without numbers, the written order');
     assert.ok(!plain.includes('class="intent-n"'), 'and no counts');
 }
-console.log('home front door: all checks passed');
+// Render the real home with Search documents, fail one source independently, then test a day-long outage
+// and a late first visit before any background refresh can replace the old snapshot.
+(async () => {
+    const oldNow = Date.now;
+    let now = Date.UTC(2026, 11, 18);
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const fetch = (failed = new Set()) => async (address) => {
+        const u = new URL(address);
+        const owner = u.searchParams.get('owner');
+        const type = u.searchParams.get('type');
+        if (u.pathname !== '/api/v1/search' || failed.has(owner)) return { ok: false };
+        if (owner === 'deals' && type === 'offer') {
+            assert.strictEqual(u.searchParams.get('facet.status'), 'active');
+            assert.strictEqual(u.searchParams.get('facet.freshness'), 'fresh');
+            return { ok: true, json: async () => offerAnswer };
+        }
+        if (owner === 'reviews' && type === 'entity') {
+            assert.deepStrictEqual(u.searchParams.getAll('facet.kind'), ['restaurant', 'place'], 'Search selects place types before truncating the result');
+            return { ok: true, json: async () => placeAnswer };
+        }
+        return { ok: false };
+    };
+    const present = () => home.render().html;
+    const hasDeal = (page) => page.includes('href="https://openvibe.deals/d/nike-1"');
+    const hasPlace = (page) => page.includes('href="https://openvibe.reviews/e/rated"');
+    try {
+        Date.now = () => now;
+        activity._set({ codes: code });
+        await activity.refresh({ fetch: fetch() });
+        assert.ok(hasDeal(present()) && hasPlace(present()), 'fresh answers fill both panels');
+
+        now += 61_000;
+        await activity.refresh({ fetch: fetch(new Set(['deals'])) });
+        assert.ok(!hasDeal(present()) && hasPlace(present()), 'one failed source clears only its own panel');
+        await activity.refresh({ fetch: fetch() });
+        assert.ok(hasDeal(present()) && hasPlace(present()), 'recovery repopulates both panels');
+
+        now += DAY_MS;
+        await activity.refresh({ fetch: fetch(new Set(['deals', 'reviews'])) });
+        assert.ok(!hasDeal(present()) && !hasPlace(present()), '24h old unavailable recommendations are not advertised');
+        assert.ok(present().includes('FALL10'), 'older panels retain their existing outage fallback');
+
+        await activity.refresh({ fetch: fetch() });
+        const warm = home.render();
+        assert.ok(hasDeal(warm.html) && hasPlace(warm.html));
+        now += DAY_MS; // no new response yet: a cached page must not show yesterday's recommendations
+        const aged = home.render();
+        assert.notStrictEqual(aged.etag, warm.etag, 'the HTML cache is invalidated when the panels age out');
+        assert.ok(!hasDeal(aged.html) && !hasPlace(aged.html), 'stale panels are hidden even before the next refresh completes');
+    } finally {
+        Date.now = oldNow;
+    }
+    console.log('home front door: all checks passed');
+})().catch((err) => { console.error(err); process.exitCode = 1; });
