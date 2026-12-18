@@ -151,6 +151,9 @@ const DEFAULT_GRANTS = [
     // through Network's inbox (push). New defaults, never revoked: boot inserts them.
     ['community', 'media.object.read', 'openvibe.media', ['community']],
     ['community', 'media.object.delete', 'openvibe.media', ['community']],
+    // Community records a reply as a chat (engaged) for the person who posted it, server-side (12-17, M11);
+    // seeded once the pinned contracts know the capability (Contracts registers media.views.record).
+    ...(capabilities.get('media.views.record') ? [['community', 'media.views.record', 'openvibe.media', ['community']]] : []),
     ['community', 'network.notifications.push', SELF_AUDIENCE, ['community']],
     // Tools tells a person what their scheduled tool answered (plan 2026-11-13 §AD.12 (g), Tools #378): one notification
     // per scheduled run, to the tool's owner by subject, as service 'tools' only.
