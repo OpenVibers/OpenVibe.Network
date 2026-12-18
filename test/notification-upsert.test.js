@@ -94,6 +94,16 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(reactivatedExp.notification.state, 'active');
     assert.notStrictEqual((await svc.getById(expFirst.notification.id)).expires_at, fade, 'reactivation does not inherit the old resolution timeout');
 
+    // Default-expiry path (03:27): creation with NO explicit expiry works, and an explicit
+    // expiry is stored as given (the path that called the then-undefined expiryFor).
+    const noExp = await svc.upsert({ ...base, user_id: 2, key: 'expiry:default' });
+    assert.strictEqual(noExp.created, true, 'creation with no explicit expiry');
+    assert.strictEqual(noExp.notification.expires_at, null, 'no explicit expiry and no type default: no deadline');
+    const explicit = '2030-01-01 00:00:00';
+    const withExp = await svc.upsert({ ...base, user_id: 2, key: 'expiry:explicit', expires_at: explicit });
+    assert.strictEqual(withExp.created, true, 'creation with an explicit expiry');
+    assert.strictEqual((await svc.getById(withExp.notification.id)).expires_at, explicit, 'the explicit expiry is stored as given');
+
     // Cleanup ages keyed rows by last activity (01:40): a refreshed alert survives on its
     // last_at however old its creation, and ages out once idle past the retention.
     const ageFirst = await svc.upsert({ ...base, user_id: 2, key: 'aging:key' });

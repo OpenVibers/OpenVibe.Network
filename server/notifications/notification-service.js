@@ -18,6 +18,14 @@ const { DIGEST_PERIODS } = require('./digest');
 const BLOCK_EXEMPT_CATEGORIES = new Set(['moderation', 'system', 'admin']);
 
 /** A validation failure the routes answer 400 to. */
+/** The default expiry instant for a type that carries expiryDays: that many days from
+ *  now, in the rows' datetime format. Restored (03:27): the keyed upsert called this
+ *  helper without it ever being defined, so any upsert carrying an explicit expires_at
+ *  threw instead of storing. */
+function expiryFor(days) {
+    return new Date(Date.now() + Number(days) * 86400000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+}
+
 function badRequest(message) {
     const err = new Error(message);
     err.status = 400;
@@ -371,7 +379,7 @@ class NotificationService {
         const priority = data.priority || typeDef.priority || 'normal';
         const icon = data.icon || typeDef.icon || null;
         const title = (data.title || typeDef.title || 'Notification').slice(0, 200);
-        const expires = data.expires_at || typeDef.expiryDays ? (data.expires_at || expiryFor(typeDef.expiryDays)) : null;
+        const expires = data.expires_at || (typeDef.expiryDays ? expiryFor(typeDef.expiryDays) : null);
 
         // Atomic first sighting (M28 review): the INSERT itself decides creation against the
         // (user_id, service, notif_key) unique index — simultaneous first sightings cannot both
