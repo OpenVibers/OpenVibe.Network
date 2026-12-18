@@ -92,7 +92,7 @@ const { bootServer } = require('./helpers/boot-server');
         assert.ok(full.text.indexOf('## Command line') < full.text.indexOf('\n## Pages\n'), 'recipes come before the pages');
         assert.ok(full.text.includes('curl -fsS "https://openvibe.network/api/v1/stats/pageviews.csv?days=7" | head -3'), 'llms-full carries the recipes');
 
-        // Near the 512 KiB cap, the inserted Command line block must still fit inside the cap.
+        // Near the 512 KiB cap, the inserted Command line block and any truncation notice must still fit inside the cap.
         const render = require('../server/home/render');
         const cap = render.LLMS_FULL_MAX_BYTES;
         const baseOut = render.llmsFullTxt({ pageText: { '/': () => '' } });
@@ -101,9 +101,24 @@ const { bootServer } = require('./helpers/boot-server');
         assert.ok(Buffer.byteLength(near) <= cap, `llms-full stays within 512 KiB near the cap (${Buffer.byteLength(near)} > ${cap})`);
         assert.ok(Buffer.byteLength(near) > cap - 1000, 'the near-cap fixture fills the budget');
         assert.ok(near.includes('## Command line') && near.includes('x'.repeat(100)), 'both the page and the Command line block are present');
+        // Exact UTF-8 fixtures around the cap, including a multi-byte page that triggers the truncation notice.
+        let sawUtf8Page = false, sawTruncated = false;
+        for (const n of [261100, 261200, 261300, 261340, 261350, 261360, 261370, 261400]) {
+            const out = render.llmsFullTxt({ pageText: { '/': () => '\u00e9'.repeat(n), '/terms': () => 'x'.repeat(1000) } });
+            assert.ok(Buffer.byteLength(out) <= cap, `UTF-8 near-cap fixture stays within 512 KiB (${n}: ${Buffer.byteLength(out)} > ${cap})`);
+            assert.ok(out.includes('## Command line'), 'Command line stays in the UTF-8 near-cap fixture');
+            if (out.includes('é'.repeat(100))) sawUtf8Page = true;
+            if (out.includes('(truncated:')) sawTruncated = true;
+        }
+        assert.ok(sawUtf8Page, 'a UTF-8 near-cap fixture keeps its page text');
+        assert.ok(sawTruncated, 'a UTF-8 near-cap fixture exercises the truncation notice');
 
-        const cmds = cli.split('\n').filter((l) => l.startsWith('curl -fsS '));
-        assert.deepStrictEqual(cmds, EXPECTED, 'only the four exact expected loopback recipes are executable');
+        // The whole fenced shell block must be exactly the allowlist, not just its curl lines.
+        const fences = [...cli.matchAll(/```sh\n([\s\S]*?)\n```/g)];
+        assert.strictEqual(fences.length, 1, 'one sh fenced block in Command line');
+        const cmds = fences[0][1].split('\n');
+        assert.deepStrictEqual(cmds, EXPECTED, 'the whole fenced block is the exact allowlist');
+        assert.strictEqual((cli.match(/```/g) || []).length, 2, 'no extra fenced blocks');
         // Anything unpublished, altered, or pointing off the expected origin is refused before a shell runs.
         const sentinel = path.join(os.tmpdir(), `ov-network-agent-cli-${process.pid}-${Date.now()}`);
         await assert.rejects(() => runPublished(`touch ${sentinel}`), /Refusing unpublished or altered command/);
