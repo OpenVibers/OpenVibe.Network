@@ -55,13 +55,33 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
         });
     });
     await new Promise((r) => design.listen(0, '127.0.0.1', r));
+    // OpenVibe Media's /mcp/broadcasts standing in: tool names already carry the service prefix, as Media's do.
+    const mediaSeen = [];
+    const media = http.createServer((req, res) => {
+        let b = ''; req.on('data', (c) => { b += c; }); req.on('end', async () => {
+            const j = JSON.parse(b || '{}');
+            const auth = req.headers.authorization || null;
+            let claims = null;
+            if (auth) { try { claims = await verifyUserToken(auth.slice(7), { jwks, issuer: ISS, audience: ['openvibe.media'], delegated: { service: 'media' } }); } catch (e) { claims = { error: e.code }; } }
+            mediaSeen.push({ method: j.method, name: j.params && j.params.name, claims, auth: !!auth });
+            const reply = (result) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: j.id, result })); };
+            if (j.method === 'tools/list') return reply({ tools: [
+                { name: 'media.broadcast.list', description: 'List your own broadcasts, newest first', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
+            ] });
+            const who = claims && !claims.error ? claims.subject_id : null;
+            return reply({ content: [{ type: 'text', text: JSON.stringify({ tool: j.params.name, as: who }) }] });
+        });
+    });
+    await new Promise((r) => media.listen(0, '127.0.0.1', r));
     const gateway = createGateway({ db, config, defs: [] });
     const firstParty = createFirstParty({ db, privateKey: privatePem, issuer: ISS, approvals, writeLog: gateway.writeLog, approvalWaitMs: 300, log: { warn() {} } });
     const codeMode = createCodeMode({ servers: [{ prefix: 'design', url: `http://127.0.0.1:${design.address().port}/mcp` }], firstParty, log: { warn() {} } });
     const own = { list: async () => [], call: async () => ({ content: [{ type: 'text', text: '{}' }] }) };
+    const mediaMode = createCodeMode({ servers: [{ prefix: 'media', url: `http://127.0.0.1:${media.address().port}/mcp/broadcasts` }], firstParty, log: { warn() {} } });
     const made = await callers.createKeyCaller(db, owner, 'Claude Desktop');
     const who = { subject: owner, caller: made.caller, kind: 'key' };
     const run = async (code) => JSON.parse((await codeMode.call(who, { name: 'execute', arguments: { code } }, own)).content[0].text);
+    const runMedia = async (code) => JSON.parse((await mediaMode.call(who, { name: 'execute', arguments: { code } }, own)).content[0].text);
 
     try {
         await check('no grant: the public tools, anonymously, as before', async () => {
@@ -75,7 +95,7 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
             await callers.setGrant(db, made.caller.id, 'design', 'read', owner);
             assert.strictEqual(await callers.grantOf(db, made.caller.id, 'design'), 'read');
             await assert.rejects(callers.setGrant(db, made.caller.id, 'github', 'read', owner), (e) => e.code === 'connect.not_connected');
-            assert.deepStrictEqual(Object.keys(FIRST_PARTY).sort(), ['blog', 'bot', 'design', 'finance', 'tools', 'vision']);
+            assert.deepStrictEqual(Object.keys(FIRST_PARTY).sort(), ['blog', 'bot', 'design', 'finance', 'media', 'tools', 'vision']);
         });
 
         await check('a token for OpenVibe Tools names Tools alone and carries its audience (openvibe.tools), not the sign-in\'s', async () => {
@@ -84,6 +104,8 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
             assert.deepStrictEqual([c.typ, c.svc, c.aud, c.scope, c.act], ['delegated', ['tools'], ['openvibe.tools'], 'write', { sub: made.caller.id }]);
             const d = JSON.parse(Buffer.from((await firstParty.token({ subject: owner, caller: made.caller }, 'design', 'read')).split('.')[1], 'base64url').toString());
             assert.deepStrictEqual(d.aud, ['openvibe.network'], 'Design keeps the sign-in audience');
+            const m = JSON.parse(Buffer.from((await firstParty.token({ subject: owner, caller: made.caller }, 'media', 'read')).split('.')[1], 'base64url').toString());
+            assert.deepStrictEqual([m.svc, m.aud, m.scope], [['media'], ['openvibe.media'], 'read'], 'Media verifies its own audience');
         });
 
         await check('read: the person, by a delegated token for Design alone, the key as the actor; a change is refused', async () => {
@@ -124,6 +146,27 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
             assert.ok(rows.some((r) => r.action === 'design.delete_vector' && Number(r.ok) === 0), 'the refused one too');
         });
 
+        await check('Media: fully-qualified broadcast tools keep their names; a read grant runs them as the person with a delegated token', async () => {
+            mediaSeen.length = 0;
+            const anon = await runMedia('return await tools.media_broadcast_list({})');
+            assert.deepStrictEqual(anon.value, { tool: 'media.broadcast.list', as: null });
+            assert.strictEqual(mediaSeen.find((x) => x.method === 'tools/call').auth, false);
+            const catalog = (await mediaMode.call(who, { name: 'search', arguments: { query: 'broadcasts parts' } }, own)).content[0].text;
+            assert.match(catalog, /media_broadcast_list/);
+            assert.doesNotMatch(catalog, /media_media/);
+            await callers.setGrant(db, made.caller.id, 'media', 'read', owner);
+            mediaSeen.length = 0;
+            const asPerson = await runMedia('return await tools.media_broadcast_list({})');
+            assert.deepStrictEqual(asPerson.value, { tool: 'media.broadcast.list', as: owner }, JSON.stringify(mediaSeen));
+            const callSeen = mediaSeen.find((x) => x.method === 'tools/call');
+            const c = callSeen.claims;
+            assert.deepStrictEqual([c.typ, c.svc, c.aud, c.scope, c.act], ['delegated', ['media'], ['openvibe.media'], 'read', { sub: made.caller.id }]);
+            const found = (await mediaMode.call(who, { name: 'search', arguments: { query: 'broadcasts parts' } }, own)).content[0].text;
+            assert.match(found, /Runs as you in OpenVibe Media/);
+            const rows = await db.prepare("SELECT action, ok FROM connect_log WHERE subject = ? AND app = 'media' ORDER BY created_at").all(owner);
+            assert.ok(rows.some((r) => r.action === 'media.broadcast.list' && Number(r.ok) === 1), JSON.stringify(rows));
+        });
+
         await check('a banned person\'s key gets nothing as them', async () => {
             await db.prepare('UPDATE users SET is_banned = 1 WHERE id = 21').run();
             const out = await run("return await tools.design_list_themes({})");
@@ -133,6 +176,7 @@ const { verifyUserToken } = require('openvibe-sdk/auth');
         });
     } finally {
         design.close();
+        media.close();
         console.log = quiet;
     }
     if (failures) { quiet(`connect-first-party: ${failures} failed`); process.exit(1); }

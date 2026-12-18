@@ -27,6 +27,9 @@ const callers = require('./callers');
 const FIRST_PARTY = Object.freeze({
     design: Object.freeze({ name: 'OpenVibe Design', services: ['design'], blurb: 'Make typefaces and vectors and audit pages, as you.' }),
     vision: Object.freeze({ name: 'OpenVibe Vision', services: ['vision'], blurb: 'Search your own media and look at your images and clips, as you.' }),
+    // Media's MCP (OpenVibe.Media #? 12-18; plan-media-brain): the person's own canonical broadcasts, parts and boundary/gap events,
+    // read-only. Consumer delegated tokens are accepted on Media's /mcp/broadcasts only, never as a REST/Media session.
+    media: Object.freeze({ name: 'OpenVibe Media', services: ['media'], audience: ['openvibe.media'], blurb: 'See your own broadcasts, recording parts and their timeline events, as you. Read-only.' }),
     // Finance's tools are all read only (OpenVibe.Finance #8, 11-18): a read grant reaches every one; nothing moves money.
     finance: Object.freeze({ name: 'OpenVibe Finance', services: ['finance'], blurb: 'Read your accounts, months, bills, goals and what-ifs, as you. It never moves money.' }),
     // Tools checks its own audience (openvibe.tools), not the Network sign-in's (Tools #414, 11-18).

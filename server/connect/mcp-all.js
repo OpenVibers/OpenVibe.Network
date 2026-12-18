@@ -4,7 +4,7 @@
  * 2": "Analyze and use to improve openvibe"): https://connect.openvibe.network/mcp/all.
  *
  *   search  { query, limit? }  the tools that match, from the person's own apps (Connect's actions, with this caller's
- *                              grants) and from OpenVibe's public MCP servers (Tools' catalogue, Design, Vision), each as a
+ *                              grants) and from OpenVibe's public MCP servers (Tools' catalogue, Design, Vision, Media), each as a
  *                              typed signature to call from a script
  *   execute { code }           a JavaScript script, run in openvibe-sdk/code-mode's sandbox (no files, network or
  *                              processes; 30 s, 30 calls, 64 MB), whose only way out is `await tools.<name>(input)` for
@@ -14,7 +14,7 @@
  * grants, so a send, a delete or a pay action still asks the person first. The public servers are called anonymously,
  * so a script reaches only their public tools.
  *
- * OpenVibe's own apps (2026-11-18, ./first-party.js): when this caller holds a grant in OpenVibe Design or Vision, their
+ * OpenVibe's own apps (2026-11-18, ./first-party.js): when this caller holds a grant in OpenVibe Design, Vision or Media, their
  * tools run as the person, with a delegated person token minted for that one call and service (SDK 0.187). A read grant
  * reaches only the tools marked read-only; a destructive one asks the person first; each call is in the Connect log.
  * The token goes to that service's /mcp only and never to the script.
@@ -28,7 +28,7 @@ const cm = require('openvibe-sdk/code-mode');
 const SEARCH = {
     name: 'search',
     description: 'Find OpenVibe tools by words: your own connected apps (send, read, create …), OpenVibe.Tools\' catalogue (convert, '
-        + 'measure, generate, look up), Design\'s rules and page audits, Vision\'s image tools, Finance\'s read-only money tools (accounts, months, bills, '
+        + 'measure, generate, look up), Design\'s rules and page audits, Vision\'s image tools, Media\'s own broadcasts, parts and timeline events, Finance\'s read-only money tools (accounts, months, bills, '
         + 'goals, what if), Bot\'s crowd mixers for your own robots (write, replay, use), Blog\'s notes and drafts for your own blogs (feed, draft). Answers each tool\'s typed signature, to call from execute.',
     inputSchema: { type: 'object', properties: { query: { type: 'string', maxLength: 300 }, limit: { type: 'integer', minimum: 1, maximum: 30 } }, required: ['query'], additionalProperties: false },
     annotations: { title: 'Find OpenVibe tools', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -80,7 +80,11 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         try {
             const r = await rpc(server, 'tools/list', {});
             const tools = (Array.isArray(r && r.tools) ? r.tools : []).filter((t) => t && typeof t.name === 'string' && t.name)
-                .slice(0, 400).map((t) => ({ name: `${server.prefix}.${t.name}`, description: String(t.description || '').slice(0, 600), inputSchema: t.inputSchema || { type: 'object' }, annotations: t.annotations && typeof t.annotations === 'object' ? t.annotations : {} }));
+                .slice(0, 400).map((t) => {
+                    // Media's tools are already `<service>.<tool>`; do not double the server prefix on the catalog name.
+                    const name = t.name.startsWith(`${server.prefix}.`) ? t.name : `${server.prefix}.${t.name}`;
+                    return { name, remoteName: t.name, description: String(t.description || '').slice(0, 600), inputSchema: t.inputSchema || { type: 'object' }, annotations: t.annotations && typeof t.annotations === 'object' ? t.annotations : {} };
+                });
             kept.set(server.prefix, { at: now(), tools });
             return tools;
         } catch (err) {
@@ -111,8 +115,9 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
     /** A first-party tool as the person: the grant, read-only tools for a read grant, ask first, one token per call. */
     async function asPerson(server, name, input, who, level) {
         const prefix = server.prefix;
-        const short = name.slice(prefix.length + 1);
         const def = (await remoteTools(server)).find((t) => t.name === name);
+        const remoteName = (def && def.remoteName) || name.slice(prefix.length + 1);
+        const short = remoteName.startsWith(`${prefix}.`) ? remoteName.slice(prefix.length + 1) : remoteName;
         const ann = (def && def.annotations) || {};
         const risk = ann.readOnlyHint ? 'read' : ann.destructiveHint ? 'delete' : 'write';
         if (risk !== 'read' && level !== 'write') {
@@ -125,7 +130,7 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         const token = await firstParty.token(who, prefix, level);
         if (!token) return { ok: false, error: `${FIRST_PARTY[prefix].name} could not be used as the person just now` };
         let result;
-        try { result = await rpc(server, 'tools/call', { name: short, arguments: input || {} }, token); } catch (err) {
+        try { result = await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} }, token); } catch (err) {
             await firstParty.log(who, prefix, short, risk, false, 502);
             throw err;
         }
@@ -134,14 +139,16 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
     }
     async function callOne(name, input, own, who = null) {
         const server = remote.find((x) => name.startsWith(`${x.prefix}.`));
+        const def = server ? (await remoteTools(server)).find((t) => t.name === name) : null;
+        const remoteName = def ? def.remoteName : (server ? name.slice(server.prefix.length + 1) : name);
         let result;
         if (server && firstParty && who && isFirstParty(server.prefix)) {
             const level = await firstParty.grantOf(who, server.prefix);
-            result = level ? await asPerson(server, name, input, who, level) : await rpc(server, 'tools/call', { name: name.slice(server.prefix.length + 1), arguments: input || {} });
+            result = level ? await asPerson(server, name, input, who, level) : await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} });
             if (result && result.ok === false) return result;
         } else {
             result = server
-                ? await rpc(server, 'tools/call', { name: name.slice(server.prefix.length + 1), arguments: input || {} })
+                ? await rpc(server, 'tools/call', { name: remoteName, arguments: input || {} })
                 : await own.call({ name, arguments: input || {} });
         }
         if (result && result.isError) return { ok: false, error: textOf(result).slice(0, 500) || 'the tool failed' };
