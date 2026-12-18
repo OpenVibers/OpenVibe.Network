@@ -117,6 +117,11 @@ const envelope = (type, payload, over = {}) => ({
     const deals = foldCards([1, 2, 3].map((n) => cardOf({ source_service: 'deals', source_type: 'offer', source_id: `d${n}`, kind: 'deal', title: `Deal ${n}`, url: 'https://openvibe.deals/d/x', site: 'deals', site_name: 'Deals', counts: {}, occurred_at: '2026-11-12T09:00:00.000Z' })));
     assert.strictEqual(deals.length, 1, 'a poll of deals is one card');
     assert.strictEqual(deals[0].title, '3 new deals this hour');
+    // 12-18: every size of one shoe was its own deal, and the run showed the same row four times; rows are distinct now.
+    const sizes = foldCards([1, 2, 3, 4, 5].map((n) => cardOf({ source_service: 'deals', source_type: 'offer', source_id: `s${n}`, kind: 'deal',
+        title: n < 5 ? "Men's Varsity Airy - Blizzard (Blizzard Sole)" : 'Wool Runner', url: `https://openvibe.deals/d/s${n}`, site: 'deals', site_name: 'Deals', counts: {}, occurred_at: '2026-11-12T09:00:00.000Z' })));
+    assert.strictEqual(sizes[0].title, '5 new deals this hour', 'the count still counts every deal');
+    assert.deepStrictEqual(sizes[0].group.items.map((i) => i.title), ["Men's Varsity Airy - Blizzard (Blizzard Sole)", 'Wool Runner'], 'each thing once in the rows');
     const pictured = foldCards([1, 2].map((n) => cardOf({ source_service: 'deals', source_type: 'offer', source_id: `p${n}`, kind: 'deal', title: `Deal ${n}`, url: 'https://openvibe.deals/d/x', site: 'deals', site_name: 'Deals', picture_url: 'https://m.media-amazon.com/images/I/x.jpg', counts: {}, occurred_at: '2026-11-12T09:00:00.000Z' })));
     assert.strictEqual(pictured[0].media, null, 'a run of deals has no one picture over it (11-14: an empty frame over "321 new deals")');
     assert.ok(pictured[0].group.items[0].media.thumb, 'each row keeps its own');
