@@ -119,6 +119,10 @@ function startUsernameEditor(user) {
         plan = null;
     }
 
+    function cooldownDays() {
+        return (state && state.policy && Number(state.policy.cooldown_days)) || 30;
+    }
+
     function paint(next, saved = false) {
         if (!sameAccount() || (next.subject_id && next.subject_id !== user.subject_id)) return changedAccount();
         if (!next.policy || !next.subject_id || !Number.isFinite(Date.parse(next.server_now))
@@ -133,12 +137,11 @@ function startUsernameEditor(user) {
         clearTimeout(boundary);
         applyIdentity(state, saved);
         const { policy, recovery } = state;
-        const cooldownDays = Number(policy && policy.cooldown_days) || 30;
         el('current').textContent = 'Current username: @' + state.display_name;
         el('eligibility').textContent = !state.enabled
             ? 'Right now you can only change capital letters (alex → Alex), which is always free.'
             : due(state.next_change_at) ? 'Next username change: ' + when(state.next_change_at) + '. Changing only capital letters (alex → Alex) is still free anytime.'
-            : state.can_change ? 'You can change your username once every ' + cooldownDays + ' days. Changing only capital letters (alex → Alex) is always free.'
+            : state.can_change ? 'You can change your username once every ' + cooldownDays() + ' days. Changing only capital letters (alex → Alex) is always free.'
             : 'A username change is not available for this account.';
         el('syntax').textContent = usernameInput.hint(policy);
         el('reservations').replaceChildren();
@@ -192,7 +195,7 @@ function startUsernameEditor(user) {
     }
 
     function ready(kind, name) {
-        const days = Number(state && state.policy && state.policy.cooldown_days) || 30;
+        const days = cooldownDays();
         plan = { kind, name };
         submit.disabled = false;
         submit.textContent = kind === 'capitalization' ? 'Save capital letters (free)' : kind === 'recovery' ? 'Review recovery' : 'Review change';
@@ -216,7 +219,7 @@ function startUsernameEditor(user) {
         }
         const canonical = name.toLowerCase();
         el('url').textContent = 'Profile: openvibe.network/@' + canonical;
-        if (name === state.display_name) return message('Only changing capital letters? That is free anytime and does not use your ' + days + '-day change.');
+        if (name === state.display_name) return message('Only changing capital letters? That is free anytime and does not use your ' + cooldownDays() + '-day change.');
         if (canonical === state.username) return ready('capitalization', name);
         if (!recover.hidden && canonical === state.recovery.username.toLowerCase()) {
             return ready('recovery', state.recovery.username);
