@@ -210,9 +210,10 @@ function rightNow(a) {
     };
     const views = (n) => (n ? `${fmtViewers(n)} view${n === 1 ? '' : 's'}` : '');
     const face = (src) => (src ? img(src, null, 36, 36) : '<span class="vc-noface"></span>');
-    const card = ({ url, thumb, badge, len, about, avatar, title, who, whoUser, line, cls = '' }) => {
+    const viewAttrs = (viewRef) => (viewRef ? ` data-ov-view="${esc(viewRef)}" data-ov-view-site="network"` : '');
+    const card = ({ url, thumb, badge, len, about, avatar, title, who, whoUser, line, cls = '', viewRef = null }) => {
         const whoHtml = !who ? '' : `<small>${/^[A-Za-z0-9_.-]{1,40}$/.test(String(whoUser || '')) ? `<span data-ov-user="${esc(whoUser)}">${esc(who)}</span>` : esc(who)}</small>`;
-        return `<li><a class="vcard${cls}" href="${esc(url)}">
+        return `<li><a class="vcard${cls}" href="${esc(url)}"${viewAttrs(viewRef)}>
 <span class="vc-thumb">${thumb ? img(thumb, avatar, 320, 180) : '<span class="now-noimg"></span>'}${badge || ''}${len ? `<span class="vc-len">${esc(len)}</span>` : ''}<span class="vc-play" aria-hidden="true"><i>${PLAY}</i></span>${about ? `<span class="vc-about">${esc(about)}</span>` : ''}</span>
 <span class="vc-meta">${face(avatar)}<span class="vc-text"><b>${esc(title)}</b>${whoHtml}${line ? `<small>${esc(line)}</small>` : ''}</span></span></a></li>`;
     };
@@ -223,18 +224,18 @@ function rightNow(a) {
     const MARK = { live: '<span class="now-h-live" aria-hidden="true"></span>', recs: `<span class="now-h-ic">${icon('video', 16)}</span>`, shots: `<span class="now-h-ic">${icon('image', 16)}</span>` };
     const rail = (title, href, more, cards, id = '', short = 'All', mark = MARK.recs) => (cards.length ? `<div class="now-block${cards.length === 1 ? ' is-one' : ''}"${id ? ` id="${id}"` : ''}>${head(title, cards.length, href, more, short, mark)}<ul class="now-rail" data-ovk-scroll>${cards.join('')}</ul></div>` : '');
 
-    const live = a.live.map((s) => card({ url: s.url, thumb: s.thumb || s.avatar, badge: `<span class="now-badge"><i></i>LIVE${s.viewers ? ` · ${esc(fmtViewers(s.viewers))}` : ''}</span>`, avatar: s.avatar, title: s.title, who: s.name, whoUser: s.username, line: s.category }));
+    const live = a.live.map((s) => card({ url: s.url, thumb: s.thumb || s.avatar, badge: `<span class="now-badge"><i></i>LIVE${s.viewers ? ` · ${esc(fmtViewers(s.viewers))}` : ''}</span>`, avatar: s.avatar, title: s.title, who: s.name, whoUser: s.username, line: s.category, viewRef: s.viewRef }));
     // Nobody live: one honest line and the way to start, not an empty 16:9 player (a phone saw a blank screen of it).
     const quiet = a.live.length ? '' : kit.empty({ icon: 'live', title: 'Nobody is live right now.', text: 'Go live from your browser, with no OBS and no follower minimum.', action: { href: 'https://openvibe.live/broadcast', label: 'Go live', icon: 'video' } });
-    const recs = (a.recordings || []).map((r) => card({ url: r.url, thumb: r.thumb, len: r.length, about: r.about, avatar: r.avatar, title: r.title, who: r.channel, whoUser: r.username, line: [views(r.views), ago(r.at)].filter(Boolean).join(' · ') }));
-    const shots = (a.pastes || []).filter((p) => p.shot).slice(0, 4).map((p) => card({ url: p.url, thumb: p.shot, avatar: p.avatar, title: p.title, who: p.by || 'Screenshot', whoUser: p.username, line: [views(p.views), p.likes ? `${p.likes} like${p.likes === 1 ? '' : 's'}` : '', ago(p.at)].filter(Boolean).join(' · '), cls: ' is-shot' }));
+    const recs = (a.recordings || []).map((r) => card({ url: r.url, thumb: r.thumb, len: r.length, about: r.about, avatar: r.avatar, title: r.title, who: r.channel, whoUser: r.username, line: [views(r.views), ago(r.at)].filter(Boolean).join(' · '), viewRef: r.viewRef }));
+    const shots = (a.pastes || []).filter((p) => p.shot).slice(0, 4).map((p) => card({ url: p.url, thumb: p.shot, avatar: p.avatar, title: p.title, who: p.by || 'Screenshot', whoUser: p.username, line: [views(p.views), p.likes ? `${p.likes} like${p.likes === 1 ? '' : 's'}` : '', ago(p.at)].filter(Boolean).join(' · '), cls: ' is-shot', viewRef: p.viewRef }));
     const texts = (a.pastes || []).filter((p) => !p.shot);
 
     const list = (items, render) => `<ul class="now-list">${items.map(render).join('')}</ul>`;
     // A column with nothing to show is left out.
     const col = (items, title, render, href, more) => (items.length ? `<div class="now-col"><h3 class="ovk-titled">${sectionIcon('grid')}${title}</h3>${list(items.slice(0, 3), render)}${kit.button({ href, label: more, icon: 'forward', kind: 'quiet' })}</div>` : '');
     const cols = [
-        col(texts, 'New pastes', (p) => `<li><a href="${esc(p.url)}"><b>${esc(p.title)}</b><small>${esc(p.kind)}${p.summary ? ` · ${esc(p.summary)}` : ''}</small></a></li>`, 'https://openvibe.community/', 'OpenVibe.Community'),
+        col(texts, 'New pastes', (p) => `<li><a href="${esc(p.url)}"${viewAttrs(p.viewRef)}><b>${esc(p.title)}</b><small>${esc(p.kind)}${p.views ? ` · ${esc(fmtViewers(p.views))} view${p.views === 1 ? '' : 's'}` : ''}${p.summary ? ` · ${esc(p.summary)}` : ''}</small></a></li>`, 'https://openvibe.community/', 'OpenVibe.Community'),
         // A post with its cover beside it (12-12, UI note 598).
         col(a.posts, 'From the blog', (p) => `<li><a${p.image ? ' class="now-post"' : ''} href="${esc(p.url)}">${p.image ? `<span class="now-post-pic">${img(p.image, null, 112, 63)}</span>` : ''}<span class="now-post-t"><b>${esc(p.title)}</b>${p.summary ? `<small>${esc(p.summary)}</small>` : ''}</span></a></li>`, 'https://openvibe.blog/', 'OpenVibe.Blog'),
         col(a.jobs || [], 'New jobs', (j) => `<li><a href="${esc(j.url)}"><b>${esc(j.title)}</b><small>${[j.where, j.board ? `via ${j.board}` : ''].filter(Boolean).map(esc).join(' · ')}</small></a></li>`, 'https://openvibe.work/', 'Every job on OpenVibe.Work'),

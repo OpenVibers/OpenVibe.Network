@@ -65,6 +65,9 @@ function liveStreams(body) {
             avatar: abs(PUBLIC.live, s.avatar_url),
             viewers: Math.max(0, Number(s.total_viewer_count ?? s.viewer_count) || 0),
             category: clip(s.category || '', 24),
+            // A stream's view-store ref: its impressions on the front door count under the same live:stream:<id> as
+            // the player on OpenVibe.Live (when Live sent the numeric stream id).
+            viewRef: /^\d{1,15}$/.test(String(s.id ?? '')) ? `live:stream:${s.id}` : null,
         }))
         .sort((a, b) => b.viewers - a.viewers)
         .slice(0, 4);
@@ -104,6 +107,9 @@ function recordings(body) {
             views: Math.max(0, Number(v.view_count) || 0),
             at: Date.parse(v.created_at) || null,
             about: about && !LOOKS.test(about) && !ADULT.test(about) ? about : '',
+            // A recording opens on OpenVibe.Video, whose player records it as media:vod:<id>; the card shows the same
+            // public number and records its own impression under the front door's site (network).
+            viewRef: /^\d{1,15}$/.test(String(v.id ?? '')) ? `media:vod:${v.id}` : null,
         });
         if (out.length === 4) break;
     }
@@ -132,6 +138,8 @@ function publicPastes(body) {
                 views: Math.max(0, Number(p.views ?? p.unique_views) || 0),
                 likes: Math.max(0, Number(p.likes) || 0),
                 at: Date.parse(p.created_at) || null,
+                // Community's view-store ref for a paste is its slug (community:paste:<slug>).
+                viewRef: `community:paste:${p.slug}`,
             };
         })
         .slice(0, 4);
@@ -180,6 +188,26 @@ function coupons(body) {
         .slice(0, 4);
 }
 
+/** Fill the view-store public count on each card that names a viewRef; a miss keeps the source's own fallback count. */
+async function attachPublicViews(items, fetchImpl) {
+    const holders = [];
+    for (const it of items || []) {
+        if (!it || typeof it.viewRef !== 'string') continue;
+        const m = /^([a-z][a-z0-9-]{1,39}):([a-z][a-z0-9_]{1,39}):(.{1,200})$/.exec(it.viewRef);
+        if (!m) continue;
+        holders.push({ it, key: it.viewRef, ref: { service: m[1], kind: m[2], id: m[3] } });
+    }
+    if (!holders.length) return;
+    let counts = null;
+    try { counts = await require('../views/counts').fetchCounts(holders.map((h) => h.ref), { fetchImpl }); } catch { return; }
+    if (!counts) return;
+    for (const h of holders) {
+        const row = counts[h.key];
+        const views = row && Number(row.views);
+        if (Number.isFinite(views) && views >= 0) h.it.views = views;
+    }
+}
+
 async function readCount(fn) {
     if (typeof fn !== 'function') return null;
     try { const v = await fn(); return v == null ? null : v; } catch { return null; }
@@ -204,13 +232,18 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
         const counts = { ...state.counts };
         if (Number.isFinite(Number(accounts)) && Number(accounts) > 0) counts.accounts = Number(accounts);
         if (services && Number(services.live) > 0) counts.services = { up: Math.max(0, Number(services.up) || 0), live: Number(services.live) };
+        const liveNow = live ? liveStreams(live) : state.live;
+        const recordingsNow = vods ? recordings(vods) : state.recordings;
+        const pastesNow = pastes ? publicPastes(pastes) : state.pastes;
+        // The one public view store gives the cards their counts; a Media outage keeps each source's own number.
+        await attachPublicViews([...liveNow, ...recordingsNow, ...pastesNow], fetchImpl);
         state = {
             at: Date.now(),
             version: state.version + 1,
-            live: live ? liveStreams(live) : state.live,
+            live: liveNow,
             liveCount: live ? liveRows(live).length : state.liveCount,
-            recordings: vods ? recordings(vods) : state.recordings,
-            pastes: pastes ? publicPastes(pastes) : state.pastes,
+            recordings: recordingsNow,
+            pastes: pastesNow,
             posts: posts ? blogPosts(posts) : state.posts,
             jobs: work ? jobs(work) : state.jobs,
             codes: codes ? coupons(codes) : state.codes,
@@ -230,7 +263,7 @@ function peek() {
 }
 
 module.exports = {
-    peek, refresh, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, runtime, ADULT, LOOKS,
+    peek, refresh, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, runtime, ADULT, LOOKS, attachPublicViews,
     /** server/index.js: Network's own numbers, read on each refresh ({ accounts: async () => n, services: () => ({ up, live }),
      *  popularity: async () => ({ siteId: visits this week }) }). */
     configure(r) { readers = { ...readers, ...(r || {}) }; },
