@@ -8,8 +8,8 @@ const fs = require('fs');
 const os = require('os');
 const net = require('net');
 const path = require('path');
-const { spawn } = require('child_process');
 const http = require('http');
+const { bootServer } = require('./helpers/boot-server');
 const { measure, check, format } = require('openvibe-shared/perf-budget');
 
 const BUDGETS = {
@@ -53,36 +53,15 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
     });
     const catalogPort = await freePort();
     await new Promise((resolve) => catalogStub.listen(catalogPort, '127.0.0.1', resolve));
-    let child, exitInfo = null;
+    let srv;
     try {
-        // The server is a child on an ephemeral port: a fresh PGlite migrates and seeds before it answers, which with
-        // test files in parallel is slower than the 60 s once allowed, and the port freePort() picked can be claimed in
-        // the gap before the child binds. Boot again on a new port if the child dies before it answers.
-        let base, stderr = '';
-        for (let attempt = 0; ; attempt++) {
-            const port = await freePort();
-            exitInfo = null;
-            stderr = '';
-            child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
-                // Dead sibling URLs (helpers/boot-server.js): boot retries to unreachable services only
-                // slow the startup poll; this test measures page sizes, not boot retries.
-                env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, `pglite-${attempt}`), NODE_ENV: 'test', OV_NETWORK_INTERNAL_URL: 'http://127.0.0.1:9', OV_LIVE_INTERNAL_URL: 'http://127.0.0.1:9', OV_TOOLS_INTERNAL_URL: `http://127.0.0.1:${catalogPort}`, OV_GAMES_INTERNAL_URL: 'http://127.0.0.1:9', OV_MEDIA_INTERNAL_URL: 'http://127.0.0.1:9', OV_CHAT_INTERNAL_URL: 'http://127.0.0.1:9', OV_AI_INTERNAL_URL: 'http://127.0.0.1:9', OV_MAIL_INTERNAL_URL: 'http://127.0.0.1:9' },
-                stdio: ['ignore', 'ignore', 'pipe'],
-            });
-            child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
-            child.once('exit', (code, signal) => { exitInfo = { code, signal, stderr }; });
-            base = `http://127.0.0.1:${port}`;
-            let up = false;
-            const startupDeadline = Date.now() + 150000;   // a fresh PGlite database takes well over 10 s to migrate and seed
-            while (!up && !exitInfo && Date.now() < startupDeadline) {
-                up = await fetch(`${base}/api/health`).then((r) => r.ok).catch(() => false);
-                if (!up) await new Promise((r) => setTimeout(r, 100));
-            }
-            if (up) break;
-            child.kill();
-            if (exitInfo && attempt < 2) continue;   // the port was taken, or another early boot failure: try a fresh one
-            assert.ok(up, `the server did not start:\n${(exitInfo && exitInfo.stderr) || stderr}`);
-        }
+        // bootServer({child:true}): a real child server on the schema-only template (helpers/boot-server.js),
+        // seeded fresh with this test's env -- the same fresh-database boot as the old hand spawn, minus
+        // paying full PGlite migrations here every run. Dead sibling URLs come from bootServer's base env
+        // (helpers/boot-server.js), as before, so boot spends no time retrying unreachable services;
+        // only Tools points at the local catalog stub.
+        srv = await bootServer({ child: true, env: { OV_TOOLS_INTERNAL_URL: `http://127.0.0.1:${catalogPort}` } });
+        const base = srv.base;
         // /api/health can succeed before the boot-time catalog refresh lands:
         // poll for the fixture marker (bounded) before measuring.
         let homeHtml = '';
@@ -100,7 +79,7 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
         console.log('perf budget: all checks passed');
     } finally {
         catalogStub.close();
-        if (child) child.kill();
+        if (srv) await srv.stop();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 })().catch((err) => { console.error(err); process.exitCode = 1; });

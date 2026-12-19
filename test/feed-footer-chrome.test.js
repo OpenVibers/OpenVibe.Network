@@ -1,6 +1,30 @@
 'use strict';
-const assert=require('assert'),fs=require('fs'),os=require('os'),path=require('path');
-const h=require('openvibe-shared/browser-harness');
-const { bootServer }=require('./helpers/boot-server');
-if(process.env.OV_SKIP_BROWSER==='1'||!h.findChrome()){console.log('feed-footer-chrome: skipped');process.exit(0)}
-(async()=>{const t=await bootServer({child:true});const r=await fetch(t.base+'/feed?tab=clips&cursor=abc',{redirect:'manual'});assert.strictEqual(r.status,302);assert.strictEqual(r.headers.get('location'),'/api/v1/feed?tab=clips&cursor=abc','feed keeps filters and cursor');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'net-feed-'));const b=await h.launch({tmpDir:tmp});try{const p=await h.openPage(b,await b.newContext(),{width:390,height:844});await p.goto(t.base+'/',{maxMs:20000});await p.evaluate(`new Promise((resolve)=>{let n=0;const t=setInterval(()=>{if(document.querySelector('#ov-footer a[href="/llms.txt"]')||++n>100){clearInterval(t);resolve()}},50)})`);const links=await p.evaluate(`Array.from(document.querySelectorAll('#ov-footer a')).map(a=>a.getAttribute('href'))`);assert.ok(links.includes('/docs'),'footer has docs');assert.ok(links.includes('/llms.txt'),'footer has llms.txt');console.log('feed-footer-chrome: 302 keeps query; real footer has /docs and /llms.txt')}finally{await b.close();t.stop();fs.rmSync(tmp,{recursive:true,force:true})}})().catch(e=>{console.error(e);process.exit(1)});
+const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path');
+const h = require('openvibe-shared/browser-harness');
+const { bootServer } = require('./helpers/boot-server');
+if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('feed-footer-chrome: skipped'); process.exit(0); }
+(async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'net-feed-'));
+    // Chrome launch overlaps the child server boot (independent); both are awaited before use.
+    const browserPromise = h.launch({ tmpDir: tmp });
+    let t, b;
+    try {
+        t = await bootServer({ child: true });
+        const r = await fetch(t.base + '/feed?tab=clips&cursor=abc', { redirect: 'manual' });
+        assert.strictEqual(r.status, 302);
+        assert.strictEqual(r.headers.get('location'), '/api/v1/feed?tab=clips&cursor=abc', 'feed keeps filters and cursor');
+        b = await browserPromise;
+        const p = await h.openPage(b, await b.newContext(), { width: 390, height: 844 });
+        await p.goto(t.base + '/', { maxMs: 20000 });
+        await p.evaluate(`new Promise((resolve)=>{let n=0;const t=setInterval(()=>{if(document.querySelector('#ov-footer a[href="/llms.txt"]')||++n>100){clearInterval(t);resolve()}},50)})`);
+        const links = await p.evaluate(`Array.from(document.querySelectorAll('#ov-footer a')).map(a=>a.getAttribute('href'))`);
+        assert.ok(links.includes('/docs'), 'footer has docs');
+        assert.ok(links.includes('/llms.txt'), 'footer has llms.txt');
+        console.log('feed-footer-chrome: 302 keeps query; real footer has /docs and /llms.txt');
+    } finally {
+        if (b) await b.close();
+        else await browserPromise.catch(() => {});
+        if (t) await t.stop();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+})().catch((e) => { console.error(e); process.exit(1); });
