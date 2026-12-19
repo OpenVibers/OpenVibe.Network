@@ -18,7 +18,9 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-net-stop-'));
     const port = await freePort();
     const child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
-        env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, 'pglite'), NODE_ENV: 'test' },
+        // Sibling URLs point at a dead port (as in helpers/boot-server.js): boot must not spend seconds
+        // retrying unreachable services before it answers — this test measures shutdown, not boot retries.
+        env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, 'pglite'), NODE_ENV: 'test', OV_NETWORK_INTERNAL_URL: 'http://127.0.0.1:9', OV_LIVE_INTERNAL_URL: 'http://127.0.0.1:9', OV_TOOLS_INTERNAL_URL: 'http://127.0.0.1:9', OV_GAMES_INTERNAL_URL: 'http://127.0.0.1:9', OV_MEDIA_INTERNAL_URL: 'http://127.0.0.1:9', OV_CHAT_INTERNAL_URL: 'http://127.0.0.1:9', OV_AI_INTERNAL_URL: 'http://127.0.0.1:9', OV_MAIL_INTERNAL_URL: 'http://127.0.0.1:9' },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
