@@ -47,7 +47,9 @@ async function reachEnd(p) {
 }
 const key = async (p, name, keyCode) => {
     const e = { key: name, code: name, windowsVirtualKeyCode: keyCode };
-    await p.send('Input.dispatchKeyEvent', { ...e, type: 'keyDown' });
+    // Chromium needs the Enter character event for native <summary> activation.
+    const text = name === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {};
+    await p.send('Input.dispatchKeyEvent', { ...e, ...text, type: 'keyDown' });
     await p.send('Input.dispatchKeyEvent', { ...e, type: 'keyUp' });
 };
 const tab = (p) => key(p, 'Tab', 9);
