@@ -5,9 +5,7 @@
 //   node test/perf-budget.test.js
 const assert = require('assert');
 const fs = require('fs');
-const os = require('os');
 const net = require('net');
-const path = require('path');
 const http = require('http');
 const { bootServer } = require('./helpers/boot-server');
 const { measure, check, format } = require('openvibe-shared/perf-budget');
@@ -26,7 +24,6 @@ const BUDGETS = {
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
 (async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-net-budget-'));
     // Node's fetch pools keep-alive sockets; the server closes an idle one after its default 5 s keepAliveTimeout, and a
     // slow asset walk under load can hit that window and fail with a transient connection error. This test measures
     // sizes, not connection reuse, so retry those.
@@ -79,7 +76,6 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
         console.log('perf budget: all checks passed');
     } finally {
         catalogStub.close();
-        if (srv) await srv.stop();
-        fs.rmSync(dir, { recursive: true, force: true });
+        if (srv) { await srv.stop(); fs.rmSync(srv.dir, { recursive: true, force: true }); }   // the booted server's own dir (its PGlite), removed only after it stopped
     }
 })().catch((err) => { console.error(err); process.exitCode = 1; });
