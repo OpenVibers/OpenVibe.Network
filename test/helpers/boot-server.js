@@ -99,11 +99,16 @@ async function ensureChildTemplate(buildChild) {
     } catch { return null; }
 }
 
-function freePort() {
+function freePort(avoid) {
     return new Promise((resolve, reject) => {
         const s = net.createServer();
         s.once('error', reject);
-        s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+        s.listen(0, '127.0.0.1', () => {
+            const { port } = s.address();
+            if (port !== avoid) return s.close(() => resolve(port));
+            // Keep the reused port bound while the OS assigns another.
+            freePort().then(fresh => s.close(() => resolve(fresh)), err => s.close(() => reject(err)));
+        });
     });
 }
 
@@ -152,22 +157,26 @@ function childLifetime(proc) {
 
 async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-boot-'));
-    const port = await freePort();
     const dump = routeDumpEnv(dir);
+    // Match server/config.js's interpretation of a caller-supplied PORT.
+    const fixedPort = env.PORT == null ? null : (parseInt(env.PORT, 10) || 4000);
+    const ports = port => ({ PORT: String(port), OV_NETWORK_INTERNAL_URL: `http://127.0.0.1:${port}` });
     const baseEnv = {
-        NODE_ENV: 'test', PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, 'pglite'),
+        NODE_ENV: 'test', HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, 'pglite'),
         AVATAR_PATH: path.join(dir, 'avatars'),
         JWT_PRIVATE_KEY: path.join(dir, 'none.pem'), JWT_PUBLIC_KEY: path.join(dir, 'none.pub.pem'),
         BOOTSTRAP_PROFILE: 'local-dev',
-        OV_NETWORK_INTERNAL_URL: `http://127.0.0.1:${port}`,
         OV_LIVE_INTERNAL_URL: 'http://127.0.0.1:9', OV_TOOLS_INTERNAL_URL: 'http://127.0.0.1:9',
         OV_GAMES_INTERNAL_URL: 'http://127.0.0.1:9', OV_MEDIA_INTERNAL_URL: 'http://127.0.0.1:9', OV_CHAT_INTERNAL_URL: 'http://127.0.0.1:9',
         OV_AI_INTERNAL_URL: 'http://127.0.0.1:9', OV_MAIL_INTERNAL_URL: 'http://127.0.0.1:9',
     };
 
     if (child) {
+        let previousPort;
         const bootOnce = async () => {
-            const childEnv = { PATH: process.env.PATH, HOME: dir, ...baseEnv, ...dump, ...env };
+            const port = fixedPort ?? await freePort(previousPort);
+            previousPort = port;
+            const childEnv = { PATH: process.env.PATH, HOME: dir, ...baseEnv, ...ports(port), ...dump, ...env };
             const proc = spawn(process.execPath, ['-r', dump.NODE_OPTIONS.replace('--require ', ''), path.join(ROOT, 'server', 'index.js')], { cwd: dir, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
             let out = '';
             proc.stdout.on('data', (d) => { out += d; });
@@ -242,7 +251,7 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
 
     // In-process: the route-dump + no-egress preload, then env, then the server module.
     require(dump.NODE_OPTIONS.replace('--require ', ''));
-    Object.assign(process.env, baseEnv, dump, env);
+    Object.assign(process.env, baseEnv, ports(fixedPort ?? await freePort()), dump, env);
     // The preload (test/helpers/pg-preload.mjs) loads server/config.js before a test's environment exists.
     // Refresh that same object in place — every module holds this reference — so the booted server reads
     // the test's env (ports, keys, ADMIN_USERNAME), not the runner's.
