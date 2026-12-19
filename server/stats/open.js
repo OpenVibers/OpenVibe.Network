@@ -29,6 +29,7 @@ const toolsCatalog = () => require('../domains/catalog').peek().catalog;
 
 const esc = seo.esc;
 const DAY = 86400000;
+const CHART_PACE_START = 5 * 60 * 60 * 1000;
 const WINDOWS = [7, 30, 90];
 const TTL_MS = 5 * 60 * 1000;
 // The network's own share card, the one the home page and /sites carry (served at /shared/social/network.jpg).
@@ -424,37 +425,110 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const days = windowOf(req.query.days);
         let data = null;
         try { data = await collect(days); } catch { data = null; }
-        res.set('Cache-Control', 'public, max-age=60').type('html').send(render(data, days, { releaseId: release && release.release }));
+        const time = now();
+        const ms = new Date(time).getTime();
+        const elapsed = ms - Math.floor(ms / DAY) * DAY;
+        // A cached HTML chart must also cross the 05:00 cutoff and midnight with its UTC day.
+        const boundary = elapsed < CHART_PACE_START ? CHART_PACE_START : DAY;
+        const maxAge = Number.isFinite(elapsed) ? Math.min(60, Math.max(0, Math.floor((boundary - elapsed) / 1000))) : 0;
+        res.set('Cache-Control', 'public, max-age=' + maxAge).type('html')
+            .send(render(data, days, { releaseId: release && release.release, now: time }));
     });
     return { router, collect, ttlMs: TTL_MS };
 }
 
-// ── Charts: server-drawn SVG (no script, crisp at any size), each with its numbers in a <title> and a text summary ──
-function sparkline(points, { w = 120, h = 32 } = {}) {
-    const vals = (points || []).map((p) => Number(p.n) || 0);
-    if (vals.length < 2 || !vals.some((v) => v > 0)) return '<span class="os-spark os-spark--empty" aria-hidden="true"></span>';
-    const max = Math.max(...vals, 1);
-    const xy = vals.map((v, i) => [(i / (vals.length - 1)) * w, h - 2 - (v / max) * (h - 6)]);
-    const line = xy.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-    return `<svg class="os-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path class="os-spark-area" d="M0,${h} L${line.replace(/ /g, ' L')} L${w},${h} Z"/><polyline points="${line}"/></svg>`;
+// ── Charts: server-drawn SVG; the UTC pace is only a view of the original series ──
+function chartDays(points, time) {
+    const ms = new Date(time).getTime();
+    if (!Number.isFinite(ms)) return [];
+    const today = Math.floor(ms / DAY) * DAY;
+    const elapsed = ms - today;
+    const byDay = new Map();
+    for (const p of points || []) {
+        if (!p || typeof p.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(p.day)) continue;
+        const at = Date.parse(p.day + 'T00:00:00Z');
+        const value = (typeof p.n === 'number' || (typeof p.n === 'string' && p.n.trim())) ? num(p.n) : null;
+        if (!Number.isFinite(at) || dayOf(at) !== p.day || value == null || value < 0 || at > today) continue;
+        const current = at === today;
+        if (current && elapsed < CHART_PACE_START) continue;
+        const plot = current ? value / (elapsed / DAY) : value;
+        if (Number.isFinite(plot)) byDay.set(at, { day: p.day, at, value, plot, current });
+    }
+    return [...byDay.values()].sort((a, b) => a.at - b.at);
 }
-function bars(points, label, unit = '') {
-    const vals = (points || []).map((p) => Number(p.n) || 0);
-    if (!vals.length) return '';
-    const max = Math.max(...vals, 1), W = 720, H = 180, gap = vals.length > 40 ? 1 : 2;
-    const bw = W / vals.length - gap;
-    const total = vals.reduce((a, b) => a + b, 0);
-    const best = points.reduce((a, p) => (p.n > a.n ? p : a), points[0]);
-    const rects = points.map((p, i) => {
-        const v = Number(p.n) || 0;
-        const bh = Math.max(v > 0 ? 2 : 0, (v / max) * (H - 24));
-        return `<rect x="${(i * (bw + gap)).toFixed(1)}" y="${(H - 16 - bh).toFixed(1)}" width="${Math.max(1, bw).toFixed(1)}" height="${bh.toFixed(1)}" rx="${Math.min(3, bw / 2).toFixed(1)}"><title>${esc(p.day)}: ${exact(v)}${unit}</title></rect>`;
+const todayPace = (p) => 'today so far ' + exact(p.value) + ', on pace for ' + exact(p.plot);
+const coord = (n) => n.toFixed(2);
+
+function sparkline(points, { w = 120, h = 32, now = Date.now() } = {}) {
+    const days = chartDays(points, now);
+    const today = days.find((p) => p.current);
+    if (!today && !days.some((p) => p.value > 0)) return '<span class="os-spark os-spark--empty" aria-hidden="true"></span>';
+    const max = Math.max(1, ...days.map((p) => p.plot));
+    const first = days[0].at, span = days.at(-1).at - first;
+    const x = (p) => coord(span ? 4 + (p.at - first) / span * (w - 8) : w / 2);
+    const y = (p) => coord(h - 4 - (p.plot / max) * (h - 8));
+    const xy = (p) => x(p) + ',' + y(p);
+    const runs = [];
+    let previous = null;
+    for (const p of days) {
+        if (p.current) break;
+        if (!previous || p.at - previous.at !== DAY) runs.push([]);
+        runs.at(-1).push(p);
+        previous = p;
+    }
+    const solid = runs.map((run) => {
+        if (run.length === 1) return '<circle class="os-spark-single" cx="' + x(run[0]) + '" cy="' + y(run[0]) + '" r="2"/>';
+        const line = run.map(xy);
+        return '<path class="os-spark-area" d="M' + x(run[0]) + ',' + h + ' L' + line.join(' L') + ' L' + x(run.at(-1)) + ',' + h + ' Z"/>'
+            + '<polyline points="' + line.join(' ') + '"/>';
     }).join('');
-    const first = points[0].day, last = points[points.length - 1].day;
-    // The dates sit under the chart as text, so they stay readable however small the chart is drawn.
-    return `<figure class="os-chart"><svg viewBox="0 0 ${W} ${H - 16}" preserveAspectRatio="none" role="img" aria-label="${esc(`${label}, ${first} to ${last}: ${exact(total)} in all, the busiest day ${best.day} with ${exact(best.n)}`)}">${rects}</svg><div class="os-axis"><span>${esc(first)}</span><span>busiest ${esc(best.day)}: ${exact(best.n)}</span><span>${esc(last)}</span></div>
-<details class="os-table"><summary>Every day</summary><table><thead><tr><th>Day</th><th>${esc(label)}</th></tr></thead><tbody>${points.slice().reverse().map((p) => `<tr><td>${esc(p.day)}</td><td>${exact(p.n)}</td></tr>`).join('')}</tbody></table></details></figure>`;
+    const label = today ? esc(todayPace(today)) : '';
+    const dashed = today && previous?.at === today.at - DAY
+        ? '<line x1="' + x(previous) + '" y1="' + y(previous) + '" x2="' + x(today) + '" y2="' + y(today) + '"/>' : '';
+    const pace = today ? '<g class="os-spark-pace" data-day="' + today.day + '"><title>' + label + '</title>' + dashed
+        + '<circle cx="' + x(today) + '" cy="' + y(today) + '" r="3.3"/></g>' : '';
+    return '<svg class="os-spark" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none"'
+        + (today ? ' role="img" aria-label="' + label + '"' : ' aria-hidden="true"') + '>' + solid + pace + '</svg>';
 }
+
+function bars(points, label, unit = '', { now = Date.now() } = {}) {
+    const rows = (points || []).filter(Boolean);
+    if (!rows.length) return '';
+    const days = chartDays(rows, now);
+    const today = days.find((p) => p.current);
+    const actuals = rows.map((p) => ({ day: p.day, n: num(p.n) }));
+    const total = actuals.reduce((sum, p) => sum + (p.n ?? 0), 0);
+    const best = actuals.reduce((a, p) => p.n != null && (!a || p.n > a.n) ? p : a, null);
+    const first = rows[0].day, last = rows.at(-1).day;
+    const note = today ? todayPace(today) : '';
+    const summary = label + ', ' + first + ' to ' + last + ': ' + exact(total) + ' in all'
+        + (best ? ', the busiest day ' + best.day + ' with ' + exact(best.n) : '') + (note ? '; ' + note : '');
+    // Keep the full raw table, including the part of today the graph can omit.
+    const table = '<details class="os-table"><summary>Every day</summary><table><thead><tr><th>Day</th><th>' + esc(label)
+        + '</th></tr></thead><tbody>' + rows.slice().reverse().map((p) => '<tr><td>' + esc(p.day) + '</td><td>' + exact(p.n) + '</td></tr>').join('')
+        + '</tbody></table></details>';
+    if (!days.length) return '<figure class="os-chart">' + table + '</figure>';
+    const W = 720, H = 164, base = H - 2, max = Math.max(1, ...days.map((p) => p.plot));
+    const plotFirst = days[0], plotLast = days.at(-1);
+    const nDays = (plotLast.at - plotFirst.at) / DAY + 1;
+    const step = W / nDays, bw = step - Math.min(nDays > 40 ? 1 : 2, step / 3);
+    const height = (v) => v / max * (H - 10);
+    const rects = days.map((p) => {
+        const left = (p.at - plotFirst.at) / DAY * step + (step - bw) / 2;
+        const box = (v) => ' x="' + coord(left) + '" y="' + coord(base - height(v)) + '" width="' + coord(bw)
+            + '" height="' + coord(height(v)) + '" rx="' + coord(Math.min(3, bw / 2, height(v) / 2)) + '"';
+        if (!p.current) return '<rect data-day="' + p.day + '"' + box(p.value) + '><title>' + p.day + ': ' + exact(p.value) + esc(unit) + '</title></rect>';
+        const outline = p.plot > 0 ? '<rect class="os-bar-pace"' + box(p.plot) + '/>'
+            : '<line class="os-bar-pace" x1="' + coord(left) + '" x2="' + coord(left + bw) + '" y1="' + base + '" y2="' + base + '"/>';
+        return '<g class="os-bar-today" data-day="' + p.day + '"><title>' + esc(note) + '</title><rect class="os-bar-actual"'
+            + box(p.value) + '/>' + outline + '</g>';
+    }).join('');
+    const axis = '<div class="os-axis"><span>' + plotFirst.day + '</span><span>'
+        + (best ? 'busiest ' + esc(best.day) + ': ' + exact(best.n) : '') + '</span><span>' + plotLast.day + '</span></div>';
+    return '<figure class="os-chart"><svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="'
+        + esc(summary) + '">' + rects + '</svg>' + axis + (note ? '<figcaption class="os-pace-note">' + esc(note) + '</figcaption>' : '') + table + '</figure>';
+}
+
 /** A site's mark, drawn on the server and styled by the inlined icon CSS: complete on the first paint, no spinning ring. */
 // data-icon and data-ovi name it: the page's icon script re-draws every .ov-icon by its data-icon, and one without a
 // name became the OpenVibe "V" on every site (the owner's /stats shot, 11-15).
@@ -464,7 +538,7 @@ const pillWords = (pct) => (pct >= 1000 ? `${Math.round(pct / 100 + 1)}×` : `${
 const pill = (pct, days) => (pct == null ? '' : `<span class="os-pill ${pct > 0 ? 'is-up' : pct < 0 ? 'is-down' : 'is-flat'}" title="${pct >= 1000 ? `${Math.round(pct / 100 + 1)} times the ${days} days before` : `Against the ${days} days before`}">${pct > 0 ? '▲' : pct < 0 ? '▼' : '–'} ${pillWords(pct)}</span>`);
 const tile = (label, value, sub, extra = '') => `<div class="os-tile"><span class="os-tile-l">${esc(label)}</span><b class="os-tile-v">${value}</b>${sub ? `<span class="os-tile-s">${sub}</span>` : ''}${extra}</div>`;
 
-function render(data, days, { releaseId } = {}) {
+function render(data, days, { releaseId, now = Date.now() } = {}) {
     const d = data || { totals: {}, sites: [] };
     const T = d.totals || {};
     const tabs = WINDOWS.map((w) => `<a href="/stats${w === 30 ? '' : `?days=${w}`}"${w === days ? ' aria-current="page"' : ''}>${w} days</a>`).join('');
@@ -473,7 +547,7 @@ function render(data, days, { releaseId } = {}) {
         return `<li class="os-site">
 <a class="os-site-head" href="${esc(s.url)}">${mark(s.icon, 34, 'os-site-icon')}<span class="os-site-name"><b><span class="os-pre">OpenVibe.</span>${esc(s.short || s.name)}</b><small>${esc(s.host)}</small></span></a>
 <div class="os-site-main"><span class="os-site-n">${fmt(s.pageviews)}</span><span class="os-site-l">page views</span>${pill(s.change_pct, days)}</div>
-${s.daily ? sparkline(s.daily) : '<span class="os-site-own">counts its own visits</span>'}
+${s.daily ? sparkline(s.pageviews == null ? null : s.daily, { now }) : '<span class="os-site-own">counts its own visits</span>'}
 <dl class="os-site-meta">${s.unique_visitors != null ? `<div><dt>Visitors</dt><dd>${fmt(s.unique_visitors)}</dd></div>` : ''}${t ? `<div><dt>Requests, 24 h</dt><dd>${fmt(t.requests)}</dd></div><div><dt>Fast (p95)</dt><dd>${t.p95_ms != null ? `${exact(t.p95_ms)} ms` : '—'}</dd></div><div><dt>Errors</dt><dd>${t.requests ? `${((t.server_errors / t.requests) * 100).toFixed(t.server_errors && t.server_errors / t.requests < 0.001 ? 2 : 1)}%` : '—'}</dd></div>` : ''}</dl>
 </li>`;
     }).join('');
@@ -526,21 +600,21 @@ ${require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links
 </header>
 ${data ? '' : '<p class="os-lede">The numbers are being gathered. Try again in a minute.</p>'}
 <section class="os-tiles" aria-label="Across the network">
-${tile(`Page views, ${days} days`, fmt(T.pageviews), pill(T.change_pct, days), sparkline(d.pageviews_daily, { w: 160, h: 36 }))}
+${tile(`Page views, ${days} days`, fmt(T.pageviews), pill(T.change_pct, days), sparkline(d.pageviews_daily, { w: 160, h: 36, now }))}
 ${tile('Accounts', fmt(T.accounts), A ? `+${exact(A.new)} in ${days} days ${pill(change(A.new, A.prev), days)}` : '')}
 ${L ? tile('Live right now', fmt(L.live_now), `${fmt(L.watching)} watching`) : ''}
 ${C ? tile('OpenCoins earned', fmt(C.earned), `+${fmt(C.earned_window)} in ${days} days ${pill(change(C.earned_window, C.earned_prev), days)}`) : ''}
 ${T.services ? tile('Services up', `${exact(T.services.up)}<small> of ${exact(T.services.checked)}</small>`, '<a href="/status">Status</a>') : ''}
 ${T.requests_24h != null ? tile('Requests, 24 h', fmt(T.requests_24h), `${exact(T.sites_open)} sites`) : ''}
 </section>
-${d.pageviews_daily ? `<section class="os-sec" aria-labelledby="h-pv"><h2 id="h-pv">Page views a day</h2><p class="os-fine">Every site with the shared navbar. OpenVibe.Live counts its own visits and is in the totals above, not in these bars.</p>${bars(d.pageviews_daily, 'Page views')}</section>` : ''}
+${d.pageviews_daily ? `<section class="os-sec" aria-labelledby="h-pv"><h2 id="h-pv">Page views a day</h2><p class="os-fine">Every site with the shared navbar. OpenVibe.Live counts its own visits and is in the totals above, not in these bars.</p>${bars(d.pageviews_daily, 'Page views', '', { now })}</section>` : ''}
 <section class="os-sec" aria-labelledby="h-sites"><h2 id="h-sites">Every site</h2><p class="os-fine">Most visited first, over the last ${days} days. Requests, speed (95% of answers were at least this fast) and server errors are over the last 24 hours.</p>
 <ul class="os-sites">${siteRows}</ul></section>
 ${L ? `<section class="os-sec" aria-labelledby="h-live"><h2 id="h-live">${mark('live', 28, 'os-h-icon')}OpenVibe.Live</h2><div class="os-minis">${liveTiles}</div><p class="os-fine"><a href="https://openvibe.live/">openvibe.live</a> has these over time on its home page: tap any number there.</p></section>` : ''}
-${A ? `<section class="os-sec" aria-labelledby="h-acc"><h2 id="h-acc">New accounts a day</h2>${bars(A.daily, 'New accounts')}</section>` : ''}
-${C ? `<section class="os-sec" aria-labelledby="h-coins"><h2 id="h-coins">OpenCoins</h2><p class="os-fine">The coin people earn across every OpenVibe site, for watching, chatting and using the tools.</p><div class="os-minis">${[['Earned', fmt(C.earned)], ['Spent', fmt(C.spent)], ['Wallets holding coins', fmt(C.holders)], ['Transactions', fmt(C.transactions)]].map(([l, v]) => `<div class="os-mini"><b>${v}</b><span>${esc(l)}</span></div>`).join('')}</div>${bars(C.daily, 'OpenCoins earned')}</section>` : ''}
+${A ? `<section class="os-sec" aria-labelledby="h-acc"><h2 id="h-acc">New accounts a day</h2>${bars(A.daily, 'New accounts', '', { now })}</section>` : ''}
+${C ? `<section class="os-sec" aria-labelledby="h-coins"><h2 id="h-coins">OpenCoins</h2><p class="os-fine">The coin people earn across every OpenVibe site, for watching, chatting and using the tools.</p><div class="os-minis">${[['Earned', fmt(C.earned)], ['Spent', fmt(C.spent)], ['Wallets holding coins', fmt(C.holders)], ['Transactions', fmt(C.transactions)]].map(([l, v]) => `<div class="os-mini"><b>${v}</b><span>${esc(l)}</span></div>`).join('')}</div>${bars(C.daily, 'OpenCoins earned', '', { now })}</section>` : ''}
 ${busy ? `<section class="os-sec" aria-labelledby="h-busy"><h2 id="h-busy">Busiest routes, 24 hours</h2><p class="os-fine">Pages and API routes, by their template (never a real address), with plumbing left out.</p><div class="os-scroll"><table class="os-busy"><thead><tr><th>Route</th><th>Service</th><th>Requests</th></tr></thead><tbody>${busy}</tbody></table></div></section>` : ''}
-<section class="os-sec os-how" aria-labelledby="h-how"><h2 id="h-how">How these are counted</h2><p class="os-fine">${esc(d.note || '')} Accounts leave out guests and banned accounts. Nothing here names or follows anyone. Reuse anything: <a href="/api/v1/stats?days=${days}"><code>/api/v1/stats</code></a> answers the same numbers as JSON, open to every site and agent.</p></section>
+<section class="os-sec os-how" aria-labelledby="h-how"><h2 id="h-how">How these are counted</h2><p class="os-fine">${esc(d.note || '')} Accounts leave out guests and banned accounts. Nothing here names or follows anyone. Dashed marks estimate today's total from the count so far in the UTC day, shown from 05:00 UTC. Tables and downloads always give actual counts. Reuse anything: <a href="/api/v1/stats?days=${days}"><code>/api/v1/stats</code></a> answers the same numbers as JSON, open to every site and agent.</p></section>
 </main>
 ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' })}
 <script src="/shared/navbar.js" defer></script>
@@ -576,6 +650,10 @@ const CSS = `
 .os-spark{display:block;width:100%;height:32px;color:var(--accent);overflow:visible}
 .os-spark polyline{fill:none;stroke:currentColor;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 .os-spark-area{fill:currentColor;opacity:.14}
+.os-spark-single{fill:currentColor}
+.os-spark-pace line,.os-spark-pace circle{stroke:currentColor;stroke-width:2;vector-effect:non-scaling-stroke}
+.os-spark-pace line{stroke-dasharray:4 3}
+.os-spark-pace circle{fill:var(--bg-card)}
 .os-spark--empty{display:block;height:32px;border-bottom:1px dashed var(--border)}
 .os-sec{margin-top:34px}
 .os-sec h2{display:flex;align-items:center;gap:10px;margin:0 0 6px;font-size:1.25rem}
@@ -607,6 +685,8 @@ const CSS = `
 .os-axis span:nth-child(2){text-align:center}
 .os-chart rect{fill:var(--accent)}
 .os-chart rect:hover{fill:color-mix(in srgb,var(--accent) 70%,#fff)}
+.os-chart .os-bar-pace,.os-chart .os-bar-pace:hover{fill:none;stroke:var(--accent);stroke-width:1.5;stroke-dasharray:4 3;vector-effect:non-scaling-stroke}
+.os-pace-note{margin-top:6px;color:var(--text-secondary);font-size:.82rem;font-variant-numeric:tabular-nums}
 .os-table{margin-top:8px;font-size:.84rem}
 .os-table summary{cursor:pointer;color:var(--text-secondary)}
 .os-table table,.os-busy{width:100%;border-collapse:collapse;margin-top:8px;font-variant-numeric:tabular-nums}
