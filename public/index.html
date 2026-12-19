@@ -107,18 +107,195 @@ a{color:inherit}
 html[data-theme-mode="light"] .hw{background-image:linear-gradient(180deg,var(--b),var(--c))}
 .hw-more{display:inline-block;vertical-align:.14em;margin-left:.08em;padding:.16em .55em .2em;border-radius:999px;font-size:.6em;font-weight:800;color:var(--on-accent,#fff);text-decoration:none;white-space:nowrap;background:linear-gradient(135deg,var(--accent),var(--secondary));box-shadow:0 .25em .8em color-mix(in srgb,var(--accent) 40%,transparent);transition:transform var(--ov-dur-2,.15s)}
 .hw-more:hover{transform:translateY(calc(-2px * var(--ov-move,1)))}
-/* The sites behind the words: the menu's own tiles, LIVE and AI where it matters. */
-.app-panel{padding:18px 14px 14px;border-radius:24px;border:1px solid var(--border-light);background:linear-gradient(160deg,color-mix(in srgb,var(--bg-secondary) 94%,transparent),color-mix(in srgb,var(--bg-secondary) 72%,transparent));box-shadow:0 24px 60px rgba(0,0,0,.28);margin-bottom:16px}
-.ap-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px 4px}
-.ap-app{display:grid;justify-items:center;gap:7px;min-width:0;padding:4px 0;border-radius:14px;text-decoration:none;color:var(--text-primary);font-size:13px;font-weight:650}
-.ap-app>span:last-child{max-width:100%;text-align:center;overflow-wrap:anywhere}
-.ap-ti{position:relative;transition:transform var(--ov-dur-2,.15s)}
-.ap-app:hover .ap-ti,.ap-app:focus-visible .ap-ti{transform:translateY(calc(-3px * var(--ov-move,1)))}
-.ap-bd{position:absolute;top:-8px;right:-12px;padding:2px 7px;border-radius:999px;font-size:12px;line-height:1.2;font-weight:800;letter-spacing:.04em;color:#fff;box-shadow:0 4px 12px rgba(0,0,0,.35)}
-.ap-live{background:var(--live-red,#e5484d)}.ap-ai{background:linear-gradient(135deg,var(--accent),var(--secondary))}
-.ap-more{width:64px;height:64px;border-radius:18px;display:grid;place-items:center;font-size:20px;font-weight:800;color:var(--on-accent,#fff);background:linear-gradient(135deg,var(--accent),var(--secondary));box-shadow:0 8px 22px color-mix(in srgb,var(--accent) 35%,transparent)}
-@media (max-width:470px){.ap-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.ap-ti .ov-appicon,.ap-more{width:52px!important;height:52px!important}.ap-app{font-size:12px}}
-@media (max-width:370px){.ap-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+/* 12-18 23:4x, the showcase (server/home/showcase.js; the owner: "centers in or zooms on each site … as they go by and
+   shows some kind of cool animated visual … engaged and also knowledgeable"). Without the script it is a row you swipe. */
+.hw.is-lit{filter:brightness(1.2) saturate(1.25);text-shadow:none;background-size:100% 100%;transform:translateY(calc(-2px * var(--ov-move,1)));position:relative}
+.hw.is-lit::after{content:"";position:absolute;left:8%;right:8%;bottom:.02em;height:.07em;border-radius:9px;background:linear-gradient(90deg,var(--a),var(--b));animation:shw-under .5s ease-out both}
+@keyframes shw-under{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.shw{position:relative;min-width:0;max-width:100%;border-radius:26px;border:1px solid var(--border-light);background:radial-gradient(120% 70% at 50% 0%,color-mix(in srgb,var(--accent) 10%,transparent),transparent 60%),color-mix(in srgb,var(--bg-secondary) 88%,transparent);box-shadow:0 24px 60px rgba(0,0,0,.28);padding:14px 0 12px;text-align:left;overflow:hidden;isolation:isolate}
+.shw-track{position:relative;overflow-x:auto;scrollbar-width:none;touch-action:pan-y}
+.shw-track::-webkit-scrollbar{display:none}
+.shw-row{display:flex;gap:10px;width:max-content;padding:16px 18px 22px}
+.shw-tile{position:relative;display:block;flex:none;border-radius:18px;text-decoration:none;transform-origin:50% 60%;transition:transform .55s cubic-bezier(.2,.9,.2,1.1),opacity .4s,filter .4s}
+.shw-tile:focus-visible{outline:2px solid var(--accent-light);outline-offset:4px}
+.shw-tile .ov-appicon{display:block}
+/* Badges sit under the tile, on its edge: never over the glyph (the owner circled LIVE VIDEO covering Live's). */
+.shw-bd{position:absolute;left:50%;bottom:-9px;transform:translateX(-50%);display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 7px;border-radius:999px;font-size:12px;line-height:1;font-weight:800;letter-spacing:.04em;white-space:nowrap;color:#fff;box-shadow:0 0 0 2px var(--bg-secondary)}
+.shw-bd-live{background:var(--live-red,#e5484d)}.shw-bd-ai{background:linear-gradient(135deg,var(--accent),var(--secondary))}
+.shw-bd-live>i{width:6px;height:6px;border-radius:50%;background:#fff;animation:shw-blink 1.4s ease-in-out infinite}
+@keyframes shw-blink{50%{opacity:.25}}
+.shw-kick .shw-bd{position:static;transform:none;box-shadow:none;margin-left:8px;vertical-align:.12em}
+.shw.is-js .shw-track{overflow:hidden;-webkit-mask-image:linear-gradient(90deg,transparent,#000 16%,#000 84%,transparent);mask-image:linear-gradient(90deg,transparent,#000 16%,#000 84%,transparent)}
+.shw.is-js .shw-row{padding:26px 0 34px;transition:transform .7s cubic-bezier(.22,.9,.24,1)}
+.shw.is-js .shw-tile{transform:scale(.74);opacity:.42;filter:saturate(.7)}
+.shw.is-js .shw-tile[data-d="1"]{transform:scale(.86);opacity:.7;filter:none}
+.shw.is-js .shw-tile.is-on{transform:scale(1.22);opacity:1;filter:none}
+/* 12-19 (the owner: "still cut off … looks stupid"): no ring around the tile on stage (it ran past the row and read as
+   a broken frame); a glow of its own colour under it, and the row has room above and below for the zoom. */
+.shw.is-js .shw-tile.is-on::after{content:"";position:absolute;left:12%;right:12%;bottom:-14px;height:14px;border-radius:50%;background:hsl(var(--h) 85% 55% / .55);filter:blur(10px);z-index:-1;animation:shw-glow 2.6s ease-in-out infinite}
+@keyframes shw-glow{50%{opacity:.55}}
+/* The stage: one slide at a time, zooming in. */
+.shw-stage{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:0 16px;scrollbar-width:none;touch-action:pan-y}
+.shw-stage::-webkit-scrollbar{display:none}
+.shw-slide{flex:0 0 100%;scroll-snap-align:center;display:grid;gap:14px;min-width:0}
+.shw.is-js .shw-stage{display:grid;overflow:visible}
+.shw.is-js .shw-slide{grid-area:1/1;opacity:0;transform:scale(.94) translateY(calc(10px * var(--ov-move,1)));transition:opacity .45s ease,transform .6s cubic-bezier(.2,.9,.2,1);pointer-events:none}
+.shw.is-js .shw-slide.is-on{opacity:1;transform:none;pointer-events:auto}
+.shw-vis{position:relative;height:172px;border-radius:18px;overflow:hidden;border:1px solid hsl(var(--h) 60% 55% / .28);background:radial-gradient(90% 120% at 20% 0%,hsl(var(--h) 80% 55% / .28),transparent 60%),radial-gradient(80% 120% at 100% 100%,hsl(var(--h) 70% 45% / .22),transparent 60%),var(--bg-card)}
+.shw-vis i,.shw-vis b,.shw-vis s,.shw-vis em{position:absolute;display:block;font-style:normal;text-decoration:none}
+.shw-copy{display:grid;gap:8px;min-width:0}
+.shw-kick{margin:0;font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:hsl(var(--h) 85% 72%)}
+html[data-theme-mode="light"] .shw-kick{color:hsl(var(--h) 70% 36%)}
+.shw-pitch{margin:0;font-size:clamp(20px,2.1vw,24px);line-height:1.22;font-weight:800;letter-spacing:-.4px;color:var(--text-primary);text-wrap:balance}
+.shw-facts{list-style:none;display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 0;padding:0}
+.shw-facts li{padding:5px 10px;border-radius:999px;font-size:12.5px;font-weight:650;color:var(--text-secondary);background:color-mix(in srgb,var(--bg-hover) 80%,transparent);border:1px solid var(--border)}
+.shw-act{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:4px}
+.shw-go{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:12px;font-weight:750;font-size:15px;text-decoration:none;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.25);background:linear-gradient(135deg,hsl(var(--h) 68% 44%),hsl(var(--h) 74% 32%));box-shadow:0 8px 22px hsl(var(--h) 80% 40% / .35);transition:transform .15s,filter .15s}
+.shw-go:hover{filter:brightness(1.08);transform:translateY(calc(-1px * var(--ov-move,1)))}
+.shw-go:focus-visible{outline:2px solid var(--accent-light);outline-offset:3px}
+.shw-stat{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:650;color:var(--text-secondary)}
+.shw-stat>i{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 3px color-mix(in srgb,#22c55e 25%,transparent)}
+.shw-ctl{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:12px;padding:0 12px}
+.shw-ctl[hidden]{display:none}
+.shw-ctl button{display:grid;place-items:center;width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:var(--text-secondary);cursor:pointer}
+.shw-ctl button:hover{background:var(--bg-hover);color:var(--text-primary)}
+.shw-ctl button:focus-visible{outline:2px solid var(--accent-light);outline-offset:-2px}
+.shw-ctl svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.shw-pause .ic-play{display:none}.shw-pause[aria-pressed="true"] .ic-play{display:block;fill:currentColor}.shw-pause[aria-pressed="true"] .ic-pause{display:none}
+.shw-dots{display:flex;gap:5px;align-items:center}
+.shw-dot{position:relative;width:6px;height:6px;border-radius:999px;background:var(--border-light);overflow:hidden;transition:width .35s}
+.shw-dot.is-on{width:26px;background:color-mix(in srgb,var(--accent) 30%,var(--border-light))}
+.shw.is-running .shw-dot.is-on::after{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--accent);transform-origin:left;animation:shw-fill var(--shw-step,5200ms) linear both}
+@keyframes shw-fill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@media (min-width:901px){.hero-sky .shw{margin-top:6px}.shw-vis{height:190px}}
+@media (max-width:900px){.shw{border-radius:22px}}
+@media (max-width:520px){.shw-vis{height:150px}.shw-pitch{font-size:20px}.shw-facts li{font-size:12px;padding:4px 9px}}
+/* Motion: the scenes loop only on stage; Calm slows them; Off rests every one on its finished frame. */
+.shw-slide:not(.is-on) .shw-vis *{animation-play-state:paused!important}
+html[data-ov-motion="calm"] .shw{--shw-k:1.7}
+html[data-ov-motion="off"] .shw *,html[data-ov-motion="off"] .shw *::before,html[data-ov-motion="off"] .shw *::after{animation:none!important;transition:none!important}
+.shw-vis *{animation-duration:calc(var(--d,4s) * var(--shw-k,1))!important}
+/* AI: a personality with traits, and two remixes going off on their own. */
+.sx-orb{left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;background:radial-gradient(circle at 35% 30%,hsl(var(--h) 90% 80%),hsl(var(--h) 75% 50%) 60%,hsl(var(--h) 70% 30%));box-shadow:0 0 34px hsl(var(--h) 90% 60% / .6);animation:sx-bob var(--d) ease-in-out infinite;--d:3s}
+.sx-orb b{top:24px;width:8px;height:11px;border-radius:5px;background:#fff;animation:sx-blink var(--d) steps(1) infinite;--d:4s}.sx-orb b:first-child{left:20px}.sx-orb b:last-child{right:20px}
+@keyframes sx-bob{50%{transform:translateY(calc(-6px * var(--ov-move,1)))}}
+@keyframes sx-blink{0%,92%{transform:none}94%{transform:scaleY(.15)}}
+.sx-ring{left:50%;top:50%;width:120px;height:120px;margin:-60px 0 0 -60px;border-radius:50%;border:1px dashed hsl(var(--h) 80% 70% / .45);animation:sx-spin var(--d) linear infinite;--d:18s}
+@keyframes sx-spin{to{transform:rotate(360deg)}}
+.sx-trait{padding:4px 9px;border-radius:999px;font-size:12px;font-weight:700;color:var(--text-primary);background:color-mix(in srgb,var(--bg-secondary) 85%,transparent);border:1px solid hsl(var(--h) 70% 60% / .5);animation:sx-pop var(--d) ease-out infinite both;--d:4.5s}
+.sx-t1{left:12%;top:18%}.sx-t2{right:10%;top:30%;animation-delay:.5s}.sx-t3{left:18%;bottom:16%;animation-delay:1s}
+@keyframes sx-pop{0%{opacity:0;transform:scale(.6)}12%,85%{opacity:1;transform:none}100%{opacity:0}}
+.sx-twin{right:16%;bottom:14%;width:26px;height:26px;border-radius:50%;background:hsl(var(--h) 75% 55% / .7);animation:sx-twin var(--d) ease-out infinite;--d:4.5s}
+.sx-twin2{right:auto;left:62%;bottom:auto;top:12%;animation-delay:1.2s}
+@keyframes sx-twin{0%{opacity:0;transform:translate(-40px,-10px) scale(.4)}30%,80%{opacity:.9;transform:none}100%{opacity:0}}
+/* Agents: three tasks tick themselves done under the moon. */
+.sa-moon{right:18px;top:14px;width:26px;height:26px;border-radius:50%;box-shadow:-7px 5px 0 0 hsl(48 95% 70%);transform:rotate(-20deg)}
+.sa-card{left:50%;top:50%;width:min(230px,70%);height:96px;margin:-56px 0 0 calc(min(230px,70%) / -2);border-radius:14px;background:color-mix(in srgb,var(--bg-secondary) 90%,transparent);border:1px solid var(--border-light)}
+.sa-row{left:14px;right:14px;height:16px}.sa-row1{top:14px}.sa-row2{top:40px}.sa-row3{top:66px}
+.sa-row b{left:0;top:0;width:16px;height:16px;border-radius:50%;border:2px solid hsl(var(--h) 70% 60%);background:hsl(var(--h) 75% 50%);animation:sa-tick var(--d) ease-out infinite both;--d:4.8s}
+.sa-row b::after{content:"";position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.sa-row s{left:26px;top:4px;height:8px;width:70%;border-radius:4px;background:var(--border-light)}.sa-row2 s{width:55%}.sa-row3 s{width:62%}
+.sa-row2 b{animation-delay:.9s}.sa-row3 b{animation-delay:1.8s}
+@keyframes sa-tick{0%{background:transparent;transform:scale(.8)}18%,100%{background:hsl(var(--h) 75% 50%);transform:none}}
+.sa-done{left:50%;bottom:12px;transform:translateX(-50%);padding:4px 10px;border-radius:999px;font-size:12px;font-weight:750;white-space:nowrap;color:#fff;background:hsl(150 60% 38%);animation:sa-done var(--d) ease-out infinite both;--d:4.8s}
+@keyframes sa-done{0%,55%{opacity:0;transform:translate(-50%,6px)}65%,100%{opacity:1;transform:translate(-50%,0)}}
+/* Bots: a robot rolls along, its antenna sending, the pad's keys lighting. */
+.sb-floor{left:0;right:0;bottom:30px;height:1px;background:var(--border-light)}
+.sb-bot{left:44%;bottom:31px;width:62px;height:70px;animation:sb-roll var(--d) ease-in-out infinite;--d:5s}
+@keyframes sb-roll{0%,100%{transform:translateX(calc(-46px * var(--ov-move,1)))}50%{transform:translateX(calc(46px * var(--ov-move,1)))}}
+.sb-face{left:6px;top:14px;width:50px;height:38px;border-radius:12px;background:linear-gradient(180deg,hsl(var(--h) 70% 62%),hsl(var(--h) 70% 42%))}
+.sb-face b{top:12px;width:9px;height:9px;border-radius:50%;background:#fff;box-shadow:0 0 8px #fff}.sb-face b:first-child{left:11px}.sb-face b:last-child{right:11px}
+.sb-ant{left:30px;top:0;width:2px;height:14px;background:hsl(var(--h) 60% 65%)}
+.sb-wave{left:23px;top:-8px;width:16px;height:16px;border-radius:50%;border:2px solid hsl(var(--h) 85% 70%);animation:sb-wave var(--d) ease-out infinite;--d:1.6s}
+@keyframes sb-wave{0%{opacity:.9;transform:scale(.4)}100%{opacity:0;transform:scale(2.2)}}
+.sb-wheels{left:8px;top:54px;width:46px;height:14px;border-radius:7px;background:var(--border-light)}
+.sb-pad{left:14px;top:14px;width:54px;height:54px}
+.sb-k{width:16px;height:16px;border-radius:5px;background:var(--border-light);animation:sb-k var(--d) steps(1) infinite;--d:5s}
+.sb-k1{left:19px;top:0}.sb-k2{left:0;top:19px}.sb-k3{left:38px;top:19px}.sb-k4{left:19px;top:38px}
+.sb-k2{animation-name:sb-kl}.sb-k3{animation-name:sb-kr}.sb-k1,.sb-k4{animation:none}
+@keyframes sb-kl{0%,49%{background:hsl(var(--h) 80% 60%)}50%{background:var(--border-light)}}
+@keyframes sb-kr{0%,49%{background:var(--border-light)}50%{background:hsl(var(--h) 80% 60%)}}
+/* Code: an editor typing, then the tests pass. */
+.sc-win{left:16px;right:16px;top:14px;bottom:14px;border-radius:12px;background:color-mix(in srgb,var(--bg-primary) 70%,var(--bg-card));border:1px solid var(--border-light)}
+.sc-dots{left:10px;top:9px;width:8px;height:8px;border-radius:50%;background:#ff5f57;box-shadow:13px 0 0 #febc2e,26px 0 0 #28c840}
+.sc-ln{left:14px;height:8px;border-radius:4px;transform-origin:left;animation:sc-type var(--d) steps(14) infinite both;--d:4.6s;background:hsl(var(--h) 75% 62%)}
+.sc-ln1{top:32px;width:46%}.sc-ln2{top:48px;width:64%;left:30px;background:var(--text-muted);animation-delay:.5s}.sc-ln3{top:64px;width:38%;left:30px;background:hsl(calc(var(--h) + 120) 70% 62%);animation-delay:1s}.sc-ln4{top:80px;width:56%;left:30px;background:var(--text-muted);animation-delay:1.5s}.sc-ln5{top:96px;width:22%;animation-delay:2s}
+@keyframes sc-type{0%{transform:scaleX(0)}25%,100%{transform:scaleX(1)}}
+.sc-caret{left:30px;top:112px;width:2px;height:12px;background:var(--text-primary);animation:shw-blink 1s steps(1) infinite}
+.sc-ok{right:26px;bottom:24px;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:800;color:#fff;background:hsl(145 60% 38%);animation:sa-done var(--d) ease-out infinite both;--d:4.6s}
+/* Community: a paste becomes one link, and people come by. */
+.sm-paste{left:22px;top:20px;width:42%;height:92px;border-radius:12px;background:var(--bg-secondary);border:1px solid var(--border-light)}
+.sm-ln{left:12px;height:7px;border-radius:4px;background:var(--text-muted)}.sm-ln1{top:16px;width:70%}.sm-ln2{top:32px;width:50%;background:hsl(var(--h) 70% 62%)}.sm-ln3{top:48px;width:62%}
+.sm-link{left:28%;top:118px;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:800;color:#fff;background:hsl(var(--h) 70% 48%);animation:sm-fly var(--d) ease-out infinite both;--d:4.4s}
+@keyframes sm-fly{0%{opacity:0;transform:translate(-30px,-30px) scale(.7)}20%,100%{opacity:1;transform:none}}
+.sm-who{width:30px;height:30px;border-radius:50%;border:2px solid var(--bg-card);animation:sx-pop var(--d) ease-out infinite both;--d:4.4s}
+.sm-who1{right:30%;top:34px;background:hsl(20 80% 60%);animation-delay:.8s}.sm-who2{right:20%;top:54px;background:hsl(200 80% 60%);animation-delay:1.2s}.sm-who3{right:10%;top:34px;background:hsl(300 60% 62%);animation-delay:1.6s}
+.sm-heart{right:22%;top:96px;width:12px;height:12px;background:#ff4d6d;transform:rotate(45deg);animation:sm-up var(--d) ease-out infinite both;--d:2.6s}
+.sm-heart::before,.sm-heart::after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;background:#ff4d6d}.sm-heart::before{left:-6px}.sm-heart::after{top:-6px}
+.sm-heart2{right:14%;animation-delay:.8s}.sm-heart3{right:30%;animation-delay:1.6s}
+@keyframes sm-up{0%{opacity:0;transform:translateY(0) rotate(45deg) scale(.6)}30%{opacity:1}100%{opacity:0;transform:translateY(calc(-70px * var(--ov-move,1))) rotate(45deg) scale(1)}}
+/* Compare: three bars race; the best for you gets the chip. */
+.sp-row{left:22px;right:22px;height:22px}.sp-r1{top:26px}.sp-r2{top:60px}.sp-r3{top:94px}
+.sp-row b{left:0;top:2px;width:18px;height:18px;border-radius:6px;font-size:12px;line-height:18px;text-align:center;font-weight:800;color:var(--text-primary);background:var(--border-light)}
+.sp-row s{left:28px;top:4px;height:14px;width:calc(var(--v) - 60px);border-radius:7px;transform-origin:left;background:linear-gradient(90deg,hsl(var(--h) 75% 45%),hsl(var(--h) 85% 62%));animation:sp-grow var(--d) cubic-bezier(.2,.9,.2,1) infinite both;--d:4.4s}
+.sp-r2 s{background:var(--text-muted);animation-delay:.2s}.sp-r3 s{background:var(--border-light);animation-delay:.4s}
+.sp-row em{right:0;top:2px;font-size:13px;font-weight:800;color:var(--text-secondary)}
+@keyframes sp-grow{0%{transform:scaleX(0)}35%,100%{transform:scaleX(1)}}
+.sp-best{right:22px;bottom:12px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:800;color:#fff;background:hsl(var(--h) 70% 45%);animation:sa-done var(--d) ease-out infinite both;--d:4.4s}
+/* Games: a rally in a tab. */
+.sg-net{left:50%;top:12px;bottom:12px;border-left:2px dashed var(--border-light)}
+.sg-pad{width:8px;height:44px;border-radius:4px;background:hsl(var(--h) 80% 62%)}
+.sg-p1{left:22px;top:20px;animation:sg-p1 var(--d) ease-in-out infinite;--d:2.4s}.sg-p2{right:22px;top:20px;animation:sg-p2 var(--d) ease-in-out infinite;--d:2.4s}
+@keyframes sg-p1{0%,100%{transform:translateY(0)}50%{transform:translateY(80px)}}
+@keyframes sg-p2{0%,100%{transform:translateY(80px)}50%{transform:translateY(0)}}
+.sg-ball{left:34px;top:36px;width:12px;height:12px;border-radius:50%;background:#fff;box-shadow:0 0 12px #fff;animation:sg-ball var(--d) linear infinite;--d:2.4s}
+@keyframes sg-ball{0%,100%{transform:translate(0,0)}50%{transform:translate(calc(100cqw - 80px),80px)}}
+.sv-games{container-type:inline-size}
+.sg-score{left:50%;top:10px;transform:translateX(-50%);padding:0 10px;font-size:13px;font-weight:800;color:var(--text-secondary);background:var(--bg-card)}
+/* Live: a stream with chat rolling in, restreamed out. */
+.sl-cam{left:14px;top:14px;width:58%;bottom:14px;border-radius:12px;overflow:hidden;background:linear-gradient(160deg,hsl(var(--h) 60% 34%),hsl(calc(var(--h) + 40) 60% 22%))}
+.sl-who{left:50%;bottom:-16px;width:64px;height:64px;margin-left:-32px;border-radius:50%;background:hsl(var(--h) 30% 80% / .85);box-shadow:0 -46px 0 -18px hsl(var(--h) 30% 80% / .85)}
+.sl-live{left:10px;top:10px;padding:2px 7px;border-radius:6px;font-size:12px;font-weight:800;color:#fff;background:var(--live-red,#e5484d);animation:shw-blink 1.6s ease-in-out infinite}
+.sl-eye{right:10px;top:10px;padding:2px 7px;border-radius:6px;font-size:12px;font-weight:700;color:#fff;background:rgba(0,0,0,.45)}
+.sl-chat{right:14px;width:30%;height:20px;border-radius:8px;background:color-mix(in srgb,var(--bg-secondary) 90%,transparent);border:1px solid var(--border-light);animation:sl-chat var(--d) ease-out infinite both;--d:3.6s}
+.sl-chat1{top:18px}.sl-chat2{top:46px;animation-delay:1.2s}.sl-chat3{top:74px;animation-delay:2.4s}
+@keyframes sl-chat{0%{opacity:0;transform:translateY(12px)}15%,80%{opacity:1;transform:none}100%{opacity:0}}
+.sl-out{right:10px;bottom:12px;width:34%;display:flex!important;flex-wrap:wrap;gap:4px;justify-content:flex-end}
+.sl-out b{position:static!important;padding:2px 6px;border-radius:6px;font-size:12px;font-weight:800;color:#fff;opacity:.35;animation:sl-on var(--d) steps(1) infinite;--d:3.6s}
+.sl-o1{background:#9146ff}.sl-o2{background:#e62117;animation-delay:1.2s!important}.sl-o3{background:#2fa20c;animation-delay:2.4s!important}
+@keyframes sl-on{0%,33%{opacity:1}34%,100%{opacity:.35}}
+/* Video: a player with AI captions and chapters, over a 25 GB drive. */
+.sv-player{left:14px;right:96px;top:14px;bottom:14px;border-radius:12px;overflow:hidden;background:linear-gradient(140deg,hsl(var(--h) 50% 30%),hsl(calc(var(--h) - 30) 55% 18%))}
+.sv-play{left:50%;top:38%;width:0;height:0;margin:-14px 0 0 -9px;border-style:solid;border-width:14px 0 14px 24px;border-color:transparent transparent transparent rgba(255,255,255,.9)}
+.sv-cap{left:12%;right:12%;bottom:30px;height:26px}
+.sv-cap b{left:0;height:8px;border-radius:4px;background:#fff;opacity:.9;transform-origin:left;animation:sc-type var(--d) steps(12) infinite both;--d:3.2s}.sv-cap b:first-child{top:0;width:100%}.sv-cap b:last-child{top:13px;width:64%;animation-delay:.6s}
+.sv-bar{left:10px;right:10px;bottom:12px;height:5px;border-radius:3px;background:rgba(255,255,255,.25)}
+.sv-bar s{left:0;top:0;bottom:0;width:100%;border-radius:3px;background:hsl(var(--h) 90% 62%);transform-origin:left;animation:sv-prog var(--d) linear infinite;--d:6s}
+@keyframes sv-prog{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.sv-ch{top:-2px;width:2px;height:9px;background:#fff}.sv-ch1{left:24%}.sv-ch2{left:52%}.sv-ch3{left:78%}
+.sv-drive{right:14px;top:14px;bottom:14px;width:70px;border-radius:12px;border:1px solid var(--border-light);background:var(--bg-secondary)}
+.sv-drive b{left:0;right:0;bottom:10px;text-align:center;font-size:13px;font-weight:800;color:var(--text-primary)}
+.sv-drive::before{content:"";position:absolute;left:12px;right:12px;bottom:34px;height:64px;border-radius:8px;background:linear-gradient(0deg,hsl(var(--h) 80% 55%) 38%,var(--border-light) 38%)}
+/* Services: blocks snap into an app, and a key turns up. */
+.ss-blk{width:46px;height:46px;border-radius:12px;background:linear-gradient(135deg,hsl(var(--h) 75% 60%),hsl(var(--h) 75% 42%));animation:ss-in var(--d) cubic-bezier(.2,.9,.2,1.2) infinite both;--d:4.4s}
+.ss-blk1{left:calc(50% - 50px);top:26px}.ss-blk2{left:calc(50% + 4px);top:26px;animation-delay:.25s}.ss-blk3{left:calc(50% - 50px);top:80px;animation-delay:.5s}.ss-blk4{left:calc(50% + 4px);top:80px;animation-delay:.75s;background:linear-gradient(135deg,hsl(calc(var(--h) + 60) 70% 60%),hsl(calc(var(--h) + 60) 70% 42%))}
+@keyframes ss-in{0%{opacity:0;transform:translateY(calc(-26px * var(--ov-move,1))) scale(.6)}25%,100%{opacity:1;transform:none}}
+.ss-key{right:16px;bottom:16px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:800;color:var(--text-primary);background:var(--bg-secondary);border:1px solid hsl(var(--h) 70% 60% / .6);animation:sa-done var(--d) ease-out infinite both;--d:4.4s}
+.ss-line{left:calc(50% + 54px);top:76px;width:22%;border-top:2px dashed hsl(var(--h) 70% 60% / .6)}
+/* Exchange: many models, one API, one answer. */
+.se-lines{position:absolute;inset:0;width:100%;height:100%}
+.se-lines path{fill:none;stroke:hsl(var(--h) 70% 62% / .55);stroke-width:2;stroke-dasharray:6 8;animation:se-flow var(--d) linear infinite;--d:1.6s}
+.se-lines .se-out{stroke:hsl(var(--h) 90% 66%);stroke-width:3}
+@keyframes se-flow{to{stroke-dashoffset:-28}}
+.se-m{left:12%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%}
+.se-m1{top:15%;background:hsl(20 85% 60%)}.se-m2{top:32.5%;background:hsl(160 70% 50%)}.se-m3{top:50%;background:hsl(210 85% 62%)}.se-m4{top:67.5%;background:hsl(280 70% 66%)}.se-m5{top:85%;background:hsl(45 90% 58%)}
+.se-hub{left:50%;top:50%;transform:translate(-50%,-50%);padding:6px 11px;border-radius:12px;font-size:13px;font-weight:800;color:#fff;background:linear-gradient(135deg,hsl(var(--h) 75% 55%),hsl(var(--h) 80% 40%));box-shadow:0 0 22px hsl(var(--h) 90% 55% / .55)}
+.se-ans{right:9%;top:50%;width:34px;height:22px;margin-top:-11px;border-radius:9px 9px 9px 2px;background:var(--text-primary);opacity:.85;animation:sl-chat var(--d) ease-out infinite both;--d:2.4s}
+/* The things you can do: on a phone a tidy two-column list of the top six, the rest a press away (it was a sideways
+   row with a third column cut off, the owner, 12-18). Typing in the box above shows every match. */
+@media (max-width:520px){.intents{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-flow:row;grid-template-rows:none;overflow:visible;margin-left:0;margin-right:0;padding:0;-webkit-mask-image:none;mask-image:none}.intents:not(.is-all)>li:nth-child(n+7){display:none}}
+.intents-all{display:none}
+@media (max-width:520px){.intents-all{display:flex;align-items:center;justify-content:center;width:100%;min-height:44px;margin-top:8px;border:1px dashed var(--border-light);border-radius:12px;background:transparent;color:var(--accent-light);font:inherit;font-size:14px;font-weight:700;cursor:pointer}.intents.is-all+.intents-all{display:none}}
 @media (max-width:900px){.hero-words{text-align:center}}
 /* Site belt: the unenhanced and paused versions are native scroll regions. */
 .belt{margin:0 -24px 30px}
@@ -165,11 +342,10 @@ html[data-ov-motion="off"] .belt-app{transition:none;transform:none}
 .intent.dim{opacity:.38}
 .hero-account{margin-top:16px;font-size:13.5px;color:var(--text-secondary)}
 .hero-account a{color:var(--accent-light);font-weight:600;text-decoration:none}html[data-theme-mode="light"] .hero-account a{color:color-mix(in srgb,var(--accent) 62%,var(--text-primary))}.hero-account a:hover{text-decoration:underline}
-.hero-sky{position:sticky;top:72px;padding-top:24px}
+.hero-sky{position:sticky;top:72px;padding-top:24px;min-width:0}
 @media (max-width:900px){.hero-grid{grid-template-columns:minmax(0,1fr);text-align:center}.hero-grid p.sub{margin:14px auto 0}.hero-sky{position:static;padding-top:0}.intent{text-align:left}}
-@media (max-width:900px){.hero{overflow-x:clip}.hero-sky{order:1;margin:-8px auto 4px}.hero-sky .net-num{display:none}}
+@media (max-width:900px){.hero{overflow-x:clip}.hero-sky{order:-1;margin:4px 0 18px}.hero-sky .net-num{display:none}}
 
-@media (max-width:520px){.intents{grid-template-columns:none;grid-auto-flow:column;grid-template-rows:repeat(2,auto);grid-auto-columns:minmax(150px,46%);overflow-x:auto;scroll-snap-type:x proximity;scrollbar-width:none;margin-left:-16px;margin-right:-16px;padding:0 16px 4px;gap:6px}.intents::-webkit-scrollbar{display:none}.intents>li{scroll-snap-align:start}.intent small{display:none}.intent{align-items:center;gap:9px;padding:9px 10px}.intent>i{width:30px;height:30px;font-size:14px}.intent b{font-size:13.5px}.intent-bar button{padding:11px 14px}}
 
 /* Services */
 .services{max-width:1080px;margin:0 auto;padding:24px 24px 80px}
@@ -250,7 +426,6 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
 
     <!-- Hero: the front door (plan T11, D93) — what you came to do, one line to start it -->
     <section class="hero">
-        <!--OV:BELT-->
         <h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>
         <div class="hero-grid">
             <div class="hero-main">
@@ -262,11 +437,13 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
                     <button type="submit">Start</button>
                 </form>
                 <!--OV:INTENTS-->
+                <button type="button" class="intents-all" aria-expanded="false">More things you can do</button>
                 <p class="hero-account" id="hero-guest-ctas">Everything here works without an account. <a href="/login">Sign in</a> or <a href="/login?tab=register">create one</a> to keep your history, themes and VODs.</p>
                 <p class="hero-account" id="hero-account-cta">You are signed in on every OpenVibe site. <a href="/my">Go to My Account</a></p>
             </div>
             <div class="hero-sky"><!--OV:CONSTELLATION--></div>
         </div>
+        <!--OV:BELT-->
     </section>
 
     <main id="main">
@@ -331,6 +508,14 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
     var form = document.querySelector('.intent-bar'), q = document.getElementById('intent-q');
     if (!form || !q) return;
     var items = [].slice.call(document.querySelectorAll('.intent'));
+    // 12-18: on a phone the list shows the top six; the button (or typing) shows them all, so a match is never hidden.
+    var list = document.querySelector('.intents'), more = document.querySelector('.intents-all');
+    if (list && more) {
+        if (items.length <= 6) more.hidden = true;
+        else more.textContent = 'All ' + items.length + ' things you can do';
+        more.addEventListener('click', function () { list.classList.add('is-all'); more.setAttribute('aria-expanded', 'true'); var n = list.children[6]; var a = n && n.querySelector('a'); if (a) a.focus(); });
+        q.addEventListener('input', function () { if (q.value.trim()) list.classList.add('is-all'); });
+    }
     // Filler words never pick an app ("find me a flat" is about the flat, not about "me").
     var FILLER = ' a an and are can could do does for from have how i in is it me my of on or our please should so the their to want what when where which who why will with would you your ';
     function words(v) { return v.toLowerCase().split(/[^a-z0-9]+/).filter(function (w) { return w.length > 1 && FILLER.indexOf(' ' + w + ' ') < 0; }); }

@@ -14,7 +14,10 @@ const render = fs.readFileSync(path.join(__dirname, '..', 'server', 'home', 'ren
 const words = (render.match(/[a-zA-Z0-9_.> -]{0,60}\{[^}]*font-size:(?:[0-9]|1[01])(?:\.\d+)?px/g) || []).filter((r) => !/ i\{/.test(r));
 assert.deepStrictEqual(words, [], `the renderer's words are 12 px or more: ${words.join(' | ')}`);
 // 12-18: the orbit is gone; its places to tap are the hero's tiles now, every one at least 44 px (UI note #691's floor):
-// the belt's tiles are 48 px and the panel's are 64 px, 52 px on a phone.
+// the belt's tiles are 48 px and the showcase's 56 px (12-18 23:4x, it replaced the panel of 64 px tiles).
 assert.ok(/tileOf\(site, 48\)\}<\/a>`/.test(render), 'the belt tiles are 48 px');
-assert.ok(/tileOf\(site, 64\)/.test(render) && /\.ap-ti \.ov-appicon,\.ap-more\{width:52px!important;height:52px!important\}/.test(html), 'the panel tiles are 64 px, 52 px on a phone');
+const showcase = fs.readFileSync(path.join(__dirname, '..', 'server', 'home', 'showcase.js'), 'utf8');
+assert.ok(/tileOf\(s\.site, 56\)/.test(showcase), 'the showcase tiles are 56 px');
+const scenes = (showcase.match(/font-size:\s*(?:[0-9]|1[01])(?:\.\d+)?px/g) || []);
+assert.deepStrictEqual(scenes, [], 'the showcase writes no size of its own under 12 px');
 console.log('home-12px-floor: every word on the home is at least 12 px');
