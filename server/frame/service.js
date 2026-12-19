@@ -1426,17 +1426,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     router.get('/run-options', async (req, res) => {
         res.set({ 'Content-Type': 'application/json; charset=utf-8', Vary: 'Authorization, Origin' });
         const auth = /^Bearer [A-Za-z0-9._~+/=-]{20,4096}$/.test(String(req.headers.authorization || '')) ? String(req.headers.authorization) : '';
-        let subject = null, official = false;
-        if (auth) {
-            const user = await personOf(req).catch(() => null);
-            subject = user && (user.subject_id || user.subject || null);
-            // OpenVibe's own account lends the official nodes (12-18): the pinned owner, or without a pin the admin named
-            // OWNER_USERNAME (production pins none today).
-            const og = require('../auth/owner-guard');
-            official = !!user && (og.isOwnerSubject(user) || (!og.ownerSubject() && user.role === 'admin'
-                && String(user.username || '').toLowerCase() === String(process.env.OWNER_USERNAME || 'alex').toLowerCase()));
-        }
-        const got = await runOptions.get({ auth, subject, official });
+        let subject = null;
+        if (auth) { const user = await personOf(req).catch(() => null); subject = user && (user.subject_id || user.subject || null); }
+        const got = await runOptions.get({ auth, subject });
         res.set('Cache-Control', got.cache ? 'public, max-age=60' : 'private, no-store');
         res.send(JSON.stringify(got.body));
     });
