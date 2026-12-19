@@ -213,6 +213,11 @@ async function networkPart(db, userId) {
             ...r, doc: typeof r.doc === 'string' ? (() => { try { return JSON.parse(r.doc); } catch { return r.doc; } })() : r.doc, active: !!r.active,
         })) : []);
     await byUser('history.json', 'user_history');
+    // P1 raw requests collected under this account; omit cross-request pseudonyms from the personal ZIP.
+    if (await tableExists(db, 'analytics_p1_events')) {
+        const raw = await require('../analytics/p1-store').exportFor(db, u.id, ROW_LIMIT);
+        add('analytics-requests.json', raw.rows, raw.truncated);
+    }
     // The Dock's state (the Dock plan 2026-10-30, K-D1): the little floating surface every OpenVibe site draws.
     add('dock.json', await tableExists(db, 'dock_states')
         ? await db.prepare('SELECT subject, state, updated_at FROM dock_states WHERE subject = ?').all(u.subject_id) : []);
@@ -442,6 +447,7 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
         // Notifications this person sent others stay, without their name or picture.
         if (await tableExists(db, 'notifications')) await db.prepare(`UPDATE notifications SET sender_id = NULL, sender_name = 'Deleted account', sender_avatar = NULL WHERE sender_id IN ${inU}`).run(...userIds);
         if (await tableExists(db, 'analytics_events')) await db.prepare(`UPDATE analytics_events SET user_id = NULL WHERE user_id IN ${inU}`).run(...userIds);
+        await del('analytics_p1_events', `account IN ${inS}`, subjects);
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
         await del('person_presence', `subject_id IN ${inS}`, subjects, 'presence');
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
