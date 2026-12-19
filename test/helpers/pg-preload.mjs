@@ -36,12 +36,13 @@ globalThis.__ovNetworkTestDb = t.db;
 globalThis.__ovNetworkTestDbClose = t.close;
 // Owner-only DDL (a CREATE TRIGGER, say) for tests that must fail a write at the database, not in a mock: on the
 // containers the runtime role may not create in the schema, so this runs on the owner connection. PGlite has one role.
-globalThis.__ovNetworkDdl = async (sql) => {
-    if (!t.directUrl) return t.db.exec(sql);
+globalThis.__ovNetworkAsOwner = async (f) => {
+    if (!t.directUrl) return f(t.db);
     const { createDb } = require('openvibe-sdk/db');
     const owner = createDb({ url: t.directUrl, service: 'network-test-owner', max: 1 });
-    try { return await owner.exec(sql); } finally { await owner.close(); }
+    try { return await f(owner); } finally { await owner.close(); }
 };
+globalThis.__ovNetworkDdl = (sql) => globalThis.__ovNetworkAsOwner((owner) => owner.exec(sql));
 // The migration runner, on the same owner connection (a test that re-applies the migrations to prove them idempotent).
 globalThis.__ovNetworkMigrate = async (opts) => {
     if (!t.directUrl) return t.db.migrate(opts);
