@@ -15,6 +15,7 @@ const sdk = require('openvibe-sdk/db');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-boot-fallback-test-'));
 const marker = 'test-schema';
+const STUCK_BOOT_MS = 40;
 const original = { spawn: childProcess.spawn, createDb: sdk.createDb, fetch: global.fetch, timeout: global.setTimeout, createServer: net.createServer, performance: global.performance };
 const saved = Object.fromEntries(['TMPDIR', 'TEMP', 'TMP', 'OV_TEST_TEMPLATE'].map(key => [key, process.env[key]]));
 Object.assign(process.env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp, OV_TEST_TEMPLATE: '1' });
@@ -104,6 +105,7 @@ childProcess.spawn = (_exe, args, { cwd, env, stdio }) => {
         }, first ? 60 : 1);
         return true;
     };
+    if (first && scenario.mode === 'stuck') scenario.elapsedOffset = STUCK_BOOT_MS;
     return proc;
 };
 global.fetch = async url => {
@@ -177,14 +179,20 @@ function newScenario(mode, ports = [24301, 24302], noTemplate = false) {
     assert.equal(closedTemplates, 1, 'subsequent fixtures reused the closed template');
 
     newScenario('stuck');
-    // Accelerate only the bounded shutdown wait so this negative control is fast.
+    // Hold the startup clock through template lookup and port selection. The spawn
+    // fixture spends this budget only once the child exists and can refuse to close.
+    global.performance = { now: () => scenario.elapsedOffset };
     global.setTimeout = (fn, ms, ...args) => original.timeout(fn, ms === 3000 ? 20 : ms, ...args);
-    await assert.rejects(bootServer({ child: true, timeoutMs: 40 }), e => e.code === 'OV_TEST_CHILD_NOT_CLOSED');
+    try {
+        await assert.rejects(bootServer({ child: true, timeoutMs: STUCK_BOOT_MS }), e => e.code === 'OV_TEST_CHILD_NOT_CLOSED');
+    } finally {
+        global.performance = original.performance;
+        global.setTimeout = original.timeout;
+    }
     assert.deepEqual(scenario.signals, ['SIGKILL']);
     assert.equal(scenario.spawns, 1, 'a child that does not close cannot be followed by another');
     assert.equal(fs.existsSync(path.join(scenario.data, marker)), true, 'unclosed child retains its directory');
     assert.equal(fs.existsSync(scenario.preload), true, 'unclosed child retains its preload too');
-    global.setTimeout = original.timeout;
 
     newScenario('external');
     scenario.external = path.join(tmp, 'caller-owned-db');
