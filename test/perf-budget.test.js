@@ -49,7 +49,9 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
             exitInfo = null;
             stderr = '';
             child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
-                env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, `pglite-${attempt}`), NODE_ENV: 'test' },
+                // Dead sibling URLs (helpers/boot-server.js): boot retries to unreachable services only
+                // slow the startup poll; this test measures page sizes, not boot retries.
+                env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, `pglite-${attempt}`), NODE_ENV: 'test', OV_NETWORK_INTERNAL_URL: 'http://127.0.0.1:9', OV_LIVE_INTERNAL_URL: 'http://127.0.0.1:9', OV_TOOLS_INTERNAL_URL: 'http://127.0.0.1:9', OV_GAMES_INTERNAL_URL: 'http://127.0.0.1:9', OV_MEDIA_INTERNAL_URL: 'http://127.0.0.1:9', OV_CHAT_INTERNAL_URL: 'http://127.0.0.1:9', OV_AI_INTERNAL_URL: 'http://127.0.0.1:9', OV_MAIL_INTERNAL_URL: 'http://127.0.0.1:9' },
                 stdio: ['ignore', 'ignore', 'pipe'],
             });
             child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });

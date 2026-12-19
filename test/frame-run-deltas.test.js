@@ -15,7 +15,7 @@ const sendJson = (res, status, body) => { res.statusCode = status; res.setHeader
 (async () => {
     const followed = [];
     let answered = false;
-    const run = () => ({ id: 'tsk_ACTOR1', owner: { type: 'user', id: 'usr_1' }, agent: { id: 'actor', name: 'Actor', product: 'actor' }, kind: 'chat', status: answered ? 'waiting' : 'running',
+    const run = () => ({ id: 'tsk_ACTOR1', owner: { type: 'user', id: 'usr_1' }, agent: { id: 'actor', name: 'Actor', product: 'actor' }, kind: 'chat', status: answered ? 'done' : 'running',
         waiting: answered ? { for: 'message' } : null, created_at: '2026-11-18T04:00:00Z', updated_at: '2026-11-18T04:00:05Z', url: `https://openvibe.actor/chat/${TURN}`, title: 'Plan my week' });
     const actor = await listen((req, res) => {
         const u = new URL(req.url, 'http://x');
