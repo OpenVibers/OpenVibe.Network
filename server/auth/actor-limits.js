@@ -58,8 +58,13 @@ function createNetworkActorLimits({ env = process.env, publicKey, issuer, regist
             return d.sub != null || d.id != null ? `user:${d.sub != null ? d.sub : d.id}` : null;
         } catch { return null; }
     }
+    // Raising the generic limits (ops relief, or a test world that must exercise every write
+    // route without the limiter short-circuiting it) scales the named sensitive limits up
+    // proportionally — never down: unset or lower generic values leave the table untouched.
+    const genericMinute = num(env.NETWORK_LIMITS_MINUTE, 120), genericHour = num(env.NETWORK_LIMITS_HOUR, 3000);
+    const scaleMin = Math.max(1, genericMinute / 120), scaleHour = Math.max(1, genericHour / 3000);
     const limits = createActorLimiter({
-        limits: { minute: num(env.NETWORK_LIMITS_MINUTE, 120), hour: num(env.NETWORK_LIMITS_HOUR, 3000) },
+        limits: { minute: genericMinute, hour: genericHour },
         actor,
         ...(now ? { now } : {}),
         ...(store ? { store } : {}),
@@ -69,7 +74,7 @@ function createNetworkActorLimits({ env = process.env, publicKey, issuer, regist
         },
     });
     const write = limits('network.api.write');
-    const named = ROUTES.map(([name, method, pathRe, own]) => ({ method, pathRe, mw: limits(name, own) }));
+    const named = ROUTES.map(([name, method, pathRe, own]) => ({ method, pathRe, mw: limits(name, { minute: Math.round(own.minute * scaleMin), hour: Math.round(own.hour * scaleHour) }) }));
     const WRITE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
     function middleware(req, res, next) {
         if (!WRITE.has(req.method)) return next();
