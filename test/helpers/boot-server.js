@@ -12,6 +12,7 @@ const os = require('os');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
+const { performance } = require('node:perf_hooks');
 const { routeDumpEnv } = require('../security-crawl');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -34,6 +35,8 @@ const crypto = require('crypto');
 //    file (the builder recipe), so any schema/code/dependency change rebuilds.
 //  - A cached boot that fails retries once from a fresh dir.
 // OV_TEST_TEMPLATE=0 turns the whole thing off; any template failure falls back.
+const CHILD_TEMPLATE_WAIT_MS = 60000;
+
 function templateKey() {
     const h = crypto.createHash('sha256');
     try { h.update(fs.readFileSync(path.join(ROOT, 'package-lock.json'))); } catch { /* no lockfile */ }
@@ -51,7 +54,7 @@ function templateKey() {
     walk(path.join(ROOT, 'server'));
     return h.digest('hex').slice(0, 16);
 }
-async function ensureChildTemplate(buildChild) {
+async function ensureChildTemplate(buildChild, limit = Infinity) {
     if (/^(0|false|off|no)$/i.test(String(process.env.OV_TEST_TEMPLATE || '').trim())) return null;
     try {
         const root = path.join(os.tmpdir(), `ov-net-child-template-${templateKey()}`);
@@ -71,27 +74,35 @@ async function ensureChildTemplate(buildChild) {
         // openvibe-sdk's test-DB snapshot wait (60 s): a schema build is ~9-14 s unloaded and
         // longer than 8 s with test files in parallel, so a short poll only made every waiter
         // rebuild the same migrations concurrently.
-        const deadline = Date.now() + 60000;   // one budget for the whole election, re-election included
+        const deadline = Math.min(limit, performance.now() + CHILD_TEMPLATE_WAIT_MS);
         for (let round = 0; round < 2 && !elected; round++) {
             try { fs.writeFileSync(lock, token, { flag: 'wx' }); elected = true; }
             catch (e) { if (e.code !== 'EEXIST') throw e; }
             if (elected) break;
-            while (Date.now() < deadline && !published()) {
+            while (performance.now() < deadline && !published()) {
                 let holderPid = 0;
                 try { holderPid = parseInt(fs.readFileSync(lock, 'utf8'), 10) || 0; }
                 catch { break; }   // lock released: the builder failed (or just published) -- re-elect now, do not idle
                 if (holderPid && holderPid !== process.pid) {
                     try { process.kill(holderPid, 0); } catch { break; }
                 }
-                await new Promise(r => setTimeout(r, 100));
+                const left = deadline - performance.now();
+                if (left > 0) await new Promise(r => setTimeout(r, Math.min(100, Math.ceil(left))));
             }
             if (published()) return dataDir;
         }
         const tmpRoot = `${root}.build.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
         try {
+            if (performance.now() >= limit) return null;
             const tmpData = path.join(tmpRoot, 'pglite');
             fs.mkdirSync(tmpData, { recursive: true });
             await buildChild(tmpData);
+            // A timed-out caller can boot fresh, but never remove this builder's open DB or
+            // release its lock on its behalf. This function cleans its own temp dir on settlement.
+            if (performance.now() >= limit) {
+                fs.rmSync(tmpRoot, { recursive: true, force: true });
+                return null;
+            }
             fs.writeFileSync(path.join(tmpRoot, 'ready'), '1');
             try { fs.renameSync(tmpRoot, root); return dataDir; }
             catch {
@@ -114,6 +125,18 @@ async function buildChildTemplate(dataDir) {
     const db = createDb({ pglite: dataDir, service: 'network-test-template' });
     try { await db.migrate({ dir: path.join(ROOT, 'migrations') }); }
     finally { await db.close(); }
+}
+
+// The migration itself may finish after this caller stops waiting. Its own
+// cleanup above is still responsible for its lock and files.
+async function childTemplateBefore(deadline) {
+    const left = deadline - performance.now();
+    if (left <= 0) return null;
+    let timer;
+    try {
+        const expired = new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.ceil(left)); });
+        return await Promise.race([expired, ensureChildTemplate(buildChildTemplate, deadline)]);
+    } finally { clearTimeout(timer); }
 }
 
 /**
@@ -193,6 +216,8 @@ function childLifetime(proc) {
 }
 
 async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
+    if (child && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw new RangeError('child timeoutMs must be positive and finite');
+    const started = child ? performance.now() : 0;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-boot-'));
     const port = await freePort();
     const dump = routeDumpEnv(dir);
@@ -208,7 +233,14 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
     };
 
     if (child) {
-        const bootOnce = async () => {
+        // Share the first readiness window with template work. Reserve one full fresh window
+        // and a close fence between attempts. Each failed child still gets its final close fence,
+        // so default async startup + cleanup is at most two 60 s windows and two 3 s fences.
+        const cachedDeadline = started + timeoutMs;
+        const freshLimit = cachedDeadline + CHILD_CLOSE_WAIT_MS + timeoutMs;
+        const timeoutError = (out) => new Error('server did not answer within ' + timeoutMs + ' ms:\n' + out);
+        const bootOnce = async (deadline) => {
+            if (performance.now() >= deadline) throw timeoutError('');
             const childEnv = { PATH: process.env.PATH, HOME: dir, ...baseEnv, ...dump, ...env };
             const proc = spawn(process.execPath, ['-r', dump.NODE_OPTIONS.replace('--require ', ''), path.join(ROOT, 'server', 'index.js')], { cwd: dir, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
             let out = '';
@@ -216,18 +248,18 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
             proc.stderr.on('data', (d) => { out += d; });
             const lifetime = childLifetime(proc);
             const base = `http://127.0.0.1:${port}`;
-            const deadline = Date.now() + timeoutMs;
             try {
                 for (;;) {
                     const problem = lifetime.problem();
                     if (problem) throw new Error(`server exited early (${problem}):\n${out}`);
-                    const remaining = deadline - Date.now();
-                    if (remaining <= 0) throw new Error(`server did not answer within ${timeoutMs} ms:\n${out}`);
+                    const remaining = deadline - performance.now();
+                    if (remaining <= 0) throw timeoutError(out);
                     try {
-                        const r = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(Math.min(remaining, 1000)) });
-                        if (r.ok && !lifetime.problem()) break;
+                        const r = await fetch(base + '/api/health', { signal: AbortSignal.timeout(Math.min(Math.ceil(remaining), 1000)) });
+                        if (r.ok && !lifetime.problem() && performance.now() < deadline) break;
                     } catch { /* not listening yet */ }
-                    await new Promise(r => setTimeout(r, Math.min(remaining, 100)));
+                    const left = deadline - performance.now();
+                    if (left > 0) await new Promise(r => setTimeout(r, Math.min(Math.ceil(left), 100)));
                 }
             } catch (error) {
                 // Sending SIGKILL is not an exit fence. Keep the directory and port
@@ -248,18 +280,19 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
         };
         // Only prepare and remove the PGlite directory owned by this helper.
         const ownsDb = !env.PGLITE_DIR && !env.DATABASE_URL;
-        const tmpl = ownsDb ? await ensureChildTemplate(buildChildTemplate) : null;
-        if (tmpl) {
+        const templateDeadline = Math.min(cachedDeadline, started + CHILD_TEMPLATE_WAIT_MS);
+        const tmpl = ownsDb ? await childTemplateBefore(templateDeadline) : null;
+        if (tmpl && performance.now() < cachedDeadline) {
             try {
                 fs.cpSync(tmpl, baseEnv.PGLITE_DIR, { recursive: true });
-                return await bootOnce();
+                return await bootOnce(cachedDeadline);
             } catch (error) {
                 if (error.code === CHILD_NOT_CLOSED) throw error;
                 // A failed copy or a closed failed child cannot still write here.
                 fs.rmSync(baseEnv.PGLITE_DIR, { recursive: true, force: true });
             }
         }
-        return bootOnce();
+        return bootOnce(Math.min(freshLimit, performance.now() + timeoutMs));
     }
 
     // In-process: the route-dump + no-egress preload, then env, then the server module.
