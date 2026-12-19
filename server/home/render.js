@@ -476,7 +476,7 @@ html[data-ov-motion="off"] .home-fade-body,html[data-ov-motion="off"] .home-fade
 .pop-t small{font-size:12.5px;line-height:1.35;color:var(--text-secondary,#a8b3c4)}
 /* 12-18 (the owner: the numbers "look weird or lesser"): one quiet pill, rising or not */
 .pop-n{display:inline-flex;align-items:center;gap:4px;justify-self:end;padding:3px 9px;border-radius:999px;font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--text-secondary,#a8b3c4);background:color-mix(in srgb,var(--text-primary,#e6edf7) 7%,transparent);white-space:nowrap}
-.pop-n small{font-size:11.5px;font-weight:600;color:var(--text-muted,#7d8aa0)}
+.pop-n small{font-size:12px;font-weight:600;color:var(--text-muted,#7d8aa0)}
 .pop-n.is-up{display:inline-flex;align-items:center;gap:4px;color:var(--success-text,var(--success,#22c55e));background:color-mix(in srgb,var(--success,#22c55e) 13%,transparent)}
 .pop-n.is-up i{font-size:12px}
 @media (min-width:861px){
