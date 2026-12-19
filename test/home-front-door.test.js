@@ -313,10 +313,17 @@ assert.ok(/<b>1,234<\/b><span>accounts/.test(html) && /<b>37<\/b><span>services 
         const tiles = [...page.matchAll(/<span class="ov-icon"([^>]*)><svg viewBox="0 0 48 48"><use href="#ovi-([a-z0-9-]+)"/g)];
         assert.ok(tiles.length > 20, `tiles drawn: ${tiles.length}`);
         assert.ok(tiles.every(([, attrs, name]) => attrs.includes(`data-icon="${name}"`) && attrs.includes(`data-ovi="${name}"`)), 'every tile names its own icon');
-        // 12-18 ("make fade out nicely instead"): the other neighbourhoods fade out under the first two, one press opens them.
-        assert.ok(!/Every other neighbourhood/.test(page), 'no fold');
-        assert.match(page, /<div class="home-fade home-fold-sites"><input type="checkbox" id="home-fade-sites" class="home-fade-cb"><div class="home-fade-body">/);
-        assert.match(page, /<label for="home-fade-sites" class="home-fade-btn"><span class="hf-more">Show all \d+ neighbourhoods<\/span>/);
+        const { document } = parseHTML(page);
+        const directory = document.querySelector('#network .home-fade');
+        const disclosure = directory.querySelector('details.home-fade-disclosure');
+        assert.equal(disclosure.hasAttribute('open'), false);
+        assert.match(disclosure.querySelector('summary').textContent, /Show all \d+ neighbourhoods/);
+        assert.ok(disclosure.querySelectorAll('.home-fade-body a[href]').length > 10, 'the real directory stays in the disclosure');
+        const preview = directory.querySelector('.home-fade-preview');
+        assert.equal(preview.getAttribute('aria-hidden'), 'true');
+        assert.equal(preview.hasAttribute('inert'), true);
+        assert.ok(preview.querySelector('li svg use'), 'the fade previews real sites');
+        assert.equal(preview.querySelector('a, button, input, [tabindex]'), null, 'the fade has no interactive elements');
     }
     console.log('home front door: all checks passed');
 })().catch((err) => { console.error(err); process.exitCode = 1; });

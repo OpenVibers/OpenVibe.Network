@@ -417,20 +417,24 @@ const CSS = `
 section.hero{padding-bottom:14px}
 .hero-sky .app-panel{margin-bottom:0}
 .sc-sec.now{margin-top:6px;padding-top:12px}
-/* 12-18 (the owner: "make fade out nicely instead"): the other neighbourhoods show under the first two, fading out, and
-   one press shows them all (a checkbox: no script; every link is in the page for readers and crawlers) */
-.home-fade{position:relative;margin:4px 0 0}
-.home-fade-cb{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
-.home-fade-body{max-height:320px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 25%,transparent 94%);mask-image:linear-gradient(#000 25%,transparent 94%);transition:max-height .6s cubic-bezier(.2,.7,.2,1)}
-.home-fade-cb:checked~.home-fade-body{max-height:9000px;-webkit-mask-image:none;mask-image:none}
-.home-fade-btn{position:relative;display:flex;align-items:center;justify-content:center;gap:8px;width:fit-content;min-height:44px;margin:-34px auto 0;padding:0 18px;border-radius:999px;border:1px solid var(--border-light,rgba(255,255,255,.14));background:var(--bg-secondary,#111826);color:var(--text-primary,#e6edf7);font-weight:700;font-size:14px;cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,.28)}
+/* The visual peek has no links; the real directory is a native disclosure, including without JS. */
+.home-fade{display:flex;flex-direction:column;margin-top:4px}
+.home-fade-preview{order:-1;max-height:320px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 25%,transparent 94%);mask-image:linear-gradient(#000 25%,transparent 94%)}
+.home-fade-preview li{display:flex;align-items:center;justify-content:center;gap:6px;min-width:0;padding:8px 4px;text-align:center}
+.home-fade-preview svg{width:36px;height:36px;flex:none}
+.home-fade-preview b{min-width:0;overflow-wrap:anywhere}
+@media (max-width:599px){.home-fade-preview li{flex-direction:column}}
+.home-fade-disclosure[open]+.home-fade-preview{display:none}
+.home-fade-btn{position:relative;list-style:none;display:flex;align-items:center;justify-content:center;gap:8px;width:fit-content;min-height:44px;margin:-34px auto 0;padding:0 18px;border-radius:999px;border:1px solid var(--border-light,rgba(255,255,255,.14));background:var(--bg-secondary,#111826);color:var(--text-primary,#e6edf7);font-weight:700;font-size:14px;cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,.28)}
+.home-fade-btn::-webkit-details-marker{display:none}
 .home-fade-btn::after{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-2px) rotate(45deg);transition:transform .25s ease}
-.home-fade-cb:checked~.home-fade-btn{margin-top:12px}
-.home-fade-cb:checked~.home-fade-btn::after{transform:translateY(2px) rotate(-135deg)}
-.home-fade-cb:focus-visible~.home-fade-btn{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
-.home-fade .hf-less,.home-fade-cb:checked~.home-fade-btn .hf-more{display:none}
-.home-fade-cb:checked~.home-fade-btn .hf-less{display:inline}
-html[data-ov-motion="off"] .home-fade-body,html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
+.home-fade-disclosure[open] .home-fade-btn{margin:12px auto 16px}
+.home-fade-disclosure[open] .home-fade-btn::after{transform:translateY(2px) rotate(-135deg)}
+.home-fade-btn:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
+.home-fade .hf-less,.home-fade-disclosure[open] .hf-more{display:none}
+.home-fade-disclosure[open] .hf-less{display:inline}
+html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
+@media (prefers-reduced-motion:reduce){.home-fade-btn::after{transition:none}}
 .now-lede{margin-top:4px}
 .now-head{align-items:center;margin-bottom:10px}
 .now-h{display:flex;align-items:center;gap:8px;min-width:0;margin:0;font-size:16px;font-weight:800;letter-spacing:-.01em;text-transform:none;color:var(--text-primary,#e6edf7)}
@@ -559,12 +563,16 @@ function body(catalog, act) {
         lede: 'Stream, chat, build, share, play, write and store. Everything is open to visitors; signing in once carries your name, theme and notifications to all of it.',
         groups, more: { href: '/sites', label: `All ${SITE_COUNT} sites, grouped by what you came to do` },
     });
-    // The first two neighbourhoods show; the rest fade out under them until pressed (12-18; a phone saw 48 tiles in eight groups).
+    // Keep the faded teaser decorative. Only the first two groups and an opened disclosure contain site links.
     const foldSites = (html) => {
         const heads = [...html.matchAll(/<h3 class="sc-apps-group">/g)].map((m) => m.index);
         const end = html.indexOf('<p class="sc-apps-more">');
         if (heads.length < 3 || end < heads[2]) return html;
-        return `${html.slice(0, heads[2])}<div class="home-fade home-fold-sites"><input type="checkbox" id="home-fade-sites" class="home-fade-cb"><div class="home-fade-body">${html.slice(heads[2], end)}</div><label for="home-fade-sites" class="home-fade-btn"><span class="hf-more">Show all ${heads.length} neighbourhoods</span><span class="hf-less">Show less</span></label></div>${html.slice(end)}`;
+        const peek = groups.slice(2, 3).map((g) => {
+            const tiles = g.items.slice(0, 4).map((it) => `<li><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(it.icon.slice(3)))}"/></svg><b>${esc(it.name)}</b></li>`).join('');
+            return `<div class="sc-apps-group">${esc(g.name)}</div><ul class="sc-apps sc-apps--c4">${tiles}</ul>`;
+        }).join('');
+        return `${html.slice(0, heads[2])}<div class="home-fade home-fold-sites"><details class="home-fade-disclosure"><summary class="home-fade-btn"><span class="hf-more">Show all ${heads.length} neighbourhoods</span><span class="hf-less">Show less</span></summary><div class="home-fade-body">${html.slice(heads[2], end)}</div></details><div class="home-fade-preview" aria-hidden="true" inert>${peek}</div></div>${html.slice(end)}`;
     };
     const families = inside(showcase.features({
         id: 'tools-families', title: catalog.tools.length ? `${catalog.tools.length} tools that just open` : 'Tools that just open',
