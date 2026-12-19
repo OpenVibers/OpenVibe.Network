@@ -195,10 +195,7 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
                     unclosed.code = CHILD_NOT_CLOSED;
                     throw unclosed;
                 }
-                // The child has closed: remove this boot's own scratch dir (its PGlite data)
-                // instead of leaving it in the temp dir. The not-closed path above keeps the
-                // directory untouched. Best-effort: the boot error below is the real result.
-                try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* */ }
+                // The attempt is over, but the templated path can still reuse its cwd and preload.
                 throw error;
             }
             return {
@@ -221,17 +218,26 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
             try { await db.migrate({ dir: path.join(ROOT, 'migrations') }); }
             finally { await db.close(); }
         }) : null;
-        if (tmpl) {
-            try {
-                fs.cpSync(tmpl, baseEnv.PGLITE_DIR, { recursive: true });
-                return await bootOnce();
-            } catch (error) {
-                if (error.code === CHILD_NOT_CLOSED) throw error;
-                // A failed copy or a closed failed child cannot still write here.
-                fs.rmSync(baseEnv.PGLITE_DIR, { recursive: true, force: true });
+        try {
+            if (tmpl) {
+                try {
+                    fs.cpSync(tmpl, baseEnv.PGLITE_DIR, { recursive: true });
+                    return await bootOnce();
+                } catch (error) {
+                    if (error.code === CHILD_NOT_CLOSED) throw error;
+                    // A failed copy or a closed failed child cannot still write here.
+                    // Clear only our partial data; the fallback shares the cwd and preload.
+                    fs.rmSync(baseEnv.PGLITE_DIR, { recursive: true, force: true });
+                }
             }
+            return await bootOnce();
+        } catch (error) {
+            // Only a terminal failure may remove scratch, and only with no child still using it.
+            if (error.code !== CHILD_NOT_CLOSED) {
+                try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* keep the boot error */ }
+            }
+            throw error;
         }
-        return bootOnce();
     }
 
     // In-process: the route-dump + no-egress preload, then env, then the server module.

@@ -319,10 +319,11 @@ function cookieOf(cookies, name) {
             while (next < 40) {
                 next++;
                 try { guesses.push((await api('POST', '/auth/qr/scan', { body: { id: '01J00000000000000000000000', secret: 'd'.repeat(32) } })).status); }
-                catch { guesses.push(0); }   // transport failure: counted, never mistaken for a 429
+                catch { guesses.push(0); }   // still drain every request before checking transport failures
             }
         }));
     }
+    assert.ok(!guesses.includes(0), 'every limiter request must receive an HTTP response');
     assert.ok(guesses.includes(429), 'repeated 404s from one address hit the auth limiter');
 
     await srv.stop();

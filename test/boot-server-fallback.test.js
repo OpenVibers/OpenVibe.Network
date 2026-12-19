@@ -24,15 +24,25 @@ sdk.createDb = ({ pglite }) => ({
 });
 
 let scenario;
-childProcess.spawn = (_exe, _args, { env }) => {
+childProcess.spawn = (_exe, args, { cwd, env }) => {
     const first = scenario.spawns++ === 0;
+    const preload = args[1];
+    assert.equal(args[0], '-r');
+    assert.ok(fs.statSync(cwd).isDirectory(), 'each spawn starts in the helper scratch directory');
+    assert.ok(fs.statSync(preload).isFile(), 'each spawn has a real preload file');
+    assert.equal(path.dirname(preload), cwd);
     const proc = new EventEmitter();
     proc.stdout = new PassThrough();
     proc.stderr = new PassThrough();
     if (first) {
+        scenario.cwd = cwd;
+        scenario.preload = preload;
         scenario.data = env.PGLITE_DIR;
         if (scenario.mode === 'external') {
             assert.equal(scenario.data, scenario.external);
+            assert.equal(fs.existsSync(path.join(scenario.data, marker)), false);
+        } else if (scenario.mode === 'pg') {
+            assert.equal(env.DATABASE_URL, scenario.external);
             assert.equal(fs.existsSync(path.join(scenario.data, marker)), false);
         } else assert.equal(fs.existsSync(path.join(scenario.data, marker)), true);
         if (scenario.mode === 'spawn-error') process.nextTick(() => {
@@ -44,6 +54,8 @@ childProcess.spawn = (_exe, _args, { env }) => {
         });
     } else {
         assert.equal(scenario.firstClosed, true, 'do not spawn retry before prior close');
+        assert.equal(cwd, scenario.cwd, 'fallback uses the same scratch directory');
+        assert.equal(preload, scenario.preload, 'fallback uses the same preload');
         assert.equal(env.PGLITE_DIR, scenario.data);
         assert.equal(fs.existsSync(path.join(scenario.data, marker)), false, 'retry starts from a clean owned directory');
     }
@@ -54,7 +66,7 @@ childProcess.spawn = (_exe, _args, { env }) => {
         process.nextTick(() => proc.emit('exit', null, signal));
         original.timeout(() => {
             if (first) {
-                if (scenario.mode !== 'external') {
+                if (scenario.mode !== 'external' && scenario.mode !== 'pg') {
                     try {
                         assert.equal(fs.existsSync(path.join(scenario.data, marker)), true, 'do not remove the live child directory');
                     } catch (error) { scenario.cleanupError = error; }
@@ -67,7 +79,7 @@ childProcess.spawn = (_exe, _args, { env }) => {
     };
     return proc;
 };
-global.fetch = async () => ({ ok: scenario.spawns > 1 });
+global.fetch = async () => ({ ok: scenario.spawns > 1 && scenario.mode !== 'terminal' });
 const { bootServer } = require('./helpers/boot-server');
 
 function newScenario(mode) { scenario = { mode, spawns: 0, signals: [], firstClosed: false }; }
@@ -77,10 +89,15 @@ function newScenario(mode) { scenario = { mode, spawns: 0, signals: [], firstClo
         newScenario(mode);
         const child = await bootServer({ child: true, timeoutMs: 40 });
         await child.stop();
+        assert.equal(fs.existsSync(scenario.cwd), false, 'a successful stop cleans its scratch');
         assert.ifError(scenario.cleanupError);
         assert.equal(scenario.spawns, 2, 'one cached attempt, one fresh retry');
         assert.equal(scenario.signals.at(-1), 'SIGTERM', 'normal stop remains graceful');
     }
+    newScenario('terminal');
+    await assert.rejects(bootServer({ child: true, timeoutMs: 40 }), /did not answer/);
+    assert.equal(scenario.spawns, 2, 'a terminal fallback failure is not retried again');
+    assert.equal(fs.existsSync(scenario.cwd), false, 'only a terminal failure cleans the shared scratch');
     assert.equal(closedTemplates, 1, 'subsequent fixture reused the closed template');
 
     newScenario('stuck');
@@ -90,6 +107,7 @@ function newScenario(mode) { scenario = { mode, spawns: 0, signals: [], firstClo
     assert.deepEqual(scenario.signals, ['SIGKILL']);
     assert.equal(scenario.spawns, 1, 'a child that does not close cannot be followed by another');
     assert.equal(fs.existsSync(path.join(scenario.data, marker)), true, 'unclosed child retains its directory');
+    assert.equal(fs.existsSync(scenario.preload), true, 'unclosed child retains its preload too');
     global.setTimeout = original.timeout;
 
     newScenario('external');
@@ -99,7 +117,14 @@ function newScenario(mode) { scenario = { mode, spawns: 0, signals: [], firstClo
     await assert.rejects(bootServer({ child: true, env: { PGLITE_DIR: scenario.external }, timeoutMs: 40 }), /did not answer/);
     assert.equal(scenario.spawns, 1, 'caller-owned database does not use the template or retry');
     assert.equal(fs.readFileSync(path.join(scenario.external, 'keep'), 'utf8'), 'caller owns this');
-    console.log('boot-server fallback: waits for close, retries once, preserves unknown and caller-owned databases');
+    assert.equal(fs.existsSync(scenario.cwd), false);
+
+    newScenario('pg');
+    scenario.external = 'postgresql://127.0.0.1:9/fixture'; // synthetic spawn: no database connection
+    await assert.rejects(bootServer({ child: true, env: { DATABASE_URL: scenario.external }, timeoutMs: 40 }), /did not answer/);
+    assert.equal(scenario.spawns, 1, 'external PostgreSQL never enters the template fallback');
+    assert.equal(fs.existsSync(scenario.cwd), false);
+    console.log('boot-server fallback: waits for close, preserves retry cwd/preload, cleans terminal scratch, preserves caller-owned data');
 })().then(() => process.exitCode = 0).catch(e => { console.error(e); process.exitCode = 1; }).finally(() => {
     childProcess.spawn = original.spawn;
     sdk.createDb = original.createDb;
