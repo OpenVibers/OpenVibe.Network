@@ -17,6 +17,7 @@
  */
 const express = require('express');
 const store = require('./store');
+const topicAlerts = require('./topic-alerts');
 const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
 const { createFeedSources } = require('./sources');
@@ -400,10 +401,60 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
                 picture: card.media && card.media.thumb ? card.media.thumb : null, by: row.actor_name || null, at: card.at } });
         } catch (err) { return next(err); }
     });
+    // ── Topic feed alerts (media brain item 164) ────────────────────────────────
+    // Opt-in follows per feed topic, read only by the signed-in person (session Bearer or cookie;
+    // never a service token). Answers are private, no-store and carry only public items' minimal
+    // fields — no body text, author or another person's follow.
+    const topicViewer = async (req, res) => {
+        const viewer = await viewerOf(req, { db, publicKey, config });
+        if (!viewer || !viewer.subject) {
+            problem(res, 401, 'sign_in', 'Sign in to follow feed topics and read your topic alerts');
+            return null;
+        }
+        return viewer;
+    };
+    router.get('/topic-alerts', async (req, res, next) => {
+        try {
+            const viewer = await topicViewer(req, res);
+            if (!viewer) return;
+            const out = await topicAlerts.readAlerts(db, viewer.subject, { limit: req.query.limit });
+            res.set({ 'Cache-Control': 'private, no-store', Vary: 'Authorization, Cookie' }).json(out);
+        } catch (err) {
+            if (err instanceof topicAlerts.TopicAlertError) return problem(res, err.status, err.code, err.message);
+            next(err);
+        }
+    });
+    router.put('/topic-alerts/:topic', express.json({ limit: '4kb' }), async (req, res, next) => {
+        try {
+            const viewer = await topicViewer(req, res);
+            if (!viewer) return;
+            const b = req.body && typeof req.body === 'object' ? req.body : {};
+            const out = await topicAlerts.subscribe(db, viewer.subject, req.params.topic, {
+                notifyPush: typeof b.notify_push === 'boolean' ? b.notify_push : undefined,
+            });
+            res.set({ 'Cache-Control': 'private, no-store', Vary: 'Authorization, Cookie' });
+            res.status(out.created ? 201 : 200).json({ subscription: out.subscription });
+        } catch (err) {
+            if (err instanceof topicAlerts.TopicAlertError) return problem(res, err.status, err.code, err.message);
+            next(err);
+        }
+    });
+    router.delete('/topic-alerts/:topic', async (req, res, next) => {
+        try {
+            const viewer = await topicViewer(req, res);
+            if (!viewer) return;
+            const out = await topicAlerts.unsubscribe(db, viewer.subject, req.params.topic);
+            res.set({ 'Cache-Control': 'private, no-store', Vary: 'Authorization, Cookie' });
+            res.json(out);
+        } catch (err) {
+            if (err instanceof topicAlerts.TopicAlertError) return problem(res, err.status, err.code, err.message);
+            next(err);
+        }
+    });
     // 11-14: the cards a person saw, as views in Media's one store (feed/views-beacon.js); a beacon, so text/plain is read too.
     router.post('/views', express.json({ limit: '8kb' }), express.text({ type: 'text/plain', limit: '8kb' }), require('./views-beacon').handler());
     router.options('*', (req, res) => {
-        res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Max-Age': '600' });
+        res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS', 'Access-Control-Max-Age': '600' });
         res.status(204).end();
     });
 
