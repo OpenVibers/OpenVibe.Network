@@ -163,12 +163,14 @@ function heroWords() {
     const more = Math.max(0, SITE_COUNT - words.length);
     return `<h1 class="hero-words"><span class="hero-eyebrow">OpenVibe is</span> ${words.join(' ')} <a class="hw-more" href="#network">+${more} more</a></h1>`;
 }
-const PANEL = ['live', 'actor', 'codes', 'bot', 'community', 'compare', 'games', 'services', 'exchange'];
-const BADGE = { live: '<b class="ap-bd ap-live">LIVE VIDEO</b>', actor: '<b class="ap-bd ap-ai">AI</b>', codes: '<b class="ap-bd ap-ai">AI</b>' };
-function appPanel() {
-    const sites = PANEL.map((id) => SITE_BY_ID.get(id)).filter((site) => site && site.status === 'open');
-    const cell = (site) => `<a class="ap-app" href="https://${esc(site.host)}/" title="${esc(site.tagline || '')}"><span class="ap-ti">${tileOf(site, 64)}${BADGE[site.id] || ''}</span><span>${esc(SHORT(site))}</span></a>`;
-    return `<nav class="app-panel" aria-label="Popular OpenVibe sites"><div class="ap-grid">${sites.map(cell).join('')}<a class="ap-app" href="#network"><span class="ap-more">+${Math.max(0, SITE_COUNT - sites.length)}</span><span>more</span></a></div></nav>`;
+// 12-18 23:4x: the showcase (server/home/showcase.js) replaces the panel of nine tiles (the owner: "redesign badges",
+// "centers in or zooms on each site … a cool animated visual"); its badges sit under the tile, never over the glyph.
+const { showcase: heroShowcaseHtml } = require('./showcase');
+function heroShowcase(popularity) {
+    return heroShowcaseHtml({
+        siteById: SITE_BY_ID, tileOf, siteName, hueOf: (site) => ovIcons.hue(appIcon(site)),
+        visits: (id) => { const v = popularity ? Number(popularity[id]) : NaN; return Number.isFinite(v) && v > 0 ? v : 0; }, fmtVisits,
+    });
 }
 const BELT_SCRIPT = fs.readFileSync(path.join(__dirname, 'belt-client.js'), 'utf8');
 /** A static, scrollable list of every open site. The browser may animate copies, never the only links. */
@@ -648,7 +650,7 @@ function render({ releaseId = '' } = {}) {
     })) + seo.jsonLdTag(seo.jsonLd.itemList(sitesHeading(), OPEN.map((site) => ({ name: siteName(site), url: `https://${site.host}/`, description: site.what })))) + seo.jsonLdTag(seo.jsonLd.faq(faqPairs()));
     const card = social.url('network', 'https://openvibe.network/shared') || 'https://openvibe.network/assets/logo-512.png';
     const summary = summaryOf(catalog);
-    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'))).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity)).replace('<!--OV:CONSTELLATION-->', () => appPanel() + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${ovIcons.CSS || ''}${ovIcons.APP_CSS || ''}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
+    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'))).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act.popularity) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${ovIcons.CSS || ''}${ovIcons.APP_CSS || ''}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
     pageCache = { key, html, etag: '"' + crypto.createHash('sha1').update(html).digest('base64url').slice(0, 20) + '"' };
     return pageCache;
 }

@@ -136,9 +136,19 @@ const h1 = (/<h1 class="hero-words">[\s\S]*?<\/h1>/.exec(html) || [''])[0];
 const words = [['AI', 'expert'], ['Agents', 'actor'], ['Bots', 'bot'], ['Code', 'codes'], ['Community', 'community'], ['Compare', 'compare'], ['Games', 'games'], ['Live', 'live'], ['Video', 'media-hub'], ['Services', 'services'], ['Exchange', 'exchange']];
 for (const [w, id] of words) assert.ok(new RegExp(`<a class="hw" href="https://${hostOf(id).replace(/\./g, '\\.')}/"[^>]*>${w}\\.</a>`).test(h1), `the headline's "${w}." links ${hostOf(id)}`);
 assert.ok(h1.includes(`<a class="hw-more" href="#network">+${open.length + 1 - words.length} more</a>`), 'the pill counts every other site and opens the list');
-const panel = (/<nav class="app-panel"[\s\S]*?<\/nav>/.exec(html) || [''])[0];
-for (const id of ['live', 'actor', 'codes', 'bot', 'community', 'compare', 'games', 'services', 'exchange']) assert.ok(panel.includes(`href="https://${hostOf(id)}/"`), `the panel links ${id}`);
-assert.ok(panel.includes('>LIVE VIDEO</b>') && !panel.includes('ap-live">LIVE</b>') && (panel.match(/class="ap-bd ap-ai">AI/g) || []).length === 2, 'Live is a capability label, AI on Actor and Codes');
+// 12-18 23:4x: the showcase replaced the panel (the owner: "centers in or zooms on each site … a cool animated visual"):
+// every site the headline names is a slide, in the headline's order, with a real link, a pitch and three facts, so
+// search engines and readers without the script get all of it; the badges sit under the tiles.
+const show = (/<section class="shw"[\s\S]*?<\/section>/.exec(html) || [''])[0];
+const slideIds = [...show.matchAll(/<article class="shw-slide[^"]*" id="shw-([a-z-]+)"/g)].map((m) => m[1]);
+assert.deepStrictEqual(slideIds, words.map(([, id]) => id), 'one slide per headline word, in its order');
+for (const [w, id] of words) {
+    const slide = (new RegExp(`<article class="shw-slide[^"]*" id="shw-${id}"[\\s\\S]*?</article>`).exec(show) || [''])[0];
+    assert.ok(slide.includes(`data-word="${w}"`) && slide.includes(`class="shw-go" href="https://${hostOf(id)}/"`), `the ${w} slide opens ${hostOf(id)}`);
+    assert.ok(/<h3 class="shw-pitch">[^<]{10,}<\/h3>/.test(slide) && (slide.match(/<li>/g) || []).length === 3, `the ${w} slide has a pitch and three facts`);
+}
+assert.ok(show.includes('class="shw-pause" aria-pressed="false"') && show.includes('aria-roledescription="carousel"'), 'a named carousel with a pause button');
+assert.ok(!show.includes('LIVE VIDEO') && /shw-bd shw-bd-live"><i><\/i>LIVE<\/b>/.test(show), 'Live wears a LIVE badge under its tile');
 const beltHtml = (/<div class="belt"[\s\S]*?<\/div><\/div><\/div>/.exec(html) || [''])[0];
 for (const s of sites.filter((site) => site.status === 'open')) assert.strictEqual((beltHtml.match(new RegExp(`href="https://${s.host.replace(/\./g, '\\.')}/"`, 'g')) || []).length, 1, `the belt links ${s.host} once (the browser copies the row for the loop)`);
 assert.ok(beltHtml.includes('role="region" aria-label="Every OpenVibe site" tabindex="0"') && beltHtml.includes('aria-controls="home-site-belt" hidden'), 'the server renders a named, native scroll region and leaves the animation control hidden until enhanced');
