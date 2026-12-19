@@ -82,7 +82,15 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
             if (exitInfo && attempt < 2) continue;   // the port was taken, or another early boot failure: try a fresh one
             assert.ok(up, `the server did not start:\n${(exitInfo && exitInfo.stderr) || stderr}`);
         }
-        const homeHtml = await (await retryFetch(`${base}/`)).text();
+        // /api/health can succeed before the boot-time catalog refresh lands:
+        // poll for the fixture marker (bounded) before measuring.
+        let homeHtml = '';
+        const markerDeadline = Date.now() + 30000;
+        while (Date.now() < markerDeadline) {
+            homeHtml = await (await retryFetch(`${base}/`)).text();
+            if (homeHtml.includes('PerfBudget Family')) break;
+            await new Promise((r) => setTimeout(r, 250));
+        }
         assert.ok(homeHtml.includes('PerfBudget Family') && homeHtml.includes('1 tools that just open'), 'homepage rendered the local Tools catalog (populated page, not the fallback)');
         const m = await measure({ base, fetch: retryFetch });
         const over = check(m, BUDGETS);

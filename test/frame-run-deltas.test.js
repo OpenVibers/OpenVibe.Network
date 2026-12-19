@@ -53,18 +53,28 @@ const sendJson = (res, status, body) => { res.statusCode = status; res.setHeader
         const reader = r.body.getReader();
         const dec = new TextDecoder();
         let text = '';
+        // Only COMPLETE events (terminated by a blank line) are ever parsed: a
+        // legal chunk split can leave the tail half-written, and JSON.parse on
+        // it would race. The last split segment is always the partial one.
+        const completeEvents = () => text.split('\n\n').slice(0, -1).filter(Boolean).map((b) => ({ event: (/^event: (.+)$/m.exec(b) || [])[1], data: JSON.parse((/^data: (.+)$/m.exec(b) || [, '{}'])[1]) }));
         const end = Date.now() + 8000;
-        while (Date.now() < end && !/event: end/.test(text)) {
+        while (Date.now() < end) {
             let chunk;
             try { chunk = await reader.read(); } catch { break; } // aborted at the deadline
             const { value, done } = chunk;
             if (done) break;
             text += dec.decode(value, { stream: true });
-            if (/\"status\":\"waiting\"/.test(text)) break; // answer step + waiting snapshot both landed
+            const soFar = completeEvents();
+            if (soFar.some((e) => e.event === 'step' && e.data.step && e.data.step.from === 'agent')
+                && soFar.some((e) => e.event === 'run' && e.data.run && e.data.run.status === 'waiting')) break;
         }
         clearTimeout(abortTimer);
+        const events = completeEvents();
         try { await reader.cancel(); } catch { /* closed */ }
-        const events = text.split('\n\n').filter(Boolean).map((b) => ({ event: (/^event: (.+)$/m.exec(b) || [])[1], data: JSON.parse((/^data: (.+)$/m.exec(b) || [, '{}'])[1]) }));
+        // Required before teardown: reaching the deadlines without both is a
+        // failure, never a pass on whatever partial stream arrived.
+        assert.ok(events.some((e) => e.event === 'step' && e.data.step && e.data.step.from === 'agent'), 'stored answer step arrived before teardown');
+        assert.ok(events.some((e) => e.event === 'run' && e.data.run && e.data.run.status === 'waiting'), 'waiting run snapshot arrived before teardown');
         const live = events.filter((e) => e.event === 'delta').map((e) => e.data);
         assert.deepStrictEqual(live.map((d) => d.text), ['Monday: ', 'the gym, then ', 'the dentist.'], JSON.stringify(events.map((e) => e.event)));
         assert.ok(live.every((d) => d.live === true && d.type === 'delta'), 'unstored pieces, marked live');
