@@ -45,11 +45,39 @@ async function reachEnd(p) {
         assert.ok(end.scroll > 0 && end.lastInView, 'the last real link is reachable by ordinary horizontal scrolling');
     }, { timeout: 3500 });
 }
-const tab = async (p) => {
-    const e = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 };
-    await p.send('Input.dispatchKeyEvent', { ...e, type: 'keyDown' });
+const key = async (p, name, keyCode) => {
+    const e = { key: name, code: name, windowsVirtualKeyCode: keyCode };
+    // Chromium needs the Enter character event for native <summary> activation.
+    const text = name === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {};
+    await p.send('Input.dispatchKeyEvent', { ...e, ...text, type: 'keyDown' });
     await p.send('Input.dispatchKeyEvent', { ...e, type: 'keyUp' });
 };
+const tab = (p) => key(p, 'Tab', 9);
+
+async function checkDirectory(p) {
+    const summary = '#network .home-fade-btn';
+    const preview = '#network .home-fade-preview';
+    const details = '#network .home-fade-disclosure';
+    const open = () => p.evaluate(`document.querySelector('${details}').open`);
+    const visiblePreview = () => p.evaluate(`document.querySelector('${preview}').getBoundingClientRect().height > 0`);
+    const focusSummary = () => p.evaluate(`document.querySelector('${summary}').focus()`);
+    assert.equal(await open(), false);
+    assert.equal(await visiblePreview(), true);
+    await focusSummary();
+    await tab(p);
+    assert.equal(await p.evaluate("document.activeElement.matches('#network .sc-apps-more a')"), true,
+        'collapsed neighbourhoods never take focus after the disclosure control');
+    await focusSummary();
+    await key(p, 'Enter', 13);
+    assert.equal(await open(), true, 'the native disclosure opens with the keyboard, without scripts');
+    assert.equal(await visiblePreview(), false, 'the decorative preview hides when real links are revealed');
+    await tab(p);
+    assert.equal(await p.evaluate("document.activeElement === document.querySelector('#network .home-fade-body a')"), true);
+    await focusSummary();
+    await key(p, 'Enter', 13);
+    assert.equal(await open(), false);
+    assert.equal(await visiblePreview(), true);
+}
 
 (async () => {
     const t = await bootServer({ child: true });
@@ -131,6 +159,7 @@ const tab = async (p) => {
             assert.equal(fallback.copies, 0);
             assert.equal(fallback.controlHidden, true);
             await reachEnd(staticPage);
+            await checkDirectory(staticPage);
             await staticPage.close();
         }
         console.log('home-belt-chrome: all real links at 390/1280, safe clones, keyboard visibility, hover, Calm, persistent pause, global Off and system reduce, scrollable without enhancement');

@@ -125,7 +125,7 @@ assert.ok(/Go live<\/b><small>From a browser tab\. No OBS, no follower minimum\.
 // The five most popular list (plan L43) is a plain list; with no Report wired in this process it says it is the floor.
 assert.ok(/<section class="sc-sec pop" id="popular" data-source="fallback"/.test(html), 'the signed-out popularity list is on the page and names its source');
 assert.ok(html.includes('Five things people do now') && /<ol class="pop-list">/.test(html), 'the five are a ranked list');
-assert.ok(/<a class="pop-row" href="https:\/\/openvibe\.live\/"><span class="pop-rank" aria-hidden="true">1<\/span><span class="pop-ic" aria-hidden="true"><span class="ov-icon" data-icon="live"/.test(html), 'each row: its place, the site\'s own mark (inline SVG: this page has no icon font)');
+assert.ok(/<a class="pop-row" href="https:\/\/openvibe\.live\/"><span class="pop-rank" aria-hidden="true">1<\/span><span class="pop-ic" aria-hidden="true">(<span class="ov-appicon"[^>]*>)?<span class="ov-icon" data-icon="live"/.test(html), 'each row: its place, the site\'s own mark (inline SVG: this page has no icon font)');
 assert.ok(!/class="pop-n/.test(html.slice(html.indexOf('id="popular"'), html.indexOf('</ol>', html.indexOf('id="popular"')))), 'the fallback list has no numbers, so it shows none');
 assert.ok(/Nobody is live right now/.test(html) && /Go live from your browser/.test(html), 'an honest empty state');
 const open = sites.filter((s) => s.status === 'open' && s.id !== 'network');
@@ -305,6 +305,25 @@ assert.ok(/<b>1,234<\/b><span>accounts/.test(html) && /<b>37<\/b><span>services 
         assert.ok(!hasDeal(aged.html) && !hasPlace(aged.html), 'stale panels are hidden even before the next refresh completes');
     } finally {
         Date.now = oldNow;
+    }
+    {
+        // 12-18 (the owner: "These look dumb as all Vs no labels"): every tile names its icon, so ov-icons' mount() keeps
+        // the sprite glyph instead of redrawing an unnamed .ov-icon as the OpenVibe V.
+        const page = home.render().html;
+        const tiles = [...page.matchAll(/<span class="ov-icon"([^>]*)><svg viewBox="0 0 48 48"><use href="#ovi-([a-z0-9-]+)"/g)];
+        assert.ok(tiles.length > 20, `tiles drawn: ${tiles.length}`);
+        assert.ok(tiles.every(([, attrs, name]) => attrs.includes(`data-icon="${name}"`) && attrs.includes(`data-ovi="${name}"`)), 'every tile names its own icon');
+        const { document } = parseHTML(page);
+        const directory = document.querySelector('#network .home-fade');
+        const disclosure = directory.querySelector('details.home-fade-disclosure');
+        assert.equal(disclosure.hasAttribute('open'), false);
+        assert.match(disclosure.querySelector('summary').textContent, /Show all \d+ neighbourhoods/);
+        assert.ok(disclosure.querySelectorAll('.home-fade-body a[href]').length > 10, 'the real directory stays in the disclosure');
+        const preview = directory.querySelector('.home-fade-preview');
+        assert.equal(preview.getAttribute('aria-hidden'), 'true');
+        assert.equal(preview.hasAttribute('inert'), true);
+        assert.ok(preview.querySelector('li svg use'), 'the fade previews real sites');
+        assert.equal(preview.querySelector('a, button, input, [tabindex]'), null, 'the fade has no interactive elements');
     }
     console.log('home front door: all checks passed');
 })().catch((err) => { console.error(err); process.exitCode = 1; });
