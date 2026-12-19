@@ -1,5 +1,4 @@
 'use strict';
-
 const assert = require('node:assert/strict');
 const os = require('node:os');
 const fs = require('node:fs');
@@ -12,13 +11,34 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
     process.exit(0);
 }
 
+/**
+ * Runs `fn` over `items` with at most `limit` in flight, and waits for every started item to
+ * settle (success or failure) before returning: the first failure is rethrown only after all
+ * workers finish, so teardown (browser close) never runs under a check still in flight.
+ */
+async function runBounded(items, limit, fn) {
+    const results = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            try { await fn(items[i], i); results[i] = { ok: true }; }
+            catch (e) { results[i] = { ok: false, error: e }; }
+        }
+    }));
+    const bad = results.find((r) => r && !r.ok);
+    if (bad) throw bad.error;
+}
+
 (async () => {
     const t = await bootServer({ child: true });
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'net-real-'));
     let browser;
     try {
         browser = await h.launch({ tmpDir: tmp });
-        for (const width of [390, 900, 901]) {
+        // Each width is an independent read-only page on the same server: check them on separate
+        // contexts, at most two pages in flight (same assertions and log lines as the sequential loop).
+        await runBounded([390, 900, 901], 2, async (width) => {
             const context = await browser.newContext();
             const p = await h.openPage(browser, context, { width, height: 844 });
             try {
@@ -40,9 +60,9 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
                 await p.close();
                 await context.dispose();
             }
-        }
+        });
     } finally {
-        if (browser) await browser.close();
+        if (browser) await browser.close().catch(() => {});   // drained by now; a close error must not mask a check failure
         await t.stop();
         fs.rmSync(tmp, { recursive: true, force: true });
     }
