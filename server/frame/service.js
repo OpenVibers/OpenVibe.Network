@@ -667,11 +667,11 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 guestSites.push({ id: site.id, name: site.name, icon: site.icon || site.id, n, doing: GUEST_DOING[site.id] || "looking around", url: site.host ? `https://${site.host}/` : null });
             }
             if (elsewhere > 0) guestSites.push({ id: 'other', name: 'Elsewhere', icon: 'ov', n: elsewhere, doing: 'looking around', url: null });
-            // Each guest by number (12-11): "Guest 4821", the site they are on and what people do there. Nothing else.
+            // Each guest by their anon number (12-18): "anon4821", as in chat, the site they are on and what people do there.
             const guestsList = (snap.guestList || []).map((g) => {
                 const site = g.site && g.site !== 'tools' ? SITES.find((x) => x.id === g.site) : null;
                 const tools = g.site === 'tools';
-                return { label: `Guest ${g.n}`, site: tools ? 'Tools' : site ? site.name : null, icon: tools ? 'tools' : site ? site.icon || site.id : 'ov',
+                return { label: g.anon ? `anon${g.anon}` : 'A guest', site: tools ? 'Tools' : site ? site.name : null, icon: tools ? 'tools' : site ? site.icon || site.id : 'ov',
                     doing: tools ? GUEST_DOING.tools : site ? GUEST_DOING[site.id] || 'looking around' : 'looking around',
                     url: tools ? 'https://openvibe.tools/' : site && site.host ? `https://${site.host}/` : null };
             });
@@ -1552,6 +1552,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // POST /api/frame/hit — one anonymous count for the calling page's host. The host comes from the
     // browser-set Origin header (never the body) and must be one of ours or a registered tool domain.
     const recent = new Map();   // ip → [count, windowStart]: 40/min is plenty for a person, useless for stuffing
+    const anonFor = require('../identity/anon-resolve').createAnonCache();
     router.post('/hit', async (req, res) => {
         // sendBeacon is a no-cors request: without CORP cross-origin the browser logs every beacon's
         // (empty) answer as blocked on every page of every site (the count itself was never affected).
@@ -1569,7 +1570,11 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 // browser, which is counted as a member by its heartbeat instead, and it forgets any guest entry it
                 // left earlier in the window.
                 if (/^(1|true)$/.test(String(req.query.in || ''))) seen.forgetGuest(req.ip, ua, now());
-                else seen.seenGuest(req.ip, ua, now(), (siteForHost(host) || {}).id || (known ? 'tools' : null));
+                else {
+                    // 12-18: the guest's anon number (the one chat shows), from memory after the first page of the day
+                    const anon = await anonFor(db, req.ip).catch(() => null);
+                    seen.seenGuest(req.ip, ua, now(), (siteForHost(host) || {}).id || (known ? 'tools' : null), anon);
+                }
                 await bump.run(host);
                 await visitors.seen({ ip: req.ip, ua, host, dnt: declined(req) }).catch(() => {});
             }

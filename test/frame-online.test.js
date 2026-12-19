@@ -5,7 +5,8 @@
 //     status (the switch off, or Invisible) is counted among members and never named;
 //   - guests are distinct address + user agent pairs from the page-view beacon, counted in memory only;
 //   - a member and a guest are numbers only when the service holds no identifying field, and the answer
-//     contains no address, no hash, and no way to tell one guest from another;
+//     contains no address and no hash; since 12-18 a guest shows by the anon number Live's chat already shows
+//     (an allocated number, never derived from the address);
 //   - Live is the first three public channels, empty when none; a site's own items come only for ?site=.
 //   node test/frame-online.test.js
 const assert = require('assert');
@@ -118,10 +119,11 @@ assert.ok(!JSON.stringify(o).includes('203.0.113') && !JSON.stringify(o).include
 assert.deepStrictEqual(Object.keys(o).sort(), ['counts', 'guest_sites', 'guests', 'guests_list', 'items', 'live', 'members', 'more', 'people', 'sites', 'today', 'total', 'updated', 'views_7d'], 'the read\'s whole shape');
 // Where the guests are (11-14): a count per site with what people do there, never anything about a guest.
 assert.deepStrictEqual(o.guest_sites, [{ id: 'live', name: 'Live', icon: 'live', n: 2, doing: 'watching streams', url: 'https://openvibe.live/' }]);
-// 12-11 (the owner: "add the number of anonymous users online … show a list of all of them"): each guest by a number
-// only, with where they are; the same guest keeps the same number, two guests have two.
+// 12-11 (the owner: "add the number of anonymous users online … show a list of all of them"), 12-18 ("remove all guest #
+// use anon number system instead … like how they are on openvibe.live"): each guest by the anon number chat shows, with
+// where they are; the same guest keeps the same number, two guests have two.
 assert.strictEqual(o.guests_list.length, 2);
-assert.ok(o.guests_list.every((g) => /^Guest \d{4}$/.test(g.label) && g.site === 'Live' && g.doing === 'watching streams' && Object.keys(g).sort().join() === 'doing,icon,label,site,url'), JSON.stringify(o.guests_list));
+assert.ok(o.guests_list.every((g) => /^anon\d+$/.test(g.label) && g.site === 'Live' && g.doing === 'watching streams' && Object.keys(g).sort().join() === 'doing,icon,label,site,url'), JSON.stringify(o.guests_list));
 assert.notStrictEqual(o.guests_list[0].label, o.guests_list[1].label);
 assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: null, site: 'Live', live: true, live_url: 'https://openvibe.live/@ann', viewers: 5 }, 'live now, with her channel');
 

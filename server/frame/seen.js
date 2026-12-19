@@ -89,10 +89,12 @@ function seenMember(subject, site = null, now = Date.now()) {
 
 /** A guest page view: one entry per distinct address + user agent in the window, with the site of its last page
  *  (11-14, the owner: "see the split of where the guests are"; counted per site, never anything about the guest). */
-function seenGuest(ip, ua, now = Date.now(), site = null) {
+function seenGuest(ip, ua, now = Date.now(), site = null, anon = null) {
     if (isBot(ua)) return false;
     const k = guestKey(ip, ua, now);
-    guests.set(k, { at: now, site: site && /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(site)) ? String(site) : null });
+    const prev = guests.get(k);
+    guests.set(k, { at: now, site: site && /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(site)) ? String(site) : null,
+        anon: Number.isInteger(anon) && anon > 0 ? anon : (prev && prev.anon) || null });
     if (!dayGuests.has(k)) { if (dayGuests.size < MAX_DAY) dayGuests.add(k); else dayOver.guests++; }
     if (guests.size > MAX_GUESTS) prune(now);
     return true;
@@ -128,11 +130,11 @@ function snapshot(now = Date.now()) {
     // Guests per site: how many distinct guests were last on each (a site with none is not listed).
     const guestSites = new Map();
     for (const e of guests.values()) { const k = e.site || ''; guestSites.set(k, (guestSites.get(k) || 0) + 1); }
-    // Each guest by a number (12-11, the owner: "add the number of anonymous users online … when you click it, you show a
-    // list of all of them"): four digits from a second hash of the day's keyed hash, so the number says nothing about the
-    // address and changes at UTC midnight with the key. The newest 60, with the site of their last page.
+    // Each guest by their anon number (12-18, the owner: "remove all guest # use anon number system instead … like how they
+    // are on openvibe.live … across the network"): the number Live's chat shows (anon123), from Network's one allocator,
+    // so a guest is the same anon in chat and here. An allocated number, never derived from the address. The newest 60.
     const guestList = [...guests.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, 60)
-        .map(([k, e]) => ({ n: 1000 + (crypto.createHash('sha256').update(`guest\n${k}`).digest().readUInt32BE(0) % 9000), site: e.site, at: e.at }));
+        .map(([, e]) => ({ anon: e.anon || null, site: e.site, at: e.at }));
     return { members: out, guests: guests.size, guestSites, guestList, at: now };
 }
 
