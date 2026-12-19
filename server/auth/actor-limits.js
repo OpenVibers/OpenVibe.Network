@@ -58,11 +58,13 @@ function createNetworkActorLimits({ env = process.env, publicKey, issuer, regist
             return d.sub != null || d.id != null ? `user:${d.sub != null ? d.sub : d.id}` : null;
         } catch { return null; }
     }
-    // Raising the generic limits (ops relief, or a test world that must exercise every write
-    // route without the limiter short-circuiting it) scales the named sensitive limits up
-    // proportionally — never down: unset or lower generic values leave the table untouched.
     const genericMinute = num(env.NETWORK_LIMITS_MINUTE, 120), genericHour = num(env.NETWORK_LIMITS_HOUR, 3000);
-    const scaleMin = Math.max(1, genericMinute / 120), scaleHour = Math.max(1, genericHour / 3000);
+    // Test-only override: under NODE_ENV=test, explicitly-set generic env limits also replace
+    // the named sensitive limits — a test world (the security crawls) must exercise every
+    // write route without a limiter short-circuiting it. Production ignores this entirely:
+    // outside NODE_ENV=test the named limits never move with the generic env.
+    const testMinute = env.NODE_ENV === 'test' && env.NETWORK_LIMITS_MINUTE != null ? genericMinute : null;
+    const testHour = env.NODE_ENV === 'test' && env.NETWORK_LIMITS_HOUR != null ? genericHour : null;
     const limits = createActorLimiter({
         limits: { minute: genericMinute, hour: genericHour },
         actor,
@@ -74,7 +76,7 @@ function createNetworkActorLimits({ env = process.env, publicKey, issuer, regist
         },
     });
     const write = limits('network.api.write');
-    const named = ROUTES.map(([name, method, pathRe, own]) => ({ method, pathRe, mw: limits(name, { minute: Math.round(own.minute * scaleMin), hour: Math.round(own.hour * scaleHour) }) }));
+    const named = ROUTES.map(([name, method, pathRe, own]) => ({ method, pathRe, mw: limits(name, { minute: testMinute ?? own.minute, hour: testHour ?? own.hour }) }));
     const WRITE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
     function middleware(req, res, next) {
         if (!WRITE.has(req.method)) return next();

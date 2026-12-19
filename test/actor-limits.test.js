@@ -80,5 +80,24 @@ console.warn = () => {};
     } finally {
         downServer.close();
     }
+    // ── The NODE_ENV=test override raises named limits; production ignores it entirely ──
+    for (const [label, nodeEnv, eleventh] of [['production', 'production', 429], ['test', 'test', 200]]) {
+        const app2 = express();
+        app2.use('/api/', createNetworkActorLimits({ env: { NODE_ENV: nodeEnv, NETWORK_LIMITS_MINUTE: '1000000', NETWORK_LIMITS_HOUR: '1000000' }, publicKey: keys.publicKey, issuer: ISS, now: () => t }));
+        app2.all('/api/*', (req, res) => res.json({ ok: true }));
+        const srv2 = http.createServer(app2);
+        await new Promise((r) => srv2.listen(0, '127.0.0.1', r));
+        const base2 = `http://127.0.0.1:${srv2.address().port}`;
+        try {
+            const who = session(20, 'usr_01JAB2C3D4E5F6G7H8J9K0MNP20');
+            let last = 0;
+            for (let i = 0; i < 11; i++) {
+                const res = await fetch(`${base2}/api/v1/account/export`, { method: 'POST', headers: { authorization: `Bearer ${who}` } });
+                last = res.status; await res.text();
+                if (i < 10) assert.strictEqual(last, 200, `${label}: account export ${i + 1} inside the named limit`);
+            }
+            assert.strictEqual(last, eleventh, `${label}: the 11th sensitive write ${eleventh === 429 ? 'is refused at the named limit despite the huge generic env' : 'passes under the test-only override'}`);
+        } finally { srv2.close(); }
+    }
     console.log('actor limits: all checks passed');
 })().catch((e) => { console.error(e); process.exit(1); });
