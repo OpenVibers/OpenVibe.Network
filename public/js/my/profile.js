@@ -325,7 +325,7 @@ function renderAccountId(user) {
         // hidden cross-origin iframe here would write partitioned storage the
         // top-level chooser never reads. So nothing is written across origins:
         // the chooser refreshes the saved photo authoritatively from
-        // /api/auth/me with the account's saved token when it renders.
+        // /api/auth/saved-avatar with the account's saved token when it renders.
     };
     const apply = async (method, body) => {
         save.disabled = clear.disabled = true; msg.textContent = method === 'PUT' ? 'Checking the picture…' : '';

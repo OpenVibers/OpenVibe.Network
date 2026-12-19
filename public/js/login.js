@@ -421,7 +421,8 @@ function renderChooser() {
 
 // The chooser refreshes each saved photo authoritatively, on its own (Network)
 // origin: with that account's saved token it reads the current avatar from
-// /api/auth/me and writes it back only when the returned immutable id matches
+// /api/auth/saved-avatar (cookie-less, non-renewing) and writes it back only
+// when the returned immutable id matches
 // the saved account's. No other page can write this origin's storage -- a
 // hidden cross-origin iframe would land in partitioned storage the top-level
 // chooser never reads -- and no local write races this: the server's current

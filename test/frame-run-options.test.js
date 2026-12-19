@@ -101,6 +101,29 @@ const reply = (status, body) => new Response(JSON.stringify(body), { status, hea
     assert.deepStrictEqual(claude.setup, { plan: 'a Claude Pro or Max plan', install: 'npm install -g @anthropic-ai/claude-code', sign_in: 'claude', sign_in_note: 'and sign in when it asks', docs: 'https://docs.claude.com/en/docs/claude-code/setup', url: 'https://openvibe.codes/setup#agent-claude-code' });
     assert.deepStrictEqual([codex.available, codex.badge, codex.line, codex.setup], [true, '12% used', 'A coding agent by OpenAI', null], 'a ready one keeps its maker line');
 
+    // 12-18 (the owner: "distinguish official vs community node based on the users settings"): a computer lent to other
+    // people is a node, Official for OpenVibe's own account and Community for anyone else; one lent to nobody stays yours.
+    const lent = { list: async () => ({ machines: [
+        { id: 'dev_01K9R2V6M8Q4T0B7C3D5E9F2GD', name: 'ov-node-01', online: true, roles: ['codes.worker'], shared_jobs: true, specs_words: '8 threads' },
+        { id: 'dev_01K9R2V6M8Q4T0B7C3D5E9F2GE', name: 'Den PC', online: true, roles: ['codes.worker'], worker: { serve_others: true, classes: ['cpu'] } },
+        { id: 'dev_01K9R2V6M8Q4T0B7C3D5E9F2GF', name: 'Laptop', online: true, roles: ['codes.worker'] },
+    ] }) };
+    const lend = createRunOptions({ svcUrl: (n, f) => f, fetchImpl, bot: lent, now: () => t, log: { warn() {} }, isOfficial: () => false });
+    const lineOfPlace = (body, name) => (body.places.find((p) => p.name === name) || {}).line;
+    const nodeOf = (body, name) => (body.places.find((p) => p.name === name) || {}).node;
+    let own = (await lend.get({ auth: 'Bearer tok_abcdefghijklmnopqrstuvwxyz', subject: 'usr_2', official: true })).body;
+    assert.deepStrictEqual([nodeOf(own, 'ov-node-01'), nodeOf(own, 'Den PC'), nodeOf(own, 'Laptop')], ['official', 'official', null]);
+    assert.match(lineOfPlace(own, 'ov-node-01'), /^Official node · 8 threads$/);
+    assert.match(lineOfPlace(own, 'Laptop'), /^Your computer/);
+    own = (await lend.get({ auth: 'Bearer tok_abcdefghijklmnopqrstuvwxyz', subject: 'usr_2', official: false })).body;
+    assert.deepStrictEqual([nodeOf(own, 'ov-node-01'), nodeOf(own, 'Den PC'), nodeOf(own, 'Laptop')], ['community', 'community', null]);
+    assert.match(lineOfPlace(own, 'Den PC'), /^Community node/);
+    // Without a word from the route, the owner pin decides (isOfficial).
+    const pinned = createRunOptions({ svcUrl: (n, f) => f, fetchImpl, bot: lent, now: () => t, log: { warn() {} }, isOfficial: (s) => s === 'usr_2' });
+    assert.strictEqual((await pinned.computers('usr_2')).find((p) => p.name === 'ov-node-01').node, 'official');
+    const svcSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'frame', 'service.js'), 'utf8');
+    assert.match(svcSrc, /runOptions\.get\(\{ auth, subject, official \}\)/, 'the route says whether the caller is OpenVibe\'s own account');
+
     // The route is mounted beside /choices.
     const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'frame', 'service.js'), 'utf8');
     assert.match(src, /router\.get\('\/run-options'/);
