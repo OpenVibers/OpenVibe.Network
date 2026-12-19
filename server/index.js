@@ -1015,6 +1015,11 @@ let feedApi = null;
     app.locals.feedApi = feedApi;
     app.use('/api/v1/feed', feedApi.router);
     feedApi.start();
+    // OpenVibe Terms (plan-link-graph-1218): the registry every site's linker reads (openvibe-shared/ov-terms.js), and the
+    // requests OpenVibe.Wiki answers with articles.
+    const terms = require('./terms').createTerms({ db, sites: () => require('./frame/sites').LISTED_SITES, catalog: require('./domains/catalog') });
+    terms.refresh().catch(() => {});
+    app.use('/api/v1/terms', require('./terms').router({ terms, requireAuth }));
     const homeScreen = require('./home-screen').createHomeScreen({ db });
     app.use('/api/v1/me/home-screen', require('./home-screen').router({ homeScreen, requireAuth }));
     // People's own controls (design 2026-11-11, piece 4): the active arrangement per surface and device,
