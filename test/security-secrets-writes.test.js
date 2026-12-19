@@ -21,6 +21,7 @@ withWorld('secrets-writes', async (w) => {
             ['{}', { anonymous: {}, app: people.app || {} }],
         ]) {
             const r = await crawler.crawl(w.srv.base, list, callers, needlesFor, { method: M, body });
+            assert.strictEqual(r.answered, list.length * Object.keys(callers).length, `${M} batch answered in full`);
             sent += list.length * Object.keys(callers).length;
             found.push(...r.found);
         }
@@ -31,7 +32,9 @@ withWorld('secrets-writes', async (w) => {
         'none alg bearer': { authorization: `Bearer ${jwt.sign({ sub: users.owner.id, id: users.owner.id }, null, { algorithm: 'none' })}` },
         'setup token guess': { 'x-setup-token': 'x', authorization: 'Bearer x' },
     };
-    const wr = await crawler.crawl(w.srv.base, [...writes.post.filter((p) => /^\/(internal|oauth|api\/setup|api\/admin)/.test(p)), ...paths.filter((p) => /^\/(internal|api\/admin)/.test(p))], wrong, needlesFor, { method: 'GET' });
+    const wrPaths = [...writes.post.filter((p) => /^\/(internal|oauth|api\/setup|api\/admin)/.test(p)), ...paths.filter((p) => /^\/(internal|api\/admin)/.test(p))];
+    const wr = await crawler.crawl(w.srv.base, wrPaths, wrong, needlesFor, { method: 'GET' });
+    assert.strictEqual(wr.answered, wrPaths.length * Object.keys(wrong).length, 'wrong-caller GET batch answered in full');
     found.push(...wr.found);
     for (const [grant, form] of [
         ['client_credentials', { client_id: 'live', client_secret: 'wrong' }],

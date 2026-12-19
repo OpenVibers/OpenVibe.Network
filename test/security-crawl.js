@@ -155,42 +155,49 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
     let answered = 0;
     let n = 0;
     const nextIp = () => { n++; return `198.19.${(n >> 8) & 255}.${n & 255}`; };   // the API limiter counts per address
-    // Callers run concurrently (each still bounded by `concurrency` workers):
-    // their queues are independent, and every shared counter below is mutated
-    // only synchronously between awaits, so parallel callers cannot race it.
-    await Promise.all(Object.entries(people).map(async ([who, headers]) => {
+    // ONE pool for every caller: `concurrency` is the total in-flight cap, not
+    // per caller (8 callers x 8 workers = 56 sockets made transport failures
+    // silently shrink the crawl). Jobs are (caller, path) pairs; every shared
+    // counter is mutated only synchronously between awaits.
+    const jobs = [];
+    for (const [who, headers] of Object.entries(people)) {
         const needles = needlesFor(who);
-        const queue = [...paths];
-        await Promise.all(Array.from({ length: concurrency }, async () => {
-            while (queue.length) {
-                const p = queue.shift();
-                const h = { 'x-forwarded-for': nextIp(), ...headers };
-                let b;
-                if (body !== undefined) { if (typeof body === 'string') b = body; else { b = JSON.stringify(body); h['content-type'] = 'application/json'; } }
-                // The server closes a pooled connection after its 5 s keep-alive. With test files in parallel a crawl can
-                // outrun that between requests, and undici then hands back a socket the server just closed ("fetch failed",
-                // status 0), which used to fail `answered` spuriously. Retry that race on a GET (no side effects); a write
-                // stays single-shot so a retry can never duplicate it.
-                const retriable = method === 'GET';
-                let r;
-                for (let attempt = 0; ; attempt++) {
-                    try {
-                        const res = await fetch(base + p, { method, headers: h, body: b, redirect: 'manual' });
-                        r = { status: res.status, headers: res.headers, text: await res.text() };
-                        break;
-                    } catch (e) {
-                        if (!retriable || attempt >= 2 || !NET_RETRY.has(e?.cause?.code)) { r = { status: 0, text: '', headers: {} }; break; }
-                        await new Promise((res) => setTimeout(res, 250));
-                    }
+        for (const p of paths) jobs.push({ who, headers, needles, p });
+    }
+    const planned = jobs.length;
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
+        while (next < jobs.length) {
+            const { who, headers, needles, p } = jobs[next++];
+            const h = { 'x-forwarded-for': nextIp(), ...headers };
+            let b;
+            if (body !== undefined) { if (typeof body === 'string') b = body; else { b = JSON.stringify(body); h['content-type'] = 'application/json'; } }
+            // The server closes a pooled connection after its 5 s keep-alive. With test files in parallel a crawl can
+            // outrun that between requests, and undici then hands back a socket the server just closed ("fetch failed",
+            // status 0), which used to fail `answered` spuriously. Retry that race on a GET (no side effects); a write
+            // stays single-shot so a retry can never duplicate it.
+            const retriable = method === 'GET';
+            let r;
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    const res = await fetch(base + p, { method, headers: h, body: b, redirect: 'manual' });
+                    r = { status: res.status, headers: res.headers, text: await res.text() };
+                    break;
+                } catch (e) {
+                    if (!retriable || attempt >= 2 || !NET_RETRY.has(e?.cause?.code)) { r = { status: 0, text: '', headers: {} }; break; }
+                    await new Promise((res) => setTimeout(res, 250));
                 }
-                if (r.status) answered++;
-                const cls = r.status ? `${String(r.status)[0]}xx` : 'none';
-                statuses[cls] = (statuses[cls] || 0) + 1;
-                (byPath[`${who} ${method} ${p}`] = r.status);
-                for (const l of leaks(r, needles)) found.push(`${who}: ${method} ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
             }
-        }));
+            if (r.status) answered++;
+            const cls = r.status ? `${String(r.status)[0]}xx` : 'none';
+            statuses[cls] = (statuses[cls] || 0) + 1;
+            (byPath[`${who} ${method} ${p}`] = r.status);
+            for (const l of leaks(r, needles)) found.push(`${who}: ${method} ${p} \u2192 ${r.status} carries ${l.label} in its ${l.where}`);
+        }
     }));
+    // An incomplete batch is missing coverage, never a pass: transport failures
+    // (status 0) must fail the test here, where every consumer inherits it.
+    if (answered !== planned) throw new Error(`crawl incomplete: ${answered}/${planned} ${method} requests answered (transport failures are missing coverage)`);
     return { found, answered, statuses, byPath };
 }
 
