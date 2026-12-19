@@ -195,6 +195,10 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
                     unclosed.code = CHILD_NOT_CLOSED;
                     throw unclosed;
                 }
+                // The child has closed: remove this boot's own scratch dir (its PGlite data)
+                // instead of leaving it in the temp dir. The not-closed path above keeps the
+                // directory untouched. Best-effort: the boot error below is the real result.
+                try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* */ }
                 throw error;
             }
             return {
