@@ -7,11 +7,10 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('feed-
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'net-feed-'));
     // Chrome launch overlaps the child server boot (independent). Both startups are observed
     // immediately (the launch settles into a value either way, so an early launch rejection can
-    // never surface as an unhandled rejection while the boot is still running), and teardown
-    // awaits the launch settle, closes the browser if one started, stops the server, and only
-    // then removes the profile dir -- on the failure paths too.
+    // never surface as an unhandled rejection while the boot is still running).
     const launched = h.launch({ tmpDir: tmp }).then((b) => ({ b }), (error) => ({ error }));
     let t;
+    let primary = null;
     try {
         t = await bootServer({ child: true });
         const r = await fetch(t.base + '/feed?tab=clips&cursor=abc', { redirect: 'manual' });
@@ -26,10 +25,19 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('feed-
         assert.ok(links.includes('/docs'), 'footer has docs');
         assert.ok(links.includes('/llms.txt'), 'footer has llms.txt');
         console.log('feed-footer-chrome: 302 keeps query; real footer has /docs and /llms.txt');
-    } finally {
-        const { b } = await launched;
-        if (b) await b.close().catch(() => {});
-        if (t) await t.stop().catch(() => {});
-        fs.rmSync(tmp, { recursive: true, force: true });
+    } catch (e) { primary = e; }
+    // Teardown: settle the launch, close the browser if one started, stop the server, and only
+    // then remove the profile dir -- every step attempted, none hidden. A cleanup failure is
+    // reported alongside the primary error, or thrown itself when the checks passed.
+    const cleanupErrors = [];
+    const { b } = await launched;
+    if (b) { try { await b.close(); } catch (e) { cleanupErrors.push(e); } }
+    if (t) { try { await t.stop(); } catch (e) { cleanupErrors.push(e); } }
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { cleanupErrors.push(e); }
+    if (primary) {
+        for (const e of cleanupErrors) console.error('feed-footer-chrome: cleanup failed:', e);
+        throw primary;
     }
+    if (cleanupErrors.length === 1) throw cleanupErrors[0];
+    if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'feed-footer-chrome: cleanup failed');
 })().catch((e) => { console.error(e); process.exit(1); });

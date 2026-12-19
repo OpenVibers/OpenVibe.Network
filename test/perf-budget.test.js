@@ -51,6 +51,7 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
     const catalogPort = await freePort();
     await new Promise((resolve) => catalogStub.listen(catalogPort, '127.0.0.1', resolve));
     let srv;
+    let primary = null;
     try {
         // bootServer({child:true}): a real child server on the schema-only template (helpers/boot-server.js),
         // seeded fresh with this test's env -- the same fresh-database boot as the old hand spawn, minus
@@ -74,8 +75,20 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
         assert.deepStrictEqual(over, [], format(m, over));
         console.log(format(m));
         console.log('perf budget: all checks passed');
-    } finally {
-        catalogStub.close();
-        if (srv) { await srv.stop(); fs.rmSync(srv.dir, { recursive: true, force: true }); }   // the booted server's own dir (its PGlite), removed only after it stopped
+    } catch (e) { primary = e; }
+    // Teardown: stop the server first, then remove its own dir (its PGlite) -- every step
+    // attempted, no failure hidden. A cleanup failure is reported alongside the primary
+    // error, or thrown itself when the checks passed.
+    const cleanupErrors = [];
+    try { catalogStub.close(); } catch (e) { cleanupErrors.push(e); }
+    if (srv) {
+        try { await srv.stop(); } catch (e) { cleanupErrors.push(e); }
+        try { fs.rmSync(srv.dir, { recursive: true, force: true }); } catch (e) { cleanupErrors.push(e); }
     }
+    if (primary) {
+        for (const e of cleanupErrors) console.error('perf-budget: cleanup failed:', e);
+        throw primary;
+    }
+    if (cleanupErrors.length === 1) throw cleanupErrors[0];
+    if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'perf-budget: cleanup failed');
 })().catch((err) => { console.error(err); process.exitCode = 1; });
