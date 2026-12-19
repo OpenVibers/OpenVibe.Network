@@ -164,6 +164,13 @@ app.use('/api/webhooks', require('./notifications/resend-webhook')());
 // service exist (below); inert (503) until NETWORK_EVENTS_SECRET is set.
 let eventsConsumer = null;
 app.use('/internal/events', (req, res, next) => (eventsConsumer ? eventsConsumer.router(req, res, next) : res.status(503).json({ error: 'starting' })));
+// P1 uses its own bounded JSON parser only after the service grant and configured source mapping.
+const analyticsP1Routes = require('./analytics/p1-routes');
+let analyticsP1Maintenance = null;
+const analyticsP1 = analyticsP1Routes.configure(process.env, config, {
+    makeGuard: require('./identity/principals').guard, ready: () => analyticsP1Maintenance?.ready() === true,
+});
+if (analyticsP1) app.use(analyticsP1Routes.MOUNT, analyticsP1);
 // Export parts (ADR-033) carry up to 20 MB and are parsed by their own route.
 const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
@@ -364,6 +371,11 @@ app.use(await require('./link/auth').createLinkAuthRoutes({ db, config }));
 // rollups are kept.
 const analytics = networkAnalytics.openAnalytics(db);
 app.locals.analytics = analytics;
+analyticsP1Maintenance = analyticsP1Routes.maintenance({
+    db, directUrl: config.db.directUrl, createDb: require('openvibe-sdk/db').createDb, active: () => !!analyticsP1,
+});
+if (analyticsP1) await analyticsP1Maintenance.run();
+else if (analyticsP1Maintenance) setImmediate(() => void analyticsP1Maintenance.run());
 app.use(analytics.middleware());
 // Universal telemetry (plan T1, openvibe-sdk/service): requests aggregated into
 // platform.telemetry-sample@1 plus the HTTP autoscaling signals, written into the same analytics store by
@@ -1481,6 +1493,9 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
 
     // Send due notification digests every 15 minutes (hourly/daily/weekly, never during quiet hours)
     timers.push(setInterval(() => runDigests(Date.now(), { db, notificationService, emailService }).catch((e) => console.warn('[Digest] run failed:', e.message)), 15 * 60 * 1000));
+
+    // P1 uses its own UTC partitions, rotated through the same direct DB owner role as migrations.
+    if (analyticsP1Maintenance) timers.push(setInterval(analyticsP1Maintenance.run, 15 * 60_000));
 
     // Raw analytics retention (ADR-021) is scheduled by the PostgreSQL tracker itself: events older
     // than 30 days go, in bounded batches; hourly/daily rollups stay.
