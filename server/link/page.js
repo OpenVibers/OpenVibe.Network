@@ -209,29 +209,37 @@ ${installBlock(release, userAgent)}
 <p class="np-fine">Rename or revoke one there; the one-time code to add another and the phone's pairing are there too.</p>
 <p class="np-cta">${kit.button({ href: '/machines', label: 'Open your machines', kind: 'primary' })} ${kit.button({ href: '/pair', label: 'Pair a machine', kind: 'quiet' })}</p>
 </article>
-<article class="np-card" id="browsing" aria-labelledby="h-browsing">
-<header class="np-card-h"><span class="np-ic">${glyphs.svg('globe', { size: 20 })}</span><h3 id="h-browsing">Your usual internet address</h3><p>Only for your own agents, never anyone else's. When your agents browse on an OpenVibe computer, sites can see your home internet instead of a data centre's: fewer "are you a robot?" checks, your country's pages. It needs this computer on, with Link running.</p></header>
-<form class="np-send" data-egress-settings>
+<!-- 12-19 (the owner's phone shots: "add opposite … sites should use yours or specific machine", "Redesign new layout"):
+     the browsing card is the switch, two compact choices and one list of site rules, each site with its own way out
+     (OpenVibe's address, your address, or one of your machines) picked from the shared dropdown; the send card is your
+     machines as chips, a drop zone for the file, a note and one send button. Phone: one column; wide: browsing spans two. -->
+<article class="np-card np-card--wide" id="browsing" aria-labelledby="h-browsing">
+<header class="np-card-h"><span class="np-ic">${glyphs.svg('globe', { size: 20 })}</span><h3 id="h-browsing">Your usual internet address</h3><p>Only for your own agents, never anyone else's. When they browse on an OpenVibe computer, sites can see your home internet instead of a data centre's: fewer "are you a robot?" checks, and your country's pages. It needs one of your computers on, with Link running.</p></header>
+<form class="np-send np-egress" data-egress-settings>
 <label class="np-switch"><input type="checkbox" role="switch" name="enabled" checked><span><b>Use my computer's internet</b><small data-egress-now>On: while this computer is on, your agents browse from its internet.</small></span></label>
-<div class="np-pair">
-<label>When my computer is offline<select name="offline"><option value="openvibe">Use OpenVibe's address</option><option value="wait">Wait for my computer</option></select></label>
-<label>Monthly limit (GB)<input type="number" name="cap" min="0" max="10000" value="20" step="1" inputmode="numeric"></label>
+<div class="np-opts">
+<div class="np-opt"><span class="np-opt-l" id="egress-offline-l">When my computer is offline</span><select name="offline" hidden data-ov-native aria-labelledby="egress-offline-l"><option value="openvibe">Use OpenVibe's address</option><option value="wait">Wait for my computer</option></select><button type="button" class="np-pick" data-pick-offline aria-haspopup="menu" aria-labelledby="egress-offline-l"><span data-pick-label>Use OpenVibe's address</span>${glyphs.svg('chevron', { size: 16 })}</button></div>
+<div class="np-opt"><span class="np-opt-l" id="egress-cap-l">Monthly limit</span><div class="np-step"><button type="button" class="np-icon-b" data-step="-5" aria-label="5 GB less">${glyphs.svg('minus', { size: 16 })}</button><input type="number" name="cap" min="0" max="10000" value="20" step="1" inputmode="numeric" aria-labelledby="egress-cap-l"><span class="np-unit">GB</span><button type="button" class="np-icon-b" data-step="5" aria-label="5 GB more">${glyphs.svg('plus', { size: 16 })}</button></div></div>
 </div>
-<label>Sites that should use OpenVibe's address<textarea name="sites" rows="2" placeholder="example.com, another.example"></textarea><small>Comma-separated: your bank or work sites, for example. Past the monthly limit, browsing uses OpenVibe's address until the month ends.</small></label>
-<button type="submit">Save browsing settings</button><p role="status" data-egress-status></p>
+<fieldset class="np-rules"><legend>Which way each site goes</legend>
+<p class="np-fine">Your bank on your own address, a work site on one machine, a shop on OpenVibe's: every other site follows the switch above. Past the monthly limit, browsing uses OpenVibe's address until the month ends.</p>
+<ul class="np-rule-list" data-rules aria-live="polite"></ul>
+<div class="np-rule-add"><input type="text" name="site" placeholder="Add a site, e.g. mybank.com" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" aria-label="A site to add"><button type="button" class="np-pick np-pick--via" data-pick-new aria-haspopup="menu" aria-label="Which way the new site goes"><span data-pick-label>Your address</span>${glyphs.svg('chevron', { size: 16 })}</button><button type="button" class="np-icon-b np-icon-b--accent" data-rule-add aria-label="Add this site">${glyphs.svg('plus', { size: 18 })}</button></div>
+</fieldset>
+<button type="submit">${glyphs.svg('check', { size: 18 })}<span>Save browsing settings</span></button><p role="status" data-egress-status></p>
 </form>
 </article>
 <article class="np-card" id="send" aria-labelledby="h-send">
-<header class="np-card-h"><span class="np-ic">${glyphs.svg('send', { size: 20 })}</span><h3 id="h-send">Send to my machine</h3><p>A file or a short note to one of your machines, encrypted on this page before it leaves; the relay holds only the sealed envelope, at most 24 hours.</p></header>
-<form class="np-send" data-link-send>
-<label>Send to <select name="machine" required><option value="">Loading your machines…</option></select></label>
-<label class="np-file">File <input name="file" type="file"></label>
-<label>Or a text note <textarea name="text" rows="2" maxlength="10000" placeholder="Write a short note"></textarea></label>
-<button type="submit">Encrypt and send</button>
+<header class="np-card-h"><span class="np-ic">${glyphs.svg('send', { size: 20 })}</span><h3 id="h-send">Send to my machine</h3><p>A file or a note to one of your machines. It is sealed on this page before it leaves; the relay only ever holds the sealed envelope, for 24 hours at most.</p></header>
+<form class="np-send np-sendbox" data-link-send>
+<div class="np-field"><span class="np-opt-l" id="send-to-l">Send to</span><div class="np-machines" data-send-machines role="radiogroup" aria-labelledby="send-to-l"><span class="np-fine">Loading your machines…</span></div><select name="machine" hidden data-ov-native aria-labelledby="send-to-l"><option value="">Loading your machines…</option></select></div>
+<div class="np-drop-wrap"><label class="np-drop" data-send-drop><input name="file" type="file" class="np-drop-input"><span class="np-drop-ic">${glyphs.svg('upload', { size: 22 })}</span><span class="np-drop-t"><b data-drop-name>Drop a file here</b><small data-drop-sub>or tap to choose one · up to 20 MB</small></span></label><button type="button" class="np-icon-b np-drop-clear" data-drop-clear hidden aria-label="Remove the file">${glyphs.svg('close', { size: 16 })}</button></div>
+<label class="np-note"><span class="np-opt-l">Or a note</span><textarea name="text" rows="3" maxlength="10000" placeholder="Write a short note"></textarea></label>
+<button type="submit">${glyphs.svg('lock', { size: 18 })}<span>Encrypt and send</span></button>
 <progress max="100" value="0" data-send-progress hidden></progress>
 <p role="status" aria-live="polite" data-send-status></p>
 </form>
-<details class="np-sent"><summary>Sent from this page</summary>
+<details class="np-sent"><summary>${glyphs.svg('clock', { size: 16 })}<span>Sent from this page</span></summary>
 <p class="np-fine">Only what this page sent: whether the machine accepted it, declined it, or saved it. Nothing here can be read by OpenVibe.</p>
 <ul data-send-delivery aria-live="polite"></ul>
 </details>
@@ -262,6 +270,7 @@ ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact'
 ${require('../boost').SCRIPT}
 <script src="/shared/kit-web.js" defer></script>
 <script type="module" src="/send.js"></script>
+<script type="application/json" id="np-glyphs">${JSON.stringify({ home: glyphs.svg('home', { size: 16 }), cloud: glyphs.svg('cloud', { size: 16 }), computer: glyphs.svg('computer', { size: 16 }), globe: glyphs.svg('globe', { size: 16 }), close: glyphs.svg('close', { size: 16 }), chevron: glyphs.svg('chevron', { size: 16 }), file: glyphs.svg('file', { size: 22 }), upload: glyphs.svg('upload', { size: 22 }), phone: glyphs.svg('phone', { size: 16 }), server: glyphs.svg('server', { size: 16 }) }).replace(/</g, '\\u003c')}</script>
 <script src="/egress-settings.js" defer></script>
 <script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:'https://openvibe.network',sessionUrl:'/auth/me',loginUrl:'/auth/login?next={path}',logoutUrl:'/auth/logout?next={url}',silentLogin:'/auth/login?silent=1&next={url}',links:${JSON.stringify(pageLinks.LINK)}});}catch(e){}});</script>
 </body>
@@ -343,6 +352,75 @@ const CSS = `
 .np-docs small{color:var(--text-secondary,#96a7c2);font-size:.84rem;line-height:1.45}
 .np a:not(.ovk-btn){color:var(--accent,#3b82f6)}
 @media (max-width:640px){.np{padding:22px 16px 52px}}
+/* 12-19 (the owner's phone shots: "Improve all designs, layouts, user friendlyness … icon button usage, customized
+   interfaces, mobile vs desktop"): the browsing card is a switch, two compact choices and one list of site rules; the
+   send card is machine chips, a drop zone, a note and one button. Wide screens give the browsing card two columns. */
+@media (min-width:1080px){.np-card--wide{grid-column:span 2}}
+.np-send>button[type=submit]{display:inline-flex;align-items:center;gap:8px}
+.np-send>button[type=submit] svg{flex:none}
+.np-egress,.np-sendbox{max-width:none;padding:0;border:0;background:none;gap:14px}
+.np-opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px}
+.np-opt,.np-field{display:grid;gap:6px;min-width:0}
+.np-opt-l{font-size:.86rem;font-weight:650;color:var(--text-secondary,#96a7c2)}
+.np-pick{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;width:100%;padding:0 12px;border:1px solid var(--border,#1f2d47);border-radius:12px;background:var(--bg-secondary,#16223a);color:var(--text-primary,#e6edf7);font:inherit;font-size:.92rem;font-weight:600;cursor:pointer;text-align:left;transition:border-color .15s,background .15s}
+.np-pick:hover{border-color:color-mix(in srgb,var(--accent,#3b82f6) 55%,var(--border,#1f2d47))}
+.np-pick:focus-visible,.np-icon-b:focus-visible,.np-chip:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
+.np-pick>span[data-pick-label]{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.np-pick>svg{flex:none;opacity:.7;transform:rotate(90deg)}
+.np-pick-ic{display:inline-grid;place-items:center;width:20px;height:20px;color:var(--accent-light,#7dd3fc)}
+.np-pick--via{width:auto;min-width:0;max-width:220px;flex:none}
+.np-pick--via[data-via=openvibe] .np-pick-ic{color:var(--text-secondary,#96a7c2)}
+.np-pick--via[data-via=machine] .np-pick-ic{color:#c4b5fd}
+.np-icon-b{display:inline-grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:1px solid var(--border,#1f2d47);border-radius:12px;background:var(--bg-secondary,#16223a);color:var(--text-primary,#e6edf7);cursor:pointer;transition:background .15s,transform .12s}
+.np-icon-b:hover{background:color-mix(in srgb,var(--accent,#3b82f6) 14%,var(--bg-secondary,#16223a))}
+.np-icon-b:active{transform:scale(.94)}
+.np-icon-b--accent{background:var(--accent-strong,var(--accent,#3b82f6));border-color:transparent;color:var(--on-accent-strong,var(--on-accent,#fff))}
+.np-step{display:flex;align-items:center;gap:6px}
+.np-step input{flex:1;min-width:0;text-align:center;font-weight:700}
+.np-unit{font-size:.86rem;color:var(--text-secondary,#96a7c2);margin-left:-2px}
+.np-rules{margin:0;padding:12px;border:1px solid var(--border,#1f2d47);border-radius:14px;display:grid;gap:10px;min-width:0}
+.np-rules>legend{padding:0 6px;font-weight:700;font-size:.95rem}
+.np-rules .np-fine{font-size:.84rem;line-height:1.5}
+.np-rule-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.np-rule{display:flex;align-items:center;gap:8px;min-width:0;padding:6px 6px 6px 10px;border-radius:12px;background:var(--bg-secondary,#16223a);animation:np-in .25s ease-out both}
+.np-rule-ic{display:inline-grid;place-items:center;width:20px;height:20px;flex:none;color:var(--text-secondary,#96a7c2)}
+.np-rule-site{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:650}
+.np-rule .np-icon-b{width:36px;height:36px;border-radius:10px;background:transparent;border-color:transparent}
+.np-rule-empty{padding:10px 12px;border:1px dashed var(--border,#1f2d47);border-radius:12px;color:var(--text-secondary,#96a7c2);font-size:.88rem}
+.np-rule-add{display:flex;align-items:center;gap:8px;min-width:0}
+.np-rule-add input{flex:1;min-width:0}
+@keyframes np-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.np-machines{display:flex;flex-wrap:wrap;gap:8px}
+.np-chip{display:inline-flex;align-items:center;gap:8px;min-height:44px;max-width:100%;padding:0 14px 0 10px;border:1px solid var(--border,#1f2d47);border-radius:999px;background:var(--bg-secondary,#16223a);color:var(--text-primary,#e6edf7);font:inherit;font-weight:650;cursor:pointer;transition:border-color .15s,background .15s}
+.np-chip[aria-checked=true]{border-color:var(--accent,#3b82f6);background:color-mix(in srgb,var(--accent,#3b82f6) 16%,var(--bg-secondary,#16223a))}
+.np-chip-ic{display:inline-grid;place-items:center;width:20px;height:20px;color:var(--accent-light,#7dd3fc)}
+.np-chip-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.np-dot{width:8px;height:8px;border-radius:50%;background:var(--text-tertiary,#5d6b85);flex:none}
+.np-dot.is-on{background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.18)}
+.np-drop-wrap{position:relative}
+.np-drop{display:flex !important;align-items:center;gap:12px;min-height:76px;padding:14px 56px 14px 14px;border:1.5px dashed var(--border-light,#2b3c5c);border-radius:14px;background:color-mix(in srgb,var(--bg-secondary,#16223a) 60%,transparent);cursor:pointer;transition:border-color .15s,background .15s}
+.np-drop:hover,.np-drop.is-over{border-color:var(--accent,#3b82f6);background:color-mix(in srgb,var(--accent,#3b82f6) 10%,var(--bg-secondary,#16223a))}
+.np-drop.has-file{border-style:solid}
+.np-drop-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.np-drop:focus-within{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
+.np-drop-ic{display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:12px;background:color-mix(in srgb,var(--accent,#3b82f6) 16%,transparent);color:var(--accent-light,#7dd3fc)}
+.np-drop-t{display:grid;gap:2px;min-width:0}
+.np-drop-t b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.np-drop-t small{font-weight:400;font-size:.82rem;color:var(--text-secondary,#96a7c2)}
+.np-drop-clear{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:36px;height:36px}
+.np-note{display:grid;gap:6px}
+.np-sent>summary{gap:8px}
+.np-sent>summary svg{flex:none;opacity:.8}
+.np-icon-b[hidden]{display:none}
+/* a phone: each rule is two lines (the site and its remove; then which way it goes), and the add row puts the site first */
+@media (max-width:560px){.np-sendbox>button[type=submit],.np-egress>button[type=submit]{width:100%;justify-content:center}
+.np-rule{display:grid;grid-template-columns:20px minmax(0,1fr) 36px;row-gap:6px;padding:8px 6px 8px 10px}
+.np-rule .np-pick--via{grid-column:1/-1;grid-row:2;max-width:none;width:100%}
+.np-rule-add{display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:8px}
+.np-rule-add input{grid-column:1/-1}
+.np-rule-add .np-pick--via{max-width:none;width:100%}}
+@media (prefers-reduced-motion:reduce){.np-rule{animation:none}}
+html[data-ov-motion=off] .np-rule{animation:none}
 `;
 
 module.exports = { render, HOST, WWW_HOST, SITE, DOCS, INSTALL_LINE, DOES, NEVER };

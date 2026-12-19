@@ -15,6 +15,8 @@ const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const DEFAULT_BYTES = 20_000_000_000;
 const EXPLANATION = "Your Actor's browsing on OpenVibe computers goes out through this computer's internet, so sites see your usual address.";
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const newSession = () => 'ses_' + Array.from(crypto.randomBytes(26), b => CROCKFORD[b % 32]).join('');
 const fail = (status, code) => Object.assign(new Error(code), { status, code: `egress.${code}` });
 const wrap = fn => async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -29,17 +31,30 @@ const wrap = fn => async (req, res) => {
 async function settings(db, owner) {
     const row = await db.prepare('SELECT * FROM link_egress_settings WHERE owner_subject = ?').get(owner);
     return row ? { egress_via_link: row.egress_via_link, offline_choice: row.offline_choice,
-        monthly_bytes: Number(row.monthly_bytes), excluded_sites: row.excluded_sites } :
-        { egress_via_link: true, offline_choice: 'openvibe', monthly_bytes: DEFAULT_BYTES, excluded_sites: [] };
+        monthly_bytes: Number(row.monthly_bytes), excluded_sites: row.excluded_sites, site_routes: row.site_routes || [] } :
+        { egress_via_link: true, offline_choice: 'openvibe', monthly_bytes: DEFAULT_BYTES, excluded_sites: [], site_routes: [] };
 }
 
 function validateSettings(body) {
     if (!body || typeof body.egress_via_link !== 'boolean' || !['openvibe', 'wait'].includes(body.offline_choice) ||
         !Number.isSafeInteger(body.monthly_bytes) || body.monthly_bytes < 0 || body.monthly_bytes > 10_000_000_000_000 ||
         !Array.isArray(body.excluded_sites) || body.excluded_sites.length > 100) throw fail(422, 'invalid_settings');
-    const sites = body.excluded_sites.map(s => typeof s === 'string' ? s.trim().toLowerCase() : '');
-    if (sites.some(s => s.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(s))) throw fail(422, 'invalid_site');
-    return { ...body, excluded_sites: [...new Set(sites)] };
+    const host = (v) => typeof v === 'string' ? v.trim().toLowerCase() : '';   // the page cleans what people type; the API takes hosts only
+    const badHost = (h) => h.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(h);
+    const sites = body.excluded_sites.map(host);
+    if (sites.some(badHost)) throw fail(422, 'invalid_site');
+    // 12-19 (the owner): the opposite list, sites that should use your own address or one machine of yours
+    const raw = body.site_routes === undefined ? [] : body.site_routes;
+    if (!Array.isArray(raw) || raw.length > 100) throw fail(422, 'invalid_settings');
+    const routes = new Map();
+    for (const r of raw) {
+        const site = host(r && r.site), via = r && r.via;
+        if (badHost(site) || !(via === 'home' || NODE.test(via || ''))) throw fail(422, 'invalid_route');
+        routes.set(site, { site, via });
+    }
+    const excluded = [...new Set(sites)];
+    if (excluded.some(s => routes.has(s))) throw fail(422, 'site_in_both');
+    return { ...body, excluded_sites: excluded, site_routes: [...routes.values()] };
 }
 
 async function node(db, id) {
@@ -68,10 +83,19 @@ async function selectRoute(db, owner, now = Date.now()) {
         LEFT JOIN link_egress_devices d ON d.node_id = n.id
         WHERE n.owner_kind = 'user' AND n.owner_subject = ? AND n.status = 'active'
         ORDER BY d.checked_at DESC NULLS LAST, n.id`).all(owner);
-    if (!prefs.egress_via_link || !devices.length) return { mode: 'direct', ...prefs };
-    const online = devices.find(d => Number(d.checked_at) > now - 45_000);
-    if (!online) return { mode: prefs.offline_choice === 'wait' ? 'wait' : 'direct', ...prefs };
-    return { mode: 'link', device: online.id, device_name: online.name || 'My computer', relay_url: online.relay_url, ...prefs };
+    const isOnline = d => d && d.relay_url && Number(d.checked_at) > now - 45_000;
+    const online = devices.find(isOnline);
+    const offlineMode = prefs.offline_choice === 'wait' ? 'wait' : 'direct';
+    // 12-19: each site rule names your own address (whichever machine is online) or one machine; offline follows the
+    // offline choice. Rules apply even while the main switch is off: they are the person's explicit choice per site.
+    const routes = (prefs.site_routes || []).map(r => {
+        const d = r.via === 'home' ? online : devices.find(x => x.id === r.via);
+        return isOnline(d) ? { site: r.site, via: r.via, mode: 'link', device: d.id, device_name: d.name || 'My computer', relay_url: d.relay_url }
+            : { site: r.site, via: r.via, mode: offlineMode };
+    });
+    if (!prefs.egress_via_link || !devices.length) return { mode: 'direct', ...prefs, routes };
+    if (!online) return { mode: offlineMode, ...prefs, routes };
+    return { mode: 'link', device: online.id, device_name: online.name || 'My computer', relay_url: online.relay_url, ...prefs, routes };
 }
 
 async function open(db, { session_id: session, credential, node_id: nodeId, link_id: linkId }, now = Date.now()) {
@@ -79,14 +103,22 @@ async function open(db, { session_id: session, credential, node_id: nodeId, link
     // session was refused (12-13: Link 0.93.4's refusal log, "OpenVibe did not confirm the session"). Either name.
     const device = nodeId || linkId;
     if (!SESSION.test(session || '') || !TOKEN.test(credential || '') || !NODE.test(device || '')) throw fail(403, 'refused');
-    const row = await db.prepare('SELECT * FROM link_egress_sessions WHERE session_id = ?').get(session);
+    let row = await db.prepare('SELECT * FROM link_egress_sessions WHERE session_id = ?').get(session);
+    const isRoute = !row;
+    if (!row) {
+        // 12-19: a site route to another of the owner's machines has its own session under the desk's (route sessions)
+        row = await db.prepare(`SELECT r.session_id, r.node_id, r.credential_hash, r.expires_at, (r.ended OR p.ended) AS ended, p.owner_subject
+            FROM link_egress_route_sessions r JOIN link_egress_sessions p ON p.session_id = r.parent_session WHERE r.session_id = ?`).get(session);
+    }
     if (!row || row.ended || Number(row.expires_at) <= now || row.node_id !== device ||
         !crypto.timingSafeEqual(Buffer.from(row.credential_hash, 'hex'), Buffer.from(sha(credential), 'hex'))) throw fail(403, 'refused');
     const target = await node(db, device);
     // Never trust the ownership captured at registration: unpairing, transfers and opt-out take effect here.
     if (target.owner_kind !== 'user' || target.owner_subject !== row.owner_subject) throw fail(403, 'owner_mismatch');
     const prefs = await settings(db, row.owner_subject);
-    if (!prefs.egress_via_link || prefs.monthly_bytes === 0) throw fail(403, 'disabled');
+    // a site rule is the person's explicit choice for that site: its route session opens while the main switch is off
+    const ruled = isRoute && (prefs.site_routes || []).some(r => r.via === 'home' || r.via === device);
+    if ((!prefs.egress_via_link && !ruled) || prefs.monthly_bytes === 0) throw fail(403, 'disabled');
     return { session_id: session, node_id: device, expires_at: Number(row.expires_at), ...prefs };
 }
 
@@ -95,18 +127,27 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
         user.get('/egress', requireAuth, wrap(async (req, res) => {
             const owner = await ensureUserSubject(req.app.locals.db, req.user);
             if (!SUBJECT.test(owner || '')) throw fail(403, 'person_required');
-            res.json({ ...await settings(req.app.locals.db, owner), explanation: EXPLANATION });
+            const machines = await req.app.locals.db.prepare(`SELECT n.id, n.name, d.checked_at FROM platform_node_principals n
+                LEFT JOIN link_egress_devices d ON d.node_id = n.id WHERE n.owner_kind = 'user' AND n.owner_subject = ? AND n.status = 'active'
+                ORDER BY n.name NULLS LAST, n.id`).all(owner);
+            const t = now();
+            res.json({ ...await settings(req.app.locals.db, owner), explanation: EXPLANATION,
+                machines: machines.map(m => ({ id: m.id, name: m.name || 'My computer', online: Number(m.checked_at) > t - 45_000 })) });
         }));
         user.put('/egress', requireAuth, express.json({ limit: '16kb' }), wrap(async (req, res) => {
             const db = req.app.locals.db;
             const owner = await ensureUserSubject(db, req.user);
             if (!SUBJECT.test(owner || '')) throw fail(403, 'person_required');
             const p = validateSettings(req.body);
-            await db.prepare(`INSERT INTO link_egress_settings(owner_subject, egress_via_link, offline_choice, monthly_bytes, excluded_sites)
-                VALUES (?, ?, ?, ?, ?::jsonb) ON CONFLICT(owner_subject) DO UPDATE SET
+            for (const via of new Set(p.site_routes.map(r => r.via).filter(v => v !== 'home'))) {
+                const n = await db.prepare("SELECT 1 FROM platform_node_principals WHERE id = ? AND owner_kind = 'user' AND owner_subject = ? AND status = 'active'").get(via, owner);
+                if (!n) throw fail(422, 'machine_not_yours');
+            }
+            await db.prepare(`INSERT INTO link_egress_settings(owner_subject, egress_via_link, offline_choice, monthly_bytes, excluded_sites, site_routes)
+                VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb) ON CONFLICT(owner_subject) DO UPDATE SET
                 egress_via_link = EXCLUDED.egress_via_link, offline_choice = EXCLUDED.offline_choice,
-                monthly_bytes = EXCLUDED.monthly_bytes, excluded_sites = EXCLUDED.excluded_sites`)
-                .run(owner, p.egress_via_link, p.offline_choice, p.monthly_bytes, JSON.stringify(p.excluded_sites));
+                monthly_bytes = EXCLUDED.monthly_bytes, excluded_sites = EXCLUDED.excluded_sites, site_routes = EXCLUDED.site_routes`)
+                .run(owner, p.egress_via_link, p.offline_choice, p.monthly_bytes, JSON.stringify(p.excluded_sites), JSON.stringify(p.site_routes));
             res.json(await settings(db, owner));
         }));
     }
@@ -140,7 +181,24 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
             const credential = crypto.randomBytes(32).toString('base64url');
             await db.prepare('UPDATE link_egress_sessions SET credential_hash = ?, node_id = ? WHERE session_id = ? AND ended = false')
                 .run(sha(credential), route.device || null, row.session_id);
-            res.json({ session_id: row.session_id, credential, ...route });
+            // 12-19: every site rule that goes through a machine other than the desk's main route gets its own session
+            // (one per machine), with the desk's expiry; the main machine's rules reuse the desk's session.
+            const extra = new Map();
+            const routes = [];
+            for (const r of route.routes || []) {
+                if (r.mode !== 'link') { routes.push(r); continue; }
+                if (route.mode === 'link' && r.device === route.device) { routes.push({ ...r, session_id: row.session_id, credential }); continue; }
+                if (!extra.has(r.device)) {
+                    const sid = newSession(), cred = crypto.randomBytes(32).toString('base64url');
+                    await db.prepare(`INSERT INTO link_egress_route_sessions(session_id, parent_session, node_id, credential_hash, expires_at)
+                        VALUES (?, ?, ?, ?, ?) ON CONFLICT(parent_session, node_id) DO UPDATE SET session_id = EXCLUDED.session_id,
+                        credential_hash = EXCLUDED.credential_hash, expires_at = EXCLUDED.expires_at, ended = false`)
+                        .run(sid, row.session_id, r.device, sha(cred), Number(row.expires_at));
+                    extra.set(r.device, { session_id: sid, credential: cred });
+                }
+                routes.push({ ...r, ...extra.get(r.device) });
+            }
+            res.json({ session_id: row.session_id, credential, ...route, routes });
         }));
     }
     if (internal) {
@@ -164,10 +222,13 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
         internal.post('/egress/sessions/:session/renew', guard, runOnly, wrap(async (req, res) => {
             await req.app.locals.db.prepare('UPDATE link_egress_sessions SET expires_at = ? WHERE session_id = ? AND ended = false')
                 .run(now() + 120_000, req.params.session);
+            await req.app.locals.db.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE parent_session = ? AND ended = false')
+                .run(now() + 120_000, req.params.session);
             res.status(204).end();
         }));
         internal.delete('/egress/sessions/:session', guard, runOnly, wrap(async (req, res) => {
             await req.app.locals.db.prepare('UPDATE link_egress_sessions SET ended = true WHERE session_id = ?').run(req.params.session);
+            await req.app.locals.db.prepare('UPDATE link_egress_route_sessions SET ended = true WHERE parent_session = ?').run(req.params.session);
             res.status(204).end();
         }));
     }
