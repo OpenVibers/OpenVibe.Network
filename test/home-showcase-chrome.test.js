@@ -53,6 +53,9 @@ const READ = () => {
         doc: document.documentElement.scrollWidth, client: document.documentElement.clientWidth,
         inside: s.left >= -0.5 && s.right <= document.documentElement.clientWidth + 0.5,
         offCentre: Math.abs((o.left + o.right) / 2 - (t.left + t.right) / 2),
+        // 12-19 (the owner: "STILL CUT OFF AND NOT ALLOWING OVERFLOW"): the card lets the strip through, and the zoomed
+        // tile is whole inside the strip (its top and bottom, with room for the badge and glow under it)
+        cardClips: getComputedStyle(shw).overflow !== 'visible', tileWhole: o.top >= t.top + 4 && o.bottom <= t.bottom - 12,
         slide: slide.id, lit: (document.querySelector('.hw.is-lit') || {}).textContent || '',
         visibleSlides: [...shw.querySelectorAll('.shw-slide')].filter((x) => getComputedStyle(x).opacity !== '0').length,
         pause: pause.getAttribute('aria-pressed'), label: pause.getAttribute('aria-label'),
@@ -145,6 +148,7 @@ async function swipe(p, selector, where) {
                     assert.equal(r.step, mode.step, where + ': rotation interval');
                     assert.equal(r.speed, mode.speed, where + ': scene speed');
                     assert.ok(r.js && r.inside && r.doc === r.client && r.offCentre <= 3, where + ': centered with no side overflow');
+                    assert.ok(!r.cardClips && r.tileWhole, where + ': the app strip is not cut by the card, the zoomed tile is whole');
                     assert.ok(off ? r.names.length === 0 : r.names.length >= 2 && r.states.every((x) => x === 'running'), where + ': scene and decorations match the motion mode');
                     return r;
                 });
