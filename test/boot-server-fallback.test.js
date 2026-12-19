@@ -1,0 +1,112 @@
+'use strict';
+
+// The template helper must wait for a failed child to close before touching its
+// database or reusing its port. Controlled fake exits model that ordering
+// without relying on how fast this host reaps a SIGKILLed process.
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { PassThrough } = require('node:stream');
+const childProcess = require('node:child_process');
+const sdk = require('openvibe-sdk/db');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-boot-fallback-test-'));
+const marker = 'test-schema';
+const original = { spawn: childProcess.spawn, createDb: sdk.createDb, fetch: global.fetch, timeout: global.setTimeout };
+const saved = Object.fromEntries(['TMPDIR', 'TEMP', 'TMP', 'OV_TEST_TEMPLATE'].map(key => [key, process.env[key]]));
+Object.assign(process.env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp, OV_TEST_TEMPLATE: '1' });
+let closedTemplates = 0;
+sdk.createDb = ({ pglite }) => ({
+    async migrate() { fs.writeFileSync(path.join(pglite, marker), 'fixture'); },
+    async close() { closedTemplates++; },
+});
+
+let scenario;
+childProcess.spawn = (_exe, _args, { env }) => {
+    const first = scenario.spawns++ === 0;
+    const proc = new EventEmitter();
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    if (first) {
+        scenario.data = env.PGLITE_DIR;
+        if (scenario.mode === 'external') {
+            assert.equal(scenario.data, scenario.external);
+            assert.equal(fs.existsSync(path.join(scenario.data, marker)), false);
+        } else assert.equal(fs.existsSync(path.join(scenario.data, marker)), true);
+        if (scenario.mode === 'spawn-error') process.nextTick(() => {
+            proc.emit('error', new Error('fixture spawn refusal'));
+            original.timeout(() => {
+                scenario.firstClosed = true;
+                proc.emit('close', -1, null);
+            }, 120);
+        });
+    } else {
+        assert.equal(scenario.firstClosed, true, 'do not spawn retry before prior close');
+        assert.equal(env.PGLITE_DIR, scenario.data);
+        assert.equal(fs.existsSync(path.join(scenario.data, marker)), false, 'retry starts from a clean owned directory');
+    }
+    proc.kill = signal => {
+        scenario.signals.push(signal);
+        if (first && scenario.mode === 'stuck') return true;
+        if (first && scenario.mode === 'spawn-error') return false; // no running process to signal
+        process.nextTick(() => proc.emit('exit', null, signal));
+        original.timeout(() => {
+            if (first) {
+                if (scenario.mode !== 'external') {
+                    try {
+                        assert.equal(fs.existsSync(path.join(scenario.data, marker)), true, 'do not remove the live child directory');
+                    } catch (error) { scenario.cleanupError = error; }
+                }
+                scenario.firstClosed = true;
+            }
+            proc.emit('close', null, signal);
+        }, first ? 60 : 1);
+        return true;
+    };
+    return proc;
+};
+global.fetch = async () => ({ ok: scenario.spawns > 1 });
+const { bootServer } = require('./helpers/boot-server');
+
+function newScenario(mode) { scenario = { mode, spawns: 0, signals: [], firstClosed: false }; }
+
+(async () => {
+    for (const mode of ['timeout', 'spawn-error']) {
+        newScenario(mode);
+        const child = await bootServer({ child: true, timeoutMs: 40 });
+        await child.stop();
+        assert.ifError(scenario.cleanupError);
+        assert.equal(scenario.spawns, 2, 'one cached attempt, one fresh retry');
+        assert.equal(scenario.signals.at(-1), 'SIGTERM', 'normal stop remains graceful');
+    }
+    assert.equal(closedTemplates, 1, 'subsequent fixture reused the closed template');
+
+    newScenario('stuck');
+    // Accelerate only the bounded shutdown wait so this negative control is fast.
+    global.setTimeout = (fn, ms, ...args) => original.timeout(fn, ms === 3000 ? 20 : ms, ...args);
+    await assert.rejects(bootServer({ child: true, timeoutMs: 40 }), e => e.code === 'OV_TEST_CHILD_NOT_CLOSED');
+    assert.deepEqual(scenario.signals, ['SIGKILL']);
+    assert.equal(scenario.spawns, 1, 'a child that does not close cannot be followed by another');
+    assert.equal(fs.existsSync(path.join(scenario.data, marker)), true, 'unclosed child retains its directory');
+    global.setTimeout = original.timeout;
+
+    newScenario('external');
+    scenario.external = path.join(tmp, 'caller-owned-db');
+    fs.mkdirSync(scenario.external);
+    fs.writeFileSync(path.join(scenario.external, 'keep'), 'caller owns this');
+    await assert.rejects(bootServer({ child: true, env: { PGLITE_DIR: scenario.external }, timeoutMs: 40 }), /did not answer/);
+    assert.equal(scenario.spawns, 1, 'caller-owned database does not use the template or retry');
+    assert.equal(fs.readFileSync(path.join(scenario.external, 'keep'), 'utf8'), 'caller owns this');
+    console.log('boot-server fallback: waits for close, retries once, preserves unknown and caller-owned databases');
+})().then(() => process.exitCode = 0).catch(e => { console.error(e); process.exitCode = 1; }).finally(() => {
+    childProcess.spawn = original.spawn;
+    sdk.createDb = original.createDb;
+    global.fetch = original.fetch;
+    global.setTimeout = original.timeout;
+    for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+});

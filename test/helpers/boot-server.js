@@ -107,6 +107,49 @@ function freePort() {
     });
 }
 
+const CHILD_CLOSE_WAIT_MS = 3000;
+const CHILD_NOT_CLOSED = 'OV_TEST_CHILD_NOT_CLOSED';
+
+function childLifetime(proc) {
+    let failure = null;
+    let exited = null;
+    let closed = false;
+    proc.on('error', error => { failure = error; });
+    proc.once('exit', (code, sig) => { exited = { code, sig }; });
+    const done = new Promise(resolve => proc.once('close', (code, sig) => {
+        exited ||= { code, sig };
+        closed = true;
+        resolve(true);
+    }));
+    async function waitForClose() {
+        if (closed) return true;
+        let timer;
+        try {
+            return await Promise.race([done, new Promise(resolve => {
+                timer = setTimeout(() => resolve(false), CHILD_CLOSE_WAIT_MS);
+            })]);
+        } finally { clearTimeout(timer); }
+    }
+    function problem() {
+        if (failure) return failure.message;
+        if (exited) return JSON.stringify(exited);
+        return null;
+    }
+    function signal(name) {
+        try { proc.kill(name); } catch { /* still require close before cleanup */ }
+    }
+    async function terminate(graceful) {
+        if (closed) return true;
+        if (graceful && !exited && !failure) {
+            signal('SIGTERM');
+            if (await waitForClose()) return true;
+        }
+        if (!exited && !closed) signal('SIGKILL');
+        return waitForClose();
+    }
+    return { problem, terminate };
+}
+
 async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-boot-'));
     const port = await freePort();
@@ -129,43 +172,57 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
             let out = '';
             proc.stdout.on('data', (d) => { out += d; });
             proc.stderr.on('data', (d) => { out += d; });
-            let exited = null;
-            proc.on('exit', (code, sig) => { exited = { code, sig }; });
+            const lifetime = childLifetime(proc);
             const base = `http://127.0.0.1:${port}`;
-            const t0 = Date.now();
-            for (;;) {
-                if (exited) throw new Error(`server exited early (${JSON.stringify(exited)}):\n${out}`);
-                try { const r = await fetch(`${base}/api/health`); if (r.ok) break; } catch { /* not listening yet */ }
-                if (Date.now() - t0 > timeoutMs) { proc.kill('SIGKILL'); throw new Error(`server did not answer within ${timeoutMs} ms:\n${out}`); }
-                await new Promise(r => setTimeout(r, 100));
+            const deadline = Date.now() + timeoutMs;
+            try {
+                for (;;) {
+                    const problem = lifetime.problem();
+                    if (problem) throw new Error(`server exited early (${problem}):\n${out}`);
+                    const remaining = deadline - Date.now();
+                    if (remaining <= 0) throw new Error(`server did not answer within ${timeoutMs} ms:\n${out}`);
+                    try {
+                        const r = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(Math.min(remaining, 1000)) });
+                        if (r.ok && !lifetime.problem()) break;
+                    } catch { /* not listening yet */ }
+                    await new Promise(r => setTimeout(r, Math.min(remaining, 100)));
+                }
+            } catch (error) {
+                // Sending SIGKILL is not an exit fence. Keep the directory and port
+                // untouched until the child has actually closed, or fail this boot.
+                if (!await lifetime.terminate(false)) {
+                    const unclosed = new Error(`${error.message}\nserver did not close; not retrying`, { cause: error });
+                    unclosed.code = CHILD_NOT_CLOSED;
+                    throw unclosed;
+                }
+                throw error;
             }
             return {
                 base, port, dir, logs: () => out,
-                stop: () => new Promise((resolve) => {
-                    if (exited) return resolve();
-                    proc.once('exit', () => resolve());
-                    proc.kill('SIGTERM');
-                    setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* */ } }, 3000).unref();
-                }),
+                stop: async () => {
+                    if (!await lifetime.terminate(true)) throw new Error('test server did not close');
+                },
             };
         };
-        const tmpl = await ensureChildTemplate(async (dataDir) => {
+        // Only prepare and remove the PGlite directory owned by this helper.
+        const ownsDb = !env.PGLITE_DIR && !env.DATABASE_URL;
+        const tmpl = ownsDb ? await ensureChildTemplate(async (dataDir) => {
             // Schema only: migrate on a fresh dir-backed PGlite and close it.
             // No server boots here, so nothing caller-dependent is seeded in.
             const { createDb } = require('openvibe-sdk/db');
             const db = createDb({ pglite: dataDir, service: 'network-test-template' });
             try { await db.migrate({ dir: path.join(ROOT, 'migrations') }); }
             finally { await db.close(); }
-        });
+        }) : null;
         if (tmpl) {
             try {
                 fs.cpSync(tmpl, baseEnv.PGLITE_DIR, { recursive: true });
-                try { return await bootOnce(); }
-                catch (e) {
-                    try { fs.rmSync(baseEnv.PGLITE_DIR, { recursive: true, force: true }); } catch { /* */ }
-                    return await bootOnce();
-                }
-            } catch { try { fs.rmSync(baseEnv.PGLITE_DIR, { recursive: true, force: true }); } catch { /* */ } return bootOnce(); }
+                return await bootOnce();
+            } catch (error) {
+                if (error.code === CHILD_NOT_CLOSED) throw error;
+                // A failed copy or a closed failed child cannot still write here.
+                fs.rmSync(baseEnv.PGLITE_DIR, { recursive: true, force: true });
+            }
         }
         return bootOnce();
     }
