@@ -17,34 +17,25 @@ const { routeDumpEnv } = require('../security-crawl');
 const ROOT = path.join(__dirname, '..', '..');
 const crypto = require('crypto');
 
-// ── Child-boot PGlite template (S1218-1900-NET PR4; review fixes 12-18) ───────
-// A child server boot pays full PGlite init + every migration + the bcrypt
-// seeding (~9-14 s). The first child boot on a box builds a template data dir
-// once (under an ownership-safe file lock) and later boots copy it (~0.1 s) and
-// boot from the already-migrated, already-seeded state (~6 s). Correctness
-// guards, per review:
-//  - Parity: a seeded template is only reused when the caller's effective
-//    seed-relevant env (ADMIN_*, BOOTSTRAP_PROFILE, NODE_ENV, OWNER_*,
-//    NETWORK_USERNAME_*) exactly equals the builder's -- otherwise the boot is
-//    fresh, so per-test admin/policy settings always apply to their own seed.
-//  - Publish only after the builder child exits CLEANLY (code 0, no SIGKILL);
-//    a cached boot that fails retries once from a fresh dir.
-//  - Cache identity includes package-lock.json and this file (the builder
-//    recipe), on top of migrations/ + server/.
-//  - Lock recovery is ownership-safe: a breaker renames the stale lock aside
-//    (exactly one breaker wins the rename) and an owner only removes its own
-//    token. Any template failure falls back to a fresh boot; OV_TEST_TEMPLATE=0
-//    turns the whole thing off.
-const SEED_ENV_EXACT = ['ADMIN_USERNAME', 'ADMIN_PASSWORD', 'BOOTSTRAP_PROFILE', 'NODE_ENV', 'OWNER_USERNAME', 'OWNER_SUBJECT'];
-function seedFingerprint(envLike) {
-    const keys = Object.keys(envLike).filter((k) => SEED_ENV_EXACT.includes(k) || k.startsWith('NETWORK_USERNAME_')).sort();
-    return keys.map((k) => `${k}=${envLike[k]}`).join('\n');
-}
-function templateKey(fingerprint) {
+// ── Child-boot PGlite template (S1218-1900-NET PR4; review rounds 12-18) ──────
+// A child server boot pays full PGlite init + every migration (~9-14 s with the
+// seed). The template caches SCHEMA ONLY: the builder runs the migrations on a
+// fresh data dir and closes it cleanly; no server ever boots on it, so no seed
+// values (default admin, issuer, internal URLs -- all caller-dependent) are
+// baked in. Every child boot seeds fresh with its own env, exactly as an
+// untemplated boot does; only the migrate step is skipped. Guarantees:
+//  - Publish: builders build in a UNIQUE temp dir and publish by atomic rename
+//    only after the migrate+close completes; a failed build discards its temp
+//    and falls back to a fresh boot. The lock never gets broken or renamed --
+//    it only elects a polite builder; anyone else polls briefly for the
+//    publish, then builds isolated (wasted work at worst, never shared state).
+//  - Identity: sha256 over migrations/ + server/ + package-lock.json + this
+//    file (the builder recipe), so any schema/code/dependency change rebuilds.
+//  - A cached boot that fails retries once from a fresh dir.
+// OV_TEST_TEMPLATE=0 turns the whole thing off; any template failure falls back.
+function templateKey() {
     const h = crypto.createHash('sha256');
-    h.update(fingerprint);
-    h.update('\n--lock--\n');
-    try { h.update(fs.readFileSync(path.join(ROOT, 'package-lock.json'))); } catch { /* no lockfile: recipe still hashed below */ }
+    try { h.update(fs.readFileSync(path.join(ROOT, 'package-lock.json'))); } catch { /* no lockfile */ }
     h.update('\n--builder--\n');
     try { h.update(fs.readFileSync(__filename)); } catch { /* */ }
     const walk = (dir) => {
@@ -59,50 +50,51 @@ function templateKey(fingerprint) {
     walk(path.join(ROOT, 'server'));
     return h.digest('hex').slice(0, 16);
 }
-async function ensureChildTemplate(buildChild, fingerprint) {
+async function ensureChildTemplate(buildChild) {
     if (/^(0|false|off|no)$/i.test(String(process.env.OV_TEST_TEMPLATE || '').trim())) return null;
     try {
-        const root = path.join(os.tmpdir(), `ov-net-child-template-${templateKey(fingerprint)}`);
+        const root = path.join(os.tmpdir(), `ov-net-child-template-${templateKey()}`);
         const dataDir = path.join(root, 'pglite');
         const ready = path.join(root, 'ready');
-        if (fs.existsSync(ready) && fs.existsSync(dataDir)) return dataDir;
+        const published = () => fs.existsSync(ready) && fs.existsSync(dataDir);
+        if (published()) return dataDir;
         const lock = `${root}.lock`;
         const token = `${process.pid}:${Date.now()}:${crypto.randomBytes(6).toString('hex')}`;
-        const deadline = Date.now() + 120000;
-        let owned = false;
-        while (!owned) {
-            try { fs.writeFileSync(lock, token, { flag: 'wx' }); owned = true; break; }
-            catch (e) {
-                if (e.code !== 'EEXIST') throw e;
-                if (fs.existsSync(ready) && fs.existsSync(dataDir)) return dataDir;
-                let holder = '';
-                try { holder = fs.readFileSync(lock, 'utf8'); } catch { continue; }
-                const pid = parseInt(holder, 10) || 0;
-                let alive = true;
-                if (pid && pid !== process.pid) { try { process.kill(pid, 0); } catch { alive = false; } }
-                let stale = false;
-                try { stale = Date.now() - fs.statSync(lock).mtimeMs > 120000; } catch { stale = true; }
-                if (!alive || stale) {
-                    const trash = `${lock}.stale.${token}`;
-                    try { fs.renameSync(lock, trash); fs.rmSync(trash, { force: true }); } catch { /* another breaker won */ }
-                    continue;
-                }
-                if (Date.now() > deadline) return null;
-                await new Promise(r => setTimeout(r, 100));
+        let elected = false;
+        try { fs.writeFileSync(lock, token, { flag: 'wx' }); elected = true; }
+        catch (e) { if (e.code !== 'EEXIST') throw e; }
+        if (!elected) {
+            // Contended: poll briefly for the elected publish, then fall back to
+            // an isolated build. The lock is never removed or renamed by anyone
+            // else -- an orphaned lock (dead builder) just routes every later
+            // boot to the isolated path via the dead-pid fast check below.
+            let holderPid = 0;
+            try { holderPid = parseInt(fs.readFileSync(lock, 'utf8'), 10) || 0; } catch { /* rushed */ }
+            let holderAlive = true;
+            if (holderPid && holderPid !== process.pid) { try { process.kill(holderPid, 0); } catch { holderAlive = false; } }
+            if (holderAlive) {
+                const deadline = Date.now() + 8000;
+                while (Date.now() < deadline && !published()) await new Promise(r => setTimeout(r, 100));
+                if (published()) return dataDir;
             }
         }
+        const tmpRoot = `${root}.build.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
         try {
-            if (fs.existsSync(ready) && fs.existsSync(dataDir)) return dataDir;
-            fs.rmSync(root, { recursive: true, force: true });
-            fs.mkdirSync(root, { recursive: true });
-            await buildChild(dataDir);
-            fs.writeFileSync(ready, fingerprint);
-            return dataDir;
+            const tmpData = path.join(tmpRoot, 'pglite');
+            fs.mkdirSync(tmpData, { recursive: true });
+            await buildChild(tmpData);
+            fs.writeFileSync(path.join(tmpRoot, 'ready'), '1');
+            try { fs.renameSync(tmpRoot, root); return dataDir; }
+            catch {
+                // Lost the publish race: the winner's canonical dir stands.
+                try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* */ }
+                return published() ? dataDir : null;
+            }
         } catch {
-            try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* */ }
+            try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* */ }
             return null;
         } finally {
-            try { if (fs.readFileSync(lock, 'utf8') === token) fs.rmSync(lock, { force: true }); } catch { /* already gone */ }
+            if (elected) { try { if (fs.readFileSync(lock, 'utf8') === token) fs.rmSync(lock, { force: true }); } catch { /* already gone */ } }
         }
     } catch { return null; }
 }
@@ -157,34 +149,14 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
                 }),
             };
         };
-        const builderFingerprint = seedFingerprint(baseEnv);
-        const callerFingerprint = seedFingerprint({ ...baseEnv, ...env });
-        let tmpl = null;
-        if (callerFingerprint === builderFingerprint) {
-            tmpl = await ensureChildTemplate(async (dataDir) => {
-                const bPort = await freePort();
-                const bEnv = { PATH: process.env.PATH, HOME: dir, ...baseEnv, PORT: String(bPort), PGLITE_DIR: dataDir, ...dump, OV_NETWORK_INTERNAL_URL: `http://127.0.0.1:${bPort}` };
-                const proc = spawn(process.execPath, ['-r', dump.NODE_OPTIONS.replace('--require ', ''), path.join(ROOT, 'server', 'index.js')], { cwd: dir, env: bEnv, stdio: ['ignore', 'pipe', 'pipe'] });
-                let out = '';
-                proc.stdout.on('data', (d) => { out += d; });
-                proc.stderr.on('data', (d) => { out += d; });
-                let exitInfo = null;
-                proc.on('exit', (code, sig) => { exitInfo = { code, sig }; });
-                const t0 = Date.now();
-                for (;;) {
-                    if (exitInfo) throw new Error(`template boot exited early: ${out}`);
-                    try { const r = await fetch(`http://127.0.0.1:${bPort}/api/health`); if (r.ok) break; } catch { /* not yet */ }
-                    if (Date.now() - t0 > 90000) { proc.kill('SIGKILL'); throw new Error(`template boot timed out: ${out}`); }
-                    await new Promise(r => setTimeout(r, 100));
-                }
-                proc.kill('SIGTERM');
-                await new Promise((resolve) => {
-                    const killTimer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* */ } }, 10000);
-                    proc.once('exit', () => { clearTimeout(killTimer); resolve(); });
-                });
-                if (!exitInfo || exitInfo.code !== 0) throw new Error(`template boot did not stop cleanly (${JSON.stringify(exitInfo)})`);
-            }, builderFingerprint);
-        }
+        const tmpl = await ensureChildTemplate(async (dataDir) => {
+            // Schema only: migrate on a fresh dir-backed PGlite and close it.
+            // No server boots here, so nothing caller-dependent is seeded in.
+            const { createDb } = require('openvibe-sdk/db');
+            const db = createDb({ pglite: dataDir, service: 'network-test-template' });
+            try { await db.migrate({ dir: path.join(ROOT, 'migrations') }); }
+            finally { await db.close(); }
+        });
         if (tmpl) {
             try {
                 fs.cpSync(tmpl, baseEnv.PGLITE_DIR, { recursive: true });
