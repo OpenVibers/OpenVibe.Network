@@ -12,6 +12,63 @@ if (form) {
     const progress = form.querySelector('[data-send-progress]');
     const delivery = document.querySelector('[data-send-delivery]');
     const say = (text) => { status.textContent = text; };
+    // 12-19 (the owner: "Redesign new layout"): your machines as chips (the select stays underneath for the send itself),
+    // the file as a drop zone with its name, size and a remove button.
+    const chips = form.querySelector('[data-send-machines]');
+    const drop = form.querySelector('[data-send-drop]');
+    const dropName = form.querySelector('[data-drop-name]');
+    const dropSub = form.querySelector('[data-drop-sub]');
+    const dropClear = form.querySelector('[data-drop-clear]');
+    const glyphs = (() => { try { return JSON.parse((document.getElementById('np-glyphs') || {}).textContent || '{}'); } catch { return {}; } })();
+    const sizeOf = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+    function showFile() {
+        const f = form.elements.file.files && form.elements.file.files[0];
+        if (dropName) dropName.textContent = f ? f.name : 'Drop a file here';
+        if (dropSub) dropSub.textContent = f ? `${sizeOf(f.size)} · sealed on this page before it leaves` : 'or tap to choose one · up to 20 MB';
+        if (drop) drop.classList.toggle('has-file', !!f);
+        if (dropClear) dropClear.hidden = !f;
+    }
+    function drawChips(list) {
+        if (!chips) return;
+        if (!list.length) {
+            const p = document.createElement('span'); p.className = 'np-fine';
+            p.textContent = 'Pair a machine and open Link once to turn on receiving.';
+            chips.replaceChildren(p);
+            return;
+        }
+        const pickChip = (id) => {
+            select.value = id;
+            chips.querySelectorAll('[role=radio]').forEach((c) => { const on = c.dataset.id === id; c.setAttribute('aria-checked', String(on)); c.tabIndex = on ? 0 : -1; });
+        };
+        chips.replaceChildren(...list.map((m, i) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'np-chip'; b.dataset.id = m.id;
+            b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', 'false'); b.tabIndex = i === 0 ? 0 : -1;
+            b.innerHTML = `<span class="np-chip-ic">${glyphs.computer || ''}</span><span class="np-chip-t"></span><i class="np-dot${m.online ? ' is-on' : ''}" aria-hidden="true"></i>`;
+            b.querySelector('.np-chip-t').textContent = m.name;
+            b.title = m.online ? `${m.name}: online` : `${m.name}: offline, it receives when it is back`;
+            b.addEventListener('click', () => pickChip(m.id));
+            b.addEventListener('keydown', (e) => {
+                if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+                e.preventDefault();
+                const all = [...chips.querySelectorAll('[role=radio]')], at = all.indexOf(b);
+                const next = all[(at + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length];
+                next.focus(); pickChip(next.dataset.id);
+            });
+            return b;
+        }));
+        if (list.length === 1) pickChip(list[0].id);
+    }
+    if (drop) {
+        ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('is-over'); }));
+        ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, () => drop.classList.remove('is-over')));
+        drop.addEventListener('drop', (e) => {
+            e.preventDefault();
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) { form.elements.file.files = e.dataTransfer.files; showFile(); }
+        });
+    }
+    form.elements.file.addEventListener('change', showFile);
+    if (dropClear) dropClear.addEventListener('click', () => { form.elements.file.value = ''; showFile(); });
     const signedOut = 'Sign in on openvibe.link to choose one of your machines.';
 
     function bytesToBase64(bytes) {
@@ -30,10 +87,9 @@ if (form) {
         if (!r.ok) throw new Error('Your machines could not be loaded.');
         const body = await r.json();
         select.replaceChildren(new Option('Choose a machine', ''));
-        for (const m of body.machines || []) {
-            if (!m.public_key) continue;
-            select.add(new Option(`${m.name}${m.online ? '' : ' (offline)'}`, m.id));
-        }
+        const receiving = (body.machines || []).filter((m) => m.public_key);
+        for (const m of receiving) select.add(new Option(`${m.name}${m.online ? '' : ' (offline)'}`, m.id));
+        drawChips(receiving);
         if (select.options.length === 1) say('Pair a machine and open Link once to turn on receiving.');
     }
 
@@ -143,7 +199,7 @@ if (form) {
             drawProgress(0, 1);
             await sendEncrypted(target.id, bytesToBase64(sealed.bytes));
             say('Sent. The receiving machine will ask before saving it.');
-            form.elements.file.value = ''; form.elements.text.value = '';
+            form.elements.file.value = ''; form.elements.text.value = ''; showFile();
             if (progress) { progress.value = 100; setTimeout(() => { progress.hidden = true; }, 2500); }
             await loadDelivery();
         } catch (e) {
@@ -189,7 +245,11 @@ if (form) {
         } catch { /* the list is informational; the send itself reported its own failure */ }
     }
 
-    machines().catch((e) => { select.replaceChildren(new Option('Sign in to load machines', '')); say(e.message); });
+    machines().catch((e) => {
+        select.replaceChildren(new Option('Sign in to load machines', ''));
+        if (chips) { const p = document.createElement('span'); p.className = 'np-fine'; p.textContent = 'Sign in to see your machines.'; chips.replaceChildren(p); }
+        say(e.message);
+    });
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         sendPayload(form.elements.file.files[0], form.elements.text.value);
