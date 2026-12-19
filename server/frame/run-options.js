@@ -10,7 +10,7 @@
  * agents   Auto; your Actor (by its own name, from Actor as you); Codes; then each coding harness Codes runs (its
  *          public catalogue, kept five minutes), with its maker. An id is what agents.run-start@1's `agent` takes.
  * places   Auto; OpenVibe; your computers through Link (Bot's registry as you, online first), each one you lend to other
- *          people marked as a node (`node`: 'official' for OpenVibe's own account, else 'community'): one that is offline, or
+ *          people marked as a node (Bot designates individual machines as official or community): one that is offline, or
  *          that has not turned on running coding tasks or being your agent's computer, is listed and cannot be picked,
  *          with why. Computers shared with you join when sharing reaches runs (Link's compute list says so today).
  *          A place is what agents.run-start@1's `where` takes ({ kind: 'openvibe' | 'machine', id }).
@@ -22,11 +22,6 @@ const HARNESS_TTL_MS = 5 * 60_000;
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const DEV = /^dev_[0-9A-HJKMNP-TV-Z]{26}$/;
 const clip = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
-// OpenVibe's own account (the pinned owner, auth/owner-guard.js): its nodes are the official ones.
-function defaultIsOfficial(subject) {
-    try { return String(subject) === String(require('../auth/owner-guard').ownerSubject() || ''); } catch { return false; }
-}
-
 const BASE_AGENTS = [
     { id: 'auto', name: 'Auto', line: 'The right one for what you ask', kind: 'auto' },
     { id: 'actor', name: 'Actor', line: 'Your agent: answers, searches, does things for you', kind: 'actor' },
@@ -52,19 +47,18 @@ function makerLine(provider) {
     return `A coding agent by ${clip(name, 40)}`;
 }
 
-// 12-18 (the owner, on Runs on: "This should distinguish official vs community node based on the users settings"): a
-// computer its owner lends to other people (Link: other people's jobs, desktops or desks, or a job worker that serves
-// others) is a node. OpenVibe's own account's nodes are Official, anyone else's are Community; one lent to nobody stays
-// Your computer. `node` says which, for a list that groups them.
+// The owner lends a desk/desktop explicitly. Jobs also require the Link worker to be serving other people;
+// neither its worker advertisement nor the owner switch alone can run somebody else's job.
 function sharedWithOthers(m) {
-    return !!(m && (m.shared_jobs || m.shared_desktops || m.shared_desks || (m.worker && m.worker.serve_others)));
+    return !!m && (m.shared_desks === true || m.shared_desktops === true || (m.shared_jobs === true && m.worker?.serve_others === true));
 }
-function nodeKind(m, official) {
-    return sharedWithOthers(m) ? (official ? 'official' : 'community') : null;
+function nodeKind(m, officialIds) {
+    if (!sharedWithOthers(m) || !officialIds) return null;
+    return officialIds.has(m.id) ? 'official' : 'community';
 }
 const NODE_WORDS = { official: 'Official node', community: 'Community node' };
 
-function createRunOptions({ svcUrl = (n, f) => f, fetchImpl = globalThis.fetch, bot = null, now = Date.now, log = console, isOfficial = defaultIsOfficial } = {}) {
+function createRunOptions({ svcUrl = (n, f) => f, fetchImpl = globalThis.fetch, bot = null, now = Date.now, log = console } = {}) {
     let harnessList = null, harnessAt = 0, harnessJob = null;
     async function harnesses() {
         if (harnessList && now() - harnessAt < HARNESS_TTL_MS) return harnessList;
@@ -100,23 +94,35 @@ function createRunOptions({ svcUrl = (n, f) => f, fetchImpl = globalThis.fetch, 
             return (out && Array.isArray(out.machines) ? out.machines : []).filter((m) => m && DEV.test(String(m.id || '')));
         } catch (err) { if (log.warn) log.warn(`[run-options] machines: ${err && err.message}`); return []; }
     }
+    // Bot's owner-scoped /machines omits the official flag. Its public /nodes lists every official node by real
+    // device id and anonymizes community ids. Use only official ids as a lookup on machines the caller already owns.
+    async function officialNodeIds() {
+        try {
+            const r = await fetchImpl(new URL('/api/v1/nodes', svcUrl('bot', 'http://127.0.0.1:4630')).href,
+                { headers: { Accept: 'application/json' }, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(2500) });
+            const j = r.ok ? await r.json() : null;
+            if (!Array.isArray(j?.nodes) || !j.nodes.every((n) => n && (n.official === false || (n.official === true && DEV.test(n.id))))) return null;
+            return new Set(j.nodes.filter((n) => n.official).map((n) => n.id));
+        } catch { return null; }
+    }
     /** A computer of yours as a place: online and allowed to run something, or listed with why it cannot be picked. */
-    function placeOf(m, official = false) {
+    function placeOf(m, officialIds) {
         const roles = Array.isArray(m.roles) ? m.roles : [];
         const can = roles.includes('codes.worker') || roles.includes('agent.computer') || roles.includes('ai.host') || roles.includes('desks.host');
         const name = clip(m.name || m.id, 60);
         const what = clip(m.specs_words || m.os || '', 80);
-        const node = nodeKind(m, official);
-        const label = NODE_WORDS[node] || 'Your computer';
+        const node = nodeKind(m, officialIds);
+        const label = NODE_WORDS[node] || (sharedWithOthers(m) ? 'Shared node' : 'Your computer');
         const place = { kind: 'machine', id: String(m.id), name, node, online: m.online === true, line: `${label}${what ? ` · ${what}` : ''}${m.online === true ? '' : ' · offline'}` };
         if (m.online !== true) return { ...place, disabled: true, line: `${place.line}: open Link on it to use it` };
         if (!can) return { ...place, disabled: true, line: `${label} · turn on running tasks for it on openvibe.link/machines` };
         return place;
     }
     /** The person's computers as places, the ones that can run something first (also the resources' road reads it). */
-    async function computers(subject, officialAccount) {
-        const official = typeof officialAccount === 'boolean' ? officialAccount : !!subject && isOfficial(subject);
-        return (await machines(subject)).map((m) => placeOf(m, official)).sort((x, y) => Number(!!x.disabled) - Number(!!y.disabled) || x.name.localeCompare(y.name));
+    async function computers(subject) {
+        const mine = await machines(subject);
+        const officialIds = mine.some(sharedWithOthers) ? await officialNodeIds() : null;
+        return mine.map((m) => placeOf(m, officialIds)).sort((x, y) => Number(!!x.disabled) - Number(!!y.disabled) || x.name.localeCompare(y.name));
     }
     /**
      * Each coding agent as it stands for this person (Codes GET /api/v1/me/harnesses; the owner, 11-21: Claude Code said
@@ -142,9 +148,9 @@ function createRunOptions({ svcUrl = (n, f) => f, fetchImpl = globalThis.fetch, 
             },
         };
     }
-    async function get({ auth = '', subject = null, official } = {}) {
+    async function get({ auth = '', subject = null } = {}) {
         if (!auth) return { body: { agents: BASE_AGENTS, places: BASE_PLACES }, cache: true };
-        const [name, list, mine, ready] = await Promise.all([actorName(auth), harnesses(), computers(subject, official), yourAgents(auth)]);
+        const [name, list, mine, ready] = await Promise.all([actorName(auth), harnesses(), computers(subject), yourAgents(auth)]);
         const agents = BASE_AGENTS.map((a) => (a.id === 'actor' ? { ...a, name } : a)).concat(list.map((h) => withReadiness(h, ready && ready.get(h.id))));
         return { body: { agents, places: BASE_PLACES.concat(mine) }, cache: false };
     }
