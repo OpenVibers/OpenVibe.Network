@@ -113,7 +113,7 @@ html[data-theme-mode="light"] .hw{background-image:linear-gradient(180deg,var(--
 .hw.is-lit::after{content:"";position:absolute;left:8%;right:8%;bottom:.02em;height:.07em;border-radius:9px;background:linear-gradient(90deg,var(--a),var(--b));animation:shw-under .5s ease-out both}
 @keyframes shw-under{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 .shw{position:relative;min-width:0;max-width:100%;border-radius:26px;border:1px solid var(--border-light);background:radial-gradient(120% 70% at 50% 0%,color-mix(in srgb,var(--accent) 10%,transparent),transparent 60%),color-mix(in srgb,var(--bg-secondary) 88%,transparent);box-shadow:0 24px 60px rgba(0,0,0,.28);padding:14px 0 12px;text-align:left;overflow:hidden;isolation:isolate}
-.shw-track{position:relative;overflow-x:auto;scrollbar-width:none;touch-action:pan-y}
+.shw-track{position:relative;overflow-x:auto;scrollbar-width:none}
 .shw-track::-webkit-scrollbar{display:none}
 .shw-row{display:flex;gap:10px;width:max-content;padding:16px 18px 22px}
 .shw-tile{position:relative;display:block;flex:none;border-radius:18px;text-decoration:none;transform-origin:50% 60%;transition:transform .55s cubic-bezier(.2,.9,.2,1.1),opacity .4s,filter .4s}
@@ -125,7 +125,7 @@ html[data-theme-mode="light"] .hw{background-image:linear-gradient(180deg,var(--
 .shw-bd-live>i{width:6px;height:6px;border-radius:50%;background:#fff;animation:shw-blink 1.4s ease-in-out infinite}
 @keyframes shw-blink{50%{opacity:.25}}
 .shw-kick .shw-bd{position:static;transform:none;box-shadow:none;margin-left:8px;vertical-align:.12em}
-.shw.is-js .shw-track{overflow:hidden;-webkit-mask-image:linear-gradient(90deg,transparent,#000 16%,#000 84%,transparent);mask-image:linear-gradient(90deg,transparent,#000 16%,#000 84%,transparent)}
+.shw.is-js .shw-track{overflow:hidden;touch-action:pan-y;-webkit-mask-image:linear-gradient(90deg,transparent,#000 16%,#000 84%,transparent);mask-image:linear-gradient(90deg,transparent,#000 16%,#000 84%,transparent)}
 .shw.is-js .shw-row{padding:26px 0 34px;transition:transform .7s cubic-bezier(.22,.9,.24,1)}
 .shw.is-js .shw-tile{transform:scale(.74);opacity:.42;filter:saturate(.7)}
 .shw.is-js .shw-tile[data-d="1"]{transform:scale(.86);opacity:.7;filter:none}
@@ -135,10 +135,10 @@ html[data-theme-mode="light"] .hw{background-image:linear-gradient(180deg,var(--
 .shw.is-js .shw-tile.is-on::after{content:"";position:absolute;left:12%;right:12%;bottom:-14px;height:14px;border-radius:50%;background:hsl(var(--h) 85% 55% / .55);filter:blur(10px);z-index:-1;animation:shw-glow 2.6s ease-in-out infinite}
 @keyframes shw-glow{50%{opacity:.55}}
 /* The stage: one slide at a time, zooming in. */
-.shw-stage{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:0 16px;scrollbar-width:none;touch-action:pan-y}
+.shw-stage{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:0 16px;scrollbar-width:none}
 .shw-stage::-webkit-scrollbar{display:none}
 .shw-slide{flex:0 0 100%;scroll-snap-align:center;display:grid;gap:14px;min-width:0}
-.shw.is-js .shw-stage{display:grid;overflow:visible}
+.shw.is-js .shw-stage{display:grid;overflow:visible;touch-action:pan-y}
 .shw.is-js .shw-slide{grid-area:1/1;opacity:0;transform:scale(.94) translateY(calc(10px * var(--ov-move,1)));transition:opacity .45s ease,transform .6s cubic-bezier(.2,.9,.2,1);pointer-events:none}
 .shw.is-js .shw-slide.is-on{opacity:1;transform:none;pointer-events:auto}
 .shw-vis{position:relative;height:172px;border-radius:18px;overflow:hidden;border:1px solid hsl(var(--h) 60% 55% / .28);background:radial-gradient(90% 120% at 20% 0%,hsl(var(--h) 80% 55% / .28),transparent 60%),radial-gradient(80% 120% at 100% 100%,hsl(var(--h) 70% 45% / .22),transparent 60%),var(--bg-card)}
@@ -171,8 +171,10 @@ html[data-theme-mode="light"] .shw-kick{color:hsl(var(--h) 70% 36%)}
 @media (max-width:900px){.shw{border-radius:22px}}
 @media (max-width:520px){.shw-vis{height:150px}.shw-pitch{font-size:20px}.shw-facts li{font-size:12px;padding:4px 9px}}
 /* Motion: the scenes loop only on stage; Calm slows them; Off rests every one on its finished frame. */
-.shw-slide:not(.is-on) .shw-vis *{animation-play-state:paused!important}
-html[data-ov-motion="calm"] .shw{--shw-k:1.7}
+.shw-slide:not(.is-on) .shw-vis *,
+.shw.is-paused .shw-vis *, .shw.is-paused .shw-bd-live>i, .shw.is-paused .shw-tile.is-on::after{animation-play-state:paused!important}
+html:is([data-ov-motion="reduced"],[data-ov-motion="calm"]) .shw{--shw-k:1.7}
+@media (prefers-reduced-motion:reduce){html:not([data-ov-motion]) .shw{--shw-k:1.7}}
 html[data-ov-motion="off"] .shw *,html[data-ov-motion="off"] .shw *::before,html[data-ov-motion="off"] .shw *::after{animation:none!important;transition:none!important}
 .shw-vis *{animation-duration:calc(var(--d,4s) * var(--shw-k,1))!important}
 /* AI: a personality with traits, and two remixes going off on their own. */

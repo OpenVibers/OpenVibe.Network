@@ -15,7 +15,12 @@
     const pause = root.querySelector('.shw-pause');
     if (!row || !track || slides.length < 2 || tiles.length !== slides.length) return;
     const words = new Map([...document.querySelectorAll('.hero-words .hw')].map((a) => [a.textContent.replace(/\.$/, '').trim(), a]));
-    const motion = () => document.documentElement.dataset.ovMotion || (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'calm' : 'full');
+    const motion = () => {
+        const value = document.documentElement.dataset.ovMotion;
+        if (value === 'off' || value === 'full') return value;
+        // Shared's appearance control calls this preference Calm, but emits "reduced" on <html>.
+        return value === 'reduced' || value === 'calm' || (!value && matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'calm' : 'full';
+    };
     const STEP = () => (motion() === 'calm' ? 8000 : 5200);
     let at = 0, timer = 0, held = false, userPaused = false, visible = true, hover = false, resumeAt = 0;
 
@@ -63,6 +68,7 @@
     root.querySelector('.shw-next').addEventListener('click', () => show(at + 1, { user: true }));
     pause.addEventListener('click', () => {
         userPaused = !userPaused;
+        root.classList.toggle('is-paused', userPaused);
         pause.setAttribute('aria-pressed', String(userPaused));
         pause.setAttribute('aria-label', userPaused ? 'Play the showcase' : 'Pause the showcase');
         resumeAt = 0;
