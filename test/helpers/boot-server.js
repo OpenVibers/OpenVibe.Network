@@ -62,20 +62,24 @@ async function ensureChildTemplate(buildChild) {
         const lock = `${root}.lock`;
         const token = `${process.pid}:${Date.now()}:${crypto.randomBytes(6).toString('hex')}`;
         let elected = false;
-        try { fs.writeFileSync(lock, token, { flag: 'wx' }); elected = true; }
-        catch (e) { if (e.code !== 'EEXIST') throw e; }
-        if (!elected) {
-            // Contended: wait for the elected publish, then fall back to an isolated
-            // build. The lock is never removed or renamed by anyone else -- it only
-            // elects a polite builder. The wait matches openvibe-sdk's test-DB
-            // snapshot wait (60 s): a schema build is ~9-14 s unloaded and longer
-            // than 8 s with test files in parallel, so a short poll only made every
-            // waiter rebuild the same migrations concurrently. A holder that dies
-            // stops the wait at once.
+        // Election, with one prompt re-election: if the builder fails it releases the lock
+        // without publishing, and a waiter that only polled the pid would idle out its whole
+        // wait. A vanished lock (or a dead holder) breaks the wait at once and the waiters
+        // race to re-elect; a second failure falls through to the isolated build below, as
+        // before. The lock is never removed or renamed by anyone but its holder (token check
+        // in the finally below) -- it only elects a polite builder. The wait itself matches
+        // openvibe-sdk's test-DB snapshot wait (60 s): a schema build is ~9-14 s unloaded and
+        // longer than 8 s with test files in parallel, so a short poll only made every waiter
+        // rebuild the same migrations concurrently.
+        for (let round = 0; round < 2 && !elected; round++) {
+            try { fs.writeFileSync(lock, token, { flag: 'wx' }); elected = true; }
+            catch (e) { if (e.code !== 'EEXIST') throw e; }
+            if (elected) break;
             const deadline = Date.now() + 60000;
             while (Date.now() < deadline && !published()) {
                 let holderPid = 0;
-                try { holderPid = parseInt(fs.readFileSync(lock, 'utf8'), 10) || 0; } catch { /* rushed */ }
+                try { holderPid = parseInt(fs.readFileSync(lock, 'utf8'), 10) || 0; }
+                catch { break; }   // lock released: the builder failed (or just published) -- re-elect now, do not idle
                 if (holderPid && holderPid !== process.pid) {
                     try { process.kill(holderPid, 0); } catch { break; }
                 }
