@@ -1,0 +1,165 @@
+'use strict';
+/**
+ * OpenVibe Terms: the registry behind the network's links (plan-link-graph-1218, piece 2).
+ *
+ * The owner, 12-18: "links like this … Connect … actually link to the site that it's on, or Mac and Linux installer link
+ * to a relevant installer, or Tailscale Funnel or Cloudflare Tunnel would link to a wiki article on openvibe … all that
+ * stuff should be interconnected more … modular, SDK, API enabled."
+ *
+ * A term is something OpenVibe has a page for. The registry is built in memory from what Network already knows and
+ * rebuilt when that changes: every open site (its OpenVibe.<Name>, "OpenVibe <Name>" and host), every tool in the Tools
+ * catalog (multi-word names only: a one-word tool name is too often an ordinary word), the features and pages listed in
+ * CURATED below, and every concept whose term request has been answered with an OpenVibe page (OpenVibe.Wiki, piece 3).
+ * openvibe-shared/ov-terms.js links them; this serves them.
+ *
+ *   GET  /api/v1/terms                 { version, terms: [{ id, label, aliases, url, summary, site, kind, sameAs? }] }
+ *                                      public, CORS *, ETag = version, kept 5 minutes
+ *   GET  /api/v1/terms/:id             one term
+ *   POST /api/v1/terms/request         { name, context_url? } a concept that needs a page (signed in; 30 a day each)
+ *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
+ *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
+ *
+ * Never a person: a request that looks like a username or a person's name is refused.
+ */
+const crypto = require('crypto');
+const express = require('express');
+
+// Features and pages worth a link wherever they are named. Every URL was checked 12-18.
+const CURATED = [
+    { id: 'connect', label: 'OpenVibe Connect', aliases: ['Connect'], url: 'https://connect.openvibe.link/', summary: 'Share one port on your computer with the people you pick', site: 'connect', kind: 'feature' },
+    { id: 'link-app', label: 'OpenVibe Link', aliases: ['the Link app', 'Link app'], url: 'https://openvibe.link/', summary: 'Your computers, phones and robots, joined to your account', site: 'link', kind: 'feature' },
+    { id: 'link-download', label: 'the Link installer', aliases: ['Mac and Linux installer', 'Windows installer', 'Link installer', 'install OpenVibe Link'], url: 'https://openvibe.network/download', summary: 'Download OpenVibe Link for Windows, Mac and Linux', site: 'network', kind: 'page' },
+    { id: 'whip', label: 'WHIP ingest', aliases: ['WHIP'], url: 'https://openvibe.live/docs/whip', summary: 'Publish a stream to OpenVibe.Live with WHIP', site: 'live', kind: 'page' },
+    { id: 'go-live-browser', label: 'go live from your browser', aliases: ['go live in your browser', 'going live from a browser'], url: 'https://openvibe.live/docs/go-live-in-your-browser', summary: 'No OBS, no downloads, no follower minimum', site: 'live', kind: 'page' },
+    { id: 'agent-streams', label: 'agent streams', aliases: ['agent stream'], url: 'https://openvibe.live/docs/agent-streams', summary: 'Streams an AI agent runs', site: 'live', kind: 'page' },
+    { id: 'rundown', label: 'The Rundown', url: 'https://openvibe.live/docs/rundown', summary: 'What streamers talked about, written up from their speech', site: 'live', kind: 'page' },
+    { id: 'restreaming', label: 'restreaming', aliases: ['restream to Twitch', 'restream to YouTube'], url: 'https://openvibe.live/docs/restreaming', summary: 'Go live once, stream everywhere', site: 'live', kind: 'page' },
+    { id: 'vods-clips', label: 'VODs and clips', aliases: ['VODs', 'clips and VODs'], url: 'https://openvibe.live/docs/vods-and-clips', summary: 'Recordings and clips of every stream', site: 'live', kind: 'page' },
+    { id: 'api-tokens', label: 'API tokens', aliases: ['API token'], url: 'https://openvibe.live/docs/api-tokens', summary: 'Tokens for bots and integrations', site: 'live', kind: 'page' },
+    { id: 'how-it-works', label: 'How OpenVibe works', aliases: ['How it works page'], url: 'https://openvibe.network/how-it-works', summary: 'Where OpenVibe runs and what a page does on your device', site: 'network', kind: 'page' },
+    { id: 'machine-list', label: 'public machine list', aliases: ['official nodes', 'official machines', 'community machines', 'community computers'], url: 'https://openvibe.network/how-it-works#where-openvibe-runs', summary: 'Every machine that does work for other people', site: 'network', kind: 'page' },
+    { id: 'all-sites', label: 'every OpenVibe site', aliases: ['all OpenVibe sites'], url: 'https://openvibe.network/sites', summary: 'Every site, grouped by what you came to do', site: 'network', kind: 'page' },
+];
+
+const ONE_WORD_OK = (s) => /\s/.test(s);
+const https = (u) => (/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[^\s"<>]*)?$/i.test(String(u || '')) ? String(u) : null);
+const key = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+const clip = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
+
+function siteTerms(listed) {
+    return (listed || []).filter((s) => s && s.status === 'open' && s.host).map((s) => {
+        const name = String(s.name || s.id);
+        return { id: `site:${s.id}`, label: `OpenVibe.${name}`, aliases: [`OpenVibe ${name}`, s.host].filter((a) => a && a !== `OpenVibe.${name}`),
+            url: `https://${s.host}/`, summary: clip(s.tagline || s.what, 160), site: s.id, kind: 'site' };
+    });
+}
+
+function toolTerms(catalog) {
+    const tools = (catalog && Array.isArray(catalog.tools)) ? catalog.tools : [];
+    return tools.filter((t) => t && t.name && ONE_WORD_OK(t.name)).map((t) => {
+        const host = t.hosts && (t.hosts.canonical || t.hosts.short);
+        const url = https(t.url) || (host ? `https://${host}/` : null);
+        return url ? { id: `tool:${t.id}`, label: clip(t.name, 80), aliases: [], url, summary: clip(t.tagline, 160), site: 'tools', kind: 'tool' } : null;
+    }).filter(Boolean);
+}
+
+/** A request must be a concept: two to five words or one word with a capital or digit, no @, no URL, not a known name. */
+function conceptName(raw) {
+    const name = clip(raw, 80).replace(/\s+/g, ' ');
+    if (name.length < 3 || /[@<>{}\\]|https?:|\.\w{2,}\//i.test(name)) return null;
+    const words = name.split(' ');
+    if (words.length > 5) return null;
+    if (words.length === 1 && !/[A-Z0-9]/.test(name)) return null;
+    return name;
+}
+
+function createTerms({ db, sites, catalog, now = () => Date.now(), log = console } = {}) {
+    let cached = null;
+    let answered = [];   // done requests: concept terms with an OpenVibe page
+    async function loadAnswered() {
+        if (!db) return;
+        try {
+            const rows = await db.prepare("SELECT name, url, summary FROM term_requests WHERE status = 'done' AND url IS NOT NULL ORDER BY name_key").all();
+            answered = rows.map((r) => ({ id: `concept:${key(r.name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`, label: r.name, aliases: [],
+                url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url);
+        } catch (err) { if (log.warn) log.warn(`[terms] answered requests: ${err && err.message}`); }
+    }
+    function build() {
+        const listed = typeof sites === 'function' ? sites() : sites;
+        const cat = catalog && typeof catalog.peek === 'function' ? catalog.peek().catalog || catalog.peek() : catalog;
+        const all = [...CURATED, ...siteTerms(listed), ...toolTerms(cat), ...answered];
+        const seen = new Set();
+        const terms = all.filter((t) => t && https(t.url) && !seen.has(t.id) && seen.add(t.id));
+        const version = crypto.createHash('sha256').update(JSON.stringify(terms)).digest('base64url').slice(0, 16);
+        return { version, terms, at: now() };
+    }
+    function get() {
+        if (!cached || now() - cached.at > 5 * 60_000) cached = build();
+        return cached;
+    }
+    async function refresh() { await loadAnswered(); cached = build(); return cached; }
+    async function request(rawName, contextUrl) {
+        const name = conceptName(rawName);
+        if (!name) return { ok: false, error: 'not a concept name' };
+        const k = key(name);
+        if (get().terms.some((t) => key(t.label) === k || (t.aliases || []).some((a) => key(a) === k))) return { ok: true, known: true };
+        await db.prepare(`INSERT INTO term_requests (name_key, name, context_url) VALUES (?, ?, ?)
+            ON CONFLICT (name_key) DO UPDATE SET count = term_requests.count + 1, last_at = ov_now()`).run(k, name, https(contextUrl));
+        return { ok: true, requested: name };
+    }
+    async function open(limit = 100) {
+        return db.prepare("SELECT name, count, first_at, last_at FROM term_requests WHERE status = 'open' ORDER BY count DESC, first_at ASC LIMIT ?").all(Math.min(500, limit));
+    }
+    async function done(rawName, url, summary) {
+        const k = key(rawName);
+        if (!https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
+        const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ?").run(url, clip(summary, 200) || null, k);
+        await refresh();
+        return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
+    }
+    return { get, refresh, request, open, done, CURATED };
+}
+
+function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {
+    const r = express.Router();
+    const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', Vary: 'Origin' });
+    const perDay = new Map();
+    r.get('/', (req, res) => {
+        const g = terms.get();
+        cors(res).set({ ETag: `"${g.version}"`, 'Cache-Control': 'public, max-age=300' });
+        if (String(req.headers['if-none-match'] || '').replace(/^W\//, '') === `"${g.version}"`) return res.status(304).end();
+        res.json({ version: g.version, count: g.terms.length, terms: g.terms });
+    });
+    r.get('/requests', async (req, res) => {
+        cors(res).set('Cache-Control', 'public, max-age=60');
+        try { res.json({ requests: await terms.open(Number(req.query.limit) || 100) }); } catch { res.status(503).json({ error: 'unavailable' }); }
+    });
+    r.post('/request', requireAuth, express.json({ limit: '4kb' }), async (req, res) => {
+        const who = req.user && (req.user.subject_id || req.user.id);
+        const day = new Date().toISOString().slice(0, 10);
+        const k = `${day}:${who}`;
+        const n = (perDay.get(k) || 0) + 1;
+        if (perDay.size > 50_000) perDay.clear();
+        perDay.set(k, n);
+        if (n > 30) return res.status(429).json({ error: '30 requests a day' });
+        try {
+            const out = await terms.request(req.body && req.body.name, req.body && req.body.context_url);
+            res.status(out.ok ? 200 : 400).json(out);
+        } catch { res.status(503).json({ error: 'unavailable' }); }
+    });
+    r.post('/requests/done', requireAuth, express.json({ limit: '4kb' }), async (req, res) => {
+        if (!isStaff(req.user)) return res.status(403).json({ error: 'staff only' });
+        try {
+            const out = await terms.done(req.body && req.body.name, req.body && req.body.url, req.body && req.body.summary);
+            res.status(out.ok ? 200 : 400).json(out);
+        } catch { res.status(503).json({ error: 'unavailable' }); }
+    });
+    r.get('/:id', (req, res) => {
+        const t = terms.get().terms.find((x) => x.id === String(req.params.id));
+        cors(res).set('Cache-Control', 'public, max-age=300');
+        return t ? res.json({ term: t }) : res.status(404).json({ error: 'no such term' });
+    });
+    return r;
+}
+
+module.exports = { createTerms, router, CURATED, conceptName, siteTerms, toolTerms };
