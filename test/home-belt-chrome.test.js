@@ -83,7 +83,9 @@ async function checkDirectory(p) {
     const t = await bootServer({ child: true });
     const b = await h.launch();
     try {
-        for (const width of [390, 1280]) {
+        // Each width runs the same scenarios on its own pages/contexts against the read-only home:
+        // check both widths in parallel (within a width the scenarios stay sequential, as before).
+        const checkWidth = async (width) => {
             const p = await h.openPage(b, await b.newContext(), { width, height: 900 });
             const go = () => p.goto(`${t.base}/`, { maxMs: 20000 });
             await go();
@@ -161,7 +163,8 @@ async function checkDirectory(p) {
             await reachEnd(staticPage);
             await checkDirectory(staticPage);
             await staticPage.close();
-        }
+        };
+        await Promise.all([390, 1280].map((width) => checkWidth(width)));
         console.log('home-belt-chrome: all real links at 390/1280, safe clones, keyboard visibility, hover, Calm, persistent pause, global Off and system reduce, scrollable without enhancement');
     } finally {
         await b.close().catch(() => {});

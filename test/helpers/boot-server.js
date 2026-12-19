@@ -27,8 +27,9 @@ const crypto = require('crypto');
 //  - Publish: builders build in a UNIQUE temp dir and publish by atomic rename
 //    only after the migrate+close completes; a failed build discards its temp
 //    and falls back to a fresh boot. The lock never gets broken or renamed --
-//    it only elects a polite builder; anyone else polls briefly for the
-//    publish, then builds isolated (wasted work at worst, never shared state).
+//    it only elects a polite builder; anyone else waits up to 60 s for the
+//    publish (as openvibe-sdk's snapshot wait does), then builds isolated
+//    (wasted work at worst, never shared state).
 //  - Identity: sha256 over migrations/ + server/ + package-lock.json + this
 //    file (the builder recipe), so any schema/code/dependency change rebuilds.
 //  - A cached boot that fails retries once from a fresh dir.
@@ -64,19 +65,23 @@ async function ensureChildTemplate(buildChild) {
         try { fs.writeFileSync(lock, token, { flag: 'wx' }); elected = true; }
         catch (e) { if (e.code !== 'EEXIST') throw e; }
         if (!elected) {
-            // Contended: poll briefly for the elected publish, then fall back to
-            // an isolated build. The lock is never removed or renamed by anyone
-            // else -- an orphaned lock (dead builder) just routes every later
-            // boot to the isolated path via the dead-pid fast check below.
-            let holderPid = 0;
-            try { holderPid = parseInt(fs.readFileSync(lock, 'utf8'), 10) || 0; } catch { /* rushed */ }
-            let holderAlive = true;
-            if (holderPid && holderPid !== process.pid) { try { process.kill(holderPid, 0); } catch { holderAlive = false; } }
-            if (holderAlive) {
-                const deadline = Date.now() + 8000;
-                while (Date.now() < deadline && !published()) await new Promise(r => setTimeout(r, 100));
-                if (published()) return dataDir;
+            // Contended: wait for the elected publish, then fall back to an isolated
+            // build. The lock is never removed or renamed by anyone else -- it only
+            // elects a polite builder. The wait matches openvibe-sdk's test-DB
+            // snapshot wait (60 s): a schema build is ~9-14 s unloaded and longer
+            // than 8 s with test files in parallel, so a short poll only made every
+            // waiter rebuild the same migrations concurrently. A holder that dies
+            // stops the wait at once.
+            const deadline = Date.now() + 60000;
+            while (Date.now() < deadline && !published()) {
+                let holderPid = 0;
+                try { holderPid = parseInt(fs.readFileSync(lock, 'utf8'), 10) || 0; } catch { /* rushed */ }
+                if (holderPid && holderPid !== process.pid) {
+                    try { process.kill(holderPid, 0); } catch { break; }
+                }
+                await new Promise(r => setTimeout(r, 100));
             }
+            if (published()) return dataDir;
         }
         const tmpRoot = `${root}.build.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
         try {
@@ -97,6 +102,39 @@ async function ensureChildTemplate(buildChild) {
             if (elected) { try { if (fs.readFileSync(lock, 'utf8') === token) fs.rmSync(lock, { force: true }); } catch { /* already gone */ } }
         }
     } catch { return null; }
+}
+
+/** Schema-only template builder: migrate a fresh dir-backed PGlite and close it (no server ever boots on it, so nothing caller-dependent is seeded in). */
+async function buildChildTemplate(dataDir) {
+    const { createDb } = require('openvibe-sdk/db');
+    const db = createDb({ pglite: dataDir, service: 'network-test-template' });
+    try { await db.migrate({ dir: path.join(ROOT, 'migrations') }); }
+    finally { await db.close(); }
+}
+
+/**
+ * Copies the child-boot schema template to `destDir` (a directory the caller owns), for tests
+ * that spawn server/index.js themselves and still need the raw child handle (e.g. to SIGTERM it).
+ * Resolves true when the copy landed; false means the caller boots on a fresh directory, exactly
+ * as it did before templates existed. The copy is schema-only: the spawned server seeds fresh
+ * with its own env, as an untemplated boot does.
+ */
+async function copyChildTemplate(destDir) {
+    try {
+        const tmpl = await ensureChildTemplate(buildChildTemplate);
+        if (!tmpl) return false;
+        fs.mkdirSync(path.dirname(destDir), { recursive: true });
+        const tmp = `${destDir}.copy-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+        try {
+            fs.cpSync(tmpl, tmp, { recursive: true });
+            fs.rmSync(destDir, { recursive: true, force: true });
+            fs.renameSync(tmp, destDir);
+        } catch (e) {
+            try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* */ }
+            throw e;
+        }
+        return true;
+    } catch { return false; }
 }
 
 function freePort() {
@@ -206,14 +244,7 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
         };
         // Only prepare and remove the PGlite directory owned by this helper.
         const ownsDb = !env.PGLITE_DIR && !env.DATABASE_URL;
-        const tmpl = ownsDb ? await ensureChildTemplate(async (dataDir) => {
-            // Schema only: migrate on a fresh dir-backed PGlite and close it.
-            // No server boots here, so nothing caller-dependent is seeded in.
-            const { createDb } = require('openvibe-sdk/db');
-            const db = createDb({ pglite: dataDir, service: 'network-test-template' });
-            try { await db.migrate({ dir: path.join(ROOT, 'migrations') }); }
-            finally { await db.close(); }
-        }) : null;
+        const tmpl = ownsDb ? await ensureChildTemplate(buildChildTemplate) : null;
         if (tmpl) {
             try {
                 fs.cpSync(tmpl, baseEnv.PGLITE_DIR, { recursive: true });
@@ -253,4 +284,4 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
     };
 }
 
-module.exports = { bootServer, freePort, ROOT };
+module.exports = { bootServer, freePort, ROOT, copyChildTemplate };
