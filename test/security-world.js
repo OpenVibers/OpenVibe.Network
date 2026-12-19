@@ -67,6 +67,10 @@ async function buildWorld({ label = 'sec', env: extraEnv = {} } = {}) {
             JWT_PRIVATE_KEY: path.join(dir, 'keys', 'private.pem'), JWT_PUBLIC_KEY: path.join(dir, 'keys', 'public.pem'),
             ADMIN_USERNAME: 'rootowner', OWNER_SUBJECT: '', BASE_URL: ISSUER, OV_NETWORK_URL: ISSUER,
             DEV_SANDBOX_AUDIENCES: 'openvibe.media,openvibe.network', DEV_CREDENTIAL_OVERLAP_S: '3600',
+            // The crawls exercise every write route as every caller; the per-actor write limiter
+            // (120/min, server/auth/actor-limits.js) would 429 the person callers mid-crawl and
+            // shrink coverage. Its own behavior is pinned by test/actor-limits.test.js.
+            NETWORK_LIMITS_MINUTE: '1000000', NETWORK_LIMITS_HOUR: '1000000',
             ...dump, ...extraEnv,
         },
     });
