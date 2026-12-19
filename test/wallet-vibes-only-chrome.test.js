@@ -59,7 +59,7 @@ const server = http.createServer((req, res) => {
         for (const width of [390, 1280]) {
             const p = await h.openPage(browser, context, { width, height: 1000 });
             await p.goto(`http://127.0.0.1:${server.address().port}/wallet`, { maxMs: 8000 });
-            await new Promise((ok) => setTimeout(ok, 800));
+            await h.eventually(async () => assert.strictEqual(await p.evaluate(`document.getElementById('w-vibes-amount').textContent`), '4.84'), { timeout: 6000 });
             const f = JSON.parse(await p.evaluate(`JSON.stringify({
                 balanceCard: document.querySelector('.w-card--balance').hidden,
                 balanceChip: document.querySelector('.w-chip[data-filter="balance"]').hidden,
