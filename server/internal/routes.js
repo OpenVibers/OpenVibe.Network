@@ -438,72 +438,11 @@ router.post('/notifications/mark-read', principals.guard('network.notifications.
 router.post('/resolve-anon', principals.guard('identity.subject.resolve'), async (req, res) => {
     const { ip } = req.body;
     if (!ip) return res.status(400).json({ error: 'ip required' });
-
-    const db = await getDb(req);
-    const { v4: uuidv4 } = require('uuid');
-
     try {
-        // Check if this IP already has an anon
-        const byIpLog = await db.prepare(`
-            SELECT a.* FROM anon_users a
-            INNER JOIN anon_ip_log l ON l.anon_id = a.id
-            WHERE l.ip = ?
-            ORDER BY a.id ASC LIMIT 1
-        `).get(ip);
-        if (byIpLog) {
-            await db.prepare('UPDATE anon_users SET last_seen = ov_now() WHERE id = ?').run(byIpLog.id);
-            await db.prepare(`
-                UPDATE anon_ip_log SET last_seen = ov_now()
-                WHERE anon_id = ? AND ip = ?
-            `).run(byIpLog.id, ip);
-            return res.json({
-                anon_number: byIpLog.anon_number,
-                anon_id: `anon_${byIpLog.id}`,
-                display_name: byIpLog.display_name || `Anonymous #${byIpLog.anon_number}`,
-                username: `anon${byIpLog.anon_number}`,
-                is_new: false,
-            });
-        }
-
-        // Check by creating IP
-        const byCreatingIp = await db.prepare('SELECT * FROM anon_users WHERE ip = ? ORDER BY id ASC LIMIT 1').get(ip);
-        if (byCreatingIp) {
-            await db.prepare('UPDATE anon_users SET last_seen = ov_now() WHERE id = ?').run(byCreatingIp.id);
-            // Ensure IP log entry exists
-            try {
-                await db.prepare('INSERT INTO anon_ip_log (anon_id, ip) VALUES(?, ?) ON CONFLICT DO NOTHING').run(byCreatingIp.id, ip);
-            } catch { /* ok */ }
-            return res.json({
-                anon_number: byCreatingIp.anon_number,
-                anon_id: `anon_${byCreatingIp.id}`,
-                display_name: byCreatingIp.display_name || `Anonymous #${byCreatingIp.anon_number}`,
-                username: `anon${byCreatingIp.anon_number}`,
-                is_new: false,
-            });
-        }
-
-        // Create new anon
-        const maxNum = (await db.prepare('SELECT MAX(anon_number) as max FROM anon_users').get()).max || 0;
-        const anonNumber = maxNum + 1;
-        const sessionToken = uuidv4();
-
-        const result = await db.prepare(
-            'INSERT INTO anon_users (anon_number, session_token, ip, subject_id) VALUES (?, ?, ?, ?) RETURNING id'
-        ).run(anonNumber, sessionToken, ip, require('../identity/subjects').newGuestSubjectId());
-
-        // Log IP
-        try {
-            await db.prepare('INSERT INTO anon_ip_log (anon_id, ip) VALUES (?, ?)').run(result.lastInsertRowid, ip);
-        } catch { /* ok */ }
-
-        console.log(`[Internal] New unified anon #${anonNumber} for IP ${ip}`);
-        res.json({
-            anon_number: anonNumber,
-            anon_id: `anon_${result.lastInsertRowid}`,
-            display_name: `Anonymous #${anonNumber}`,
-            username: `anon${anonNumber}`,
-            is_new: true,
-        });
+        // 12-18: one implementation, shared with the presence panel's guests (server/identity/anon-resolve.js)
+        const a = await require('../identity/anon-resolve').resolveAnon(await getDb(req), ip);
+        if (a.is_new) console.log(`[Internal] New unified anon #${a.anon_number}`);
+        res.json({ anon_number: a.anon_number, anon_id: `anon_${a.id}`, display_name: a.display_name, username: `anon${a.anon_number}`, is_new: a.is_new });
     } catch (err) {
         console.error('[Internal] resolve-anon error:', err);
         res.status(500).json({ error: 'Failed to resolve anon identity' });

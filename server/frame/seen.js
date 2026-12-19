@@ -11,8 +11,8 @@
  *     distinct visitor, counted by a keyed hash of the address and the browser's user agent. The key is
  *     random and changes at UTC midnight, the hash lives only in this process's memory and for thirty
  *     minutes, and neither the address nor the hash is ever written to a database, a log or a response:
- *     the read returns a count. A beacon that says the browser is signed in (`?in=1`) is not a guest, and
- *     it forgets any guest entry the same browser left earlier in the window.
+ *     the read returns counts and known, privacy-eligible chat numbers. A signed-in beacon (`?in=1`)
+ *     is not a guest and forgets any guest entry the same browser left earlier in the window.
  *
  * Bots and monitors are left out by the same user-agent rule the page-view count already uses. Sizes are
  * capped so a flood cannot grow the process: the oldest entries go first.
@@ -22,12 +22,14 @@ const crypto = require('crypto');
 const WINDOW_MS = 30 * 60 * 1000;
 const MAX_MEMBERS = 20_000;
 const MAX_GUESTS = 50_000;
+const ANON_LOOKUP_MS = 30_000;
 const BOT = /bot|crawl|spider|slurp|headless|preview|monitor|curl|wget|python|node|go-http/i;
 
 let day = '';
 let dayKey = null;
 const members = new Map();   // subject id → { at: ms, site: site id | null }
-const guests = new Map();    // keyed hash → { at: last seen ms, site: the Frame site id of that page, or null }
+const guests = new Map();    // keyed hash → current guest observation; never an address
+let guestOrder = 0;
 // The UTC day's distinct people (the Report card's "people today", 11-14): signed-in ids and today's guest hashes,
 // both gone at midnight with the day's key. Past the cap a newcomer still counts, it just is not remembered.
 const MAX_DAY = 200000;
@@ -87,14 +89,34 @@ function seenMember(subject, site = null, now = Date.now()) {
     return true;
 }
 
-/** A guest page view: one entry per distinct address + user agent in the window, with the site of its last page
- *  (11-14, the owner: "see the split of where the guests are"; counted per site, never anything about the guest). */
-function seenGuest(ip, ua, now = Date.now(), site = null) {
+/** Observe the guest at beacon arrival. A read-only lookup may decorate only that still-current presence entry. */
+function seenGuest(ip, ua, now = Date.now(), site = null, readAnon = null) {
     if (isBot(ua)) return false;
     const k = guestKey(ip, ua, now);
-    guests.set(k, { at: now, site: site && /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(site)) ? String(site) : null });
+    const mayLabel = typeof readAnon === 'function';
+    let entry = guests.get(k);
+    if (!entry || entry.mayLabel !== mayLabel) {
+        // An opt-out or sign-in must invalidate any in-flight decoration, even if the same browser returns.
+        entry = { mayLabel, anon: null, pending: false, nextLookupAt: -Infinity };
+        guests.set(k, entry);
+    }
+    entry.at = now;
+    entry.order = ++guestOrder;
+    entry.site = site && /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(site)) ? String(site) : null;
     if (!dayGuests.has(k)) { if (dayGuests.size < MAX_DAY) dayGuests.add(k); else dayOver.guests++; }
     if (guests.size > MAX_GUESTS) prune(now);
+
+    if (mayLabel && !entry.pending && now >= entry.nextLookupAt) {
+        entry.pending = true;
+        entry.nextLookupAt = now + ANON_LOOKUP_MS;
+        const apply = (anon) => {
+            // A late result cannot recreate a removed guest, restore an opt-out, or overwrite the current site.
+            if (guests.get(k) !== entry) return;
+            entry.anon = Number.isSafeInteger(anon) && anon > 0 ? anon : null;
+            entry.pending = false;
+        };
+        Promise.resolve().then(readAnon).then(apply, () => apply(null));
+    }
     return true;
 }
 
@@ -128,11 +150,18 @@ function snapshot(now = Date.now()) {
     // Guests per site: how many distinct guests were last on each (a site with none is not listed).
     const guestSites = new Map();
     for (const e of guests.values()) { const k = e.site || ''; guestSites.set(k, (guestSites.get(k) || 0) + 1); }
-    // Each guest by a number (12-11, the owner: "add the number of anonymous users online … when you click it, you show a
-    // list of all of them"): four digits from a second hash of the day's keyed hash, so the number says nothing about the
-    // address and changes at UTC midnight with the key. The newest 60, with the site of their last page.
-    const guestList = [...guests.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, 60)
-        .map(([k, e]) => ({ n: 1000 + (crypto.createHash('sha256').update(`guest\n${k}`).digest().readUInt32BE(0) % 9000), site: e.site, at: e.at }));
+    // A shared address can have multiple browsers but only one existing chat number. Keep the most recent
+    // site for each named guest; the browser-based totals above are deliberately unchanged.
+    const named = new Set();
+    const guestList = [];
+    for (const e of [...guests.values()].sort((a, b) => b.at - a.at || b.order - a.order)) {
+        if (e.anon !== null) {
+            if (named.has(e.anon)) continue;
+            named.add(e.anon);
+        }
+        guestList.push({ anon: e.anon, site: e.site, at: e.at });
+        if (guestList.length === 60) break;
+    }
     return { members: out, guests: guests.size, guestSites, guestList, at: now };
 }
 
@@ -150,6 +179,7 @@ function reset() {
     dayOver = { members: 0, guests: 0 };
     day = '';
     dayKey = null;
+    guestOrder = 0;
 }
 
 module.exports = { WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };

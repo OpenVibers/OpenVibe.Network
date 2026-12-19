@@ -101,28 +101,45 @@ const reply = (status, body) => new Response(JSON.stringify(body), { status, hea
     assert.deepStrictEqual(claude.setup, { plan: 'a Claude Pro or Max plan', install: 'npm install -g @anthropic-ai/claude-code', sign_in: 'claude', sign_in_note: 'and sign in when it asks', docs: 'https://docs.claude.com/en/docs/claude-code/setup', url: 'https://openvibe.codes/setup#agent-claude-code' });
     assert.deepStrictEqual([codex.available, codex.badge, codex.line, codex.setup], [true, '12% used', 'A coding agent by OpenAI', null], 'a ready one keeps its maker line');
 
-    // 12-18 (the owner: "distinguish official vs community node based on the users settings"): a computer lent to other
-    // people is a node, Official for OpenVibe's own account and Community for anyone else; one lent to nobody stays yours.
-    const lent = { list: async () => ({ machines: [
-        { id: 'dev_01K9R2V6M8Q4T0B7C3D5E9F2GD', name: 'ov-node-01', online: true, roles: ['codes.worker'], shared_jobs: true, specs_words: '8 threads' },
-        { id: 'dev_01K9R2V6M8Q4T0B7C3D5E9F2GE', name: 'Den PC', online: true, roles: ['codes.worker'], worker: { serve_others: true, classes: ['cpu'] } },
-        { id: 'dev_01K9R2V6M8Q4T0B7C3D5E9F2GF', name: 'Laptop', online: true, roles: ['codes.worker'] },
-    ] }) };
-    const lend = createRunOptions({ svcUrl: (n, f) => f, fetchImpl, bot: lent, now: () => t, log: { warn() {} }, isOfficial: () => false });
-    const lineOfPlace = (body, name) => (body.places.find((p) => p.name === name) || {}).line;
-    const nodeOf = (body, name) => (body.places.find((p) => p.name === name) || {}).node;
-    let own = (await lend.get({ auth: 'Bearer tok_abcdefghijklmnopqrstuvwxyz', subject: 'usr_2', official: true })).body;
-    assert.deepStrictEqual([nodeOf(own, 'ov-node-01'), nodeOf(own, 'Den PC'), nodeOf(own, 'Laptop')], ['official', 'official', null]);
-    assert.match(lineOfPlace(own, 'ov-node-01'), /^Official node · 8 threads$/);
-    assert.match(lineOfPlace(own, 'Laptop'), /^Your computer/);
-    own = (await lend.get({ auth: 'Bearer tok_abcdefghijklmnopqrstuvwxyz', subject: 'usr_2', official: false })).body;
-    assert.deepStrictEqual([nodeOf(own, 'ov-node-01'), nodeOf(own, 'Den PC'), nodeOf(own, 'Laptop')], ['community', 'community', null]);
-    assert.match(lineOfPlace(own, 'Den PC'), /^Community node/);
-    // Without a word from the route, the owner pin decides (isOfficial).
-    const pinned = createRunOptions({ svcUrl: (n, f) => f, fetchImpl, bot: lent, now: () => t, log: { warn() {} }, isOfficial: (s) => s === 'usr_2' });
-    assert.strictEqual((await pinned.computers('usr_2')).find((p) => p.name === 'ov-node-01').node, 'official');
-    const svcSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'frame', 'service.js'), 'utf8');
-    assert.match(svcSrc, /runOptions\.get\(\{ auth, subject, official \}\)/, 'the route says whether the caller is OpenVibe\'s own account');
+    // One owner can have both kinds of node, and a worker advertisement is not the owner's consent.
+    const id = (suffix) => 'dev_01K9R2V6M8Q4T0B7C3D5E9F2G' + suffix;
+    const common = { online: true, roles: ['codes.worker'] };
+    const machines = [
+        { ...common, id: id('A'), name: 'Jobs', shared_jobs: true, worker: { serve_others: true }, specs_words: '8 threads' },
+        { ...common, id: id('B'), name: 'Desk', shared_desks: true },
+        { ...common, id: id('C'), name: 'Desktop', shared_desktops: true },
+        { ...common, id: id('D'), name: 'Owner off', shared_jobs: false, worker: { serve_others: true } },
+        { ...common, id: id('E'), name: 'Worker off', shared_jobs: true, worker: { serve_others: false } },
+        { ...common, id: id('F'), name: 'Unreported', shared_jobs: true },
+    ];
+    let nodeReads = 0, registry = { nodes: [
+        { id: id('A'), official: true }, { id: id('C'), official: true }, { id: 'community-3', official: false },
+        { id: id('D'), official: true }, { id: id('Z'), official: true }, // must not introduce or promote a private machine
+    ] };
+    const lent = createRunOptions({ svcUrl: (n, f) => n === 'bot' ? 'http://bot.test' : f, bot: { list: async (s) => ({ machines: s === 'usr_2' ? machines : [machines[3]] }) },
+        log: { warn() {} }, fetchImpl: async (url, init) => {
+            if (new URL(url).pathname !== '/api/v1/nodes') return fetchImpl(url, init);
+            assert.strictEqual(new URL(url).host, 'bot.test');
+            assert.strictEqual(new Headers(init.headers).has('Authorization'), false, 'no personal or service token on the public directory read');
+            assert.strictEqual(new Headers(init.headers).has('X-OV-Subject'), false);
+            nodeReads++; return reply(registry === null ? 503 : 200, registry);
+        } });
+    const ownPlaces = async () => (await lent.get({ auth: 'Bearer tok_abcdefghijklmnopqrstuvwxyz', subject: 'usr_2' })).body.places.filter((p) => p.kind === 'machine');
+    const fields = (places) => Object.fromEntries(places.map((p) => [p.name, p.node]));
+    const own = await ownPlaces();
+    assert.deepStrictEqual(fields(own), { Jobs: 'official', Desk: 'community', Desktop: 'official', 'Owner off': null, 'Worker off': null, Unreported: null });
+    assert.strictEqual(own.find((p) => p.name === 'Jobs').line, 'Official node · 8 threads');
+    assert.strictEqual(own.find((p) => p.name === 'Owner off').line, 'Your computer');
+    assert.deepStrictEqual(await lent.computers('usr_2'), own, 'resources and run options use the same per-machine data');
+    const before = nodeReads;
+    await lent.get({}); await lent.computers('usr_other');
+    assert.strictEqual(nodeReads, before, 'signed-out and private-only fleets do not need a directory lookup');
+    for (registry of [null, {}, { nodes: [{ official: true }] }]) {
+        const unclassified = await ownPlaces();
+        assert.strictEqual(unclassified.length, own.length);
+        assert(unclassified.every((p) => p.node === null && !p.disabled), 'directory failure cannot promote, demote or disable a machine');
+        assert.match(unclassified.find((p) => p.name === 'Jobs').line, /^Shared node/);
+    }
 
     // The route is mounted beside /choices.
     const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'frame', 'service.js'), 'utf8');
