@@ -71,11 +71,11 @@ async function ensureChildTemplate(buildChild) {
         // openvibe-sdk's test-DB snapshot wait (60 s): a schema build is ~9-14 s unloaded and
         // longer than 8 s with test files in parallel, so a short poll only made every waiter
         // rebuild the same migrations concurrently.
+        const deadline = Date.now() + 60000;   // one budget for the whole election, re-election included
         for (let round = 0; round < 2 && !elected; round++) {
             try { fs.writeFileSync(lock, token, { flag: 'wx' }); elected = true; }
             catch (e) { if (e.code !== 'EEXIST') throw e; }
             if (elected) break;
-            const deadline = Date.now() + 60000;
             while (Date.now() < deadline && !published()) {
                 let holderPid = 0;
                 try { holderPid = parseInt(fs.readFileSync(lock, 'utf8'), 10) || 0; }
