@@ -205,6 +205,9 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
                 base, port, dir, logs: () => out,
                 stop: async () => {
                     if (!await lifetime.terminate(true)) throw new Error('test server did not close');
+                    // The child has closed: remove this boot's own scratch dir (its PGlite
+                    // data). A stop that throws above leaves the directory untouched.
+                    fs.rmSync(dir, { recursive: true, force: true });
                 },
             };
         };

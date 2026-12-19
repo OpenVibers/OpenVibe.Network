@@ -82,8 +82,12 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
     const cleanupErrors = [];
     try { catalogStub.close(); } catch (e) { cleanupErrors.push(e); }
     if (srv) {
-        try { await srv.stop(); } catch (e) { cleanupErrors.push(e); }
-        try { fs.rmSync(srv.dir, { recursive: true, force: true }); } catch (e) { cleanupErrors.push(e); }
+        let stopped = false;
+        try { await srv.stop(); stopped = true; } catch (e) { cleanupErrors.push(e); }
+        // Remove the server dir only after the process has stopped (stop() already removes
+        // it on success; this covers a stop implementation that leaves it, and stays
+        // hands-off when the process may still be alive).
+        if (stopped) { try { fs.rmSync(srv.dir, { recursive: true, force: true }); } catch (e) { cleanupErrors.push(e); } }
     }
     if (primary) {
         for (const e of cleanupErrors) console.error('perf-budget: cleanup failed:', e);
