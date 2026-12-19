@@ -25,6 +25,24 @@ const wallet = require('../server/coins/wallet');
 const accountData = require('../server/identity/account-data');
 const zip = require('../server/utils/zip');
 
+/**
+ * Runs `fn` over `items` with at most `limit` in flight, settling every started item before
+ * rethrowing the first failure. Used only for independent seed writes below.
+ */
+async function runBounded(items, limit, fn) {
+    const results = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            try { await fn(items[i], i); results[i] = { ok: true }; }
+            catch (e) { results[i] = { ok: false, error: e }; }
+        }
+    }));
+    const bad = results.find((r) => r && !r.ok);
+    if (bad) throw bad.error;
+}
+
 (async () => {
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-account-data-'));
 const exportDir = path.join(dir, 'account-exports');
@@ -32,7 +50,7 @@ const log = console.log; console.log = () => {};
 const db = getDb();
 console.log = log;
 // The services that keep data about people are registered clients (production has them all).
-for (const c of ['live', 'chat', 'community', 'space', 'media', 'games', 'tools']) await db.prepare("INSERT INTO oauth_clients (client_id, client_secret, name, redirect_uris, is_first_party) VALUES (?, 'x', ?, '[]', 1) ON CONFLICT DO NOTHING").run(c, c);
+await runBounded(['live', 'chat', 'community', 'space', 'media', 'games', 'tools'], 7, (c) => db.prepare("INSERT INTO oauth_clients (client_id, client_secret, name, redirect_uris, is_first_party) VALUES (?, 'x', ?, '[]', 1) ON CONFLICT DO NOTHING").run(c, c));
 const principals = require('../server/identity/principals');
 await principals.ensureSchema(db);
 require('../server/identity/follows').ensureSchema(db);
@@ -100,11 +118,10 @@ const server = http.createServer(app);
             'the holders of the contribute grant: the skeleton services answer too since 2026-10-08 and the older ones since 2026-10-09 (openvibe-sdk/account-data); Codes and Play since 2026-10-14 (run tasks; scores and unlocks); Space again since 2026-10-16 (its spaces); Billing since 2026-10-17 (money records); Reviews since 2026-10-17 (members\' reviews); Host since 2026-10-19 (the console and benchmarks); Meme since 2026-10-28 (votes, captions and reports), Vision and Exchange since 2026-10-28 (answers and checks; listings, installs and offers), Fun since 2026-10-28 (quests, plans, votes, checks, badges, rewards and reports), Cam since 2026-10-28 (cameras, grants, photos and stills), Bench since 2026-10-28 (tasks, rounds, entries, judgements and evals); AI, Coupons, News and Sources since 2026-10-30 (the ADR-033 sweep: their conversations and runs, their claims and coupons, their readers\' lists and their items and feeds), Zone and Tools since 2026-10-30 (the telemetry they keep and the tool jobs a person owns)');
         // The scenarios below follow five services; the newer ones are set aside here, exactly as an operator would
         // revoke a service's grant (the same rows, the same revoked_at).
-        for (const svc of ['actor', 'ai', 'bench', 'billing', 'blog', 'bot', 'cam', 'casino', 'codes', 'connect', 'coupons', 'deals', 'domains', 'exchange', 'food', 'fun', 'help', 'host', 'inventory', 'locker', 'media-hub', 'meme', 'news', 'play', 'quest', 'rent', 'report', 'reviews', 'services', 'shoes', 'sources', 'space', 'tips', 'tools', 'tours', 'trade', 'vip', 'vision', 'watch', 'wiki', 'work', 'zone']) {
-            for (const cap of ['network.account.export.contribute', 'network.account.deletion.confirm']) {
-                await db.prepare('UPDATE principal_grants SET revoked_at = ov_now() WHERE client_id = ? AND capability = ? AND revoked_at IS NULL').run(svc, cap);
-            }
-        }
+        // Independent revokes (86 rows): bounded pool, settled before the expected-services check.
+        await runBounded(['actor', 'ai', 'bench', 'billing', 'blog', 'bot', 'cam', 'casino', 'codes', 'connect', 'coupons', 'deals', 'domains', 'exchange', 'food', 'fun', 'help', 'host', 'inventory', 'locker', 'media-hub', 'meme', 'news', 'play', 'quest', 'rent', 'report', 'reviews', 'services', 'shoes', 'sources', 'space', 'tips', 'tools', 'tours', 'trade', 'vip', 'vision', 'watch', 'wiki', 'work', 'zone']
+            .flatMap((svc) => ['network.account.export.contribute', 'network.account.deletion.confirm'].map((cap) => [svc, cap])),
+            8, ([svc, cap]) => db.prepare('UPDATE principal_grants SET revoked_at = ov_now() WHERE client_id = ? AND capability = ? AND revoked_at IS NULL').run(svc, cap));
         const expected = await accountData.expectedServices(db, 'network.account.export.contribute');
         assert.deepStrictEqual(expected, ['chat', 'community', 'games', 'live', 'media'], 'the five this scenario follows');
         let r = await call('POST', '/api/v1/account/export', tok(dana));
@@ -176,7 +193,7 @@ const server = http.createServer(app);
         assert.ok(Number(r.headers.get('retry-after')) > 0);
 
         // Every expected service answers: ready at once.
-        for (const s of ['community', 'games', 'media']) await db.prepare("UPDATE principal_grants SET revoked_at = ov_now() WHERE client_id = ? AND capability = 'network.account.export.contribute'").run(s);
+        await runBounded(['community', 'games', 'media'], 3, (s) => db.prepare("UPDATE principal_grants SET revoked_at = ov_now() WHERE client_id = ? AND capability = 'network.account.export.contribute'").run(s));
         r = await call('POST', '/api/v1/account/export', tok(eve));
         const exp2 = r.body.export_id;
         await call('POST', `/internal/account-exports/${exp2}/parts`, svc('live'), part([{ name: 'profile.json', content: {} }], eve.subject_id));
