@@ -83,6 +83,25 @@ const key = async (p, name, keyCode) => {
 };
 const tab = (p) => key(p, 'Tab', 9);
 
+/**
+ * Runs `fn` over `items` with at most `limit` in flight, and waits for every started item to
+ * settle (success or failure) before returning: the first failure is rethrown only after all
+ * workers finish, so teardown (browser close) never runs under a width still in flight.
+ */
+async function runBounded(items, limit, fn) {
+    const results = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            try { await fn(items[i], i); results[i] = { ok: true }; }
+            catch (e) { results[i] = { ok: false, error: e }; }
+        }
+    }));
+    const bad = results.find((r) => r && !r.ok);
+    if (bad) throw bad.error;
+}
+
 async function checkDirectory(p) {
     const summary = '#network .home-fade-btn';
     const preview = '#network .home-fade-preview';
@@ -193,7 +212,7 @@ async function checkDirectory(p) {
             await checkDirectory(staticPage);
             await staticPage.close();
         };
-        await Promise.all([390, 1280].map((width) => checkWidth(width)));
+        await runBounded([390, 1280], 2, (width) => checkWidth(width));
         console.log('home-belt-chrome: all real links at 390/1280, safe clones, keyboard visibility, hover, Calm, persistent pause, global Off and system reduce, scrollable without enhancement');
     } finally {
         await b.close().catch(() => {});

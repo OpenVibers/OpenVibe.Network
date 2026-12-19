@@ -7,14 +7,33 @@ const h = require('openvibe-shared/browser-harness');
 const { bootServer } = require('./helpers/boot-server');
 if (!h.findChrome()) throw new Error('Chrome is required for wallet-signin-browser');
 const WALLET = 'Sign in to open your Wallet and see your balance.';
+
+/**
+ * Runs `fn` over `items` with at most `limit` in flight, and waits for every started item to
+ * settle (success or failure) before returning: the first failure is rethrown only after all
+ * workers finish, so teardown (browser close) never runs under a case still in flight.
+ */
+async function runBounded(items, limit, fn) {
+    const results = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            try { await fn(items[i], i); results[i] = { ok: true }; }
+            catch (e) { results[i] = { ok: false, error: e }; }
+        }
+    }));
+    const bad = results.find((r) => r && !r.ok);
+    if (bad) throw bad.error;
+}
 (async () => {
     const srv = await bootServer({ child: true });
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-wallet-login-'));
     const browser = await h.launch({ tmpDir: tmp });
     try {
-        // Each case is an independent read-only login page: run them on separate contexts in
-        // parallel (same gotos, waits and assertions as the sequential loop).
-        await Promise.all([
+        // Each case is an independent read-only login page: run them on separate contexts, at
+        // most three pages in flight (same gotos, waits and assertions as the sequential loop).
+        await runBounded([
             ['/login', '?return=%2Fwallet', false, WALLET],
             ['/login', '?next=%2Fwallet', false, WALLET],
             ['/login', '?next=%2Fwallet%2Fwithdraw', false, WALLET],
@@ -22,7 +41,7 @@ const WALLET = 'Sign in to open your Wallet and see your balance.';
             ['/login', '?return=%2Fwallet-export', true, ''],
             ['/login', '?next=%2Fwallet-export', true, ''],
             ['/reset-password', '?return=%2Fwallet', true, ''],
-        ].map(async ([pathname, query, hidden, text]) => {
+        ], 3, async ([pathname, query, hidden, text]) => {
             const ctx = await h.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
             try {
                 await ctx.goto(`${srv.base}${pathname}${query}`, { maxMs: 30000 });
@@ -44,7 +63,7 @@ const WALLET = 'Sign in to open your Wallet and see your balance.';
                 assert.strictEqual(got.hidden, hidden, `${pathname}${query} hidden`);
                 assert.strictEqual(got.text, text, `${pathname}${query} wording`);
             } finally { await ctx.close().catch(() => {}); }
-        }));
+        });
     } finally {
         await browser.close();
         await srv.stop();
