@@ -1032,6 +1032,12 @@ let feedApi = null;
     const terms = require('./terms').createTerms({ db, sites: () => require('./frame/sites').LISTED_SITES, catalog: require('./domains/catalog') });
     terms.refresh().catch(() => {});
     app.use('/api/v1/terms', require('./terms').router({ terms, requireAuth }));
+    // /glossary (plan-link-graph-1218 piece 7): the registry as an indexable page, from the same in-memory
+    // list the API serves (terms.get()), grouped by kind with DefinedTermSet JSON-LD.
+    app.get('/glossary', (_req, res) => {
+        res.set('Content-Type', 'text/html; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }));
+        res.send(require('./terms/glossary').render({ terms: terms.get().terms, releaseId: release.release }));
+    });
     const homeScreen = require('./home-screen').createHomeScreen({ db });
     app.use('/api/v1/me/home-screen', require('./home-screen').router({ homeScreen, requireAuth }));
     // People's own controls (design 2026-11-11, piece 4): the active arrangement per surface and device,
