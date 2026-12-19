@@ -65,7 +65,7 @@ async function runBounded(items, limit, fn) {
             } finally { await ctx.close().catch(() => {}); }
         });
     } finally {
-        await browser.close();
+        await browser.close().catch(() => {});   // drained by now; a close error must not mask a case failure
         await srv.stop();
         fs.rmSync(tmp, { recursive: true, force: true });
     }
