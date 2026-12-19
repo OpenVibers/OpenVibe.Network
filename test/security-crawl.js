@@ -153,6 +153,7 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
     const statuses = {};
     const byPath = {};
     let answered = 0;
+    let rateLimited = 0;
     let n = 0;
     const nextIp = () => { n++; return `198.19.${(n >> 8) & 255}.${n & 255}`; };   // the API limiter counts per address
     // ONE pool for every caller: `concurrency` is the total in-flight cap, not
@@ -188,7 +189,11 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
                     await new Promise((res) => setTimeout(res, 250));
                 }
             }
-            if (r.status) answered++;
+            // A 429 means the limiter short-circuited before the handler ran:
+            // the route was NOT exercised, so it cannot count as a completed
+            // check (CI must not pass on a shrunken crawl).
+            if (r.status === 429) rateLimited++;
+            else if (r.status) answered++;
             const cls = r.status ? `${String(r.status)[0]}xx` : 'none';
             statuses[cls] = (statuses[cls] || 0) + 1;
             (byPath[`${who} ${method} ${p}`] = r.status);
@@ -196,8 +201,9 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
         }
     }));
     // An incomplete batch is missing coverage, never a pass: transport failures
-    // (status 0) must fail the test here, where every consumer inherits it.
-    if (answered !== planned) throw new Error(`crawl incomplete: ${answered}/${planned} ${method} requests answered (transport failures are missing coverage)`);
+    // (status 0) and rate-limited answers (429, handler never ran) must fail the
+    // test here, where every consumer inherits it.
+    if (answered !== planned) throw new Error(`crawl incomplete: ${answered}/${planned} ${method} requests answered (${rateLimited} rate-limited 429, ${planned - answered - rateLimited} transport failures — missing coverage)`);
     return { found, answered, statuses, byPath };
 }
 
