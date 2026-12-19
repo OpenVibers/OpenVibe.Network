@@ -14,12 +14,21 @@ const snapshot = `(() => {
     const visible = real.filter(a => getComputedStyle(a).display !== 'none' && a.getBoundingClientRect().width);
     const copies = [...belt.querySelectorAll('.belt-copy')];
     const link = real.at(-1), last = link.getBoundingClientRect();
+    const bounds = window.visualViewport;
+    const offsetX = bounds?.offsetLeft ?? 0, offsetY = bounds?.offsetTop ?? 0;
+    const left = Math.max(offsetX, r.left), right = Math.min(offsetX + (bounds?.width ?? innerWidth), r.right);
+    const top = Math.max(offsetY, r.top), bottom = Math.min(offsetY + (bounds?.height ?? innerHeight), r.bottom);
+    // Hit testing uses layout viewport coordinates. CDP sends the wheel in
+    // visual viewport coordinates, which can differ on the unenhanced phone page.
+    const lx = (left + right) / 2, ly = (top + bottom) / 2;
+    const hit = right > left && bottom > top && document.elementFromPoint(lx, ly);
+    const x = lx - offsetX, y = ly - offsetY;
     return { urls: real.map(a => a.href), visible: visible.length, copies: copies.length,
         cloneSafe: copies.every(c => c.inert && c.getAttribute('aria-hidden') === 'true' && !c.querySelector('[href]:not(use)') && [...c.querySelectorAll('a')].every(a => a.tabIndex === -1)),
         moving: rows.map(row => getComputedStyle(row).animationName), duration: getComputedStyle(rows[0]).animationDuration,
         plays: getComputedStyle(rows[0]).animationPlayState, mode: document.documentElement.dataset.ovMotion || '',
         scroll: viewport.scrollLeft, scrollWidth: viewport.scrollWidth, client: viewport.clientWidth,
-        overflow: getComputedStyle(viewport).overflowX, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + 20),
+        overflow: getComputedStyle(viewport).overflowX, x, y, hit: !!hit && viewport.contains(hit),
         lastInView: last.right <= r.right + 1 && last.left >= r.left - 1 && last.width > 0,
         control: belt.querySelector('.belt-toggle').textContent, controlHidden: belt.querySelector('.belt-toggle').hidden,
         wide: document.documentElement.scrollWidth > document.documentElement.clientWidth,
@@ -37,9 +46,29 @@ function still(x, pageFit = true) {
     assert.ok(x.moving.every(a => a === 'none'), 'no motion');
     assert.equal(x.overflow, 'auto');
 }
+async function showBelt(p) {
+    // A fresh visit can put the belt below the taller showcase. Position the
+    // page vertically before asking Chromium to deliver pointer input.
+    await p.evaluate("document.querySelector('.belt-window').scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})");
+    return h.eventually(async () => {
+        const x = await p.evaluate(snapshot);
+        assert.ok(x.hit, 'the wheel target is visible and hit-tests inside the actual belt');
+        return x;
+    }, { timeout: 3500 });
+}
 async function reachEnd(p) {
-    const x = await p.evaluate(snapshot);
-    await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: x.x, y: x.y, deltaX: x.scrollWidth, deltaY: 0 });
+    const target = await showBelt(p);
+    assert.ok(target.scrollWidth > target.client, 'there is a real horizontal distance to the last site');
+    const wheel = ({ x, y }, deltaX) => p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY: 0 });
+    // A previous focus check can already have reached the last original.
+    // Start at the first site so a no-op wheel cannot satisfy the assertion.
+    if (target.scroll > 0) await wheel(target, -target.scrollWidth);
+    const start = await h.eventually(async () => {
+        const x = await p.evaluate(snapshot);
+        assert.ok(x.hit && x.scroll === 0 && !x.lastInView, 'at the beginning, before the native wheel gesture');
+        return x;
+    }, { timeout: 3500 });
+    await wheel(start, start.scrollWidth);
     await h.eventually(async () => {
         const end = await p.evaluate(snapshot);
         assert.ok(end.scroll > 0 && end.lastInView, 'the last real link is reachable by ordinary horizontal scrolling');
@@ -90,7 +119,7 @@ async function checkDirectory(p) {
             const go = () => p.goto(`${t.base}/`, { maxMs: 20000 });
             await go();
             await h.eventually(async () => assert.equal((await p.evaluate(snapshot)).copies, 2), { timeout: 8000 });
-            const moving = await p.evaluate(snapshot);
+            const moving = await showBelt(p);
             full(moving);
             assert.equal(moving.cloneSafe, true);
             assert.equal(moving.moving[0], 'belt-l');
