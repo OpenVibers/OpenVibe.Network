@@ -9,7 +9,9 @@ withWorld('secrets-reads', async (w) => {
     const paths = secretsPaths(w);
     const people = secretsPeople(w);
     const needlesFor = secretsNeedlesFor(w, people);
-    const gets = await crawler.crawl(w.srv.base, paths, people, needlesFor);
+    // GETs are idempotent and the crawl retries transport races; a wider pool is safe here
+    // (the completeness assertions below still fail the test on any shrunk crawl).
+    const gets = await crawler.crawl(w.srv.base, paths, people, needlesFor, { concurrency: 32 });
     out(`GET crawl: ${paths.length} paths x ${Object.keys(people).length} callers, ${JSON.stringify(gets.statuses)}`);
     // The owner, and only the owner, reads provider secrets and secret-typed registry values in clear.
     const OWNER_READS = /^owner: GET \/api\/admin\/(settings|url-registry)(\?[^ ]*)? → 200 carries (db setting [a-z_.]+|env DEPLOY_CLOUDFLARE_TOKEN) in its body$/;
