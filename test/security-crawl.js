@@ -155,7 +155,10 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
     let answered = 0;
     let n = 0;
     const nextIp = () => { n++; return `198.19.${(n >> 8) & 255}.${n & 255}`; };   // the API limiter counts per address
-    for (const [who, headers] of Object.entries(people)) {
+    // Callers run concurrently (each still bounded by `concurrency` workers):
+    // their queues are independent, and every shared counter below is mutated
+    // only synchronously between awaits, so parallel callers cannot race it.
+    await Promise.all(Object.entries(people).map(async ([who, headers]) => {
         const needles = needlesFor(who);
         const queue = [...paths];
         await Promise.all(Array.from({ length: concurrency }, async () => {
@@ -187,7 +190,7 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
                 for (const l of leaks(r, needles)) found.push(`${who}: ${method} ${p} → ${r.status} carries ${l.label} in its ${l.where}`);
             }
         }));
-    }
+    }));
     return { found, answered, statuses, byPath };
 }
 
