@@ -9,6 +9,7 @@ const os = require('os');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
+const http = require('http');
 const { measure, check, format } = require('openvibe-shared/perf-budget');
 
 const BUDGETS = {
@@ -38,6 +39,19 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
             }
         }
     };
+    // A deterministic local Tools catalog: the homepage budget must measure the
+    // populated page a visitor gets, not the smaller empty-catalog fallback.
+    const catalogStub = http.createServer((req, res) => {
+        if (req.url !== '/api/catalog.json') { res.statusCode = 404; return res.end('{}'); }
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({
+            updated: '2026-12-18T00:00:00.000Z',
+            families: [{ id: 'perf-fam', name: 'PerfBudget Family', tagline: 't', description: 'd', icon: 'x', url: 'https://example.test/', path: '/' }],
+            tools: [{ id: 'perf-tool', family: 'perf-fam', name: 'PerfBudget Tool', tagline: 't', description: 'd', icon: 'x', keywords: [], hosts: { canonical: 'perf.example.test', short: '', aliases: [], mirrors: [] }, url: 'https://perf.example.test/' }],
+        }));
+    });
+    const catalogPort = await freePort();
+    await new Promise((resolve) => catalogStub.listen(catalogPort, '127.0.0.1', resolve));
     let child, exitInfo = null;
     try {
         // The server is a child on an ephemeral port: a fresh PGlite migrates and seeds before it answers, which with
@@ -51,7 +65,7 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
             child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
                 // Dead sibling URLs (helpers/boot-server.js): boot retries to unreachable services only
                 // slow the startup poll; this test measures page sizes, not boot retries.
-                env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, `pglite-${attempt}`), NODE_ENV: 'test', OV_NETWORK_INTERNAL_URL: 'http://127.0.0.1:9', OV_LIVE_INTERNAL_URL: 'http://127.0.0.1:9', OV_TOOLS_INTERNAL_URL: 'http://127.0.0.1:9', OV_GAMES_INTERNAL_URL: 'http://127.0.0.1:9', OV_MEDIA_INTERNAL_URL: 'http://127.0.0.1:9', OV_CHAT_INTERNAL_URL: 'http://127.0.0.1:9', OV_AI_INTERNAL_URL: 'http://127.0.0.1:9', OV_MAIL_INTERNAL_URL: 'http://127.0.0.1:9' },
+                env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, `pglite-${attempt}`), NODE_ENV: 'test', OV_NETWORK_INTERNAL_URL: 'http://127.0.0.1:9', OV_LIVE_INTERNAL_URL: 'http://127.0.0.1:9', OV_TOOLS_INTERNAL_URL: `http://127.0.0.1:${catalogPort}`, OV_GAMES_INTERNAL_URL: 'http://127.0.0.1:9', OV_MEDIA_INTERNAL_URL: 'http://127.0.0.1:9', OV_CHAT_INTERNAL_URL: 'http://127.0.0.1:9', OV_AI_INTERNAL_URL: 'http://127.0.0.1:9', OV_MAIL_INTERNAL_URL: 'http://127.0.0.1:9' },
                 stdio: ['ignore', 'ignore', 'pipe'],
             });
             child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
@@ -68,12 +82,15 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
             if (exitInfo && attempt < 2) continue;   // the port was taken, or another early boot failure: try a fresh one
             assert.ok(up, `the server did not start:\n${(exitInfo && exitInfo.stderr) || stderr}`);
         }
+        const homeHtml = await (await retryFetch(`${base}/`)).text();
+        assert.ok(homeHtml.includes('PerfBudget Family') && homeHtml.includes('1 tools that just open'), 'homepage rendered the local Tools catalog (populated page, not the fallback)');
         const m = await measure({ base, fetch: retryFetch });
         const over = check(m, BUDGETS);
         assert.deepStrictEqual(over, [], format(m, over));
         console.log(format(m));
         console.log('perf budget: all checks passed');
     } finally {
+        catalogStub.close();
         if (child) child.kill();
         fs.rmSync(dir, { recursive: true, force: true });
     }

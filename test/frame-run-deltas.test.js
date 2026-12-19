@@ -15,7 +15,7 @@ const sendJson = (res, status, body) => { res.statusCode = status; res.setHeader
 (async () => {
     const followed = [];
     let answered = false;
-    const run = () => ({ id: 'tsk_ACTOR1', owner: { type: 'user', id: 'usr_1' }, agent: { id: 'actor', name: 'Actor', product: 'actor' }, kind: 'chat', status: answered ? 'done' : 'running',
+    const run = () => ({ id: 'tsk_ACTOR1', owner: { type: 'user', id: 'usr_1' }, agent: { id: 'actor', name: 'Actor', product: 'actor' }, kind: 'chat', status: answered ? 'waiting' : 'running',
         waiting: answered ? { for: 'message' } : null, created_at: '2026-11-18T04:00:00Z', updated_at: '2026-11-18T04:00:05Z', url: `https://openvibe.actor/chat/${TURN}`, title: 'Plan my week' });
     const actor = await listen((req, res) => {
         const u = new URL(req.url, 'http://x');
@@ -42,17 +42,27 @@ const sendJson = (res, status, body) => { res.statusCode = status; res.setHeader
     app.use('/api/frame/runs', frame.router);
     const server = await listen(app);
     try {
-        const r = await fetch(`http://127.0.0.1:${server.address().port}/api/frame/runs/actor:tsk_ACTOR1/events`, { headers: { authorization: TOKEN } });
+        // A completed Actor turn waits for the next message (not done), so this
+        // stream stays open by design — stop once the stored answer and the
+        // waiting snapshot have arrived, with an abort deadline as backstop
+        // instead of reading out the server's 55 s stream window.
+        const ac = new AbortController();
+        const abortTimer = setTimeout(() => ac.abort(), 5000);
+        const r = await fetch(`http://127.0.0.1:${server.address().port}/api/frame/runs/actor:tsk_ACTOR1/events`, { headers: { authorization: TOKEN }, signal: ac.signal });
         assert.strictEqual(r.status, 200);
         const reader = r.body.getReader();
         const dec = new TextDecoder();
         let text = '';
         const end = Date.now() + 8000;
         while (Date.now() < end && !/event: end/.test(text)) {
-            const { value, done } = await reader.read();
+            let chunk;
+            try { chunk = await reader.read(); } catch { break; } // aborted at the deadline
+            const { value, done } = chunk;
             if (done) break;
             text += dec.decode(value, { stream: true });
+            if (/\"status\":\"waiting\"/.test(text)) break; // answer step + waiting snapshot both landed
         }
+        clearTimeout(abortTimer);
         try { await reader.cancel(); } catch { /* closed */ }
         const events = text.split('\n\n').filter(Boolean).map((b) => ({ event: (/^event: (.+)$/m.exec(b) || [])[1], data: JSON.parse((/^data: (.+)$/m.exec(b) || [, '{}'])[1]) }));
         const live = events.filter((e) => e.event === 'delta').map((e) => e.data);
