@@ -1560,7 +1560,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // POST /api/frame/hit — one anonymous count for the calling page's host. The host comes from the
     // browser-set Origin header (never the body) and must be one of ours or a registered tool domain.
     const recent = new Map();   // ip → [count, windowStart]: 40/min is plenty for a person, useless for stuffing
-    const anonFor = require('../identity/anon-resolve').createAnonCache();
+    const { lookupAnonNumber } = require('../identity/anon-resolve');
     router.post('/hit', async (req, res) => {
         // sendBeacon is a no-cors request: without CORP cross-origin the browser logs every beacon's
         // (empty) answer as blocked on every page of every site (the count itself was never affected).
@@ -1577,14 +1577,17 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 // user agent in the last thirty minutes is one guest (in memory only). `?in=1` marks a signed-in
                 // browser, which is counted as a member by its heartbeat instead, and it forgets any guest entry it
                 // left earlier in the window.
-                if (/^(1|true)$/.test(String(req.query.in || ''))) seen.forgetGuest(req.ip, ua, now());
+                const ip = req.ip;
+                const dnt = declined(req);
+                if (/^(1|true)$/.test(String(req.query.in || ''))) seen.forgetGuest(ip, ua, at);
                 else {
-                    // 12-18: the guest's anon number (the one chat shows), from memory after the first page of the day
-                    const anon = await anonFor(db, req.ip).catch(() => null);
-                    seen.seenGuest(req.ip, ua, now(), (siteForHost(host) || {}).id || (known ? 'tools' : null), anon);
+                    // Passive traffic never creates or refreshes chat identities. A privacy opt-out skips even
+                    // the read and leaves this browser counted only under a generic guest label.
+                    seen.seenGuest(ip, ua, at, (siteForHost(host) || {}).id || 'tools',
+                        dnt ? null : () => lookupAnonNumber(db, ip));
                 }
                 await bump.run(host);
-                await visitors.seen({ ip: req.ip, ua, host, dnt: declined(req) }).catch(() => {});
+                await visitors.seen({ ip, ua, host, dnt }).catch(() => {});
             }
         } catch { /* counting must never fail a page */ }
         res.status(204).end();

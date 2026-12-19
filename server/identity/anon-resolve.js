@@ -75,20 +75,19 @@ async function resolveAnon(db, rawIp) {
     return { id: row.id, anon_number: Number(row.anon_number), display_name: row.display_name || `Anonymous #${row.anon_number}`, is_new: isNew };
 }
 
-/** A per-process cache in front of resolveAnon for the page-view beacon: an address seen today answers from memory. */
-function createAnonCache({ max = 50_000 } = {}) {
-    const map = new Map();
-    let day = '';
-    return async function numberFor(db, rawIp) {
-        const ip = normalizeIp(rawIp);
-        const today = new Date().toISOString().slice(0, 10);
-        if (today !== day) { map.clear(); day = today; }
-        if (map.has(ip)) return map.get(ip);
-        const { anon_number: n } = await resolveAnon(db, ip);
-        if (map.size >= max) map.clear();
-        map.set(ip, n);
-        return n;
-    };
+/** Reuse an already logged chat identity without refreshing it or loading a token.
+ *  Do not scan the unindexed creation address of every chat user on passive page views: the chat
+ *  allocator adds the indexed log entry when that guest actually uses chat.
+ */
+async function lookupAnonNumber(db, rawIp) {
+    const ip = normalizeIp(rawIp);
+    if (ip === 'unknown') return null;
+    const row = await db.prepare(`
+        SELECT a.anon_number FROM anon_ip_log l JOIN anon_users a ON a.id = l.anon_id
+        WHERE l.ip = ? ORDER BY a.id ASC LIMIT 1
+    `).get(ip);
+    const n = Number(row && row.anon_number);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
-module.exports = { resolveAnon, createAnonCache, normalizeIp };
+module.exports = { resolveAnon, lookupAnonNumber, normalizeIp };

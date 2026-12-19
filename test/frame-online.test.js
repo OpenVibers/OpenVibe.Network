@@ -14,6 +14,7 @@ const http = require('http');
 const express = require('express');
 const { getDb } = require('../server/db/database');
 const seen = require('../server/frame/seen');
+const { resolveAnon, lookupAnonNumber } = require('../server/identity/anon-resolve');
 const { createFrameService, stripOf } = require('../server/frame/service');
 const { SITES } = require('../server/frame/sites');
 
@@ -72,12 +73,38 @@ const get = (path, headers = {}) => new Promise((resolve, reject) => {
     });
     req.on('error', reject); req.end();
 });
-const beacon = (ip, ua, query = '') => new Promise((resolve, reject) => {
+const beacon = (ip, ua, query = '', headers = {}) => new Promise((resolve, reject) => {
     const req = http.request(`${base}/api/frame/hit${query}`, {
-        method: 'POST', headers: { Origin: 'https://openvibe.live', 'User-Agent': ua, 'X-Forwarded-For': ip },
+        method: 'POST', headers: { Origin: 'https://openvibe.live', 'User-Agent': ua, 'X-Forwarded-For': ip, ...headers },
     }, (res) => { res.resume(); res.on('end', resolve); });
     req.on('error', reject); req.end();
 });
+
+// Exercise timing without sleeping: lookups may settle after a new site, sign-in, or privacy opt-out.
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+const ip = '203.0.113.1', ua = 'Mozilla/5.0 Timing';
+let settle;
+seen.seenGuest(ip, ua, NOW, 'live', () => new Promise((resolve) => { settle = resolve; }));
+await tick();
+seen.seenGuest(ip, ua, NOW + 1, 'games', () => { assert.fail('reuse the in-flight read'); });
+settle(77);
+await tick();
+assert.deepStrictEqual(seen.snapshot(NOW + 1).guestList, [{ anon: 77, site: 'games', at: NOW + 1 }],
+    'resolution must not replace the newest site or activity time');
+seen.forgetGuest(ip, ua, NOW + 2);
+seen.seenGuest(ip, ua, NOW + 3, 'live', () => new Promise((resolve) => { settle = resolve; }));
+await tick();
+seen.forgetGuest(ip, ua, NOW + 4);
+settle(77);
+await tick();
+assert.strictEqual(seen.snapshot(NOW + 4).guests, 0, 'an in-flight read cannot resurrect a signed-in visitor');
+seen.seenGuest(ip, ua, NOW + 5, 'live', () => new Promise((resolve) => { settle = resolve; }));
+await tick();
+seen.seenGuest(ip, ua, NOW + 6, 'games');
+settle(77);
+await tick();
+assert.deepStrictEqual(seen.snapshot(NOW + 6).guestList, [{ anon: null, site: 'games', at: NOW + 6 }],
+    'an older in-flight read cannot undo an opt-out');
 
 seen.reset();
 seen.seenMember(ANN, 'live', NOW - MIN);
@@ -105,6 +132,16 @@ assert.deepStrictEqual(o.counts.filter((c) => c.id !== 'joined').map((c) => [c.i
 // Ann goes live meanwhile (11-14: a person who is live says so, and goes first).
 liveRows = [{ username: 'ann', display_name: 'Ann', is_live: 1, total_viewer_count: 5 }, ...liveRows];
 NOW += 31_000;
+const a = await resolveAnon(db, '203.0.113.9');
+const b = await resolveAnon(db, '203.0.113.10');
+assert.strictEqual(await lookupAnonNumber(db, '::ffff:203.0.113.9'), a.anon_number, 'exact chat allocator number after mapped IPv4 normalization');
+const stamp = '2020-01-01 00:00:00';
+await db.prepare('UPDATE anon_users SET last_seen = ?').run(stamp);
+await db.prepare('UPDATE anon_ip_log SET last_seen = ?').run(stamp);
+const guestRows = () => db.prepare('SELECT id, anon_number, ip, last_seen FROM anon_users ORDER BY id').all();
+const guestLogs = () => db.prepare('SELECT anon_id, ip, last_seen FROM anon_ip_log ORDER BY id').all();
+const initialAnons = await guestRows();
+const initialLogs = await guestLogs();
 await beacon('203.0.113.9', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130');
 await beacon('203.0.113.9', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130');
 await beacon('203.0.113.10', 'Mozilla/5.0 (Macintosh) Safari/605');
@@ -124,7 +161,7 @@ assert.deepStrictEqual(o.guest_sites, [{ id: 'live', name: 'Live', icon: 'live',
 // where they are; the same guest keeps the same number, two guests have two.
 assert.strictEqual(o.guests_list.length, 2);
 assert.ok(o.guests_list.every((g) => /^anon\d+$/.test(g.label) && g.site === 'Live' && g.doing === 'watching streams' && Object.keys(g).sort().join() === 'doing,icon,label,site,url'), JSON.stringify(o.guests_list));
-assert.notStrictEqual(o.guests_list[0].label, o.guests_list[1].label);
+assert.deepStrictEqual(o.guests_list.map((g) => g.label).sort(), [a, b].map((g) => 'anon' + g.anon_number).sort());
 assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: null, site: 'Live', live: true, live_url: 'https://openvibe.live/@ann', viewers: 5 }, 'live now, with her channel');
 
 // A signed-in beacon is a member, not a guest, and it clears the guest entry the same browser left.
@@ -132,6 +169,24 @@ NOW += 31_000;
 await beacon('203.0.113.10', 'Mozilla/5.0 (Macintosh) Safari/605', '?in=1');
 o = await svc.online('live');
 assert.strictEqual(o.guests, 1, 'the signed-in browser is not a guest any more');
+
+// Keep counts by browser, but only show a known anon once, on the site of the latest visit.
+NOW += 31_000;
+await beacon('203.0.113.9', 'Mozilla/5.0 Other browser', '', { Origin: 'https://openvibe.games' });
+await tick();
+o = await svc.online('live');
+assert.strictEqual(o.guests, 2, 'two browsers on one address still count separately');
+assert.deepStrictEqual(o.guests_list.map((g) => [g.label, g.site]), [['anon' + a.anon_number, 'Games']],
+    'the matching chat identity appears once at its newest site');
+
+// Both opt-out headers on repeat traffic strip the known label but leave the generic count intact.
+NOW += 31_000;
+await beacon('203.0.113.9', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130', '', { DNT: '1' });
+await beacon('203.0.113.9', 'Mozilla/5.0 Other browser', '', { 'Sec-GPC': '1' });
+await tick();
+o = await svc.online('live');
+assert.strictEqual(o.guests, 2);
+assert.deepStrictEqual(o.guests_list.map((g) => g.label), ['A guest', 'A guest']);
 
 // The window: after thirty minutes a guest is gone, and so is a member.
 NOW += 31 * MIN;
@@ -146,6 +201,9 @@ NOW = Date.parse('2026-11-11T00:01:00Z');
 await beacon('203.0.113.20', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130');
 o = await svc.online('live');
 assert.strictEqual(o.guests, 1, 'each UTC day starts its own guest count');
+assert.strictEqual(o.guests_list[0].label, 'A guest', 'an address that has never used chat stays generic');
+assert.deepStrictEqual(await guestRows(), initialAnons, 'passive hits neither create nor refresh chat identities');
+assert.deepStrictEqual(await guestLogs(), initialLogs, 'passive hits never add or refresh chat IP logs');
 
 // Live empty: no channels, no names, and the strip shows nothing for it.
 liveRows = [];
