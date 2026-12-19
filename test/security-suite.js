@@ -88,7 +88,9 @@ async function privateCrawl(w, area) {
         if (who === 'user') { delete n['bob project']; delete n['bob app']; }
         return n;
     };
-    const res = await crawler.crawl(w.srv.base, paths, people, needlesFor);
+    // GET crawl: idempotent + retriable, and checkPrivateStatuses still asserts per-path
+    // statuses. Wider pool measured on reads (#1503): 92.8s@8 -> 74.0s@32, 86.9s@64.
+    const res = await crawler.crawl(w.srv.base, paths, people, needlesFor, { concurrency: 32 });
     out(`private ${area} crawl: ${paths.length} paths x ${Object.keys(people).length} callers, ${JSON.stringify(res.statuses)}`);
     assert.deepStrictEqual(res.found, [], `private data reached the wrong caller:\n${res.found.join('\n')}`);
     assert.ok(res.answered === paths.length * Object.keys(people).length && (res.statuses['2xx'] || 0) > (area === 'platform' ? 200 : 0));
