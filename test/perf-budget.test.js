@@ -58,7 +58,7 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
         // paying full PGlite migrations here every run. Dead sibling URLs come from bootServer's base env
         // (helpers/boot-server.js), as before, so boot spends no time retrying unreachable services;
         // only Tools points at the local catalog stub.
-        srv = await bootServer({ child: true, env: { OV_TOOLS_INTERNAL_URL: `http://127.0.0.1:${catalogPort}` } });
+        srv = await bootServer({ child: true, timeoutMs: 150000, env: { OV_TOOLS_INTERNAL_URL: `http://127.0.0.1:${catalogPort}` } });
         const base = srv.base;
         // /api/health can succeed before the boot-time catalog refresh lands:
         // poll for the fixture marker (bounded) before measuring.
