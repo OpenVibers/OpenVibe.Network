@@ -134,7 +134,9 @@ const SITE_BY_ID = new Map(LISTED.map((site) => [site.id, site]));
 const appIcon = (site) => (site.id === 'media-hub' ? 'video' : site.icon || site.id);
 // A tile points at one shared symbol (ovIcons.use + the page's sprite, emitted once with the belt): the menu's look at
 // a fraction of the bytes (appHtml inlines each SVG: 61 sites twice in the belt made the page 350 KB).
-const tileName = (name, size) => `<span class="ov-appicon" style="--ova-h:${ovIcons.hue(name)};--ova-size:${size}px" aria-hidden="true"><span class="ov-icon"><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(name))}"/></svg></span></span>`;   // the resolved SVG needs no runtime icon attributes
+// 12-18 (the owner: "These look dumb as all Vs no labels"): every tile names its icon (data-icon, data-ovi). ov-icons.js
+// mount() redraws any .ov-icon without a name as the OpenVibe V, so the sprite's own glyph was replaced on every tile.
+const tileName = (name, size) => `<span class="ov-appicon" style="--ova-h:${ovIcons.hue(name)};--ova-size:${size}px" aria-hidden="true"><span class="ov-icon" data-icon="${esc(ovIcons.resolve(name))}" data-ovi="${esc(ovIcons.resolve(name))}"><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(name))}"/></svg></span></span>`;   // the resolved SVG needs no runtime icon attributes
 const tileOf = (site, size) => tileName(appIcon(site), size);
 const HERO_WORDS = [
     ['AI', 'expert', '#d9c8ff', '#a77bff', '#6d3fd6'], ['Agents', 'actor', '#c7d2ff', '#7c8cff', '#3f4fd0'],
@@ -300,7 +302,7 @@ function popFigure(it) {
         return `<span class="pop-n is-up" title="${esc(big ? `${v} last week's opens` : `${v} on last week`)}">${TREND_UP}${esc(v)}</span>`;
     }
     const n = Number(it.opens_7d);
-    return Number.isFinite(n) && n > 0 ? `<span class="pop-n" title="${esc(`${n.toLocaleString('en-US')} opens this week`)}">${esc(fmtVisits(n))}<small>this week</small></span>` : '';
+    return Number.isFinite(n) && n > 0 ? `<span class="pop-n" title="${esc(`${n.toLocaleString('en-US')} opens this week`)}">${esc(fmtVisits(n))}<small>opens</small></span>` : '';
 }
 function popularNow() {
     const p = homePopular.peek();
@@ -310,7 +312,7 @@ function popularNow() {
         ? "Ranked from OpenVibe.Report's numbers: what people opened today and this week."
         : 'A fixed starter list while OpenVibe.Report is away.';
     const row = (it, i) => `<li><a class="pop-row" href="${esc(it.url)}"><span class="pop-rank" aria-hidden="true">${i + 1}</span>`
-        + `<span class="pop-ic" aria-hidden="true">${icon(it.icon || it.id, 20)}</span>`
+        + `<span class="pop-ic" aria-hidden="true">${SITE_BY_ID.get(it.id) ? tileOf(SITE_BY_ID.get(it.id), 36) : icon(it.icon || it.id, 20)}</span>`
         + `<span class="pop-t"><b>${esc(it.name)}</b><small>${esc(it.reason)}</small></span>${popFigure(it)}</a></li>`;
     return `<section class="sc-sec pop" id="popular" data-source="${esc(p.source)}" aria-labelledby="h-popular"><h2 id="h-popular" class="ovk-titled">${sectionIcon('grid')}Five things people do now</h2><p class="sc-lede">${esc(lede)}</p><ol class="pop-list">${items.map(row).join('')}</ol></section>`;
 }
@@ -411,6 +413,24 @@ const CSS = `
 /* Right now, v2 (ask 364): a title with the live dot, one line under it, each block's head says what it is, how many,
    and a short way to the rest; one live stream fills the row; on a phone the parts are tabs. */
 .now-title{display:flex;align-items:center;gap:10px}
+/* 12-18 (the owner: "remove wasted empty space"): the hero ends at its panel and Right now starts right under it */
+section.hero{padding-bottom:14px}
+.hero-sky .app-panel{margin-bottom:0}
+.sc-sec.now{margin-top:6px;padding-top:12px}
+/* 12-18 (the owner: "make fade out nicely instead"): the other neighbourhoods show under the first two, fading out, and
+   one press shows them all (a checkbox: no script; every link is in the page for readers and crawlers) */
+.home-fade{position:relative;margin:4px 0 0}
+.home-fade-cb{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.home-fade-body{max-height:320px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 25%,transparent 94%);mask-image:linear-gradient(#000 25%,transparent 94%);transition:max-height .6s cubic-bezier(.2,.7,.2,1)}
+.home-fade-cb:checked~.home-fade-body{max-height:9000px;-webkit-mask-image:none;mask-image:none}
+.home-fade-btn{position:relative;display:flex;align-items:center;justify-content:center;gap:8px;width:fit-content;min-height:44px;margin:-34px auto 0;padding:0 18px;border-radius:999px;border:1px solid var(--border-light,rgba(255,255,255,.14));background:var(--bg-secondary,#111826);color:var(--text-primary,#e6edf7);font-weight:700;font-size:14px;cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,.28)}
+.home-fade-btn::after{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-2px) rotate(45deg);transition:transform .25s ease}
+.home-fade-cb:checked~.home-fade-btn{margin-top:12px}
+.home-fade-cb:checked~.home-fade-btn::after{transform:translateY(2px) rotate(-135deg)}
+.home-fade-cb:focus-visible~.home-fade-btn{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
+.home-fade .hf-less,.home-fade-cb:checked~.home-fade-btn .hf-more{display:none}
+.home-fade-cb:checked~.home-fade-btn .hf-less{display:inline}
+html[data-ov-motion="off"] .home-fade-body,html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 .now-lede{margin-top:4px}
 .now-head{align-items:center;margin-bottom:10px}
 .now-h{display:flex;align-items:center;gap:8px;min-width:0;margin:0;font-size:16px;font-weight:800;letter-spacing:-.01em;text-transform:none;color:var(--text-primary,#e6edf7)}
@@ -444,18 +464,20 @@ const CSS = `
 .now-code{display:inline-block;margin:0 0 3px;padding:1px 7px;border-radius:6px;border:1px dashed var(--accent,#3b82f6);color:var(--accent-light,#60a5fa);font:700 12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.3px}
 .now-list b{overflow-wrap:anywhere}
 .pop-list{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:8px;counter-reset:none}
-.pop-row{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;align-items:center;gap:12px;min-height:60px;padding:10px 14px 10px 10px;border-radius:14px;border:1px solid var(--border,rgba(255,255,255,.08));background:color-mix(in srgb,var(--bg-secondary,#101828) 80%,transparent);color:inherit;text-decoration:none;transition:border-color .15s ease,transform .15s ease}
+.pop-row{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;align-items:center;gap:10px;min-height:52px;padding:7px 12px 7px 8px;border-radius:14px;border:1px solid var(--border,rgba(255,255,255,.08));background:color-mix(in srgb,var(--bg-secondary,#101828) 80%,transparent);color:inherit;text-decoration:none;transition:border-color .15s ease,transform .15s ease}
 .pop-row:hover,.pop-row:focus-visible{border-color:var(--accent,#3b82f6)}
 .pop-row:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
 .pop-rank{display:grid;place-items:center;width:24px;font-size:13px;font-weight:800;color:var(--text-muted,#7d8aa0);font-variant-numeric:tabular-nums}
 .pop-list li:first-child .pop-rank{color:var(--accent-light,#60a5fa)}
-.pop-ic{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:color-mix(in srgb,var(--accent,#3b82f6) 14%,transparent);color:var(--accent-light,#60a5fa);font-size:16px}
+.pop-ic{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;color:var(--accent-light,#60a5fa);font-size:16px}
+.pop-ic:not(:has(.ov-appicon)){background:color-mix(in srgb,var(--accent,#3b82f6) 14%,transparent)}
 .pop-t{display:grid;gap:2px;min-width:0}
 .pop-t b{font-size:14.5px;line-height:1.3;overflow-wrap:anywhere}
 .pop-t small{font-size:12.5px;line-height:1.35;color:var(--text-secondary,#a8b3c4)}
-.pop-n{display:grid;justify-items:end;gap:0;font-size:14px;font-weight:750;font-variant-numeric:tabular-nums;color:var(--text-primary,#e6edf7);white-space:nowrap}
-.pop-n small{font-size:12px;font-weight:500;color:var(--text-muted,#7d8aa0)}
-.pop-n.is-up{display:inline-flex;align-items:center;gap:5px;color:var(--success-text,var(--success,#22c55e))}
+/* 12-18 (the owner: the numbers "look weird or lesser"): one quiet pill, rising or not */
+.pop-n{display:inline-flex;align-items:center;gap:4px;justify-self:end;padding:3px 9px;border-radius:999px;font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--text-secondary,#a8b3c4);background:color-mix(in srgb,var(--text-primary,#e6edf7) 7%,transparent);white-space:nowrap}
+.pop-n small{font-size:11.5px;font-weight:600;color:var(--text-muted,#7d8aa0)}
+.pop-n.is-up{display:inline-flex;align-items:center;gap:4px;color:var(--success-text,var(--success,#22c55e));background:color-mix(in srgb,var(--success,#22c55e) 13%,transparent)}
 .pop-n.is-up i{font-size:12px}
 @media (min-width:861px){
 .pop-list{grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
@@ -464,7 +486,7 @@ const CSS = `
 .pop-rank{position:absolute;top:12px;right:12px;width:auto}
 .pop-ic{grid-column:1;grid-row:1}
 .pop-t{grid-column:1/-1;grid-row:2}
-.pop-n{grid-column:1/-1;grid-row:3;justify-items:start;align-self:end}
+.pop-n{grid-column:1/-1;grid-row:3;justify-self:start;align-self:end}
 .pop-n.is-up{justify-content:flex-start}
 }
 @media (prefers-reduced-motion:reduce){.pop-row{transition:none}.pop-row:hover{transform:none}}
@@ -537,12 +559,12 @@ function body(catalog, act) {
         lede: 'Stream, chat, build, share, play, write and store. Everything is open to visitors; signing in once carries your name, theme and notifications to all of it.',
         groups, more: { href: '/sites', label: `All ${SITE_COUNT} sites, grouped by what you came to do` },
     });
-    // The first two neighbourhoods show; the rest fold (a phone saw 48 tiles in eight groups, two screens of the front door).
+    // The first two neighbourhoods show; the rest fade out under them until pressed (12-18; a phone saw 48 tiles in eight groups).
     const foldSites = (html) => {
         const heads = [...html.matchAll(/<h3 class="sc-apps-group">/g)].map((m) => m.index);
         const end = html.indexOf('<p class="sc-apps-more">');
         if (heads.length < 3 || end < heads[2]) return html;
-        return `${html.slice(0, heads[2])}<details class="home-fold home-fold-sites"><summary>Every other neighbourhood<span>${heads.length - 2} more</span></summary><div>${html.slice(heads[2], end)}</div></details>${html.slice(end)}`;
+        return `${html.slice(0, heads[2])}<div class="home-fade home-fold-sites"><input type="checkbox" id="home-fade-sites" class="home-fade-cb"><div class="home-fade-body">${html.slice(heads[2], end)}</div><label for="home-fade-sites" class="home-fade-btn"><span class="hf-more">Show all ${heads.length} neighbourhoods</span><span class="hf-less">Show less</span></label></div>${html.slice(end)}`;
     };
     const families = inside(showcase.features({
         id: 'tools-families', title: catalog.tools.length ? `${catalog.tools.length} tools that just open` : 'Tools that just open',
