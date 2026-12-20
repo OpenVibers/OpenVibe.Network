@@ -72,7 +72,7 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
         'share.granted', 'share.revoked', 'share.transfer.requested', 'share.transfer.accepted', 'share.transfer.declined', 'share.access.requested',
         'chat.moderation.action', 'live.moderation.action', 'community.moderation.action', 'space.moderation.action', 'tips.interaction.moderated', 'billing.staff.action',
         ...['media', 'tools', 'games', 'wiki', 'blog', 'news', 'reviews', 'deals', 'coupons', 'trade', 'services'].map((svc) => `${svc}.moderation.action`),
-        'tools.usage.recorded', 'events.usage.recorded', 'media.usage.recorded']);
+        'tools.usage.recorded', 'events.usage.recorded', 'media.usage.recorded', 'ai.activity']);
     assert.deepStrictEqual(topicsFrom([]), TOPICS, 'scripts/subscribe-events.js subscribes every topic');
     assert.deepStrictEqual(topicsFrom(['--topic', 'live.stream.started']), ['live.stream.started']);
     assert.throws(() => topicsFrom(['--topic', 'live.*']));

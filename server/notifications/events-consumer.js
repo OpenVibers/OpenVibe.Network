@@ -74,7 +74,8 @@ const AUDIT_TOPICS = require('../admin/moderation-audit').TOPICS;
 // notifications that go with it (server/sharing/events.js).
 const SHARE_TOPICS = require('../sharing/events').TOPICS;
 const USAGE_TOPICS = require('../developer/usage').TOPICS;
-const TOPICS = Object.freeze(['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.cancelled', 'views.milestone', ...SHARE_TOPICS, ...AUDIT_TOPICS, ...USAGE_TOPICS]);
+const { createAiActivityHandler, TOPIC: AI_ACTIVITY_TOPIC } = require('../ai-activity-consumer');
+const TOPICS = Object.freeze(['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.cancelled', 'views.milestone', ...SHARE_TOPICS, ...AUDIT_TOPICS, ...USAGE_TOPICS, AI_ACTIVITY_TOPIC]);
 const LIVE_STARTED_MAX_AGE_MS = 30 * 60 * 1000;
 const SCHEDULED_PER_DAY = 3;
 const SCHEDULE_AHEAD_MIN_MS = 15 * 60 * 1000;
@@ -230,9 +231,14 @@ function liveStarted(event, { now, maxAgeMs }) {
  * @param {{ record(event: object): string }} [o.projectUsage]  ../developer/usage.js createProjectUsage()
  * @param {{ apply(event: object): Promise<{outcome: string, detail?: object}> }} [o.sharing]  ../sharing/events.js
  */
-async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console }) {
+async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, aiActivity = null, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console }) {
     const keys = Array.isArray(secrets) ? secrets.filter((s) => typeof s === 'string' && s.length >= 32) : secretsFrom(secrets);
     const inbox = createPgInbox(db, { table: INBOX_TABLE, now });
+    // AI activity rollups (plan-ai-activity-1217): verified-public counts only, never anyone's inbox.
+    // Injected in tests; in production it reads/writes ai_activity_rollups through the store.
+    const aiActivityHandler = aiActivity || createAiActivityHandler({
+        store: require('../ai-activity-rollups').createRollupStore({ db, now }),
+    });
     const userBySubject = db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0');
     const feedItemOf = db.prepare('SELECT title, url FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? LIMIT 1');
     const streamerBySubject = db.prepare('SELECT id, username, display_name, avatar_url FROM users WHERE subject_id = ?');
@@ -392,6 +398,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
             if (AUDIT_TOPICS.includes(event.event_type)) return moderationAudit ? moderationAudit.record(event) : 'ignored:audit_off';
             // Developer projects' usage rollups go to their dashboards (WS-N task 4), never to an inbox.
             if (USAGE_TOPICS.includes(event.event_type)) return projectUsage ? projectUsage.record(event) : 'ignored:usage_off';
+            if (event.event_type === AI_ACTIVITY_TOPIC) return aiActivityHandler(event);
             // Creator analytics (WS-E task 6): each ended stream's totals, counts only; then its go-live notices open the replay.
             if (event.event_type === 'live.stream.ended') {
                 const analytics = await require('../analytics/creators').record(db, event);
