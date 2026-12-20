@@ -13,8 +13,9 @@
  * publisher, and it hides the small ones - one rule for every source, so the page never shows a hidden count
  * beside a published one.
  *
- * A site the P1 store does not count in a window has no number for it: null, never a zero. A day the store has
- * nothing for is a zero (the store counts that site, and it had no traffic that day).
+ * A site the P1 store does not count in a window has no number for it: null, never a zero. The store says
+ * which days it counted and the caller fills the other days from the old source, so a day the store only just
+ * started counting never erases the history before it.
  *
  * The fallback is not here. When the P1 store is not on this deployment, or has nothing for the window, this
  * answers null and the caller keeps the old source for what P1 does not cover.
@@ -46,8 +47,9 @@ function createP1Source({ db, now = () => Date.now() }) {
     async function pageviews(days) {
         const { cur, prev } = windows(days);
         const curSet = new Set(cur);
+        // Only the window: a row dated later is not this window's business, and it may not claim the window before.
         const rows = await all(`SELECT day, site, page_views::bigint AS n FROM analytics_p1_rollups
-            WHERE day >= ?::date AND hour = -1 AND NOT bot ORDER BY day, site`, prev[0]);
+            WHERE day BETWEEN ?::date AND ?::date AND hour = -1 AND NOT bot ORDER BY day, site`, prev[0], cur[cur.length - 1]);
         if (!rows || !rows.length) return null;         // no P1 store here, or nothing in the window
         const raw = new Map();                          // site id -> { cur: Map<day, n>, prev: Map<day, n> }
         for (const r of rows) {
@@ -60,16 +62,16 @@ function createP1Source({ db, now = () => Date.now() }) {
             if (curSet.has(day)) e.cur.set(day, (e.cur.get(day) || 0) + n);
             else e.prev.set(day, (e.prev.get(day) || 0) + n);
         }
-        const sum = (m, daysList) => daysList.reduce((a, d) => a + (m.get(d) || 0), 0);
+        const sum = (m) => [...m.values()].reduce((a, n) => a + n, 0);
         const out = new Map();
         for (const [id, e] of raw) {
             if (!e.cur.size) continue;                  // the P1 store does not count this site now: the old source does
-            const counted = e.prev.size > 0;
+            // The days the store counted, and only those: a day it has no row for is the old source's to answer.
             out.set(id, {
-                total: sum(e.cur, cur),
-                prev: counted ? sum(e.prev, prev) : null,
-                daily: new Map(cur.map((d) => [d, e.cur.get(d) || 0])),
-                prevDaily: new Map(prev.map((d) => [d, counted ? (e.prev.get(d) || 0) : null])),
+                total: sum(e.cur),
+                prev: e.prev.size ? sum(e.prev) : null,
+                daily: e.cur,
+                prevDaily: e.prev,
             });
         }
         if (!out.size) return null;                     // rows, but not one of them a site we count now

@@ -39,10 +39,10 @@ const { createP1Source } = require('../server/stats/p1-source');
     assert.strictEqual(chat.total, 40, 'the page views of the window');
     assert.strictEqual(chat.prev, 10, 'the window before');
     assert.strictEqual(chat.daily.get(day(0)), 40, 'a day with page views');
-    assert.strictEqual(chat.daily.get(day(1)), 0, 'a day with no traffic is a zero');
-    assert.strictEqual(chat.daily.size, 7, 'one point per day of the window');
+    assert.ok(!chat.daily.has(day(1)), 'a day the store did not count is the old source to answer');
+    assert.strictEqual(chat.daily.size, 1, 'the days the store counted, and only those');
     assert.strictEqual(chat.prevDaily.get(day(8)), 10, 'the window before, day by day');
-    assert.strictEqual(chat.prevDaily.size, 7, 'one point per day of the window before');
+    assert.strictEqual(chat.prevDaily.size, 1, 'the days the store counted before');
     assert.strictEqual(pv.get('tools').total, 8, 'a subdomain counts for its site');
     assert.strictEqual(pv.get('blog').total, 3, 'a small count is read as it is');
     assert.strictEqual(pv.get('wiki').total, 0, 'a zero is a zero');
@@ -54,7 +54,11 @@ const { createP1Source } = require('../server/stats/p1-source');
     const withGames = await p1.pageviews(7);
     assert.strictEqual(withGames.get('games').total, 6);
     assert.strictEqual(withGames.get('games').prev, null, 'no rows in the window before: unknown, not zero');
-    assert.strictEqual(withGames.get('games').prevDaily.get(day(8)), null, 'and its days are unknown too');
+    assert.ok(!withGames.get('games').prevDaily.has(day(8)), 'and its days are unknown too');
+    // A row dated later is not this window's business: it may not claim the window before either.
+    await roll.run(day(-1), 'openvibe.wiki', -1, false, 9, 0, 9, 3);
+    const withFuture = await p1.pageviews(7);
+    assert.strictEqual(withFuture.get('wiki').prev, null, 'a row dated later may not claim the window before');
 
     // The P1 store is not on this deployment: the answer is null, so the caller keeps the old source.
     const broken = createP1Source({ db: { prepare() { throw new Error('relation does not exist'); } }, now: () => NOW });
