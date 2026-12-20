@@ -586,6 +586,14 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
         assert.strictEqual(discordCalls.length, discordAt, 'no Discord alert for already-ended or refreshed streams');
     }
 
+    // Old out-of-order proof rows are pruned when a new End is recorded; recent proofs remain.
+    {
+        await db.prepare("INSERT INTO stream_live_ends (stream_id, streamer_key, created_at) VALUES ('old-proof', '20', datetime('now','-8 days'))").run();
+        await streamLive.noteStreamEnded(db, { streamId: 999, streamerKey: 20, name: 'Proof', endedAt: new Date(clock).toISOString(), durationSeconds: 12 });
+        assert.ok(!(await db.prepare("SELECT 1 FROM stream_live_ends WHERE stream_id = 'old-proof'").get()), 'proofs outside the 7-day delivery window are pruned');
+        assert.ok(await db.prepare("SELECT 1 FROM stream_live_ends WHERE stream_id = '999'").get(), 'the recent proof is kept');
+    }
+
     srv.close();
     console.log('events consumer: all checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });

@@ -71,6 +71,9 @@ async function noteStreamEnded(db, { streamId, streamerKey, name, endedAt, durat
             ended_at = COALESCE(excluded.ended_at, stream_live_ends.ended_at),
             duration_seconds = COALESCE(excluded.duration_seconds, stream_live_ends.duration_seconds)`)
         .run(id, key, name || null, endedAt || null, dur);
+    // Out-of-order Ends are only useful until the corresponding Start's delivery window closes; keep a week of
+    // proofs (matching the announcement retention) and drop older rows so the table stays bounded.
+    await db.prepare("DELETE FROM stream_live_ends WHERE created_at < datetime('now','-7 days')").run();
     return true;
 }
 
