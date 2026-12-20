@@ -42,9 +42,12 @@ const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 // A number, or null when the source does not know it. Number(null) is 0: a source's null (Live's chat count while
 // Chat's numbers are not read yet) must stay unknown, not become a zero on the public page (11-03: "Messages 0").
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
-// A count of people, as this page publishes it: one to four is hidden (null), a zero and five and up are
+// A count of traffic, as this page publishes it: one to four is hidden (null), a zero and five and up are
 // published. One rule for every source (the navbar beacon and the P1 rollups), so the page never shows a hidden
 // count beside a published one. A zero is published: it names nobody.
+// A count of people is not a count of traffic: the visitors and the signed-in people keep the numbers the page has
+// always published (the old source's own answer). Hiding them is a decision about people, not about traffic, and
+// it belongs to its own change - not to a side effect of this one.
 const publish = (v) => {
     if (v == null) return null;
     const n = Number(v);
@@ -342,8 +345,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 ...(opens7 != null || opensPrev7 != null ? { growth_7d_pct: change(opens7, opensPrev7) } : {}),
                 ...(use ? { uses_24h: use.u24, uses_7d: use.u7, uses_prev_7d: use.uPrev } : {}),
                 daily: isLive ? null : window.map((d) => ({ day: d, n: e ? publish(dayValue(e.daily, d)) : 0 })),
-                ...(isLive && livePv ? { unique_visitors: publish(livePv.visitors), signed_in_people: publish(livePv.people) } : {}),
-                ...(!isLive && vis && vis.has(s.id) ? { unique_visitors: publish(vis.get(s.id)) } : {}),
+                ...(isLive && livePv ? { unique_visitors: livePv.visitors, signed_in_people: livePv.people } : {}),
+                ...(!isLive && vis && vis.has(s.id) ? { unique_visitors: vis.get(s.id) } : {}),
                 traffic_24h: t || null,
             };
         }).sort((a, b) => (b.pageviews || 0) - (a.pageviews || 0) || a.name.localeCompare(b.name));
@@ -409,7 +412,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         if (livePv) sources.push("OpenVibe.Live's own analytics");
         return {
             generated_at: new Date(now()).toISOString(), window_days: days,
-            note: `Counts only, never about a person. Page views come from ${sources.join(', ')} (day and site); traffic is Prometheus by route template over 24 hours. A count of one to four is hidden.`,
+            note: `Counts only, never about a person. Page views come from ${sources.join(', ')} (day and site); traffic is Prometheus by route template over 24 hours. A page-view count of one to four is hidden.`,
             totals: {
                 pageviews: pv || livePv ? pvTotal : null, pageviews_prev: pv || livePv ? pvPrev : null, change_pct: change(pvTotal, pvPrev),
                 sites_open: sites.length, services, accounts: acc ? acc.total : null,
@@ -649,7 +652,7 @@ ${C ? tile('OpenCoins earned', fmt(C.earned), `+${fmt(C.earned_window)} in ${day
 ${T.services ? tile('Services up', `${exact(T.services.up)}<small> of ${exact(T.services.checked)}</small>`, '<a href="/status">Status</a>') : ''}
 ${T.requests_24h != null ? tile('Requests, 24 h', fmt(T.requests_24h), `${exact(T.sites_open)} sites`) : ''}
 </section>
-${d.pageviews_daily ? `<section class="os-sec" aria-labelledby="h-pv"><h2 id="h-pv">Page views a day</h2><p class="os-fine">Every site, from the shared navbar's counter or the new rollups. A count of one to four is hidden. OpenVibe.Live counts its own visits and is in the totals above, not in these bars.</p>${bars(d.pageviews_daily, 'Page views', '', { now })}</section>` : ''}
+${d.pageviews_daily ? `<section class="os-sec" aria-labelledby="h-pv"><h2 id="h-pv">Page views a day</h2><p class="os-fine">Every site, from the shared navbar's counter or the new rollups. A page-view count of one to four is hidden. OpenVibe.Live counts its own visits and is in the totals above, not in these bars.</p>${bars(d.pageviews_daily, 'Page views', '', { now })}</section>` : ''}
 <section class="os-sec" aria-labelledby="h-sites"><h2 id="h-sites">Every site</h2><p class="os-fine">Most visited first, over the last ${days} days. Requests, speed (95% of answers were at least this fast) and server errors are over the last 24 hours.</p>
 <ul class="os-sites">${siteRows}</ul></section>
 ${L ? `<section class="os-sec" aria-labelledby="h-live"><h2 id="h-live">${mark('live', 28, 'os-h-icon')}OpenVibe.Live</h2><div class="os-minis">${liveTiles}</div><p class="os-fine"><a href="https://openvibe.live/">openvibe.live</a> has these over time on its home page: tap any number there.</p></section>` : ''}

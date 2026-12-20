@@ -25,6 +25,8 @@ const { createOpenStats } = require('../server/stats/open');
     await roll.run(day(0), 'openvibe.rent', -1, false, 3, 0, 3, 2);
     // The old source counts Rent too: the new source wins where it has the site, even when it may not say the count.
     await hit.run(day(0), 'openvibe.rent', 99);
+    // The visitors are people, not traffic: three of them are published as three, not hidden by the traffic rule.
+    await db.prepare('INSERT INTO frame_visitor_days (day, host, visitors) VALUES (?, ?, ?)').run(day(0), 'openvibe.tools', 3);
 
     const stats = createOpenStats({ db, selfToken: () => null, statusRows: () => [], now: () => NOW });
     const d = await stats.collect(7);
@@ -45,6 +47,8 @@ const { createOpenStats } = require('../server/stats/open');
     assert.strictEqual(point(site('blog'), day(0)).n, null);
     assert.strictEqual(site('rent').pageviews, null, "the new source's small count is hidden");
     assert.strictEqual(point(site('rent'), day(0)).n, null);
+    // A count of people keeps today's behaviour: the rule for the small counts is about traffic, not about people.
+    assert.strictEqual(site('tools').unique_visitors, 3, "the visitors keep their own number");
     // The totals are the rows: the sum of what the page shows. A site that may not say its count is not in the
     // total either - otherwise the difference between the two would say the count the rule hides.
     assert.strictEqual(d.totals.pageviews, 72);
