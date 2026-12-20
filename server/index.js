@@ -841,6 +841,9 @@ app.get('/.well-known/mcp.md', (_req, res) => res.type('text/markdown').set('Cac
     '',
     'All of OpenVibe is also available in two tools at https://connect.openvibe.network/mcp/all: search and execute.',
 ].join('\n')));
+// Search for agents (plan-agent-web item 04): Network's cross-site GET|QUERY /.well-known/search, answering
+// Markdown passages from OpenVibe.Search's fabric (network,web by default; site= narrows; public only anonymously).
+app.use(require('./search-facade').searchFacade({ config, log: console }));
 // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the public pages as Markdown twins. It
 // answers their HTML as well, with the discovery tags in the head, so it mounts before the routes for those pages.
 require('openvibe-shared/agent-layer').mount(app, {
