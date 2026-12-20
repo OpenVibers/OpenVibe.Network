@@ -174,11 +174,15 @@ if (analyticsP1) app.use(analyticsP1Routes.MOUNT, analyticsP1);
 // Export parts (ADR-033) carry up to 20 MB and are parsed by their own route.
 const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
+const urlencodedBody = express.urlencoded({ extended: true });
 app.use((req, res, next) => {
+    // QUERY bodies belong to the search facade, which reads plain text or JSON itself as raw UTF-8. Leaving them
+    // to the generic parsers replaces a text/plain body with {} before the facade can read it.
+    if (req.method === 'QUERY') return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use(express.urlencoded({ extended: true }));
+app.use((req, res, next) => (req.method === 'QUERY' ? next() : urlencodedBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.
