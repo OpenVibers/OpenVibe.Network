@@ -9,6 +9,10 @@
 // ═══════════════════════════════════════════════════════════════
 let usersOffset = 0;
 async function loadUsers() {
+    // 12-19: /admin#users?search=<name> (the person card's "In admin" for staff) opens the tab searched for that person, once.
+    const fromHash = /^#\/?users\?(?:.*&)?search=([^&]+)/.exec(location.hash || '');
+    const box = document.getElementById('user-search');
+    if (fromHash && box && box.dataset.fromHash !== fromHash[1]) { box.dataset.fromHash = fromHash[1]; try { box.value = decodeURIComponent(fromHash[1]).slice(0, 64); } catch { /* a malformed name searches nothing */ } usersOffset = 0; }
     const c = document.getElementById('users-content');
     const pager = document.getElementById('users-pager');
     const search = document.getElementById('user-search')?.value.trim() || '';
