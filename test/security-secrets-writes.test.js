@@ -27,7 +27,12 @@ async function crawlAsWorker() {
         const people = secretsPeople(w);
         const needlesFor = secretsNeedlesFor(w, people);
         const writes = {};
-        for (const m of ['post', 'put', 'patch', 'delete']) writes[m] = slice(crawler.pathsFor(w.routes, (name) => secretsValues(w, name), { method: m }));
+        // Keep the UNSLICED post list: the wrong-caller GET batch below partitions it
+        // exactly once. Re-slicing writes.post (already this worker's slice) kept only
+        // ~1/OF^2 of the sensitive post paths per worker, so most were never crawled.
+        const postPaths = crawler.pathsFor(w.routes, (name) => secretsValues(w, name), { method: 'post' });
+        writes.post = slice(postPaths);
+        for (const m of ['put', 'patch', 'delete']) writes[m] = slice(crawler.pathsFor(w.routes, (name) => secretsValues(w, name), { method: m }));
         const found = [];
         let sent = 0;
         for (const [m, list] of Object.entries(writes)) {
@@ -51,7 +56,8 @@ async function crawlAsWorker() {
             'none alg bearer': { authorization: `Bearer ${jwt.sign({ sub: users.owner.id, id: users.owner.id }, null, { algorithm: 'none' })}` },
             'setup token guess': { 'x-setup-token': 'x', authorization: 'Bearer [REDACTED]' },
         };
-        const wrPaths = slice([...writes.post.filter((p) => /^\/(internal|oauth|api\/setup|api\/admin)/.test(p)), ...paths.filter((p) => /^\/(internal|api\/admin)/.test(p))]);
+        const wrAll = [...postPaths.filter((p) => /^\/(internal|oauth|api\/setup|api\/admin)/.test(p)), ...paths.filter((p) => /^\/(internal|api\/admin)/.test(p))];
+        const wrPaths = slice(wrAll);
         const wr = await crawler.crawl(w.srv.base, wrPaths, wrong, needlesFor, { method: 'GET', concurrency: 32 });
         assert.strictEqual(wr.answered, wrPaths.length * Object.keys(wrong).length, 'wrong-caller GET batch answered in full');
         found.push(...wr.found);
@@ -67,7 +73,7 @@ async function crawlAsWorker() {
         }
         assert.deepStrictEqual(found, [], `secrets in error responses:\n${found.join('\n')}`);
         await checkSecretsStored(w, needlesFor);
-        result = { sent, found };
+        result = { sent, found, wrPaths: wrPaths.length, wrTotal: wrAll.length };
     });
     await new Promise((resolve) => process.send(result, () => { process.disconnect(); resolve(); }));
 }
@@ -93,7 +99,12 @@ async function runParent() {
     let sent = 0;
     const found = [];
     for (const p of parts) { sent += p.sent; found.push(...p.found); }
-    out(`write/error crawl: ${sent} requests`);
+    // Merged wrong-caller GET coverage: every worker partitions the same full list, so
+    // the per-worker slice counts must sum to that list's length exactly once over.
+    const wrTotals = parts.map((p) => p.wrTotal);
+    assert.ok(wrTotals.every((t) => t === wrTotals[0]), `workers agree on the sensitive GET list (${wrTotals.join(', ')})`);
+    assert.strictEqual(parts.reduce((a, p) => a + p.wrPaths, 0), wrTotals[0], 'merged wrong-caller GET paths cover the full sensitive list exactly once');
+    out(`write/error crawl: ${sent} requests, wrong-caller GET paths ${wrTotals[0]} covered exactly once`);
     assert.deepStrictEqual(found, [], `secrets in error responses:\n${found.join('\n')}`);
 }
 
