@@ -23,10 +23,11 @@ const { dnsAidRecords, zoneText } = require('../server/dnsaid');
         assert.ok(leaf && leaf.value.startsWith('1 '), `index entry ${entry} resolves to its leaf SVCB`);
     }
     const mcpLeaf = byName.get(`svc-a._mcp._agents.${zone}/SVCB`);
-    assert.strictEqual(mcpLeaf.value, '1 svc.example.net. alpn="h2,EoQ" port=8443 mandatory=alpn,port',
+    assert.strictEqual(mcpLeaf.value, '1 svc.example.net. alpn="h2,EoQ" port=8443 mandatory=alpn,port,key65001,key65002 key65001="proto=mcp" key65002="path=/mcp"',
         'ALPN ids preserved exactly (case, http/1.1 class), port and mandatory advertised');
-    const mcpTxt = byName.get(`svc-a._mcp._agents.${zone}/TXT`);
-    assert.ok(mcpTxt && mcpTxt.value.includes('proto=mcp') && mcpTxt.value.includes('path=/mcp'), 'the leaf advertises its MCP protocol and path');
+    const mcpLeaf2 = byName.get(`svc-a._mcp._agents.${zone}/SVCB`);
+    assert.ok(mcpLeaf2.value.includes('key65001="proto=mcp"') && mcpLeaf2.value.includes('key65002="path=/mcp"'), 'protocol and path ride SVCB params');
+    assert.ok(!byName.has(`svc-a._mcp._agents.${zone}/TXT`), 'no private companion TXT for protocol/path');
     const agentLeaf = byName.get(`agent._agent._agents.${zone}/SVCB`);
     assert.strictEqual(agentLeaf.value, '1 openvibe.network. alpn="http/1.1,h2" port=443 mandatory=alpn,port', 'default port is explicit, http/1.1 preserved');
     assert.ok(!byName.has(`agent._agent._agents.${zone}/TXT`), 'no companion TXT without protocol/path');
@@ -36,6 +37,7 @@ const { dnsAidRecords, zoneText } = require('../server/dnsaid');
 assert.strictEqual(zoneText('Example.COM.', [{ name: 'agent', target: 'EXAMPLE.com', alpn: ['h2'] }]),
     '_agents.example.com. SVCB 0 _index._agents.example.com.\n' +
     'agent._agent._agents.example.com. SVCB 1 example.com. alpn="h2" port=443 mandatory=alpn,port\n' +
+    '_index._agents.example.com. SVCB 1 example.com. alpn="h2" port=443 mandatory=alpn,port\n' +
     '_index._agents.example.com. TXT "v=1 agent._agent"\n',
     'zone file text: pointer, leaf, index');
 

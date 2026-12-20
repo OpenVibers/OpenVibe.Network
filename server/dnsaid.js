@@ -4,8 +4,9 @@
  * from one zone's agent/MCP endpoints, the records Diagnostics discovers over DoH:
  *
  *   _agents.<zone>                       SVCB 0 _index._agents.<zone>.            (registry pointer)
- *   <agent>._<service>._agents.<zone>    SVCB 1 <target>. alpn="…" port=… mandatory=alpn,port
- *   <same leaf name>                     TXT  "v=1 proto=<protocol> path=<path>"  (when advertised)
+ *   <agent>._<service>._agents.<zone>    SVCB 1 <target>. alpn="…" port=… mandatory=alpn,port[,key65001,key65002]
+ *                                            (+ key65001="proto=…" / key65002="path=…" when advertised)
+ *   _index._agents.<zone>                SVCB 1 <primary target>. …               (alias follow-up lands here)
  *   _index._agents.<zone>                TXT  "v=1 <agent>._<service>,…"          (the index)
  *
  * Discovery end to end: query the parent `_agents.<zone>` SVCB — the AliasMode pointer a parent
@@ -79,6 +80,9 @@ function cleanEndpoint(ep) {
     const name = cleanLabel(ep.name, 'endpoint name');
     if (name === '_index') throw new TypeError(`dnsaid: invalid endpoint name ${JSON.stringify(ep.name)}`);
     const service = ep.service == null ? name : cleanLabel(ep.service, 'service');
+    if (Buffer.byteLength(`_${service}`, 'utf8') > 63) {
+        throw new TypeError(`dnsaid: invalid service ${JSON.stringify(ep.service)} (the _<service> label exceeds 63 octets)`);
+    }
     if (typeof ep.target !== 'string') throw new TypeError(`dnsaid: invalid target ${JSON.stringify(ep.target)}`);
     const target = ep.target.trim().replace(/\.$/, '').toLowerCase();
     if (!FQDN_RE.test(target)) throw new TypeError(`dnsaid: invalid target ${JSON.stringify(ep.target)}`);
@@ -96,7 +100,9 @@ function cleanEndpoint(ep) {
     });
     let path = null;
     if (ep.path != null) {
-        if (typeof ep.path !== 'string' || !ep.path.startsWith('/') || /[\s"\\]/.test(ep.path) || /[\x00-\x1f\x7f]/.test(ep.path)) {
+        if (typeof ep.path !== 'string' || !ep.path.startsWith('/')
+            || !/^[\x21-\x7e]+$/.test(ep.path) || /["\\]/.test(ep.path)
+            || Buffer.byteLength(ep.path, 'utf8') > 255) {
             throw new TypeError(`dnsaid: invalid path for endpoint ${name}`);
         }
         path = ep.path;
@@ -136,18 +142,22 @@ function dnsAidRecords(zone, endpoints) {
         const leaf = `${ep.name}._${ep.service}._agents.${z}`;
         checkNameLength(leaf, 'leaf');
         const port = ep.port == null ? 443 : ep.port;
+        const extraKeys = [];
+        if (ep.protocol != null) extraKeys.push(`key65001="proto=${ep.protocol}"`);
+        if (ep.path != null) extraKeys.push(`key65002="path=${ep.path}"`);
+        const mandatory = ['alpn', 'port', ...(ep.protocol != null ? ['key65001'] : []), ...(ep.path != null ? ['key65002'] : [])];
         records.push({
             name: leaf,
             type: 'SVCB',
-            value: `1 ${ep.target}. alpn="${ep.alpn.join(',')}" port=${port} mandatory=alpn,port`,
+            value: `1 ${ep.target}. alpn="${ep.alpn.join(',')}" port=${port} mandatory=${mandatory.join(',')}${extraKeys.length ? ` ${extraKeys.join(' ')}` : ''}`,
         });
-        if (ep.protocol != null || ep.path != null) {
-            const bits = ['v=1'];
-            if (ep.protocol != null) bits.push(`proto=${ep.protocol}`);
-            if (ep.path != null) bits.push(`path=${ep.path}`);
-            records.push({ name: leaf, type: 'TXT', value: txtSegments(bits.join(' ')) });
-        }
     }
+    const primary = clean[0];
+    records.push({
+        name: indexName,
+        type: 'SVCB',
+        value: `1 ${primary.target}. alpn="${primary.alpn.join(',')}" port=${primary.port == null ? 443 : primary.port} mandatory=alpn,port`,
+    });
     records.push({
         name: indexName,
         type: 'TXT',
