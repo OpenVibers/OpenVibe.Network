@@ -19,7 +19,9 @@
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *   POST /api/v1/terms/mentions        { mentions: [{ term_id, url, site?, title? }] } a linking site records
- *                                      where it linked a term (signed in; matching stays in shared ov-terms)
+ *                                      where it linked a term (staff/service only, bounded per caller per day;
+ *                                      matching stays in shared ov-terms; a service-token capability is the
+ *                                      follow-up once Contracts registers it)
  *   GET  /api/v1/terms/:id             one term, with backlinks (the pages that mentioned it, newest first)
  *
  * Never a person: a request that looks like a username or a person's name is refused.
@@ -145,7 +147,7 @@ function createTerms({ db, sites, catalog, now = () => Date.now(), log = console
     return { get, refresh, request, open, done, recordMentions, backlinks, CURATED };
 }
 
-function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {
+function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), mentionsPerDay = 10000 }) {
     const r = express.Router();
     const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', Vary: 'Origin' });
     const perDay = new Map();
@@ -179,8 +181,24 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
             res.status(out.ok ? 200 : 400).json(out);
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
+    const mentionsByDay = new Map();
     r.post('/mentions', requireAuth, express.json({ limit: '16kb' }), async (req, res) => {
-        try { res.json(await terms.recordMentions(req.body && req.body.mentions)); } catch { res.status(503).json({ error: 'unavailable' }); }
+        // Trusted writers only: a plain signed-in user must not publish fabricated backlinks
+        // (arbitrary OpenVibe-host URLs and titles) into term_mentions. First-party linking
+        // services report as staff-held identities today; a service-token capability for this
+        // route is the follow-up once Contracts registers one (requireAuth refuses service
+        // tokens, so they cannot be admitted here until that wiring exists).
+        if (!isStaff(req.user)) return res.status(403).json({ error: 'staff or service only' });
+        const who = req.user && (req.user.subject_id || req.user.id);
+        const day = new Date().toISOString().slice(0, 10);
+        const k = `${day}:${who}`;
+        if ((mentionsByDay.get(k) || 0) >= mentionsPerDay) return res.status(429).json({ error: 'mentions quota for today reached' });
+        try {
+            const out = await terms.recordMentions(req.body && req.body.mentions);
+            if (mentionsByDay.size > 50_000) mentionsByDay.clear();
+            mentionsByDay.set(k, (mentionsByDay.get(k) || 0) + (out.recorded || 0));
+            res.json(out);
+        } catch { res.status(503).json({ error: 'unavailable' }); }
     });
     r.get('/:id', async (req, res) => {
         const t = terms.get().terms.find((x) => x.id === String(req.params.id));

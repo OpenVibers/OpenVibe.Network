@@ -97,6 +97,7 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     const app = express();
     const requireAuth = (req, res, next) => {
         if (req.headers.authorization === 'Bearer ok') { req.user = { subject_id: 'usr_1', role: 'user' }; return next(); }
+        if (req.headers.authorization === 'Bearer staff') { req.user = { subject_id: 'usr_staff', role: 'admin' }; return next(); }
         return res.status(401).end();
     };
     app.use('/api/v1/terms', T.router({ terms, requireAuth }));
@@ -117,11 +118,29 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await post('/requests/done', { name: 'Cloudflare Tunnel', url: 'https://openvibe.wiki/x' }, 'Bearer ok')).status, 403, 'only staff answer');
         assert.deepStrictEqual((await fetch(`${base}/requests`).then((x) => x.json())).requests.map((x) => x.name), ['Cloudflare Tunnel']);
         assert.strictEqual((await post('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@a' }] })).status, 401, 'recording mentions needs sign-in');
-        r = await post('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@a', site: 'live', title: 'Alex is live' }] }, 'Bearer ok');
+        assert.strictEqual((await post('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@a', site: 'live', title: 'Alex is live' }] }, 'Bearer ok')).status, 403, 'a plain signed-in user cannot publish mentions: staff/service only');
+        assert.ok(!(await terms.backlinks('connect')).some((b) => b.url === 'https://openvibe.live/@a'), 'the refused user write recorded nothing');
+        r = await post('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@a', site: 'live', title: 'Alex is live' }] }, 'Bearer staff');
         assert.strictEqual(r.status, 200);
         assert.strictEqual((await r.json()).recorded, 1);
         const one = await fetch(`${base}/connect`).then((x) => x.json());
         assert.ok(one.backlinks.some((b) => b.url === 'https://openvibe.live/@a'), 'the term page carries its backlinks');
+        // Per-caller daily bound: a trusted writer past its quota gets 429, not more rows.
+        {
+            const app2 = express();
+            app2.use('/api/v1/terms', T.router({ terms, requireAuth, mentionsPerDay: 2 }));
+            const server2 = http.createServer(app2).listen(0);
+            const base2 = `http://127.0.0.1:${server2.address().port}/api/v1/terms`;
+            const post2 = (path, body, auth) => fetch(`${base2}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) }, body: JSON.stringify(body) });
+            try {
+                for (const n of ['b1', 'b2']) {
+                    const rr = await post2('/mentions', { mentions: [{ term_id: 'connect', url: `https://openvibe.live/@${n}` }] }, 'Bearer staff');
+                    assert.strictEqual(rr.status, 200);
+                }
+                assert.strictEqual((await post2('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@b3' }] }, 'Bearer staff')).status, 429, 'past the per-caller daily bound: refused');
+                assert.ok(!(await terms.backlinks('connect')).some((b) => b.url === 'https://openvibe.live/@b3'), 'the over-quota write recorded nothing');
+            } finally { server2.close(); }
+        }
     } finally { server.close(); }
     // Mounted on the network.
     assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8'), /app\.use\('\/api\/v1\/terms', require\('\.\/terms'\)\.router\(\{ terms, requireAuth \}\)\)/);
