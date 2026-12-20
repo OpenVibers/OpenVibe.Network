@@ -1,176 +1,168 @@
 'use strict';
 /**
- * DNS-AID records generator (plan-agent-web-1220 item 16, design §7; draft-mozleywilliams-dnsop-dnsaid):
- * from one zone's agent/MCP endpoints, the records Diagnostics discovers over DoH:
- *
- *   _agents.<zone>                       SVCB 0 _index._agents.<zone>.            (registry pointer)
- *   <agent>._<service>._agents.<zone>    SVCB 1 <target>. alpn="…" port=… mandatory=alpn,port[,key65001,key65002]
- *                                            (+ key65001="proto=…" / key65002="path=…" when advertised)
- *   _index._agents.<zone>                SVCB 1 <primary target>. …               (alias follow-up lands here)
- *   _index._agents.<zone>                TXT  "v=1 <agent>._<service>,…"          (the index)
- *
- * Discovery end to end: query the parent `_agents.<zone>` SVCB — the AliasMode pointer a parent
- * query can actually return — follow it to `_index._agents.<zone>`, read the TXT index of leaf
- * owner names, then read each leaf's SVCB (and its companion TXT for protocol/path). Publication
- * stays with the DNS runbook (Network#1559); this module only renders records nobody can
- * hand-edit inconsistently.
- *
- *   const { dnsAidRecords } = require('./dnsaid');
- *   dnsAidRecords('openvibe.network', [
- *       { name: 'agent', target: 'openvibe.network', alpn: ['h2'] },
- *       { name: 'svc-a', service: 'mcp', target: 'svc.example.net', alpn: ['h2'], path: '/mcp', protocol: 'mcp' },
- *   ]);
- *
- * The leaf is `<name>._<service>._agents.…`; an endpoint without `service` advertises under its
- * own name as the service, so the legacy `{name:'mcp'}` leaf is `mcp._mcp._agents.…`. Names, targets, ports, ALPN ids, paths and
- * protocols are type-checked strictly (no coercion: a boolean port or a scalar ALPN is a caller
- * error, not port 1 or "h,2"), ALPN ids are preserved exactly (case included, `http/1.1` is a
- * legal id), and every final owner name plus TXT segment is length-validated/octet-split.
- * Invalid endpoints throw — a generator that silently drops one would publish a lying zone.
+ * DNS for AI Discovery (draft-mozleywilliams-dawn-dnsaid-00): the conventional
+ * _index._agents name points to a real HTTPS registry; exact leaf names resolve
+ * separately. _agents is an OpenVibe convenience alias, not a wildcard.
+ * Use RFC 9460 SvcParams for transport. The Common draft's proto/path keys have
+ * no assigned SVCB numbers; publish their DNS-SD TXT form instead of making up
+ * mandatory keys. Registry payloads are outside the DNS-AID draft.
  */
+const { isIP } = require('node:net');
 
+const REGISTRY_PATH = '/api/v1/registry/dns-aid';
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const FQDN_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
-// RFC 7301 ALPN ids are length-prefixed octet strings; in SVCB presentation an id may not carry
-// the list separator, the quoting character, or non-printable bytes. '/' and mixed case are legal.
+// Preserve case and '/' without allowing a raw comma, quote or backslash to change the list.
 const ALPN_RE = /^(?:[\x21\x23-\x2b\x2d-\x5b\x5d-\x7e]){1,255}$/;
-const PROTOCOL_RE = /^[A-Za-z0-9][A-Za-z0-9.+\/-]*$/;
+const PROTOCOL_RE = /^[A-Za-z][A-Za-z0-9-]*$/;
+const PATH_RE = /^\/(?:[A-Za-z0-9._~!$&'()*+,;=:@%\-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%\-]*)*)?$/;
+const BAD_ESCAPE = /%(?![0-9a-f]{2})/i;
 
 function cleanZone(zone) {
-    if (typeof zone !== 'string') throw new TypeError(`dnsaid: invalid zone ${JSON.stringify(zone)}`);
+    if (typeof zone !== 'string') throw new TypeError('dnsaid: invalid zone');
     const z = zone.trim().replace(/\.$/, '').toLowerCase();
-    if (!FQDN_RE.test(z)) throw new TypeError(`dnsaid: invalid zone ${JSON.stringify(zone)}`);
+    if (!FQDN_RE.test(z) || isIP(z)) throw new TypeError('dnsaid: invalid zone');
     return z;
 }
 
-/** Wire-format length of a dotted name (each label length-prefixed, root null byte): at most 255. */
+/** Wire-format length of a dotted name (each label length-prefixed, root null byte). */
 function wireOctets(name) {
-    return String(name).split('.').reduce((n, label) => n + Buffer.byteLength(label, 'utf8') + 1, 1);
+    const labels = String(name).replace(/\.$/, '');
+    return labels ? labels.split('.').reduce((n, label) => n + Buffer.byteLength(label, 'utf8') + 1, 1) : 1;
 }
 
 function checkNameLength(name, what) {
-    if (wireOctets(name) > 255) {
-        throw new TypeError(`dnsaid: ${what} name too long (${wireOctets(name)} octets > 255): ${name.slice(0, 40)}…`);
-    }
+    const octets = wireOctets(name);
+    if (octets > 255) throw new TypeError('dnsaid: ' + what + ' name too long (' + octets + ' octets > 255)');
 }
 
-/** Zone-file TXT presentation: character-strings of at most 255 octets each, space-separated. */
+function quoteTXT(text) {
+    return '"' + Array.from(Buffer.from(text, 'utf8'), (b) => {
+        if (b === 34 || b === 92) return '\\' + String.fromCharCode(b);
+        if (b < 32 || b > 126) return '\\' + String(b).padStart(3, '0');
+        return String.fromCharCode(b);
+    }).join('') + '"';
+}
+
+/** Master-file TXT strings for one logical value; split before escaping. */
 function txtSegments(text) {
     const chunks = [];
-    let rest = String(text);
-    while (Buffer.byteLength(rest, 'utf8') > 255) {
-        let cut = 255;
-        while (cut > 0 && (rest.charCodeAt(cut) & 0xc0) === 0x80) cut--; // never split a UTF-8 sequence (names here are ASCII; be exact anyway)
-        chunks.push(rest.slice(0, cut));
-        rest = rest.slice(cut);
+    let chunk = '';
+    let bytes = 0;
+    // Don't split a UTF-8 scalar or a percent-escaped octet. Each DNS master-file
+    // escape is emitted after splitting, so it always stays inside one string.
+    for (const [atom] of String(text).matchAll(/%[0-9a-f]{2}|./gisu)) {
+        const size = Buffer.byteLength(atom, 'utf8');
+        if (bytes + size > 255) { chunks.push(chunk); chunk = ''; bytes = 0; }
+        chunk += atom;
+        bytes += size;
     }
-    chunks.push(rest);
-    return chunks.map((c) => `"${c}"`).join(' ');
+    chunks.push(chunk);
+    return chunks.map(quoteTXT).join(' ');
 }
 
 function cleanLabel(value, what) {
-    if (typeof value !== 'string') throw new TypeError(`dnsaid: invalid ${what} ${JSON.stringify(value)}`);
-    const label = value.trim().toLowerCase();
-    if (!LABEL_RE.test(label)) throw new TypeError(`dnsaid: invalid ${what} ${JSON.stringify(value)}`);
+    const label = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (!LABEL_RE.test(label)) throw new TypeError('dnsaid: invalid ' + what);
     return label;
 }
 
 function cleanEndpoint(ep) {
     if (!ep || typeof ep !== 'object' || Array.isArray(ep)) throw new TypeError('dnsaid: endpoint must be an object');
     const name = cleanLabel(ep.name, 'endpoint name');
-    if (name === '_index') throw new TypeError(`dnsaid: invalid endpoint name ${JSON.stringify(ep.name)}`);
-    const service = ep.service == null ? name : cleanLabel(ep.service, 'service');
-    if (Buffer.byteLength(`_${service}`, 'utf8') > 63) {
-        throw new TypeError(`dnsaid: invalid service ${JSON.stringify(ep.service)} (the _<service> label exceeds 63 octets)`);
-    }
-    if (typeof ep.target !== 'string') throw new TypeError(`dnsaid: invalid target ${JSON.stringify(ep.target)}`);
-    const target = ep.target.trim().replace(/\.$/, '').toLowerCase();
-    if (!FQDN_RE.test(target)) throw new TypeError(`dnsaid: invalid target ${JSON.stringify(ep.target)}`);
-    let port = null;
-    if (ep.port != null) {
-        if (typeof ep.port !== 'number' || !Number.isInteger(ep.port) || ep.port < 1 || ep.port > 65535) {
-            throw new TypeError(`dnsaid: invalid port ${JSON.stringify(ep.port)}`);
-        }
-        port = ep.port;
-    }
-    if (!Array.isArray(ep.alpn) || !ep.alpn.length) throw new TypeError(`dnsaid: invalid alpn for endpoint ${name}`);
-    const alpn = ep.alpn.map((a) => {
-        if (typeof a !== 'string' || !ALPN_RE.test(a)) throw new TypeError(`dnsaid: invalid alpn for endpoint ${name}`);
+    const service = ep.service === undefined ? name : cleanLabel(ep.service, 'service');
+    if (Buffer.byteLength('_' + service, 'utf8') > 63) throw new TypeError('dnsaid: invalid service (the _<service> label exceeds 63 octets)');
+    const target = typeof ep.target === 'string' ? ep.target.trim().replace(/\.$/, '').toLowerCase() : '';
+    if (!FQDN_RE.test(target) || isIP(target)) throw new TypeError('dnsaid: invalid target');
+    const port = ep.port === undefined ? 443 : ep.port;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError('dnsaid: invalid port');
+    if (!Array.isArray(ep.alpn) || !ep.alpn.length) throw new TypeError('dnsaid: invalid alpn for ' + name);
+    const alpn = Array.from(ep.alpn, (a) => {
+        if (typeof a !== 'string' || !ALPN_RE.test(a)) throw new TypeError('dnsaid: invalid alpn for ' + name);
         return a;
     });
-    let path = null;
-    if (ep.path != null) {
-        if (typeof ep.path !== 'string' || !ep.path.startsWith('/')
-            || !/^[\x21-\x7e]+$/.test(ep.path) || /["\\]/.test(ep.path)
-            || Buffer.byteLength(ep.path, 'utf8') > 255) {
-            throw new TypeError(`dnsaid: invalid path for endpoint ${name}`);
-        }
-        path = ep.path;
+    if (new Set(alpn).size !== alpn.length) throw new TypeError('dnsaid: duplicate alpn for ' + name);
+
+    const path = ep.path === undefined ? null : ep.path;
+    if (ep.path !== undefined && (typeof path !== 'string' || path.length > 250 || !PATH_RE.test(path)
+        || BAD_ESCAPE.test(path) || path.split('/').some((p) => /^\.{1,2}$/.test(p.replace(/%2e/gi, '.'))))) {
+        throw new TypeError('dnsaid: invalid path for ' + name);
     }
-    let protocol = null;
-    if (ep.protocol != null) {
-        if (typeof ep.protocol !== 'string' || !PROTOCOL_RE.test(ep.protocol)) {
-            throw new TypeError(`dnsaid: invalid protocol for endpoint ${name}`);
-        }
-        protocol = ep.protocol;
+    const protocol = ep.protocol === undefined ? (service === 'mcp' ? 'mcp' : null) : ep.protocol;
+    if ((protocol !== null || ep.protocol !== undefined)
+        && (typeof protocol !== 'string' || protocol.length > 249 || !PROTOCOL_RE.test(protocol))) {
+        throw new TypeError('dnsaid: invalid protocol for ' + name);
     }
+    if (service === 'mcp' && protocol !== 'mcp') throw new TypeError('dnsaid: invalid protocol for MCP service ' + name);
+    if (protocol && protocol.toLowerCase() === 'mcp' && !path) throw new TypeError('dnsaid: MCP path is required for ' + name);
     return { name, service, target, port, alpn, path, protocol };
 }
 
-/** The records for one zone's endpoints: pointer first, sorted leaves (companion TXT after its
- *  leaf), index last. */
-function dnsAidRecords(zone, endpoints) {
+const binding = (ep) => '1 ' + ep.target + '. alpn="' + ep.alpn.join(',') + '" port=' + ep.port + ' mandatory=alpn,port';
+function metadata({ protocol, path }) {
+    const fields = ['txtvers=1'];
+    if (protocol !== null && protocol !== undefined) fields.push('proto=' + protocol);
+    if (path !== null && path !== undefined) fields.push('path=' + path);
+    // RFC 6763 section 6: one key=value per character-string, not one free-form payload.
+    return fields.map(quoteTXT).join(' ');
+}
+
+function buildZone(zone, endpoints, { registry } = {}) {
     const z = cleanZone(zone);
     if (!Array.isArray(endpoints) || !endpoints.length) throw new TypeError('dnsaid: at least one endpoint is required');
-    const clean = endpoints.map(cleanEndpoint).sort((a, b) => `${a.name}._${a.service}`.localeCompare(`${b.name}._${b.service}`));
+    if (!registry || typeof registry !== 'object' || Array.isArray(registry)) throw new TypeError('dnsaid: an explicit registry is required');
+    const registryEndpoint = cleanEndpoint({ name: 'index', target: registry.target, alpn: registry.alpn, port: registry.port });
+    const parent = '_agents.' + z;
+    const index = '_index.' + parent;
+    checkNameLength(parent, 'pointer');
+    checkNameLength(index, 'index');
+    const clean = Array.from(endpoints, cleanEndpoint).map((ep) => ({ ...ep, owner: ep.name + '._' + ep.service + '.' + parent }))
+        .sort((a, b) => a.owner.localeCompare(b.owner));
+    const records = [{ name: parent, type: 'SVCB', value: '0 ' + index + '.' }];
     const seen = new Set();
     for (const ep of clean) {
-        const key = `${ep.name}._${ep.service}`;
-        if (seen.has(key)) throw new TypeError(`dnsaid: duplicate endpoint ${key}`);
-        seen.add(key);
+        checkNameLength(ep.owner, 'leaf');
+        if (seen.has(ep.owner)) throw new TypeError('dnsaid: duplicate endpoint ' + ep.owner);
+        seen.add(ep.owner);
+        records.push({ name: ep.owner, type: 'SVCB', value: binding(ep) });
+        if (ep.path || ep.protocol) records.push({ name: ep.owner, type: 'TXT', value: metadata(ep) });
     }
-    const parent = `_agents.${z}`;
-    const indexName = `_index._agents.${z}`;
-    checkNameLength(parent, 'pointer');
-    checkNameLength(indexName, 'index');
-    const records = [
-        // The registry pointer: a parent query at _agents.<zone> returns this AliasMode and the
-        // client follows it to the index — child leaves are never answers to the parent query.
-        { name: parent, type: 'SVCB', value: `0 ${indexName}.` },
-    ];
-    for (const ep of clean) {
-        const leaf = `${ep.name}._${ep.service}._agents.${z}`;
-        checkNameLength(leaf, 'leaf');
-        const port = ep.port == null ? 443 : ep.port;
-        const extraKeys = [];
-        if (ep.protocol != null) extraKeys.push(`key65001="proto=${ep.protocol}"`);
-        if (ep.path != null) extraKeys.push(`key65002="path=${ep.path}"`);
-        const mandatory = ['alpn', 'port', ...(ep.protocol != null ? ['key65001'] : []), ...(ep.path != null ? ['key65002'] : [])];
-        records.push({
-            name: leaf,
-            type: 'SVCB',
-            value: `1 ${ep.target}. alpn="${ep.alpn.join(',')}" port=${port} mandatory=${mandatory.join(',')}${extraKeys.length ? ` ${extraKeys.join(' ')}` : ''}`,
-        });
-    }
-    const primary = clean[0];
-    records.push({
-        name: indexName,
-        type: 'SVCB',
-        value: `1 ${primary.target}. alpn="${primary.alpn.join(',')}" port=${primary.port == null ? 443 : primary.port} mandatory=alpn,port`,
-    });
-    records.push({
-        name: indexName,
-        type: 'TXT',
-        value: txtSegments(`v=1 ${clean.map((ep) => `${ep.name}._${ep.service}`).join(',')}`),
-    });
-    return records;
+    records.push({ name: index, type: 'SVCB', value: binding(registryEndpoint) });
+    records.push({ name: index, type: 'TXT', value: metadata({ path: REGISTRY_PATH }) });
+    return {
+        records,
+        registryEndpoint,
+        catalog: { version: 1, zone: z, entries: clean.map(({ name, service, owner }) => ({ name, service, owner })) },
+    };
 }
 
-/** Zone-file text for the records: one `name. TYPE value` line each, pointer first, index last. */
-function zoneText(zone, endpoints) {
-    return dnsAidRecords(zone, endpoints)
-        .map((r) => `${r.name}. ${r.type} ${r.value}`)
-        .join('\n') + '\n';
+function dnsAidRecords(zone, endpoints, options) {
+    return buildZone(zone, endpoints, options).records;
 }
 
-module.exports = { dnsAidRecords, zoneText, cleanZone, wireOctets, txtSegments };
+function zoneText(zone, endpoints, options) {
+    return dnsAidRecords(zone, endpoints, options).map((r) => r.name + '. ' + r.type + ' ' + r.value).join('\n') + '\n';
+}
+
+// The public registry and zone text use the same explicitly approved input.
+function mountDnsAidRegistry(app, json, log = console) {
+    if (!json) return false;
+    let published;
+    try {
+        const { zone, endpoints, registry } = JSON.parse(json);
+        published = buildZone(zone, endpoints, { registry });
+    } catch {
+        // A bad optional registry must not prevent Network starting or echo config.
+        log.warn('[DNS-AID] Invalid NETWORK_DNSAID_REGISTRY_JSON; registry not mounted');
+        return false;
+    }
+    const { registryEndpoint, catalog } = published;
+    app.get(REGISTRY_PATH, (req, res, next) => {
+        const host = String(req.headers.host || '').split(':')[0].toLowerCase();
+        if (host !== registryEndpoint.target) return next();
+        return res.set('Cache-Control', 'public, max-age=300').json(catalog);
+    });
+    return true;
+}
+
+module.exports = { dnsAidRecords, zoneText, cleanZone, wireOctets, txtSegments, mountDnsAidRegistry, REGISTRY_PATH };
