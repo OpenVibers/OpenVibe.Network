@@ -27,7 +27,7 @@
 <meta name="twitter:image" content="__OV_CARD__">
 <meta property="og:site_name" content="OpenVibe">
 <link rel="canonical" href="https://openvibe.network/">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://openvibe.network/#org","name":"OpenVibe","alternateName":["OpenVibe Network","OpenVibers"],"url":"https://openvibe.network/","logo":"https://openvibe.network/assets/logo-512.png","description":"OpenVibe is an open-source, community-run network of websites that share one free account: live streaming from the browser (OpenVibe.Live), more than 180 online tools (OpenVibe.Tools), chat and the Vibe assistant (OpenVibe.Chat), games, a wiki, news, reviews, deals and an open developer platform.","disambiguatingDescription":"The open-source network of websites at openvibe.network, made by OpenVibers; not the Openvibe mobile social-media aggregator app.","sameAs":["https://github.com/OpenVibers","https://discord.gg/M6MuRUaeJj","https://openvibe.live","https://openvibe.tools","https://openvibe.chat","https://openvibe.games","https://openvibe.media","https://openvibe.video","https://openvibe.community","https://openvibe.space","https://openvibe.wiki","https://openvibe.blog","https://openvibe.news","https://openvibe.services","https://openre.stream"]},{"@type":"WebSite","@id":"https://openvibe.network/#site","url":"https://openvibe.network/","name":"OpenVibe.Network","description":"One free account for 50+ open apps: free live streaming without OBS, free chat rooms, video hosting and tools. Open source and free to use.","publisher":{"@id":"https://openvibe.network/#org"}},{"@type":"WebApplication","@id":"https://openvibe.network/#app","name":"OpenVibe.Network","url":"https://openvibe.network/","description":"One free account for 50+ open apps: free live streaming without OBS, free chat rooms, video hosting and tools. Open source and free to use.","applicationCategory":"UtilitiesApplication","publisher":{"@id":"https://openvibe.network/#org"},"featureList":["Free live streaming from a browser, with or without OBS (OpenVibe.Live)","Free RTMP for OBS, phone streaming online (OpenVibe.Live)","Free chat rooms and group chat with voice channels (OpenVibe.Chat)","Free video hosting and upload (OpenVibe.Video)","Online tools that just open (OpenVibe.Tools)","Games, wiki, news, reviews and jobs, one account","Open source and community run, one account across every site"]}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://openvibe.network/#org","name":"OpenVibe","alternateName":["OpenVibe Network","OpenVibers"],"url":"https://openvibe.network/","logo":"https://openvibe.network/assets/logo-512.png","description":"OpenVibe is an open-source, community-run network of websites that share one free account: live streaming from the browser (OpenVibe.Live), more than 180 online tools (OpenVibe.Tools), chat and the Vibe assistant (OpenVibe.Chat), games, a wiki, news, reviews, deals and an open developer platform.","disambiguatingDescription":"The open-source network of websites at openvibe.network, made by OpenVibers; not the Openvibe mobile social-media aggregator app.","sameAs":["https://github.com/OpenVibers","https://discord.gg/M6MuRUaeJj","https://openvibe.live","https://openvibe.tools","https://openvibe.chat","https://openvibe.games","https://openvibe.media","https://openvibe.video","https://openvibe.community","https://openvibe.space","https://openvibe.wiki","https://openvibe.blog","https://openvibe.news","https://openvibe.services","https://openre.stream"]},{"@type":"WebApplication","@id":"https://openvibe.network/#app","name":"OpenVibe.Network","url":"https://openvibe.network/","description":"One free account for 50+ open apps: free live streaming without OBS, free chat rooms, video hosting and tools. Open source and free to use.","applicationCategory":"UtilitiesApplication","publisher":{"@id":"https://openvibe.network/#org"},"featureList":["Free live streaming from a browser, with or without OBS (OpenVibe.Live)","Free RTMP for OBS, phone streaming online (OpenVibe.Live)","Free chat rooms and group chat with voice channels (OpenVibe.Chat)","Free video hosting and upload (OpenVibe.Video)","Online tools that just open (OpenVibe.Tools)","Games, wiki, news, reviews and jobs, one account","Open source and community run, one account across every site"]}]}</script>
 <!-- The look before first paint (ov-theme-boot): MUST stay ABOVE the stylesheets. server/look-boot.js puts
      openvibe-shared's look-boot here: it paints the look this browser last painted here (ov_paint), or the one a
      link from another OpenVibe page carried (?ov_look=), with the display settings (the season switch among them).
@@ -434,12 +434,13 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
 
 <div class="page">
 
+    <main id="main">
     <!-- Hero: the front door (plan T11, D93) — what you came to do, one line to start it -->
     <section class="hero">
         <h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>
         <div class="hero-grid">
             <div class="hero-main">
-                <p class="sub"><b><!--OV:SITES--> open apps</b>, one free account. Free live streaming without OBS, free chat rooms and free video hosting, plus <b><!--OV:COUNT--> online tools</b> that just open, no sign-up wall. Open source and community-run.</p>
+                <p class="sub"><b><!--OV:SITES--> open apps</b>, one free account. Free live streaming without OBS, free chat rooms and free video hosting with a free account, plus <b><!--OV:COUNT--> online tools</b> that just open, no sign-up wall. Open source and community-run.</p>
                 <form class="intent-bar" action="https://openvibe.tools/search" method="get" role="search">
                     <label for="intent-q" class="sr-only">What do you want to do?</label>
                     <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
@@ -448,7 +449,7 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
                 </form>
                 <!--OV:INTENTS-->
                 <button type="button" class="intents-all" aria-expanded="false">More things you can do</button>
-                <p class="hero-account" id="hero-guest-ctas">Everything here works without an account. <a href="/login">Sign in</a> or <a href="/login?tab=register">create one</a> to keep your history, themes and VODs.</p>
+                <p class="hero-account" id="hero-guest-ctas">Browsing and every tool work without an account. <a href="/login">Sign in</a> or <a href="/login?tab=register">create one</a> to stream, upload and keep your history, themes and VODs.</p>
                 <p class="hero-account" id="hero-account-cta">You are signed in on every OpenVibe site. <a href="/my">Go to My Account</a></p>
             </div>
             <div class="hero-sky"><!--OV:CONSTELLATION--></div>
@@ -456,7 +457,6 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
         <!--OV:BELT-->
     </section>
 
-    <main id="main">
     <!--OV:HOME-->
 
     <!-- What shipped across the network (the changelog on openvibe.blog; openvibe-shared shipped.js) -->

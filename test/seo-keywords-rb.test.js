@@ -45,7 +45,14 @@ const path = require('path');
     assert.ok(Array.isArray(app.featureList) && app.featureList.length >= 4, 'featureList names the features');
     assert.match(app.featureList.join(' '), /without OBS/i, 'featureList carries without-OBS');
     assert.match(app.featureList.join(' '), /chat rooms/i, 'featureList carries chat rooms');
-    assert.ok(graph.some((n) => n['@type'] === 'WebSite'), 'WebSite node kept');
+    assert.ok(!graph.some((n) => n['@type'] === 'WebSite'), 'no static WebSite node: the renderer injects the single served one (same #site id)');
+    const renderSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'home', 'render.js'), 'utf8');
+    assert.ok(renderSrc.includes(`description: '${description}'`), 'the injected WebSite description matches the meta description verbatim');
+    const mainAt = html.indexOf('<main id="main">');
+    const heroAt = html.indexOf('<section class="hero">');
+    assert.ok(mainAt >= 0 && heroAt > mainAt, 'the hero sits inside <main> so Markdown twins and variants carry its copy');
+    assert.match(html, /Browsing and every tool work without an account/, 'guest line scopes no-account to browsing/tools');
+    assert.match(html, /free video hosting with a free account/, 'streaming/hosting copy names the free account they need');
     assert.ok(graph.some((n) => n['@type'] === 'Organization'), 'Organization node kept');
     assert.ok(!/\/my|\/admin|\/login/.test(JSON.stringify(graph)), 'no per-person or account paths in structured data');
 
