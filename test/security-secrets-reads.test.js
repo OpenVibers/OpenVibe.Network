@@ -30,6 +30,11 @@ withWorld('secrets-reads', async (w) => {
     assert.ok((gets.statuses['2xx'] || 0) > 500, 'the crawl reached real pages, not only refusals');
     assert.strictEqual(Object.values(gets.byPath).filter((s) => s === 429).length, 0, 'no request was rate-limited away');
     const st = (who, p) => gets.byPath[`${who} GET ${p}`];
+    const activityStream = '/api/v1/ai/activity/stream';
+    for (const who of Object.keys(people)) {
+        assert.strictEqual(st(who, activityStream), 200, `${who} gets the anonymous stream`);
+        assert.strictEqual(st(who, activityStream + '?limit=5&all=1&debug=1&include=secret'), 400, `${who} cannot request private activity dimensions`);
+    }
     assert.strictEqual(st('user', '/api/auth/me'), 200);
     assert.strictEqual(st('anonymous', '/api/auth/me'), 401);
     assert.strictEqual(st('admin', '/api/admin/url-registry'), 200);

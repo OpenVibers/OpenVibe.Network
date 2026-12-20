@@ -77,3 +77,40 @@ test('write fixture methods keep fetch content types and exact UTF-8 bodies', as
         }
     });
 });
+
+test('inspects an SSE opening event and headers, including idle streams and finite refusals', async () => {
+    const markers = {
+        sample: 'fixture-first-frame-marker',
+        header: 'fixture-response-header-marker',
+        idle: 'fixture-idle-header-marker',
+        refusal: 'fixture-finite-refusal-marker',
+    };
+    const disconnected = [];
+    const naturalEnds = [];
+    await withServer((req, res) => {
+        if (req.url === '/stream?unsupported=1') {
+            return res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ message: markers.refusal }));
+        }
+        const idle = req.url === '/idle';
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'X-Fixture': idle ? markers.idle : markers.header });
+        res.flushHeaders();
+        const fallback = setTimeout(() => { naturalEnds.push(req.url); res.end(); }, 5000);
+        disconnected.push(new Promise(resolve => res.once('close', () => { clearTimeout(fallback); resolve(req.url); })));
+        if (!idle) {
+            res.write(': ready\r\n\r\nevent: activity\r\ndata: ' + markers.sample.slice(0, 12));
+            setImmediate(() => res.write(markers.sample.slice(12) + '\r\n\r\n'));
+        }
+    }, async (base) => {
+        const result = await crawl(base, ['/stream', '/idle', '/stream?unsupported=1'], { reader: {} }, () => markers);
+        assert.equal(result.answered, 3);
+        assert.deepEqual(result.byPath, { 'reader GET /stream': 200, 'reader GET /idle': 200, 'reader GET /stream?unsupported=1': 400 });
+        assert.deepEqual(result.found.sort(), [
+            'reader: GET /idle → 200 carries idle in its headers',
+            'reader: GET /stream → 200 carries header in its headers',
+            'reader: GET /stream → 200 carries sample in its body',
+            'reader: GET /stream?unsupported=1 → 400 carries refusal in its body',
+        ]);
+        assert.deepEqual((await Promise.all(disconnected)).sort(), ['/idle', '/stream']);
+        assert.deepEqual(naturalEnds, [], 'the client closed both SSE sockets without waiting for the server');
+    });
+});

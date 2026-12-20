@@ -182,8 +182,9 @@ function rawRequest(agent, urlObj, method, path, headers, body) {
     return new Promise((resolve, reject) => {
         const req = http.request({ hostname: urlObj.hostname, port: urlObj.port, path, method, headers, agent }, (res) => {
             const chunks = [];
-            res.on('data', (c) => chunks.push(c));
-            res.on('end', () => {
+            let streamDeadline;
+            const finish = () => {
+                clearTimeout(streamDeadline);
                 // IncomingMessage.headers drops duplicates for singleton fields.
                 // Rebuild Fetch's header view from every field line on the wire.
                 try {
@@ -191,8 +192,33 @@ function rawRequest(agent, urlObj, method, path, headers, body) {
                     for (let i = 0; i < res.rawHeaders.length; i += 2) responseHeaders.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
                     resolve({ status: res.statusCode, headers: responseHeaders, text: Buffer.concat(chunks).toString('utf8') });
                 } catch (e) { reject(e); }
+            };
+            res.once('end', finish);
+            res.once('error', (e) => { clearTimeout(streamDeadline); reject(e); });
+
+            if (method !== 'GET' || !/^text\/event-stream\s*(?:;|$)/i.test(String(res.headers['content-type'] || '').trim())) {
+                res.on('data', (c) => chunks.push(c));
+                return;
+            }
+
+            // An SSE GET may never finish. Keep its status, every header, and the
+            // opening data frame (or a bounded prefix for an idle/oversize stream)
+            // in the same checks, then disconnect rather than occupying a worker.
+            let remaining = 256 * 1024;
+            let frame = '';
+            const cancel = () => { finish(); res.destroy(); };
+            streamDeadline = setTimeout(cancel, 2000);
+            res.on('data', (chunk) => {
+                const part = chunk.subarray(0, remaining);
+                chunks.push(part);
+                remaining -= part.length;
+                if (!remaining) return cancel();
+                frame += part.toString('latin1');
+                for (let end; (end = /\n\r?\n|\r\r|\n\r(?!\n)/.exec(frame)); ) {
+                    if (/(?:^|[\r\n])data(?=[:\r\n]|$)/.test(frame.slice(0, end.index))) return cancel();
+                    frame = frame.slice(end.index + end[0].length);
+                }
             });
-            res.on('error', reject);
         });
         req.on('error', reject);
         req.end(body);
