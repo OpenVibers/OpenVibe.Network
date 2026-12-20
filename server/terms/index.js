@@ -23,6 +23,7 @@
  */
 const crypto = require('crypto');
 const express = require('express');
+const seeds = require('./seeds');
 
 // Features and pages worth a link wherever they are named. Every URL was checked 12-18.
 const CURATED = [
@@ -73,7 +74,7 @@ function conceptName(raw) {
     return name;
 }
 
-function createTerms({ db, sites, catalog, now = () => Date.now(), log = console } = {}) {
+function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(), log = console } = {}) {
     let cached = null;
     let answered = [];   // done requests: concept terms with an OpenVibe page
     async function loadAnswered() {
@@ -84,10 +85,28 @@ function createTerms({ db, sites, catalog, now = () => Date.now(), log = console
                 url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url);
         } catch (err) { if (log.warn) log.warn(`[terms] answered requests: ${err && err.message}`); }
     }
+    function productList() {
+        if (products !== undefined) return products;
+        try { return require('openvibe-contracts').products.manifests; } catch { return []; }
+    }
     function build() {
         const listed = typeof sites === 'function' ? sites() : sites;
         const cat = catalog && typeof catalog.peek === 'function' ? catalog.peek().catalog || catalog.peek() : catalog;
-        const all = [...CURATED, ...siteTerms(listed), ...toolTerms(cat), ...answered];
+        const base = [...CURATED, ...siteTerms(listed), ...seeds.productTerms(productList(), listed), ...toolTerms(cat)];
+        const docList = docs && typeof docs.terms === 'function' ? docs.terms() : (Array.isArray(docs) ? docs : []);
+        const taken = new Set(base.flatMap((t) => [key(t.label), ...((t.aliases || []).map(key))]));
+        const baseIds = new Set(base.map((t) => t.id));
+        const docTerms = [];
+        const seenDoc = new Set();
+        for (const t of Array.isArray(docList) ? docList.slice(0, 1000) : []) {
+            if (!t || !t.id || !https(t.url) || baseIds.has(t.id) || seenDoc.has(t.id)) continue;
+            const k = key(t.label);
+            if (!k || taken.has(k)) continue;
+            seenDoc.add(t.id);
+            taken.add(k);
+            docTerms.push(t);
+        }
+        const all = [...base, ...docTerms, ...answered];
         const seen = new Set();
         const terms = all.filter((t) => t && https(t.url) && !seen.has(t.id) && seen.add(t.id));
         const version = crypto.createHash('sha256').update(JSON.stringify(terms)).digest('base64url').slice(0, 16);

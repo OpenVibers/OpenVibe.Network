@@ -1029,8 +1029,14 @@ let feedApi = null;
     feedApi.start();
     // OpenVibe Terms (plan-link-graph-1218): the registry every site's linker reads (openvibe-shared/ov-terms.js), and the
     // requests OpenVibe.Wiki answers with articles.
-    const terms = require('./terms').createTerms({ db, sites: () => require('./frame/sites').LISTED_SITES, catalog: require('./domains/catalog') });
+    const termDocs = require('./terms/seeds').createDocsSource({
+        sites: () => require('./frame/sites').LISTED_SITES,
+        enabled: process.env.NETWORK_TERMS_DOCS != null ? /^(1|true|on)$/i.test(process.env.NETWORK_TERMS_DOCS) : config.nodeEnv === 'production',
+    });
+    const terms = require('./terms').createTerms({ db, sites: () => require('./frame/sites').LISTED_SITES, catalog: require('./domains/catalog'), docs: termDocs });
     terms.refresh().catch(() => {});
+    app.locals.terms = terms;
+    app.locals.termDocs = termDocs;
     app.use('/api/v1/terms', require('./terms').router({ terms, requireAuth }));
     const homeScreen = require('./home-screen').createHomeScreen({ db });
     app.use('/api/v1/me/home-screen', require('./home-screen').router({ homeScreen, requireAuth }));
@@ -1474,6 +1480,13 @@ if (socketActivated) console.log('[Server] socket-activated: listening on the so
 const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, config.host]), () => {
     // The home page renders the Tools catalog it already holds: fetch it now, not on the first visit.
     require('./domains/catalog').refresh().catch(() => {});
+    // Docs pages for the terms registry: read each open site's /llms.txt docs list at boot and hourly (plan-link-graph-1218).
+    if (app.locals.termDocs && app.locals.termDocs.enabled) {
+        const refreshTermDocs = () => app.locals.termDocs.refresh().then(() => app.locals.terms.refresh())
+            .catch((err) => console.warn('[Terms] docs refresh failed:', (err && err.message) || err));
+        refreshTermDocs();
+        timers.push(setInterval(refreshTermDocs, require('./terms/seeds').DOCS_REFRESH_MS));
+    }
     console.log(`\n╔═══════════════════════════════════════╗`);
     console.log(`║   OpenVibe.Network — Identity Service ║`);
     console.log(`╠═══════════════════════════════════════╣`);
