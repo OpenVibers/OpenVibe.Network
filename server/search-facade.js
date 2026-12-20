@@ -10,7 +10,9 @@
  * has one) and score when the fabric knows it; never a generated answer. Empty queries answer 200 with guidance; over
  * 200 characters or a bad site/scope answers 400; auth/throttling statuses (401/403/429) and backoff are preserved;
  * an unavailable index answers 503 + Retry-After. Search responses are never publicly cached (the fabric enforces
- * immediate privacy changes); each anonymous caller keeps its own per-address budget.
+ * immediate privacy changes); each anonymous caller keeps its own per-address budget. HEAD is answered locally as
+ * metadata (no upstream search, so no paid provider or embedding work can start), since a cold hybrid query could
+ * otherwise bill an embedding even at depth=quick.
  */
 const crypto = require('crypto');
 const { twinUrl } = require('openvibe-shared/agent-layer');
@@ -32,24 +34,49 @@ function httpError(status, message) {
     return Object.assign(new Error(message), { status });
 }
 
+/** Skipped upstream rows, grouped by scope with distinct reasons (an earlier result is not a missing scope). */
+function explainNotes(answer) {
+    const explain = answer && answer.route && Array.isArray(answer.route.explain) ? answer.route.explain : [];
+    const byScope = new Map();
+    for (const row of explain) {
+        if (!row || row.ok !== false) continue;
+        const reason = row.skipped == null ? '' : String(row.skipped).trim();
+        if (!reason || /^earlier steps answered$/i.test(reason)) continue;
+        const scope = String(row.scope || 'scope');
+        const reasons = byScope.get(scope);
+        if (reasons) { if (!reasons.includes(reason)) reasons.push(reason); }
+        else byScope.set(scope, [reason]);
+    }
+    return [...byScope.entries()].map(([scope, reasons]) => ({ scope, reasons }));
+}
+
+function formatExplainNote(notes) {
+    return `> Note: ${notes.map((n) => `${n.scope}: ${n.reasons.join('; ')}`).join('; ')}.`;
+}
+
 function searchMarkdown(q, results, answer = null) {
     const query = sliceChars(String(q == null ? '' : q).replace(/\s+/g, ' ').trim(), 200);
     const lines = [`# Search results for: "${query.replace(/"/g, '\\"')}"`, ''];
     const items = Array.isArray(results) ? results : [];
+    const explain = answer && answer.route && Array.isArray(answer.route.explain) ? answer.route.explain : [];
+    const notes = explainNotes(answer);
     const emptyLines = () => {
-        const explain = answer && answer.route && Array.isArray(answer.route.explain) ? answer.route.explain : [];
-        const rows = explain.filter((e) => e && e.step === 'index');
-        const unindexed = [...new Set(rows.filter((e) => e.ok === false && /not indexed/i.test(String(e.skipped || ''))).map((e) => String(e.scope || 'scope')))];
-        const anyIndexed = rows.some((e) => e.ok !== false);
-        if (unindexed.length && !anyIndexed) {
-            return [`No results: ${unindexed.join(', ')} ${unindexed.length === 1 ? 'is' : 'are'} not indexed yet.`, '', 'Try the network or web scopes.', ''];
+        const anyRan = explain.some((e) => e && e.ok === true);
+        if (!anyRan && notes.length) {
+            const allUnindexed = notes.every((n) => n.reasons.every((r) => /not indexed/i.test(r)));
+            if (allUnindexed) {
+                return [`No results: ${notes.map((n) => n.scope).join(', ')} ${notes.length === 1 ? 'is' : 'are'} not indexed yet.`, '', 'Try the network or web scopes.', ''];
+            }
+            const details = notes.map((n) => `${n.scope}: ${n.reasons.join('; ')}`);
+            const needsSignIn = notes.some((n) => n.reasons.some((r) => /signed[- ]?in|sign[- ]?in/i.test(r)));
+            return [`No results: ${details.join('; ')}.`, '', needsSignIn ? 'Sign in to search scopes that need a signed-in person.' : 'Try the network or web scopes.', ''];
         }
-        return ['No public passages matched this query.', '', 'Try fewer or different words; only public, published pages and the open web are searchable.', ''];
+        const out = ['No public passages matched this query.', ''];
+        if (notes.length) out.push(formatExplainNote(notes), '');
+        out.push('Try fewer or different words; only public, published pages and the open web are searchable.', '');
+        return out;
     };
-    if (!items.length) {
-        lines.push(...emptyLines());
-        return lines.join('\n');
-    }
+    const body = [];
     for (const r of items.slice(0, 10)) {
         const url = r && r.url ? String(r.url) : '';
         if (!url) continue;
@@ -59,12 +86,17 @@ function searchMarkdown(q, results, answer = null) {
         const score = Number.isFinite(n) ? ` (score: ${Math.max(0, n).toFixed(2)})` : '';
         const title = String(r.title || '').replace(/\s+/g, ' ').trim().slice(0, 300);
         const passage = String(r.snippet || r.summary || '').replace(/\r\n?/g, '\n').trim().slice(0, 1000).replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        lines.push(`## ${target}${score}`, '');
-        if (title) lines.push(`**${title.replace(/[*_`\[\]]/g, '\\$&')}**`, '');
-        if (passage) lines.push(passage, '');
-        lines.push('---', '');
+        body.push(`## ${target}${score}`, '');
+        if (title) body.push(`**${title.replace(/[*_`\[\]]/g, '\\$&')}**`, '');
+        if (passage) body.push(passage, '');
+        body.push('---', '');
     }
-    if (lines.length <= 2) lines.push(...emptyLines());
+    if (!body.length) {
+        lines.push(...emptyLines());
+        return lines.join('\n');
+    }
+    if (notes.length) lines.push(formatExplainNote(notes), '');
+    lines.push(...body);
     return lines.join('\n');
 }
 
@@ -133,8 +165,9 @@ async function readRequest(req, url) {
     if (input.parsed) return fieldsOf(input.parsed, url);
     const raw = input.raw;
     if (!raw.trim()) return queryParams(url);
-    const contentType = String(req.headers['content-type'] || '').toLowerCase();
-    if (/application\/json|\+json/.test(contentType) || /^\s*[{[]/.test(raw)) {
+    const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const isJson = contentType === 'application/json' || /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+\+json$/.test(contentType);
+    if (isJson) {
         let parsed;
         try { parsed = JSON.parse(raw); } catch { throw httpError(400, 'QUERY JSON body is not valid JSON'); }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw httpError(400, 'QUERY JSON body must be an object');
@@ -156,10 +189,17 @@ function hostMatches(host, site) {
     return Boolean(h && s) && (h === s || h.endsWith(`.${s}`));
 }
 
+const HTTP_DATE_RE = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/;
+
 async function upstreamRetryAfter(upstream) {
     const header = upstream && upstream.headers && typeof upstream.headers.get === 'function' ? upstream.headers.get('retry-after') : null;
-    const fromHeader = parseInt(String(header == null ? '' : header), 10);
-    if (Number.isFinite(fromHeader) && fromHeader > 0) return Math.min(86400, fromHeader);
+    const rawHeader = header == null ? '' : String(header).trim();
+    if (/^\d+$/.test(rawHeader)) {
+        const fromHeader = parseInt(rawHeader, 10);
+        if (Number.isFinite(fromHeader) && fromHeader > 0) return Math.min(86400, fromHeader);
+    } else if (rawHeader && HTTP_DATE_RE.test(rawHeader) && Number.isFinite(Date.parse(rawHeader))) {
+        return rawHeader;
+    }
     try {
         let body = null;
         if (upstream && typeof upstream.json === 'function') body = await upstream.json();
@@ -209,8 +249,7 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
             res.setHeader('Cache-Control', 'no-store');
             if (retryAfter) res.setHeader('Retry-After', String(retryAfter));
             if (extraHeaders) for (const [k, v] of Object.entries(extraHeaders)) if (v != null) res.setHeader(k, String(v));
-            const isGetHead = req.method === 'GET' || methodHead;
-            if (status === 200 && isGetHead && !credential) {
+            if (status === 200 && req.method === 'GET' && !credential) {
                 const tag = `W/"search-${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 22)}"`;
                 res.setHeader('ETag', tag);
                 if (String(req.headers['if-none-match'] || '').split(/,\s*/).some((t) => t === tag || t === '*')) {
@@ -243,14 +282,17 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
                 site = String(parsed.site).trim().toLowerCase();
                 if (!SITE_RE.test(site)) return send(400, '# Invalid site filter\n\nsite must be a host name.\n');
             }
+            // HEAD is metadata only: answer locally without touching Search, so a cold hybrid query cannot start a
+            // billable embedding (depth=quick still does) and no provider is ever dispatched.
+            if (methodHead) return send(200, '');
             const target = new URL(`${base}/api/v1/query`);
             target.searchParams.set('q', q);
             target.searchParams.set('scopes', scopes.join(','));
-            target.searchParams.set('limit', String(limit));
+            // The site filter is applied locally below; ask Search for its full limit (50) so a matching site hit
+            // below the unfiltered top ten is not already cut off upstream.
+            target.searchParams.set('limit', String(site ? 50 : limit));
             if (site) target.searchParams.set('site', site);
             if (parsed.freshness && ['any', 'day', 'week', 'month', 'year'].includes(String(parsed.freshness))) target.searchParams.set('freshness', String(parsed.freshness));
-            // HEAD is metadata only and must not dispatch paid web providers for a credentialed caller.
-            if (methodHead && credential) target.searchParams.set('depth', 'quick');
             const outHeaders = { Accept: 'application/json' };
             if (auth) outHeaders.Authorization = auth;
             const ip = clientIp(req);

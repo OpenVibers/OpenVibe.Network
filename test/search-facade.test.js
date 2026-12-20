@@ -12,6 +12,8 @@ const { searchFacade } = require('../server/search-facade');
 let searchCalls = [];
 let searchStatus = 200;
 let searchHeaders = {};
+let searchErrorBody = { error: 'down' };
+let facadeFetchCalls = 0;
 let searchAnswer = {
     results: [
         { title: 'Solstice guide', url: 'https://openvibe.blog/p/solstice', snippet: 'A public passage about solstice.', score: 0.91, site: 'openvibe.blog' },
@@ -23,7 +25,12 @@ const searchServer = http.createServer((req, res) => {
     res.statusCode = searchStatus;
     res.setHeader('content-type', 'application/json');
     for (const [k, v] of Object.entries(searchHeaders)) res.setHeader(k, v);
-    res.end(JSON.stringify(searchStatus === 200 ? searchAnswer : { error: 'down' }));
+    let body = searchStatus === 200 ? searchAnswer : searchErrorBody;
+    const requestedLimit = parseInt(new URL(req.url, 'http://127.0.0.1').searchParams.get('limit'), 10);
+    if (searchStatus === 200 && Array.isArray(searchAnswer.results) && Number.isFinite(requestedLimit)) {
+        body = { ...searchAnswer, results: searchAnswer.results.slice(0, Math.max(1, requestedLimit)) };
+    }
+    res.end(JSON.stringify(body));
 });
 const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => new Promise((resolve, reject) => {
     const u = new URL(path, base);
@@ -47,7 +54,11 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
         const urlencoded = express.urlencoded({ extended: true });
         app.use((req, res, next) => (req.method === 'QUERY' ? next() : jsonBody(req, res, next)));
         app.use((req, res, next) => (req.method === 'QUERY' ? next() : urlencoded(req, res, next)));
-        app.use(searchFacade({ config: { services: { search: { internalUrl: `http://127.0.0.1:${searchServer.address().port}` } } }, log: { warn() {} } }));
+        app.use(searchFacade({
+            config: { services: { search: { internalUrl: `http://127.0.0.1:${searchServer.address().port}` } } },
+            log: { warn() {} },
+            fetchImpl: (...args) => { facadeFetchCalls++; return fetch(...args); },
+        }));
         app.use((req, res) => res.status(404).end());
         return app;
     };
@@ -85,6 +96,7 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
         target = new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`);
         assert.equal(target.searchParams.get('site'), 'openvibe.blog');
         assert.equal(target.searchParams.get('scopes'), 'network');
+        assert.equal(target.searchParams.get('limit'), '50', 'a site filter asks Search for its full limit so hits below the global top ten survive');
 
         searchCalls = [];
         const signed = await fetch(`${base}/.well-known/search?q=solstice`, { headers: { authorization: 'Bearer person-jwt' } });
@@ -106,7 +118,7 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
         const jsonQuery = await queryHttp(base, '/.well-known/search', JSON.stringify({ q: 'solar', limit: 3, site: 'openvibe.blog', scopes: ['network'] }), { headers: { 'content-type': 'application/json' } });
         assert.equal(jsonQuery.status, 200);
         const jq = new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`);
-        assert.deepEqual([jq.searchParams.get('q'), jq.searchParams.get('limit'), jq.searchParams.get('site'), jq.searchParams.get('scopes')], ['solar', '3', 'openvibe.blog', 'network']);
+        assert.deepEqual([jq.searchParams.get('q'), jq.searchParams.get('limit'), jq.searchParams.get('site'), jq.searchParams.get('scopes')], ['solar', '50', 'openvibe.blog', 'network'], 'a site request asks Search for its full limit and applies limit locally');
 
         searchCalls = [];
         const utf = Buffer.from('caf\u00e9 \u65e5\u672c', 'utf8');
@@ -172,17 +184,31 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
         searchStatus = 200;
         searchHeaders = {};
 
-        // Anonymous GET and HEAD have the same cache metadata/validator; credentialed HEAD stays nonbillable.
+        // GET and HEAD share response metadata; HEAD is answered locally without touching Search (zero spend).
+        searchCalls = [];
+        facadeFetchCalls = 0;
         const getHead = await fetch(`${base}/.well-known/search?q=solstice`);
+        assert.equal(getHead.status, 200);
+        assert.equal(searchCalls.length, 1);
+        assert.equal(facadeFetchCalls, 1);
+        searchCalls = [];
         const headSame = await fetch(`${base}/.well-known/search?q=solstice`, { method: 'HEAD' });
         assert.equal(headSame.status, 200);
         assert.equal(await headSame.text(), '');
         assert.equal(headSame.headers.get('cache-control'), 'no-store');
-        assert.equal(headSame.headers.get('etag'), getHead.headers.get('etag'));
+        assert.equal(headSame.headers.get('content-type'), getHead.headers.get('content-type'));
+        assert.equal(headSame.headers.get('vary'), getHead.headers.get('vary'));
+        assert.equal(headSame.headers.get('etag'), null, 'HEAD does not fabricate a body validator without reading Search');
+        assert.equal(searchCalls.length, 0, 'HEAD never calls Search');
+        assert.equal(facadeFetchCalls, 1, 'only the preceding GET reached upstream');
         searchCalls = [];
+        facadeFetchCalls = 0;
         const signedHead = await fetch(`${base}/.well-known/search?q=solstice`, { method: 'HEAD', headers: { authorization: 'Bearer person-jwt' } });
         assert.equal(signedHead.status, 200);
-        assert.equal(new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`).searchParams.get('depth'), 'quick', 'authenticated HEAD never asks for paid web work');
+        assert.equal(await signedHead.text(), '');
+        assert.equal(signedHead.headers.get('cache-control'), 'no-store');
+        assert.equal(searchCalls.length, 0, 'authenticated HEAD never calls Search');
+        assert.equal(facadeFetchCalls, 0, 'authenticated HEAD never starts a quick/hybrid embedding or provider');
 
         // A fresh facade enforces one anonymous per-address budget per caller.
         const budgetApp = makeApp();
@@ -201,7 +227,167 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
         assert.equal(down.status, 503);
         assert.equal(down.headers.get('retry-after'), '30');
         assert.match(await down.text(), /unavailable/i);
-        console.log('network-search-facade: cross-site Markdown passages, site/scopes, no-store responses, auth/throttle statuses, HEAD parity/nonbillable, per-caller budget, actual QUERY middleware order and local guards pass');
+
+        // Further regressions run on fresh facades so the per-caller budget starts clean.
+        searchStatus = 200;
+        searchHeaders = {};
+        searchErrorBody = { error: 'down' };
+        searchAnswer = {
+            results: [
+                { title: 'Solstice guide', url: 'https://openvibe.blog/p/solstice', snippet: 'A public passage about solstice.', score: 0.91, site: 'openvibe.blog' },
+                { title: 'Other', url: 'https://openvibe.wiki/p/other', snippet: 'Another site.', score: 0.42, site: 'openvibe.wiki' },
+            ],
+        };
+        const featureApp = makeApp();
+        const featureServer = featureApp.listen(0, '127.0.0.1');
+        await new Promise((resolve) => featureServer.once('listening', resolve));
+        const featureBase = `http://127.0.0.1:${featureServer.address().port}`;
+        try {
+            // A valid site hit below Search's global top ten survives when site is configured.
+            const topTenOthers = Array.from({ length: 10 }, (_, i) => ({
+                title: `Other ${i}`, url: `https://openvibe.wiki/p/other-${i}`, snippet: 'Other wiki page.', score: 0.9 - i / 100, site: 'openvibe.wiki',
+            }));
+            const defaultAnswer = searchAnswer;
+            searchAnswer = {
+                results: [
+                    ...topTenOthers,
+                    { title: 'Deep blog one', url: 'https://openvibe.blog/p/deep-1', snippet: 'First deep blog match.', score: 0.6, site: 'openvibe.blog' },
+                    { title: 'Deep blog two', url: 'https://openvibe.blog/p/deep-2', snippet: 'Second deep blog match.', score: 0.5, site: 'openvibe.blog' },
+                ],
+            };
+            searchCalls = [];
+            const deepSite = await fetch(`${featureBase}/.well-known/search?q=solstice&site=openvibe.blog&limit=2`);
+            assert.equal(deepSite.status, 200);
+            const deepTarget = new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`);
+            assert.equal(deepTarget.searchParams.get('site'), 'openvibe.blog');
+            assert.equal(deepTarget.searchParams.get('limit'), '50');
+            const deepText = await deepSite.text();
+            assert.match(deepText, /Deep blog one/);
+            assert.match(deepText, /Deep blog two/);
+            assert.ok(!deepText.includes('Other 0'), 'site filtering happens before the local limit');
+            searchAnswer = defaultAnswer;
+
+            // Declared text/plain bodies beginning with [ or { are search text, not JSON.
+            searchCalls = [];
+            const bracketText = await queryHttp(featureBase, '/.well-known/search', '[solstice]');
+            assert.equal(bracketText.status, 200, 'text/plain [..] is not parsed as JSON');
+            assert.equal(new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`).searchParams.get('q'), '[solstice]');
+            searchCalls = [];
+            const braceText = await queryHttp(featureBase, '/.well-known/search', '{"q":"plain text"}');
+            assert.equal(braceText.status, 200, 'text/plain {..} is not sniffed as JSON');
+            assert.equal(new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`).searchParams.get('q'), '{"q":"plain text"}');
+            searchCalls = [];
+            const braceBroken = await queryHttp(featureBase, '/.well-known/search', '{"q":');
+            assert.equal(braceBroken.status, 200, 'malformed JSON sent as text/plain searches as text');
+            assert.equal(new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`).searchParams.get('q'), '{"q":');
+            assert.equal((await queryHttp(featureBase, '/.well-known/search', '[1,2]', { headers: { 'content-type': 'application/json' } })).status, 400, 'declared JSON arrays are still refused');
+
+            // Exact 64 KiB QUERY boundary: 65536 accepted, 65537 refused locally.
+            searchCalls = [];
+            const exact64 = await queryHttp(featureBase, '/.well-known/search?q=solstice', ' '.repeat(65536));
+            assert.equal(exact64.status, 200, 'a QUERY body of exactly 64 KiB is accepted');
+            assert.equal(new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`).searchParams.get('q'), 'solstice');
+            const fetchBefore413 = facadeFetchCalls;
+            assert.equal((await queryHttp(featureBase, '/.well-known/search', 'x'.repeat(65537))).status, 413);
+            assert.equal(facadeFetchCalls, fetchBefore413, 'an oversized QUERY body never calls Search');
+
+            // Mixed scopes keep upstream explanations alongside results; signed-out mine is sign-in required.
+            searchAnswer = {
+                results: [{ title: 'Network hit', url: 'https://openvibe.blog/p/hit', snippet: 'A network passage.', score: 0.8, site: 'openvibe.blog' }],
+                route: { explain: [
+                    { scope: 'network', step: 'index', ok: true, count: 1 },
+                    { scope: 'images', step: 'index', ok: false, count: 0, skipped: 'not indexed yet' },
+                    { scope: 'mine', step: 'index', ok: false, count: 0, skipped: 'needs a signed-in person' },
+                ] },
+            };
+            const partial = await fetch(`${featureBase}/.well-known/search?q=hit&scopes=network,images,mine`);
+            assert.equal(partial.status, 200);
+            const partialText = await partial.text();
+            assert.match(partialText, /Network hit/);
+            assert.match(partialText, /images: not indexed yet/i);
+            assert.match(partialText, /mine: needs a signed-in person/i);
+
+            searchAnswer = { results: [], route: { explain: [{ scope: 'mine', step: 'index', ok: false, count: 0, skipped: 'needs a signed-in person' }] } };
+            const mineOut = await fetch(`${featureBase}/.well-known/search?q=mine&scopes=mine`);
+            assert.equal(mineOut.status, 200);
+            const mineText = await mineOut.text();
+            assert.match(mineText, /signed-in|sign-in/i);
+            assert.ok(!mineText.includes('No public passages matched'), 'signed-out mine is not reported as indexed-empty');
+
+            searchAnswer = { results: [], route: { explain: [
+                { scope: 'network', step: 'index', ok: true, count: 0 },
+                { scope: 'images', step: 'index', ok: false, count: 0, skipped: 'not indexed yet' },
+            ] } };
+            const emptyPartial = await fetch(`${featureBase}/.well-known/search?q=none&scopes=network,images`);
+            const emptyPartialText = await emptyPartial.text();
+            assert.match(emptyPartialText, /No public passages matched/);
+            assert.match(emptyPartialText, /images: not indexed yet/i, 'an indexed-empty answer still explains a skipped scope');
+
+            // Retry-After preserves delta-seconds and valid HTTP-date values; missing/invalid falls back.
+            searchAnswer = defaultAnswer;
+            searchStatus = 429;
+            searchHeaders = { 'retry-after': 'Wed, 21 Oct 2099 07:28:00 GMT' };
+            const dateRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
+            assert.equal(dateRetry.status, 429);
+            assert.equal(dateRetry.headers.get('retry-after'), 'Wed, 21 Oct 2099 07:28:00 GMT', 'a valid HTTP-date Retry-After is preserved, not turned into 30');
+            searchHeaders = {};
+            searchErrorBody = { error: 'down' };
+            const missingRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
+            assert.equal(missingRetry.headers.get('retry-after'), '30');
+            searchHeaders = { 'retry-after': 'not a date' };
+            searchErrorBody = { retry_after_seconds: 42 };
+            const bodyRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
+            assert.equal(bodyRetry.headers.get('retry-after'), '42', 'invalid header falls back to the body backoff');
+            searchStatus = 200;
+            searchHeaders = {};
+            searchErrorBody = { error: 'down' };
+        } finally { await new Promise((resolve) => featureServer.close(resolve)); }
+
+        // HEAD is metadata-only locally: valid, signed, empty, invalid and rate-limited HEADs never call fetchImpl.
+        const headApp = makeApp();
+        const headServer = headApp.listen(0, '127.0.0.1');
+        await new Promise((resolve) => headServer.once('listening', resolve));
+        const headBase = `http://127.0.0.1:${headServer.address().port}`;
+        try {
+            facadeFetchCalls = 0;
+            searchCalls = [];
+            const headValid = await fetch(`${headBase}/.well-known/search?q=solstice`, { method: 'HEAD' });
+            assert.equal(headValid.status, 200);
+            assert.equal(await headValid.text(), '');
+            assert.equal(headValid.headers.get('cache-control'), 'no-store');
+            assert.equal(headValid.headers.get('content-type'), 'text/markdown; charset=utf-8');
+            const headAuth = await fetch(`${headBase}/.well-known/search?q=solstice&scopes=web`, { method: 'HEAD', headers: { authorization: 'Bearer person-jwt' } });
+            assert.equal(headAuth.status, 200);
+            assert.equal(await headAuth.text(), '');
+            assert.equal(headAuth.headers.get('cache-control'), 'no-store');
+            const headEmpty = await fetch(`${headBase}/.well-known/search?q=`, { method: 'HEAD' });
+            assert.equal(headEmpty.status, 200);
+            const headLong = await fetch(`${headBase}/.well-known/search?q=${'x'.repeat(201)}`, { method: 'HEAD' });
+            assert.equal(headLong.status, 400);
+            const headBadScope = await fetch(`${headBase}/.well-known/search?q=solstice&scopes=bogus`, { method: 'HEAD' });
+            assert.equal(headBadScope.status, 400);
+            const headBadSite = await fetch(`${headBase}/.well-known/search?q=solstice&site=bad%20site`, { method: 'HEAD' });
+            assert.equal(headBadSite.status, 400);
+            assert.equal(facadeFetchCalls, 0, 'no valid, signed or invalid HEAD calls fetchImpl');
+            assert.equal(searchCalls.length, 0, 'no HEAD reaches Search');
+        } finally { await new Promise((resolve) => headServer.close(resolve)); }
+
+        const headBudgetApp = makeApp();
+        const headBudgetServer = headBudgetApp.listen(0, '127.0.0.1');
+        await new Promise((resolve) => headBudgetServer.once('listening', resolve));
+        try {
+            const headBudgetBase = `http://127.0.0.1:${headBudgetServer.address().port}`;
+            facadeFetchCalls = 0;
+            searchCalls = [];
+            let lastHead = null;
+            for (let i = 0; i < 31; i++) lastHead = await fetch(`${headBudgetBase}/.well-known/search?q=solstice`, { method: 'HEAD' });
+            assert.equal(lastHead.status, 429, '31st anonymous HEAD is still limited locally');
+            assert.ok(Number(lastHead.headers.get('retry-after')) >= 1);
+            assert.equal(facadeFetchCalls, 0, 'rate-limited HEAD never calls fetchImpl');
+            assert.equal(searchCalls.length, 0);
+        } finally { await new Promise((resolve) => headBudgetServer.close(resolve)); }
+
+        console.log('network-search-facade: cross-site Markdown passages, site/scopes, no-store responses, auth/throttle statuses, HEAD parity/zero-spend, explain notes, per-caller budget, Retry-After dates, actual QUERY middleware order and local guards pass');
     } finally {
         await new Promise((resolve) => server.close(resolve));
         await new Promise((resolve) => searchServer.close(resolve));
