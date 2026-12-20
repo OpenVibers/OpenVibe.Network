@@ -119,7 +119,7 @@ const INSTANCES = [
         // A public profile.
         let r = await get('/@ana');
         assert.strictEqual(r.status, 200);
-        assert.ok(r.text.includes(`<meta name="ov-open-view" content="{&quot;service&quot;:&quot;network&quot;,&quot;kind&quot;:&quot;profile&quot;,&quot;id&quot;:&quot;ana&quot;,&quot;site&quot;:&quot;network&quot;,&quot;creator&quot;:&quot;${A}&quot;}">`), 'the profile opens a network:profile view with its creator subject');
+        assert.ok(r.text.includes(`<meta name="ov-open-view" content="{&quot;service&quot;:&quot;network&quot;,&quot;kind&quot;:&quot;profile&quot;,&quot;id&quot;:&quot;${A}&quot;,&quot;site&quot;:&quot;network&quot;}">`), 'the profile opens a network:profile view with its stable subject key');
         assert.ok(r.text.includes('<script src="/shared/ov-views.js" defer></script>') && r.text.includes('window.OpenVibeViews.open(ref)'), 'the shared views client opens the page view');
         assert.ok(r.text.includes('<h1><img class="pf-name-badge" src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=96&amp;fmt=webp" alt="" title="OG Viewer" width="32" height="32"><span class="ov-fx name-fx-rainbow" title="Rainbow" data-ov-subject="' + A + '">Ana</span></h1>') && r.text.includes('@ana'), 'her community badge, then her name in its effect');
         // 12-15 (the owner: "Broken icons"): item pictures are Media's WebP, never the stored SVG (120 name xmlns twice).
@@ -228,7 +228,7 @@ const INSTANCES = [
         // A hidden profile: name and picture, nothing else, not indexed. It still counts its own view.
         r = await get('/@hidden');
         assert.strictEqual(r.status, 200);
-        assert.ok(r.text.includes(`<meta name="ov-open-view" content="{&quot;service&quot;:&quot;network&quot;,&quot;kind&quot;:&quot;profile&quot;,&quot;id&quot;:&quot;hidden&quot;,&quot;site&quot;:&quot;network&quot;,&quot;creator&quot;:&quot;usr_01JZ0000000000000000000BBB&quot;}">`), 'a hidden profile records its own view');
+        assert.ok(!r.text.includes('ov-open-view') && !r.text.includes('ov-views.js') && !r.text.includes('usr_01JZ0000000000000000000BBB'), 'a hidden profile leaks no private subject and sends no view beacon');
         assert.ok(r.text.includes('This profile is private.') && r.text.includes('name="robots" content="noindex"'));
         assert.ok(!r.text.includes('secret bio') && !r.text.includes('Member since') && !r.text.includes('class="pf-grid"'));
         assert.ok(r.text.includes('<h1>Hidden</h1>') && !r.text.includes('class="pf-hat"') && !r.text.includes('/shared/items.css'), 'a hidden profile wears nothing');
