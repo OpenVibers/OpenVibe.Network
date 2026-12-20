@@ -176,8 +176,11 @@ assert.strictEqual(siteLd.potentialAction['query-input'], 'required name=search_
 assert.ok(!/[.?!]\. /.test(html.replace(/<[^>]+>/g, ' ')), 'no doubled sentence end after a site tagline');
 assert.ok(!/\b1 tools\b/.test(html), 'one tool is "1 tool"');
 assert.ok(/<span class="hero-eyebrow">OpenVibe is<\/span>/.test(h1), 'the hero says what OpenVibe is, in words that are links');
-const launcher = (/<section class="sc-sec sc-apps-sec" id="network"[\s\S]*?<\/section>/.exec(html) || [''])[0];
-for (const s of open) assert.ok(launcher.includes(`<a href="https://${s.host}/">`), `the sites launcher links ${s.host}`);
+// Shared may add a title to a short app name. Check where the real launcher links go, not their attribute order.
+const launcher = parseHTML(html).document.querySelector('section#network.sc-apps-sec');
+assert.ok(launcher, 'the sites launcher is rendered');
+const launcherHrefs = [...launcher.querySelectorAll('.sc-apps > li > a[href]')].map((a) => a.getAttribute('href'));
+assert.deepStrictEqual(launcherHrefs.sort(), open.map((s) => `https://${s.host}/`).sort(), 'the sites launcher links every open site exactly once');
 // One plain link to the hub of every site (SEO-9), in the sites section the home already has, with the real count.
 // openvibe-shared 4.241.0 draws the arrow (Design rule 169: no text arrows), so the label ends in its glyph.
 assert.ok(html.includes(`<p class="sc-apps-more"><a href="/sites">All ${open.length + 1} sites, grouped by what you came to do <span class="sc-go" aria-hidden="true"><svg`), 'the home links /sites with the real count');
