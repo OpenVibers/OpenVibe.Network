@@ -135,8 +135,10 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
         const out = [...acts,
             // 12-19 (the owner: the one person card "lets you DM them, voice call"): Message opens the conversation with this
             // person (Chat finds or starts it), Call opens it ringing them (Chat's 1:1 call; ?call=1 asks to ring on open).
-            { id: 'message', label: 'Message', href: `https://openvibe.chat/messages/new?to=${encodeURIComponent(card.username)}` },
-            { id: 'call', label: 'Call', href: `https://openvibe.chat/messages/new?to=${encodeURIComponent(card.username)}&call=1` },
+            // The account (subject) beside the name (review of #1528): Chat opens the conversation with that account, so a
+            // link made before a rename never reaches whoever holds the name now.
+            { id: 'message', label: 'Message', href: `https://openvibe.chat/messages/new?to=${encodeURIComponent(card.username)}&subject=${subject}` },
+            { id: 'call', label: 'Call', href: `https://openvibe.chat/messages/new?to=${encodeURIComponent(card.username)}&subject=${subject}&call=1` },
             following
                 ? { id: 'unfollow', label: 'Unfollow', method: 'DELETE', path: `/api/v1/me/follows/channel/${subject}`, state: { following: true } }
                 : { id: 'follow', label: 'Follow', method: 'PUT', path: `/api/v1/me/follows/channel/${subject}`, state: { following: false } },

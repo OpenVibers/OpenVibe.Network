@@ -71,8 +71,8 @@ const cors = require('../server/public-cors');
         assert.strictEqual(byId.follow.path, '/api/v1/me/follows/channel/' + TED);
         assert.deepStrictEqual(byId.follow.state, { following: false });
         // 12-19: Message opens the conversation with this person and Call rings them (Chat), never the bare inbox.
-        assert.strictEqual(byId.message.href, 'https://openvibe.chat/messages/new?to=tedact');
-        assert.strictEqual(byId.call.href, 'https://openvibe.chat/messages/new?to=tedact&call=1');
+        assert.strictEqual(byId.message.href, `https://openvibe.chat/messages/new?to=tedact&subject=${TED}`, 'the account beside the name');
+        assert.strictEqual(byId.call.href, `https://openvibe.chat/messages/new?to=tedact&subject=${TED}&call=1`);
         assert.deepStrictEqual(byId.report.body, { target: TED, reason: 'other', detail: '' });
         assert.strictEqual(byId.watch.href, 'https://openvibe.live/u/' + TED);
         assert.strictEqual(byId.tip.href, 'https://openvibe.tips/u/' + TED);
