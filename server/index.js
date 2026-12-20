@@ -1114,7 +1114,7 @@ function requireAdmin(req, res, next) {
             .replace('try{OpenVibeNavbar.init({service:', `try{OpenVibeNavbar.init({links:${navLinks},service:`)
             .replace('</head>', `${tags}</head>`));
         next();
-    }, legal.handler({ id: 'network', service: 'network', host: 'openvibe.network', name: 'OpenVibe.Network', profile: 'account' }));
+    }, legal.handler(require('./legal-site').legalSite()));
     app.get('/tos', (_req, res) => res.redirect(301, '/terms'));
 }
 
