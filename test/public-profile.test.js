@@ -195,6 +195,10 @@ const INSTANCES = [
         assert.strictEqual(p.avatar_url, `https://openvibe.network/avatar/u/${A}?s=160`);
         assert.strictEqual(p.inventory_url, `https://openvibe.my/inventory/u/${A}`);
         assert.strictEqual(p.subject, A, 'a public profile names its subject, so the name wears its effect (§Z.3)');
+        assert.deepStrictEqual(p.collection.map((c) => c.name), ['Royal Crown', 'Rainbow', 'Sparkles <b>', 'OG Viewer'], 'collection carries every owned item, worn or not (12-20)');
+        assert.strictEqual(p.collection.find((c) => c.name.startsWith('Sparkles')).kind, 'live.particle', 'the unequipped decor is in the collection');
+        assert.ok(!p.showcase.some((s) => s.name.startsWith('Sparkles')), 'showcase stays equipped-only');
+        assert.ok(p.showcase.every((s) => s.instance_id) && p.collection.every((c) => c.instance_id), 'entries carry instance_id so readers dedupe exactly');
         assert.deepStrictEqual(p.items.by_kind.map((k) => k.kind).sort(), ['live.hat', 'live.name_effect', 'live.particle', 'network.badge']);
         assert.deepStrictEqual(p.badges.map((b) => b.id), ['thread-starter', 'first-follow']);
         assert.deepStrictEqual([p.achievements.total, p.achievements.games.map((g) => [g.title, g.count])], [3, [['salvage-rush', 2], ['vibe-heroes', 1]]], 'achievements in the JSON every site reads');
