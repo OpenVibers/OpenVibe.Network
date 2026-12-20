@@ -119,6 +119,8 @@ const INSTANCES = [
         // A public profile.
         let r = await get('/@ana');
         assert.strictEqual(r.status, 200);
+        assert.ok(r.text.includes(`<meta name="ov-open-view" content="{&quot;service&quot;:&quot;network&quot;,&quot;kind&quot;:&quot;profile&quot;,&quot;id&quot;:&quot;ana&quot;,&quot;site&quot;:&quot;network&quot;,&quot;creator&quot;:&quot;${A}&quot;}">`), 'the profile opens a network:profile view with its creator subject');
+        assert.ok(r.text.includes('<script src="/shared/ov-views.js" defer></script>') && r.text.includes('window.OpenVibeViews.open(ref)'), 'the shared views client opens the page view');
         assert.ok(r.text.includes('<h1><img class="pf-name-badge" src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=96&amp;fmt=webp" alt="" title="OG Viewer" width="32" height="32"><span class="ov-fx name-fx-rainbow" title="Rainbow" data-ov-subject="' + A + '">Ana</span></h1>') && r.text.includes('@ana'), 'her community badge, then her name in its effect');
         // 12-15 (the owner: "Broken icons"): item pictures are Media's WebP, never the stored SVG (120 name xmlns twice).
         assert.ok(r.text.includes('src="https://openvibe.media/o/med_01JZ00000000000000000000B1?w=160&amp;fmt=webp"'), 'an item\'s picture is Media\'s WebP');
@@ -223,18 +225,21 @@ const INSTANCES = [
         assert.strictEqual(person.subject, A);
         assert.strictEqual(person.identity_version, 1);
 
-        // A hidden profile: name and picture, nothing else, not indexed.
+        // A hidden profile: name and picture, nothing else, not indexed. It still counts its own view.
         r = await get('/@hidden');
         assert.strictEqual(r.status, 200);
+        assert.ok(r.text.includes(`<meta name="ov-open-view" content="{&quot;service&quot;:&quot;network&quot;,&quot;kind&quot;:&quot;profile&quot;,&quot;id&quot;:&quot;hidden&quot;,&quot;site&quot;:&quot;network&quot;,&quot;creator&quot;:&quot;usr_01JZ0000000000000000000BBB&quot;}">`), 'a hidden profile records its own view');
         assert.ok(r.text.includes('This profile is private.') && r.text.includes('name="robots" content="noindex"'));
         assert.ok(!r.text.includes('secret bio') && !r.text.includes('Member since') && !r.text.includes('class="pf-grid"'));
         assert.ok(r.text.includes('<h1>Hidden</h1>') && !r.text.includes('class="pf-hat"') && !r.text.includes('/shared/items.css'), 'a hidden profile wears nothing');
         r = await get('/api/v1/profiles/hidden');
         assert.deepStrictEqual(JSON.parse(r.text).profile, { username: 'hidden', display_name: 'Hidden', avatar_url: 'https://openvibe.network/avatar/hidden?s=160', profile_url: 'https://openvibe.network/@hidden', private: true, level: { xp: 0, level: 1, into: 0, span: 100, next_at: 100 } });
 
-        // No profile: anonymous, deleted, unknown.
+        // No profile: anonymous, deleted, unknown — and no view ref on a 404.
         for (const name of ['ghost', 'gone', 'nobody', 'x']) {
-            assert.strictEqual((await get(`/@${name}`)).status, 404, `/@${name}`);
+            const missing = await get(`/@${name}`);
+            assert.strictEqual(missing.status, 404, `/@${name}`);
+            assert.ok(!missing.text.includes('ov-open-view'), `/@${name}: a 404 carries no view ref`);
             assert.strictEqual((await get(`/api/v1/profiles/${name}`)).status, 404, `api ${name}`);
         }
         // A case variant, old name and durable link all move directly to the latest canonical URL.

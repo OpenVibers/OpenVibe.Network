@@ -49,6 +49,19 @@ const itemUrl = (definitionId) => `${INVENTORY_SITE}/${encodeURIComponent(defini
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const rarityRank = (r) => Math.max(0, RARITY.indexOf(r));
 
+/**
+ * The view-store ref for a profile page (plan views analytics, network:profile): the canonical lowercase handle is
+ * the item id, with the person's Network subject as creator when it is a real subject. A profile without a handle
+ * has no ref, and an invalid subject is never attributed as the creator.
+ */
+function profileViewRef(u) {
+    const username = String((u && u.username) || '').trim().toLowerCase();
+    if (!username) return null;
+    const ref = { service: 'network', kind: 'profile', id: username, site: 'network' };
+    if (SUBJECT_RE.test(String((u && u.subject_id) || ''))) ref.creator = u.subject_id;
+    return ref;
+}
+
 /** 'YYYY-MM-DD …' → 'October 2026' (null when the date is unusable). */
 function monthOf(ts) {
     const m = /^(\d{4})-(\d{2})/.exec(String(ts || ''));
@@ -578,6 +591,8 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const badgeId = badge && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String((badge.art || {}).media_id || '')) ? badge.art.media_id : null;
     const color = COLOR_RE.test(String(u.profile_color || '')) ? u.profile_color : '#3b82f6';
     const since = monthOf(u.created_at);
+    const viewRef = profileViewRef(u);
+    const viewMeta = viewRef ? `<meta name="ov-open-view" content="${esc(JSON.stringify(viewRef))}">` : '';
     const bio = isPublic ? String(u.public_page_bio || u.bio || '').trim().slice(0, 280) : '';
     let publicLinks = [];
     try { publicLinks = typeof u.public_page_links === 'string' ? JSON.parse(u.public_page_links) : (u.public_page_links || []); } catch {}
@@ -613,6 +628,7 @@ ${indexable ? '' : '<meta name="robots" content="noindex">'}
 <meta property="og:url" content="${esc(canonicalUrl)}">
 <meta property="og:image" content="${esc(avatarUrl(u, 256))}">
 <meta property="profile:username" content="${esc(u.username)}">
+${viewMeta}
 <link rel="alternate" type="application/json" href="/api/v1/profiles/${esc(encodeURIComponent(u.username))}">
 ${require('openvibe-shared/app-icon').headTags({ site: 'network', iconBase: '/assets' })}
 <meta name="color-scheme" content="dark light">
@@ -700,11 +716,12 @@ ${isPublic ? recentHtml(recent, places) : ''}
 ${isPublic ? showcaseHtml(inv, name) + badgesHtml(inv) + gamesHtml(inv) + itemsHtml(inv, u) : ''}
 </main>
 ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' })}
+<script src="/shared/ov-views.js" defer></script>
 <script src="/shared/navbar.js" defer></script>
 <script src="/js/account-safety.js" defer></script>
-<script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:location.origin,links:${JSON.stringify(pageLinks.NETWORK)}});}catch(e){}});</script>
+<script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:location.origin,links:${JSON.stringify(pageLinks.NETWORK)}});}catch(e){}try{var m=document.querySelector('meta[name="ov-open-view"]');var ref=m?JSON.parse(m.getAttribute('content')||'null'):null;if(ref&&window.OpenVibeViews&&typeof window.OpenVibeViews.open==='function')window.OpenVibeViews.open(ref);}catch(e){}});</script>
 </body>
 </html>`;
 }
 
-module.exports = { createPublicProfiles, renderPage, recentHtml, monthOf, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
+module.exports = { createPublicProfiles, renderPage, recentHtml, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
