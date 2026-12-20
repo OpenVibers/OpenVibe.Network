@@ -121,17 +121,18 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         const list = (v, ok) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter(ok))].slice(0, 8);
         const kinds = kind ? [] : list(req.query.kinds, (x) => KINDS.includes(x));
         const sites = site ? [] : list(req.query.sites, (x) => SITE_RE.test(x));
-        // A filter that was asked for but names nothing valid answers nothing, never the wider feed (the dot's review of
-        // #1550): kinds=nonsense is an empty page, as is a valid kind beside sites=Not.A.Site.
-        const asked = (v) => String(v || '').split(',').some((x) => x.trim());
-        if ((!kind && asked(req.query.kinds) && !kinds.length) || (!site && asked(req.query.sites) && !sites.length)) {
-            return { items: [], next_cursor: null };
-        }
         const q = clean(req.query.q, 80);
         const following = /^(1|true|yes|on)$/i.test(String(req.query.following || ''));
         const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
         const viewer = await viewerOf(req, { db, publicKey, config });
         if (following && !viewer) return { error: 'sign_in' };
+        // A filter that was given but names nothing valid answers nothing, never the wider feed (the dot's review of #1550):
+        // kinds=nonsense, a blank kinds= or kinds=%20, a valid kind beside sites=Not.A.Site; a valid singular kind or site
+        // still wins. After the sign-in check, so a signed-out Following stays 401.
+        const given = (k) => Object.prototype.hasOwnProperty.call(req.query, k);
+        if ((!kind && given('kinds') && !kinds.length) || (!site && given('sites') && !sites.length)) {
+            return { items: [], next_cursor: null };
+        }
         const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
         const before = decodeCursor(String(req.query.cursor || ''));
 

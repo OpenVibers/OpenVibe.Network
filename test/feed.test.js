@@ -272,9 +272,16 @@ const envelope = (type, payload, over = {}) => ({
         assert.notStrictEqual(p2.d.items[0].id, p1.d.items[0].id, 'and moves on');
         assert.deepStrictEqual([p1.d.items[0].title, p2.d.items[0].title].sort(), ['A clip', 'A video']);
         // Asked for but nothing valid: an empty page, never the wider feed.
-        for (const q of ['kinds=nonsense', 'sites=Not.A.Site', 'kinds=nonsense&sites=Not.A.Site', 'kinds=video&sites=Not.A.Site', 'kinds=nonsense&sites=media-hub']) {
+        for (const q of ['kinds=nonsense', 'sites=Not.A.Site', 'kinds=nonsense&sites=Not.A.Site', 'kinds=video&sites=Not.A.Site', 'kinds=nonsense&sites=media-hub',
+            'kinds=', 'kinds=%20', 'kinds=,', 'sites=', 'kinds=video&sites=%20']) {
             const r2 = await get(`/api/v1/feed?${q}&limit=20`);
             assert.deepStrictEqual(r2.d.items, [], `${q}: nothing, not the wider feed`);
+        }
+        const kindWins = await get('/api/v1/feed?kind=clip&kinds=&limit=20');
+        assert.deepStrictEqual(kindWins.d.items.map((x) => x.title), ['A clip'], 'a valid singular kind still wins over a blank list');
+        for (const path of ['/api/v1/feed?following=1&kinds=nonsense', '/api/v1/feed/wall?following=1&kinds=nonsense', '/api/frame/feed?following=1&kinds=nonsense']) {
+            const r3 = await get(path);
+            assert.strictEqual(r3.r.status, 401, `${path}: signed-out Following is still 401`);
         }
     }
     ({ d } = await get('/api/v1/feed/search?q=public'));
