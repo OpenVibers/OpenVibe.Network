@@ -176,6 +176,14 @@ html[data-theme-mode="light"] .shw-kick{color:hsl(var(--h) 70% 36%)}
 html:is([data-ov-motion="reduced"],[data-ov-motion="calm"]) .shw{--shw-k:1.7}
 @media (prefers-reduced-motion:reduce){html:not([data-ov-motion]) .shw{--shw-k:1.7}}
 html[data-ov-motion="off"] .shw *,html[data-ov-motion="off"] .shw *::before,html[data-ov-motion="off"] .shw *::after{animation:none!important;transition:none!important}
+/* 12-19 (the owner, phone shot: "these are STILL CUT OFF AND NOT ALLOWING OVERFLOW"): the card clipped the app strip at its
+   own border, so the zoomed tile, its badge and glow were cut and the side tiles were chopped. The card no longer
+   clips: the strip keeps room above and below, its sides fade out instead of stopping hard, and the slides clip
+   themselves instead. */
+.shw{overflow:visible}
+.shw.is-js .shw-stage{overflow:clip;overflow-clip-margin:8px;border-radius:0 0 22px 22px}
+.shw-track{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 12%,#000 88%,transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 12%,#000 88%,transparent 100%)}
+.shw-row{padding:30px 0 38px}
 .shw-vis *{animation-duration:calc(var(--d,4s) * var(--shw-k,1))!important}
 /* AI: a personality with traits, and two remixes going off on their own. */
 .sx-orb{left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;background:radial-gradient(circle at 35% 30%,hsl(var(--h) 90% 80%),hsl(var(--h) 75% 50%) 60%,hsl(var(--h) 70% 30%));box-shadow:0 0 34px hsl(var(--h) 90% 60% / .6);animation:sx-bob var(--d) ease-in-out infinite;--d:3s}

@@ -11,6 +11,7 @@
  * preload also refuses every TCP connection off loopback.
  */
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
@@ -118,35 +119,92 @@ function pathsFor(routes, values, { method = 'get', query = '', extra = [] } = {
     return [...paths];
 }
 
-/** The forms of a secret worth looking for: as is, URL-encoded, base64 and base64url. */
+/** The forms of a secret worth looking for: as is, URL-encoded, base64 and base64url. Memoized: forms are a pure function of the value, and a crawl checks the same fixed secret set against thousands of responses. */
+const formsCache = new Map();
 function forms(value) {
     const v = String(value);
+    let hit = formsCache.get(v);
+    if (hit) return hit;
     const out = new Set([v, encodeURIComponent(v)]);
     if (v.length >= 12) {
         out.add(Buffer.from(v).toString('base64').replace(/=+$/, ''));
         out.add(Buffer.from(v).toString('base64url'));
     }
-    return [...out];
+    hit = [...out];
+    if (formsCache.size > 8192) formsCache.clear();
+    formsCache.set(v, hit);
+    return hit;
 }
 
-/** Which of `needles` ({ label: value }) `text` + `headers` carry: [{ label, where }]. */
-function leaks(res, needles) {
-    const found = [];
-    const h = res.headers;
-    const headerText = [...(h && typeof h.entries === 'function' ? h.entries() : Object.entries(h || {}))].map(([k, v]) => `${k}: ${v}`).join('\n');
+/**
+ * A needle set prepared once for a whole crawl: each label's forms, plus one regex over an
+ * 8-char prefix of every form. The prefix scan is only a gate: a leaked form always carries
+ * its prefix, so no match anywhere means no leak, and any match falls through to the exact
+ * per-form check in leaksPrepared (same hits, same order, as calling leaks per response).
+ */
+function prepareNeedles(needles) {
+    const entries = [];
+    const prefixes = new Set();
     for (const [label, value] of Object.entries(needles)) {
         if (!value) continue;
-        for (const f of forms(value)) {
-            if (res.text && res.text.includes(f)) { found.push({ label, where: 'body' }); break; }
+        const fs = forms(value);
+        entries.push({ label, forms: fs });
+        for (const f of fs) prefixes.add(f.slice(0, 8));
+    }
+    const re = prefixes.size ? new RegExp([...prefixes].map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')) : null;
+    return { entries, re };
+}
+
+/** Which of a prepared needle set `res` carries: [{ label, where }]. */
+function leaksPrepared(prep, res) {
+    const found = [];
+    if (!prep.entries.length) return found;
+    const body = res.text || '';
+    const h = res.headers;
+    const headerText = [...(h && typeof h.entries === 'function' ? h.entries() : Object.entries(h || {}))].map(([k, v]) => `${k}: ${v}`).join('\n');
+    if (prep.re && !prep.re.test(body) && !prep.re.test(headerText)) return found;
+    for (const { label, forms: fs } of prep.entries) {
+        for (const f of fs) {
+            if (body && body.includes(f)) { found.push({ label, where: 'body' }); break; }
             if (headerText.includes(f)) { found.push({ label, where: 'headers' }); break; }
         }
     }
     return found;
 }
 
+/** Which of `needles` ({ label: value }) `text` + `headers` carry: [{ label, where }]. */
+function leaks(res, needles) {
+    return leaksPrepared(prepareNeedles(needles), res);
+}
+
+/** One loopback request over the crawl's keep-alive agent; redirects are never followed (as with fetch + redirect:'manual'). */
+function rawRequest(agent, urlObj, method, path, headers, body) {
+    return new Promise((resolve, reject) => {
+        const req = http.request({ hostname: urlObj.hostname, port: urlObj.port, path, method, headers, agent }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+                // IncomingMessage.headers drops duplicates for singleton fields.
+                // Rebuild Fetch's header view from every field line on the wire.
+                try {
+                    const responseHeaders = new Headers();
+                    for (let i = 0; i < res.rawHeaders.length; i += 2) responseHeaders.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
+                    resolve({ status: res.statusCode, headers: responseHeaders, text: Buffer.concat(chunks).toString('utf8') });
+                } catch (e) { reject(e); }
+            });
+            res.on('error', reject);
+        });
+        req.on('error', reject);
+        req.end(body);
+    });
+}
+
 /**
  * Requests every path as every caller ({ who: headers }) with `method` (and `body` for writes).
  * `needlesFor(who)` names what that caller must never see. Resolves { found, answered, statuses, byPath }.
+ * Transport is one keep-alive HTTP agent for the whole crawl (not a fresh fetch per request);
+ * needles are prepared once per caller. The request set, retry policy (GET only) and the
+ * completeness failure below are unchanged.
  */
 async function crawl(base, paths, people, needlesFor, { method = 'GET', body, concurrency = 8 } = {}) {
     const found = [];
@@ -156,50 +214,62 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
     let rateLimited = 0;
     let n = 0;
     const nextIp = () => { n++; return `198.19.${(n >> 8) & 255}.${n & 255}`; };   // the API limiter counts per address
+    const urlObj = new URL(base);
+    const agent = new http.Agent({ keepAlive: true, maxSockets: Math.max(concurrency * 2, 32) });
     // ONE pool for every caller: `concurrency` is the total in-flight cap, not
     // per caller (8 callers x 8 workers = 56 sockets made transport failures
     // silently shrink the crawl). Jobs are (caller, path) pairs; every shared
     // counter is mutated only synchronously between awaits.
     const jobs = [];
     for (const [who, headers] of Object.entries(people)) {
-        const needles = needlesFor(who);
-        for (const p of paths) jobs.push({ who, headers, needles, p });
+        const prep = prepareNeedles(needlesFor(who));
+        for (const p of paths) jobs.push({ who, headers, prep, p });
     }
     const planned = jobs.length;
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
-        while (next < jobs.length) {
-            const { who, headers, needles, p } = jobs[next++];
-            const h = { 'x-forwarded-for': nextIp(), ...headers };
-            let b;
-            if (body !== undefined) { if (typeof body === 'string') b = body; else { b = JSON.stringify(body); h['content-type'] = 'application/json'; } }
-            // The server closes a pooled connection after its 5 s keep-alive. With test files in parallel a crawl can
-            // outrun that between requests, and undici then hands back a socket the server just closed ("fetch failed",
-            // status 0), which used to fail `answered` spuriously. Retry that race on a GET (no side effects); a write
-            // stays single-shot so a retry can never duplicate it.
-            const retriable = method === 'GET';
-            let r;
-            for (let attempt = 0; ; attempt++) {
-                try {
-                    const res = await fetch(base + p, { method, headers: h, body: b, redirect: 'manual' });
-                    r = { status: res.status, headers: res.headers, text: await res.text() };
-                    break;
-                } catch (e) {
-                    if (!retriable || attempt >= 2 || !NET_RETRY.has(e?.cause?.code)) { r = { status: 0, text: '', headers: {} }; break; }
-                    await new Promise((res) => setTimeout(res, 250));
+    try {
+        await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
+            while (next < jobs.length) {
+                const { who, headers, prep, p } = jobs[next++];
+                let h = { 'x-forwarded-for': nextIp(), ...headers };
+                let b;
+                if (body !== undefined) {
+                    const isText = typeof body === 'string';
+                    b = isText ? body : JSON.stringify(body);
+                    const requestHeaders = new Headers(h);
+                    if (!requestHeaders.has('content-type')) requestHeaders.set('content-type', isText ? 'text/plain;charset=UTF-8' : 'application/json');
+                    if (b !== undefined && !requestHeaders.has('content-length')) requestHeaders.set('content-length', String(Buffer.byteLength(b)));
+                    h = Object.fromEntries(requestHeaders);
                 }
+                // The server closes a pooled connection after its 5 s keep-alive. With test files in parallel a crawl can
+                // outrun that between requests, and the pool then hands back a socket the server just closed
+                // (status 0), which used to fail `answered` spuriously. Retry that race on a GET (no side effects); a write
+                // stays single-shot so a retry can never duplicate it.
+                const retriable = method === 'GET';
+                let r;
+                for (let attempt = 0; ; attempt++) {
+                    try {
+                        r = await rawRequest(agent, urlObj, method, p, h, b);
+                        break;
+                    } catch (e) {
+                        if (!retriable || attempt >= 2 || !NET_RETRY.has(e?.code)) { r = { status: 0, text: '', headers: {} }; break; }
+                        await new Promise((res) => setTimeout(res, 250));
+                    }
+                }
+                // A 429 means the limiter short-circuited before the handler ran:
+                // the route was NOT exercised, so it cannot count as a completed
+                // check (CI must not pass on a shrunken crawl).
+                if (r.status === 429) rateLimited++;
+                else if (r.status) answered++;
+                const cls = r.status ? `${String(r.status)[0]}xx` : 'none';
+                statuses[cls] = (statuses[cls] || 0) + 1;
+                (byPath[`${who} ${method} ${p}`] = r.status);
+                for (const l of leaksPrepared(prep, r)) found.push(`${who}: ${method} ${p} \u2192 ${r.status} carries ${l.label} in its ${l.where}`);
             }
-            // A 429 means the limiter short-circuited before the handler ran:
-            // the route was NOT exercised, so it cannot count as a completed
-            // check (CI must not pass on a shrunken crawl).
-            if (r.status === 429) rateLimited++;
-            else if (r.status) answered++;
-            const cls = r.status ? `${String(r.status)[0]}xx` : 'none';
-            statuses[cls] = (statuses[cls] || 0) + 1;
-            (byPath[`${who} ${method} ${p}`] = r.status);
-            for (const l of leaks(r, needles)) found.push(`${who}: ${method} ${p} \u2192 ${r.status} carries ${l.label} in its ${l.where}`);
-        }
-    }));
+        }));
+    } finally {
+        agent.destroy();
+    }
     // An incomplete batch is missing coverage, never a pass: transport failures
     // (status 0) and rate-limited answers (429, handler never ran) must fail the
     // test here, where every consumer inherits it.
