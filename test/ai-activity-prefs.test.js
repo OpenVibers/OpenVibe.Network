@@ -1,0 +1,53 @@
+'use strict';
+// Account AI activity consent switches (plan-ai-activity-1217): two self-only, default-off booleans stored in
+// user_preferences.site_prefs, returned by GET /api/auth/me preferences.ai_activity and written by PUT
+// /api/auth/me/preferences with validation; feed_previews keeps working beside them.
+const assert = require('assert');
+const crypto = require('crypto');
+const http = require('http');
+const express = require('express');
+const { getDb } = require('../server/db/database');
+
+(async () => {
+    const log = console.log; console.log = () => {};
+    const db = getDb();
+    console.log = log;
+    await db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (73, 'ada', 'x', 'user'), (74, 'grace', 'x', 'user') ON CONFLICT DO NOTHING").run();
+    const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const cfg = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
+    const { signToken } = require('../server/auth/routes');
+    const app = express();
+    app.use(express.json());
+    Object.assign(app.locals, { db, config: cfg, privateKey: keys.privateKey, publicKey: keys.publicKey });
+    app.use('/api/auth', require('../server/auth/routes'));
+    const server = http.createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const token = async (id) => signToken(await db.prepare('SELECT * FROM users WHERE id = ?').get(id), keys.privateKey, cfg);
+    const call = async (method, p, { body, as } = {}) => fetch(base + p, { method, headers: { 'content-type': 'application/json', ...(as ? { authorization: `Bearer ${await token(as)}` } : {}) }, body: body ? JSON.stringify(body) : undefined })
+        .then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+
+    let r = await call('GET', '/api/auth/me', { as: 73 });
+    assert.deepStrictEqual(r.body.preferences.ai_activity, { show_ai_activity: false, show_me_as_lender: false }, 'both switches default off');
+    r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true } } });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.deepStrictEqual(r.body.ai_activity, { show_ai_activity: true, show_me_as_lender: false }, 'lender stays separate and off');
+    r = await call('GET', '/api/auth/me', { as: 73 });
+    assert.deepStrictEqual(r.body.preferences.ai_activity, { show_ai_activity: true, show_me_as_lender: false }, 'follows the account');
+    r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_me_as_lender: true }, feed_previews: 'wifi' } });
+    assert.deepStrictEqual([r.status, r.body.feed_previews, r.body.ai_activity], [200, 'wifi', { show_ai_activity: true, show_me_as_lender: true }], 'combined write keeps both');
+    r = await call('GET', '/api/auth/me', { as: 74 });
+    assert.deepStrictEqual(r.body.preferences.ai_activity, { show_ai_activity: false, show_me_as_lender: false }, 'another account keeps its own defaults');
+    for (const bad of [{ show_ai_activity: 'yes' }, { show_me_as_lender: 1 }, { unknown: true }, {}, null]) {
+        r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: bad } });
+        assert.strictEqual(r.status, 400, `invalid ai_activity refused: ${JSON.stringify(bad)}`);
+    }
+    r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: {} });
+    assert.strictEqual(r.status, 400, 'an empty preferences write is refused');
+    r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { feed_previews: 'sometimes' } });
+    assert.strictEqual(r.status, 400, 'feed_previews validation stays');
+    assert.strictEqual((await call('PUT', '/api/auth/me/preferences', { body: { ai_activity: { show_ai_activity: true } } })).status, 401, 'a signed-out write is refused');
+    await db.prepare('DELETE FROM user_preferences WHERE user_id IN (73, 74)').run();
+    server.close();
+    console.log('ai activity account switches: ok');
+})().catch((error) => { console.error(error); process.exit(1); });
