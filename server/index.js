@@ -847,6 +847,9 @@ require('openvibe-shared/agent-layer').mount(app, {
     descriptor: require('./agent-descriptor'),
     render: require('./agent-pages').createAgentPages({ openStats, release }).renderPublicPage,
 });
+// Hosted agent generators (plan-agent-web item 17): POST a descriptor to /api/v1/agent/generate and get the
+// well-known files for that site back — rate-limited like the other public API surfaces.
+app.use('/api/v1/agent', rateLimit({ windowMs: 60_000, max: 120 }), require('./agent-generate').router());
 app.use(openStats.router);
 // The signed-out front door's list (public, aggregate, five-minute cache) and the signed-in person's own Try next
 // (private, no-store, computed from their own history plus Report's aggregate pairs). Neither names another person.
