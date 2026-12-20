@@ -133,7 +133,12 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
             friends.stateOf(db, viewer.subject, subject).catch(() => 'none'),
         ]);
         const out = [...acts,
-            { id: 'message', label: 'Message', href: 'https://openvibe.chat/messages' },
+            // 12-19 (the owner: the one person card "lets you DM them, voice call"): Message opens the conversation with this
+            // person (Chat finds or starts it), Call opens it ringing them (Chat's 1:1 call; ?call=1 asks to ring on open).
+            // The account (subject) beside the name (review of #1528): Chat opens the conversation with that account, so a
+            // link made before a rename never reaches whoever holds the name now.
+            { id: 'message', label: 'Message', href: `https://openvibe.chat/messages/new?to=${encodeURIComponent(card.username)}&subject=${subject}` },
+            { id: 'call', label: 'Call', href: `https://openvibe.chat/messages/new?to=${encodeURIComponent(card.username)}&subject=${subject}&call=1` },
             following
                 ? { id: 'unfollow', label: 'Unfollow', method: 'DELETE', path: `/api/v1/me/follows/channel/${subject}`, state: { following: true } }
                 : { id: 'follow', label: 'Follow', method: 'PUT', path: `/api/v1/me/follows/channel/${subject}`, state: { following: false } },
@@ -150,6 +155,11 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
         out.push(report);
         // Staff tools by capability (the role map lives in Contracts' staff-roles, not in this
         // read): moderators with the moderation log can jump to the queue that names this person.
+        // 12-19 (Maticus, staff: the name pop lacked "admin stuff"): the person in the admin Users tab, which is the
+        // owner's only (requireOwner), found by account (a username can change or be reused; the subject cannot).
+        if (viewer && viewer.owner === true) {
+            out.push({ id: 'staff-person', label: 'In admin', href: `https://openvibe.network/admin#users?search=${encodeURIComponent(subject)}` });
+        }
         if (staffCan(viewer, 'staff.moderation.logs')) {
             out.push({ id: 'staff-review', label: 'Review queue', href: 'https://openvibe.network/admin/review' });
             out.push({ id: 'staff-reports', label: 'User reports', href: `https://openvibe.network/api/v1/staff/user-reports?target=${encodeURIComponent(subject)}&status=open` });
