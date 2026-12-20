@@ -1155,10 +1155,11 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Last-Event-ID', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE', 'Access-Control-Max-Age': '600' });
         res.status(204).end();
     });
-    // OpenVibe.Codes: the person's agent stream, its last still, and the four controls.
+    // OpenVibe.Codes: the person's agent stream, its last still, and the five controls (wipe included:
+    // the Dock on an ordinary site reaches Codes only through this relay).
     router.get('/agent-view', dockRelay('codes', 'GET', '/api/v1/me/agent-view'));
     router.get('/agent-view/frame', dockRelay('codes', 'GET', '/api/v1/me/agent-view/frame', { image: true }));
-    for (const what of ['pause', 'curtain', 'mute', 'end']) router.post(`/agent-view/${what}`, dockJson, dockRelay('codes', 'POST', `/api/v1/me/agent-view/${what}`));
+    for (const what of ['pause', 'curtain', 'mute', 'end', 'wipe']) router.post(`/agent-view/${what}`, dockJson, dockRelay('codes', 'POST', `/api/v1/me/agent-view/${what}`));
     // OpenVibe.Actor: the one timeline behind the Dock, the approvals answered in the mode that owns them, the
     // kill switch, and the task hand-off the timeline's Take over / Give it back buttons use.
     router.get('/agent/timeline', dockRelay('actor', 'GET', (req) => {

@@ -45,7 +45,7 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 
             res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=10' });
             return res.end(JPEG);
         }
-        if (/^\/api\/v1\/me\/agent-view\/(pause|curtain|mute|end)$/.test(u.pathname) && req.method === 'POST') {
+        if (/^\/api\/v1\/me\/agent-view\/(pause|curtain|mute|end|wipe)$/.test(u.pathname) && req.method === 'POST') {
             res.setHeader('content-type', 'application/json');
             return res.end(JSON.stringify({ agent: { id: 'ags_1', state: 'live', control: u.pathname.split('/').pop() } }));
         }
@@ -119,8 +119,8 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 
     hit = asked.find((x) => x.url === '/api/v1/me/agent-view/frame');
     assert.strictEqual(hit.auth, TOKEN, 'the still is asked with the token');
 
-    // The four controls post the Dock's body and pass Codes' answer back.
-    for (const what of ['pause', 'curtain', 'mute', 'end']) {
+    // The five controls post the Dock's body and pass Codes' answer back.
+    for (const what of ['pause', 'curtain', 'mute', 'end', 'wipe']) {
         ({ r, d } = await send(`/agent-view/${what}`, { paused: true }));
         assert.strictEqual(r.status, 200);
         assert.strictEqual(d.agent.control, what);
