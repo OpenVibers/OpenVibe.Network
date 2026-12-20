@@ -622,9 +622,9 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
             if (search) {
                 users = await db.prepare(`
                     SELECT id, username, display_name, email, role, is_banned, is_test, created_at, last_seen
-                    FROM users WHERE username ILIKE ? OR display_name ILIKE ? OR email ILIKE ?
+                    FROM users WHERE username ILIKE ? OR display_name ILIKE ? OR email ILIKE ? OR subject_id = ?
                     ORDER BY created_at DESC LIMIT ? OFFSET ?
-                `).all(`%${search}%`, `%${search}%`, `%${search}%`, limit, offset);
+                `).all(`%${search}%`, `%${search}%`, `%${search}%`, search.trim(), limit, offset);   // 12-19: the person card's "In admin" searches by account
             } else {
                 users = await db.prepare(`
                     SELECT id, username, display_name, email, role, is_banned, is_test, created_at, last_seen

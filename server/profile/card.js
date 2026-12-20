@@ -155,9 +155,12 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
         out.push(report);
         // Staff tools by capability (the role map lives in Contracts' staff-roles, not in this
         // read): moderators with the moderation log can jump to the queue that names this person.
+        // 12-19 (Maticus, staff: the name pop lacked "admin stuff"): the person in the admin Users tab, which is the
+        // owner's only (requireOwner), found by account (a username can change or be reused; the subject cannot).
+        if (viewer && viewer.owner === true) {
+            out.push({ id: 'staff-person', label: 'In admin', href: `https://openvibe.network/admin#users?search=${encodeURIComponent(subject)}` });
+        }
         if (staffCan(viewer, 'staff.moderation.logs')) {
-            // 12-19 (Maticus, staff: the name pop lacked "admin stuff"): the person in the admin users tab, searched for.
-            out.push({ id: 'staff-person', label: 'In admin', href: `https://openvibe.network/admin#users?search=${encodeURIComponent(card.username)}` });
             out.push({ id: 'staff-review', label: 'Review queue', href: 'https://openvibe.network/admin/review' });
             out.push({ id: 'staff-reports', label: 'User reports', href: `https://openvibe.network/api/v1/staff/user-reports?target=${encodeURIComponent(subject)}&status=open` });
         }
