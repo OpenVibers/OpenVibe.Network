@@ -36,6 +36,9 @@ async function crawlAsWorker() {
                 ['{"broken": ', people],
                 ['{}', { anonymous: {}, app: people.app || {} }],
             ]) {
+                // concurrency 32 (as the reads crawl): one bounded pool for the whole batch; the crawl's
+                // per-request unique IP keeps the API limiter out of it and the answered-in-full assert
+                // below still fails the test on any shrunk batch.
                 const r = await crawler.crawl(w.srv.base, list, callers, needlesFor, { method: M, body, concurrency: 32 });
                 assert.strictEqual(r.answered, list.length * Object.keys(callers).length, `${M} batch answered in full`);
                 sent += list.length * Object.keys(callers).length;

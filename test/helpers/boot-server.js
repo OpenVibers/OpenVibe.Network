@@ -50,7 +50,7 @@ function templateKey() {
     walk(path.join(ROOT, 'server'));
     return h.digest('hex').slice(0, 16);
 }
-async function ensureChildTemplate(buildChild, bootDeadline) {
+async function ensureChildTemplate(buildChild, bootDeadline = Infinity) {
     if (/^(0|false|off|no)$/i.test(String(process.env.OV_TEST_TEMPLATE || '').trim())) return null;
     try {
         const root = path.join(os.tmpdir(), `ov-net-child-template-${templateKey()}`);
@@ -61,26 +61,29 @@ async function ensureChildTemplate(buildChild, bootDeadline) {
         const lock = `${root}.lock`;
         const token = `${process.pid}:${Date.now()}:${crypto.randomBytes(6).toString('hex')}`;
         let elected = false;
-        try { fs.writeFileSync(lock, token, { flag: 'wx' }); elected = true; }
-        catch (e) { if (e.code !== 'EEXIST') throw e; }
-        if (!elected) {
-            // Contended: poll briefly for the elected publish, then fall back to
-            // an isolated build. The lock is never removed or renamed by anyone
-            // else -- an orphaned lock (dead builder) just routes every later
-            // boot to the isolated path via the dead-pid fast check below.
-            let holderPid = 0;
-            try { holderPid = parseInt(fs.readFileSync(lock, 'utf8'), 10) || 0; } catch { /* rushed */ }
-            let holderAlive = true;
-            if (holderPid && holderPid !== process.pid) { try { process.kill(holderPid, 0); } catch { holderAlive = false; } }
-            if (holderAlive) {
-                const electionDeadline = Math.min(bootDeadline, performance.now() + 8000);
-                while (!published()) {
-                    const left = electionDeadline - performance.now();
-                    if (left <= 0) break;
-                    await new Promise(r => setTimeout(r, Math.min(left, 100)));
+        // Election, with one prompt re-election: if the builder fails it releases the lock
+        // without publishing, and a waiter that only polled the pid would idle out its whole
+        // wait. A vanished lock (or a dead holder) breaks the wait at once and the waiters
+        // race to re-elect; a second failure falls through to the isolated build below, as
+        // before. The lock is never removed or renamed by anyone but its holder (token check
+        // in the finally below). Both rounds share main's short election window
+        // and the overall boot deadline.
+        const deadline = Math.min(bootDeadline, performance.now() + 8000);
+        for (let round = 0; round < 2 && !elected; round++) {
+            try { fs.writeFileSync(lock, token, { flag: 'wx' }); elected = true; }
+            catch (e) { if (e.code !== 'EEXIST') throw e; }
+            if (elected) break;
+            while (performance.now() < deadline && !published()) {
+                let holderPid = 0;
+                try { holderPid = parseInt(fs.readFileSync(lock, 'utf8'), 10) || 0; }
+                catch { break; }   // lock released: the builder failed (or just published) -- re-elect now, do not idle
+                if (holderPid && holderPid !== process.pid) {
+                    try { process.kill(holderPid, 0); } catch { break; }
                 }
-                if (published()) return dataDir;
+                const left = deadline - performance.now();
+                if (left > 0) await new Promise(r => setTimeout(r, Math.min(100, Math.ceil(left))));
             }
+            if (published()) return dataDir;
         }
         const tmpRoot = `${root}.build.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
         try {
@@ -106,6 +109,39 @@ async function ensureChildTemplate(buildChild, bootDeadline) {
             if (elected) { try { if (fs.readFileSync(lock, 'utf8') === token) fs.rmSync(lock, { force: true }); } catch { /* already gone */ } }
         }
     } catch { return null; }
+}
+
+/** Schema-only template builder: migrate a fresh dir-backed PGlite and close it (no server ever boots on it, so nothing caller-dependent is seeded in). */
+async function buildChildTemplate(dataDir) {
+    const { createDb } = require('openvibe-sdk/db');
+    const db = createDb({ pglite: dataDir, service: 'network-test-template' });
+    try { await db.migrate({ dir: path.join(ROOT, 'migrations') }); }
+    finally { await db.close(); }
+}
+
+/**
+ * Copies the child-boot schema template to `destDir` (a directory the caller owns), for tests
+ * that spawn server/index.js themselves and still need the raw child handle (e.g. to SIGTERM it).
+ * Resolves true when the copy landed; false means the caller boots on a fresh directory, exactly
+ * as it did before templates existed. The copy is schema-only: the spawned server seeds fresh
+ * with its own env, as an untemplated boot does.
+ */
+async function copyChildTemplate(destDir) {
+    try {
+        const tmpl = await ensureChildTemplate(buildChildTemplate);
+        if (!tmpl) return false;
+        fs.mkdirSync(path.dirname(destDir), { recursive: true });
+        const tmp = `${destDir}.copy-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+        try {
+            fs.cpSync(tmpl, tmp, { recursive: true });
+            fs.rmSync(destDir, { recursive: true, force: true });
+            fs.renameSync(tmp, destDir);
+        } catch (e) {
+            try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* */ }
+            throw e;
+        }
+        return true;
+    } catch { return false; }
 }
 
 function freePort(avoid) {
@@ -165,6 +201,8 @@ function childLifetime(proc) {
 }
 
 async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
+    if (child && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw new RangeError('child timeoutMs must be positive and finite');
+    const started = child ? performance.now() : 0;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-boot-'));
     const dump = routeDumpEnv(dir);
     // Match server/config.js's interpretation of a caller-supplied PORT.
@@ -182,7 +220,7 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
 
     if (child) {
         // Template preparation, primary boot and fallback all draw from one startup budget.
-        const deadline = performance.now() + timeoutMs;
+        const deadline = started + timeoutMs;
         const timeLeft = () => deadline - performance.now();
         const timedOut = (out = '') => Object.assign(new Error(`server did not answer within ${timeoutMs} ms:\n${out}`), { code: 'OV_TEST_BOOT_TIMEOUT' });
         let previousPort;
@@ -246,14 +284,7 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
                 let tmpl;
                 try {
                     tmpl = await Promise.race([
-                        ensureChildTemplate(async (dataDir) => {
-                            // The builder owns separate scratch until migration and close finish. It
-                            // discards that scratch if this boot's budget expired while it was building.
-                            const { createDb } = require('openvibe-sdk/db');
-                            const db = createDb({ pglite: dataDir, service: 'network-test-template' });
-                            try { await db.migrate({ dir: path.join(ROOT, 'migrations') }); }
-                            finally { await db.close(); }
-                        }, deadline),
+                        ensureChildTemplate(buildChildTemplate, deadline),
                         new Promise((_, reject) => { templateTimer = setTimeout(() => reject(timedOut()), Math.max(1, Math.ceil(timeLeft()))); }),
                     ]);
                 } finally { clearTimeout(templateTimer); }
@@ -306,4 +337,4 @@ async function bootServer({ env = {}, child = false, timeoutMs = 60000 } = {}) {
     };
 }
 
-module.exports = { bootServer, freePort, ROOT };
+module.exports = { bootServer, freePort, ROOT, copyChildTemplate };
