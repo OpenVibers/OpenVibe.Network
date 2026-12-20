@@ -309,10 +309,21 @@ function cookieOf(cookies, name) {
     assert.ok(page.text.includes('Type this number on the device showing the code'));
 
     // ── Repeated guesses spend the per-address auth limiter's budget and are refused ──
+    // The 40 guesses are independent (same wrong material, same address): run them through a
+    // bounded pool (8 in flight) and settle every one before asserting -- the limiter counts
+    // hits per address regardless of order, so the mix of 404s and 429s is the same evidence.
     const guesses = [];
-    for (let i = 0; i < 40; i++) {
-        guesses.push((await api('POST', '/auth/qr/scan', { body: { id: '01J00000000000000000000000', secret: 'd'.repeat(32) } })).status);
+    {
+        let next = 0;
+        await Promise.all(Array.from({ length: 8 }, async () => {
+            while (next < 40) {
+                next++;
+                try { guesses.push((await api('POST', '/auth/qr/scan', { body: { id: '01J00000000000000000000000', secret: 'd'.repeat(32) } })).status); }
+                catch { guesses.push(0); }   // still drain every request before checking transport failures
+            }
+        }));
     }
+    assert.ok(!guesses.includes(0), 'every limiter request must receive an HTTP response');
     assert.ok(guesses.includes(429), 'repeated 404s from one address hit the auth limiter');
 
     await srv.stop();

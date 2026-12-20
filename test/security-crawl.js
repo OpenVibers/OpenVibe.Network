@@ -183,12 +183,19 @@ function rawRequest(agent, urlObj, method, path, headers, body) {
         const req = http.request({ hostname: urlObj.hostname, port: urlObj.port, path, method, headers, agent }, (res) => {
             const chunks = [];
             res.on('data', (c) => chunks.push(c));
-            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
+            res.on('end', () => {
+                // IncomingMessage.headers drops duplicates for singleton fields.
+                // Rebuild Fetch's header view from every field line on the wire.
+                try {
+                    const responseHeaders = new Headers();
+                    for (let i = 0; i < res.rawHeaders.length; i += 2) responseHeaders.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
+                    resolve({ status: res.statusCode, headers: responseHeaders, text: Buffer.concat(chunks).toString('utf8') });
+                } catch (e) { reject(e); }
+            });
             res.on('error', reject);
         });
         req.on('error', reject);
-        if (body !== undefined) req.write(body);
-        req.end();
+        req.end(body);
     });
 }
 
@@ -224,9 +231,16 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
         await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
             while (next < jobs.length) {
                 const { who, headers, prep, p } = jobs[next++];
-                const h = { 'x-forwarded-for': nextIp(), ...headers };
+                let h = { 'x-forwarded-for': nextIp(), ...headers };
                 let b;
-                if (body !== undefined) { if (typeof body === 'string') b = body; else { b = JSON.stringify(body); h['content-type'] = 'application/json'; } }
+                if (body !== undefined) {
+                    const isText = typeof body === 'string';
+                    b = isText ? body : JSON.stringify(body);
+                    const requestHeaders = new Headers(h);
+                    if (!requestHeaders.has('content-type')) requestHeaders.set('content-type', isText ? 'text/plain;charset=UTF-8' : 'application/json');
+                    if (b !== undefined && !requestHeaders.has('content-length')) requestHeaders.set('content-length', String(Buffer.byteLength(b)));
+                    h = Object.fromEntries(requestHeaders);
+                }
                 // The server closes a pooled connection after its 5 s keep-alive. With test files in parallel a crawl can
                 // outrun that between requests, and the pool then hands back a socket the server just closed
                 // (status 0), which used to fail `answered` spuriously. Retry that race on a GET (no side effects); a write

@@ -5,15 +5,13 @@
 //   node test/perf-budget.test.js
 const assert = require('assert');
 const fs = require('fs');
-const os = require('os');
 const net = require('net');
-const path = require('path');
-const { spawn } = require('child_process');
 const http = require('http');
+const { bootServer } = require('./helpers/boot-server');
 const { measure, check, format } = require('openvibe-shared/perf-budget');
 
 const BUDGETS = {
-    htmlRawKB: 314.5, // 314.5 (2026-12-19, the hero showcase: 11 sites with their scenes, pitches and facts, measured 313.5 raw / 46.8 brotli); was 275.5 // 275.5 (2026-12-18, #1499 ship fix on merged main: measured 274.9 raw, 39.4 brotli, after #1496 real home icons — its bump to 274 under-measured); 274 (2026-12-18, the owner: "all Vs no labels"): every tile names its icon (data-icon, data-ovi) so the menu script keeps it, measured 273.3; 272.5 (2026-12-18, the owner: the home as striking as the new YouTube banner): the hero's belt of all 61 sites and the icon sprite every tile points at, measured 272.1 raw, 38.3 brotli (under its 40.5); 226 openvibe-shared v4.228.0 (2026-11-12: the phone tabs, ov-parts.css; budgets grow for a feature); 225.5 openvibe-shared v4.228.0 (2026-11-12: measured 225.1, raised by pin-bump from 219.5); 219.5 openvibe-shared v4.225.0 (2026-11-12: measured 219.3, raised by pin-bump from 218.5); 218.5: measured 218.1 KB with Network's own page list in the navbar (2026-11-12: the Network home row, and Link / My Account named as doors); 218: measured 217 KB (2026-11-11: Directory joins the network list on contracts 0.406.0, and the popular block draws its five site marks as inline SVG, this page having no icon font); 210.5: measured 209.9 KB with the popular block designed (2026-11-11: ranks, marks, numbers and its CSS, +0.9 KB); 209.5: measured 209 KB with openvibe-shared 4.190.0 (2026-11-10: the site name's dropdown, the footer's online strip, the balances pill); 206: measured 205.8 KB with openvibe-shared 4.185.0 (the navbar's links in the first HTML since 4.184.0), 2026-11-10; 205.4: measured 205.4 KB with the front door's five most popular destinations (plan L43, 2026-11-09: Report's ranked list adds about 1.2 KB of plain list markup); 204.2: measured 204.2 KB with openvibe-contracts 0.373.0 (the Git service in the network list) on openvibe-shared 4.173.0, 2026-11-09; 204: measured 203.5 KB with the shared page head's kit CSS on the home (openvibe-shared 4.163.0 + page head 1369721), 2026-11-09; 198.8 with openvibe-contracts 0.348.0 (2026-11-08: Studio joins the menu; Studio and Locker get menu lines); 197.4 with Email open (contracts 0.330.0, 2026-11-07: the mail site in the network list); 196 with the Node's own item in the navbar (openvibe-shared 4.117.0, 2026-11-06: the Node link and the llms.txt section); 194.9 with the Organization naming every open site in sameAs (SEO-27, 2026-11-03); 192.4 with Tours and Shoes open (contracts 0.265.0, 2026-10-31); 189.9 with Casino open (contracts 0.264.0, 2026-10-31); 189 with the look-boot script inline above the stylesheets on every page (L42, 2026-10-31: +1 KB); 188 with the agent layer's rel=alternate/describedby link tags on every public page (SEO-1/SEO-2, 2026-10-29: +0.2 KB); 187 with Bench open (contracts 0.238.0, 2026-10-28); 186 with Cam open (contracts 0.237.0, 2026-10-28); 184.4 with Fun open (contracts 0.236.0, 2026-10-28); 182.7 with Vision and Exchange open (contracts 0.235.0, 2026-10-28); 179 with Meme open (contracts 0.234.0, 2026-10-28); 174.1 with Domains, Report and Design open (contracts 0.226-0.228, 2026-10-28); 168.1 the hero's orbit and rich cards for live streams, recordings and screenshots (2026-10-28: the owner asked for animated visuals and YouTube-style cards); 152.4 openvibe-shared 4.15 footer: the compact footer opens into the whole one, and the pulse line; 147.9 with the home's FAQ (six questions and their FAQPage JSON-LD), the numbers panel and the service map's group headings (2026-10-22); 141.2 with Tips and VIP open (contracts 0.200.0, 37 sites; the Opening next section is gone); 134 with Play (contracts 0.172.1); 128.3 with Events, AI and Search added (31 sites, contracts 0.135.0); 122.3 (shared 2.21.0: a real glyph for every product card, where ten drew the 'V'); was 110.6 with 33 live sites (contracts 0.119.0). The home page lists every site, so it grows with the network
+    htmlRawKB: 315.5, // 315.5 (2026-12-19, the showcase strip no longer cut by its card: measured 315.0 raw / 47.2 brotli); 314.5 (2026-12-19, the hero showcase: 11 sites with their scenes, pitches and facts, measured 313.5 raw / 46.8 brotli); was 275.5 // 275.5 (2026-12-18, #1499 ship fix on merged main: measured 274.9 raw, 39.4 brotli, after #1496 real home icons — its bump to 274 under-measured); 274 (2026-12-18, the owner: "all Vs no labels"): every tile names its icon (data-icon, data-ovi) so the menu script keeps it, measured 273.3; 272.5 (2026-12-18, the owner: the home as striking as the new YouTube banner): the hero's belt of all 61 sites and the icon sprite every tile points at, measured 272.1 raw, 38.3 brotli (under its 40.5); 226 openvibe-shared v4.228.0 (2026-11-12: the phone tabs, ov-parts.css; budgets grow for a feature); 225.5 openvibe-shared v4.228.0 (2026-11-12: measured 225.1, raised by pin-bump from 219.5); 219.5 openvibe-shared v4.225.0 (2026-11-12: measured 219.3, raised by pin-bump from 218.5); 218.5: measured 218.1 KB with Network's own page list in the navbar (2026-11-12: the Network home row, and Link / My Account named as doors); 218: measured 217 KB (2026-11-11: Directory joins the network list on contracts 0.406.0, and the popular block draws its five site marks as inline SVG, this page having no icon font); 210.5: measured 209.9 KB with the popular block designed (2026-11-11: ranks, marks, numbers and its CSS, +0.9 KB); 209.5: measured 209 KB with openvibe-shared 4.190.0 (2026-11-10: the site name's dropdown, the footer's online strip, the balances pill); 206: measured 205.8 KB with openvibe-shared 4.185.0 (the navbar's links in the first HTML since 4.184.0), 2026-11-10; 205.4: measured 205.4 KB with the front door's five most popular destinations (plan L43, 2026-11-09: Report's ranked list adds about 1.2 KB of plain list markup); 204.2: measured 204.2 KB with openvibe-contracts 0.373.0 (the Git service in the network list) on openvibe-shared 4.173.0, 2026-11-09; 204: measured 203.5 KB with the shared page head's kit CSS on the home (openvibe-shared 4.163.0 + page head 1369721), 2026-11-09; 198.8 with openvibe-contracts 0.348.0 (2026-11-08: Studio joins the menu; Studio and Locker get menu lines); 197.4 with Email open (contracts 0.330.0, 2026-11-07: the mail site in the network list); 196 with the Node's own item in the navbar (openvibe-shared 4.117.0, 2026-11-06: the Node link and the llms.txt section); 194.9 with the Organization naming every open site in sameAs (SEO-27, 2026-11-03); 192.4 with Tours and Shoes open (contracts 0.265.0, 2026-10-31); 189.9 with Casino open (contracts 0.264.0, 2026-10-31); 189 with the look-boot script inline above the stylesheets on every page (L42, 2026-10-31: +1 KB); 188 with the agent layer's rel=alternate/describedby link tags on every public page (SEO-1/SEO-2, 2026-10-29: +0.2 KB); 187 with Bench open (contracts 0.238.0, 2026-10-28); 186 with Cam open (contracts 0.237.0, 2026-10-28); 184.4 with Fun open (contracts 0.236.0, 2026-10-28); 182.7 with Vision and Exchange open (contracts 0.235.0, 2026-10-28); 179 with Meme open (contracts 0.234.0, 2026-10-28); 174.1 with Domains, Report and Design open (contracts 0.226-0.228, 2026-10-28); 168.1 the hero's orbit and rich cards for live streams, recordings and screenshots (2026-10-28: the owner asked for animated visuals and YouTube-style cards); 152.4 openvibe-shared 4.15 footer: the compact footer opens into the whole one, and the pulse line; 147.9 with the home's FAQ (six questions and their FAQPage JSON-LD), the numbers panel and the service map's group headings (2026-10-22); 141.2 with Tips and VIP open (contracts 0.200.0, 37 sites; the Opening next section is gone); 134 with Play (contracts 0.172.1); 128.3 with Events, AI and Search added (31 sites, contracts 0.135.0); 122.3 (shared 2.21.0: a real glyph for every product card, where ten drew the 'V'); was 110.6 with 33 live sites (contracts 0.119.0). The home page lists every site, so it grows with the network
     htmlBrotliKB: 47.5, // 2026-12-19, the hero showcase (46.8 measured); was 40.5
     // 40.5 openvibe-shared v4.228.0 (2026-11-12: measured 40.1, raised by pin-bump from 39.5); 39.5: measured 39.3 KB brotli with openvibe-shared 4.190.0 (2026-11-10: the site name's dropdown, the footer's online strip, the balances pill); 39: measured 38.6 KB brotli with the shared page head's kit CSS on the home (openvibe-shared 4.163.0 + page head 1369721), 2026-11-09; 38.1 with openvibe-contracts 0.348.0 (2026-11-08: Studio joins the menu; Studio and Locker get menu lines); 37.9 with openvibe-shared 4.129.0 (2026-11-07: the one menu (the burger opens the OpenVibe menu)); 37.8 with openvibe-shared 4.129.0 (2026-11-07: the one menu (the burger opens the OpenVibe menu)); 36.1 with the Node's own item in the navbar (openvibe-shared 4.117.0, 2026-11-06); 35.5 with Tours and Shoes open (2026-10-31); 35.1 with the look-boot script inline above the stylesheets on every page (L42, 2026-10-31: +0.6 KB); 34.2 with the lower half as one block of chips on phones (2026-10-30); 33.1 with Games granted its Bench match capabilities (BENCH-7, 2026-10-29: the home lists what each service may do); 32.0 with Fun, Vision and Exchange open (contracts 0.236.0, 2026-10-28); 31.2 with Domains, Report and Design open (2026-10-28); 30.1 with the Organization saying who OpenVibe is (description, other names, what it is not, 15 sites; 2026-10-28); 28.5 with the FAQ, numbers and groups (2026-10-22); 26.1 with Play; 25.1 (31 sites, contracts 0.135.0); 24.1 (shared 2.21.0, the same glyphs); 20.5 (contracts 0.116.0)
     jsFiles: 8,           // 7 with boost.js, was 6 (2026-10-13, plan T11 step 3: one more script on every boosted page; it loads route-transition.js on the first move only)
@@ -26,7 +24,6 @@ const BUDGETS = {
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
 (async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-net-budget-'));
     // Node's fetch pools keep-alive sockets; the server closes an idle one after its default 5 s keepAliveTimeout, and a
     // slow asset walk under load can hit that window and fail with a transient connection error. This test measures
     // sizes, not connection reuse, so retry those.
@@ -53,36 +50,16 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
     });
     const catalogPort = await freePort();
     await new Promise((resolve) => catalogStub.listen(catalogPort, '127.0.0.1', resolve));
-    let child, exitInfo = null;
+    let srv;
+    let primary = null;
     try {
-        // The server is a child on an ephemeral port: a fresh PGlite migrates and seeds before it answers, which with
-        // test files in parallel is slower than the 60 s once allowed, and the port freePort() picked can be claimed in
-        // the gap before the child binds. Boot again on a new port if the child dies before it answers.
-        let base, stderr = '';
-        for (let attempt = 0; ; attempt++) {
-            const port = await freePort();
-            exitInfo = null;
-            stderr = '';
-            child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
-                // Dead sibling URLs (helpers/boot-server.js): boot retries to unreachable services only
-                // slow the startup poll; this test measures page sizes, not boot retries.
-                env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, `pglite-${attempt}`), NODE_ENV: 'test', OV_NETWORK_INTERNAL_URL: 'http://127.0.0.1:9', OV_LIVE_INTERNAL_URL: 'http://127.0.0.1:9', OV_TOOLS_INTERNAL_URL: `http://127.0.0.1:${catalogPort}`, OV_GAMES_INTERNAL_URL: 'http://127.0.0.1:9', OV_MEDIA_INTERNAL_URL: 'http://127.0.0.1:9', OV_CHAT_INTERNAL_URL: 'http://127.0.0.1:9', OV_AI_INTERNAL_URL: 'http://127.0.0.1:9', OV_MAIL_INTERNAL_URL: 'http://127.0.0.1:9' },
-                stdio: ['ignore', 'ignore', 'pipe'],
-            });
-            child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
-            child.once('exit', (code, signal) => { exitInfo = { code, signal, stderr }; });
-            base = `http://127.0.0.1:${port}`;
-            let up = false;
-            const startupDeadline = Date.now() + 150000;   // a fresh PGlite database takes well over 10 s to migrate and seed
-            while (!up && !exitInfo && Date.now() < startupDeadline) {
-                up = await fetch(`${base}/api/health`).then((r) => r.ok).catch(() => false);
-                if (!up) await new Promise((r) => setTimeout(r, 100));
-            }
-            if (up) break;
-            child.kill();
-            if (exitInfo && attempt < 2) continue;   // the port was taken, or another early boot failure: try a fresh one
-            assert.ok(up, `the server did not start:\n${(exitInfo && exitInfo.stderr) || stderr}`);
-        }
+        // bootServer({child:true}): a real child server on the schema-only template (helpers/boot-server.js),
+        // seeded fresh with this test's env -- the same fresh-database boot as the old hand spawn, minus
+        // paying full PGlite migrations here every run. Dead sibling URLs come from bootServer's base env
+        // (helpers/boot-server.js), as before, so boot spends no time retrying unreachable services;
+        // only Tools points at the local catalog stub.
+        srv = await bootServer({ child: true, timeoutMs: 150000, env: { OV_TOOLS_INTERNAL_URL: `http://127.0.0.1:${catalogPort}` } });
+        const base = srv.base;
         // /api/health can succeed before the boot-time catalog refresh lands:
         // poll for the fixture marker (bounded) before measuring.
         let homeHtml = '';
@@ -98,9 +75,24 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
         assert.deepStrictEqual(over, [], format(m, over));
         console.log(format(m));
         console.log('perf budget: all checks passed');
-    } finally {
-        catalogStub.close();
-        if (child) child.kill();
-        fs.rmSync(dir, { recursive: true, force: true });
+    } catch (e) { primary = e; }
+    // Teardown: stop the server first, then remove its own dir (its PGlite) -- every step
+    // attempted, no failure hidden. A cleanup failure is reported alongside the primary
+    // error, or thrown itself when the checks passed.
+    const cleanupErrors = [];
+    try { catalogStub.close(); } catch (e) { cleanupErrors.push(e); }
+    if (srv) {
+        let stopped = false;
+        try { await srv.stop(); stopped = true; } catch (e) { cleanupErrors.push(e); }
+        // Remove the server dir only after the process has stopped (stop() already removes
+        // it on success; this covers a stop implementation that leaves it, and stays
+        // hands-off when the process may still be alive).
+        if (stopped) { try { fs.rmSync(srv.dir, { recursive: true, force: true }); } catch (e) { cleanupErrors.push(e); } }
     }
+    if (primary) {
+        for (const e of cleanupErrors) console.error('perf-budget: cleanup failed:', e);
+        throw primary;
+    }
+    if (cleanupErrors.length === 1) throw cleanupErrors[0];
+    if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'perf-budget: cleanup failed');
 })().catch((err) => { console.error(err); process.exitCode = 1; });

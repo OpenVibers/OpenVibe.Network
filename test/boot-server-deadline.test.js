@@ -12,7 +12,7 @@ const template = '/virtual/tmp/ov-net-child-template-' + 'a'.repeat(16);
 const childDir = '/virtual/tmp/owned-child';
 const dbDir = childDir + '/pglite';
 
-function harness({ warm = false, foreign = false, buildDelay = 0, plans = [] } = {}) {
+function harness({ warm = false, foreign = false, releaseAt, buildDelay = 0, plans = [] } = {}) {
     let now = 0, nextId = 0, nonce = 0;
     const jobs = new Map();
     const events = [];
@@ -27,6 +27,7 @@ function harness({ warm = false, foreign = false, buildDelay = 0, plans = [] } =
         return id;
     }
     const sleep = ms => new Promise(resolve => later(resolve, ms));
+    if (foreign && releaseAt !== undefined) later(() => paths.delete(template + '.lock'), releaseAt);
     const record = (kind, detail) => events.push({ kind, detail, at: now });
     const fs = {
         existsSync: p => paths.has(p),
@@ -50,12 +51,16 @@ function harness({ warm = false, foreign = false, buildDelay = 0, plans = [] } =
             }
         },
     };
-    const net = { createServer: () => ({
-        once() {},
-        listen(_port, _host, done) { done(); },
-        address: () => ({ port: 9000 }),
-        close(done) { done(); },
-    }) };
+    let nextPort = 9000;
+    const net = { createServer: () => {
+        const port = nextPort++;
+        return {
+            once() {},
+            listen(_port, _host, done) { done(); },
+            address: () => ({ port }),
+            close(done) { done(); },
+        };
+    } };
     const crypto = {
         createHash: () => ({ update() { return this; }, digest: () => 'a'.repeat(64) }),
         randomBytes: n => Buffer.from(String(++nonce).padStart(n, '0')),
@@ -65,6 +70,11 @@ function harness({ warm = false, foreign = false, buildDelay = 0, plans = [] } =
         const child = new EventEmitter();
         const started = now;
         child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        later(() => child.emit('message', { type: 'network-test-listening', port: Number(env.PORT) }), 0);
+        if (plan.exitAfter !== undefined) later(() => {
+            child.emit('exit', 1, null);
+            later(() => { record('close', 'exit'); child.emit('close', 1, null); }, plan.closeDelay || 0);
+        }, plan.exitAfter);
         child.kill = signal => {
             record('signal', signal);
             if (plan.closeDelay !== Infinity) later(() => {
@@ -82,7 +92,6 @@ function harness({ warm = false, foreign = false, buildDelay = 0, plans = [] } =
         fs, net, path,
         os: { tmpdir: () => '/virtual/tmp' },
         crypto,
-        'node:perf_hooks': { performance: { now: () => now } },
         child_process: { spawn },
         '../security-crawl': { routeDumpEnv: () => ({ NODE_OPTIONS: '--require /virtual/unused.cjs' }) },
         'openvibe-sdk/db': { createDb: () => ({
@@ -97,7 +106,7 @@ function harness({ warm = false, foreign = false, buildDelay = 0, plans = [] } =
             assert.ok(Object.hasOwn(modules, key), 'only ordinary stub modules may be reached: ' + key);
             return modules[key];
         },
-        Date: { now: () => now },
+        Date: { now: () => now }, performance: { now: () => now },
         Buffer, setTimeout: later, clearTimeout: id => jobs.delete(id),
         process: { env: {}, execPath: '/virtual/node', pid: 45, kill(pid, signal) { assert.equal(pid, 999); assert.equal(signal, 0); } },
         AbortSignal: { timeout: ms => ms },
@@ -123,47 +132,62 @@ function harness({ warm = false, foreign = false, buildDelay = 0, plans = [] } =
         }
         throw new Error('too many virtual ticks');
     }
-    return { boot: opts => module.exports.bootServer({ child: true, ...opts }), drive, events, children, paths, now: () => now };
+    return { boot: opts => module.exports.bootServer({ child: true, ...opts }), drive, sleep, events, children, paths, now: () => now };
 }
 
 (async () => {
     {
-        const h = harness({ buildDelay: 14000, plans: [{ readyAfter: 9000 }] });
-        await h.drive(h.boot({ timeoutMs: 10000 }));
-        assert.deepEqual(h.children.map(c => c.started), [10000], 'slow template build must not spend the fresh readiness window');
-        assert.equal(h.now(), 19000, 'fresh attempt retains its full timeout');
+        const h = harness({ buildDelay: 14000 });
+        await assert.rejects(h.drive(h.boot({ timeoutMs: 10000 })), { code: 'OV_TEST_BOOT_TIMEOUT' });
+        assert.equal(h.children.length, 0, 'template preparation cannot grant a new startup budget');
+        assert.equal(h.now(), 10000);
+        await h.drive(h.sleep(4000));
         assert.ok(h.events.some(e => e.kind === 'build-close' && e.at === 14000), 'late schema builder closes its own DB');
         assert.ok(!h.events.some(e => e.kind === 'publish'), 'late template is not published');
         assert.ok(!h.paths.has(template + '.lock'), 'the elected builder releases only its own lock');
         assert.ok(![...h.paths.keys()].some(p => p.includes('.build.')), 'late builder removes only its private temporary files');
     }
     {
-        const h = harness({ foreign: true, plans: [{ readyAfter: 100 }] });
-        await h.drive(h.boot({ timeoutMs: 200 }));
-        assert.deepEqual(h.children.map(c => c.started), [200], 'live foreign builder cannot run down the fresh window');
+        const h = harness({ foreign: true });
+        await assert.rejects(h.drive(h.boot({ timeoutMs: 200 })), { code: 'OV_TEST_BOOT_TIMEOUT' });
+        assert.equal(h.children.length, 0, 'contention shares the same startup deadline');
+        assert.equal(h.now(), 200);
         assert.equal(h.paths.get(template + '.lock'), '999:1:owner', 'another builder keeps its lock');
         assert.ok(!h.events.some(e => e.kind === 'build'), 'no isolated template work after expiry');
+    }
+    {
+        const h = harness({ foreign: true, releaseAt: 150, plans: [{ readyAfter: 100 }] });
+        await h.drive(h.boot({ timeoutMs: 1500 }));
+        assert.deepEqual(h.children.map(c => c.started), [200], 'release wakes a waiter before the election window expires');
+        assert.ok(h.events.some(e => e.kind === 'publish'), 'the next elected builder publishes its closed snapshot');
     }
     {
         const h = harness({ warm: true, plans: [
             { closeDelay: 750, onProbe: async (now, start, signal, sleep) => {
                 if (now - start < 4500) return { ok: false };
-                await sleep(signal); // successful response arrives exactly at the cancelled readiness deadline
+                await sleep(signal);
                 return { ok: true };
             } },
-            { readyAfter: 500 },
         ] });
-        await h.drive(h.boot({ timeoutMs: 5000 }));
-        assert.deepEqual(h.children.map(c => c.started), [0, 5750], 'a deadline-edge health result is not accepted and cleanup gates retry');
+        await assert.rejects(h.drive(h.boot({ timeoutMs: 5000 })), { code: 'OV_TEST_BOOT_TIMEOUT' });
+        assert.deepEqual(h.children.map(c => c.started), [0], 'deadline-edge success is not accepted and no later attempt begins');
         const trace = h.events.map(e => e.kind + ':' + e.detail);
-        assert.ok(trace.indexOf('close:SIGKILL') < trace.indexOf('remove:' + dbDir), 'do not delete the cached DB before the child really closes');
-        assert.equal(h.now(), 6250);
+        assert.ok(trace.indexOf('close:SIGKILL') < trace.indexOf('remove:' + childDir), 'do not delete owned scratch before the child really closes');
+        assert.equal(h.now(), 5750);
     }
     {
-        const h = harness({ warm: true, plans: [{ closeDelay: 2900 }, { closeDelay: 2900 }] });
-        await assert.rejects(h.drive(h.boot({ timeoutMs: 200 })), /server did not answer/);
-        assert.deepEqual(h.children.map(c => c.started), [0, 3100], 'a failed cached child plus close fence still leaves one readiness attempt');
-        assert.equal(h.now(), 6200, 'both readiness windows and both close fences fit the combined bound');
+        const h = harness({ warm: true, plans: [{ exitAfter: 1000, closeDelay: 700 }, { readyAfter: 500 }] });
+        await h.drive(h.boot({ timeoutMs: 5000 }));
+        assert.deepEqual(h.children.map(c => c.started), [0, 1700], 'an early failed child closes before the one allowed retry');
+        const trace = h.events.map(e => e.kind + ':' + e.detail);
+        assert.ok(trace.indexOf('close:exit') < trace.indexOf('remove:' + dbDir), 'only then is the old cached DB cleared');
+        assert.equal(h.now(), 2200);
+    }
+    {
+        const h = harness({ warm: true, plans: [{ exitAfter: 0, closeDelay: 50 }, { closeDelay: 2900 }] });
+        await assert.rejects(h.drive(h.boot({ timeoutMs: 200 })), { code: 'OV_TEST_BOOT_TIMEOUT' });
+        assert.deepEqual(h.children.map(c => c.started), [0, 100]);
+        assert.equal(h.now(), 3100, 'both attempts share 200 ms of startup, plus the final close fence');
     }
     {
         const h = harness({ warm: true, plans: [{ closeDelay: Infinity }] });
@@ -178,5 +202,5 @@ function harness({ warm = false, foreign = false, buildDelay = 0, plans = [] } =
         assert.deepEqual(h.children, [{ plan: { readyAfter: 100 }, started: 0, data: '/caller/db' }]);
         assert.ok(h.events.every(e => !['copy', 'remove', 'build'].includes(e.kind)), 'caller-owned data is only passed through');
     }
-    console.log('boot-server-deadline: template contention, failure cleanup, freshness and isolated retry passed');
+    console.log('boot-server-deadline: template contention and re-election, failure cleanup, one deadline and isolated retry passed');
 })().catch(err => { console.error(err); process.exitCode = 1; });

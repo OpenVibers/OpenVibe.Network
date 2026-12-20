@@ -145,7 +145,10 @@ const faceOf = (page, name) => page.evaluate(`(() => { const item = [...document
         const p2 = await h.openPage(browser, ctx, { width: 800, height: 600 });
 
         // ── Default chooser: nothing loopback, no breakout, no unapproved host ──
-        await p.goto(`${net}/login`, { maxMs: 8000 });
+        // Short goto settles throughout (vs the harness 600ms/300ms defaults): every goto below is
+        // followed by h.eventually(...) on the exact condition asserted, so settling longer here
+        // only adds dead time. The held-response races poll server-side counters (anaSeen), not the settle.
+        await p.goto(`${net}/login`, { quietMs: 200, minMs: 100, maxMs: 8000 });
         await h.eventually(async () => assert.strictEqual(await p.evaluate("document.querySelectorAll('.account-item').length"), 8, 'eight saved accounts drawn'));
         await h.eventually(async () => {
             const saved = await accountsOn(p);
@@ -163,14 +166,14 @@ const faceOf = (page, name) => page.evaluate(`(() => { const item = [...document
         assert.strictEqual(await p.evaluate("[...document.querySelectorAll('[onerror]')].length"), 0, 'no onerror attribute anywhere in the chooser');
 
         // ── Test configuration only: the flag page may show the loopback photo ──
-        await p.goto(`${net}/login-flag`, { maxMs: 8000 });
+        await p.goto(`${net}/login-flag`, { quietMs: 200, minMs: 100, maxMs: 8000 });
         await h.eventually(async () => {
             const face = await faceOf(p, 'Ana');
             assert.strictEqual(face && face.src, `http://127.0.0.1:${port}/ana.png`, 'test-configured loopback host loads in the chooser');
         });
 
         // ── Hub photo change: no cross-origin write; the chooser pulls server truth ──
-        await p2.goto(`${my}/profile-test`, { maxMs: 8000 });
+        await p2.goto(`${my}/profile-test`, { quietMs: 200, minMs: 100, maxMs: 8000 });
         await h.eventually(async () => assert.ok(await p2.evaluate("typeof document.getElementById('avatar-save').click === 'function'"), 'profile avatar controls are live'));
         await p2.evaluate("document.getElementById('avatar-source').value = 'https://cdn.example.test/picked.png'; document.getElementById('avatar-save').click(); 1");
         await h.eventually(async () => {
@@ -180,7 +183,7 @@ const faceOf = (page, name) => page.evaluate(`(() => { const item = [...document
         });
         const netAfterPut = await accountsOn(p);
         assert.strictEqual(netAfterPut.find((a) => a.id === 7).avatar_url, `http://127.0.0.1:${port}/ana.png`, 'the hub write did not reach chooser storage across sites');
-        await p.goto(`${net}/login-flag`, { maxMs: 8000 });
+        await p.goto(`${net}/login-flag`, { quietMs: 200, minMs: 100, maxMs: 8000 });
         await h.eventually(async () => {
             const saved = await accountsOn(p);
             assert.strictEqual(saved.find((a) => a.id === 7).avatar_url, `http://127.0.0.1:${port}/ana2.png`, 'chooser refresh pulls the replaced photo from the server');
@@ -194,7 +197,7 @@ const faceOf = (page, name) => page.evaluate(`(() => { const item = [...document
             const mine = await accountsOn(p2);
             assert.strictEqual(mine.find((a) => a.id === 7).avatar_url, null, 'hub removal clears its own storage');
         });
-        await p.goto(`${net}/login-flag`, { maxMs: 8000 });
+        await p.goto(`${net}/login-flag`, { quietMs: 200, minMs: 100, maxMs: 8000 });
         await h.eventually(async () => {
             const saved = await accountsOn(p);
             assert.strictEqual(saved.find((a) => a.id === 7).avatar_url, null, 'chooser refresh clears the removed photo');
@@ -206,7 +209,7 @@ const faceOf = (page, name) => page.evaluate(`(() => { const item = [...document
         // ── Late answers patch only a still-present account with the same token ──
         holdAna = true;
         const seenBefore = anaSeen;
-        await p.goto(`${net}/login-flag`, { maxMs: 8000 });
+        await p.goto(`${net}/login-flag`, { quietMs: 200, minMs: 100, maxMs: 8000 });
         await h.eventually(async () => assert.ok(anaSeen > seenBefore, 'ana refresh in flight'));
         await p.evaluate("localStorage.setItem('openvibe_accounts', JSON.stringify(JSON.parse(localStorage.getItem('openvibe_accounts') || '[]').filter((a) => String(a.id) !== '7'))); 1");
         releaseAna();
@@ -217,7 +220,7 @@ const faceOf = (page, name) => page.evaluate(`(() => { const item = [...document
         });
         holdAna = true;
         const seenBefore2 = anaSeen;
-        await p.goto(`${net}/login-flag`, { maxMs: 8000 });
+        await p.goto(`${net}/login-flag`, { quietMs: 200, minMs: 100, maxMs: 8000 });
         await h.eventually(async () => assert.ok(anaSeen > seenBefore2, 'ana refresh in flight again'));
         await p.evaluate("const all = JSON.parse(localStorage.getItem('openvibe_accounts') || '[]'); const e = all.find((a) => String(a.id) === '7'); e.token = 't1-rotated'; localStorage.setItem('openvibe_accounts', JSON.stringify(all)); 1");
         releaseAna();

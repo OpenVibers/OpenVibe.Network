@@ -21,7 +21,7 @@ const egress = require('../server/link/egress');
     await assert.rejects(egress.cloudMachine({ list: async () => ({ machines: [{ id: machineId, node_id: foreign.id }] }) }, own), { code: 'egress.node_unavailable' });
     const now = Date.now();
     const defaults = await egress.settings(db, owner);
-    assert.deepEqual(defaults, { egress_via_link: true, offline_choice: 'openvibe', monthly_bytes: 20_000_000_000, excluded_sites: [] });
+    assert.deepEqual(defaults, { egress_via_link: true, offline_choice: 'openvibe', monthly_bytes: 20_000_000_000, excluded_sites: [], site_routes: [] });
     assert.equal((await egress.selectRoute(db, owner, now)).mode, 'direct', 'offline defaults to OpenVibe');
     await db.prepare("INSERT INTO link_egress_settings(owner_subject, offline_choice) VALUES (?, 'wait')").run(owner);
     assert.equal((await egress.selectRoute(db, owner, now)).mode, 'wait');
@@ -59,5 +59,29 @@ const egress = require('../server/link/egress');
     await assert.rejects(egress.open(db, request, now), { code: 'egress.refused' });
     assert.deepEqual(egress.validateSettings({ ...defaults, excluded_sites: ['Example.com', 'example.com'] }).excluded_sites, ['example.com']);
     for (const site of ['*.com', 'https://example.com', '127.0.0.1', 'example.com;DIRECT']) assert.throws(() => egress.validateSettings({ ...defaults, excluded_sites: [site] }));
-    console.log('link egress: default, offline choices, owner mismatch on every open, opt-out, expiry, stop and settings passed');
+    // 12-19 (the owner: sites that should use your own address, or one machine of yours): site rules
+    assert.deepEqual(egress.validateSettings({ ...defaults, site_routes: [{ site: 'MyBank.com', via: 'home' }, { site: 'work.example.com', via: own.id }, { site: 'mybank.com', via: own.id }] }).site_routes,
+        [{ site: 'mybank.com', via: own.id }, { site: 'work.example.com', via: own.id }], 'one rule per site, the last one wins');
+    assert.throws(() => egress.validateSettings({ ...defaults, excluded_sites: ['shop.example'], site_routes: [{ site: 'shop.example', via: 'home' }] }), { code: 'egress.site_in_both' });
+    for (const bad of [{ site: 'x.example', via: 'someone' }, { site: 'x.example', via: 'dev_123' }, { site: '*.example', via: 'home' }, { site: 'x.example' }])
+        assert.throws(() => egress.validateSettings({ ...defaults, site_routes: [bad] }), { code: 'egress.invalid_route' });
+    await db.prepare("UPDATE link_egress_settings SET egress_via_link = false, monthly_bytes = 20, offline_choice = 'openvibe', site_routes = ?::jsonb WHERE owner_subject = ?")
+        .run(JSON.stringify([{ site: 'mybank.com', via: 'home' }, { site: 'work.example.com', via: foreign.id }]), owner);
+    const ruled = await egress.selectRoute(db, owner, now);
+    assert.equal(ruled.mode, 'direct', 'the switch is off: everything else goes direct');
+    assert.deepEqual(ruled.routes.map(r => [r.site, r.mode, r.device || null]), [['mybank.com', 'link', own.id], ['work.example.com', 'direct', null]],
+        'a home rule goes through the online machine even with the switch off; a machine that is not online (or not yours) follows the offline choice');
+    // a route session (another machine for one desk) opens like the desk's own, follows its parent, and refuses a stranger
+    await db.prepare('UPDATE link_egress_sessions SET ended = false, expires_at = ? WHERE session_id = ?').run(now + 60000, session);
+    const routeSession = `ses_${ids.ulid()}`, routeCredential = crypto.randomBytes(32).toString('base64url');
+    await db.prepare('INSERT INTO link_egress_route_sessions(session_id, parent_session, node_id, credential_hash, expires_at) VALUES (?, ?, ?, ?, ?)')
+        .run(routeSession, session, own.id, crypto.createHash('sha256').update(routeCredential).digest('hex'), now + 60000);
+    const routeRequest = { session_id: routeSession, credential: routeCredential, node_id: own.id };
+    assert.equal((await egress.open(db, routeRequest, now)).node_id, own.id, 'a site rule opens while the switch is off');
+    await assert.rejects(egress.open(db, { ...routeRequest, credential: crypto.randomBytes(32).toString('base64url') }, now), { code: 'egress.refused' });
+    await assert.rejects(egress.open(db, { ...routeRequest, node_id: foreign.id }, now), { code: 'egress.refused' });
+    await assert.rejects(egress.open(db, request, now), { code: 'egress.disabled' }, 'the desk session itself still follows the switch');
+    await db.prepare('UPDATE link_egress_sessions SET ended = true WHERE session_id = ?').run(session);
+    await assert.rejects(egress.open(db, routeRequest, now), { code: 'egress.refused' }, 'ending the desk ends its route sessions');
+    console.log('link egress: default, offline choices, owner mismatch on every open, opt-out, expiry, stop, settings and site rules passed');
 })().catch(e => { console.error(e); process.exitCode = 1; });
