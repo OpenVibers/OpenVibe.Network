@@ -11,7 +11,7 @@ const { profileViewRef, renderPage } = require('../server/profile/public');
 const A = 'usr_01JZ0000000000000000000AAA';
 const BAD = 'usr_short';
 const user = (extra = {}) => ({
-    username: 'Ana', display_name: 'Ana', subject_id: A, profile_color: '#3b82f6', created_at: '2026-10-01 10:00:00', ...extra,
+    username: 'Ana', display_name: 'Ana', subject_id: A, profile_color: '#3b82f6', created_at: '2026-10-01 10:00:00', profile_public: 1, ...extra,
 });
 const inv = { total: 0, items: [], showcase: [], badges: [], achievements: { total: 0, games: [] } };
 const metaRef = (html) => {
@@ -27,6 +27,9 @@ assert.strictEqual(profileViewRef({ username: '   ', subject_id: A }), null, 'no
 assert.strictEqual(profileViewRef(null), null, 'no person, no ref');
 assert.strictEqual(profileViewRef(user({ is_test: 1 })), null, 'a QA/test account never counts ordinary public views');
 assert.strictEqual(profileViewRef(user({ profile_public: 0 })), null, 'a privacy-hidden profile exposes no immutable subject in a beacon');
+assert.strictEqual(profileViewRef(user({ profile_public: null })), null, 'NULL profile_public is private, matching pageHandler');
+assert.strictEqual(profileViewRef(user({ profile_public: undefined })), null, 'missing profile_public is private, matching pageHandler');
+assert.deepStrictEqual(profileViewRef(user({ profile_public: 1 })), profileViewRef(user({ profile_public: 1 })), 'only explicitly public (1) profiles carry a view ref');
 assert.strictEqual(profileViewRef(user(), { track: false }), null, 'a DNT/GPC request is untracked');
 
 // A public profile: the meta ref, the shared views client and the open call are all on the page, with no client creator.

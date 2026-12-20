@@ -58,7 +58,7 @@ const rarityRank = (r) => Math.max(0, RARITY.indexOf(r));
  */
 function profileViewRef(u, { track = true } = {}) {
     if (!u || !track || Number(u.is_test)) return null;
-    if (u.profile_public != null && !Number(u.profile_public)) return null;
+    if (Number(u.profile_public) !== 1) return null;
     if (!String(u.username || '').trim()) return null;
     const subject = String(u.subject_id || '');
     if (!SUBJECT_RE.test(subject)) return null;
