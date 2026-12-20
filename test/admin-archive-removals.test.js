@@ -106,11 +106,22 @@ vm.runInContext(read('public/js/admin/moderation.js'), ctx);
     await slowLoad;
     assert.ok(els['archive-requests-content'].innerHTML.includes('latest filter') && !els['archive-requests-content'].innerHTML.includes('old filter'), 'stale filter reply ignored');
 
-    // A cursor response offers Show more and forwards the cursor to the queue endpoint.
-    answer = { status: 'removed', requests: [{ id: 41, ref: 'c41', source: 'chat', reason: 'mine', note: 'later page', status: 'removed', decided_by: '71', decided_at: '2026-12-19 12:00:00' }], next_cursor: '41' };
+    // A cursor response offers Show more and forwards the cursor to the queue endpoint; the next page appends so
+    // earlier cards stay visible.
+    answer = (p) => ({
+        status: 'removed',
+        requests: p.includes('cursor=41')
+            ? [{ id: 42, ref: 'c42', source: 'chat', reason: 'mine', note: 'second page', status: 'removed', decided_by: '71', decided_at: '2026-12-19 12:05:00' }]
+            : [{ id: 41, ref: 'c41', source: 'chat', reason: 'mine', note: 'later page', status: 'removed', decided_by: '71', decided_at: '2026-12-19 12:00:00' }],
+        next_cursor: p.includes('cursor=41') ? null : '41',
+    });
     await ctx.loadArchiveRemovalRequests('removed');
     assert.ok(els['archive-requests-content'].innerHTML.includes('loadMoreArchiveRemovalRequests()'), 'next cursor offers Show more');
-    await ctx.loadArchiveRemovalRequests('removed', { cursor: '41' });
+    assert.ok(els['archive-requests-content'].innerHTML.includes('c41'), 'the first page is rendered');
+    await ctx.loadMoreArchiveRemovalRequests();
     assert.ok(calls.at(-1)[0].includes('cursor=41'), 'Show more forwards the cursor');
+    const afterMore = els['archive-requests-content'].innerHTML;
+    assert.ok(afterMore.includes('c41') && afterMore.includes('c42'), 'Show more appends the next page and keeps the first');
+    assert.ok(!afterMore.includes('loadMoreArchiveRemovalRequests()'), 'no Show more after the last page');
     console.log('admin-archive-removals: the queue reads, links and escapes requests, and removes or declines them');
 })().catch((e) => { console.error(e); process.exit(1); });

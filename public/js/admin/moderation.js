@@ -768,6 +768,7 @@ let archiveRequestStatus = 'open';
 let archiveRequestSeq = 0;
 let archiveRequestCursor = null;
 let archiveRequestNextCursor = null;
+let archiveRequestItems = [];
 
 function _archiveReqWhen(value) {
     const s = String(value || '');
@@ -821,13 +822,16 @@ function _archiveReqRestoreFocus(snapshot, c, bar) {
 
 async function loadArchiveRemovalRequests(status, options = {}) {
     const nextStatus = typeof status === 'string' && status ? status : archiveRequestStatus;
-    if (nextStatus !== archiveRequestStatus || Object.prototype.hasOwnProperty.call(options, 'cursor') || (typeof status === 'string' && status)) {
-        archiveRequestCursor = Object.prototype.hasOwnProperty.call(options, 'cursor') ? options.cursor : null;
+    const sameQueue = nextStatus === archiveRequestStatus;
+    const hasCursor = Object.prototype.hasOwnProperty.call(options, 'cursor');
+    if (nextStatus !== archiveRequestStatus || hasCursor || (typeof status === 'string' && status)) {
+        archiveRequestCursor = hasCursor ? options.cursor : null;
     }
     archiveRequestStatus = nextStatus;
     const seq = ++archiveRequestSeq;
     const wanted = archiveRequestStatus;
     const cursor = archiveRequestCursor;
+    const appending = sameQueue && hasCursor && !!cursor;
     const c = document.getElementById('archive-requests-content');
     const bar = document.getElementById('archive-requests-filter');
     if (!c) return;
@@ -838,7 +842,11 @@ async function loadArchiveRemovalRequests(status, options = {}) {
         const q = `status=${encodeURIComponent(wanted)}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
         const data = await api(`/api/admin/streamer-mod/archive-removal-requests?${q}`);
         if (seq !== archiveRequestSeq) return;
-        const requests = data && Array.isArray(data.requests) ? data.requests : [];
+        const page = data && Array.isArray(data.requests) ? data.requests : [];
+        const current = appending ? archiveRequestItems : [];
+        const seen = new Set(current.map((r) => String(r && r.id)));
+        const requests = appending ? current.concat(page.filter((r) => !seen.has(String(r && r.id)))) : page;
+        archiveRequestItems = requests;
         archiveRequestNextCursor = data && typeof data.next_cursor === 'string' && data.next_cursor ? data.next_cursor : null;
         _archiveReqRenderFilters(bar);
         if (!requests.length) {
