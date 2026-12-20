@@ -15,7 +15,7 @@ const sdk = require('openvibe-sdk/db');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-boot-fallback-test-'));
 const marker = 'test-schema';
-const STUCK_BOOT_MS = 40;
+const UNREADY_BOOT_MS = 40;
 const original = { spawn: childProcess.spawn, createDb: sdk.createDb, fetch: global.fetch, timeout: global.setTimeout, createServer: net.createServer, performance: global.performance };
 const saved = Object.fromEntries(['TMPDIR', 'TEMP', 'TMP', 'OV_TEST_TEMPLATE'].map(key => [key, process.env[key]]));
 Object.assign(process.env, { TMPDIR: tmp, TEMP: tmp, TMP: tmp, OV_TEST_TEMPLATE: '1' });
@@ -105,7 +105,7 @@ childProcess.spawn = (_exe, args, { cwd, env, stdio }) => {
         }, first ? 60 : 1);
         return true;
     };
-    if (first && scenario.mode === 'stuck') scenario.elapsedOffset = STUCK_BOOT_MS;
+    if (first && ['stuck', 'external', 'pg'].includes(scenario.mode)) scenario.elapsedOffset = UNREADY_BOOT_MS;
     return proc;
 };
 global.fetch = async url => {
@@ -120,6 +120,14 @@ function newScenario(mode, ports = [24301, 24302], noTemplate = false) {
     const collision = mode === 'addr-in-use';
     const early = collision || mode === 'spawn-error' || mode === 'budget';
     scenario = { mode, ports, collision, early, noTemplate, boots: [], health: [], spawns: 0, signals: [], firstClosed: false, elapsedOffset: 0 };
+}
+
+// The fake child controls when these cases spend their budget. Host scheduler, filesystem and fake
+// port preparation are not the conditions under test here. Leave real timers and bootServer alone.
+async function withFixtureClock(fn) {
+    global.performance = { now: () => scenario.elapsedOffset };
+    try { return await fn(); }
+    finally { global.performance = original.performance; }
 }
 
 (async () => {
@@ -169,10 +177,8 @@ function newScenario(mode, ports = [24301, 24302], noTemplate = false) {
     await custom.stop();
 
     newScenario('budget');
-    global.performance = { now: () => original.performance.now() + scenario.elapsedOffset };
-    try {
-        await assert.rejects(bootServer({ child: true, timeoutMs: 1000 }), /did not answer within 1000 ms/);
-    } finally { global.performance = original.performance; }
+    await withFixtureClock(() =>
+        assert.rejects(bootServer({ child: true, timeoutMs: 1000 }), /did not answer within 1000 ms/));
     assert.equal(scenario.spawns, 2, 'no third attempt, and the second did not get a fresh budget');
     assert.equal(scenario.health.length, 1, 'a late 200 after the child binds is still too late');
     assert.equal(fs.existsSync(scenario.cwd), false, 'terminal failure cleans the shared scratch');
@@ -184,7 +190,7 @@ function newScenario(mode, ports = [24301, 24302], noTemplate = false) {
     global.performance = { now: () => scenario.elapsedOffset };
     global.setTimeout = (fn, ms, ...args) => original.timeout(fn, ms === 3000 ? 20 : ms, ...args);
     try {
-        await assert.rejects(bootServer({ child: true, timeoutMs: STUCK_BOOT_MS }), e => e.code === 'OV_TEST_CHILD_NOT_CLOSED');
+        await assert.rejects(bootServer({ child: true, timeoutMs: UNREADY_BOOT_MS }), e => e.code === 'OV_TEST_CHILD_NOT_CLOSED');
     } finally {
         global.performance = original.performance;
         global.setTimeout = original.timeout;
@@ -198,14 +204,16 @@ function newScenario(mode, ports = [24301, 24302], noTemplate = false) {
     scenario.external = path.join(tmp, 'caller-owned-db');
     fs.mkdirSync(scenario.external);
     fs.writeFileSync(path.join(scenario.external, 'keep'), 'caller owns this');
-    await assert.rejects(bootServer({ child: true, env: { PGLITE_DIR: scenario.external }, timeoutMs: 40 }), /did not answer/);
+    await withFixtureClock(() => assert.rejects(
+        bootServer({ child: true, env: { PGLITE_DIR: scenario.external }, timeoutMs: UNREADY_BOOT_MS }), /did not answer/));
     assert.equal(scenario.spawns, 1, 'caller-owned database does not use the template or retry');
     assert.equal(fs.readFileSync(path.join(scenario.external, 'keep'), 'utf8'), 'caller owns this');
     assert.equal(fs.existsSync(scenario.cwd), false);
 
     newScenario('pg');
     scenario.external = 'postgresql://127.0.0.1:9/fixture'; // synthetic spawn: no database connection
-    await assert.rejects(bootServer({ child: true, env: { DATABASE_URL: scenario.external }, timeoutMs: 40 }), /did not answer/);
+    await withFixtureClock(() => assert.rejects(
+        bootServer({ child: true, env: { DATABASE_URL: scenario.external }, timeoutMs: UNREADY_BOOT_MS }), /did not answer/));
     assert.equal(scenario.spawns, 1, 'external PostgreSQL never enters the template fallback');
     assert.equal(fs.existsSync(scenario.cwd), false);
     const cold = path.join(tmp, 'cold');
