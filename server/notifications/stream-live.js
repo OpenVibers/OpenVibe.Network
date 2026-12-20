@@ -39,25 +39,85 @@ async function setting(db, key) {
     try { const r = await db.prepare('SELECT value FROM settings WHERE key = ?').get(key); return r ? r.value : null; } catch { return null; }
 }
 
+/** The proof a started event carries for a resumed part: an explicit broadcast chain id or predecessor stream id. */
+function proofOf(payload) {
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const num = (v) => {
+        const s = typeof v === 'number' ? String(v) : (typeof v === 'string' ? v.trim() : '');
+        if (!/^\d{1,16}$/.test(s)) return null;
+        const n = Number(s);
+        return Number.isSafeInteger(n) && n > 0 ? String(n) : null;
+    };
+    return {
+        broadcastId: num(p.broadcast_id != null ? p.broadcast_id : p.broadcastId),
+        resumedFrom: num(p.resumed_from != null ? p.resumed_from : (p.resumedFrom != null ? p.resumedFrom : p.previous_stream_id)),
+        explicit: p.resumed === true || p.repeat === true || p.resume === true,
+    };
+}
+
+async function endedStream(db, streamId) {
+    if (streamId == null) return null;
+    try {
+        return (await db.prepare('SELECT stream_id, name, ended_at, duration_seconds FROM stream_live_ends WHERE stream_id = ?').get(String(streamId))) || null;
+    } catch { return null; }
+}
+
+/** Remember a stream's end even when no notice exists yet, so out-of-order Starts cannot revive it or replace a replay. */
+async function noteStreamEnded(db, { streamId, streamerKey, name, endedAt, durationSeconds }) {
+    if (streamId == null) return false;
+    const id = String(streamId);
+    const key = String(streamerKey == null ? '' : streamerKey).toLowerCase();
+    const dur = Number.isFinite(Number(durationSeconds)) && Number(durationSeconds) > 0 ? Math.round(Number(durationSeconds)) : null;
+    await db.prepare(`INSERT INTO stream_live_ends (stream_id, streamer_key, name, ended_at, duration_seconds)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(stream_id) DO UPDATE SET
+            name = COALESCE(excluded.name, stream_live_ends.name),
+            ended_at = COALESCE(excluded.ended_at, stream_live_ends.ended_at),
+            duration_seconds = COALESCE(excluded.duration_seconds, stream_live_ends.duration_seconds)`)
+        .run(id, key, name || null, endedAt || null, dur);
+    return true;
+}
+
 /**
- * Claim the announcement for a streamer, or say why not. `force` (admin/manual) bypasses the
- * cooldown, never the daily cap. Returns { ok: true } or { skipped: true, reason, ... }.
+ * Claim the announcement for a streamer, or say why not. A resumed part is recognised only with proof:
+ * an explicit broadcast id/resume marker matching the last announcement's broadcast, a predecessor id, or a
+ * start arriving while the predecessor has no recorded End. Proven continuations are returned as
+ * `{ skipped: true, reason: 'resume', ... }` before the daily cap so they can refresh notices without a new alert.
+ * `force` (admin/manual) bypasses the cooldown, never the daily cap. Returns { ok: true } or { skipped: true, reason, ... }.
  */
-async function claimAnnouncement(db, { streamerKey, streamId, force = false, now = Date.now() }) {
+async function claimAnnouncement(db, { streamerKey, streamId, broadcastId = null, proof = null, force = false, now = Date.now() }) {
     try { ensureAnnouncements(db); } catch { /* exists */ }
     const key = String(streamerKey).toLowerCase();
     const cooldownMin = Math.max(1, parseInt(await setting(db, 'stream_live_cooldown_min'), 10) || 60);
     const dailyCap = Math.max(1, parseInt(await setting(db, 'stream_live_daily_cap'), 10) || 8);
-    const last = await db.prepare('SELECT id, sent_at, stream_id FROM stream_live_announcements WHERE streamer_key = ? ORDER BY sent_at DESC, id DESC LIMIT 1').get(key);
+    const last = await db.prepare('SELECT id, sent_at, stream_id, broadcast_id FROM stream_live_announcements WHERE streamer_key = ? ORDER BY sent_at DESC, id DESC LIMIT 1').get(key);
+    const lastStream = last && last.stream_id != null ? String(last.stream_id) : null;
+    const lastBroadcast = last ? String(last.broadcast_id || last.stream_id || '') : null;
+    const newStream = streamId != null ? String(streamId) : null;
+    const p = proof || {};
+    if (last && newStream && newStream !== lastStream) {
+        let continuation = false;
+        const eventBroadcast = broadcastId ? String(broadcastId) : (p.broadcastId ? String(p.broadcastId) : null);
+        const resumedFrom = p.resumedFrom ? String(p.resumedFrom) : null;
+        if (eventBroadcast) continuation = !!lastBroadcast && eventBroadcast === lastBroadcast;
+        else if (resumedFrom) continuation = resumedFrom === lastStream || (!!lastBroadcast && resumedFrom === lastBroadcast);
+        else if (p.explicit === true) continuation = true;
+        else if (lastStream) continuation = !(await endedStream(db, lastStream));
+        if (continuation) {
+            return { skipped: true, reason: 'resume', last_id: last.id, last_stream_id: lastStream, last_broadcast_id: lastBroadcast,
+                stream_id: newStream, ended: await endedStream(db, newStream) };
+        }
+    }
     const today = (await db.prepare("SELECT COUNT(*) AS c FROM stream_live_announcements WHERE streamer_key = ? AND sent_at > datetime('now','-1 day')").get(key))?.c || 0;
     const lastMs = last ? new Date(String(last.sent_at).replace(' ', 'T') + 'Z').getTime() : 0;
     const sinceMin = last ? (now - lastMs) / 60000 : Infinity;
     if (today >= dailyCap) return { skipped: true, reason: 'daily-cap', announced_today: today, cap: dailyCap };
     if (!force && sinceMin < cooldownMin) {
         return { skipped: true, reason: 'cooldown', next_allowed_at: new Date(lastMs + cooldownMin * 60000).toISOString(),
-            last_id: last ? last.id : null, last_stream_id: last && last.stream_id != null ? String(last.stream_id) : null };
+            last_id: last ? last.id : null, last_stream_id: lastStream, last_broadcast_id: lastBroadcast };
     }
-    await db.prepare('INSERT INTO stream_live_announcements (streamer_key, stream_id) VALUES (?, ?)').run(key, streamId != null ? String(streamId) : null);
+    const storedBroadcast = broadcastId ? String(broadcastId) : (p.broadcastId ? String(p.broadcastId) : (newStream || null));
+    await db.prepare('INSERT INTO stream_live_announcements (streamer_key, stream_id, broadcast_id) VALUES (?, ?, ?)').run(key, newStream, storedBroadcast);
     await db.prepare("DELETE FROM stream_live_announcements WHERE sent_at < datetime('now','-7 days')").run();
     return { ok: true };
 }
@@ -126,7 +186,7 @@ function endedNotice(row, { name, streamId, endedAt, durationSeconds }) {
         rich_content: JSON.stringify({
             ...rich,
             ...(length ? { chips: [length] } : {}),
-            context: { ...context, ended_at: endedAt || null, duration_seconds: durationSeconds > 0 ? Math.round(durationSeconds) : null, replay: true },
+            context: { ...context, stream_id: streamId, ended_at: endedAt || null, duration_seconds: durationSeconds > 0 ? Math.round(durationSeconds) : null, replay: true },
         }),
     };
 }
@@ -169,4 +229,4 @@ async function noteAnnouncementStream(db, id, streamId) {
     return true;
 }
 
-module.exports = { ensureAnnouncements, claimAnnouncement, allLiveSubscribers, streamLiveNotification, channelUrl, canonicalChannelUrl, replayUrl, durationText, endedNotice, resumedNotice, noteAnnouncementStream };
+module.exports = { ensureAnnouncements, proofOf, claimAnnouncement, endedStream, noteStreamEnded, allLiveSubscribers, streamLiveNotification, channelUrl, canonicalChannelUrl, replayUrl, durationText, endedNotice, resumedNotice, noteAnnouncementStream };
