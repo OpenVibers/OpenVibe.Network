@@ -53,17 +53,20 @@ function checkNameLength(name, what) {
     }
 }
 
-/** Zone-file TXT presentation: character-strings of at most 255 octets each, space-separated. */
+/** Zone-file TXT presentation: character-strings of at most 255 octets each, space-separated.
+ *  Accumulation is by codepoint byte length — a multibyte path (or any non-ASCII text) can pass
+ *  255 octets in far fewer than 255 characters, and a segment must never split a UTF-8 sequence. */
 function txtSegments(text) {
     const chunks = [];
-    let rest = String(text);
-    while (Buffer.byteLength(rest, 'utf8') > 255) {
-        let cut = 255;
-        while (cut > 0 && (rest.charCodeAt(cut) & 0xc0) === 0x80) cut--; // never split a UTF-8 sequence (names here are ASCII; be exact anyway)
-        chunks.push(rest.slice(0, cut));
-        rest = rest.slice(cut);
+    let cur = '';
+    let bytes = 0;
+    for (const ch of String(text)) {
+        const b = Buffer.byteLength(ch, 'utf8');
+        if (bytes + b > 255) { chunks.push(cur); cur = ''; bytes = 0; }
+        cur += ch;
+        bytes += b;
     }
-    chunks.push(rest);
+    chunks.push(cur);
     return chunks.map((c) => `"${c}"`).join(' ');
 }
 

@@ -12,8 +12,11 @@ For one zone, `dnsAidRecords(zone, endpoints)` renders, and `zoneText(zone, endp
 
 - The registry pointer, first: `_agents.<zone>` SVCB `0 _index._agents.<zone>.` — a parent query
   at `_agents.<zone>` returns only this pointer, never the leaves (child records are not answers
-  to a parent query). The pointer names where the index lives; clients read that index by TXT
-  (step 1 of Verify), not by following the alias as SVCB — the target holds TXT, not SVCB.
+  to a parent query). The pointer names where the index lives, and the index is read there by
+  TXT: the target holds TXT only, so an SVCB query at `_index._agents.<zone>` returns nothing —
+  the TXT index cannot answer the DNS-AID SVCB lookup, and clients must not follow the alias as
+  SVCB. Discovery is: SVCB at the parent, then TXT at the pointed-to name, then SVCB (+TXT) at
+  each leaf the index names.
 - One SVCB leaf per endpoint, sorted by `<name>._<service>`: `<name>._<service>._agents.<zone>`
   at priority 1, target FQDN, `alpn="…"` (exactly as declared — case and `http/1.1` preserved),
   `port=` always rendered (443 unless the endpoint really runs elsewhere), `mandatory=alpn,port`.
@@ -24,10 +27,16 @@ For one zone, `dnsAidRecords(zone, endpoints)` renders, and `zoneText(zone, endp
   owner (without the zone suffix), split into ≤255-octet character-strings when long — join the
   segments in order to read it.
 
-The generator enforces the wire limits before anything renders: every owner name ≤255 octets,
-TXT segments ≤255 octets, and strict types throughout (a boolean port, a scalar ALPN, an
-upper-case-mangled id or a path without a leading `/` throws). Fix invalid input in the endpoint
-list — never hand-edit rendered records, and never publish a leaf whose target does not answer.
+The generator enforces the wire limits before anything renders: every owner name ≤255 octets
+(wire format — a label of 64+ octets already fails validation, and a leaf built from legal
+labels that still exceeds 255 octets is refused), TXT segments ≤255 octets each, and strict
+types throughout (a boolean port, a scalar ALPN, an upper-case-mangled id or a path without a
+leading `/` throws). TXT splitting counts octets, not characters: a multibyte path (UTF-8 in
+`path=`) reaches 255 octets in far fewer than 255 characters, so segments are cut at codepoint
+boundaries — each segment is at most 255 octets, no segment splits a UTF-8 sequence, and
+joining the segments in order restores the exact original text. Fix invalid input in the
+endpoint list — never hand-edit rendered records, and never publish a leaf whose target does
+not answer.
 
 ## Where a zone's endpoints come from
 
@@ -55,20 +64,56 @@ renders 443 explicitly either way, so a verifier never guesses).
 ## Verify
 
 Discovery, exactly as a client performs it — parent first, index second, leaves by exact name.
-Over DoH (the same path Diagnostics uses), e.g. `https://dns.google/resolve?name=…&type=…`:
+Ask a resolver that supports SVCB: `dig SVCB _agents.<zone>` or DoH with
+`https://dns.google/resolve?name=…&type=SVCB`. Tools Diagnostics cannot do this step — its
+query form rejects SVCB — so never verify the pointer or the leaves there; use `dig` or a DoH
+`type=SVCB` query instead.
 
 1. Pointer: SVCB query at `_agents.<zone>` answers with the single AliasMode pointer naming
    `_index._agents.<zone>`. It must NOT be expected to return leaves.
 2. Index: TXT query at `_index._agents.<zone>` — join all character-string segments in order,
-   parse `v=1` and the comma list, and confirm it names exactly the leaves you published.
+   parse `v=1` and the comma list, and confirm it names exactly the leaves you published. (An
+   SVCB query at this name answers nothing; the index is TXT-only.)
 3. Leaves: for each indexed name, an SVCB query at the exact leaf owner
    `<name>._<service>._agents.<zone>` answers with its target, `alpn` (byte-for-byte as
-   declared) and `port` (443 when none was declared, the explicit port otherwise). When the
-   endpoint advertised protocol/path, a TXT query at the same leaf name answers with the
-   companion `proto=`/`path=`.
-4. Reachability: each leaf target answers on its advertised port at its advertised path
-   (e.g. `https://<target>/.well-known/agent.json` for the agent leaf, the MCP path for `mcp`).
-   A leaf pointing at a dead endpoint is worse than no leaf: remove it.
+   declared) and `port` (443 when the record omits `port=`, the explicit port otherwise).
+   When the endpoint advertised protocol/path, a TXT query at the same leaf name answers with
+   the companion `proto=`/`path=`.
+4. Requests: derive each endpoint's URL from the decoded records — target and port from the
+   leaf SVCB (port omitted in the URL when it decodes to the default 443), path from the
+   companion TXT (`/` when no path was advertised). A leaf with no companion TXT derives only
+   its root URL and makes no further request: in particular, MCP is called only where a leaf
+   advertises `proto=mcp` — a zone without one simply gets no MCP request.
+5. Reachability: each derived URL answers (e.g. the agent leaf's
+   `https://<target>/.well-known/agent.json`, the MCP path for `mcp`). A leaf pointing at a
+   dead endpoint is worse than no leaf: remove it.
+
+### Worked example
+
+For zone `example.com` with endpoints
+`{ name: 'agent', target: 'example.com', alpn: ['h2'], path: '/.well-known/agent.json', protocol: 'agent' }` and
+`{ name: 'svc', service: 'mcp', target: 'svc.example.com', port: 8443, alpn: ['h2'], path: '/mcp', protocol: 'mcp' }`,
+`zoneText` renders:
+
+```
+_agents.example.com. SVCB 0 _index._agents.example.com.
+agent._agent._agents.example.com. SVCB 1 example.com. alpn="h2" port=443 mandatory=alpn,port
+agent._agent._agents.example.com. TXT "v=1 proto=agent path=/.well-known/agent.json"
+svc._mcp._agents.example.com. SVCB 1 svc.example.com. alpn="h2" port=8443 mandatory=alpn,port
+svc._mcp._agents.example.com. TXT "v=1 proto=mcp path=/mcp"
+_index._agents.example.com. TXT "v=1 agent._agent,svc._mcp"
+```
+
+Decoding those records (pointer → index TXT → leaf SVCB + companion TXT) derives exactly two
+requests — the default port stays out of the URL, the explicit port stays in:
+
+```
+GET https://example.com/.well-known/agent.json
+GET https://svc.example.com:8443/mcp
+```
+
+The agent leaf advertises `proto=agent`, not `proto=mcp`, so no MCP request is derived from
+it; had the zone published no `mcp` leaf at all, discovery would derive only the first line.
 
 ## Rollback
 
