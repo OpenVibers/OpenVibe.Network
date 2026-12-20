@@ -113,9 +113,13 @@ function createTerms({ db, sites, catalog, now = () => Date.now(), log = console
     async function done(rawName, url, summary) {
         const k = key(rawName);
         if (!https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
-        const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ?").run(url, clip(summary, 200) || null, k);
-        await refresh();
-        return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
+        // Transition only an open request: a second answer must not overwrite the first (409), and a
+        // missing request is missing (404) — neither reports success.
+        const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ? AND status = 'open'").run(url, clip(summary, 200) || null, k);
+        if ((r && (r.changes || r.rowCount || 0)) > 0) { await refresh(); return { ok: true, updated: 1 }; }
+        const existing = await db.prepare('SELECT status FROM term_requests WHERE name_key = ?').get(k);
+        if (!existing) return { ok: false, missing: true, error: 'no such request' };
+        return { ok: false, conflict: true, error: 'already answered' };
     }
     return { get, refresh, request, open, done, CURATED };
 }
@@ -151,7 +155,7 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
         if (!isStaff(req.user)) return res.status(403).json({ error: 'staff only' });
         try {
             const out = await terms.done(req.body && req.body.name, req.body && req.body.url, req.body && req.body.summary);
-            res.status(out.ok ? 200 : 400).json(out);
+            res.status(out.ok ? 200 : out.missing ? 404 : out.conflict ? 409 : 400).json(out);
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
     r.get('/:id', (req, res) => {

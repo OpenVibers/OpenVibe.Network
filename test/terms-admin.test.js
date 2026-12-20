@@ -42,7 +42,7 @@ vm.runInContext(read('public/js/admin/term-requests.js'), ctx);
         { name: 'Cloudflare Tunnel', count: 2, first_at: '2026-12-18 11:00:00', last_at: '2026-12-18 12:00:00' },
     ] };
     await ctx.loadTermRequests();
-    assert.deepStrictEqual(calls[0], ['/api/v1/terms/requests?limit=100', null], 'the open requests, most asked first');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[0])), ['/api/v1/terms/requests?limit=100', { cache: 'no-store' }], 'the open requests, most asked first, never served from cache');
     const out = els['term-requests-content'].innerHTML;
     assert.ok(out.includes('Tailscale &lt;Funnel&gt;') && !out.includes('Tailscale <Funnel>'), 'names are escaped');
     assert.ok(out.includes('<td>4</td>'), 'the ask count shows');
@@ -52,7 +52,22 @@ vm.runInContext(read('public/js/admin/term-requests.js'), ctx);
     await ctx.answerTermRequest(0);
     assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[1])), ['/api/v1/terms/requests/done', { method: 'POST', body: { name: 'Tailscale <Funnel>', url: 'https://openvibe.wiki/tailscale-funnel', summary: 'Publish a local port to the web' } }], 'answering posts the page to the staff endpoint');
     assert.ok(toasts.some(([m, k]) => k === 'success' && m.includes('Tailscale <Funnel>')), 'the answer is confirmed');
-    assert.deepStrictEqual(calls[2], ['/api/v1/terms/requests?limit=100', null], 'the list reloads after answering');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[2])), ['/api/v1/terms/requests?limit=100', { cache: 'no-store' }], 'the list reloads after answering');
+
+    // Unsaved drafts on other rows survive the refresh an answer triggers.
+    els['tr-url-1'].value = 'https://openvibe.wiki/cloudflare-tunnel';
+    els['tr-summary-1'].value = 'Tunnel a local service';
+    await ctx.answerTermRequest(0);
+    const afterAnswer = els['term-requests-content'].innerHTML;
+    assert.ok(afterAnswer.includes('value="https://openvibe.wiki/cloudflare-tunnel"'), 'row 1 URL draft preserved across the refresh');
+    assert.ok(afterAnswer.includes('value="Tunnel a local service"'), 'row 1 summary draft preserved across the refresh');
+
+    // A conflict (already answered elsewhere) is reported as one and refreshes to current data.
+    const beforeConflict = calls.length;
+    answer = () => { const e = new Error('already answered'); e.status = 409; throw e; };
+    await ctx.answerTermRequest(0);
+    assert.ok(toasts.some(([m, k]) => k === 'error' && m.includes('already answered')), 'the conflict is reported');
+    assert.ok(calls.slice(beforeConflict).some(([p]) => String(p).includes('/api/v1/terms/requests?')), 'the list refreshes after a conflict');
 
     answer = { requests: [] };
     await ctx.loadTermRequests();
