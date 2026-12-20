@@ -84,8 +84,33 @@ vm.runInContext(read('public/js/admin/moderation.js'), ctx);
     answer = async (p, opts) => { if (opts && opts.method === 'POST') { const e = new Error('Request already removed'); e.status = 409; throw e; } return { status: 'open', requests: [] }; };
     await ctx.loadArchiveRemovalRequests('open');
     const before = toasts.length;
+    const callsBefore409 = calls.length;
     await ctx.decideArchiveRemoval(12, 'remove');
     assert.strictEqual(toasts.length, before + 1);
     assert.deepStrictEqual(toasts.at(-1), ['Request already removed', 'error']);
+    assert.ok(calls.slice(callsBefore409).filter((c) => c[0].includes('archive-removal-requests?')).length >= 1, 'a 409 refreshes the queue');
+
+    // Slow filter replies are fenced: an older open answer cannot replace the latest declined filter.
+    let releaseSlow;
+    const slow = new Promise((resolve) => { releaseSlow = resolve; });
+    const seenUrls = [];
+    answer = async (p) => {
+        seenUrls.push(p);
+        if (p.includes('status=open') && p.includes('limit=100')) { await slow; return { status: 'open', requests: [{ id: 31, ref: 'c31', source: 'chat', reason: 'mine', note: 'old filter', status: 'open', created_at: '2026-12-19 10:00:00' }] }; }
+        if (p.includes('status=declined')) return { status: 'declined', requests: [{ id: 32, ref: 'c32', source: 'chat', reason: 'mine', note: 'latest filter', status: 'declined', decided_by: '71', decided_at: '2026-12-19 11:00:00' }] };
+        return { status: 'open', requests: [] };
+    };
+    const slowLoad = ctx.loadArchiveRemovalRequests('open');
+    await ctx.loadArchiveRemovalRequests('declined');
+    releaseSlow();
+    await slowLoad;
+    assert.ok(els['archive-requests-content'].innerHTML.includes('latest filter') && !els['archive-requests-content'].innerHTML.includes('old filter'), 'stale filter reply ignored');
+
+    // A cursor response offers Show more and forwards the cursor to the queue endpoint.
+    answer = { status: 'removed', requests: [{ id: 41, ref: 'c41', source: 'chat', reason: 'mine', note: 'later page', status: 'removed', decided_by: '71', decided_at: '2026-12-19 12:00:00' }], next_cursor: '41' };
+    await ctx.loadArchiveRemovalRequests('removed');
+    assert.ok(els['archive-requests-content'].innerHTML.includes('loadMoreArchiveRemovalRequests()'), 'next cursor offers Show more');
+    await ctx.loadArchiveRemovalRequests('removed', { cursor: '41' });
+    assert.ok(calls.at(-1)[0].includes('cursor=41'), 'Show more forwards the cursor');
     console.log('admin-archive-removals: the queue reads, links and escapes requests, and removes or declines them');
 })().catch((e) => { console.error(e); process.exit(1); });
