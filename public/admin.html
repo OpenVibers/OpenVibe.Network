@@ -77,6 +77,7 @@
                 <button class="admin-tab-btn" onclick="showTab('activity',this)"><i class="fa-solid fa-clock-rotate-left"></i> Activity</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('grants',this)"><i class="fa-solid fa-key"></i> Service grants</button>
                 <button class="admin-tab-btn" onclick="showTab('themes',this)"><i class="fa-solid fa-palette"></i> Theme review</button>
+                <button class="admin-tab-btn" onclick="showTab('term-requests',this)"><i class="fa-solid fa-tag"></i> Term requests</button>
                 <button class="admin-tab-btn" onclick="showTab('checklist',this)"><i class="fa-solid fa-clipboard-check"></i> Operator checklist</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('eventsops',this)"><i class="fa-solid fa-paper-plane"></i> Event deliveries</button>
                 <button class="admin-tab-btn" onclick="showTab('analytics',this)"><i class="fa-solid fa-chart-column"></i> Analytics</button>
@@ -173,6 +174,12 @@
         </div>
         <p class="admin-filter-hint" id="help-mod-username">Enter an existing username, for example alex. Promotion grants moderation across Live; removing that access reverses it.</p>
         <div id="mods-content"><div class="loading">Loading...</div></div>
+    </div>
+
+    <!-- Term requests (link graph): concepts people asked the registry to cover (js/admin/term-requests.js) -->
+    <div class="section admin-clarity" id="sec-term-requests">
+        <p class="admin-intro">Words people asked OpenVibe's link registry to cover, most asked first. Answer one by naming the OpenVibe page that covers it; mentions of the term then link there.</p>
+        <div id="term-requests-content"><div class="loading">Loading...</div></div>
     </div>
 
     <!-- Settings -->
@@ -700,6 +707,7 @@
 <script src="/js/admin/domains.js" defer></script>
 <script src="/js/admin/hosting.js" defer></script>
 <script src="/js/admin/team.js" defer></script>
+<script src="/js/admin/term-requests.js" defer></script>
 <script src="/js/admin/boot.js" defer></script>
   <script src="https://openvibe.live/live-notify.js" async></script>
 </body>

@@ -32,6 +32,7 @@ const tabLoaders = {
     activity: () => loadActivity(true),
     grants: () => loadGrants(),
     themes: () => loadThemeReview(),
+    'term-requests': () => loadTermRequests(),
     checklist: () => loadOperatorChecklist(),
     eventsops: () => loadDeliveries(),
     analytics: loadAnalytics,

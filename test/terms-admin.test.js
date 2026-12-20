@@ -1,0 +1,66 @@
+'use strict';
+// The admin's "Term requests" tab (plan-link-graph-1218 piece 2 remainder: admin review): staff see the open
+// concept requests from POST /api/v1/terms/request, most asked first, and answer one with the OpenVibe page that
+// now covers it (POST /api/v1/terms/requests/done, staff only). Names are people's words, so they are escaped.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+
+const html = read('public/admin.html');
+assert.ok(html.includes(`onclick="showTab('term-requests',this)"`), 'a tab for term requests');
+assert.ok(html.includes('id="sec-term-requests"') && html.includes('id="term-requests-content"'), 'its section');
+assert.ok(html.includes('<script src="/js/admin/term-requests.js" defer></script>'), 'its script');
+assert.ok(/'term-requests':\s*\(\)\s*=>\s*loadTermRequests\(\)/.test(read('public/js/admin/boot.js')), 'the tab has its loader');
+
+const els = {
+    'term-requests-content': { innerHTML: '' },
+    'tr-url-0': { value: 'https://openvibe.wiki/tailscale-funnel' },
+    'tr-summary-0': { value: 'Publish a local port to the web' },
+    'tr-url-1': { value: '' },
+    'tr-summary-1': { value: '' },
+};
+const calls = [];
+const toasts = [];
+let answer = null;
+const ctx = {
+    document: { getElementById: (id) => els[id] || null },
+    window: {},
+    console,
+    esc: (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
+    timeAgo: () => '2h ago',
+    toast: (m, k) => toasts.push([m, k]),
+    api: async (p, opts) => { calls.push([p, opts || null]); if (typeof answer === 'function') return answer(p, opts); return answer; },
+};
+vm.createContext(ctx);
+vm.runInContext(read('public/js/admin/term-requests.js'), ctx);
+
+(async () => {
+    answer = { requests: [
+        { name: 'Tailscale <Funnel>', count: 4, first_at: '2026-12-18 10:00:00', last_at: '2026-12-19 10:00:00' },
+        { name: 'Cloudflare Tunnel', count: 2, first_at: '2026-12-18 11:00:00', last_at: '2026-12-18 12:00:00' },
+    ] };
+    await ctx.loadTermRequests();
+    assert.deepStrictEqual(calls[0], ['/api/v1/terms/requests?limit=100', null], 'the open requests, most asked first');
+    const out = els['term-requests-content'].innerHTML;
+    assert.ok(out.includes('Tailscale &lt;Funnel&gt;') && !out.includes('Tailscale <Funnel>'), 'names are escaped');
+    assert.ok(out.includes('<td>4</td>'), 'the ask count shows');
+    assert.ok(out.includes('id="tr-url-0"') && out.includes('id="tr-summary-0"'), 'each row takes the answering page');
+    assert.ok(out.includes('answerTermRequest(0)'), 'each row can be answered');
+
+    await ctx.answerTermRequest(0);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[1])), ['/api/v1/terms/requests/done', { method: 'POST', body: { name: 'Tailscale <Funnel>', url: 'https://openvibe.wiki/tailscale-funnel', summary: 'Publish a local port to the web' } }], 'answering posts the page to the staff endpoint');
+    assert.ok(toasts.some(([m, k]) => k === 'success' && m.includes('Tailscale <Funnel>')), 'the answer is confirmed');
+    assert.deepStrictEqual(calls[2], ['/api/v1/terms/requests?limit=100', null], 'the list reloads after answering');
+
+    answer = { requests: [] };
+    await ctx.loadTermRequests();
+    assert.ok(els['term-requests-content'].innerHTML.includes('No open term requests'), 'the empty state says so');
+
+    answer = () => { throw new Error('down'); };
+    await ctx.loadTermRequests();
+    assert.ok(els['term-requests-content'].innerHTML.includes('Could not load'), 'a failed load says so instead of spinning');
+
+    console.log('terms-admin.test.js passed');
+})().catch((err) => { console.error(err); process.exit(1); });
