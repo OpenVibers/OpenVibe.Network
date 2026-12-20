@@ -119,7 +119,8 @@ assert.strictEqual(o.members, 4, 'four signed-in people were seen, including the
 assert.strictEqual(o.guests, 0);
 assert.deepStrictEqual(o.people.map((p) => p.username), ['ann'], 'only Ann may be named; a test account never is');
 assert.ok(!JSON.stringify(o).includes('ovprobe_frame'), 'the test account is nowhere in the public read');
-assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: `https://openvibe.network/avatar/u/${ANN}?s=64`, site: 'Live' });
+assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: `https://openvibe.network/avatar/u/${ANN}?s=64`, site: 'Live', doing: 'watching streams' },
+    'a named member carries the site and what people do there');
 assert.ok(!JSON.stringify(o).includes('bob') && !JSON.stringify(o).includes('cat'), 'a hidden member is never named');
 assert.strictEqual(o.more, 0);
 assert.deepStrictEqual(o.live, { channels: 3, watching: 22, first: [{ name: 'Eve', url: 'https://openvibe.live/@eve' }, { name: 'Fay', url: 'https://openvibe.live/@fay' }, { name: 'Hal', url: 'https://openvibe.live/@hal' }] },
@@ -162,7 +163,7 @@ assert.deepStrictEqual(o.guest_sites, [{ id: 'live', name: 'Live', icon: 'live',
 assert.strictEqual(o.guests_list.length, 2);
 assert.ok(o.guests_list.every((g) => /^anon\d+$/.test(g.label) && g.site === 'Live' && g.doing === 'watching streams' && Object.keys(g).sort().join() === 'doing,icon,label,site,url'), JSON.stringify(o.guests_list));
 assert.deepStrictEqual(o.guests_list.map((g) => g.label).sort(), [a, b].map((g) => 'anon' + g.anon_number).sort());
-assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: null, site: 'Live', live: true, live_url: 'https://openvibe.live/@ann', viewers: 5 }, 'live now, with her channel');
+assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: null, site: 'Live', doing: 'streaming', live: true, live_url: 'https://openvibe.live/@ann', viewers: 5 }, 'live now, with her channel');
 
 // A signed-in beacon is a member, not a guest, and it clears the guest entry the same browser left.
 NOW += 31_000;

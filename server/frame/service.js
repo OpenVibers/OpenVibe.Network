@@ -597,7 +597,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // Counts open the thing they count; a service that does not publish a count contributes no item. A site's own
     // strip items come from its manifest entry and are returned only for that site (?site=), validated hard.
     // Public, CORS *, cached 30 s here and at the edge. Nothing personal: a named person carries their name,
-    // their @username, their picture and the site's name, and a guest carries nothing.
+    // their @username, their picture, the site's name and what people do there (or 'streaming' while live), and a guest carries nothing.
     /** The joiners count and whatever a service already publishes for today; an item with no source is left out. */
     /** What people mostly do on a site, said beside its guest count (the footer's split; words, never tracking). */
     const GUEST_DOING = { live: 'watching streams', video: 'watching videos', community: 'reading the forum', chat: 'chatting', pics: 'looking at pictures',
@@ -648,13 +648,16 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 if (!username) continue;
                 const name = SITE_TEXT(r.display_name || username, 60) || username;
                 const at = entry.site ? SITES.find((s) => s.id === entry.site) : null;
+                // What people mostly do on that site (the same words the guest split uses), so the footer can say
+                // what a named person is actually doing, not just a bare site word next to their name.
+                const doing = entry.site ? (GUEST_DOING[entry.site] || (at && GUEST_DOING[at.id]) || 'looking around') : 'looking around';
                 // §Z.3 (11-13): the subject, so the name wears its effect (only people who chose to be named are here).
-                visible.push({ name, username, subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? subject : null, avatar: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) && Number(r.profile_public) ? `https://openvibe.network/avatar/u/${subject}?s=64` : null, site: at ? at.name : null, at: entry.at });
+                visible.push({ name, username, subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) ? subject : null, avatar: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(subject || '')) && Number(r.profile_public) ? `https://openvibe.network/avatar/u/${subject}?s=64` : null, site: at ? at.name : null, doing, at: entry.at });
             }
             const live = await readLive(nowMs);
             // Someone who is live now says so (11-14, the owner: "detect if … a user's live and make them red"), and goes first.
             const liveBy = new Map(((live && live.list) || []).map((c) => [String(c.username || '').toLowerCase(), c]));
-            for (const p of visible) { const c = liveBy.get(p.username.toLowerCase()); if (c) { p.live = true; p.live_url = c.url; p.viewers = c.viewers; } }
+            for (const p of visible) { const c = liveBy.get(p.username.toLowerCase()); if (c) { p.live = true; p.live_url = c.url; p.viewers = c.viewers; p.doing = 'streaming'; } }
             visible.sort((a, b) => (b.live ? 1 : 0) - (a.live ? 1 : 0) || b.at - a.at);
             // Where the guests are (11-14: "see the split of where the guests are … which sites they're on and what they're
             // up to"): counts per site, the most first, with what people do there; the rest as one "elsewhere".
@@ -715,7 +718,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             members: base.members,
             guests: base.guests,
             total: base.total,
-            people: base.visible.slice(0, 60).map(({ name, username, subject, avatar, site: at, live, live_url: liveUrl, viewers }) => ({ name, username, ...(subject ? { subject } : {}), avatar, site: at,
+            people: base.visible.slice(0, 60).map(({ name, username, subject, avatar, site: at, doing, live, live_url: liveUrl, viewers }) => ({ name, username, ...(subject ? { subject } : {}), avatar, site: at, doing,
                 ...(live ? { live: true, live_url: liveUrl, ...(Number.isSafeInteger(viewers) ? { viewers } : {}) } : {}) })),
             guest_sites: base.guest_sites || [],
             guests_list: base.guests_list || [],
