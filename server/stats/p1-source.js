@@ -1,0 +1,82 @@
+'use strict';
+/**
+ * The /stats page's new source: the P1 rollups, counted the same way for every site
+ * (plan-analytics-1219.md, P1: "/stats counts every site the same way from it (Live included), with the old
+ * sources as a fallback"; module 3 of the same plan).
+ *
+ * What it reads: the published daily rollups of the P1 store (analytics_p1_rollups, hour = -1), the people's rows
+ * only (bots are counted apart), and the page views among them (a page request that answered 2xx or 304). A host
+ * that is not an OpenVibe site is left out; a site's own host and its subdomains are one site.
+ *
+ * What it answers: per site, the page views of the window and of the window before it, and one point per day.
+ * The counts are as they are: this is the reader, and it never decides what may be published. The page is the
+ * publisher, and it hides the small ones - one rule for every source, so the page never shows a hidden count
+ * beside a published one.
+ *
+ * A site the P1 store does not count in a window has no number for it: null, never a zero. A day the store has
+ * nothing for is a zero (the store counts that site, and it had no traffic that day).
+ *
+ * The fallback is not here. When the P1 store is not on this deployment, or has nothing for the window, this
+ * answers null and the caller keeps the old source for what P1 does not cover.
+ */
+const { siteForHost } = require('../frame/sites');
+
+const DAY = 86400000;
+
+const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+const dayOfRow = (v) => (v instanceof Date ? dayOf(v.getTime()) : String(v).slice(0, 10));
+
+function createP1Source({ db, now = () => Date.now() }) {
+    const all = async (sql, ...p) => { try { return await db.prepare(sql).all(...p); } catch { return null; } };
+
+    /** The window's days, oldest first, and the days of the window before it. */
+    function windows(days) {
+        const t = now();
+        const cur = [];
+        for (let i = days - 1; i >= 0; i--) cur.push(dayOf(t - i * DAY));
+        const prev = [];
+        for (let i = 2 * days - 1; i >= days; i--) prev.push(dayOf(t - i * DAY));
+        return { cur, prev };
+    }
+
+    /**
+     * The page views per site, or null when the P1 store is not here or has nothing for the window (the caller
+     * then keeps the old source). Only the sites the P1 store counts now are in the answer.
+     */
+    async function pageviews(days) {
+        const { cur, prev } = windows(days);
+        const curSet = new Set(cur);
+        const rows = await all(`SELECT day, site, page_views::bigint AS n FROM analytics_p1_rollups
+            WHERE day >= ?::date AND hour = -1 AND NOT bot ORDER BY day, site`, prev[0]);
+        if (!rows || !rows.length) return null;         // no P1 store here, or nothing in the window
+        const raw = new Map();                          // site id -> { cur: Map<day, n>, prev: Map<day, n> }
+        for (const r of rows) {
+            const site = siteForHost(r.site);
+            if (!site) continue;                        // not one of our sites
+            const day = dayOfRow(r.day);
+            const n = Number(r.n) || 0;
+            let e = raw.get(site.id);
+            if (!e) { e = { cur: new Map(), prev: new Map() }; raw.set(site.id, e); }
+            if (curSet.has(day)) e.cur.set(day, (e.cur.get(day) || 0) + n);
+            else e.prev.set(day, (e.prev.get(day) || 0) + n);
+        }
+        const sum = (m, daysList) => daysList.reduce((a, d) => a + (m.get(d) || 0), 0);
+        const out = new Map();
+        for (const [id, e] of raw) {
+            if (!e.cur.size) continue;                  // the P1 store does not count this site now: the old source does
+            const counted = e.prev.size > 0;
+            out.set(id, {
+                total: sum(e.cur, cur),
+                prev: counted ? sum(e.prev, prev) : null,
+                daily: new Map(cur.map((d) => [d, e.cur.get(d) || 0])),
+                prevDaily: new Map(prev.map((d) => [d, counted ? (e.prev.get(d) || 0) : null])),
+            });
+        }
+        if (!out.size) return null;                     // rows, but not one of them a site we count now
+        return out;
+    }
+
+    return { pageviews };
+}
+
+module.exports = { createP1Source };
