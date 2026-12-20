@@ -14,6 +14,7 @@
  *                 public; a list that names another site, or a row that is not a thing of the site, is not taken
  */
 const store = require('./store');
+const topicAlerts = require('../notifications/topic-alerts');
 
 const PATH = '/api/v1/feed/public';
 const MISSING_WAIT_MS = 60 * 60 * 1000;
@@ -30,7 +31,7 @@ function onSite(url, base) {
 }
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
-function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6 } = {}) {
+function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6, notifications = null } = {}) {
     const state = new Map();   // site id → { etag, missingUntil }
 
     async function readSite(site) {
@@ -67,7 +68,21 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 picture_url: https(it.picture), counts: it.counts && typeof it.counts === 'object' ? it.counts : {},
                 occurred_at: new Date(at).toISOString(),
             });
-            if (res && res.created) created++;
+            if (res && res.created) {
+                created++;
+                // A site's newly listed public item alerts its topic followers (R1220-0931-3);
+                // the claim ledger keeps replays of the same list silent.
+                if (notifications) {
+                    try {
+                        await topicAlerts.alertTopicItem({ db, notifications, item: {
+                            key: `${site.id}:${String(it.type)}:${String(it.id)}`,
+                            topics: it.topics, title: String(it.title).slice(0, 300), url,
+                            service: site.id, visibility: 'public',
+                            authorSubject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(actor.subject || '')) ? actor.subject : null,
+                        } });
+                    } catch (err) { if (log.warn) log.warn('[site-feeds] topic alerts', err.message); }
+                }
+            }
         }
         // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first list had 43
         // releases, its next one twelve): per type, only rows newer than the list's oldest item; older ones are history.

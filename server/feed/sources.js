@@ -53,10 +53,10 @@ function openSites() {
     } catch { return []; }
 }
 
-function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null } = {}) {
+function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, notifications = null } = {}) {
     const feed = config.feed || {};
     // Every open site's own feed (12-11, site-feeds.js): a site joins the feed by publishing openvibe-shared/feed-source.
-    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites: Array.isArray(feed.sites) ? feed.sites : openSites() });
+    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, notifications, sites: Array.isArray(feed.sites) ? feed.sites : openSites() });
     const urls = {
         community: String(feed.communityUrl || (config.services && config.services.community && config.services.community.internalUrl) || 'https://openvibe.community').replace(/\/+$/, ''),
         today: String(feed.todayUrl || 'https://openvibe.today').replace(/\/+$/, ''),

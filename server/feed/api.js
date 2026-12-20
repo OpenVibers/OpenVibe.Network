@@ -93,10 +93,14 @@ async function actorsFor(db, rows) {
     }]));
 }
 
-function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true } = {}) {
+function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true, notifications = null } = {}) {
     const mediaSelfToken = typeof selfToken === 'function' ? selfToken : (privateKey && issuer ? require('../identity/self-token').createSelfTokens({ privateKey, issuer }) : null);
-    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence });
-    const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now });
+    // Topic alerts at publish time (R1220-0931-3): the caller's notification service when given
+    // (server/index.js passes its instance where its own wiring allows), else this feed's own —
+    // the service is stateless over the same db, and alerts must not wait on that wiring.
+    const notify = notifications || new (require('../notifications/notification-service').NotificationService)(db);
+    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, notifications: notify });
+    const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now, notifications: notify });
     // The name effect a person wears (actor.fx): asked of OpenVibe.Inventory by the feed's own server,
     // so no site needs Inventory in its connect-src. Inventory down leaves the cards without one.
     const effects = createEffects({ baseUrl: (config.feed && config.feed.inventoryUrl) || '', fetchImpl, now });

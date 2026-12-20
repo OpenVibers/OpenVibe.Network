@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 const { serviceAuth, assertValid } = require('openvibe-contracts');
 const store = require('./store');
+const topicAlerts = require('../notifications/topic-alerts');
 
 const CURSOR_KEY = 'events_cursor';
 const TOKEN_TTL_S = 300;
@@ -52,6 +53,11 @@ const mediaOf = (payload) => {
         ...(Number(m.duration_seconds || p.duration_seconds) > 0 ? { length: Number(m.duration_seconds || p.duration_seconds) } : {}) };
 };
 const originOf = (event, subject) => (event.actor && event.actor.type === 'ai' ? 'ai' : (subject ? 'user' : 'system'));
+/** A payload's topic slugs (feed alerts, R1220-0931-3): `topics` or `tags`, strings only. */
+const topicsOf = (payload) => {
+    const raw = payload && (payload.topics || payload.tags);
+    return Array.isArray(raw) ? raw.filter((t) => typeof t === 'string').slice(0, 16) : [];
+};
 const countsOf = (payload, extra = {}) => {
     const c = payload && (payload.counts || payload.stats) || {};
     const out = { ...extra };
@@ -95,6 +101,8 @@ function eventToItems(event) {
         media_ratio: over.media && over.media.ratio, media_length: over.media && over.media.length,
         counts: over.counts || {}, live_now: over.live_now === true, label: over.label || null,
         starts_at: over.starts_at || null, occurred_at: over.at || at, touch: over.touch === true,
+        // For topic alerts at publish time (apply): not a feed_items column, never stored.
+        topics: over.topics || topicsOf(p),
     });
 
     if (type === 'live.stream.started') {
@@ -200,8 +208,10 @@ function eventToItems(event) {
     return { items: [], remove: [] };
 }
 
-/** Apply mapped rows; a chat hour grows instead of duplicating. */
-async function apply(db, mapped) {
+/** Apply mapped rows; a chat hour grows instead of duplicating. A newly created public item
+ * with topics alerts its topic followers (once per recipient per canonical item — the claim
+ * ledger in topic-alerts.js makes replays and touches silent). */
+async function apply(db, mapped, { notifications = null, log = console } = {}) {
     let n = 0;
     for (const it of mapped.items) {
         if (it.source_service === 'chat' && it.source_type === 'hour') {
@@ -213,8 +223,20 @@ async function apply(db, mapped) {
                 continue;
             }
         }
-        await store.upsertItem(db, it);
+        const res = await store.upsertItem(db, it);
         n++;
+        if (res && res.created && it.visibility === 'public' && notifications) {
+            try {
+                const out = await topicAlerts.alertTopicItem({ db, notifications, item: {
+                    key: `${it.source_service}:${it.source_type}:${it.source_id}`,
+                    topics: it.topics, title: it.title, url: it.url, service: it.source_service,
+                    visibility: it.visibility,
+                    // The envelope's verified subject (mapper-validated), for block checks only.
+                    authorSubject: it.actor_subject || null,
+                } });
+                if (out.failed && log.warn) log.warn(`[Feed events] topic alerts failed for ${it.source_service}:${it.source_type}:${it.source_id}: ${out.failed} recipient(s)`);
+            } catch (err) { if (log.warn) log.warn('[Feed events] topic alerts', err.message); }
+        }
     }
     for (const r of mapped.remove) await store.removeItem(db, r.service, r.type, r.id);
     return n;
@@ -233,7 +255,7 @@ function tokenSource({ privateKey, issuer }) {
     };
 }
 
-function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globalThis.fetch, log = console, now = () => Date.now() }) {
+function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globalThis.fetch, log = console, now = () => Date.now(), notifications = null }) {
     const base = String(eventsUrl || '').replace(/\/+$/, '');
     const token = privateKey && issuer ? tokenSource({ privateKey, issuer }) : null;
     let timer = null;
@@ -271,7 +293,7 @@ function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globa
             for (const row of events) {
                 seen++;
                 const mapped = eventToItems(row && row.event);
-                created += await apply(db, mapped);
+                created += await apply(db, mapped, { notifications, log });
             }
             if (typeof out.next_cursor === 'string') { cursor = out.next_cursor; await save(cursor); }
             if (!events.length || !out.next_cursor) break;
