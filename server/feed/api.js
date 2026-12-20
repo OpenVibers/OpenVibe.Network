@@ -117,6 +117,10 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     async function page(req, { wall = false } = {}) {
         const kind = KINDS.includes(String(req.query.kind || '')) ? String(req.query.kind) : '';
         const site = SITE_RE.test(String(req.query.site || '')) ? String(req.query.site) : '';
+        // A site's own Feed page asks for its kinds and sites (kinds=live,video,clip): known values only, eight at most.
+        const list = (v, ok) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter(ok))].slice(0, 8);
+        const kinds = kind ? [] : list(req.query.kinds, (x) => KINDS.includes(x));
+        const sites = site ? [] : list(req.query.sites, (x) => SITE_RE.test(x));
         const q = clean(req.query.q, 80);
         const following = /^(1|true|yes|on)$/i.test(String(req.query.following || ''));
         const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
@@ -127,9 +131,9 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
 
         // The general feed (no kind, site, search or Following) reads people's things apart from the runs sources post with
         // no person (store.RUN_KINDS), and adds the newest one or two of those below.
-        const general = !kind && !site && !q && !following;
+        const general = !kind && !site && !kinds.length && !sites.length && !q && !following;
         const base = {
-            kind, site, q, followed, following, before, viewerSubject: viewer && viewer.subject,
+            kind, site, kinds, sites, q, followed, following, before, viewerSubject: viewer && viewer.subject,
             limit: Math.min(400, want * 6 + 40), since: new Date(now() - 60 * 86400000).toISOString(), runsApart: general,
         };
         const skip = before ? burstsOf(before.done || []) : [];

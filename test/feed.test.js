@@ -244,6 +244,21 @@ const envelope = (type, payload, over = {}) => ({
     assert.deepStrictEqual(wall.d.items.map((x) => x.id), d.items.map((x) => x.id), 'the wall shows the same rows and ids');
     ({ r } = await get('/api/v1/feed?following=1'));
     assert.strictEqual(r.status, 401, 'Following needs a session');
+    // A site's own Feed page (12-20): several kinds or sites at once; unknown kinds and bad site ids are dropped.
+    {
+        const at = new Date(Date.now() - 3600000).toISOString();
+        await store.upsertItem(db, { source_service: 'media-hub', source_type: 'video', source_id: 'kv1', kind: 'video', title: 'A video', text: '', url: 'https://openvibe.video/v/kv1', site: 'media-hub', site_name: 'Video', counts: {}, occurred_at: at, origin: 'system' });
+        await store.upsertItem(db, { source_service: 'live', source_type: 'clip', source_id: 'kc1', kind: 'clip', title: 'A clip', text: '', url: 'https://openvibe.live/clip/kc1', site: 'live', site_name: 'Live', counts: {}, occurred_at: at, origin: 'system' });
+        const both = await store.listItems(db, { kinds: ['video', 'clip'], limit: 20 });
+        assert.deepStrictEqual(both.rows.map((x) => x.title).sort(), ['A clip', 'A video'], 'kinds: only those kinds');
+        const one = await store.listItems(db, { sites: ['media-hub'], limit: 20 });
+        assert.deepStrictEqual(one.rows.map((x) => x.title), ['A video'], 'sites: only that site');
+        const api = await get('/api/v1/feed?kinds=video,clip,nonsense&limit=20');
+        assert.deepStrictEqual(api.d.items.map((x) => x.title).sort(), ['A clip', 'A video'], 'the API filters by kinds and drops unknown ones');
+        const bad = await get('/api/v1/feed?sites=Not.A.Site&limit=20');
+        const all = await get('/api/v1/feed?limit=20');
+        assert.deepStrictEqual(bad.d.items.map((x) => x.id), all.d.items.map((x) => x.id), 'a bad site id is dropped, not matched (the general feed answers)');
+    }
     ({ d } = await get('/api/v1/feed/search?q=public'));
     assert.strictEqual(d.items[0].title, 'Public post');
     // A Deals poll (11-12: the menu showed "112 new deals" three times, one per page): the burst is one card counted
