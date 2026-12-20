@@ -619,12 +619,20 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
             const search = req.query.search || '';
 
             let users;
-            if (search) {
+            // 12-19 (review of #1528): the person card's "In admin" searches by account. A whole account id is an exact
+            // lookup (that one person, never mixed with fuzzy name matches); anything else stays the fuzzy name search.
+            const subjectSearch = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(search.trim());
+            if (subjectSearch) {
                 users = await db.prepare(`
                     SELECT id, username, display_name, email, role, is_banned, is_test, created_at, last_seen
-                    FROM users WHERE username ILIKE ? OR display_name ILIKE ? OR email ILIKE ? OR subject_id = ?
+                    FROM users WHERE subject_id = ? LIMIT ? OFFSET ?
+                `).all(search.trim(), limit, offset);
+            } else if (search) {
+                users = await db.prepare(`
+                    SELECT id, username, display_name, email, role, is_banned, is_test, created_at, last_seen
+                    FROM users WHERE username ILIKE ? OR display_name ILIKE ? OR email ILIKE ?
                     ORDER BY created_at DESC LIMIT ? OFFSET ?
-                `).all(`%${search}%`, `%${search}%`, `%${search}%`, search.trim(), limit, offset);   // 12-19: the person card's "In admin" searches by account
+                `).all(`%${search}%`, `%${search}%`, `%${search}%`, limit, offset);
             } else {
                 users = await db.prepare(`
                     SELECT id, username, display_name, email, role, is_banned, is_test, created_at, last_seen

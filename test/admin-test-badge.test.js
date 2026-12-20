@@ -42,6 +42,13 @@ const { getDb } = require('../server/db/database');
         assert.ok(probe, 'the test account is in the list');
         assert.strictEqual(Number(probe.is_test), 1, 'the list says which accounts are test accounts');
         assert.strictEqual(Number(mira.is_test), 0, 'and says which are not');
+        // 12-19 (review of #1528): the person card's "In admin" searches by account id. That is an exact lookup: a newer
+        // account whose name merely contains the id never comes first or pushes the person out of a short page.
+        await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, role, is_test, email, created_at) VALUES (5, 'mirafan', 'x', 'usr_01JAB2C3D4E5F6G7H8J9K0MNQ0', 'user', 0, 'usr_01JAB2C3D4E5F6G7H8J9K0MNPZ@example.invalid', '2099-01-01 00:00:00')").run();
+        const exact = await (await fetch(base + '/users?search=usr_01JAB2C3D4E5F6G7H8J9K0MNPZ&limit=1')).json();
+        assert.deepStrictEqual(exact.users.map((u) => u.username), ['mira'], 'an account id finds exactly that account, even with limit=1');
+        const fuzzy = await (await fetch(base + '/users?search=mira')).json();
+        assert.deepStrictEqual(fuzzy.users.map((u) => u.username).sort(), ['mira', 'mirafan'], 'a name search stays fuzzy');
     } finally {
         await new Promise((r) => server.close(r));
     }
