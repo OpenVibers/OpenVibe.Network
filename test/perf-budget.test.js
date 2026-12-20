@@ -5,11 +5,9 @@
 //   node test/perf-budget.test.js
 const assert = require('assert');
 const fs = require('fs');
-const os = require('os');
 const net = require('net');
-const path = require('path');
-const { spawn } = require('child_process');
 const http = require('http');
+const { bootServer } = require('./helpers/boot-server');
 const { measure, check, format } = require('openvibe-shared/perf-budget');
 
 const BUDGETS = {
@@ -26,7 +24,6 @@ const BUDGETS = {
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
 (async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-net-budget-'));
     // Node's fetch pools keep-alive sockets; the server closes an idle one after its default 5 s keepAliveTimeout, and a
     // slow asset walk under load can hit that window and fail with a transient connection error. This test measures
     // sizes, not connection reuse, so retry those.
@@ -53,36 +50,16 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
     });
     const catalogPort = await freePort();
     await new Promise((resolve) => catalogStub.listen(catalogPort, '127.0.0.1', resolve));
-    let child, exitInfo = null;
+    let srv;
+    let primary = null;
     try {
-        // The server is a child on an ephemeral port: a fresh PGlite migrates and seeds before it answers, which with
-        // test files in parallel is slower than the 60 s once allowed, and the port freePort() picked can be claimed in
-        // the gap before the child binds. Boot again on a new port if the child dies before it answers.
-        let base, stderr = '';
-        for (let attempt = 0; ; attempt++) {
-            const port = await freePort();
-            exitInfo = null;
-            stderr = '';
-            child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
-                // Dead sibling URLs (helpers/boot-server.js): boot retries to unreachable services only
-                // slow the startup poll; this test measures page sizes, not boot retries.
-                env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', PGLITE_DIR: path.join(dir, `pglite-${attempt}`), NODE_ENV: 'test', OV_NETWORK_INTERNAL_URL: 'http://127.0.0.1:9', OV_LIVE_INTERNAL_URL: 'http://127.0.0.1:9', OV_TOOLS_INTERNAL_URL: `http://127.0.0.1:${catalogPort}`, OV_GAMES_INTERNAL_URL: 'http://127.0.0.1:9', OV_MEDIA_INTERNAL_URL: 'http://127.0.0.1:9', OV_CHAT_INTERNAL_URL: 'http://127.0.0.1:9', OV_AI_INTERNAL_URL: 'http://127.0.0.1:9', OV_MAIL_INTERNAL_URL: 'http://127.0.0.1:9' },
-                stdio: ['ignore', 'ignore', 'pipe'],
-            });
-            child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
-            child.once('exit', (code, signal) => { exitInfo = { code, signal, stderr }; });
-            base = `http://127.0.0.1:${port}`;
-            let up = false;
-            const startupDeadline = Date.now() + 150000;   // a fresh PGlite database takes well over 10 s to migrate and seed
-            while (!up && !exitInfo && Date.now() < startupDeadline) {
-                up = await fetch(`${base}/api/health`).then((r) => r.ok).catch(() => false);
-                if (!up) await new Promise((r) => setTimeout(r, 100));
-            }
-            if (up) break;
-            child.kill();
-            if (exitInfo && attempt < 2) continue;   // the port was taken, or another early boot failure: try a fresh one
-            assert.ok(up, `the server did not start:\n${(exitInfo && exitInfo.stderr) || stderr}`);
-        }
+        // bootServer({child:true}): a real child server on the schema-only template (helpers/boot-server.js),
+        // seeded fresh with this test's env -- the same fresh-database boot as the old hand spawn, minus
+        // paying full PGlite migrations here every run. Dead sibling URLs come from bootServer's base env
+        // (helpers/boot-server.js), as before, so boot spends no time retrying unreachable services;
+        // only Tools points at the local catalog stub.
+        srv = await bootServer({ child: true, timeoutMs: 150000, env: { OV_TOOLS_INTERNAL_URL: `http://127.0.0.1:${catalogPort}` } });
+        const base = srv.base;
         // /api/health can succeed before the boot-time catalog refresh lands:
         // poll for the fixture marker (bounded) before measuring.
         let homeHtml = '';
@@ -98,9 +75,24 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
         assert.deepStrictEqual(over, [], format(m, over));
         console.log(format(m));
         console.log('perf budget: all checks passed');
-    } finally {
-        catalogStub.close();
-        if (child) child.kill();
-        fs.rmSync(dir, { recursive: true, force: true });
+    } catch (e) { primary = e; }
+    // Teardown: stop the server first, then remove its own dir (its PGlite) -- every step
+    // attempted, no failure hidden. A cleanup failure is reported alongside the primary
+    // error, or thrown itself when the checks passed.
+    const cleanupErrors = [];
+    try { catalogStub.close(); } catch (e) { cleanupErrors.push(e); }
+    if (srv) {
+        let stopped = false;
+        try { await srv.stop(); stopped = true; } catch (e) { cleanupErrors.push(e); }
+        // Remove the server dir only after the process has stopped (stop() already removes
+        // it on success; this covers a stop implementation that leaves it, and stays
+        // hands-off when the process may still be alive).
+        if (stopped) { try { fs.rmSync(srv.dir, { recursive: true, force: true }); } catch (e) { cleanupErrors.push(e); } }
     }
+    if (primary) {
+        for (const e of cleanupErrors) console.error('perf-budget: cleanup failed:', e);
+        throw primary;
+    }
+    if (cleanupErrors.length === 1) throw cleanupErrors[0];
+    if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'perf-budget: cleanup failed');
 })().catch((err) => { console.error(err); process.exitCode = 1; });

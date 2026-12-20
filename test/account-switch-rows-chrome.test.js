@@ -24,7 +24,8 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('accou
     const browser = await h.launch({ tmpDir: tmp });
     try {
         const page = await h.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
-        await page.goto(`http://127.0.0.1:${server.address().port}/`, { maxMs: 10000 });
+        // Static page with scripts stripped: a short settle is enough (the evaluate below forces layout).
+        await page.goto(`http://127.0.0.1:${server.address().port}/`, { quietMs: 150, minMs: 50, maxMs: 10000 });
         const got = JSON.parse(await page.evaluate(`JSON.stringify((() => {
             const rows = [...document.querySelectorAll('label.ovk-set-row.ovk-set-switch')].map((row) => {
                 const cs = getComputedStyle(row), inp = row.querySelector('input'), r = row.getBoundingClientRect(), ir = inp.getBoundingClientRect();

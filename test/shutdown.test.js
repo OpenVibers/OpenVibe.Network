@@ -11,11 +11,16 @@ const net = require('net');
 const http = require('http');
 const path = require('path');
 const { spawn } = require('child_process');
+const { copyChildTemplate } = require('./helpers/boot-server');
 
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 
 (async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-net-stop-'));
+    // Schema-only child template when one is available (helpers/boot-server.js): the child still
+    // seeds fresh with this test's env and is still SIGTERM'd as a real process; only the migrate
+    // is shared. On any template failure this is false and the child migrates its own fresh dir.
+    await copyChildTemplate(path.join(dir, 'pglite'));
     const port = await freePort();
     const child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
         // Sibling URLs point at a dead port (as in helpers/boot-server.js): boot must not spend seconds

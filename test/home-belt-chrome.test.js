@@ -83,6 +83,25 @@ const key = async (p, name, keyCode) => {
 };
 const tab = (p) => key(p, 'Tab', 9);
 
+/**
+ * Runs `fn` over `items` with at most `limit` in flight, and waits for every started item to
+ * settle (success or failure) before returning: the first failure is rethrown only after all
+ * workers finish, so teardown (browser close) never runs under a width still in flight.
+ */
+async function runBounded(items, limit, fn) {
+    const results = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            try { await fn(items[i], i); results[i] = { ok: true }; }
+            catch (e) { results[i] = { ok: false, error: e }; }
+        }
+    }));
+    const bad = results.find((r) => r && !r.ok);
+    if (bad) throw bad.error;
+}
+
 async function checkDirectory(p) {
     const summary = '#network .home-fade-btn';
     const preview = '#network .home-fade-preview';
@@ -112,7 +131,9 @@ async function checkDirectory(p) {
     const t = await bootServer({ child: true });
     const b = await h.launch();
     try {
-        for (const width of [390, 1280]) {
+        // Each width runs the same scenarios on its own pages/contexts against the read-only home:
+        // check both widths in parallel (within a width the scenarios stay sequential, as before).
+        const checkWidth = async (width) => {
             const p = await h.openPage(b, await b.newContext(), { width, height: 900 });
             const go = () => p.goto(`${t.base}/`, { maxMs: 20000 });
             await go();
@@ -190,7 +211,8 @@ async function checkDirectory(p) {
             await reachEnd(staticPage);
             await checkDirectory(staticPage);
             await staticPage.close();
-        }
+        };
+        await runBounded([390, 1280], 2, (width) => checkWidth(width));
         console.log('home-belt-chrome: all real links at 390/1280, safe clones, keyboard visibility, hover, Calm, persistent pause, global Off and system reduce, scrollable without enhancement');
     } finally {
         await b.close().catch(() => {});

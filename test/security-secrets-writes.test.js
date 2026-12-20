@@ -20,7 +20,10 @@ withWorld('secrets-writes', async (w) => {
             ['{"broken": ', people],
             ['{}', { anonymous: {}, app: people.app || {} }],
         ]) {
-            const r = await crawler.crawl(w.srv.base, list, callers, needlesFor, { method: M, body });
+            // concurrency 32 (as the reads crawl): one bounded pool for the whole batch; the crawl's
+            // per-request unique IP keeps the API limiter out of it and the answered-in-full assert
+            // below still fails the test on any shrunk batch.
+            const r = await crawler.crawl(w.srv.base, list, callers, needlesFor, { method: M, body, concurrency: 32 });
             assert.strictEqual(r.answered, list.length * Object.keys(callers).length, `${M} batch answered in full`);
             sent += list.length * Object.keys(callers).length;
             found.push(...r.found);
@@ -33,7 +36,7 @@ withWorld('secrets-writes', async (w) => {
         'setup token guess': { 'x-setup-token': 'x', authorization: 'Bearer x' },
     };
     const wrPaths = [...writes.post.filter((p) => /^\/(internal|oauth|api\/setup|api\/admin)/.test(p)), ...paths.filter((p) => /^\/(internal|api\/admin)/.test(p))];
-    const wr = await crawler.crawl(w.srv.base, wrPaths, wrong, needlesFor, { method: 'GET' });
+    const wr = await crawler.crawl(w.srv.base, wrPaths, wrong, needlesFor, { method: 'GET', concurrency: 32 });
     assert.strictEqual(wr.answered, wrPaths.length * Object.keys(wrong).length, 'wrong-caller GET batch answered in full');
     found.push(...wr.found);
     for (const [grant, form] of [
