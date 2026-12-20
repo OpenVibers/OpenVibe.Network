@@ -16,6 +16,7 @@
  *                                      public, CORS *, ETag = version, kept 5 minutes
  *   GET  /api/v1/terms/:id             one term
  *   POST /api/v1/terms/request         { name, context_url? } a concept that needs a page (signed in; 30 a day each)
+ *   POST /api/v1/terms/:id/click       one follow of a term link's card (public; aggregate count only)
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
@@ -117,7 +118,26 @@ function createTerms({ db, sites, catalog, now = () => Date.now(), log = console
         await refresh();
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
-    return { get, refresh, request, open, done, CURATED };
+    const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+    /** One follow of a term's link: bumps today's aggregate only. Unknown terms record nothing. */
+    async function click(termId) {
+        if (!get().terms.some((t) => t.id === termId)) return { ok: false };
+        const day = dayOf(now());
+        await db.prepare(`INSERT INTO term_clicks_daily (term_id, day, clicks) VALUES (?, ?::date, 1)
+            ON CONFLICT (term_id, day) DO UPDATE SET clicks = term_clicks_daily.clicks + 1`).run(termId, day);
+        const row = await db.prepare('SELECT clicks FROM term_clicks_daily WHERE term_id = ? AND day = ?::date').get(termId, day);
+        return { ok: true, term_id: termId, day, clicks: row ? Number(row.clicks) : 0 };
+    }
+    /** Aggregate clicks for one term: today and the last 30 days. Never who clicked. */
+    async function clicks(termId) {
+        if (!db) return { today: 0, last_30d: 0 };
+        const day = dayOf(now());
+        const total = await db.prepare(`SELECT COALESCE(SUM(clicks), 0)::int AS last_30d FROM term_clicks_daily
+            WHERE term_id = ? AND day BETWEEN ?::date - INTERVAL '29 days' AND ?::date`).get(termId, day, day);
+        const today = await db.prepare('SELECT clicks FROM term_clicks_daily WHERE term_id = ? AND day = ?::date').get(termId, day);
+        return { today: today ? Number(today.clicks) : 0, last_30d: total ? Number(total.last_30d) : 0 };
+    }
+    return { get, refresh, request, open, done, click, clicks, CURATED };
 }
 
 function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {
@@ -154,10 +174,27 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
             res.status(out.ok ? 200 : 400).json(out);
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
-    r.get('/:id', (req, res) => {
+    const clickPerDay = new Map();
+    r.post('/:id/click', async (req, res) => {
+        cors(res);
+        const id = String(req.params.id);
+        const addr = req.ip || (req.socket && req.socket.remoteAddress) || '';
+        const k = `${new Date().toISOString().slice(0, 10)}:${addr}:${id}`;
+        const n = (clickPerDay.get(k) || 0) + 1;
+        if (clickPerDay.size > 50_000) clickPerDay.clear();
+        clickPerDay.set(k, n);
+        if (n > 30) return res.status(429).json({ error: 'click limit for today' });
+        try {
+            const out = await terms.click(id);
+            return out.ok ? res.json(out) : res.status(404).json({ error: 'no such term' });
+        } catch { return res.status(503).json({ error: 'unavailable' }); }
+    });
+    r.get('/:id', async (req, res) => {
         const t = terms.get().terms.find((x) => x.id === String(req.params.id));
         cors(res).set('Cache-Control', 'public, max-age=300');
-        return t ? res.json({ term: t }) : res.status(404).json({ error: 'no such term' });
+        if (!t) return res.status(404).json({ error: 'no such term' });
+        const clicks = await terms.clicks(t.id).catch(() => ({ today: 0, last_30d: 0 }));
+        return res.json({ term: t, clicks });
     });
     return r;
 }

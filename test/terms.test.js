@@ -10,10 +10,34 @@ const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real table is migrations/0108_term_requests.sql).
 const rows = new Map();
+const clickRows = new Map(); // term_clicks_daily stand-in: `${term_id}|${day}` -> clicks
 const db = { prepare(sql) {
     const q = sql.trim();
     return {
+        get: async (...a) => {
+            if (/term_clicks_daily/.test(q) && /SUM\(clicks\)/.test(q)) {
+                const [termId, fromDay, toDay] = a;
+                let total = 0;
+                for (const [k, n] of clickRows) {
+                    const [t, d] = k.split('|');
+                    if (t === termId && d >= fromDay && d <= toDay) total += n;
+                }
+                return { last_30d: total };
+            }
+            if (/term_clicks_daily/.test(q)) {
+                const [termId, day] = a;
+                const n = clickRows.get(`${termId}|${day}`);
+                return n === undefined ? null : { clicks: n };
+            }
+            return null;
+        },
         run: async (...a) => {
+            if (/^INSERT INTO term_clicks_daily/.test(q)) {
+                const [termId, day] = a;
+                const k = `${termId}|${day}`;
+                clickRows.set(k, (clickRows.get(k) || 0) + 1);
+                return { changes: 1 };
+            }
             if (/^INSERT INTO term_requests/.test(q)) {
                 const [k, name, ctx] = a;
                 const r = rows.get(k);
@@ -93,6 +117,17 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual(r.headers.get('etag'), `"${body.version}"`);
         assert.strictEqual((await fetch(base, { headers: { 'If-None-Match': `W/"${body.version}"` } })).status, 304, 'a weak ETag still matches (gzip)');
         assert.strictEqual((await fetch(`${base}/connect`).then((x) => x.json())).term.label, 'OpenVibe Connect');
+        // Privacy-safe click counts (piece 7): a signed-out beacon increments today's aggregate only.
+        let c = await fetch(`${base}/connect/click`, { method: 'POST' });
+        assert.strictEqual(c.status, 200);
+        assert.strictEqual((await c.json()).clicks, 1);
+        assert.strictEqual((await (await fetch(`${base}/connect/click`, { method: 'POST' })).json()).clicks, 2);
+        const detail = await (await fetch(`${base}/connect`)).json();
+        assert.deepStrictEqual(detail.clicks, { today: 2, last_30d: 2 }, 'detail carries today and 30-day aggregate clicks, never who clicked');
+        assert.strictEqual((await fetch(`${base}/no-such-term/click`, { method: 'POST' })).status, 404);
+        assert.deepStrictEqual(await terms.click('connect'), { ok: true, term_id: 'connect', day: new Date().toISOString().slice(0, 10), clicks: 3 });
+        for (let i = 0; i < 30; i++) await fetch(`${base}/whip/click`, { method: 'POST' });
+        assert.strictEqual((await fetch(`${base}/whip/click`, { method: 'POST' })).status, 429, 'one address cannot inflate a term past 30 clicks a day');
         assert.strictEqual((await post('/request', { name: 'Cloudflare Tunnel' })).status, 401);
         r = await post('/request', { name: 'Cloudflare Tunnel' }, 'Bearer ok');
         assert.strictEqual((await r.json()).requested, 'Cloudflare Tunnel');
