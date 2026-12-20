@@ -119,23 +119,27 @@ function createTerms({ db, sites, catalog, now = () => Date.now(), log = console
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
     const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
-    /** One follow of a term's link: bumps today's aggregate only. Unknown terms record nothing. */
+    /** One follow of a term's link: bumps today's aggregate only. Unknown terms record nothing.
+     *  The count comes back FROM the write (RETURNING), never a follow-up read: a read failure
+     *  after the commit used to answer 503 and make the caller's retry count the click twice. */
     async function click(termId) {
         if (!get().terms.some((t) => t.id === termId)) return { ok: false };
         const day = dayOf(now());
-        await db.prepare(`INSERT INTO term_clicks_daily (term_id, day, clicks) VALUES (?, ?::date, 1)
-            ON CONFLICT (term_id, day) DO UPDATE SET clicks = term_clicks_daily.clicks + 1`).run(termId, day);
-        const row = await db.prepare('SELECT clicks FROM term_clicks_daily WHERE term_id = ? AND day = ?::date').get(termId, day);
+        const row = await db.prepare(`INSERT INTO term_clicks_daily (term_id, day, clicks) VALUES (?, ?::date, 1)
+            ON CONFLICT (term_id, day) DO UPDATE SET clicks = term_clicks_daily.clicks + 1 RETURNING clicks`).get(termId, day);
         return { ok: true, term_id: termId, day, clicks: row ? Number(row.clicks) : 0 };
     }
-    /** Aggregate clicks for one term: today and the last 30 days. Never who clicked. */
+    /** Aggregate clicks for one term: today and the last 30 days. Never who clicked.
+     *  One statement = one snapshot: the old two reads could straddle a concurrent click and
+     *  answer today=6 with last_30d=5. */
     async function clicks(termId) {
         if (!db) return { today: 0, last_30d: 0 };
         const day = dayOf(now());
-        const total = await db.prepare(`SELECT COALESCE(SUM(clicks), 0)::int AS last_30d FROM term_clicks_daily
-            WHERE term_id = ? AND day BETWEEN ?::date - INTERVAL '29 days' AND ?::date`).get(termId, day, day);
-        const today = await db.prepare('SELECT clicks FROM term_clicks_daily WHERE term_id = ? AND day = ?::date').get(termId, day);
-        return { today: today ? Number(today.clicks) : 0, last_30d: total ? Number(total.last_30d) : 0 };
+        const row = await db.prepare(`SELECT COALESCE(SUM(clicks), 0)::int AS last_30d,
+                COALESCE(MAX(clicks) FILTER (WHERE day = ?::date), 0)::int AS today
+            FROM term_clicks_daily WHERE term_id = ? AND day BETWEEN ?::date - INTERVAL '29 days' AND ?::date`)
+            .get(day, termId, day, day);
+        return { today: row ? Number(row.today) : 0, last_30d: row ? Number(row.last_30d) : 0 };
     }
     return { get, refresh, request, open, done, click, clicks, CURATED };
 }

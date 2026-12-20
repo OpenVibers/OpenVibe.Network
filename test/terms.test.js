@@ -15,6 +15,23 @@ const db = { prepare(sql) {
     const q = sql.trim();
     return {
         get: async (...a) => {
+            if (/^INSERT INTO term_clicks_daily/.test(q)) {
+                const [termId, day] = a;
+                const k = `${termId}|${day}`;
+                const n = (clickRows.get(k) || 0) + 1;
+                clickRows.set(k, n);
+                return { clicks: n };
+            }
+            if (/term_clicks_daily/.test(q) && /SUM\(clicks\)/.test(q) && /AS today/.test(q)) {
+                const [day, termId] = a;
+                const fromDay = new Date(Date.parse(day) - 29 * 86400000).toISOString().slice(0, 10);
+                let total = 0;
+                for (const [k, n] of clickRows) {
+                    const [t, d] = k.split('|');
+                    if (t === termId && d >= fromDay && d <= day) total += n;
+                }
+                return { last_30d: total, today: clickRows.get(`${termId}|${day}`) || 0 };
+            }
             if (/term_clicks_daily/.test(q) && /SUM\(clicks\)/.test(q)) {
                 const [termId, fromDay, toDay] = a;
                 let total = 0;
@@ -126,6 +143,13 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.deepStrictEqual(detail.clicks, { today: 2, last_30d: 2 }, 'detail carries today and 30-day aggregate clicks, never who clicked');
         assert.strictEqual((await fetch(`${base}/no-such-term/click`, { method: 'POST' })).status, 404);
         assert.deepStrictEqual(await terms.click('connect'), { ok: true, term_id: 'connect', day: new Date().toISOString().slice(0, 10), clicks: 3 });
+        // Multi-day totals from one snapshot: today + the 29 days behind it count, older rows do not.
+        const dayStr = (offset) => new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
+        clickRows.set(`connect|${dayStr(5)}`, 7);
+        clickRows.set(`connect|${dayStr(29)}`, 3);
+        clickRows.set(`connect|${dayStr(30)}`, 100);
+        const aged = await (await fetch(`${base}/connect`)).json();
+        assert.deepStrictEqual(aged.clicks, { today: 3, last_30d: 13 }, 'last_30d sums the real 30-day window, nothing older');
         for (let i = 0; i < 30; i++) await fetch(`${base}/whip/click`, { method: 'POST' });
         assert.strictEqual((await fetch(`${base}/whip/click`, { method: 'POST' })).status, 429, 'one address cannot inflate a term past 30 clicks a day');
         assert.strictEqual((await post('/request', { name: 'Cloudflare Tunnel' })).status, 401);
