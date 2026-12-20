@@ -126,6 +126,14 @@ module.exports = {
     // Network publishes no content stream, so nothing pings yet. Unset: off — nothing is mounted.
     indexnow: { key: process.env.INDEXNOW_KEY || '' },
 
+    // Analytics P1 collect (plan-analytics-1219): Network's own SDK collector posts one bounded event per finished
+    // request to Network's P1 ingest with a svc:network token scoped network.analytics.ingest. Unset
+    // ANALYTICS_INGEST_URL: off, nothing mounted or sent (see server/analytics/collector.js).
+    analytics: {
+        ingestUrl: String(process.env.ANALYTICS_INGEST_URL || '').trim(),
+        visitorKey: String(process.env.ANALYTICS_VISITOR_KEY || '').trim(),
+    },
+
     // Database (ADR-035, plan T2): PostgreSQL through PgBouncer in production. `url` (DATABASE_URL) serves
     // requests; `directUrl` (DATABASE_DIRECT_URL, the owner role on a direct connection) runs migrations.
     // Without DATABASE_URL, development and tests run an embedded PGlite database in `pgliteDir`

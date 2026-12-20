@@ -33,6 +33,7 @@ const createNotificationRoutes = require('./notifications/routes');
 const createAdminRoutes = require('./admin/routes');
 const createSetupRoutes = require('./setup/routes');
 const networkAnalytics = require('./analytics/network'); // ADR-021: no IP/user id, route templates, 30-day raw retention
+const { createAnalyticsCollector, INGEST_SCOPE } = require('./analytics/collector');
 const { DiscordService } = require('./discord/discord-service');
 const createDiscordRoutes = require('./discord/routes');
 const createCoinsRoutes = require('./coins/routes');
@@ -167,6 +168,7 @@ app.use('/internal/events', (req, res, next) => (eventsConsumer ? eventsConsumer
 // P1 uses its own bounded JSON parser only after the service grant and configured source mapping.
 const analyticsP1Routes = require('./analytics/p1-routes');
 let analyticsP1Maintenance = null;
+let analyticsCollector = null;
 const analyticsP1 = analyticsP1Routes.configure(process.env, config, {
     makeGuard: require('./identity/principals').guard, ready: () => analyticsP1Maintenance?.ready() === true,
 });
@@ -377,6 +379,20 @@ analyticsP1Maintenance = analyticsP1Routes.maintenance({
 if (analyticsP1) await analyticsP1Maintenance.run();
 else if (analyticsP1Maintenance) setImmediate(() => void analyticsP1Maintenance.run());
 app.use(analytics.middleware());
+// SDK request analytics collector (plan-analytics-1219 P1, turning it on): off unless ANALYTICS_INGEST_URL and a
+// 32-byte ANALYTICS_VISITOR_KEY are set. Network signs its own svc:network token lazily (the keypair loads below)
+// and posts to its configured /api/v1/analytics/ingest; the SDK skips the ingest path itself.
+analyticsCollector = createAnalyticsCollector({
+    config,
+    getServiceToken: async () => {
+        const token = app.locals.selfToken && app.locals.selfToken('openvibe.network', [INGEST_SCOPE]);
+        if (!token) throw new Error('Network analytics service token unavailable');
+        return token;
+    },
+    fetchImpl: globalThis.fetch,
+    log: console,
+});
+if (analyticsCollector) app.use(analyticsCollector);
 // Universal telemetry (plan T1, openvibe-sdk/service): requests aggregated into
 // platform.telemetry-sample@1 plus the HTTP autoscaling signals, written into the same analytics store by
 // server/telemetry-sink.js. Wired before any route runs; flushed once by gracefulStop's stop array below.
@@ -1567,6 +1583,7 @@ gracefulStop({
         () => require('./identity/profile-events').stop(),
         () => require('./identity/grants-admin').stop(),
         () => require('./developer/confirmations').stop(),
+        () => (analyticsCollector ? analyticsCollector.stop() : undefined),
         () => svc.telemetry.stop(),
     ],
     close: [
