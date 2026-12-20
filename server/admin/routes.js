@@ -616,31 +616,26 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
         try {
             const limit = Math.min(parseInt(req.query.limit) || 50, 200);
             const offset = parseInt(req.query.offset) || 0;
-            const search = req.query.search || '';
+            // 12-19 (review of #1528): one search value only; a repeated parameter arrives as an array and is refused
+            if (req.query.search != null && typeof req.query.search !== 'string') {
+                return res.status(400).json({ ok: false, error: 'search must be given once, as text' });
+            }
+            const search = (req.query.search || '').trim();
 
-            let users;
             // 12-19 (review of #1528): the person card's "In admin" searches by account. A whole account id is an exact
             // lookup (that one person, never mixed with fuzzy name matches); anything else stays the fuzzy name search.
-            const subjectSearch = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(search.trim());
-            if (subjectSearch) {
-                users = await db.prepare(`
-                    SELECT id, username, display_name, email, role, is_banned, is_test, created_at, last_seen
-                    FROM users WHERE subject_id = ? LIMIT ? OFFSET ?
-                `).all(search.trim(), limit, offset);
+            // The total counts what the search matches, so the pages and the "N results" line agree with the list.
+            let where = '', args = [];
+            if (/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(search)) {
+                where = 'WHERE subject_id = ?'; args = [search];
             } else if (search) {
-                users = await db.prepare(`
-                    SELECT id, username, display_name, email, role, is_banned, is_test, created_at, last_seen
-                    FROM users WHERE username ILIKE ? OR display_name ILIKE ? OR email ILIKE ?
-                    ORDER BY created_at DESC LIMIT ? OFFSET ?
-                `).all(`%${search}%`, `%${search}%`, `%${search}%`, limit, offset);
-            } else {
-                users = await db.prepare(`
-                    SELECT id, username, display_name, email, role, is_banned, is_test, created_at, last_seen
-                    FROM users ORDER BY created_at DESC LIMIT ? OFFSET ?
-                `).all(limit, offset);
+                where = 'WHERE username ILIKE ? OR display_name ILIKE ? OR email ILIKE ?'; args = [`%${search}%`, `%${search}%`, `%${search}%`];
             }
-
-            const total = (await db.prepare('SELECT COUNT(*) as cnt FROM users').get()).cnt;
+            const users = await db.prepare(`
+                SELECT id, username, display_name, email, role, is_banned, is_test, created_at, last_seen
+                FROM users ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?
+            `).all(...args, limit, offset);
+            const total = Number((await db.prepare(`SELECT COUNT(*) as cnt FROM users ${where}`).get(...args)).cnt);
             res.json({ ok: true, users, total });
         } catch (err) {
             res.status(500).json({ ok: false, error: err.message });
