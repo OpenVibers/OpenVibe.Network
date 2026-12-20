@@ -22,6 +22,8 @@ const { siteForHost } = require('../frame/sites');
 const SUPPRESS_BELOW = 5;
 const MEASURES = { events: 'requests', views: 'page_views', visitors: 'visitors' };
 const DIMENSIONS = new Set(['site', 'day', 'hour']);
+const OPS = new Set(['eq', 'neq', 'in', 'not_in']);
+const PERIOD_OPS = new Set(['gt', 'gte', 'lt', 'lte']);
 const MAX_DAYS = 366;
 const MAX_HOUR_DAYS = 31;
 
@@ -34,6 +36,17 @@ function refuse(code, detail) {
     err.code = code;
     err.detail = detail;
     return err;
+}
+
+const encodeCursor = (offset) => Buffer.from(JSON.stringify({ o: offset }), 'utf8').toString('base64url');
+function decodeCursor(cursor) {
+    try {
+        const o = Number(JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'))?.o);
+        if (!Number.isInteger(o) || o < 0) throw new Error('bad cursor');
+        return o;
+    } catch {
+        throw refuse('analytics.invalid_cursor', 'the cursor is not one of ours');
+    }
 }
 
 /** The request as the engine reads it: what it counts, by what, over which range. */
@@ -66,18 +79,45 @@ function parseRequest(request) {
     if (req.timezone && String(req.timezone) !== 'UTC') {
         throw refuse('analytics.unsupported_timezone', 'the store keeps UTC days and hours');
     }
-    if (req.filters && (!Array.isArray(req.filters) || req.filters.length)) {
-        throw refuse('analytics.unsupported_filter', 'the answer does not filter yet');
+    const filters = (Array.isArray(req.filters) ? req.filters : []).map((f) => {
+        const field = String(f?.field || ''), op = String(f?.op || '');
+        if (!DIMENSIONS.has(field)) throw refuse('analytics.unsupported_filter', `the store cannot filter by "${field}"`);
+        if (!OPS.has(op) && !(field !== 'site' && PERIOD_OPS.has(op))) {
+            throw refuse('analytics.unsupported_filter', `"${op}" is not a comparison the answer makes`);
+        }
+        if (field === 'hour' && granularity !== 'hour') {
+            throw refuse('analytics.unsupported_filter', 'the day rows have no hour to filter');
+        }
+        const raw = (Array.isArray(f.value) ? f.value : [f.value]).filter((v) => v !== null && v !== undefined);
+        const values = raw.map(String).filter((v) => v !== '');
+        if (!values.length) throw refuse('analytics.invalid_filter', 'a filter needs a value');
+        return { field, op, values };
+    });
+    const compare = req.compare ? String(req.compare) : 'none';
+    if (compare !== 'none' && compare !== 'previous_period') {
+        throw refuse('analytics.unsupported_compare', `"${compare}" is not a comparison the answer makes`);
     }
-    if (req.compare && String(req.compare) !== 'none') {
-        throw refuse('analytics.unsupported_compare', `"${req.compare}" is not a comparison the answer makes yet`);
-    }
-    if (req.cursor) throw refuse('analytics.unsupported_cursor', 'the answer does not page yet');
     const limit = req.limit === undefined ? 1000 : Number(req.limit);
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
         throw refuse('analytics.invalid_limit', 'the limit is between 1 and 1000');
     }
-    return { metrics, dimensions, granularity, from, to, days, limit };
+    return { metrics, dimensions, granularity, from, to, days, limit, filters, compare,
+        offset: req.cursor ? decodeCursor(req.cursor) : 0 };
+}
+
+/** Whether the row answers the query's filters. */
+function matches(row, filters) {
+    return filters.every((f) => {
+        const value = row[f.field];
+        if (value === null || value === undefined) return false;
+        const op = f.op;
+        if (op === 'eq' || op === 'in') return f.values.includes(value);
+        if (op === 'neq' || op === 'not_in') return !f.values.includes(value);
+        if (op === 'gt') return value > f.values[0];
+        if (op === 'gte') return value >= f.values[0];
+        if (op === 'lt') return value < f.values[0];
+        return value <= f.values[0];                                  // lte
+    });
 }
 
 function createQueryEngine({ db, now = () => Date.now() }) {
@@ -98,7 +138,7 @@ function createQueryEngine({ db, now = () => Date.now() }) {
                 endsAt: startsAt + (hourly ? 3600000 : 86400000) });
         }
         // The current day and the current hour are not in the answer: only the periods that are over.
-        return out.filter((r) => r.endsAt <= at);
+        return out.filter((r) => r.endsAt <= at && matches(r, q.filters));
     }
 
     /** The rows of the answer: one per group of the query's dimensions and period. */
@@ -143,9 +183,18 @@ function createQueryEngine({ db, now = () => Date.now() }) {
         const q = parseRequest(request);
         const at = now();
         const current = publish(q, group(q, await rows(q, at, q.from, q.to)));
-        const page = current.list.slice(0, q.limit);
+        const page = current.list.slice(q.offset, q.offset + q.limit);
         const answer = { buckets: page, totals: current.totals, generated_at: new Date(at).toISOString() };
-        if (page.length < current.list.length) answer.truncated = true;
+        if (q.offset + page.length < current.list.length) {
+            answer.truncated = true;
+            answer.next_cursor = encodeCursor(q.offset + page.length);
+        }
+        if (q.compare === 'previous_period') {
+            const from = dayOf(Date.parse(q.from) - q.days * 86400000);
+            const to = dayOf(Date.parse(q.to) - q.days * 86400000);
+            const previous = publish(q, group(q, await rows(q, at, from, to)));
+            answer.compare = { totals: previous.totals, buckets: previous.list.slice(q.offset, q.offset + q.limit) };
+        }
         return answer;
     }
 
