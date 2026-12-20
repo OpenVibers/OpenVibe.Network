@@ -255,9 +255,27 @@ const envelope = (type, payload, over = {}) => ({
         assert.deepStrictEqual(one.rows.map((x) => x.title), ['A video'], 'sites: only that site');
         const api = await get('/api/v1/feed?kinds=video,clip,nonsense&limit=20');
         assert.deepStrictEqual(api.d.items.map((x) => x.title).sort(), ['A clip', 'A video'], 'the API filters by kinds and drops unknown ones');
-        const bad = await get('/api/v1/feed?sites=Not.A.Site&limit=20');
-        const all = await get('/api/v1/feed?limit=20');
-        assert.deepStrictEqual(bad.d.items.map((x) => x.id), all.d.items.map((x) => x.id), 'a bad site id is dropped, not matched (the general feed answers)');
+        // Through the endpoint: several sites, a kind with a site (their intersection), singular precedence, pagination.
+        const two = await get('/api/v1/feed?sites=media-hub,live&limit=20');
+        assert.deepStrictEqual(two.d.items.map((x) => x.title).sort(), ['A clip', 'A video'], 'sites: both sites over HTTP');
+        const meet = await get('/api/v1/feed?kinds=clip&sites=media-hub&limit=20');
+        assert.deepStrictEqual(meet.d.items, [], 'a clip from media-hub: none (kinds and sites intersect)');
+        const meet2 = await get('/api/v1/feed?kinds=video,clip&sites=media-hub&limit=20');
+        assert.deepStrictEqual(meet2.d.items.map((x) => x.title), ['A video'], 'video or clip, from media-hub: the video');
+        const single = await get('/api/v1/feed?kind=clip&kinds=video&limit=20');
+        assert.deepStrictEqual(single.d.items.map((x) => x.title), ['A clip'], 'the singular kind wins over the list');
+        const p1 = await get('/api/v1/feed?kinds=video,clip&limit=1');
+        assert.strictEqual(p1.d.items.length, 1, 'one per page');
+        assert.ok(p1.d.next_cursor, 'and a next page');
+        const p2 = await get(`/api/v1/feed?kinds=video,clip&limit=1&cursor=${encodeURIComponent(p1.d.next_cursor)}`);
+        assert.strictEqual(p2.d.items.length, 1, 'the next page keeps the filter');
+        assert.notStrictEqual(p2.d.items[0].id, p1.d.items[0].id, 'and moves on');
+        assert.deepStrictEqual([p1.d.items[0].title, p2.d.items[0].title].sort(), ['A clip', 'A video']);
+        // Asked for but nothing valid: an empty page, never the wider feed.
+        for (const q of ['kinds=nonsense', 'sites=Not.A.Site', 'kinds=nonsense&sites=Not.A.Site', 'kinds=video&sites=Not.A.Site', 'kinds=nonsense&sites=media-hub']) {
+            const r2 = await get(`/api/v1/feed?${q}&limit=20`);
+            assert.deepStrictEqual(r2.d.items, [], `${q}: nothing, not the wider feed`);
+        }
     }
     ({ d } = await get('/api/v1/feed/search?q=public'));
     assert.strictEqual(d.items[0].title, 'Public post');
