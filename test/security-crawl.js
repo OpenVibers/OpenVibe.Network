@@ -15,6 +15,7 @@ const http = require('http');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
+const ACTIVITY_STREAM = '/api/v1/ai/activity/stream';
 
 /** Transient connection errors worth one more try on an idempotent request (a pooled socket the server closed). */
 const NET_RETRY = new Set(['UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT']);
@@ -177,20 +178,40 @@ function leaks(res, needles) {
     return leaksPrepared(prepareNeedles(needles), res);
 }
 
+// Only the known public activity stream has a required event type and snapshot envelope.
+function isActivityFrame(frame) {
+    let event = '';
+    const data = [];
+    for (const line of frame.split(/\r\n|\r|\n/)) {
+        const field = /^(event|data)(?:: ?(.*))?$/.exec(line);
+        if (field?.[1] === 'event') event = field[2] || '';
+        if (field?.[1] === 'data') data.push(field[2] || '');
+    }
+    if (event !== 'activity' || !data.length) return false;
+    try {
+        const snapshot = JSON.parse(data.join('\n'));
+        return snapshot?.window_hours === 24 && snapshot.timezone === 'UTC'
+            && typeof snapshot.as_of === 'string' && Array.isArray(snapshot.buckets);
+    } catch { return false; }
+}
+
 /** One loopback request over the crawl's keep-alive agent; redirects are never followed (as with fetch + redirect:'manual'). */
 function rawRequest(agent, urlObj, method, path, headers, body) {
     return new Promise((resolve, reject) => {
         const req = http.request({ hostname: urlObj.hostname, port: urlObj.port, path, method, headers, agent }, (res) => {
             const chunks = [];
-            let streamDeadline;
+            const activity = method === 'GET' && path === ACTIVITY_STREAM && res.statusCode === 200;
+            let streamDeadline, activityFrame = false, finished = false;
             const finish = () => {
+                if (finished) return;
+                finished = true;
                 clearTimeout(streamDeadline);
                 // IncomingMessage.headers drops duplicates for singleton fields.
                 // Rebuild Fetch's header view from every field line on the wire.
                 try {
                     const responseHeaders = new Headers();
                     for (let i = 0; i < res.rawHeaders.length; i += 2) responseHeaders.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
-                    resolve({ status: res.statusCode, headers: responseHeaders, text: Buffer.concat(chunks).toString('utf8') });
+                    resolve({ status: res.statusCode, headers: responseHeaders, text: Buffer.concat(chunks).toString('utf8'), activityFrame });
                 } catch (e) { reject(e); }
             };
             res.once('end', finish);
@@ -212,12 +233,16 @@ function rawRequest(agent, urlObj, method, path, headers, body) {
                 const part = chunk.subarray(0, remaining);
                 chunks.push(part);
                 remaining -= part.length;
-                if (!remaining) return cancel();
                 frame += part.toString('latin1');
                 for (let end; (end = /\n\r?\n|\r\r|\n\r(?!\n)/.exec(frame)); ) {
-                    if (/(?:^|[\r\n])data(?=[:\r\n]|$)/.test(frame.slice(0, end.index))) return cancel();
+                    const event = frame.slice(0, end.index);
+                    if (activity) {
+                        activityFrame = isActivityFrame(event);
+                        if (activityFrame) return cancel();
+                    } else if (/(?:^|[\r\n])data(?=[:\r\n]|$)/.test(event)) return cancel();
                     frame = frame.slice(end.index + end[0].length);
                 }
+                if (!remaining) cancel();
             });
         });
         req.on('error', reject);
@@ -227,7 +252,7 @@ function rawRequest(agent, urlObj, method, path, headers, body) {
 
 /**
  * Requests every path as every caller ({ who: headers }) with `method` (and `body` for writes).
- * `needlesFor(who)` names what that caller must never see. Resolves { found, answered, statuses, byPath }.
+ * `needlesFor(who)` names what that caller must never see. Completeness also records `activityFrames` per caller.
  * Transport is one keep-alive HTTP agent for the whole crawl (not a fresh fetch per request);
  * needles are prepared once per caller. The request set, retry policy (GET only) and the
  * completeness failure below are unchanged.
@@ -235,9 +260,9 @@ function rawRequest(agent, urlObj, method, path, headers, body) {
 async function crawl(base, paths, people, needlesFor, { method = 'GET', body, concurrency = 8 } = {}) {
     const found = [];
     const statuses = {};
-    const byPath = {};
+    const byPath = {}, activityFrames = {};
     let answered = 0;
-    let rateLimited = 0;
+    let rateLimited = 0, incompleteActivity = 0;
     let n = 0;
     const nextIp = () => { n++; return `198.19.${(n >> 8) & 255}.${n & 255}`; };   // the API limiter counts per address
     const urlObj = new URL(base);
@@ -285,11 +310,15 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
                 // A 429 means the limiter short-circuited before the handler ran:
                 // the route was NOT exercised, so it cannot count as a completed
                 // check (CI must not pass on a shrunken crawl).
+                const key = who + ' ' + method + ' ' + p;
+                const expectActivity = method === 'GET' && p === ACTIVITY_STREAM && r.status === 200;
+                if (expectActivity) activityFrames[key] = r.activityFrame === true;
                 if (r.status === 429) rateLimited++;
+                else if (expectActivity && !r.activityFrame) incompleteActivity++;
                 else if (r.status) answered++;
                 const cls = r.status ? `${String(r.status)[0]}xx` : 'none';
                 statuses[cls] = (statuses[cls] || 0) + 1;
-                (byPath[`${who} ${method} ${p}`] = r.status);
+                byPath[key] = r.status;
                 for (const l of leaksPrepared(prep, r)) found.push(`${who}: ${method} ${p} \u2192 ${r.status} carries ${l.label} in its ${l.where}`);
             }
         }));
@@ -297,10 +326,9 @@ async function crawl(base, paths, people, needlesFor, { method = 'GET', body, co
         agent.destroy();
     }
     // An incomplete batch is missing coverage, never a pass: transport failures
-    // (status 0) and rate-limited answers (429, handler never ran) must fail the
-    // test here, where every consumer inherits it.
-    if (answered !== planned) throw new Error(`crawl incomplete: ${answered}/${planned} ${method} requests answered (${rateLimited} rate-limited 429, ${planned - answered - rateLimited} transport failures — missing coverage)`);
-    return { found, answered, statuses, byPath };
+    // (status 0), rate limits (429) and activity 200s without a complete frame all miss coverage.
+    if (answered !== planned) throw new Error(`crawl incomplete: ${answered}/${planned} ${method} requests answered (${rateLimited} rate-limited 429, ${planned - answered - rateLimited - incompleteActivity} transport failures, ${incompleteActivity} incomplete activity frames — missing coverage)`);
+    return { found, answered, statuses, byPath, activityFrames };
 }
 
 module.exports = { mountPath, listAppRoutes, routeDumpPreload, routeDumpEnv, readRoutes, expand, pathsFor, forms, leaks, crawl };

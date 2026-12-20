@@ -39,7 +39,7 @@ function mount(app, {
     // Readers must current-verify public visibility and supply immutable, finalized UTC-hour
     // rollups. If one is withdrawn, remove its bucket rather than publishing a revised count.
     // No person is ever a public aggregate dimension; exclude private/unlisted work upstream.
-    readClosedPublicRollups = async () => [], clock = Date.now, intervalMs = 15000, readMs = 1500,
+    readClosedPublicRollups = async () => [], clock = Date.now, intervalMs = 15000, readMs = 1500, lifetimeMs = 5 * 60000,
 } = {}) {
     let active = 0;
     async function snapshot() {
@@ -70,37 +70,46 @@ function mount(app, {
     app.get(MOUNT + '/stream', headers, (req, res) => {
         if (req.method === 'HEAD') return res.type('text/event-stream').end();
         if (active >= 64) return res.set('Retry-After', '15').status(503).end();
-        let stopped = false, busy = false, timer, expiry, last;
+        let stopped = false, busy = false, waitingForDrain = false, timer, expiry, last;
         active++;
+        const onDrain = () => { waitingForDrain = false; };
         function stop() {
             if (stopped) return;
             stopped = true;
             active--;
             clearInterval(timer);
             clearTimeout(expiry);
+            res.removeListener('drain', onDrain);
         }
         function end() {
             stop();
-            if (!res.writableEnded && !res.destroyed) res.end();
+            if (res.writableEnded || res.destroyed) return;
+            if (waitingForDrain) res.destroy(); // Don't extend the stream lifetime waiting on a stalled reader.
+            else res.end();
         }
         res.once('close', stop);
         res.once('finish', stop);
         res.type('text/event-stream').set('X-Accel-Buffering', 'no');
         res.flushHeaders();
         async function tick() {
-            if (busy || stopped) return;
+            if (busy || waitingForDrain || stopped) return;
             busy = true;
             try {
                 const next = JSON.stringify(await snapshot());
                 if (stopped) return;
                 const frame = next === last ? ': keep-alive\n\n' : 'event: activity\ndata: ' + next + '\n\n';
                 last = next;
-                if (!res.write(frame)) end();
+                // A false result means these bytes were queued, not rejected. Hold at most one frame
+                // in the writer, then let the next poll read a fresh projection when it can be sent.
+                if (!res.write(frame)) {
+                    waitingForDrain = true;
+                    res.once('drain', onDrain);
+                }
             } catch { end(); }
             finally { busy = false; }
         }
         timer = setInterval(tick, intervalMs);
-        expiry = setTimeout(end, 5 * 60000);
+        expiry = setTimeout(end, lifetimeMs);
         timer.unref();
         expiry.unref();
         void tick();

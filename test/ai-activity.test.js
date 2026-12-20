@@ -2,7 +2,8 @@
 
 const assert = require('node:assert/strict');
 const express = require('express');
-const { once } = require('node:events');
+const http = require('node:http');
+const { EventEmitter, once } = require('node:events');
 const { mount, MOUNT } = require('../server/ai-activity');
 
 const now = Date.parse('2026-12-19T12:34:00Z');
@@ -14,11 +15,22 @@ const expected = { as_of: '2026-12-19T12:00:00.000Z', window_hours: 24, timezone
 const empty = { ...expected, buckets: [] };
 
 async function serve(opts, use) {
-    const app = express();
+    const app = express(), writes = [];
+    app.use((req, res, next) => {
+        if (req.path === MOUNT + '/stream' && req.method === 'GET') {
+            const write = res.write.bind(res);
+            res.write = (frame, ...args) => {
+                const drained = write(frame, ...args);
+                writes.push({ bytes: Buffer.byteLength(frame), drained });
+                return drained;
+            };
+        }
+        next();
+    });
     mount(app, { clock: () => now, intervalMs: 25, ...opts });
-    const server = app.listen(0, '127.0.0.1');
+    const server = http.createServer({ highWaterMark: 64 * 1024 }, app).listen(0, '127.0.0.1');
     await once(server, 'listening');
-    try { await use('http://127.0.0.1:' + server.address().port + MOUNT); }
+    try { await use('http://127.0.0.1:' + server.address().port + MOUNT, writes); }
     finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 }
 
@@ -101,6 +113,65 @@ async function frames(url, use) {
         });
     });
 
+    // All allowed site/kind/hour combinations are public. This normal snapshot is larger than
+    // the HTTP high-water mark, even though its entire frame is under the supported body limit.
+    const sites = ['ai', 'blog', 'bot', 'codes', 'live', 'media'];
+    const kinds = ['agent_work', 'ai_run', 'ai_clip', 'chat_summary', 'blog_draft', 'image', 'coding_task', 'lending'];
+    let dense = Array.from({ length: 24 }, (_, i) => new Date(Date.parse(hour) - i * 3600000).toISOString())
+        .flatMap(at => sites.flatMap(site => kinds.map(kind => ({ ...completed, site, kind, hour: at, count: Number.MAX_SAFE_INTEGER }))));
+    await serve({ readClosedPublicRollups: async () => dense }, async (url, writes) => {
+        const rest = await (await fetch(url)).json();
+        assert.equal(rest.buckets.length, 1152);
+        await frames(url, async next => {
+            assert.deepEqual(await next(), rest, 'the reader receives the full initial projection');
+            assert.ok(writes[0].bytes > 64 * 1024 && writes[0].bytes < 256 * 1024);
+            assert.equal(writes[0].drained, false, 'the initial frame really uses the drain path');
+            dense = [];
+            assert.deepEqual(await next(), empty, 'a subscriber still gets a withdrawal after a backpressured frame');
+        });
+    });
+
+    // Exercise an actually blocked writer independently of the OS socket buffer.
+    // No extra snapshot reads while blocked; deadlines and client closes release the drain listener.
+    let stream, calls = 0;
+    mount({ get(p, ...handlers) { if (p === MOUNT + '/stream') stream = handlers.at(-1); } }, {
+        clock: () => now, intervalMs: 5, lifetimeMs: 150,
+        readClosedPublicRollups: async () => { calls++; return []; },
+    });
+    function blockedResponse() {
+        const res = new EventEmitter();
+        res.type = res.set = () => res;
+        res.flushHeaders = () => {};
+        res.write = () => { res.emit('fixture-write'); return false; };
+        res.end = () => { res.writableEnded = true; res.emit('finish'); res.emit('close'); };
+        res.destroy = () => { res.destroyed = true; res.emit('close'); };
+        return res;
+    }
+    const first = blockedResponse();
+    const written = once(first, 'fixture-write');
+    stream({ method: 'GET' }, first);
+    await written;
+    assert.equal(first.listenerCount('drain'), 1);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(calls, 1, 'no repeated reads or writes while the transport is blocked');
+    const resumed = once(first, 'fixture-write');
+    first.emit('drain');
+    await resumed;
+    assert.equal(calls, 2, 'drain lets the next poll proceed');
+    first.emit('close');
+    assert.equal(first.listenerCount('drain'), 0, 'disconnect removes the pending drain listener');
+
+    const second = blockedResponse();
+    const watchdog = AbortSignal.timeout(800);
+    const keepAlive = setTimeout(() => {}, 800); // The route deliberately unrefs its expiry.
+    try {
+        const expired = once(second, 'close', { signal: watchdog });
+        stream({ method: 'GET' }, second);
+        await expired;
+    } finally { clearTimeout(keepAlive); }
+    assert.equal(second.destroyed, true, 'deadline closes a stuck socket rather than trying to flush it');
+    assert.equal(second.listenerCount('drain'), 0, 'deadline removes the pending drain listener');
+
     await serve({ readClosedPublicRollups: async () => { throw new Error('synthetic read failure'); } }, async url => {
         assert.deepEqual(await (await fetch(url)).json(), empty);
         await frames(url, async next => assert.deepEqual(await next(), empty));
@@ -109,5 +180,5 @@ async function frames(url, use) {
         assert.deepEqual(await (await fetch(url, { signal: AbortSignal.timeout(500) })).json(), empty);
         await frames(url, async next => assert.deepEqual(await next(), empty));
     });
-    process.stdout.write('AI activity: REST/SSE projection parity, privacy floor, withdrawals, unavailable/empty and HEAD passed\n');
+    process.stdout.write('AI activity: REST/SSE projection parity, privacy floor, dense backpressure, withdrawals, disconnect/deadline and HEAD passed\n');
 })().catch(err => { console.error(err); process.exitCode = 1; });

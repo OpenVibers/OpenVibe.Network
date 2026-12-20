@@ -33,6 +33,7 @@ withWorld('secrets-reads', async (w) => {
     const activityStream = '/api/v1/ai/activity/stream';
     for (const who of Object.keys(people)) {
         assert.strictEqual(st(who, activityStream), 200, `${who} gets the anonymous stream`);
+        assert.strictEqual(gets.activityFrames[`${who} GET ${activityStream}`], true, `${who} gets a complete public activity event`);
         assert.strictEqual(st(who, activityStream + '?limit=5&all=1&debug=1&include=secret'), 400, `${who} cannot request private activity dimensions`);
     }
     assert.strictEqual(st('user', '/api/auth/me'), 200);
