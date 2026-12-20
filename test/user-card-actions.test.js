@@ -64,12 +64,15 @@ const cors = require('../server/public-cors');
         viewer = { subject: VIC, username: 'VicAct', role: 'user' };
         tedCard = await card('TedAct');
         assert.deepStrictEqual(tedCard.actions.map(a => a.id),
-            ['profile', 'channel', 'message', 'follow', 'add-friend', 'tip', 'watch', 'mute', 'block', 'report'],
+            ['profile', 'channel', 'message', 'call', 'follow', 'add-friend', 'tip', 'watch', 'mute', 'block', 'report'],
             'viewer card lists every action, watch present while live');
         const byId = Object.fromEntries(tedCard.actions.map(a => [a.id, a]));
         assert.strictEqual(byId.follow.method, 'PUT');
         assert.strictEqual(byId.follow.path, '/api/v1/me/follows/channel/' + TED);
         assert.deepStrictEqual(byId.follow.state, { following: false });
+        // 12-19: Message opens the conversation with this person and Call rings them (Chat), never the bare inbox.
+        assert.strictEqual(byId.message.href, 'https://openvibe.chat/messages/new?to=tedact');
+        assert.strictEqual(byId.call.href, 'https://openvibe.chat/messages/new?to=tedact&call=1');
         assert.deepStrictEqual(byId.report.body, { target: TED, reason: 'other', detail: '' });
         assert.strictEqual(byId.watch.href, 'https://openvibe.live/u/' + TED);
         assert.strictEqual(byId.tip.href, 'https://openvibe.tips/u/' + TED);
@@ -130,7 +133,8 @@ const cors = require('../server/public-cors');
         // Staff tools for staff (by role).
         viewer = { subject: VIC, username: 'VicAct', role: 'global_mod', staff: require('../server/auth/staff-claims').staffClaims({ role: 'global_mod' }) };
         tedCard = await card('TedAct');
-        assert.deepStrictEqual(tedCard.actions.filter(a => a.id.startsWith('staff-')).map(a => a.id), ['staff-review', 'staff-reports'], 'staff see their tools');
+        assert.deepStrictEqual(tedCard.actions.filter(a => a.id.startsWith('staff-')).map(a => a.id), ['staff-person', 'staff-review', 'staff-reports'], 'staff see their tools');
+        assert.strictEqual(tedCard.actions.find(a => a.id === 'staff-person').href, 'https://openvibe.network/admin#users?search=tedact', 'staff open the person in admin');
         await db.prepare('UPDATE users SET profile_public=0 WHERE id=?').run(ted.id);
         const hidden = await card('TedAct');
         assert.deepStrictEqual(hidden.actions.map(a => a.id), ['profile']);
