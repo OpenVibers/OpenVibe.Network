@@ -66,6 +66,15 @@ function mount(app) {
     app.get('/auth.md', sendAuthMd);
 }
 
+/**
+ * Register only /auth.md. index.js calls this before the agent-layer Markdown middleware,
+ * which otherwise intercepts /auth.md as a page twin and 404s it (review round on #1556);
+ * mount() above still registers the same route for any other mounter — first handler wins.
+ */
+function mountAuthMd(app) {
+    app.get('/auth.md', sendAuthMd);
+}
+
 const wantsOpenid = (scope) => String(scope || '').split(/\s+/).includes('openid');
 
 /** A nonce as the client sent it to /oauth/authorize (printable, bounded), or null. */
@@ -121,4 +130,4 @@ async function userinfo(req, res) {
     res.json({ sub: String(user.id), ...claims });
 }
 
-module.exports = { metadata, mount, sendMetadata, idToken, userinfo, wantsOpenid, cleanNonce, noreplyEmail, KID, ID_TOKEN_TTL_S };
+module.exports = { metadata, mount, mountAuthMd, sendMetadata, idToken, userinfo, wantsOpenid, cleanNonce, noreplyEmail, KID, ID_TOKEN_TTL_S };

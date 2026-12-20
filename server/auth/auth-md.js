@@ -41,7 +41,16 @@ function buildAuthMd(doc) {
         '',
         '## Prompt',
         '',
-        list(d.prompt_values_supported) + ' — `login_hint` names the account to continue as.',
+        list(d.prompt_values_supported) + ' — `login_hint` names the account to continue as. It is a hint',
+        'only: it does not sign anyone in and does not bind the account — the person still',
+        'authenticates, and may choose a different account.',
+        '',
+        '## Your client',
+        '',
+        'Talk to the token endpoint as your registered client: a confidential client sends its',
+        '`client_secret` (`client_secret_post`); a public client sends none and must use PKCE',
+        '(`S256`). Register the client and its exact redirect URIs first (developer docs) — the',
+        'authorization endpoint only redirects to URIs registered for that client, matched exactly.',
         '',
     ];
     return lines.join('\n');
