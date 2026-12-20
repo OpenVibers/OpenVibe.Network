@@ -7,6 +7,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 const express = require('express');
+const topicAlerts = require('./topic-alerts');
 const router = express.Router();
 
 module.exports = function createNotificationRoutes(db, notificationService, requireAuth, requireDock = () => requireAuth) {
@@ -222,6 +223,40 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
             res.json({ ok: true, mute });
         } catch (err) {
             res.status(err.status === 400 ? 400 : 500).json({ ok: false, error: err.status === 400 ? err.message : 'Failed to unmute' });
+        }
+    });
+
+    // ─── Topic follows (media brain): the person's own topic subscriptions for feed alerts ───
+    router.get('/topic-follows', requireDock('activity'), async (req, res) => {
+        try {
+            topicAlerts.ensureSchema(db);
+            res.json({ ok: true, topics: await topicAlerts.listTopics(db, req.user.id) });
+        } catch (err) {
+            res.status(500).json({ ok: false, error: 'Failed to list topic follows' });
+        }
+    });
+
+    router.post('/topic-follows', requireDock('activity'), async (req, res) => {
+        try {
+            topicAlerts.ensureSchema(db);
+            const topic = topicAlerts.normalizeTopic(req.body?.topic);
+            if (!topic) return res.status(400).json({ ok: false, error: 'Invalid topic' });
+            await topicAlerts.followTopic(db, req.user.id, topic);
+            res.json({ ok: true, topics: await topicAlerts.listTopics(db, req.user.id) });
+        } catch (err) {
+            res.status(500).json({ ok: false, error: 'Failed to follow topic' });
+        }
+    });
+
+    router.delete('/topic-follows', requireDock('activity'), async (req, res) => {
+        try {
+            topicAlerts.ensureSchema(db);
+            const topic = topicAlerts.normalizeTopic(req.body?.topic);
+            if (!topic) return res.status(400).json({ ok: false, error: 'Invalid topic' });
+            await topicAlerts.unfollowTopic(db, req.user.id, topic);
+            res.json({ ok: true, topics: await topicAlerts.listTopics(db, req.user.id) });
+        } catch (err) {
+            res.status(500).json({ ok: false, error: 'Failed to unfollow topic' });
         }
     });
 
