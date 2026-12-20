@@ -45,9 +45,11 @@ const { createOpenStats } = require('../server/stats/open');
     assert.strictEqual(point(site('blog'), day(0)).n, null);
     assert.strictEqual(site('rent').pageviews, null, "the new source's small count is hidden");
     assert.strictEqual(point(site('rent'), day(0)).n, null);
-    // The totals are the totals: every site's own count, the small ones included.
-    assert.strictEqual(d.totals.pageviews, 78);
-    assert.strictEqual(d.pageviews_daily.find((p) => p.day === day(0)).n, 58);
+    // The totals are the rows: the sum of what the page shows. A site that may not say its count is not in the
+    // total either - otherwise the difference between the two would say the count the rule hides.
+    assert.strictEqual(d.totals.pageviews, 72);
+    assert.strictEqual(d.totals.pageviews, d.sites.reduce((a, s) => a + (s.pageviews || 0), 0), 'the total is the rows');
+    assert.strictEqual(d.pageviews_daily.find((p) => p.day === day(0)).n, 52);
     assert.ok(d.note.includes('the P1 rollups') && d.note.includes("the shared navbar's anonymous counter"), 'the note names the sources');
 
     // The CSV: an empty cell for a count the page may not say, never a zero.

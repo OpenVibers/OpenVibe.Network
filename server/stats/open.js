@@ -319,16 +319,12 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         };
         const useOfSite = (s) => (uses && uses.sites.get(s.service)) || (uses && uses.sites.get(s.id))
             || (s.id === 'media-hub' && uses && uses.sites.get('video')) || (s.id === 'stream' && uses && uses.sites.get('openre')) || null;
-        const rawTotals = [];
-        const rawPrevTotals = [];
         const sites = SITES.filter((s) => s.status === 'open').map((s) => {
             const e = pv && pv.get(s.id);
             const isLive = s.id === 'live';
             // The counts as they are; what the page publishes is decided by one rule, for every source.
             const rawTotal = isLive ? (livePv ? livePv.total : null) : (e ? e.total : (pv ? 0 : null));
             const rawPrev = isLive ? (livePv ? livePv.prev : null) : (e ? e.prev : (pv ? 0 : null));
-            rawTotals.push(rawTotal);
-            rawPrevTotals.push(rawPrev);
             const total = publish(rawTotal);
             const prev = publish(rawPrev);
             const opens24 = isLive ? null : (e ? publish(dayValue(e.daily, today)) : (pv ? 0 : null));
@@ -399,12 +395,13 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             email = { sent, failed, by_kind: [...kinds.values()].sort((a, b) => (b.sent + b.failed) - (a.sent + a.failed) || a.kind.localeCompare(b.kind)), daily: [...byDay.values()] };
         } catch { email = null; }
         // Network-wide page views per day: every site's own count, the P1 rollups where a service reports and the
-        // navbar beacon for the rest (Live counts its own; its days are not split out).
-        const daily = window.map((d) => ({ day: d, n: publish([...(pv ? pv.values() : [])].reduce((a, e) => a + (dayValue(e.daily, d) || 0), 0)) }));
-        // The totals are the totals: every site's own count, the small ones included. A site that may not say its
-        // count still counts (its days stay unknown and its row stays a dash), so the total is the whole number.
-        const pvTotal = publish(rawTotals.reduce((a, n) => a + (n || 0), 0));
-        const pvPrev = publish(rawPrevTotals.reduce((a, n) => a + (n || 0), 0));
+        // navbar beacon for the rest (Live counts its own; its days are not split out). A day a site may not say is
+        // not in the day's count either: the page shows what it may show, and nothing else.
+        const daily = window.map((d) => ({ day: d, n: publish([...(pv ? pv.values() : [])].reduce((a, e) => a + (publish(dayValue(e.daily, d)) || 0), 0)) }));
+        // The totals are the rows: the sum of what the page shows. A site that may not say its count is not in the
+        // total either - otherwise the difference between the two would say the count the rule hides.
+        const pvTotal = publish(sites.reduce((a, s) => a + (s.pageviews || 0), 0));
+        const pvPrev = publish(sites.reduce((a, s) => a + (s.pageviews_prev || 0), 0));
         const sources = [];
         const from = new Set([...(pv ? pv.values() : [])].map((e) => e.source));
         if (from.has('p1')) sources.push('the P1 rollups');
