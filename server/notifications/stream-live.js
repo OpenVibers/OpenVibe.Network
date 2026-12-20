@@ -39,20 +39,16 @@ async function setting(db, key) {
     try { const r = await db.prepare('SELECT value FROM settings WHERE key = ?').get(key); return r ? r.value : null; } catch { return null; }
 }
 
-/** The proof a started event carries for a resumed part: an explicit broadcast chain id or predecessor stream id. */
-function proofOf(payload) {
-    const p = payload && typeof payload === 'object' ? payload : {};
-    const num = (v) => {
-        const s = typeof v === 'number' ? String(v) : (typeof v === 'string' ? v.trim() : '');
-        if (!/^\d{1,16}$/.test(s)) return null;
-        const n = Number(s);
-        return Number.isSafeInteger(n) && n > 0 ? String(n) : null;
-    };
-    return {
-        broadcastId: num(p.broadcast_id != null ? p.broadcast_id : p.broadcastId),
-        resumedFrom: num(p.resumed_from != null ? p.resumed_from : (p.resumedFrom != null ? p.resumedFrom : p.previous_stream_id)),
-        explicit: p.resumed === true || p.repeat === true || p.resume === true,
-    };
+/**
+ * Serialize a streamer's start and end handling inside the caller's inbox transaction. A row lock on the
+ * per-streamer lock row keeps an End that arrives during a Start's public-continuity lookup from committing
+ * between the check and the notice rewrite (and vice versa).
+ */
+async function lockStreamer(db, streamerKey) {
+    const key = String(streamerKey == null ? '' : streamerKey).toLowerCase();
+    await db.prepare('INSERT INTO stream_live_locks (streamer_key) VALUES (?) ON CONFLICT(streamer_key) DO NOTHING').run(key);
+    await db.prepare('SELECT streamer_key FROM stream_live_locks WHERE streamer_key = ? FOR UPDATE').get(key);
+    return key;
 }
 
 async function endedStream(db, streamId) {
@@ -79,13 +75,54 @@ async function noteStreamEnded(db, { streamId, streamerKey, name, endedAt, durat
 }
 
 /**
- * Claim the announcement for a streamer, or say why not. A resumed part is recognised only with proof:
- * an explicit broadcast id/resume marker matching the last announcement's broadcast, a predecessor id, or a
- * start arriving while the predecessor has no recorded End. Proven continuations are returned as
- * `{ skipped: true, reason: 'resume', ... }` before the daily cap so they can refresh notices without a new alert.
- * `force` (admin/manual) bypasses the cooldown, never the daily cap. Returns { ok: true } or { skipped: true, reason, ... }.
+ * Verify with Live's public channel state that `streamId` is a currently live, public normal stream belonging to
+ * the same durable broadcast chain as the last announced stream. Returns the verified public title/protocol or
+ * null. Private/unlisted agent streams are absent from this endpoint; the event payload alone is never proof.
  */
-async function claimAnnouncement(db, { streamerKey, streamId, broadcastId = null, proof = null, force = false, now = Date.now() }) {
+async function verifyPublicContinuity({ liveUrl, fetchImpl = globalThis.fetch, username, streamId, lastBroadcastId, timeoutMs = 1500 }) {
+    const base = String(liveUrl || '').replace(/\/+$/, '');
+    const name = String(username || '');
+    const newId = Number(streamId);
+    const broadcast = Number(lastBroadcastId);
+    if (!base || !name || !Number.isSafeInteger(newId) || newId < 1 || !Number.isSafeInteger(broadcast) || broadcast < 1) return null;
+    const rowsOf = (data) => {
+        if (!data || typeof data !== 'object') return [];
+        if (Array.isArray(data.streams)) return data.streams;
+        if (Array.isArray(data.liveStreams)) return data.liveStreams;
+        if (Array.isArray(data.live_streams)) return data.live_streams;
+        return [];
+    };
+    const paths = [
+        `/api/streams/channel/${encodeURIComponent(name)}/live`,
+        `/api/streams/channel/${encodeURIComponent(name)}`,
+        '/api/streams',
+    ];
+    for (const path of paths) {
+        try {
+            const res = await fetchImpl(`${base}${path}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+            if (!res || !res.ok) continue;
+            const data = await res.json().catch(() => null);
+            const row = rowsOf(data).find((s) => s && Number(s.id) === newId);
+            if (!row) continue;
+            const chain = Number(row.broadcast_id != null ? row.broadcast_id : row.broadcastId);
+            if (!Number.isSafeInteger(chain) || chain !== broadcast) continue;
+            if (row.username && String(row.username).toLowerCase() !== name.toLowerCase()) continue;
+            if (row.channel && row.channel.username && String(row.channel.username).toLowerCase() !== name.toLowerCase()) continue;
+            const title = typeof row.title === 'string' ? row.title.replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+            const protocol = typeof row.protocol === 'string' ? row.protocol.replace(/[^a-z]/g, '').slice(0, 20) : '';
+            return { broadcast_id: chain, title: title || null, protocol: protocol || null, started_at: row.started_at || null };
+        } catch { /* try the next public shape; unavailable means not verified */ }
+    }
+    return null;
+}
+
+/**
+ * Claim the announcement for a streamer, or say why not. A resumed part is recognised only when `verifyResume`
+ * verifies public continuity with the live broadcast chain inside the announcement window; unverified starts never
+ * relabel notices. Proven continuations are returned as `{ skipped: true, reason: 'resume', ... }` before the daily
+ * cap so they can refresh notices without a new alert. `force` bypasses the cooldown, never the daily cap.
+ */
+async function claimAnnouncement(db, { streamerKey, streamId, force = false, now = Date.now(), verifyResume = null }) {
     try { ensureAnnouncements(db); } catch { /* exists */ }
     const key = String(streamerKey).toLowerCase();
     const cooldownMin = Math.max(1, parseInt(await setting(db, 'stream_live_cooldown_min'), 10) || 60);
@@ -94,30 +131,31 @@ async function claimAnnouncement(db, { streamerKey, streamId, broadcastId = null
     const lastStream = last && last.stream_id != null ? String(last.stream_id) : null;
     const lastBroadcast = last ? String(last.broadcast_id || last.stream_id || '') : null;
     const newStream = streamId != null ? String(streamId) : null;
-    const p = proof || {};
-    if (last && newStream && newStream !== lastStream) {
-        let continuation = false;
-        const eventBroadcast = broadcastId ? String(broadcastId) : (p.broadcastId ? String(p.broadcastId) : null);
-        const resumedFrom = p.resumedFrom ? String(p.resumedFrom) : null;
-        if (eventBroadcast) continuation = !!lastBroadcast && eventBroadcast === lastBroadcast;
-        else if (resumedFrom) continuation = resumedFrom === lastStream || (!!lastBroadcast && resumedFrom === lastBroadcast);
-        else if (p.explicit === true) continuation = true;
-        else if (lastStream) continuation = !(await endedStream(db, lastStream));
-        if (continuation) {
-            return { skipped: true, reason: 'resume', last_id: last.id, last_stream_id: lastStream, last_broadcast_id: lastBroadcast,
-                stream_id: newStream, ended: await endedStream(db, newStream) };
-        }
-    }
-    const today = (await db.prepare("SELECT COUNT(*) AS c FROM stream_live_announcements WHERE streamer_key = ? AND sent_at > datetime('now','-1 day')").get(key))?.c || 0;
     const lastMs = last ? new Date(String(last.sent_at).replace(' ', 'T') + 'Z').getTime() : 0;
     const sinceMin = last ? (now - lastMs) / 60000 : Infinity;
+    if (last && newStream && lastStream && Number.isFinite(Number(newStream)) && Number.isFinite(Number(lastStream)) && Number(newStream) < Number(lastStream)) {
+        return { skipped: true, reason: 'older', last_id: last.id, last_stream_id: lastStream };
+    }
+    if (last && newStream && newStream !== lastStream && typeof verifyResume === 'function' && sinceMin < cooldownMin) {
+        let verified = null;
+        try {
+            verified = await verifyResume({ last, lastStream, lastBroadcast, newStream, sinceMin, cooldownMin });
+        } catch { verified = null; }
+        if (verified) {
+            return { skipped: true, reason: 'resume', last_id: last.id, last_stream_id: lastStream, last_broadcast_id: lastBroadcast,
+                stream_id: newStream, verified, ended: await endedStream(db, newStream) };
+        }
+    }
+    if (newStream && await endedStream(db, newStream)) {
+        return { skipped: true, reason: 'ended', stream_id: newStream };
+    }
+    const today = (await db.prepare("SELECT COUNT(*) AS c FROM stream_live_announcements WHERE streamer_key = ? AND sent_at > datetime('now','-1 day')").get(key))?.c || 0;
     if (today >= dailyCap) return { skipped: true, reason: 'daily-cap', announced_today: today, cap: dailyCap };
     if (!force && sinceMin < cooldownMin) {
         return { skipped: true, reason: 'cooldown', next_allowed_at: new Date(lastMs + cooldownMin * 60000).toISOString(),
             last_id: last ? last.id : null, last_stream_id: lastStream, last_broadcast_id: lastBroadcast };
     }
-    const storedBroadcast = broadcastId ? String(broadcastId) : (p.broadcastId ? String(p.broadcastId) : (newStream || null));
-    await db.prepare('INSERT INTO stream_live_announcements (streamer_key, stream_id, broadcast_id) VALUES (?, ?, ?)').run(key, newStream, storedBroadcast);
+    await db.prepare('INSERT INTO stream_live_announcements (streamer_key, stream_id, broadcast_id) VALUES (?, ?, ?)').run(key, newStream, newStream);
     await db.prepare("DELETE FROM stream_live_announcements WHERE sent_at < datetime('now','-7 days')").run();
     return { ok: true };
 }
@@ -193,8 +231,8 @@ function endedNotice(row, { name, streamId, endedAt, durationSeconds }) {
 
 /**
  * One live stream resumed inside the announcement window (continuity): a part's ended event already turned the
- * followers' STREAM_LIVE notices into "was live" / replay links; the same broadcast's next part refreshes those
- * notices back to live in place, without creating or re-notifying rows. → the fields to write.
+ * followers' STREAM_LIVE notices into "was live" / replay links; the same broadcast's next part (verified against
+ * Live's public chain) refreshes those notices back to live in place, without creating or re-notifying rows.
  */
 function resumedNotice(row, { name, streamId, title, protocol, eventId, url }) {
     let rich = {};
@@ -229,4 +267,4 @@ async function noteAnnouncementStream(db, id, streamId) {
     return true;
 }
 
-module.exports = { ensureAnnouncements, proofOf, claimAnnouncement, endedStream, noteStreamEnded, allLiveSubscribers, streamLiveNotification, channelUrl, canonicalChannelUrl, replayUrl, durationText, endedNotice, resumedNotice, noteAnnouncementStream };
+module.exports = { ensureAnnouncements, lockStreamer, verifyPublicContinuity, claimAnnouncement, endedStream, noteStreamEnded, allLiveSubscribers, streamLiveNotification, channelUrl, canonicalChannelUrl, replayUrl, durationText, endedNotice, resumedNotice, noteAnnouncementStream };

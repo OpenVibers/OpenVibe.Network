@@ -214,12 +214,10 @@ function liveStarted(event, { now, maxAgeMs }) {
     if (!username) return 'ignored:payload';
     const started = Date.parse(p.started_at || event.occurred_at || '');
     if (Number.isFinite(started) && now - started > maxAgeMs) return 'ignored:stale';
-    const proof = require('./stream-live').proofOf(p);
     return {
         streamId, subject, username, displayName: clean(ch.display_name, 60) || username,
         title: clean(p.title, 200) || null, protocol: clean(p.protocol, 20) || null,
         url: require('./stream-live').canonicalChannelUrl(publicLink(ch.url), username),
-        broadcastId: proof.broadcastId, proof,
     };
 }
 
@@ -232,7 +230,9 @@ function liveStarted(event, { now, maxAgeMs }) {
  * @param {{ record(event: object): string }} [o.projectUsage]  ../developer/usage.js createProjectUsage()
  * @param {{ apply(event: object): Promise<{outcome: string, detail?: object}> }} [o.sharing]  ../sharing/events.js
  */
-async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console }) {
+async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console,
+    liveUrl = (require('../config').services && require('../config').services.live && require('../config').services.live.internalUrl) || 'http://127.0.0.1:3000',
+    liveFetch = globalThis.fetch }) {
     const keys = Array.isArray(secrets) ? secrets.filter((s) => typeof s === 'string' && s.length >= 32) : secretsFrom(secrets);
     const inbox = createPgInbox(db, { table: INBOX_TABLE, now });
     const userBySubject = db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0');
@@ -287,13 +287,17 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         if (typeof v === 'string') return v;
         const streamer = await streamerBySubject.get(v.subject);
         if (!streamer) return 'ignored:channel';   // not a Network account: nobody to announce
+        await streamLive.lockStreamer(db, streamer.id);
         const claim = await streamLive.claimAnnouncement(db, {
-            streamerKey: streamer.id, streamId: v.streamId, broadcastId: v.broadcastId, proof: v.proof, now: now(),
+            streamerKey: streamer.id, streamId: v.streamId, now: now(),
+            verifyResume: async ({ lastBroadcast }) => streamLive.verifyPublicContinuity({
+                liveUrl, fetchImpl: liveFetch, username: v.username, streamId: v.streamId, lastBroadcastId: lastBroadcast,
+            }),
         });
         if (claim.skipped) {
-            // A proven continuation of the just-announced broadcast refreshes those notices in place (no new rows,
-            // no repeat push/email/Discord) even at the daily cap; an out-of-order resumed Start whose own End was
-            // already recorded keeps the ended replay, pointing it at the resumed stream instead of reviving it live.
+            // A continuation verified against Live's public channel state (same broadcast chain, within the window)
+            // refreshes the just-announced broadcast's notices in place even at the daily cap: no new rows, no repeat
+            // push/email/Discord. Unverified starts never relabel notices, and a delayed older start never rewinds.
             if (claim.reason === 'resume' && claim.last_stream_id) {
                 const since = new Date(now() - 3 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
                 const rows = (await liveNoticesOf.all(streamer.id, since)).filter((r) => {
@@ -305,6 +309,8 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
                 const name = v.displayName || streamer.display_name || streamer.username;
                 let refreshed = 0;
                 if (claim.ended) {
+                    // The resumed part already ended before its Start was delivered: keep the ended replay, now
+                    // naming the verified resumed stream, and never revive it live.
                     for (const r of rows) {
                         const f = streamLive.endedNotice(r, {
                             name: claim.ended.name || name, streamId: v.streamId,
@@ -316,7 +322,8 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
                 } else {
                     for (const r of rows) {
                         const f = streamLive.resumedNotice(r, {
-                            name, streamId: v.streamId, title: v.title, protocol: v.protocol, eventId: event.event_id, url: v.url,
+                            name, streamId: v.streamId, title: claim.verified.title || v.title, protocol: claim.verified.protocol || v.protocol,
+                            eventId: event.event_id, url: v.url,
                         });
                         await resumeNotice.run(f.title, f.message, f.url, f.icon, f.rich_content, r.id);
                         refreshed++;
@@ -325,7 +332,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
                 if (claim.last_id != null) await streamLive.noteAnnouncementStream(db, claim.last_id, v.streamId);
                 return refreshed
                     ? { outcome: 'refreshed', detail: { stream_id: v.streamId, notices: refreshed } }
-                    : { outcome: `skipped:${claim.reason}`, detail: { stream_id: v.streamId } };
+                    : { outcome: 'skipped:resume', detail: { stream_id: v.streamId } };
             }
             return { outcome: `skipped:${claim.reason}`, detail: { next_allowed_at: claim.next_allowed_at || null } };
         }
@@ -371,6 +378,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         if (!Number.isSafeInteger(streamId) || streamId < 1 || !ids.isSubjectId('user', subject)) return 'ignored:payload';
         const streamer = await streamerBySubject.get(subject);
         if (!streamer) return 'ignored:channel';
+        await streamLive.lockStreamer(db, streamer.id);
         const since = new Date(now() - 3 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
         const rows = (await liveNoticesOf.all(streamer.id, since)).filter((r) => {
             try { const c = JSON.parse(r.rich_content || '{}').context; return c && Number(c.stream_id) === streamId; } catch { return false; }
