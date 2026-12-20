@@ -48,12 +48,15 @@ async function claimAnnouncement(db, { streamerKey, streamId, force = false, now
     const key = String(streamerKey).toLowerCase();
     const cooldownMin = Math.max(1, parseInt(await setting(db, 'stream_live_cooldown_min'), 10) || 60);
     const dailyCap = Math.max(1, parseInt(await setting(db, 'stream_live_daily_cap'), 10) || 8);
-    const last = await db.prepare('SELECT sent_at FROM stream_live_announcements WHERE streamer_key = ? ORDER BY sent_at DESC, id DESC LIMIT 1').get(key);
+    const last = await db.prepare('SELECT id, sent_at, stream_id FROM stream_live_announcements WHERE streamer_key = ? ORDER BY sent_at DESC, id DESC LIMIT 1').get(key);
     const today = (await db.prepare("SELECT COUNT(*) AS c FROM stream_live_announcements WHERE streamer_key = ? AND sent_at > datetime('now','-1 day')").get(key))?.c || 0;
     const lastMs = last ? new Date(String(last.sent_at).replace(' ', 'T') + 'Z').getTime() : 0;
     const sinceMin = last ? (now - lastMs) / 60000 : Infinity;
     if (today >= dailyCap) return { skipped: true, reason: 'daily-cap', announced_today: today, cap: dailyCap };
-    if (!force && sinceMin < cooldownMin) return { skipped: true, reason: 'cooldown', next_allowed_at: new Date(lastMs + cooldownMin * 60000).toISOString() };
+    if (!force && sinceMin < cooldownMin) {
+        return { skipped: true, reason: 'cooldown', next_allowed_at: new Date(lastMs + cooldownMin * 60000).toISOString(),
+            last_id: last ? last.id : null, last_stream_id: last && last.stream_id != null ? String(last.stream_id) : null };
+    }
     await db.prepare('INSERT INTO stream_live_announcements (streamer_key, stream_id) VALUES (?, ?)').run(key, streamId != null ? String(streamId) : null);
     await db.prepare("DELETE FROM stream_live_announcements WHERE sent_at < datetime('now','-7 days')").run();
     return { ok: true };
@@ -128,4 +131,42 @@ function endedNotice(row, { name, streamId, endedAt, durationSeconds }) {
     };
 }
 
-module.exports = { ensureAnnouncements, claimAnnouncement, allLiveSubscribers, streamLiveNotification, channelUrl, canonicalChannelUrl, replayUrl, durationText, endedNotice };
+/**
+ * One live stream resumed inside the announcement window (continuity): a part's ended event already turned the
+ * followers' STREAM_LIVE notices into "was live" / replay links; the same broadcast's next part refreshes those
+ * notices back to live in place, without creating or re-notifying rows. → the fields to write.
+ */
+function resumedNotice(row, { name, streamId, title, protocol, eventId, url }) {
+    let rich = {};
+    try { rich = row && row.rich_content ? JSON.parse(row.rich_content) : {}; } catch { rich = {}; }
+    if (!rich || typeof rich !== 'object' || Array.isArray(rich)) rich = {};
+    const context = rich.context && typeof rich.context === 'object' ? rich.context : {};
+    const { ended_at: _ended, duration_seconds: _duration, replay: _replay, event_id: _oldEvent, ...kept } = context;
+    const { chips: _chips, ...keptRich } = rich;
+    const message = typeof title === 'string' && title.trim() ? title : 'Started streaming';
+    return {
+        title: `${name} is live!`,
+        message,
+        url: canonicalChannelUrl(url, kept.username || ''),
+        icon: '\uD83D\uDD34',
+        rich_content: JSON.stringify({
+            ...keptRich,
+            context: {
+                ...kept,
+                stream_id: streamId,
+                title: message,
+                protocol: protocol || kept.protocol || null,
+                ...(eventId ? { event_id: eventId } : {}),
+            },
+        }),
+    };
+}
+
+/** Remember which stream row the streamer's latest announcement now points at (a resumed part reuses the window). */
+async function noteAnnouncementStream(db, id, streamId) {
+    if (id == null) return false;
+    await db.prepare('UPDATE stream_live_announcements SET stream_id = ? WHERE id = ?').run(streamId != null ? String(streamId) : null, id);
+    return true;
+}
+
+module.exports = { ensureAnnouncements, claimAnnouncement, allLiveSubscribers, streamLiveNotification, channelUrl, canonicalChannelUrl, replayUrl, durationText, endedNotice, resumedNotice, noteAnnouncementStream };

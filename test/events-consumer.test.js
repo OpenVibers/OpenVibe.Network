@@ -423,6 +423,41 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
         assert.deepStrictEqual([h2.title, JSON.parse(h2.rich_content).chips], ['hank was live', undefined]);
     }
 
+    // live.stream.started for the resumed part of a broadcast inside the announcement window (continuity): the
+    // ended stream's replay notices are refreshed back to live in place for the new stream row, with no new rows,
+    // no repeat Discord alert, read state kept, and the announcement window now points at the resumed stream.
+    {
+        const beforeLens = {};
+        for (const uid of [21, 22, 24]) beforeLens[uid] = (await goLives(uid)).length;
+        const discordBefore = discordCalls.length;
+        const resumed = liveEvent(
+            { subject: { type: 'stream', id: '503', revision: 1 } },
+            { stream_id: 503, title: 'Back again' },
+        );
+        r = await post(resumed, { now: clock });
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        assert.deepStrictEqual([r.body.outcome, r.body.detail], ['refreshed', { stream_id: 503, notices: 3 }]);
+        for (const uid of [21, 22, 24]) {
+            const rows = await goLives(uid);
+            assert.strictEqual(rows.length, beforeLens[uid], `user ${uid}: no new notification row`);
+            const n = rows.find((x) => JSON.parse(x.rich_content).context.stream_id === 503);
+            assert.ok(n, `user ${uid}: notice points at the resumed stream`);
+            assert.strictEqual(n.title, 'Carol 3 is live!');
+            assert.strictEqual(n.message, 'Back again');
+            assert.strictEqual(n.url, 'https://openvibe.live/@carol');
+            const rich = JSON.parse(n.rich_content);
+            assert.deepStrictEqual([rich.chips, rich.context.replay, rich.context.ended_at, rich.context.duration_seconds],
+                [undefined, undefined, undefined, undefined], 'ended state and length chip are cleared');
+            assert.deepStrictEqual([rich.context.stream_id, rich.context.title, rich.context.protocol, rich.context.event_id],
+                [503, 'Back again', 'rtmp', resumed.event_id]);
+            assert.ok(!rows.some((x) => JSON.parse(x.rich_content).context.stream_id === 501), `user ${uid}: no stale replay notice for the ended part`);
+        }
+        assert.strictEqual(Number((await goLives(22))[0].is_read), 1, 'read stays read');
+        assert.strictEqual(discordCalls.length, discordBefore, 'no repeat Discord alert');
+        const ann = await db.prepare("SELECT stream_id FROM stream_live_announcements WHERE streamer_key = '20' ORDER BY sent_at DESC, id DESC LIMIT 1").get();
+        assert.strictEqual(ann.stream_id, '503', 'the announcement window now names the resumed stream row');
+    }
+
     srv.close();
     console.log('events consumer: all checks passed');
 })().catch((err) => { console.error(err); process.exit(1); });

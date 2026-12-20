@@ -286,7 +286,32 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         const streamer = await streamerBySubject.get(v.subject);
         if (!streamer) return 'ignored:channel';   // not a Network account: nobody to announce
         const claim = await streamLive.claimAnnouncement(db, { streamerKey: streamer.id, streamId: v.streamId, now: now() });
-        if (claim.skipped) return { outcome: `skipped:${claim.reason}`, detail: { next_allowed_at: claim.next_allowed_at || null } };
+        if (claim.skipped) {
+            // A resumed part inside the window must not leave followers' notices saying "was live": refresh the
+            // just-ended stream's replay notices back to live in place (no new rows, no repeat push/email/Discord).
+            let refreshed = 0;
+            if (claim.reason === 'cooldown' && claim.last_stream_id) {
+                const since = new Date(now() - 3 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
+                const rows = (await liveNoticesOf.all(streamer.id, since)).filter((r) => {
+                    try {
+                        const c = JSON.parse(r.rich_content || '{}').context;
+                        return c && Number(c.stream_id) === Number(claim.last_stream_id) && c.replay === true;
+                    } catch { return false; }
+                });
+                const name = v.displayName || streamer.display_name || streamer.username;
+                for (const r of rows) {
+                    const f = streamLive.resumedNotice(r, {
+                        name, streamId: v.streamId, title: v.title, protocol: v.protocol, eventId: event.event_id, url: v.url,
+                    });
+                    await resumeNotice.run(f.title, f.message, f.url, f.icon, f.rich_content, r.id);
+                    refreshed++;
+                }
+                if (refreshed) await streamLive.noteAnnouncementStream(db, claim.last_id, v.streamId);
+            }
+            return refreshed
+                ? { outcome: 'refreshed', detail: { stream_id: v.streamId, notices: refreshed } }
+                : { outcome: `skipped:${claim.reason}`, detail: { next_allowed_at: claim.next_allowed_at || null } };
+        }
         const followers = await followersOf.all(v.subject);
         const targets = new Set();
         let unresolved = 0;
@@ -317,6 +342,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     // rich_content.
     const liveNoticesOf = db.prepare(`SELECT id, rich_content FROM notifications WHERE type = 'STREAM_LIVE' AND sender_id = ? AND created_at > ?`);
     const endNotice = db.prepare('UPDATE notifications SET title = ?, url = ?, icon = ?, rich_content = ? WHERE id = ?');
+    const resumeNotice = db.prepare('UPDATE notifications SET title = ?, message = ?, url = ?, icon = ?, rich_content = ? WHERE id = ?');
 
     /** live.stream.ended inside the inbox transaction: "X was live", opening Live's /replay/<id>. → how many changed, or why none. */
     async function liveStreamEnded(event) {
