@@ -201,7 +201,7 @@ const RUN_KINDS = ['deal', 'news', 'event', 'work'];
 const ITEM_DISCUSSION_RE = '/forum/(pastes|clips|videos)/item-[0-9]+(#.*)?$';
 const isItemDiscussionUrl = (url) => new RegExp(ITEM_DISCUSSION_RE).test(String(url || ''));
 
-async function listItems(db, { kind = '', site = '', q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, skipBursts = [], runsApart = false } = {}) {
+async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, skipBursts = [], runsApart = false } = {}) {
     const where = [];
     const args = [];
     // A burst an earlier page showed as one card (its kind, site and UTC hour, no person): its rows are not read again.
@@ -214,6 +214,10 @@ async function listItems(db, { kind = '', site = '', q = '', followed = [], foll
     where.push("NOT (i.source_service = 'community' AND i.url ~ ?)"); args.push(ITEM_DISCUSSION_RE);
     if (kind) { where.push('i.kind = ?'); args.push(kind); }
     if (site) { where.push('i.site = ?'); args.push(site); }
+    // 12-20 (the owner: a site's own Feed page, "the feed but filtered to only openvibe.video related shit … from deals to
+    // video etc"): several kinds or sites at once, e.g. kinds=live,video,clip,stream for a video site.
+    if (Array.isArray(kinds) && kinds.length) { where.push(`i.kind IN (${kinds.map(() => '?').join(', ')})`); args.push(...kinds); }
+    if (Array.isArray(sites) && sites.length) { where.push(`i.site IN (${sites.map(() => '?').join(', ')})`); args.push(...sites); }
     if (q) { where.push('(i.title ILIKE ? OR i.text ILIKE ?)'); args.push(`%${q}%`, `%${q}%`); }
     if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
     if (runsApart) {
