@@ -24,6 +24,7 @@ const express = require('express');
 const seo = require('openvibe-shared/seo');
 const icons = require('openvibe-shared/ov-icons');
 const { SITES, siteForHost, ICON_ALIAS } = require('../frame/sites');
+const { createP1Source } = require('./p1-source');
 // The Tools catalog gives a tool's own hosts, name and icon: a tool is a destination beside a site.
 const toolsCatalog = () => require('../domains/catalog').peek().catalog;
 
@@ -41,6 +42,19 @@ const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 // A number, or null when the source does not know it. Number(null) is 0: a source's null (Live's chat count while
 // Chat's numbers are not read yet) must stay unknown, not become a zero on the public page (11-03: "Messages 0").
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+// A count of people, as this page publishes it: one to four is hidden (null), a zero and five and up are
+// published. One rule for every source (the navbar beacon and the P1 rollups), so the page never shows a hidden
+// count beside a published one. A zero is published: it names nobody.
+const publish = (v) => {
+    if (v == null) return null;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return null;
+    if (n === 0) return 0;
+    return n >= 5 ? n : null;
+};
+// A day's count, as the source has it: a day it does not have is a zero (the source counts that site), a day it
+// cannot say is null and stays unknown.
+const dayValue = (map, day) => (map && map.has(day) ? map.get(day) : 0);
 const fmt = (n) => {
     if (n == null || !Number.isFinite(Number(n))) return '—';
     const v = Number(n), a = Math.abs(v);
@@ -71,6 +85,9 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     const prom = String(prometheusUrl || 'http://127.0.0.1:9090').replace(/\/+$/, '');
     const live = String(liveUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
     const cache = new Map();   // days → { at, promise }
+    // The new source: the P1 rollups. It answers null when the store is not on this deployment, and the old
+    // source answers then.
+    const p1Source = createP1Source({ db, now });
 
     async function getJson(url, headers, timeoutMs = 6000) {
         try {
@@ -84,8 +101,19 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     /** The days of the window, oldest first. */
     function daysOf(days) { const out = []; const t = now(); for (let i = days - 1; i >= 0; i--) out.push(dayOf(t - i * DAY)); return out; }
 
-    // ── Page views: the navbar beacon per site and day, two windows back (this one, and the one before) ──
+    // ── Page views: the P1 rollups where a service reports, the navbar beacon for every other site ──
+    // One site, one source: the new source wins where it has the site, the old source answers the rest.
     async function pageviews(days) {
+        const [beacon, p1] = await Promise.all([beaconPageviews(days), p1Source.pageviews(days)]);
+        if (!beacon && !p1) return null;            // neither source answered: the page says so, never a zero
+        const bySite = new Map();
+        for (const [id, e] of beacon || []) if (!p1 || !p1.has(id)) bySite.set(id, { ...e, source: 'beacon' });
+        for (const [id, e] of p1 || []) bySite.set(id, { ...e, source: 'p1' });
+        return bySite.size ? bySite : null;
+    }
+
+    // The old source: the navbar beacon per site and day, two windows back (this one, and the one before).
+    async function beaconPageviews(days) {
         const since = dayOf(now() - (2 * days - 1) * DAY);
         const rows = await all('SELECT day, host, SUM(hits)::bigint AS n FROM frame_hits WHERE day >= ? GROUP BY day, host', since);
         if (!rows) return null;
@@ -280,23 +308,32 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const sevenFrom = dayOf(now() - 6 * DAY);
         const prevFrom = dayOf(now() - 13 * DAY);
         const prevSevenTo = dayOf(now() - 7 * DAY);
+        // The sum of the days in a range. A day the source cannot say (null) makes the whole range unknown: a
+        // total is never a sum that leaves out what it may not show.
         const sumDays = (map, from, to) => {
             if (!map) return null;
             let total = 0;
             let seen = false;
-            for (const [day, n] of map) if (day >= from && day <= to) { total += n; seen = true; }
+            for (const [day, n] of map) if (day >= from && day <= to) { if (n == null) return null; total += n; seen = true; }
             return seen ? total : null;
         };
         const useOfSite = (s) => (uses && uses.sites.get(s.service)) || (uses && uses.sites.get(s.id))
             || (s.id === 'media-hub' && uses && uses.sites.get('video')) || (s.id === 'stream' && uses && uses.sites.get('openre')) || null;
+        const rawTotals = [];
+        const rawPrevTotals = [];
         const sites = SITES.filter((s) => s.status === 'open').map((s) => {
             const e = pv && pv.get(s.id);
             const isLive = s.id === 'live';
-            const total = isLive ? (livePv ? livePv.total : null) : (e ? e.total : (pv ? 0 : null));
-            const prev = isLive ? (livePv ? livePv.prev : null) : (e ? e.prev : (pv ? 0 : null));
-            const opens24 = isLive ? null : (e ? (e.daily.get(today) || 0) : (pv ? 0 : null));
-            const opens7 = isLive ? (days === 7 && livePv ? livePv.total : null) : (e ? sumDays(e.daily, sevenFrom, today) : (pv ? 0 : null));
-            const opensPrev7 = isLive ? (days === 7 && livePv ? livePv.prev : null) : (e ? sumDays(e.prevDaily, prevFrom, prevSevenTo) : (pv ? 0 : null));
+            // The counts as they are; what the page publishes is decided by one rule, for every source.
+            const rawTotal = isLive ? (livePv ? livePv.total : null) : (e ? e.total : (pv ? 0 : null));
+            const rawPrev = isLive ? (livePv ? livePv.prev : null) : (e ? e.prev : (pv ? 0 : null));
+            rawTotals.push(rawTotal);
+            rawPrevTotals.push(rawPrev);
+            const total = publish(rawTotal);
+            const prev = publish(rawPrev);
+            const opens24 = isLive ? null : (e ? publish(dayValue(e.daily, today)) : (pv ? 0 : null));
+            const opens7 = isLive ? (days === 7 && livePv ? livePv.total : null) : (e ? publish(sumDays(e.daily, sevenFrom, today)) : (pv ? 0 : null));
+            const opensPrev7 = isLive ? (days === 7 && livePv ? livePv.prev : null) : (e ? publish(sumDays(e.prevDaily, prevFrom, prevSevenTo)) : (pv ? 0 : null));
             const use = useOfSite(s);
             const t = tr && tr.byJob.get(s.service);
             return {
@@ -308,9 +345,9 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 ...(opensPrev7 != null ? { opens_prev_7d: opensPrev7 } : {}),
                 ...(opens7 != null || opensPrev7 != null ? { growth_7d_pct: change(opens7, opensPrev7) } : {}),
                 ...(use ? { uses_24h: use.u24, uses_7d: use.u7, uses_prev_7d: use.uPrev } : {}),
-                daily: isLive ? null : window.map((d) => ({ day: d, n: e ? e.daily.get(d) || 0 : 0 })),
-                ...(isLive && livePv ? { unique_visitors: livePv.visitors, signed_in_people: livePv.people } : {}),
-                ...(!isLive && vis && vis.has(s.id) ? { unique_visitors: vis.get(s.id) } : {}),
+                daily: isLive ? null : window.map((d) => ({ day: d, n: e ? publish(dayValue(e.daily, d)) : 0 })),
+                ...(isLive && livePv ? { unique_visitors: publish(livePv.visitors), signed_in_people: publish(livePv.people) } : {}),
+                ...(!isLive && vis && vis.has(s.id) ? { unique_visitors: publish(vis.get(s.id)) } : {}),
                 traffic_24h: t || null,
             };
         }).sort((a, b) => (b.pageviews || 0) - (a.pageviews || 0) || a.name.localeCompare(b.name));
@@ -361,13 +398,21 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             }
             email = { sent, failed, by_kind: [...kinds.values()].sort((a, b) => (b.sent + b.failed) - (a.sent + a.failed) || a.kind.localeCompare(b.kind)), daily: [...byDay.values()] };
         } catch { email = null; }
-        // Network-wide page views per day: every navbar site's beacon (Live counts its own; its days are not split out).
-        const daily = window.map((d) => ({ day: d, n: [...(pv ? pv.values() : [])].reduce((a, e) => a + (e.daily.get(d) || 0), 0) }));
-        const pvTotal = sites.reduce((a, s) => a + (s.pageviews || 0), 0);
-        const pvPrev = sites.reduce((a, s) => a + (s.pageviews_prev || 0), 0);
+        // Network-wide page views per day: every site's own count, the P1 rollups where a service reports and the
+        // navbar beacon for the rest (Live counts its own; its days are not split out).
+        const daily = window.map((d) => ({ day: d, n: publish([...(pv ? pv.values() : [])].reduce((a, e) => a + (dayValue(e.daily, d) || 0), 0)) }));
+        // The totals are the totals: every site's own count, the small ones included. A site that may not say its
+        // count still counts (its days stay unknown and its row stays a dash), so the total is the whole number.
+        const pvTotal = publish(rawTotals.reduce((a, n) => a + (n || 0), 0));
+        const pvPrev = publish(rawPrevTotals.reduce((a, n) => a + (n || 0), 0));
+        const sources = [];
+        const from = new Set([...(pv ? pv.values() : [])].map((e) => e.source));
+        if (from.has('p1')) sources.push('the P1 rollups');
+        if (from.has('beacon')) sources.push("the shared navbar's anonymous counter");
+        if (livePv) sources.push("OpenVibe.Live's own analytics");
         return {
             generated_at: new Date(now()).toISOString(), window_days: days,
-            note: 'Counts only, never about a person. Page views come from the shared navbar\'s anonymous counter (day and site) and OpenVibe.Live\'s own analytics; traffic is Prometheus by route template over 24 hours.',
+            note: `Counts only, never about a person. Page views come from ${sources.join(', ')} (day and site); traffic is Prometheus by route template over 24 hours. A count of one to four is hidden.`,
             totals: {
                 pageviews: pv || livePv ? pvTotal : null, pageviews_prev: pv || livePv ? pvPrev : null, change_pct: change(pvTotal, pvPrev),
                 sites_open: sites.length, services, accounts: acc ? acc.total : null,
@@ -416,7 +461,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         try {
             const data = await collect(windowOf(req.query.days));
             const lines = ['day,site,pageviews'];
-            for (const s of data.sites) for (const d of s.daily || []) lines.push(`${d.day},${s.host},${d.n}`);
+            for (const s of data.sites) for (const d of s.daily || []) lines.push(`${d.day},${s.host},${d.n == null ? '' : d.n}`);
             res.set('Cache-Control', 'public, max-age=120').set('Access-Control-Allow-Origin', '*')
                 .type('text/csv').set('Content-Disposition', `inline; filename="openvibe-pageviews-${data.window_days}d.csv"`).send(lines.join('\n') + '\n');
         } catch { res.status(503).type('text/plain').send('stats are unavailable right now\n'); }
@@ -607,7 +652,7 @@ ${C ? tile('OpenCoins earned', fmt(C.earned), `+${fmt(C.earned_window)} in ${day
 ${T.services ? tile('Services up', `${exact(T.services.up)}<small> of ${exact(T.services.checked)}</small>`, '<a href="/status">Status</a>') : ''}
 ${T.requests_24h != null ? tile('Requests, 24 h', fmt(T.requests_24h), `${exact(T.sites_open)} sites`) : ''}
 </section>
-${d.pageviews_daily ? `<section class="os-sec" aria-labelledby="h-pv"><h2 id="h-pv">Page views a day</h2><p class="os-fine">Every site with the shared navbar. OpenVibe.Live counts its own visits and is in the totals above, not in these bars.</p>${bars(d.pageviews_daily, 'Page views', '', { now })}</section>` : ''}
+${d.pageviews_daily ? `<section class="os-sec" aria-labelledby="h-pv"><h2 id="h-pv">Page views a day</h2><p class="os-fine">Every site, from the shared navbar's counter or the new rollups. A count of one to four is hidden. OpenVibe.Live counts its own visits and is in the totals above, not in these bars.</p>${bars(d.pageviews_daily, 'Page views', '', { now })}</section>` : ''}
 <section class="os-sec" aria-labelledby="h-sites"><h2 id="h-sites">Every site</h2><p class="os-fine">Most visited first, over the last ${days} days. Requests, speed (95% of answers were at least this fast) and server errors are over the last 24 hours.</p>
 <ul class="os-sites">${siteRows}</ul></section>
 ${L ? `<section class="os-sec" aria-labelledby="h-live"><h2 id="h-live">${mark('live', 28, 'os-h-icon')}OpenVibe.Live</h2><div class="os-minis">${liveTiles}</div><p class="os-fine"><a href="https://openvibe.live/">openvibe.live</a> has these over time on its home page: tap any number there.</p></section>` : ''}
