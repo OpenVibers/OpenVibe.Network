@@ -10,10 +10,16 @@ const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real table is migrations/0108_term_requests.sql).
 const rows = new Map();
+const mentionRows = new Map();
 const db = { prepare(sql) {
     const q = sql.trim();
     return {
         run: async (...a) => {
+            if (/^INSERT INTO term_mentions/.test(q)) {
+                const [termId, url, site, title] = a;
+                mentionRows.set(`${termId}|${url}`, { term_id: termId, url, site, title, seen_at: '2026-12-19 00:00:00' });
+                return { changes: 1 };
+            }
             if (/^INSERT INTO term_requests/.test(q)) {
                 const [k, name, ctx] = a;
                 const r = rows.get(k);
@@ -30,6 +36,7 @@ const db = { prepare(sql) {
             return { changes: 0 };
         },
         all: async (...a) => {
+            if (/FROM term_mentions/.test(q)) return [...mentionRows.values()].filter((r) => r.term_id === a[0]).reverse().slice(0, a[1]);
             if (/status = 'done'/.test(q)) return [...rows.values()].filter((r) => r.status === 'done');
             if (/status = 'open'/.test(q)) return [...rows.values()].filter((r) => r.status === 'open').sort((x, y) => y.count - x.count).slice(0, a[0]);
             return [];
@@ -75,6 +82,17 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     assert.ok(tf && tf.url === 'https://openvibe.wiki/glossary/tailscale-funnel' && tf.kind === 'concept' && tf.id === 'concept:tailscale-funnel');
     assert.notStrictEqual(g.version, v1, 'the version moves when the registry does');
 
+    // Mentions: only known terms on OpenVibe https pages are recorded, and they read back as backlinks.
+    assert.deepStrictEqual(await terms.recordMentions([
+        { term_id: 'connect', url: 'https://openvibe.blog/post-1', site: 'blog', title: 'Post one' },
+        { term_id: 'nope', url: 'https://openvibe.blog/post-1' },
+        { term_id: 'connect', url: 'https://example.com/x' },
+        { term_id: 'connect', url: 'http://openvibe.blog/insecure' },
+    ]), { ok: true, recorded: 1 }, 'only known terms on OpenVibe https pages are recorded');
+    const links0 = await terms.backlinks('connect');
+    assert.strictEqual(links0.length, 1);
+    assert.strictEqual(links0[0].title, 'Post one');
+
     // The routes: public read with an ETag, signed-in requests, staff answers.
     const app = express();
     const requireAuth = (req, res, next) => {
@@ -98,6 +116,12 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await r.json()).requested, 'Cloudflare Tunnel');
         assert.strictEqual((await post('/requests/done', { name: 'Cloudflare Tunnel', url: 'https://openvibe.wiki/x' }, 'Bearer ok')).status, 403, 'only staff answer');
         assert.deepStrictEqual((await fetch(`${base}/requests`).then((x) => x.json())).requests.map((x) => x.name), ['Cloudflare Tunnel']);
+        assert.strictEqual((await post('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@a' }] })).status, 401, 'recording mentions needs sign-in');
+        r = await post('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@a', site: 'live', title: 'Alex is live' }] }, 'Bearer ok');
+        assert.strictEqual(r.status, 200);
+        assert.strictEqual((await r.json()).recorded, 1);
+        const one = await fetch(`${base}/connect`).then((x) => x.json());
+        assert.ok(one.backlinks.some((b) => b.url === 'https://openvibe.live/@a'), 'the term page carries its backlinks');
     } finally { server.close(); }
     // Mounted on the network.
     assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8'), /app\.use\('\/api\/v1\/terms', require\('\.\/terms'\)\.router\(\{ terms, requireAuth \}\)\)/);

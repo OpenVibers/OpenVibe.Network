@@ -18,6 +18,9 @@
  *   POST /api/v1/terms/request         { name, context_url? } a concept that needs a page (signed in; 30 a day each)
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
+ *   POST /api/v1/terms/mentions        { mentions: [{ term_id, url, site?, title? }] } a linking site records
+ *                                      where it linked a term (signed in; matching stays in shared ov-terms)
+ *   GET  /api/v1/terms/:id             one term, with backlinks (the pages that mentioned it, newest first)
  *
  * Never a person: a request that looks like a username or a person's name is refused.
  */
@@ -117,7 +120,29 @@ function createTerms({ db, sites, catalog, now = () => Date.now(), log = console
         await refresh();
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
-    return { get, refresh, request, open, done, CURATED };
+    // Mentions are the outcome records of in-process linking (shared ov-terms): the linking site reports
+    // the term ids it linked on a page, and only known terms on https OpenVibe pages enter the store.
+    async function recordMentions(list) {
+        const known = new Set(get().terms.map((t) => t.id));
+        const clean = [];
+        for (const row of Array.isArray(list) ? list.slice(0, 100) : []) {
+            const termId = clip(row && (row.term_id || row.id), 120);
+            const url = https(row && row.url);
+            if (!known.has(termId) || !url || !/^https:\/\/(?:[a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) continue;
+            clean.push({ termId, url, site: clip(row.site, 40) || null, title: clip(row.title, 200) || null });
+        }
+        if (clean.length && db) {
+            for (const m of clean) await db.prepare(`INSERT INTO term_mentions (term_id, url, site, title) VALUES (?, ?, ?, ?)
+                ON CONFLICT (term_id, url) DO UPDATE SET site = EXCLUDED.site, title = EXCLUDED.title, seen_at = ov_now()`).run(m.termId, m.url, m.site, m.title);
+        }
+        return { ok: true, recorded: clean.length };
+    }
+    async function backlinks(termId, limit = 50) {
+        if (!db) return [];
+        return db.prepare("SELECT url, site, title, seen_at FROM term_mentions WHERE term_id = ? ORDER BY seen_at DESC LIMIT ?")
+            .all(termId, Math.min(200, Math.max(1, Number(limit) || 50)));
+    }
+    return { get, refresh, request, open, done, recordMentions, backlinks, CURATED };
 }
 
 function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {
@@ -154,10 +179,16 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
             res.status(out.ok ? 200 : 400).json(out);
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
-    r.get('/:id', (req, res) => {
+    r.post('/mentions', requireAuth, express.json({ limit: '16kb' }), async (req, res) => {
+        try { res.json(await terms.recordMentions(req.body && req.body.mentions)); } catch { res.status(503).json({ error: 'unavailable' }); }
+    });
+    r.get('/:id', async (req, res) => {
         const t = terms.get().terms.find((x) => x.id === String(req.params.id));
         cors(res).set('Cache-Control', 'public, max-age=300');
-        return t ? res.json({ term: t }) : res.status(404).json({ error: 'no such term' });
+        if (!t) return res.status(404).json({ error: 'no such term' });
+        let links = [];
+        try { links = await terms.backlinks(t.id); } catch { links = []; }
+        return res.json({ term: t, backlinks: links });
     });
     return r;
 }
