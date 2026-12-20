@@ -1148,7 +1148,10 @@ function identifyCardViewer(req) {
         // The card's staff tools follow the same capability map every service uses (ADR-022),
         // so a role change reaches the card without a second list of who counts as staff.
         const claims = require('./auth/staff-claims').staffClaims(out.user);
-        return { id: out.user.id, subject, username: out.user.username, role: out.user.role, staff: claims };
+        // 12-19 (review of #1528): the admin Users tab is the owner's only (requireOwner), so the card's "In admin"
+        // follows the same check, with the subject just ensured
+        const owner = require('./auth/owner-guard').isOwner({ ...out.user, subject_id: subject });
+        return { id: out.user.id, subject, username: out.user.username, role: out.user.role, staff: claims, owner };
     });
 }
 app.get('/api/v1/people/:username/card', rateLimit({ windowMs: 60_000, max: 240 }), userCards.api);
