@@ -351,6 +351,7 @@ html[data-ov-motion="off"] .belt-app{transition:none;transform:none}
 .intent.match{border-color:var(--accent);background:var(--bg-hover)}
 .intent.dim{opacity:.38}
 .hero-account{margin-top:16px;font-size:13.5px;color:var(--text-secondary)}
+.home-searchline{margin:0 auto;padding:20px 24px 0;max-width:620px;text-align:center;font-size:17px;line-height:1.6;color:var(--text-secondary)}
 .hero-account a{color:var(--accent-light);font-weight:600;text-decoration:none}html[data-theme-mode="light"] .hero-account a{color:color-mix(in srgb,var(--accent) 62%,var(--text-primary))}.hero-account a:hover{text-decoration:underline}
 .hero-sky{position:sticky;top:72px;padding-top:24px;min-width:0}
 @media (max-width:900px){.hero-grid{grid-template-columns:minmax(0,1fr);text-align:center}.hero-grid p.sub{margin:14px auto 0}.hero-sky{position:static;padding-top:0}.intent{text-align:left}}
@@ -434,13 +435,12 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
 
 <div class="page">
 
-    <main id="main">
     <!-- Hero: the front door (plan T11, D93) — what you came to do, one line to start it -->
     <section class="hero">
         <h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>
         <div class="hero-grid">
             <div class="hero-main">
-                <p class="sub"><b><!--OV:SITES--> open apps</b>, one free account. Free live streaming without OBS, free chat rooms and free video hosting with a free account, plus <b><!--OV:COUNT--> online tools</b> that just open, no sign-up wall. Open source and community-run.</p>
+                <p class="sub"><b><!--OV:SITES--> open apps</b>, one free account. Plus <b><!--OV:COUNT--> online tools</b> that just open, no sign-up wall. Open source and community-run.</p>
                 <form class="intent-bar" action="https://openvibe.tools/search" method="get" role="search">
                     <label for="intent-q" class="sr-only">What do you want to do?</label>
                     <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
@@ -456,6 +456,9 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
         </div>
         <!--OV:BELT-->
     </section>
+
+    <main id="main">
+    <p class="home-searchline">Free live streaming without OBS, free chat rooms and free video hosting with a free account.</p>
 
     <!--OV:HOME-->
 
