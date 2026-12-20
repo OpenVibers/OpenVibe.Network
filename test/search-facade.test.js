@@ -13,6 +13,7 @@ let searchCalls = [];
 let searchStatus = 200;
 let searchHeaders = {};
 let searchErrorBody = { error: 'down' };
+let searchPages = null;
 let facadeFetchCalls = 0;
 let searchAnswer = {
     results: [
@@ -26,8 +27,12 @@ const searchServer = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     for (const [k, v] of Object.entries(searchHeaders)) res.setHeader(k, v);
     let body = searchStatus === 200 ? searchAnswer : searchErrorBody;
-    const requestedLimit = parseInt(new URL(req.url, 'http://127.0.0.1').searchParams.get('limit'), 10);
-    if (searchStatus === 200 && Array.isArray(searchAnswer.results) && Number.isFinite(requestedLimit)) {
+    const parsedUrl = new URL(req.url, 'http://127.0.0.1');
+    const requestedLimit = parseInt(parsedUrl.searchParams.get('limit'), 10);
+    if (searchStatus === 200 && searchPages) {
+        const cursor = parsedUrl.searchParams.get('cursor') || '';
+        body = searchPages[cursor] || searchPages[''] || searchAnswer;
+    } else if (searchStatus === 200 && Array.isArray(searchAnswer.results) && Number.isFinite(requestedLimit)) {
         body = { ...searchAnswer, results: searchAnswer.results.slice(0, Math.max(1, requestedLimit)) };
     }
     res.end(JSON.stringify(body));
@@ -284,12 +289,26 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
 
             // Exact 64 KiB QUERY boundary: 65536 accepted, 65537 refused locally.
             searchCalls = [];
-            const exact64 = await queryHttp(featureBase, '/.well-known/search?q=solstice', ' '.repeat(65536));
-            assert.equal(exact64.status, 200, 'a QUERY body of exactly 64 KiB is accepted');
+            const jsonPad = (length) => {
+                const core = JSON.stringify({ q: 'solstice' });
+                return ' '.repeat(length - core.length) + core;
+            };
+            const exactJson = jsonPad(65536);
+            assert.equal(Buffer.byteLength(exactJson, 'utf8'), 65536);
+            const exact64 = await queryHttp(featureBase, '/.well-known/search?q=solstice', exactJson, { headers: { 'content-type': 'application/json' } });
+            assert.equal(exact64.status, 200, 'a QUERY JSON body of exactly 64 KiB is accepted');
             assert.equal(new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`).searchParams.get('q'), 'solstice');
             const fetchBefore413 = facadeFetchCalls;
+            assert.equal((await queryHttp(featureBase, '/.well-known/search', jsonPad(65537), { headers: { 'content-type': 'application/json' } })).status, 413);
             assert.equal((await queryHttp(featureBase, '/.well-known/search', 'x'.repeat(65537))).status, 413);
             assert.equal(facadeFetchCalls, fetchBefore413, 'an oversized QUERY body never calls Search');
+            searchCalls = [];
+            assert.equal((await queryHttp(featureBase, '/.well-known/search?q=solstice', '   ')).status, 400, 'a nonempty whitespace-only QUERY body is refused, not answered from the URL query');
+            assert.equal((await queryHttp(featureBase, '/.well-known/search?q=solstice', '\n\t ')).status, 400, 'whitespace control bodies are refused too');
+            assert.equal(searchCalls.length, 0, 'refused whitespace QUERY bodies never reach Search');
+            assert.equal((await queryHttp(featureBase, '/.well-known/search', JSON.stringify({ q: 42 }), { headers: { 'content-type': 'application/json' } })).status, 400, 'a non-string JSON q is refused');
+            assert.equal((await queryHttp(featureBase, '/.well-known/search', JSON.stringify({ q: ['solstice'] }), { headers: { 'content-type': 'application/json' } })).status, 400);
+            assert.equal((await queryHttp(featureBase, '/.well-known/search', '[]', { headers: { 'content-type': 'application/json' } })).status, 400, 'a JSON array body is refused');
 
             // Mixed scopes keep upstream explanations alongside results; signed-out mine is sign-in required.
             searchAnswer = {
@@ -323,9 +342,64 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
             assert.match(emptyPartialText, /No public passages matched/);
             assert.match(emptyPartialText, /images: not indexed yet/i, 'an indexed-empty answer still explains a skipped scope');
 
-            // Retry-After preserves delta-seconds and valid HTTP-date values; missing/invalid falls back.
+            // A site match below Search's first page survives by following the upstream cursor.
+            searchAnswer = defaultAnswer;
+            const otherFifty = Array.from({ length: 50 }, (_, i) => ({
+                title: `Filler ${i}`, url: `https://openvibe.wiki/p/filler-${i}`, snippet: 'Elsewhere.', score: 0.9, site: 'openvibe.wiki',
+            }));
+            searchPages = {
+                '': { results: otherFifty, next_cursor: 'page-2', route: { explain: [{ scope: 'network', step: 'index', ok: true, count: 50 }] } },
+                'page-2': { results: [
+                    { title: 'Page two blog hit', url: 'https://openvibe.blog/p/page-two', snippet: 'Found on the second page.', score: 0.8, site: 'openvibe.blog' },
+                ], next_cursor: null, route: { explain: [{ scope: 'network', step: 'index', ok: true, count: 1 }] } },
+            };
+            searchCalls = [];
+            const cursorSite = await fetch(`${featureBase}/.well-known/search?q=solstice&site=openvibe.blog&scopes=network&limit=1`);
+            assert.equal(cursorSite.status, 200);
+            const cursorText = await cursorSite.text();
+            assert.match(cursorText, /Page two blog hit/, 'a valid site match at position 51 is returned by following the upstream cursor');
+            assert.equal(searchCalls.length, 2, 'the facade follows Search next_cursor when the first page has no site match');
+            const cursorSecond = new URL(searchCalls[1].url, `http://127.0.0.1:${searchServer.address().port}`);
+            assert.equal(cursorSecond.searchParams.get('cursor'), 'page-2');
+            assert.equal(cursorSecond.searchParams.get('site'), 'openvibe.blog');
+            searchPages = null;
+
+            // Failed providers appear in explanations for partial and empty answers; signed-in mine is not called public-only.
+            searchAnswer = {
+                results: [{ title: 'Network hit', url: 'https://openvibe.blog/p/hit', snippet: 'Passage.', score: 0.8, site: 'openvibe.blog' }],
+                route: { explain: [
+                    { scope: 'network', step: 'index', ok: true, count: 1 },
+                    { scope: 'web', step: 'exchange', ok: false, count: 0, ms: 12 },
+                ] },
+            };
+            const failedPartial = await fetch(`${featureBase}/.well-known/search?q=hit&scopes=network,web`);
+            assert.equal(failedPartial.status, 200);
+            const failedPartialText = await failedPartial.text();
+            assert.match(failedPartialText, /Network hit/);
+            assert.match(failedPartialText, /web: exchange unavailable/i, 'a failed provider is explained alongside partial results');
+            searchAnswer = { results: [], route: { explain: [
+                { scope: 'web', step: 'exchange', ok: false, count: 0, ms: 12 },
+                { scope: 'web', step: 'deepseek', ok: false, count: 0, ms: 12 },
+            ] } };
+            const failedEmpty = await fetch(`${featureBase}/.well-known/search?q=hit&scopes=web`);
+            const failedEmptyText = await failedEmpty.text();
+            assert.match(failedEmptyText, /exchange unavailable/i);
+            assert.match(failedEmptyText, /deepseek unavailable/i);
+            assert.ok(!failedEmptyText.includes('No public passages matched'), 'provider failure is not reported as a searched-empty index');
+            searchAnswer = { results: [], route: { explain: [{ scope: 'mine', step: 'index', ok: true, count: 0 }] } };
+            const signedMine = await fetch(`${featureBase}/.well-known/search?q=mine&scopes=mine`, { headers: { authorization: 'Bearer person-jwt' } });
+            const signedMineText = await signedMine.text();
+            assert.match(signedMineText, /mine scope was searched and matched nothing/i);
+            assert.ok(!signedMineText.includes('No public passages matched'), 'signed-in mine empty is not described as public-only');
+
+            // Retry-After preserves delta-seconds, zero and valid HTTP-date values; missing/invalid falls back.
             searchAnswer = defaultAnswer;
             searchStatus = 429;
+            searchHeaders = { 'retry-after': '0' };
+            const zeroRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
+            assert.equal(zeroRetry.status, 429);
+            assert.equal(zeroRetry.headers.get('retry-after'), '0', 'Retry-After: 0 is preserved, not turned into 30');
+            searchHeaders = {};
             searchHeaders = { 'retry-after': 'Wed, 21 Oct 2099 07:28:00 GMT' };
             const dateRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
             assert.equal(dateRetry.status, 429);
