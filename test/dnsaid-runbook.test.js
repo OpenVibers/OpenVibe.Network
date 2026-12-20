@@ -1,27 +1,112 @@
 'use strict';
 /**
- * The DNS-AID runbook stays in step with the generator (plan-agent-web item 16, second half of #1557):
- * docs/dns-aid-runbook.md names the record shapes server/dnsaid.js renders, where each zone's endpoints
- * come from (only surfaces the host really serves), how to publish, how to verify over DoH, and rollback.
+ * The DNS-AID runbook, proven by performing its discovery (plan-agent-web item 16, 12-20 review):
+ * records come from the real generator; a fake resolver with exact-name semantics walks the
+ * advertised discovery — parent query returns only the pointer, the TXT index (segments joined)
+ * names the leaves, each leaf resolves by exact name with its protocol/path companion — and the
+ * advertised endpoints answer over HTTP at their declared ports/paths. Size boundaries and
+ * strict validation are exercised, not just named. The runbook text is checked second, for the
+ * steps this file performs.
  *   node test/dnsaid-runbook.test.js
  */
 const assert = require('assert');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
+const { dnsAidRecords, zoneText } = require('../server/dnsaid');
 
-const runbook = fs.readFileSync(path.join(__dirname, '..', 'docs', 'dns-aid-runbook.md'), 'utf8');
-for (const needle of [
-    'server/dnsaid.js',
-    'zoneText(',
-    '_agents.',
-    'SVCB',
-    '_index._agents.',
-    'dns.google/resolve',
-    'type=SVCB',
-    'Rollback',
-]) {
-    assert.ok(runbook.includes(needle), `runbook names ${needle}`);
-}
-assert.ok(/only surfaces .* (really serves|the host)/i.test(runbook), 'endpoints come only from surfaces the host really serves');
+const ZONE = 'openvibe.network';
+const POINTER = `_agents.${ZONE}`;
+const INDEX = `_index._agents.${ZONE}`;
 
-console.log('dnsaid-runbook: record shapes, sources, publish/verify/rollback named');
+// Exact-name resolver over generated records: a query returns only records at that owner name.
+const resolve = (records, name, type) => records.filter((r) => r.name === name && r.type === type);
+const txtText = (records, name) => resolve(records, name, 'TXT').map((r) => r.value).join('').replace(/"/g, '');
+
+(async () => {
+    // A live fixture endpoint on an ephemeral port: the explicit-port leaf must reach it.
+    const fixture = http.createServer((req, res) => {
+        if (req.url === '/.well-known/agent.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ name: 'fixture' })); }
+        if (req.url === '/mcp') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} })); }
+        res.writeHead(404); return res.end();
+    });
+    await new Promise((r) => fixture.listen(0, '127.0.0.1', r));
+    const livePort = fixture.address().port;
+    try {
+        const endpoints = [
+            { name: 'agent', service: 'agent', target: 'openvibe.network', alpn: ['h2'], path: '/.well-known/agent.json', protocol: 'agent.json' },
+            { name: 'svc-a', service: 'mcp', target: 'svc.example.net', alpn: ['http/1.1', 'H3'], path: '/mcp', protocol: 'mcp' },
+            { name: 'local', service: 'agent', target: '127.0.0.1', port: livePort, alpn: ['h2'], path: '/.well-known/agent.json' },
+        ];
+        const records = dnsAidRecords(ZONE, endpoints);
+
+        // Pointer first, index last; leaves sorted by <name>._<service>.
+        assert.deepEqual(records[0], { name: POINTER, type: 'SVCB', value: `0 ${INDEX}.` }, 'the registry pointer leads');
+        assert.equal(records[records.length - 1].name, INDEX, 'the index is last');
+        const leaves = records.filter((r) => r.type === 'SVCB' && r.name !== POINTER).map((r) => r.name);
+        assert.deepEqual(leaves, [
+            `agent._agent._agents.${ZONE}`,
+            `local._agent._agents.${ZONE}`,
+            `svc-a._mcp._agents.${ZONE}`,
+        ]);
+
+        // Discovery step 1: the parent query returns ONLY the pointer — never the leaves.
+        const parentAnswers = resolve(records, POINTER, 'SVCB');
+        assert.equal(parentAnswers.length, 1, 'parent SVCB query answers with the pointer alone');
+        assert.ok(!parentAnswers.some((r) => leaves.includes(r.name)), 'no leaf is an answer to the parent query');
+
+        // Discovery step 2: the TXT index at the pointed-to name names every leaf, in order.
+        const indexText = txtText(records, INDEX);
+        assert.ok(indexText.startsWith('v=1 '), indexText);
+        assert.deepEqual(indexText.slice(4).split(','), ['agent._agent', 'local._agent', 'svc-a._mcp']);
+
+        // Discovery step 3: each leaf by exact name — ALPN preserved byte-for-byte, ports exact
+        // (default 443 rendered explicitly; the declared non-443 port kept), companion TXT.
+        const svcLeaf = `svc-a._mcp._agents.${ZONE}`;
+        const svc = resolve(records, svcLeaf, 'SVCB')[0];
+        assert.ok(svc.value.startsWith('1 svc.example.net. '), svc.value);
+        assert.ok(svc.value.includes('alpn="http/1.1,H3"'), `ALPN ids preserved exactly: ${svc.value}`);
+        assert.ok(svc.value.includes('port=443'), 'default port rendered explicitly');
+        assert.ok(svc.value.includes('mandatory=alpn,port'), svc.value);
+        assert.equal(txtText(records, svcLeaf), 'v=1 proto=mcp path=/mcp');
+        const localLeaf = `local._agent._agents.${ZONE}`;
+        assert.ok(resolve(records, localLeaf, 'SVCB')[0].value.includes(`port=${livePort}`), 'explicit port kept');
+        assert.equal(txtText(records, `agent._agent._agents.${ZONE}`), 'v=1 proto=agent.json path=/.well-known/agent.json');
+
+        // Discovery step 4: the advertised endpoint answers at its declared port + path.
+        const reached = await fetch(`http://127.0.0.1:${livePort}/.well-known/agent.json`);
+        assert.equal(reached.status, 200);
+        assert.equal((await reached.json()).name, 'fixture');
+
+        // Size boundaries: a long index splits into ≤255-octet segments that rejoin exactly,
+        // and an over-long leaf owner name refuses to render at all.
+        const many = Array.from({ length: 60 }, (_, i) => ({ name: `ep${i}`, service: 'agent', target: 'openvibe.network', alpn: ['h2'] }));
+        const manyRecords = dnsAidRecords(ZONE, many);
+        const segments = resolve(manyRecords, INDEX, 'TXT')[0].value.match(/"([^"]*)"/g).map((s) => s.slice(1, -1));
+        assert.ok(segments.length > 1, 'a long index is segmented');
+        for (const s of segments) assert.ok(Buffer.byteLength(s, 'utf8') <= 255, `segment within 255 octets (${Buffer.byteLength(s)})`);
+        const sortedNames = [...many].sort((a, b) => `${a.name}._agent`.localeCompare(`${b.name}._agent`)).map((e) => `${e.name}._agent`);
+        assert.equal(segments.join(''), `v=1 ${sortedNames.join(',')}`);
+        const longZone = `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(40)}.network`;
+        assert.throws(() => dnsAidRecords(longZone, endpoints), /too long/, 'a leaf name over 255 wire octets is refused, not rendered');
+
+        // Strict validation: no coercion preserves a lying zone.
+        assert.throws(() => dnsAidRecords(ZONE, [{ name: 'x', target: 'openvibe.network', port: true, alpn: ['h2'] }]), /invalid port/);
+        assert.throws(() => dnsAidRecords(ZONE, [{ name: 'x', target: 'openvibe.network', alpn: 'h2' }]), /invalid alpn/);
+        assert.throws(() => dnsAidRecords(ZONE, [{ name: 'x', target: 'openvibe.network', alpn: ['h2'], path: 'mcp' }]), /invalid path/);
+
+        // The zone text the registrar pastes carries the pointer first and the index last.
+        const text = zoneText(ZONE, endpoints);
+        assert.ok(text.startsWith(`${POINTER}. SVCB 0 ${INDEX}.`), text.split('\n')[0]);
+        assert.ok(text.trimEnd().endsWith('TXT ' + resolve(records, INDEX, 'TXT')[0].value));
+
+        // The runbook names the discovery this test performs (secondary to the behavior above).
+        const runbook = fs.readFileSync(path.join(__dirname, '..', 'docs', 'dns-aid-runbook.md'), 'utf8');
+        for (const needle of ['TXT query at `_index._agents.<zone>`', 'returns only this pointer', 'companion TXT', 'Rollback', 'dns.google/resolve']) {
+            assert.ok(runbook.includes(needle), `runbook names: ${needle}`);
+        }
+        console.log('dnsaid-runbook: pointer/index/leaf discovery (ports, paths, sizes) over generated records passed');
+    } finally {
+        await new Promise((r) => fixture.close(r));
+    }
+})().catch((err) => { console.error(err); process.exitCode = 1; });
