@@ -14,6 +14,7 @@ const tabLoaders = {
     lineage: () => loadLineage(),
     bans: loadBans,
     'flagged-speech': () => loadFlaggedSpeech(),
+    'archive-requests': () => loadArchiveRemovalRequests(),
     'chat-logs': () => {}, // manual search
     moderators: loadModerators,
     settings: loadSettings,

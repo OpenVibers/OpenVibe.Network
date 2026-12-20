@@ -756,3 +756,71 @@ async function markFlaggedSpeech(id, status) {
         loadFlaggedSpeech();
     } catch (e) { toast(e.message, 'error'); }
 }
+
+// ═══════════════════════════════════════════════════════════════
+// Public chat archive removal requests (Live GET/POST /api/mod/archive-removal-requests through the streamer-mod proxy)
+// A guest or relayed name cannot sign in to opt out, so every archived message carries "Request removal". Staff open
+// the message, then remove it from the public archive only (native chat history stays) or decline with a note.
+// ═══════════════════════════════════════════════════════════════
+const ARCHIVE_REQ_FILTERS = [['open', 'Open'], ['removed', 'Removed'], ['declined', 'Declined']];
+const ARCHIVE_REQ_REASONS = { mine: 'It is mine', about_me: 'It is about me', private: 'Contains private information', illegal: 'It is illegal' };
+let archiveRequestStatus = 'open';
+
+function _archiveReqWhen(value) {
+    const s = String(value || '');
+    if (!s) return '';
+    const iso = /Z$|[+-]\d{2}:?\d{2}$/.test(s) ? s : `${s.replace(' ', 'T')}Z`;
+    try { return timeAgo(iso); } catch { return s; }
+}
+
+async function loadArchiveRemovalRequests(status) {
+    if (status) archiveRequestStatus = status;
+    const c = document.getElementById('archive-requests-content');
+    const bar = document.getElementById('archive-requests-filter');
+    if (!c) return;
+    c.innerHTML = '<div class="loading">Loading...</div>';
+    try {
+        const data = await api(`/api/admin/streamer-mod/archive-removal-requests?status=${encodeURIComponent(archiveRequestStatus)}&limit=100`);
+        const requests = data.requests || [];
+        if (bar) {
+            bar.innerHTML = ARCHIVE_REQ_FILTERS.map(([s, label]) => `<button type="button" role="tab" aria-selected="${s === archiveRequestStatus}" class="${s === archiveRequestStatus ? 'active' : ''}" onclick="loadArchiveRemovalRequests('${s}')">${esc(label)}</button>`).join('');
+        }
+        if (!requests.length) {
+            c.innerHTML = `<p class="muted">${archiveRequestStatus === 'open' ? 'Nothing is waiting. A request appears here as soon as someone uses "Request removal" on an archived message.' : 'None here.'}</p>`;
+            return;
+        }
+        const settled = (r) => (r.status === 'open' ? '' : ` · ${r.status === 'removed' ? 'Removed from the archive' : 'Declined'}${r.decided_by ? ` by ${esc(r.decided_by)}` : ''}${r.decided_at ? ` ${esc(_archiveReqWhen(r.decided_at))}` : ''}`);
+        c.innerHTML = `<ul class="ban-list">${requests.map((r) => {
+            const id = Number(r.id);
+            const ref = String(r.ref || '');
+            const href = `https://openvibe.chat/logs/m/${encodeURIComponent(ref)}`;
+            const note = r.note ? `“${esc(r.note)}”` : '<span class="muted">No note.</span>';
+            const decisionNote = r.decision_note ? `<p class="archive-req-note">Staff note: ${esc(r.decision_note)}</p>` : '';
+            const who = r.requester_subject ? `signed-in requester ${esc(r.requester_subject)}` : 'guest or relayed name';
+            const acts = r.status === 'open'
+                ? `<input class="form-input" id="archive-decision-note-${id}" type="text" maxlength="500" placeholder="Decision note (optional)" aria-label="Decision note for request ${id}">
+                   <button type="button" class="btn btn-sm btn-primary" onclick="decideArchiveRemoval(${id},'remove')"><i class="fa-solid fa-check"></i> Remove from archive</button>
+                   <button type="button" class="btn btn-sm btn-outline" onclick="decideArchiveRemoval(${id},'decline')"><i class="fa-solid fa-xmark"></i> Decline</button>`
+                : '';
+            return `
+            <li class="ban-card">
+                <div class="ban-top"><a class="ban-who" href="${esc(href)}" target="_blank" rel="noopener">${esc(ref)}</a><span class="ban-len">${esc(ARCHIVE_REQ_REASONS[r.reason] || r.reason || 'Removal request')}</span></div>
+                <p class="archive-req-note">${note}</p>${decisionNote}
+                <div class="ban-meta muted">Requested ${esc(_archiveReqWhen(r.created_at))} · ${who}${r.source ? ` · ${esc(r.source)}` : ''}${settled(r)}</div>
+                <div class="flag-act">${acts}</div>
+            </li>`;
+        }).join('')}</ul>`;
+    } catch (e) {
+        c.innerHTML = `<p class="muted">${e && e.status === 403 ? 'Moderators and admins only.' : 'Live did not answer: ' + esc(e.message || 'error')}</p>`;
+    }
+}
+
+async function decideArchiveRemoval(id, decision) {
+    const input = document.getElementById(`archive-decision-note-${Number(id)}`);
+    const note = input && typeof input.value === 'string' ? input.value.trim() : '';
+    try {
+        await api(`/api/admin/streamer-mod/archive-removal-requests/${Number(id)}`, { method: 'POST', body: { decision, ...(note ? { note } : {}) } });
+        toast(decision === 'remove' ? 'Removed from the public archive' : 'Request declined', 'success');
+        await loadArchiveRemovalRequests();
+    } catch (e) { toast(e.message || 'Could not decide the request', 'error'); }
+}
