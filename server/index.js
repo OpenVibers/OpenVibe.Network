@@ -33,7 +33,7 @@ const createNotificationRoutes = require('./notifications/routes');
 const createAdminRoutes = require('./admin/routes');
 const createSetupRoutes = require('./setup/routes');
 const networkAnalytics = require('./analytics/network'); // ADR-021: no IP/user id, route templates, 30-day raw retention
-const { createAnalyticsCollector, INGEST_SCOPE } = require('./analytics/collector');
+const { createAnalyticsCollector, createNetworkTokenSource } = require('./analytics/collector');
 const { DiscordService } = require('./discord/discord-service');
 const createDiscordRoutes = require('./discord/routes');
 const createCoinsRoutes = require('./coins/routes');
@@ -44,6 +44,22 @@ const { signToken } = require('./auth/routes');
 const ready = (async () => {
 
 const app = express();
+// SDK request analytics collector (plan-analytics-1219 P1, turning it on): mounted before every route (including
+// /openapi.json and the mounted API routers below) so a finished request is seen wherever it is served. It is off
+// unless ANALYTICS_INGEST_URL and a 32-byte ANALYTICS_VISITOR_KEY are set; only the approved site hosts are
+// collected (see server/analytics/collector.js), and the SDK skips the ingest path itself. Network signs its own
+// svc:network token lazily (the keypair and database load below) only while the documented principal grant is active.
+let analyticsCollector = null;
+analyticsCollector = createAnalyticsCollector({
+    config,
+    getServiceToken: createNetworkTokenSource({
+        getDb: () => app.locals.db,
+        getSelfToken: (audience, capabilities) => app.locals.selfToken && app.locals.selfToken(audience, capabilities),
+    }),
+    fetchImpl: globalThis.fetch,
+    log: console,
+});
+if (analyticsCollector) app.use(analyticsCollector);
 // Every HTML page Network sends links openvibe-shared files at their content hash (server/shared-rev.js): bare links
 // were asked again every five minutes, and boost.js swaps pages only when their script sets match, so all pages are
 // stamped the same way, here, whoever rendered them.
@@ -168,7 +184,6 @@ app.use('/internal/events', (req, res, next) => (eventsConsumer ? eventsConsumer
 // P1 uses its own bounded JSON parser only after the service grant and configured source mapping.
 const analyticsP1Routes = require('./analytics/p1-routes');
 let analyticsP1Maintenance = null;
-let analyticsCollector = null;
 const analyticsP1 = analyticsP1Routes.configure(process.env, config, {
     makeGuard: require('./identity/principals').guard, ready: () => analyticsP1Maintenance?.ready() === true,
 });
@@ -379,20 +394,6 @@ analyticsP1Maintenance = analyticsP1Routes.maintenance({
 if (analyticsP1) await analyticsP1Maintenance.run();
 else if (analyticsP1Maintenance) setImmediate(() => void analyticsP1Maintenance.run());
 app.use(analytics.middleware());
-// SDK request analytics collector (plan-analytics-1219 P1, turning it on): off unless ANALYTICS_INGEST_URL and a
-// 32-byte ANALYTICS_VISITOR_KEY are set. Network signs its own svc:network token lazily (the keypair loads below)
-// and posts to its configured /api/v1/analytics/ingest; the SDK skips the ingest path itself.
-analyticsCollector = createAnalyticsCollector({
-    config,
-    getServiceToken: async () => {
-        const token = app.locals.selfToken && app.locals.selfToken('openvibe.network', [INGEST_SCOPE]);
-        if (!token) throw new Error('Network analytics service token unavailable');
-        return token;
-    },
-    fetchImpl: globalThis.fetch,
-    log: console,
-});
-if (analyticsCollector) app.use(analyticsCollector);
 // Universal telemetry (plan T1, openvibe-sdk/service): requests aggregated into
 // platform.telemetry-sample@1 plus the HTTP autoscaling signals, written into the same analytics store by
 // server/telemetry-sink.js. Wired before any route runs; flushed once by gracefulStop's stop array below.

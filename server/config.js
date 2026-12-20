@@ -128,10 +128,18 @@ module.exports = {
 
     // Analytics P1 collect (plan-analytics-1219): Network's own SDK collector posts one bounded event per finished
     // request to Network's P1 ingest with a svc:network token scoped network.analytics.ingest. Unset
-    // ANALYTICS_INGEST_URL: off, nothing mounted or sent (see server/analytics/collector.js).
+    // ANALYTICS_INGEST_URL: off, nothing mounted or sent (see server/analytics/collector.js). Approved site hosts are
+    // the svc:network sites in NETWORK_ANALYTICS_P1_SOURCES (the receiver's own allowlist); unset means
+    // openvibe.network alone, and requests on other hosts are ignored.
     analytics: {
         ingestUrl: String(process.env.ANALYTICS_INGEST_URL || '').trim(),
         visitorKey: String(process.env.ANALYTICS_VISITOR_KEY || '').trim(),
+        hosts: (() => {
+            try {
+                const map = JSON.parse(process.env.NETWORK_ANALYTICS_P1_SOURCES || '{}');
+                return map && typeof map === 'object' && !Array.isArray(map) && Array.isArray(map['svc:network']) ? map['svc:network'] : null;
+            } catch { return null; }
+        })(),
     },
 
     // Database (ADR-035, plan T2): PostgreSQL through PgBouncer in production. `url` (DATABASE_URL) serves
