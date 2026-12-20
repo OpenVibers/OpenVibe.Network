@@ -244,6 +244,46 @@ const envelope = (type, payload, over = {}) => ({
     assert.deepStrictEqual(wall.d.items.map((x) => x.id), d.items.map((x) => x.id), 'the wall shows the same rows and ids');
     ({ r } = await get('/api/v1/feed?following=1'));
     assert.strictEqual(r.status, 401, 'Following needs a session');
+    // A site's own Feed page (12-20): several kinds or sites at once; unknown kinds and bad site ids are dropped.
+    {
+        const at = new Date(Date.now() - 3600000).toISOString();
+        await store.upsertItem(db, { source_service: 'media-hub', source_type: 'video', source_id: 'kv1', kind: 'video', title: 'A video', text: '', url: 'https://openvibe.video/v/kv1', site: 'media-hub', site_name: 'Video', counts: {}, occurred_at: at, origin: 'system' });
+        await store.upsertItem(db, { source_service: 'live', source_type: 'clip', source_id: 'kc1', kind: 'clip', title: 'A clip', text: '', url: 'https://openvibe.live/clip/kc1', site: 'live', site_name: 'Live', counts: {}, occurred_at: at, origin: 'system' });
+        const both = await store.listItems(db, { kinds: ['video', 'clip'], limit: 20 });
+        assert.deepStrictEqual(both.rows.map((x) => x.title).sort(), ['A clip', 'A video'], 'kinds: only those kinds');
+        const one = await store.listItems(db, { sites: ['media-hub'], limit: 20 });
+        assert.deepStrictEqual(one.rows.map((x) => x.title), ['A video'], 'sites: only that site');
+        const api = await get('/api/v1/feed?kinds=video,clip,nonsense&limit=20');
+        assert.deepStrictEqual(api.d.items.map((x) => x.title).sort(), ['A clip', 'A video'], 'the API filters by kinds and drops unknown ones');
+        // Through the endpoint: several sites, a kind with a site (their intersection), singular precedence, pagination.
+        const two = await get('/api/v1/feed?sites=media-hub,live&limit=20');
+        assert.deepStrictEqual(two.d.items.map((x) => x.title).sort(), ['A clip', 'A video'], 'sites: both sites over HTTP');
+        const meet = await get('/api/v1/feed?kinds=clip&sites=media-hub&limit=20');
+        assert.deepStrictEqual(meet.d.items, [], 'a clip from media-hub: none (kinds and sites intersect)');
+        const meet2 = await get('/api/v1/feed?kinds=video,clip&sites=media-hub&limit=20');
+        assert.deepStrictEqual(meet2.d.items.map((x) => x.title), ['A video'], 'video or clip, from media-hub: the video');
+        const single = await get('/api/v1/feed?kind=clip&kinds=video&limit=20');
+        assert.deepStrictEqual(single.d.items.map((x) => x.title), ['A clip'], 'the singular kind wins over the list');
+        const p1 = await get('/api/v1/feed?kinds=video,clip&limit=1');
+        assert.strictEqual(p1.d.items.length, 1, 'one per page');
+        assert.ok(p1.d.next_cursor, 'and a next page');
+        const p2 = await get(`/api/v1/feed?kinds=video,clip&limit=1&cursor=${encodeURIComponent(p1.d.next_cursor)}`);
+        assert.strictEqual(p2.d.items.length, 1, 'the next page keeps the filter');
+        assert.notStrictEqual(p2.d.items[0].id, p1.d.items[0].id, 'and moves on');
+        assert.deepStrictEqual([p1.d.items[0].title, p2.d.items[0].title].sort(), ['A clip', 'A video']);
+        // Asked for but nothing valid: an empty page, never the wider feed.
+        for (const q of ['kinds=nonsense', 'sites=Not.A.Site', 'kinds=nonsense&sites=Not.A.Site', 'kinds=video&sites=Not.A.Site', 'kinds=nonsense&sites=media-hub',
+            'kinds=', 'kinds=%20', 'kinds=,', 'sites=', 'kinds=video&sites=%20']) {
+            const r2 = await get(`/api/v1/feed?${q}&limit=20`);
+            assert.deepStrictEqual(r2.d.items, [], `${q}: nothing, not the wider feed`);
+        }
+        const kindWins = await get('/api/v1/feed?kind=clip&kinds=&limit=20');
+        assert.deepStrictEqual(kindWins.d.items.map((x) => x.title), ['A clip'], 'a valid singular kind still wins over a blank list');
+        for (const path of ['/api/v1/feed?following=1&kinds=nonsense', '/api/v1/feed/wall?following=1&kinds=nonsense', '/api/frame/feed?following=1&kinds=nonsense']) {
+            const r3 = await get(path);
+            assert.strictEqual(r3.r.status, 401, `${path}: signed-out Following is still 401`);
+        }
+    }
     ({ d } = await get('/api/v1/feed/search?q=public'));
     assert.strictEqual(d.items[0].title, 'Public post');
     // A Deals poll (11-12: the menu showed "112 new deals" three times, one per page): the burst is one card counted
