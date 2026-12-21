@@ -213,6 +213,12 @@ async function apply(db, mapped) {
                 continue;
             }
         }
+        if (it.source_service === 'media-hub' && it.source_type === 'video') {
+            // A MediaHub video's HTTP feed owns withdrawal state: do not let a delayed public event recreate a
+            // card that the site feed already withdrew (the feed clears the marker when it is public again).
+            const withdrawn = await db.prepare('SELECT 1 AS gone FROM feed_video_withdrawals WHERE source_id = ?').get(String(it.source_id));
+            if (withdrawn) continue;
+        }
         await store.upsertItem(db, it);
         n++;
     }
