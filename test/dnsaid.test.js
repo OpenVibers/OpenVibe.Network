@@ -1,92 +1,172 @@
 'use strict';
-// DNS-AID generator (plan-agent-web-1220 item 16): parent pointer -> index -> per-service leaves,
-// discovered end to end; strict input types, exact ALPN ids, and 255-octet name/TXT boundaries.
-//   node test/dnsaid.test.js
-const assert = require('assert');
-const { dnsAidRecords, zoneText } = require('../server/dnsaid');
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const http = require('node:http');
+const express = require('express');
+const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
+const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const { gate } = require('../server/public-cors');
+const { dnsAidRecords, mountDnsAidRegistry, txtSegments, wireOctets, zoneText } = require('../server/dnsaid');
 
-// ── Discovery end to end: parent AliasMode pointer -> index TXT -> leaves (+ protocol/path TXT) ──
-{
-    const zone = 'openvibe.network';
-    const records = dnsAidRecords(zone, [
-        { name: 'svc-a', service: 'mcp', target: 'svc.example.net', alpn: ['h2', 'EoQ'], port: 8443, path: '/mcp', protocol: 'mcp' },
-        { name: 'agent', target: 'openvibe.network', alpn: ['http/1.1', 'h2'] },
-    ]);
-    const byName = new Map(records.map((r) => [`${r.name}/${r.type}`, r]));
-    const pointer = byName.get(`_agents.${zone}/SVCB`);
-    assert.ok(pointer && pointer.value.startsWith('0 _index._agents.'), 'the parent query returns the AliasMode registry pointer');
-    const index = byName.get(`_index._agents.${zone}/TXT`);
-    const entries = index.value.replace(/"/g, '').split(' ').slice(1).join(' ').split(',');
-    assert.deepStrictEqual(entries, ['agent._agent', 'svc-a._mcp'], 'the index names every leaf relative to _agents');
-    for (const entry of entries) {
-        const leaf = byName.get(`${entry}._agents.${zone}/SVCB`);
-        assert.ok(leaf && leaf.value.startsWith('1 '), `index entry ${entry} resolves to its leaf SVCB`);
+const zone = 'example.test', parent = '_agents.' + zone, index = '_index.' + parent;
+const registry = { target: 'catalog.example.test', alpn: ['h2', 'http/1.1'] };
+const agent = { name: 'agent', target: 'pages.example.test', alpn: ['h2'], protocol: 'agent', path: '/.well-known/agent.json' };
+const tools = { name: 'tools', service: 'mcp', target: 'tools.example.test', port: 8443, alpn: ['EoQ', 'http/1.1'], path: '/mcp' };
+const endpoints = [tools, agent];
+const render = (leaves, d = zone, r = registry) => dnsAidRecords(d, leaves, { registry: r });
+const edited = (fields) => render([{ ...agent, ...fields }]);
+const one = (records, name, type) => {
+    const matched = records.filter(r => r.name === name && r.type === type);
+    assert.ok(matched.length <= 1);
+    return matched[0]?.value;
+};
+function parseTxt(value) {
+    const parts = [...value.matchAll(/"((?:[^"\\]|\\(?:\d{3}|.))*)"/g)];
+    assert.equal(parts.map(m => m[0]).join(' '), value);
+    return parts.map(([, str]) => {
+        const bytes = Array.from(str.matchAll(/\\(\d{3})|\\(.)|(.)/gs), ([, n, escaped, raw]) => n === undefined ? (escaped ?? raw).charCodeAt(0) : Number(n));
+        assert.ok(bytes.length <= 255 && bytes.every(b => b <= 255));
+        return { n: bytes.length, value: new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bytes)) };
+    });
+}
+function parseBinding(value) {
+    const [, priority, target, text] = /^(\d+) (\S+)\.(?: (.*))?$/.exec(value);
+    const p = Object.fromEntries(Array.from((text || '').matchAll(/([^ =]+)=(?:"([^"]*)"|(\S+))/g), ([, key, q, raw]) => [key, q ?? raw]));
+    for (const key of p.mandatory?.split(',') || []) assert.ok(['alpn', 'port'].includes(key) && Object.hasOwn(p, key));
+    return { priority: Number(priority), target, port: p.port ? Number(p.port) : 443, alpn: p.alpn?.split(',') || [] };
+}
+function locator(records, owner) {
+    const binding = parseBinding(one(records, owner, 'SVCB'));
+    assert.equal(binding.priority, 1);
+    const txt = one(records, owner, 'TXT');
+    const properties = txt ? parseTxt(txt).map(s => s.value) : [];
+    if (txt) assert.equal(properties.shift(), 'txtvers=1');
+    const fields = Object.fromEntries(properties.map(s => [s.slice(0, s.indexOf('=')), s.slice(s.indexOf('=') + 1)]));
+    return { ...binding, protocol: fields.proto, url: 'https://' + binding.target + (binding.port === 443 ? '' : ':' + binding.port) + (fields.path || '/') };
+}
+const records = render(endpoints);
+const alias = parseBinding(one(records, parent, 'SVCB'));
+assert.deepEqual(alias, { priority: 0, target: index, port: 443, alpn: [] });
+const direct = locator(records, index);
+assert.equal(direct.url, 'https://catalog.example.test/api/v1/registry/dns-aid', 'the index is not the first leaf');
+assert.deepEqual(locator(records, alias.target), direct);
+assert.deepEqual(locator(records, 'tools._mcp.' + parent), { priority: 1, target: tools.target, port: 8443, alpn: tools.alpn, protocol: 'mcp', url: 'https://tools.example.test:8443/mcp' });
+assert.equal(locator(records, 'agent._agent.' + parent).url, 'https://pages.example.test/.well-known/agent.json');
+assert.equal(one(edited({ path: undefined, protocol: undefined }), 'agent._agent.' + parent, 'TXT'), undefined);
+assert.equal(zoneText('Example.Test.', [agent], { registry }), [
+    parent + '. SVCB 0 ' + index + '.',
+    'agent._agent.' + parent + '. SVCB 1 pages.example.test. alpn="h2" port=443 mandatory=alpn,port',
+    'agent._agent.' + parent + '. TXT "txtvers=1" "proto=agent" "path=/.well-known/agent.json"',
+    index + '. SVCB 1 catalog.example.test. alpn="h2,http/1.1" port=443 mandatory=alpn,port',
+    index + '. TXT "txtvers=1" "path=/api/v1/registry/dns-aid"',
+    '',
+].join('\n'));
+assert.throws(() => dnsAidRecords(zone, [agent]), /explicit registry/);
+assert.throws(() => render([agent], zone, { ...registry, target: '_bad.example.test' }), /invalid target/);
+assert.throws(() => render([agent], 'not a zone'), /invalid zone/);
+assert.throws(() => render([]), /at least one endpoint/);
+assert.throws(() => render([agent, agent]), /duplicate endpoint/);
+assert.doesNotThrow(() => render([agent, { ...agent, service: 'other' }]));
+for (const name of [42, '_index', 'bad name', 'a'.repeat(64)]) assert.throws(() => edited({ name }), /invalid endpoint name/);
+for (const target of ['localhost', 'a_b.example.test', '192.0.2.1']) assert.throws(() => edited({ target }), /invalid target/);
+for (const alpn of ['h2', [], ['h2', 42], ['h2,x'], ['"'], ['\\'], ['h2', 'h2'], Array(1), ['x'.repeat(256)]]) assert.throws(() => edited({ alpn }), /invalid alpn|duplicate alpn/);
+assert.doesNotThrow(() => edited({ alpn: ['X'.repeat(255)] }));
+for (const port of [0, 65536, true, '8443', -1, 2.5, null]) assert.throws(() => edited({ port }), /invalid port/);
+for (const port of [1, 443, 65535]) assert.equal(locator(edited({ port }), 'agent._agent.' + parent).port, port);
+for (const path of ['mcp', '//two.example/path', '/mcp?x=1', '/mcp#card', '/bad%', '/bad%0', '/bad%GG', '/x/./y', '/x/../y', '/x/%2e/y', '/x/.%2E/y', '/x/%2E%2e/y', '/x\\y', '/x y', '/café', '/x[1]', null]) assert.throws(() => edited({ path }), /invalid path/);
+for (const path of ['/', '/one//two/', '/caf%C3%A9/%2F/%25/', "/p-,;=@!$&'()*+~"]) assert.equal(locator(edited({ path }), 'agent._agent.' + parent).url, 'https://pages.example.test' + path);
+for (const protocol of [null, '', '1mcp', 'mcp/other', 'mcp+http', 'mcp.http', 'mcp_m', 'mcp,m', 'mcp m', 'a'.repeat(250)]) assert.throws(() => edited({ protocol }), /invalid protocol/);
+assert.equal(locator(edited({ protocol: 'X-9' }), 'agent._agent.' + parent).protocol, 'X-9');
+assert.throws(() => render([{ ...tools, path: undefined }]), /MCP path is required/);
+assert.throws(() => render([{ ...tools, protocol: 'agent' }]), /invalid protocol/);
+assert.doesNotThrow(() => edited({ service: 's'.repeat(62) }));
+assert.throws(() => edited({ service: 's'.repeat(63) }), /invalid service/);
+const longZone = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(40)].join('.');
+const name = 'x'.repeat(256 - wireOctets('x._s._agents.' + longZone));
+assert.equal(wireOctets(name + '._s._agents.' + longZone + '.'), 255);
+assert.doesNotThrow(() => render([{ ...agent, name, service: 's' }], longZone));
+assert.throws(() => render([{ ...agent, name: name + 'n', service: 's' }], longZone), /256 octets/);
+
+const path250 = '/' + '%C3%A9'.repeat(41) + 'abc';
+assert.equal(path250.length, 250);
+assert.equal(parseTxt(one(edited({ path: path250 }), 'agent._agent.' + parent, 'TXT')).at(-1).n, 255);
+assert.throws(() => edited({ path: path250 + 'd' }), /invalid path/);
+assert.equal(parseTxt(one(edited({ protocol: 'p'.repeat(249) }), 'agent._agent.' + parent, 'TXT'))[1].n, 255);
+for (const [s, sizes] of [['a'.repeat(255), [255]], ['a'.repeat(256), [255, 1]], ['é'.repeat(127) + 'a', [255]],
+    ['é'.repeat(128), [254, 2]], ['a'.repeat(253) + '🪁', [253, 4]], ['a'.repeat(253) + '%2F', [253, 3]],
+    ['a'.repeat(252) + '%2F', [255]], ['a'.repeat(254) + '"\n\\', [255, 2]]]) {
+    const chunks = parseTxt(txtSegments(s));
+    assert.deepEqual(chunks.map(c => c.n), sizes);
+    assert.equal(chunks.map(c => c.value).join(''), s);
+}
+
+(async () => {
+    const app = express();
+    app.use(gate((_req, _res, next) => next()));
+    const warnings = [];
+    assert.equal(mountDnsAidRegistry(app, ''), false);
+    assert.equal(mountDnsAidRegistry(app, '{"bad":true}', { warn: (msg) => warnings.push(msg) }), false);
+    assert.equal(warnings.length, 1);
+    assert.equal(mountDnsAidRegistry(app, JSON.stringify({ zone, endpoints, registry })), true);
+    const plainRegistry = { ...registry, target: 'plain-catalog.example.test', port: 8443 };
+    const plain = render([agent], zone, plainRegistry);
+    assert.equal(mountDnsAidRegistry(app, JSON.stringify({ zone, endpoints: [agent], registry: plainRegistry })), true);
+    app.get('/.well-known/agent.json', (_req, res) => res.json({ name: 'Agent fixture' }));
+
+    const mcp = new Server({ name: 'Fixture MCP', version: '1' }, { capabilities: {} });
+    const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
+    await mcp.connect(transport);
+    app.post('/mcp', express.json(), (req, res) => transport.handleRequest(req, res, req.body));
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    async function request(url, method = 'GET', body, headers = {}) {
+        // Use the advertised Host and path without resolving that name or dialing its port.
+        const u = new URL(url);
+        const res = await new Promise((ok, fail) => {
+            const req = http.request({ host: '127.0.0.1', port: server.address().port, path: u.pathname, method, headers: { Host: u.host, ...headers } }, ok);
+            req.on('error', fail).end(body);
+        });
+        const chunks = [];
+        for await (const bytes of res) chunks.push(bytes);
+        return { status: res.statusCode, body: Buffer.concat(chunks).toString(), headers: res.headers };
     }
-    const mcpLeaf = byName.get(`svc-a._mcp._agents.${zone}/SVCB`);
-    assert.strictEqual(mcpLeaf.value, '1 svc.example.net. alpn="h2,EoQ" port=8443 mandatory=alpn,port',
-        'ALPN ids preserved exactly (case, http/1.1 class), port and mandatory advertised');
-    const mcpTxt = byName.get(`svc-a._mcp._agents.${zone}/TXT`);
-    assert.ok(mcpTxt && mcpTxt.value.includes('proto=mcp') && mcpTxt.value.includes('path=/mcp'), 'the leaf advertises its MCP protocol and path');
-    const agentLeaf = byName.get(`agent._agent._agents.${zone}/SVCB`);
-    assert.strictEqual(agentLeaf.value, '1 openvibe.network. alpn="http/1.1,h2" port=443 mandatory=alpn,port', 'default port is explicit, http/1.1 preserved');
-    assert.ok(!byName.has(`agent._agent._agents.${zone}/TXT`), 'no companion TXT without protocol/path');
-}
+    try {
+        const got = await request(locator(records, alias.target).url, 'GET', undefined, { Origin: 'https://reader.example.test' });
+        assert.equal(got.status, 200);
+        assert.match(got.headers['content-type'], /^application\/json/);
+        assert.equal(got.headers['cache-control'], 'public, max-age=300');
+        assert.equal(got.headers['access-control-allow-origin'], '*');
+        assert.equal((await request(direct.url)).body, got.body);
+        const head = await request(direct.url, 'HEAD');
+        assert.deepEqual([head.status, head.body], [200, '']);
+        assert.equal((await request(direct.url.replace('catalog.', 'pages.'))).status, 404);
+        assert.equal((await request(direct.url, 'POST')).status, 404);
+        const catalog = JSON.parse(got.body);
+        assert.deepEqual(catalog, { version: 1, zone, entries: [
+            { name: 'agent', service: 'agent', owner: 'agent._agent.' + parent },
+            { name: 'tools', service: 'mcp', owner: 'tools._mcp.' + parent },
+        ] });
+        const plainIndex = locator(plain, index);
+        assert.equal(plainIndex.port, 8443);
+        assert.equal(one(plain, 'tools._mcp.' + parent, 'SVCB'), undefined);
+        const noMcp = JSON.parse((await request(plainIndex.url)).body).entries.map(e => locator(plain, e.owner));
+        assert.deepEqual(noMcp.map(e => e.protocol), ['agent']);
+        assert.equal((await request(noMcp[0].url)).body, '{"name":"Agent fixture"}');
 
-// ── Zone text: pointer first, index last, one record per line ──
-assert.strictEqual(zoneText('Example.COM.', [{ name: 'agent', target: 'EXAMPLE.com', alpn: ['h2'] }]),
-    '_agents.example.com. SVCB 0 _index._agents.example.com.\n' +
-    'agent._agent._agents.example.com. SVCB 1 example.com. alpn="h2" port=443 mandatory=alpn,port\n' +
-    '_index._agents.example.com. TXT "v=1 agent._agent"\n',
-    'zone file text: pointer, leaf, index');
-
-// ── Validation: strict types, preserved ALPN, no coercion ──
-assert.throws(() => dnsAidRecords('not a zone', [{ name: 'agent', target: 'openvibe.network', alpn: ['h2'] }]), /invalid zone/);
-assert.throws(() => dnsAidRecords('openvibe.network', []), /at least one endpoint/);
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: '_index', target: 'openvibe.network', alpn: ['h2'] }]), /invalid endpoint name/);
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'bad name', target: 'openvibe.network', alpn: ['h2'] }]), /invalid endpoint name/);
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 42, target: 'openvibe.network', alpn: ['h2'] }]), /invalid endpoint name/, 'a numeric name is not coerced');
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'agent', target: 'localhost', alpn: ['h2'] }]), /invalid target/);
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'agent', target: 'openvibe.network', alpn: [] }]), /invalid alpn/);
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'agent', target: 'openvibe.network', alpn: 'h2' }]), /invalid alpn/, 'a scalar ALPN is not split into characters');
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'agent', target: 'openvibe.network', alpn: ['h2', 42] }]), /invalid alpn/, 'non-string ALPN ids refuse');
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'agent', target: 'openvibe.network', alpn: ['h2,x'] }]), /invalid alpn/, 'an id carrying the list separator refuses');
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'agent', target: 'openvibe.network', port: 70000, alpn: ['h2'] }]), /invalid port/);
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'agent', target: 'openvibe.network', port: true, alpn: ['h2'] }]), /invalid port/, 'a boolean port is not 1');
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'agent', target: 'openvibe.network', port: '8443', alpn: ['h2'] }]), /invalid port/, 'a string port is not coerced');
-assert.throws(() => dnsAidRecords('openvibe.network', [{ name: 'agent', target: 'openvibe.network', alpn: ['h2'], path: 'mcp' }]), /invalid path/, 'path must be root-relative');
-assert.throws(() => dnsAidRecords('openvibe.network', [
-    { name: 'agent', target: 'openvibe.network', alpn: ['h2'] },
-    { name: 'agent', target: 'openvibe.network', alpn: ['h2'] },
-]), /duplicate endpoint/);
-assert.doesNotThrow(() => dnsAidRecords('openvibe.network', [
-    { name: 'agent', target: 'openvibe.network', alpn: ['h2'] },
-    { name: 'agent', service: 'mcp', target: 'openvibe.network', alpn: ['h2'] },
-]), 'same agent name under two services is two leaves');
-
-// ── Boundaries: final names at 255 wire octets pass, 256 refuse; TXT segments split at 255 ──
-{
-    const wire = (name) => name.split('.').reduce((n, l) => n + l.length + 1, 1);
-    // Zone whose wire length leaves room for exactly a measured leaf.
-    const zoneLabels = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(40)];
-    const zone = zoneLabels.join('.');
-    const base = wire(`x._s._agents.${zone}`);
-    const pad = 255 - base;
-    assert.ok(pad > 0 && pad <= 63, `fixture math: pad ${pad}`);
-    const exactName = 'x' + 'n'.repeat(pad);
-    assert.strictEqual(wire(`${exactName}._s._agents.${zone}`), 255, 'fixture lands exactly on 255');
-    assert.doesNotThrow(() => dnsAidRecords(zone, [{ name: exactName, service: 's', target: 'svc.example.net', alpn: ['h2'] }]), 'a 255-octet leaf name publishes');
-    const overName = exactName + 'n';
-    assert.strictEqual(wire(`${overName}._s._agents.${zone}`), 256);
-    assert.throws(() => dnsAidRecords(zone, [{ name: overName, service: 's', target: 'svc.example.net', alpn: ['h2'] }]), /name too long/, 'a 256-octet leaf name refuses');
-
-    // Long index: segments never exceed 255 octets and rejoin to the full text.
-    const many = Array.from({ length: 30 }, (_, i) => ({ name: `agent-${String(i).padStart(2, '0')}`, service: 'mcp', target: 'svc.example.net', alpn: ['h2'] }));
-    const recs = dnsAidRecords('openvibe.network', many);
-    const idx = recs.find((r) => r.type === 'TXT' && r.name.startsWith('_index'));
-    const segments = [...idx.value.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
-    assert.ok(segments.length > 1, 'the long index splits into segments');
-    assert.ok(segments.every((seg) => Buffer.byteLength(seg, 'utf8') <= 255), 'every TXT segment fits 255 octets');
-    assert.strictEqual(segments.join(''), `v=1 ${many.map((e) => `${e.name}._mcp`).sort().join(',')}`, 'segments rejoin to the full index text');
-}
-
-console.log('dnsaid: OK');
+        const leaf = locator(records, catalog.entries.find(e => e.service === 'mcp').owner);
+        assert.equal(leaf.protocol, 'mcp');
+        assert.equal((await request(leaf.url)).status, 404);
+        const reply = await request(leaf.url, 'POST', JSON.stringify({
+            jsonrpc: '2.0', id: 1, method: 'initialize',
+            params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'DNS-AID test', version: '1' } },
+        }), { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' });
+        assert.equal(reply.status, 200);
+        const init = JSON.parse(reply.body);
+        assert.equal(init.id, 1);
+        assert.equal(init.result.serverInfo.name, 'Fixture MCP');
+    } finally {
+        await mcp.close();
+        await new Promise((resolve) => server.close(resolve));
+    }
+    console.log('dnsaid: registry, CORS, exact lookup, MCP POST, and TXT/wire boundaries passed');
+})().catch((e) => { console.error(e); process.exitCode = 1; });

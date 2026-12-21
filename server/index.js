@@ -790,6 +790,7 @@ app.use('/api/v1/handoff', rateLimit({ windowMs: 60_000, max: 60 }), require('./
 // Loopback addresses: the built-in ports, overridden by OV_<ID>_INTERNAL_URL (loopback URLs only).
 const ecosystemInternal = require('./registry/ecosystem').internalFromEnv(process.env);
 if (ecosystemInternal.ignored.length) console.warn(`[Registry] ignored (not a loopback URL): ${ecosystemInternal.ignored.join(', ')}`);
+require('./dnsaid').mountDnsAidRegistry(app, process.env.NETWORK_DNSAID_REGISTRY_JSON);
 const ecosystem = require('./registry/ecosystem').createEcosystemRegistry({ issuer: config.jwt.issuer, internalOverrides: ecosystemInternal.overrides });
 // Production drift: each running service's deployed commit against its repository's main (WS-S task 7).
 const deployDrift = require('./registry/deploy-drift').createDeployDrift({
@@ -841,6 +842,9 @@ app.get('/.well-known/mcp.md', (_req, res) => res.type('text/markdown').set('Cac
     '',
     'All of OpenVibe is also available in two tools at https://connect.openvibe.network/mcp/all: search and execute.',
 ].join('\n')));
+// /auth.md is its own document, not a page twin: registered before the agent layer, whose
+// Markdown middleware would otherwise intercept it and 404 (review round on #1556).
+require('./auth/oidc').mountAuthMd(app);
 // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the public pages as Markdown twins. It
 // answers their HTML as well, with the discovery tags in the head, so it mounts before the routes for those pages.
 require('openvibe-shared/agent-layer').mount(app, {
