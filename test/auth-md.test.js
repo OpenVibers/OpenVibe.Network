@@ -57,6 +57,7 @@ console.log('auth-md: generated from discovery (every endpoint/grant/scope/claim
 
 // Follow-up docs (review round on #1556): client requirements and the login_hint caveat.
 assert.ok(md.includes('## Your client') && md.includes('client_secret') && md.includes('PKCE'), 'client-specific requirements documented');
+assert.ok(md.includes('older clients are matched case-insensitively') && md.includes('byte-for-byte'), 'redirect URI advice keeps the exact-match rule and clarifies older clients match case-insensitively');
 assert.ok(md.includes('does not bind the account'), 'login_hint clarified as a non-binding hint');
 
 // Real middleware order (review round on #1556): index.js registers /auth.md BEFORE the
