@@ -29,6 +29,7 @@ const express = require('express');
 const { ids, validate, http } = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
 const apps = require('./apps');
+const aiActivity = require('./ai-activity');
 
 const TEXT_VERSION = '2026-10-31.1';
 const KINDS = ['streams', 'vods', 'clips', 'voice', 'chat', 'posts', 'pictures', 'code'];
@@ -533,7 +534,12 @@ function createConsent({ db, emit, now = () => Date.now(), log = console } = {})
         return await appsOf(actor);
     }
 
-    return { mine, choose, revokeApp, check, sweep, decideApp, appsOf, forgetRefusal, _writes: writes };
+    /** Current AI activity / lender consent for services → { subjects: { [subject]: { show_ai_activity, show_me_as_lender } }, checked_at }. */
+    async function checkAiActivity(input) {
+        return await aiActivity.check(db, input, { now });
+    }
+
+    return { mine, choose, revokeApp, check, checkAiActivity, sweep, decideApp, appsOf, forgetRefusal, _writes: writes };
 }
 
 /** The person's routes, behind Network's session check (like the Dock's), and never cached. */
@@ -607,6 +613,18 @@ function internalRouter({ consent }) {
             console.error('[Consent] check:', err);
             // The fail-closed rule belongs to the caller: a service that gets no answer treats every purpose as off.
             return http.sendProblem(res, 500, 'consent.error', { detail: 'could not check consent', ctx: req.ov });
+        }
+    });
+    // Current AI activity and lender consent from the account switches (site_prefs.ai_activity), so a producer or
+    // highlight renderer can verify what is on right now. Unknown/deleted/merged subjects answer false, never an error.
+    r.post('/ai-activity/check', async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        try {
+            res.json(await consent.checkAiActivity(req.body));
+        } catch (err) {
+            if (err && err.status) return http.sendProblem(res, err.status, err.code || 'consent.invalid', { detail: err.message, ctx: req.ov });
+            console.error('[Consent] ai-activity check:', err);
+            return http.sendProblem(res, 500, 'consent.error', { detail: 'could not check AI activity consent', ctx: req.ov });
         }
     });
     return r;
