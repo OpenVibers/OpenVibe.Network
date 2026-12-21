@@ -34,10 +34,13 @@ const absolute = (u, site) => {
 const MD_IMAGE = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const MD_LINK = /\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 /** Markdown a source left in a card's text, as plain words, and the first picture it named (11-12: the menu printed it). */
-function plainText(text, site) {
+function plainText(text, site, { images = true } = {}) {
     const raw = String(text == null ? '' : text);
     let image = null;
-    const noImages = raw.replace(MD_IMAGE, (m, alt, src) => { if (!image) image = absolute(src, site); return ' '; });
+    const noImages = raw.replace(MD_IMAGE, (m, alt, src) => {
+        if (images && !image) image = absolute(src, site);
+        return images ? ' ' : ` ${alt || ''} `;
+    });
     const words = noImages.replace(MD_LINK, '$1').replace(/(^|\n)[ \t]*(?:#{1,6}|>)[ \t]*/g, '$1').replace(/\*{1,3}|`+|~~/g, '');
     return { text: words, image };
 }
@@ -170,11 +173,14 @@ function cardOf(row, actor = null) {
     };
     // The words as words: Markdown out, relative addresses on the source's own site, and no text that only repeats
     // the title (a shared post's body is "[its title](its link)"). A shared post's picture becomes the card's picture.
-    const plain = plainText(row.text, card.site);
+    // A Tips goal's description is plain words, never a markdown picture: keep it as text and never let a URL in it
+    // become the card's image (distinct goals also share the creator's /goals link, so oneCardPerPage keeps them apart).
+    const goalCard = /^f:[^:]+:goal:/.test(String(card.id || ''));
+    const plain = plainText(row.text, card.site, { images: !goalCard });
     card.text = clean(plain.text, 280);
     if (card.text && card.text.toLowerCase() === card.title.toLowerCase()) card.text = '';
     if (!/^https?:/.test(card.url) && card.url) card.url = absolute(card.url, card.site) || card.url;
-    if (!card.media && plain.image) card.media = { thumb: plain.image, ratio: Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9 };
+    if (!card.media && plain.image && !goalCard) card.media = { thumb: plain.image, ratio: Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9 };
     // A Community paste's picture is served by Community (Media keeps it private to the paste): the small copy, never
     // Media's original address, which answers 404 to everyone else (the menu's broken picture, 11-12).
     if (row.source_service === 'community' && row.source_type === 'paste' && card.media && /^https:\/\/openvibe\.media\/o\//.test(card.media.thumb)) {
@@ -445,7 +451,8 @@ function oneCardPerPage(cards) {
     const GENERIC = /^(New post on (the |an )|News: a new story$)/i;
     const score = (c) => (GENERIC.test(String(c.title || '')) ? 0 : 1000) + String(c.text || '').length + (c.media ? 50 : 0);
     // Only where an address is one article (a blog post, a news story, a wiki page): Report's numbers share one address.
-    const keyOf = (c) => (c && c.url && c.site && ['update', 'news', 'wiki'].includes(String(c.kind)) ? `${c.site}|${c.kind}|${c.url}` : null);
+    // A Tips creator's distinct goals share one /u/<subject>/goals address, so each goal id stays its own card.
+    const keyOf = (c) => (c && c.url && c.site && !/^f:[^:]+:goal:/.test(String(c.id || '')) && ['update', 'news', 'wiki'].includes(String(c.kind)) ? `${c.site}|${c.kind}|${c.url}` : null);
     const best = new Map();
     for (const c of cards) { const k = keyOf(c); if (k && (!best.has(k) || score(c) > score(best.get(k)))) best.set(k, c); }
     const out = [];
