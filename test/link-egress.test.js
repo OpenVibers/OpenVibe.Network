@@ -45,7 +45,14 @@ const egress = require('../server/link/egress');
     assert.match(derived1, /^[A-Za-z0-9_-]{43}$/, 'derived credential has the egress token shape');
     assert.notStrictEqual(egress.egressCredential(egrConfig, 'main', session, foreign.id), derived1, 'a node change rotates the credential');
     assert.notStrictEqual(egress.egressCredential(egrConfig, 'route', session, own.id), derived1, 'route credentials differ from main credentials');
-    assert.strictEqual(egress.egressCredential({}, 'main', session, own.id), null, 'no key configured: no derivation (caller mints)');
+    // Equivalent key encodings derive identically; an unset key still derives
+    // stably (the mounted settle path persists its own fallback key).
+    const eqBytes = Buffer.alloc(32, 9);
+    const eqHex = egress.egressCredential({ secrets: { key: eqBytes.toString('hex') } }, 'main', session, own.id);
+    assert.equal(eqHex, egress.egressCredential({ secrets: { key: eqBytes.toString('base64') } }, 'main', session, own.id), 'hex and base64 encodings derive identically');
+    assert.equal(eqHex, egress.egressCredential({ secrets: { key: eqBytes.toString('base64url') } }, 'main', session, own.id), 'base64url encoding derives identically');
+    assert.equal(egress.egressCredential({}, 'main', session, own.id), egress.egressCredential({}, 'main', session, own.id), 'unset config derives stably');
+    assert.match(egress.egressCredential({}, 'main', session, own.id), /^[A-Za-z0-9_-]{43}$/);
     const derivedSession = `ses_${ids.ulid()}`;
     await db.prepare(`INSERT INTO link_egress_sessions(session_id,owner_subject,machine,desk,node_id,credential_hash,expires_at)
         VALUES (?,?,'machine','desk-derived',?,?,?)`).run(derivedSession, owner, own.id, crypto.createHash('sha256').update(derived1).digest('hex'), now + 60000);
@@ -98,5 +105,92 @@ const egress = require('../server/link/egress');
     await assert.rejects(egress.open(db, request, now), { code: 'egress.disabled' }, 'the desk session itself still follows the switch');
     await db.prepare('UPDATE link_egress_sessions SET ended = true WHERE session_id = ?').run(session);
     await assert.rejects(egress.open(db, routeRequest, now), { code: 'egress.refused' }, 'ending the desk ends its route sessions');
+
+    // Mounted settle (Network#1572): assignment settles atomically through the
+    // desks handler — unchanged refreshes keep the credential, overlapping
+    // first refreshes agree, A->B->A rotates, key/encoding changes behave.
+    {
+        const express = require('express');
+        const http = require('http');
+        const machines = require('../server/registry/machines');
+        const realCreate = machines.createBotClient;
+        machines.createBotClient = () => ({ list: async () => ({ machines: [{ id: machineId, node_id: own.id }] }) });
+        try {
+            const own2 = await pair(owner);
+            const t0 = Date.now();
+            await db.prepare('INSERT INTO link_egress_devices(node_id, relay_url, checked_at) VALUES (?, ?, ?) ON CONFLICT(node_id) DO UPDATE SET relay_url = EXCLUDED.relay_url, checked_at = EXCLUDED.checked_at')
+                .run(own.id, 'wss://egress--mine.openvibe.link/__ov_egress', t0);
+            await db.prepare('INSERT INTO link_egress_devices(node_id, relay_url, checked_at) VALUES (?, ?, ?) ON CONFLICT(node_id) DO UPDATE SET relay_url = EXCLUDED.relay_url, checked_at = EXCLUDED.checked_at')
+                .run(own2.id, 'wss://egress--two.openvibe.link/__ov_egress', t0 - 1000);
+            await db.prepare("UPDATE link_egress_settings SET egress_via_link = true, monthly_bytes = 20000000000, offline_choice = 'openvibe', site_routes = ?::jsonb WHERE owner_subject = ?")
+                .run(JSON.stringify([{ site: 'desk.example', via: own2.id }]), owner);
+            const settleConfig = { jwt: { issuer: 'https://openvibe.network' }, services: { bot: { internalUrl: 'http://bot.invalid' } }, secrets: { key: crypto.randomBytes(32).toString('base64') } };
+            const app = express();
+            app.locals.db = db;
+            app.locals.config = settleConfig;
+            app.locals.privateKey = 'unused';
+            const selfRouter = express.Router();
+            egress.mount({ self: selfRouter });
+            app.use((req, res, next) => { req.principal = { sub: 'link:' + own.id }; next(); });
+            app.use('/link', selfRouter);
+            const server = http.createServer(app);
+            await new Promise((r) => server.listen(0, '127.0.0.1', r));
+            const base = `http://127.0.0.1:${server.address().port}`;
+            const refresh = async (desk) => {
+                const res = await fetch(`${base}/link/egress/desks/${desk}`);
+                assert.equal(res.status, 200, `desk refresh ${desk} succeeds (${res.status})`);
+                return res.json();
+            };
+            const deskSession = `ses_${ids.ulid()}`;
+            await db.prepare('INSERT INTO link_egress_sessions(session_id,owner_subject,machine,desk,node_id,credential_hash,expires_at) VALUES (?,?,?,?,?,?,?)')
+                .run(deskSession, owner, machineId, 'desk-settle', own.id, crypto.createHash('sha256').update('initial-run-credential').digest('hex'), Date.now() + 3600000);
+            const routeOf = (plan) => plan.routes.find(r => r.site === 'desk.example');
+
+            const first = await refresh('desk-settle');
+            const second = await refresh('desk-settle');
+            assert.equal(second.credential, first.credential, 'unchanged refresh keeps the settled credential');
+            assert.equal(routeOf(second).session_id, routeOf(first).session_id, 'route session is stable across refreshes');
+            assert.equal(routeOf(second).credential, routeOf(first).credential, 'route credential is stable across refreshes');
+
+            // Overlapping FIRST refreshes (fresh desk + fresh route) settle to one.
+            const deskSession2 = `ses_${ids.ulid()}`;
+            await db.prepare('INSERT INTO link_egress_sessions(session_id,owner_subject,machine,desk,node_id,credential_hash,expires_at) VALUES (?,?,?,?,?,?,?)')
+                .run(deskSession2, owner, machineId, 'desk-settle2', own.id, crypto.createHash('sha256').update('initial-run-credential-2').digest('hex'), Date.now() + 3600000);
+            const [over1, over2] = await Promise.all([refresh('desk-settle2'), refresh('desk-settle2')]);
+            assert.equal(over1.credential, over2.credential, 'overlapping first refreshes settle to one main credential');
+            assert.equal(routeOf(over1).session_id, routeOf(over2).session_id, 'overlapping first refreshes settle to one route session');
+            assert.equal(routeOf(over1).credential, routeOf(over2).credential, 'overlapping first refreshes settle to one route credential');
+
+            // A -> B -> A: each assignment change rotates; returning to A does not reuse the first.
+            await db.prepare('UPDATE link_egress_devices SET checked_at = 0 WHERE node_id = ?').run(own.id);
+            const nodeB = await refresh('desk-settle');
+            assert.notEqual(nodeB.credential, first.credential, 'node change rotates the main credential');
+            await db.prepare('UPDATE link_egress_devices SET checked_at = ? WHERE node_id = ?').run(Date.now(), own.id);
+            await db.prepare('UPDATE link_egress_devices SET checked_at = 0 WHERE node_id = ?').run(own2.id);
+            const nodeA2 = await refresh('desk-settle');
+            assert.notEqual(nodeA2.credential, first.credential, 'A->B->A does not reuse the first credential');
+            assert.notEqual(nodeA2.credential, nodeB.credential, 'A->B->A differs from the B credential too');
+            await db.prepare('UPDATE link_egress_devices SET checked_at = ? WHERE node_id = ?').run(Date.now() - 1000, own2.id);
+
+            // Key change rotates once; equivalent encodings do not rotate; unset settles too.
+            settleConfig.secrets.key = crypto.randomBytes(32).toString('base64');
+            const keyChanged = await refresh('desk-settle');
+            assert.notEqual(keyChanged.credential, nodeA2.credential, 'a key change rotates the credential');
+            assert.equal((await refresh('desk-settle')).credential, keyChanged.credential, 'after a key change the credential settles again');
+            const fixedBytes = Buffer.alloc(32, 11);
+            settleConfig.secrets.key = fixedBytes.toString('hex');
+            const hexKey = await refresh('desk-settle');
+            settleConfig.secrets.key = fixedBytes.toString('base64');
+            assert.equal((await refresh('desk-settle')).credential, hexKey.credential, 'base64 form of the same key does not rotate');
+            settleConfig.secrets.key = fixedBytes.toString('base64url');
+            assert.equal((await refresh('desk-settle')).credential, hexKey.credential, 'base64url form of the same key does not rotate');
+            settleConfig.secrets = {};
+            const unset1 = await refresh('desk-settle');
+            assert.equal((await refresh('desk-settle')).credential, unset1.credential, 'unset key settles unchanged refreshes (persisted fallback)');
+            server.close();
+        } finally {
+            machines.createBotClient = realCreate;
+        }
+    }
     console.log('link egress: default, offline choices, owner mismatch on every open, opt-out, expiry, stop, settings and site rules passed');
 })().catch(e => { console.error(e); process.exitCode = 1; });

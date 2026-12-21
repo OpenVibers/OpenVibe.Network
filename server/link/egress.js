@@ -17,17 +17,83 @@ const EXPLANATION = "Your Actor's browsing on OpenVibe computers goes out throug
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const newSession = () => 'ses_' + Array.from(crypto.randomBytes(26), b => CROCKFORD[b % 32]).join('');
-// Session credentials stay stable across desk refreshes (Link#257 FIX 1): derived
-// deterministically from the configured secret, purpose, session and node, so an
-// unchanged desk refresh returns the same credential and healthy exit tunnels are
-// not closed by rotation. A node/session change rotates; no key configured -> null
-// (the caller mints a random one, the previous behaviour).
-function egressCredential(config, purpose, sessionId, nodeId) {
+// Session credentials stay stable across desk refreshes (Link#257 FIX 1) and
+// settle atomically per assignment (Network#1572): derivation is deterministic
+// from key bytes, purpose, session, node AND the assignment generation stored
+// on the session row. An unchanged refresh re-derives the settled credential;
+// a node change (A->B, and B->A again) or a key change advances the generation
+// exactly once, inside the settle transaction, so overlapping first refreshes
+// return the same credential and returning to a previous node never reuses
+// its first credential. Key material is normalized first: the same 32 bytes
+// configured as hex, base64 or base64url derive identically.
+function normalizeKeyBytes(raw) {
+    if (/^[0-9a-f]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
+    if (/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) { const b = Buffer.from(raw, 'base64'); if (b.length === 32) return b; }
+    if (/^[A-Za-z0-9_-]+={0,2}$/.test(raw)) { const b = Buffer.from(raw, 'base64url'); if (b.length === 32) return b; }
+    return crypto.createHash('sha256').update(raw).digest();
+}
+const UNSET_KEY_BYTES = crypto.createHash('sha256').update('openvibe-network-egress-unset-key').digest();
+function deriveCredential(keyBytes, purpose, sessionId, nodeId, gen) {
+    return crypto.createHmac('sha256', keyBytes)
+        .update(`egress-credential:${purpose}:${sessionId}:${nodeId || ''}:${gen}`).digest('base64url');
+}
+function egressCredential(config, purpose, sessionId, nodeId, gen = 0) {
     const raw = config?.secrets?.key;
-    if (typeof raw !== 'string' || !raw) return null;
-    const decoded = Buffer.from(raw, 'base64');
-    const key = decoded.length === 32 ? decoded : crypto.createHash('sha256').update(raw).digest();
-    return crypto.createHmac('sha256', key).update(`egress-credential:${purpose}:${sessionId}:${nodeId || ''}`).digest('base64url');
+    const keyBytes = (typeof raw === 'string' && raw) ? normalizeKeyBytes(raw) : UNSET_KEY_BYTES;
+    return deriveCredential(keyBytes, purpose, sessionId, nodeId, gen);
+}
+// The mounted settle path resolves key bytes once per refresh: the configured
+// secret when present, otherwise a per-deployment fallback key generated on
+// first use and persisted in link_egress_meta, so an unconfigured deployment
+// still settles unchanged assignments instead of rotating on every refresh.
+async function egressKey(db, config) {
+    const raw = config?.secrets?.key;
+    if (typeof raw === 'string' && raw) return normalizeKeyBytes(raw);
+    await db.prepare("INSERT INTO link_egress_meta(k, v) VALUES ('egress_key', ?) ON CONFLICT(k) DO NOTHING")
+        .run(crypto.randomBytes(32).toString('hex'));
+    const row = await db.prepare("SELECT v FROM link_egress_meta WHERE k = 'egress_key'").get();
+    return Buffer.from(row.v, 'hex');
+}
+// Settle the main assignment for a desk session: under the row lock, keep the
+// credential iff the node is unchanged and it still derives from the current
+// key at the stored generation; otherwise advance the generation once.
+async function settleMain(db, sessionId, desiredNode, keyBytes, nowTs) {
+    return db.tx(async (tx) => {
+        const cur = await tx.prepare('SELECT node_id, credential_hash, assign_gen, ended, expires_at FROM link_egress_sessions WHERE session_id = ? FOR UPDATE').get(sessionId);
+        if (!cur || cur.ended || Number(cur.expires_at) <= nowTs) throw fail(404, 'desk_unknown');
+        const gen = Number(cur.assign_gen || 0);
+        const settled = deriveCredential(keyBytes, 'main', sessionId, desiredNode, gen);
+        if ((cur.node_id || '') === (desiredNode || '') && cur.credential_hash === sha(settled)) return settled;
+        const next = deriveCredential(keyBytes, 'main', sessionId, desiredNode, gen + 1);
+        await tx.prepare('UPDATE link_egress_sessions SET node_id = ?, credential_hash = ?, assign_gen = ? WHERE session_id = ?')
+            .run(desiredNode || null, sha(next), gen + 1, sessionId);
+        return next;
+    });
+}
+// Settle one per-site route assignment (parent session + node), minting its
+// session id inside the same transaction so overlapping refreshes agree.
+async function settleRoute(db, parentSession, nodeId, expiresAt, keyBytes) {
+    return db.tx(async (tx) => {
+        const cur = await tx.prepare('SELECT session_id, credential_hash, assign_gen, ended FROM link_egress_route_sessions WHERE parent_session = ? AND node_id = ? FOR UPDATE')
+            .get(parentSession, nodeId);
+        if (!cur) {
+            const sid = newSession();
+            const credential = deriveCredential(keyBytes, 'route', parentSession, nodeId, 0);
+            await tx.prepare('INSERT INTO link_egress_route_sessions(session_id, parent_session, node_id, credential_hash, expires_at, assign_gen) VALUES (?, ?, ?, ?, ?, 0)')
+                .run(sid, parentSession, nodeId, sha(credential), expiresAt);
+            return { session_id: sid, credential };
+        }
+        const gen = Number(cur.assign_gen || 0);
+        const settled = deriveCredential(keyBytes, 'route', parentSession, nodeId, gen);
+        if (!cur.ended && cur.credential_hash === sha(settled)) {
+            await tx.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE session_id = ?').run(expiresAt, cur.session_id);
+            return { session_id: cur.session_id, credential: settled };
+        }
+        const next = deriveCredential(keyBytes, 'route', parentSession, nodeId, gen + 1);
+        await tx.prepare('UPDATE link_egress_route_sessions SET credential_hash = ?, assign_gen = ?, expires_at = ?, ended = false WHERE session_id = ?')
+            .run(sha(next), gen + 1, expiresAt, cur.session_id);
+        return { session_id: cur.session_id, credential: next };
+    });
 }
 const fail = (status, code) => Object.assign(new Error(code), { status, code: `egress.${code}` });
 const wrap = fn => async (req, res) => {
@@ -190,9 +256,11 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
                 .get(machine, req.params.desk, now());
             if (!row) throw fail(404, 'desk_unknown');
             const route = await selectRoute(db, row.owner_subject, now());
-            const credential = egressCredential(config, 'main', row.session_id, route.device || '') || crypto.randomBytes(32).toString('base64url');
-            await db.prepare('UPDATE link_egress_sessions SET credential_hash = ?, node_id = ? WHERE session_id = ? AND ended = false')
-                .run(sha(credential), route.device || null, row.session_id);
+            // Each assignment settles atomically (Network#1572): unchanged
+            // assignments return the settled credential, changed ones advance
+            // the generation once under the row lock.
+            const keyBytes = await egressKey(db, config);
+            const credential = await settleMain(db, row.session_id, route.device || null, keyBytes, now());
             // 12-19: every site rule that goes through a machine other than the desk's main route gets its own session
             // (one per machine), with the desk's expiry; the main machine's rules reuse the desk's session.
             const extra = new Map();
@@ -201,14 +269,7 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
                 if (r.mode !== 'link') { routes.push(r); continue; }
                 if (route.mode === 'link' && r.device === route.device) { routes.push({ ...r, session_id: row.session_id, credential }); continue; }
                 if (!extra.has(r.device)) {
-                    const existingRoute = await db.prepare('SELECT session_id FROM link_egress_route_sessions WHERE parent_session = ? AND node_id = ?').get(row.session_id, r.device);
-                    const sid = existingRoute?.session_id || newSession();
-                    const cred = egressCredential(config, 'route', row.session_id, r.device) || crypto.randomBytes(32).toString('base64url');
-                    await db.prepare(`INSERT INTO link_egress_route_sessions(session_id, parent_session, node_id, credential_hash, expires_at)
-                        VALUES (?, ?, ?, ?, ?) ON CONFLICT(parent_session, node_id) DO UPDATE SET session_id = EXCLUDED.session_id,
-                        credential_hash = EXCLUDED.credential_hash, expires_at = EXCLUDED.expires_at, ended = false`)
-                        .run(sid, row.session_id, r.device, sha(cred), Number(row.expires_at));
-                    extra.set(r.device, { session_id: sid, credential: cred });
+                    extra.set(r.device, await settleRoute(db, row.session_id, r.device, Number(row.expires_at), keyBytes));
                 }
                 routes.push({ ...r, ...extra.get(r.device) });
             }
@@ -226,10 +287,10 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
             const route = await selectRoute(db, b.owner, now());
             const old = await db.prepare('SELECT owner_subject FROM link_egress_sessions WHERE session_id = ?').get(req.params.session);
             if (old && old.owner_subject !== b.owner) throw fail(403, 'owner_mismatch');
-            await db.prepare(`INSERT INTO link_egress_sessions(session_id, owner_subject, machine, desk, node_id, credential_hash, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET machine = EXCLUDED.machine,
+            await db.prepare(`INSERT INTO link_egress_sessions(session_id, owner_subject, machine, desk, node_id, credential_hash, expires_at, assign_gen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT(session_id) DO UPDATE SET machine = EXCLUDED.machine,
                 desk = EXCLUDED.desk, node_id = EXCLUDED.node_id, credential_hash = EXCLUDED.credential_hash,
-                expires_at = EXCLUDED.expires_at, ended = false`).run(req.params.session, b.owner, b.machine, b.desk,
+                expires_at = EXCLUDED.expires_at, assign_gen = 0, ended = false`).run(req.params.session, b.owner, b.machine, b.desk,
                 route.device || null, sha(b.credential), b.expires_at);
             res.json(route);
         }));
