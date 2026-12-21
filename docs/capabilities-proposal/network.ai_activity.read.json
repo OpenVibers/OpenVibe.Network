@@ -1,0 +1,19 @@
+{
+  "id": "network.ai_activity.read",
+  "version": "1.0",
+  "owner": "network",
+  "status": "active",
+  "visibility": "first-party",
+  "description": "Read a person's current AI activity and lender naming choices (show_ai_activity, show_me_as_lender) in bounded batches for approved AI activity producers, separate from the content and likeness consent purposes. Only approved callers hold the grant; legacy network.consent.read grants do not authorize this private settings check.",
+  "permissions": [
+    "network:read"
+  ],
+  "resourceConstraints": [
+    "none"
+  ],
+  "quotaClass": "identity-read",
+  "events": [],
+  "implementedBy": [
+    "POST /internal/consent/ai-activity/check"
+  ]
+}

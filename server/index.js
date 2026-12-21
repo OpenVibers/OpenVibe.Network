@@ -174,15 +174,19 @@ if (analyticsP1) app.use(analyticsP1Routes.MOUNT, analyticsP1);
 // Export parts (ADR-033) carry up to 20 MB and are parsed by their own route.
 const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
-const urlencodedBody = express.urlencoded({ extended: true });
+const formBody = express.urlencoded({ extended: true });
+const isConnectionsRequest = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path);
 app.use((req, res, next) => {
     // QUERY bodies belong to the search facade, which reads plain text or JSON itself as raw UTF-8. Leaving them
     // to the generic parsers replaces a text/plain body with {} before the facade can read it.
     if (req.method === 'QUERY') return next();
+    // Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.
+    // Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).
+    if (isConnectionsRequest(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use((req, res, next) => (req.method === 'QUERY' ? next() : urlencodedBody(req, res, next)));
+app.use((req, res, next) => (req.method === 'QUERY' || isConnectionsRequest(req) ? next() : formBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.
@@ -495,6 +499,10 @@ const jwt = require('jsonwebtoken');
 // Sliding session guard (server/auth/session.js): renewable tokens are accepted and renewed.
 const authCtx = () => ({ db, publicKey, config });
 const requireAuth = require('./auth/session').makeRequireAuth(authCtx, authRoutes.signToken);
+// Linked accounts (plan-restream-accounts-1220 B1): a person's streaming/outside connections, encrypted at rest,
+// with per-site connections.use:<platform> grants. A valid Network service token authenticates the site half and a
+// normal person session manages the owner half inside the router.
+app.use('/api/v1/connections', rateLimit({ windowMs: 60_000, max: 120 }), require('./connections/connections').router({ requireAuth }));
 // The extension's private-issuer Dock token, accepted only on the mounts that name a scope. Every
 // other route keeps `requireAuth`, which refuses the different issuer.
 const requireDock = (scope) => require('./auth/session').makeRequireAuth(authCtx, authRoutes.signToken, { dockScope: scope });
@@ -1069,11 +1077,12 @@ app.use('/api/v1/me/keys', locker.meRouter(requireAuth, { notifications: notific
 
 // The consent registry (L24, 2026-10-31; contracts 0.256.0): every use of a person's content or likeness for AI or
 // data is off until that person turns it on. The person's choices sit behind the session (like the Dock's) and are
-// never cached; services ask the check with a service token holding network.consent.read.
+// never cached; services ask the purpose check with a service token holding network.consent.read, while the
+// current AI activity/lender choices check requires its own dedicated network.ai_activity.read grant.
 const consent = require('./consent').createConsent({ db });
 app.locals.consent = consent;   // /oauth/confirm records an app's sign-in answer through it (C4)
 app.use('/api/v1/me/consent', require('./consent').router({ consent, requireAuth }));
-app.use('/internal/consent', require('./identity/principals').guard('network.consent.read'), require('./consent').internalRouter({ consent }));
+app.use('/internal/consent', require('./consent').internalRouter({ consent }));
 
 // Label preferences (L1, 2026-10-31; contracts 0.257.0 network.label-prefs@1): show, blur or hide for each of
 // the six labels, stored in the person's site prefs so one choice covers every OpenVibe site. Session only.
