@@ -95,7 +95,7 @@ async function actorsFor(db, rows) {
 
 function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true } = {}) {
     const mediaSelfToken = typeof selfToken === 'function' ? selfToken : (privateKey && issuer ? require('../identity/self-token').createSelfTokens({ privateKey, issuer }) : null);
-    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence });
+    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, selfToken: mediaSelfToken });
     const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now });
     // The name effect a person wears (actor.fx): asked of OpenVibe.Inventory by the feed's own server,
     // so no site needs Inventory in its connect-src. Inventory down leaves the cards without one.

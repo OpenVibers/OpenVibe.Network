@@ -84,9 +84,10 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const altBase = site.altUrl ? String(site.altUrl).replace(/\/+$/, '') : null;
         const bases = [...new Set([base, fetchBase, altBase].filter(Boolean))];
         const endpoints = [...new Set([fetchBase, altBase].filter(Boolean))];
+        const auth = site.authHeaders && typeof site.authHeaders === 'function' ? (site.authHeaders() || {}) : {};
         const request = async (b) => await fetchImpl(`${b}${PATH}?limit=50`, {
             redirect: 'error', signal: AbortSignal.timeout(5000),
-            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}) },
+            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}), ...auth },
         });
         let r = null;
         let absent = 0;
@@ -152,15 +153,16 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 const res = await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
                 if (res && res.created) created++;
             }
-            // Republished rows outside the page window arrive as full items in `restored`; keep their original
-            // timestamp (touch ensures an existing row is moved to the source's original publication time too).
+            // Republished rows outside the page window arrive as full items in `restored`. A Today row already
+            // restored by the legacy reader (or replayed here) keeps its original position; other sites keep their
+            // existing touch behavior so a restored row takes the source's stated publication time.
             if (Array.isArray(d.restored)) {
                 for (let i = 0; i < d.restored.length; i += WITHDRAW_BATCH) {
                     for (const it of d.restored.slice(i, i + WITHDRAW_BATCH)) {
                         const row = feedRow(site, bases, siteName, it);
                         if (!row) continue;
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
-                        const res = await store.upsertItem(db, { ...row, touch: true });
+                        const res = await store.upsertItem(db, site.id === 'today' ? row : { ...row, touch: true });
                         if (res && res.created) created++;
                     }
                 }

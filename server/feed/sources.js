@@ -69,14 +69,21 @@ function openSites() {
     } catch { return []; }
 }
 
-function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null } = {}) {
+function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, selfToken = null } = {}) {
     const feed = config.feed || {};
+    // Today keeps terminal withdrawal status (cancelled/erased) service-only. Network sends its own short-lived
+    // service token only to OpenVibe.Today, never to any other site.
+    const todayHeaders = () => {
+        let token = null;
+        try { token = typeof selfToken === 'function' ? selfToken('openvibe.today', ['today.feed.reconcile']) : null; } catch { token = null; }
+        return token ? { Authorization: `Bearer ${token}` } : {};
+    };
     // Every open site's own feed (12-11, site-feeds.js): a site joins the feed by publishing openvibe-shared/feed-source.
     // Work's configured transport (OV_WORK_URL, often loopback) stays separate from the canonical public link base,
     // while Inventory keeps its hub path for canonical links and the standalone host as fallback transport.
     const configuredSites = Array.isArray(feed.sites) ? feed.sites : openSites();
     const workTransport = String(feed.workUrl || '').replace(/\/+$/, '');
-    const sites = configuredSites.map((site) => {
+    const mappedSites = configuredSites.map((site) => {
         if (!site || typeof site !== 'object') return site;
         if (site.id === 'work') {
             const canonical = /^https:\/\//.test(String(site.url || '')) ? String(site.url).replace(/\/+$/, '') : 'https://openvibe.work';
@@ -92,6 +99,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             : (new URL(poll).hostname === 'openvibe.my' ? 'https://inventory.openvibe.network' : '');
         return { ...site, url: poll, linkUrl: link, ...(alt && alt !== poll ? { altUrl: alt } : {}) };
     });
+    const sites = mappedSites.map((site) => (site && site.id === 'today' ? { ...site, authHeaders: todayHeaders } : site));
     const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites });
     const urls = {
         community: String(feed.communityUrl || (config.services && config.services.community && config.services.community.internalUrl) || 'https://openvibe.community').replace(/\/+$/, ''),
@@ -114,8 +122,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     let timer = null;
     let running = null;
 
-    async function getJson(url, { timeoutMs = 10000 } = {}) {
+    async function getJson(url, { timeoutMs = 10000, raw = false } = {}) {
         const res = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+        if (raw) return res;
         if (!res.ok) throw new Error(`${url} answered ${res.status}`);
         return await res.json();
     }
@@ -207,17 +216,18 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         await db.prepare(`INSERT INTO feed_state (key, value, updated_at) VALUES (?, ?, now())
             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()`).run(TODAY_RECONCILE_KEY, JSON.stringify({ cursor, retry_until: retryUntil || 0, at: new Date(now()).toISOString() }));
     }
-    function retryAfterMs(res, nowMs) {
+    /** Absolute epoch-ms deadline from Retry-After (delay-seconds or HTTP-date), measured at response receipt. */
+    function retryDeadline(res, atMs) {
         let raw = '';
         try { raw = res && res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('retry-after') || '') : ''; } catch { raw = ''; }
         raw = raw.trim();
         if (raw) {
             const secs = Number(raw);
-            if (Number.isFinite(secs) && secs >= 0) return Math.min(3600_000, Math.max(0, Math.round(secs * 1000)));
+            if (Number.isFinite(secs) && secs >= 0) return atMs + Math.round(secs * 1000);
             const when = Date.parse(raw);
-            if (Number.isFinite(when)) return Math.max(0, Math.min(3600_000, when - nowMs));
+            if (Number.isFinite(when)) return when;
         }
-        return 60_000;
+        return atMs + 60_000;
     }
 
     /** One explicit Today event read, bounded by the remaining poll budget; missing/invalid/partial reads retain cards. */
@@ -233,7 +243,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         });
         try {
             const request = Promise.resolve().then(() => fetchImpl(`${urls.today}/api/v1/events/${encodeURIComponent(id)}`, {
-                headers: { accept: 'application/json' }, signal: controller.signal,
+                headers: { accept: 'application/json', ...todayHeaders() }, signal: controller.signal,
             }));
             request.catch(() => {});
             const res = await Promise.race([request, timedOut]);
@@ -245,7 +255,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             }
             // Today's public API rate limit (429): stop this sweep at the first limited event and resume there
             // on the next poll; temporary failures are retained and retried, never treated as removals.
-            if (res.status === 429) return { kind: 'rate_limited', retryAfterMs: retryAfterMs(res, now()) };
+            if (res.status === 429) return { kind: 'rate_limited', retryUntil: retryDeadline(res, now()) };
             if (res.status !== 200) return { kind: 'unavailable' };
             const event = await res.json().catch(() => null);
             if (!event || typeof event !== 'object' || Array.isArray(event) || Array.isArray(event.events)) return { kind: 'unavailable' };
@@ -275,9 +285,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         let out = { events: [] };
         try {
             const listUrl = `${urls.today}/api/v1/events?from=${encodeURIComponent(new Date(at).toISOString())}&to=${encodeURIComponent(new Date(at + 60 * DAY).toISOString())}&limit=100`;
-            const res = await fetchImpl(listUrl, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+            const res = await getJson(listUrl, { raw: true });
             if (res && res.status === 429) {
-                await writeTodayState(state.cursor, at + retryAfterMs(res, at));
+                await writeTodayState(state.cursor, retryDeadline(res, now()));
                 return 0;
             }
             if (!res || !res.ok) throw new Error(`${listUrl} answered ${res ? res.status : 'no response'}`);
@@ -337,28 +347,29 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                         if (result.kind === 'rate_limited') {
                             // Leave this event and every later card for the next poll: keep the cursor at the
                             // last completed id (not the limited one), so the next sweep resumes right here,
-                            // and pause Today requests until Retry-After has passed.
+                            // and pause Today requests until the response deadline has passed.
                             stopped = true;
-                            retryAt = at + (Number.isFinite(result.retryAfterMs) ? result.retryAfterMs : 60_000);
+                            retryAt = Number.isFinite(result.retryUntil) ? result.retryUntil : now() + 60_000;
                             break;
                         }
                         last = id;
                         if (result.kind === 'gone') {
                             await store.removeItem(db, 'today', 'event', id, { permanent: result.permanent === true });
                             if (result.permanent) tombstoneIds.delete(id);
-                        } else if (result.kind === 'public' && tombstoneIds.has(id)) {
+                        } else if (result.kind === 'public') {
                             const starts = Date.parse(String(result.event.starts_at || ''));
                             if (Number.isFinite(starts) && starts > at + 60 * DAY) {
-                                // A public event moved beyond Today's 60-day window stays withdrawn (its
-                                // old card was retired); keep its position receipt for when it ages back in.
-                                continue;
-                            }
-                            const payload = todayCardPayload(result.event, null, at);
-                            if (payload) {
-                                // store.upsertItem restores the original feed id and occurrence time from the tombstone.
-                                const r = await upsert(payload);
-                                if (r.created) created++;
-                                tombstoneIds.delete(id);
+                                // A public event moved beyond Today's 60-day upcoming window retires its stale
+                                // legacy card reversibly and keeps the position receipt for when it returns.
+                                await store.removeItem(db, 'today', 'event', id, { permanent: false });
+                            } else if (tombstoneIds.has(id)) {
+                                const payload = todayCardPayload(result.event, null, at);
+                                if (payload) {
+                                    // store.upsertItem restores the original feed id and occurrence time from the tombstone.
+                                    const r = await upsert(payload);
+                                    if (r.created) created++;
+                                    tombstoneIds.delete(id);
+                                }
                             }
                         }
                     } catch {

@@ -410,6 +410,135 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         coolState = await stateValue();
         assert.strictEqual(coolState.retry_until, 0, 'completed resumed sweep clears the cooldown');
 
+        // (8) Legacy-first: a public event moved beyond Today's 60-day window retires its stale card reversibly,
+        // retains the position receipt across polls, and restores at the original position when it returns.
+        await reset();
+        const moved = 'tev_MOVED_FAR';
+        const movedAt = '2026-12-02T00:00:00.000Z';
+        await store.upsertItem(db, {
+            source_service: 'today', source_type: 'event', source_id: moved, kind: 'event',
+            title: 'Coming up: Moved far', text: 'Starts 2026-12-21 12:00 UTC', url: `${TODAY}/e/${moved}`,
+            site: 'today', site_name: 'Today', origin: 'system', occurred_at: movedAt,
+            starts_at: new Date(NOW + 86400000).toISOString(),
+        });
+        const originalMoved = await db.prepare("SELECT id, occurred_at FROM feed_items WHERE source_service = 'today' AND source_id = ?").get(moved);
+        const farEvent = () => makeFetch({ byId: async () => json(event(moved, {
+            starts_at: new Date(NOW + 90 * 86400000).toISOString(), created_at: '2026-12-20T00:00:00.000Z',
+        })) });
+        await makeSource(farEvent()).todayEvents();
+        assert.deepStrictEqual(strip(await rows()), [], 'moved-beyond-window public event retires its legacy card');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), [moved], 'reversible withdrawal keeps the position receipt');
+        const receiptMoved = await db.prepare('SELECT * FROM feed_today_tombstones WHERE source_id = ?').get(moved);
+        assert.strictEqual(Number(receiptMoved.feed_id), Number(originalMoved.id), 'receipt keeps the original feed id');
+        assert.strictEqual(new Date(receiptMoved.occurred_at).toISOString(), movedAt, 'receipt keeps the original occurrence time');
+        // Repeated polls (the 304-equivalent unchanged Today answer) retain the tombstone and do not re-add the card.
+        await makeSource(farEvent()).todayEvents();
+        assert.deepStrictEqual(strip(await rows()), []);
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), [moved]);
+        // Eligibility returns: the event restores at its original position and clears the receipt.
+        await makeSource(makeFetch({ byId: async () => json(event(moved, {
+            title: 'Back in window', created_at: '2026-12-20T00:00:00.000Z',
+        })) })).todayEvents();
+        const restoredMoved = await db.prepare("SELECT id, occurred_at, title FROM feed_items WHERE source_service = 'today' AND source_id = ?").get(moved);
+        assert.ok(restoredMoved, 'returning public event restores its card');
+        assert.strictEqual(Number(restoredMoved.id), Number(originalMoved.id), 'restored card keeps its original position id');
+        assert.strictEqual(new Date(restoredMoved.occurred_at).toISOString(), movedAt, 'restored card keeps its original occurrence time');
+        assert.deepStrictEqual(await tombstones(), [], 'restoration consumes the receipt');
+
+        // (9) Delayed 429 deadlines are absolute at response receipt: list delay-seconds and detail HTTP-date do not
+        // expire early, and forced polls make no Today request until the stored deadline passes.
+        await reset();
+        await seed('tev_DELAY_429', 'Delayed rate limit', startsAt2);
+        let delayClock = NOW;
+        const newListCalls = [];
+        let newListLimited = true;
+        let advanceOnList = true;
+        const delayedListFetch = async (url) => {
+            const u = new URL(String(url));
+            newListCalls.push(u.pathname);
+            if (u.pathname === '/api/v1/events') {
+                if (newListLimited) {
+                    if (advanceOnList) { advanceOnList = false; delayClock += 5000; }
+                    return new Response(JSON.stringify({ code: 'rate_limited' }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '30' } });
+                }
+                return json({ events: [] });
+            }
+            return json({ code: 'today.not_found' }, 404);
+        };
+        const delayedListSource = createFeedSources({
+            db, fetchImpl: delayedListFetch, now: () => delayClock, log: { warn() {} },
+            config: { networkUrl: 'https://openvibe.network', feed: { todayUrl: TODAY } },
+        });
+        await delayedListSource.todayEvents();
+        let delayedState = await stateValue();
+        assert.strictEqual(delayedState.retry_until, NOW + 35_000, 'list 429 deadline is response time + delay-seconds, not request start');
+        delayClock = NOW + 34_000;
+        newListLimited = false;
+        await delayedListSource.todayEvents();
+        assert.deepStrictEqual(newListCalls, ['/api/v1/events'], 'forced poll before the delayed list deadline makes no request');
+        delayClock = NOW + 36_000;
+        await delayedListSource.todayEvents();
+        assert.deepStrictEqual(newListCalls, ['/api/v1/events', '/api/v1/events', '/api/v1/events/tev_DELAY_429'], 'list resumes after the response deadline');
+
+        await reset();
+        await seed('tev_DELAY_DETAIL', 'Delayed detail limit', startsAt2);
+        let detailClock = NOW;
+        const newDetailCalls = [];
+        let detailLimited = true;
+        let detailDeadline = 0;
+        let advanceOnDetail = true;
+        const delayedDetailFetch = async (url) => {
+            const u = new URL(String(url));
+            if (u.pathname === '/api/v1/events') return json({ events: [] });
+            const m = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
+            newDetailCalls.push(decodeURIComponent(m[1]));
+            if (detailLimited) {
+                if (advanceOnDetail) { advanceOnDetail = false; detailClock += 4000; }
+                detailDeadline = Math.ceil((detailClock + 20_000) / 1000) * 1000;
+                return new Response(JSON.stringify({ code: 'rate_limited' }), {
+                    status: 429, headers: { 'content-type': 'application/json', 'retry-after': new Date(detailDeadline).toUTCString() },
+                });
+            }
+            return json({ code: 'today.not_found' }, 404);
+        };
+        const delayedDetailSource = createFeedSources({
+            db, fetchImpl: delayedDetailFetch, now: () => detailClock, log: { warn() {} },
+            config: { networkUrl: 'https://openvibe.network', feed: { todayUrl: TODAY } },
+        });
+        await delayedDetailSource.todayEvents();
+        delayedState = await stateValue();
+        assert.strictEqual(delayedState.retry_until, detailDeadline, 'detail HTTP-date deadline is absolute at response receipt');
+        assert.ok(detailDeadline >= NOW + 24_000, 'delayed HTTP-date deadline is not shortened by request time');
+        detailLimited = false;
+        detailClock = detailDeadline - 1000;
+        await delayedDetailSource.todayEvents();
+        assert.deepStrictEqual(newDetailCalls, ['tev_DELAY_DETAIL'], 'forced poll before the HTTP-date deadline makes no request');
+        detailClock = detailDeadline + 1000;
+        await delayedDetailSource.todayEvents();
+        assert.deepStrictEqual(newDetailCalls, ['tev_DELAY_DETAIL', 'tev_DELAY_DETAIL'], 'detail resumes after the HTTP-date deadline');
+
+        // (10) Network sends its own short-lived Today reconciliation token on the by-ID detail read.
+        await reset();
+        await seed('tev_AUTH_READ', 'Auth detail', startsAt2);
+        const authCalls = [];
+        const tokenCalls = [];
+        const authFetch = async (url, opts = {}) => {
+            const u = new URL(String(url));
+            if (u.pathname === '/api/v1/events') return json({ events: [] });
+            authCalls.push({ path: u.pathname, auth: (opts.headers || {}).authorization || (opts.headers || {}).Authorization || null });
+            return json(event('tev_AUTH_READ', { visibility: 'followers', status: 'cancelled' }));
+        };
+        const authSource = createFeedSources({
+            db, fetchImpl: authFetch, now: () => NOW, log: { warn() {} },
+            selfToken: (audience, caps) => { tokenCalls.push([audience, caps]); return 'today-svc-token'; },
+            config: { networkUrl: 'https://openvibe.network', feed: { todayUrl: TODAY } },
+        });
+        await authSource.todayEvents();
+        assert.deepStrictEqual(tokenCalls, [['openvibe.today', ['today.feed.reconcile']]]);
+        assert.ok(authCalls.every((c) => c.auth === 'Bearer today-svc-token'), 'detail read presents Network service token');
+        assert.deepStrictEqual(await rows(), [], 'service-only cancelled followers event is a terminal removal');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), [], 'service-confirmed cancellation purges the receipt');
+
         console.log('feed-today-reconcile: explicit Today results, cursor/budget advancement, tombstones and original-position restoration');
         process.exit(0);
     } catch (err) {
