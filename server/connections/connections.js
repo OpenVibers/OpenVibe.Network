@@ -26,6 +26,7 @@
  */
 const crypto = require('node:crypto');
 const express = require('express');
+const iconv = require('iconv-lite');
 const cache = require('openvibe-shared/cache-policy');
 const { serviceAuth, capabilities } = require('openvibe-contracts');
 const CONNECTION_CAPABILITY = require('../identity/connections-capability');
@@ -119,22 +120,6 @@ function cleanAccountId(value) {
     if (!v || v.length > 200 || /[\u0000-\u001f]/.test(v)) fail(422, 'connections.invalid_account', 'account_id must be 1-200 printable characters');
     return v;
 }
-/** Decode raw JSON body bytes with the charset body-parser decodes with (it accepts only utf-* charsets). */
-function decodeRawJsonBody(buf, encoding) {
-    if (!Buffer.isBuffer(buf)) return typeof buf === 'string' ? buf : '';
-    const charset = String(encoding || 'utf-8').trim().toLowerCase() || 'utf-8';
-    try {
-        // body-parser uses iconv-lite, where bare utf-16 picks endianness from the BOM (or zeros), not just LE.
-        if (charset === 'utf-16' || charset === 'utf16') {
-            if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf.subarray(2));
-            if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf.subarray(2));
-            if (buf.length >= 2 && buf[0] === 0 && buf[1] !== 0) return new TextDecoder('utf-16be').decode(buf);
-            return new TextDecoder('utf-16le').decode(buf);
-        }
-        return new TextDecoder(charset).decode(buf);
-    } catch { return buf.toString('utf8'); }
-}
-
 /**
  * Read the effective top-level account_id token from a raw JSON object (already syntax-checked by the parser).
  * Nested account_id fields are skipped as part of their enclosing value, escaped keys decode like JSON.parse,
@@ -518,7 +503,9 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
     });
     r.use(express.json({
         limit: '32kb',
-        verify: (req, res, buf, encoding) => { req.rawJsonBody = decodeRawJsonBody(buf, encoding); },
+        // body-parser checks the charset and inflates the body before verify. Use its same decoder and BOM
+        // handling so a numeric token is checked against the JSON text that will become req.body.
+        verify: (req, res, buf, encoding) => { req.rawJsonBody = iconv.decode(buf, encoding); },
     }));
     // A valid Network service token (svc:<site>) carrying the dedicated connections capability authenticates a site;
     // a service token without it is refused, and every other bearer goes through the person's normal session guard.

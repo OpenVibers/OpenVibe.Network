@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const http = require('http');
 const zlib = require('zlib');
 const express = require('express');
+const iconv = require('iconv-lite');
 const { serviceAuth, capabilities } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
 
@@ -360,9 +361,9 @@ const { getDb } = require('../server/db/database');
         const postJson = async (json, { headers = {}, token } = {}) => await rawCall('POST', '/api/v1/connections', {
             body: json, headers: { 'content-type': 'application/json', ...headers }, token,
         });
-        const validAccountPost = async (json, headers = {}) => {
+        const validAccountPost = async (json, headers = {}, label = 'ordinary JSON') => {
             const r = await postJson(json, { headers });
-            assert.strictEqual(r.status, 201, `${json.slice(0, 90)}: ${JSON.stringify(r.body)}`);
+            assert.strictEqual(r.status, 201, `${label}: ${JSON.stringify(r.body)}`);
             const del = await rawCall('DELETE', `/api/v1/connections/${r.body.connection.id}`);
             assert.strictEqual(del.status, 200);
             return r.body.connection;
@@ -379,42 +380,39 @@ const { getDb } = require('../server/db/database');
         }
         const escapedBad = await postJson('{"platform":"custom","account_id":"first-ok","\\u0061ccount_id":1e3,"secret":"s"}');
         assert.deepStrictEqual([escapedBad.status, escapedBad.body.code], [422, 'connections.invalid_account'], 'escaped duplicate key is the effective account_id');
-        const gzipInvalid = await rawCall('POST', '/api/v1/connections', {
-            headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
-            body: zlib.gzipSync(Buffer.from('{"platform":"custom","account_id":1e3,"secret":"s"}')),
-        });
-        assert.deepStrictEqual([gzipInvalid.status, gzipInvalid.body.code], [422, 'connections.invalid_account'], 'gzip-encoded exponent account_id rejected');
-        const gzipValid = await rawCall('POST', '/api/v1/connections', {
-            headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
-            body: zlib.gzipSync(Buffer.from('{"platform":"custom","account_id":"gzip-ok","secret":"s"}')),
-        });
-        assert.strictEqual(gzipValid.status, 201, JSON.stringify(gzipValid.body));
-        assert.strictEqual((await rawCall('DELETE', `/api/v1/connections/${gzipValid.body.connection.id}`)).status, 200);
-        const utf16Invalid = await rawCall('POST', '/api/v1/connections', {
-            headers: { 'content-type': 'application/json; charset=utf-16le' },
-            body: Buffer.from('{"platform":"custom","account_id":1e3,"secret":"s"}', 'utf16le'),
-        });
-        assert.deepStrictEqual([utf16Invalid.status, utf16Invalid.body.code], [422, 'connections.invalid_account'], 'UTF-16LE exponent account_id rejected');
-        const utf16Valid = await rawCall('POST', '/api/v1/connections', {
-            headers: { 'content-type': 'application/json; charset=utf-16le' },
-            body: Buffer.from('{"platform":"custom","account_id":"utf16-ok","secret":"s"}', 'utf16le'),
-        });
-        assert.strictEqual(utf16Valid.status, 201, JSON.stringify(utf16Valid.body));
-        assert.strictEqual((await rawCall('DELETE', `/api/v1/connections/${utf16Valid.body.connection.id}`)).status, 200);
-        const utf16beBody = Buffer.from('{"platform":"custom","account_id":1e3,"secret":"s"}', 'utf16le').swap16();
-        const utf16beInvalid = await rawCall('POST', '/api/v1/connections', {
-            headers: { 'content-type': 'application/json; charset=utf-16be' }, body: utf16beBody,
-        });
-        assert.deepStrictEqual([utf16beInvalid.status, utf16beInvalid.body.code], [422, 'connections.invalid_account'], 'UTF-16BE exponent account_id rejected');
-        const utf16BomInvalid = await rawCall('POST', '/api/v1/connections', {
-            headers: { 'content-type': 'application/json; charset=utf-16' },
-            body: Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from('{"platform":"custom","account_id":1e3,"secret":"s"}', 'utf16le').swap16()]),
-        });
-        assert.deepStrictEqual([utf16BomInvalid.status, utf16BomInvalid.body.code], [422, 'connections.invalid_account'], 'bare UTF-16 with a BE BOM rejects exponent account_id');
-        const nestedBad = await postJson('{"platform":"custom","meta":{"account_id":1e3},"account_id":42,"secret":"s"}');
-        assert.strictEqual(nestedBad.status, 201, JSON.stringify(nestedBad.body));
-        assert.strictEqual(nestedBad.body.connection.account_id, '42', 'safe top-level integer accepted despite nested numeric field');
-        assert.strictEqual((await rawCall('DELETE', `/api/v1/connections/${nestedBad.body.connection.id}`)).status, 200);
+        const encode = (charset, bom = false) => (text) => iconv.encode(text, charset, { addBOM: bom });
+        const encodings = [
+            ['utf-8', encode('utf-8')],
+            ['utf-8', encode('utf-8', true), null, 'UTF-8 BOM'],
+            ['utf-16le', encode('utf-16le')],
+            ['utf-16be', encode('utf-16be')],
+            ['utf-16', encode('utf-16le', true), null, 'UTF-16 with LE BOM'],
+            ['utf-16', encode('utf-16be', true), null, 'UTF-16 with BE BOM'],
+            ['utf-16', encode('utf-16be'), null, 'UTF-16 BE autodetection'],
+            ['utf-7', encode('utf-7')],
+            ['utf-7-imap', encode('utf-7-imap')],
+            ['utf-8', (text) => zlib.gzipSync(encode('utf-8')(text)), 'gzip'],
+            ['utf-7', (text) => zlib.deflateSync(encode('utf-7')(text)), 'deflate'],
+        ];
+        const scopedNumber = '{"platform":"custom","account_id":"first","meta":{"account_id":1e3},"\\u0061ccount_id":42,"secret":"s"}';
+        for (const [charset, bytes, compression, description] of encodings) {
+            const label = description || [charset, compression].filter(Boolean).join(' / ');
+            const headers = {
+                'content-type': `application/json; charset=${charset}`,
+                ...(compression ? { 'content-encoding': compression } : {}),
+            };
+            const goodNumber = await validAccountPost(bytes(scopedNumber), headers, label);
+            assert.strictEqual(goodNumber.account_id, '42', `${label}: last escaped top-level key wins; nested numbers are ignored`);
+            const goodString = await validAccountPost(bytes('{"platform":"custom","account_id":"acct-é","secret":"s"}'), headers, label);
+            assert.strictEqual(goodString.account_id, 'acct-é', `${label}: accepts the same string the parser returns`);
+            for (const token of ['1e3', '1.0', '1.00000000000000001', '9007199254740992', '-0']) {
+                const json = `{"platform":"custom","account_id":"first","\\u0061ccount_id":${token},"secret":"s"}`;
+                const refused = await postJson(bytes(json), { headers });
+                assert.deepStrictEqual([refused.status, refused.body.code], [422, 'connections.invalid_account'], `${label}: refuses ${token}`);
+            }
+        }
+        const unknownCharset = await postJson(scopedNumber, { headers: { 'content-type': 'application/json; charset=utf-unknown' } });
+        assert.deepStrictEqual([unknownCharset.status, unknownCharset.body.code], [415, 'connections.unsupported_encoding']);
 
         // Unsupported and no-effect PATCH/PUT bodies are refused, leave the row/audit untouched, while real edits
         // (and keyless clears of an existing credential) still work.
