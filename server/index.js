@@ -176,6 +176,9 @@ const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
 app.use((req, res, next) => {
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
+    // Hosted agent descriptors are capped at 64 KiB by their own router parser (agent-generate):
+    // the global 1mb parser must not run first and silently widen that cap.
+    if (req.method === 'POST' && req.path === '/api/v1/agent/generate') return next();
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
 app.use(express.urlencoded({ extended: true }));
