@@ -106,15 +106,34 @@ query form rejects SVCB — so never verify the records there; use `dig` or a Do
 5. Requests: derive each endpoint's call from the decoded records — target and port from the
    leaf SVCB (port omitted in the URL when it decodes to the default 443), path from the
    companion TXT (`/` when nothing was advertised). The agent leaf is a plain GET. An MCP
-   leaf is a **JSON-RPC POST** to its advertised path — Streamable HTTP `initialize` with
-   `Accept: application/json, text/event-stream`, never a GET — and is derived only where a
-   leaf advertises `proto=mcp`. A zone without an MCP leaf derives no MCP request. Verify
-   the reply (JSON body or SSE `data:` frame): its JSON-RPC `id` must match the request id,
-   `result.protocolVersion` must name the negotiated version, `result.capabilities` must be
-   present, and `result.serverInfo.name` must be present — a reply missing any of these is
-   not a working MCP endpoint, whatever its HTTP status.
-6. Reachability: each derived call answers and verifies as above. A leaf pointing at a dead
-   endpoint is worse than no leaf: remove it.
+   leaf uses a **JSON-RPC POST** to its advertised path, never a GET, and is derived only
+   where a leaf advertises `proto=mcp`. A zone without an MCP leaf derives no MCP request.
+
+   **Legacy Streamable HTTP initialization only.** On an endpoint that supports the
+   [2025 lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
+   send `initialize` with a request ID, the supported version `2025-11-25`, client info and
+   capabilities, and `Accept: application/json, text/event-stream`. An HTTP 200 is not enough:
+   require a successful JSON-RPC 2.0 response object with the same ID and ID type, a `result`
+   and no `error`. The result must report a version the client supports (this check accepts
+   `2025-11-25`, `2025-06-18` and `2025-03-26`), an object (not an array) for `capabilities`,
+   and an object for `serverInfo` with nonblank string `name` and `version`.
+
+   For JSON, validate the response object. For SSE, read
+   [complete events](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream):
+   join each event's `data:` lines with newlines, dispatch only at a blank line, skip comments,
+   notifications, server requests and replies for other IDs, and validate the matching reply.
+   EOF is not an event terminator. Stop at the matching complete reply; don't wait for the
+   server to close the stream. Give the request a timeout.
+
+6. Reachability: check each endpoint using its advertised or configured MCP era. A
+   [modern stateless endpoint](https://modelcontextprotocol.io/specification/2026-07-28/basic)
+   does not implement the legacy initialization handshake. Use a modern client and
+   `server/discover` on modern-only endpoints; on dual-era endpoints a passing legacy probe
+   verifies only legacy initialization. If the era is unknown, verify it with an
+   [era-aware client](https://ts.sdk.modelcontextprotocol.io/v2/protocol-versions) before deciding
+   what failed. A failed or unsupported legacy probe is not evidence that a modern endpoint
+   is dead. Withdraw a leaf only after separately confirming the advertised target or path
+   is wrong or the endpoint is no longer served; don't withdraw it on a single probe result.
 
 ### Worked example
 
@@ -141,7 +160,7 @@ GET https://example.com/.well-known/agent.json
 POST https://svc.example.com:8443/mcp
 ```
 
-The POST is the MCP `initialize` of step 5 (JSON-RPC body, `Accept: application/json,
+For a legacy endpoint, the POST is the MCP `initialize` of step 5 (JSON-RPC body, `Accept: application/json,
 text/event-stream`). The agent leaf advertises `proto=agent`, not `proto=mcp`, so no MCP
 request is derived from it; had the zone published no `mcp` leaf at all, discovery would
 derive only the first line.

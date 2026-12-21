@@ -174,10 +174,10 @@ function fakeFetch(routes) {
     assert.strictEqual(await src.publicSpaces(), 1);
     assert.strictEqual((await rows()).find((r) => r.source_service === 'space').kind, 'space');
 
-    // Work jobs, Deals offers, News stories.
-    src = make({ '/api/v1/jobs': { jobs: [{ id: 'job_xnsvvqkfxe1kv3hcnkb0g17wfs', title: 'GIS engineer', company: 'Esri', location: 'Cardiff', remote: false, url: 'https://openvibe.work/j/1', excerpt: 'Maps', first_seen_at: new Date(NOW).toISOString() }] } });
-    assert.strictEqual(await src.workJobs(), 1);
-    assert.strictEqual((await rows()).find((r) => r.kind === 'work').source_service, 'work');
+    // Work jobs: the hand-written /api/v1/jobs reader is retired; Work publishes /api/v1/feed/public for site-feeds.
+    assert.ok(!src.SOURCES.includes('work-jobs'));
+    assert.strictEqual(src.workJobs, undefined);
+    // Deals offers, News stories.
     src = make({ '/api/v1/offers': { offers: [{ id: 'dof_1', title: 'A deal', description: '20% off', url: 'https://openvibe.deals/d/1', created_at: new Date(NOW).toISOString(), votes: 4 }] } });
     assert.strictEqual(await src.dealOffers(), 1);
     assert.strictEqual((await rows()).find((r) => r.kind === 'deal').counts.likes, 4);

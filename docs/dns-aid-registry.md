@@ -39,9 +39,10 @@ parameters and never requires unknown values. The advertised path is percent-enc
 at most 250 octets so path= plus the value fits one string. The HTTPS catalog replaces the
 old concatenated v=1 leaf list.
 
-For an MCP leaf perform Streamable HTTP initialization using a JSON-RPC POST and
-Accept: application/json, text/event-stream, not GET. Network's own agent descriptor names
-OpenVibe.Services' MCP endpoint, not the catalog hostname. The publish/verify/rollback
-procedure is docs/dns-aid-runbook.md (superseding the closed #1559): it follows this catalog,
-decodes TXT fields individually and verifies MCP by POST. Actual host configuration and DNS
-publication remain operator actions.
+For an MCP leaf use a JSON-RPC POST to the advertised path, not a GET. The
+[runbook](dns-aid-runbook.md#verify) checks `initialize` only for legacy Streamable HTTP;
+modern stateless endpoints use `server/discover` with a compatible client. Failure of the
+legacy check does not justify removing a modern leaf. Network's own agent descriptor names
+OpenVibe.Services' MCP endpoint, not the catalog hostname. The runbook (superseding the closed
+#1559) follows this catalog and decodes TXT fields individually. Actual host configuration
+and DNS publication remain operator actions.

@@ -50,20 +50,63 @@ const catalogUrl = (records, zone) => {
     const disc = discover(records, zone);
     return `https://${disc.registry.target}${disc.registry.port === 443 ? '' : `:${disc.registry.port}`}${disc.catalogPath}`;
 };
-// The runbook's MCP initialize verification, over a JSON or SSE-framed reply.
-const verifyMcpInitialize = (payload, requestId) => {
-    let msg = payload;
-    if (typeof payload === 'string') {
-        const line = payload.split('\n').find((l) => l.startsWith('data:'));
-        assert.ok(line, 'SSE reply carries a data frame');
-        msg = JSON.parse(line.slice(5).trim());
-    }
+// Mirrors the runbook's legacy Streamable HTTP check. A modern-only endpoint is
+// outside this check, even if it returns a JSON-RPC method-not-found for initialize.
+const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const nonblank = (v) => typeof v === 'string' && v.trim() !== '';
+function verifyInitializeReply(msg, requestId) {
+    assert.ok(object(msg) && msg.jsonrpc === '2.0', 'JSON-RPC 2.0 response');
     assert.strictEqual(msg.id, requestId, 'JSON-RPC id matches the request');
-    assert.ok(typeof msg.result?.protocolVersion === 'string' && msg.result.protocolVersion, 'negotiated protocolVersion present');
-    assert.ok(msg.result.capabilities && typeof msg.result.capabilities === 'object', 'capabilities present');
-    assert.ok(typeof msg.result.serverInfo?.name === 'string' && msg.result.serverInfo.name, 'serverInfo name present');
+    assert.ok(!Object.hasOwn(msg, 'error') && !Object.hasOwn(msg, 'method') && object(msg.result), 'successful result only');
+    const { protocolVersion, capabilities, serverInfo } = msg.result;
+    assert.ok(LEGACY_VERSIONS.includes(protocolVersion), 'supported negotiated protocolVersion');
+    assert.ok(object(capabilities), 'capabilities object');
+    assert.ok(object(serverInfo) && nonblank(serverInfo.name) && nonblank(serverInfo.version), 'complete serverInfo');
     return msg;
-};
+}
+async function verifyMcpInitialize(response, requestId) {
+    assert.strictEqual(response.status, 200, 'initialize must answer HTTP 200');
+    const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    if (type === 'application/json') return verifyInitializeReply(await response.json(), requestId);
+    assert.strictEqual(type, 'text/event-stream', 'initialize reply is JSON or SSE');
+
+    // SSE is line framed, not a series of independent data lines. Accept CR, LF or
+    // CRLF even across chunk boundaries; only a blank line dispatches the event.
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let line = '', data = [], pendingLF = false;
+    try {
+        for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            for (const ch of decoder.decode(value, { stream: true })) {
+                if (pendingLF) { pendingLF = false; if (ch === '\n') continue; }
+                if (ch !== '\n' && ch !== '\r') { line += ch; continue; }
+                pendingLF = ch === '\r';
+                if (line === '') {
+                    const payload = data.join('\n');
+                    data = [];
+                    if (payload !== '') {
+                        const msg = JSON.parse(payload);
+                        if (object(msg) && !Object.hasOwn(msg, 'method') && msg.id === requestId) {
+                            return verifyInitializeReply(msg, requestId);
+                        }
+                    }
+                } else if (line === 'data') {
+                    data.push('');
+                } else if (line.startsWith('data:')) {
+                    data.push(line.slice(5).replace(/^ /, ''));
+                }
+                line = '';
+            }
+        }
+        throw new Error('SSE ended without a complete matching JSON-RPC reply');
+    } finally {
+        await reader.cancel().catch(() => {});
+    }
+}
+const sseEvent = (msg, end = '\n') => 'data: ' + JSON.stringify(msg) + end + end;
 const leafCall = (records, zone, owner) => {
     const svcb = decodeSVCB(resolve(records, owner, 'SVCB')[0].value);
     const txt = resolve(records, owner, 'TXT');
@@ -84,9 +127,32 @@ const leafCall = (records, zone, owner) => {
     ];
     assert.strictEqual(mountDnsAidRegistry(app, JSON.stringify({ zone: ZONE, endpoints, registry: REGISTRY })), true, 'the catalog mounts from the approved JSON');
     app.get('/.well-known/agent.json', (req, res) => res.json({ name: 'fixture' }));
+    const replies = new Map();
+    const initResult = (id, protocolVersion = '2025-11-25') => ({
+        jsonrpc: '2.0', id, result: { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture-mcp', version: '1' } },
+    });
+    let openStreamClosed;
+    const closed = new Promise((resolveClosed) => { openStreamClosed = resolveClosed; });
     app.post('/mcp', express.json(), (req, res) => {
         seen.push({ method: req.method, accept: req.get('accept') || '', body: req.body });
-        return res.json({ jsonrpc: '2.0', id: req.body && req.body.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fixture-mcp' } } });
+        const reply = replies.get(req.query.reply);
+        if (!reply) return res.json(initResult(req.body.id, '2025-03-26'));
+        res.status(reply.status ?? 200).set('Content-Type', reply.type);
+        if (reply.open) {
+            res.once('close', openStreamClosed);
+            // Split the CRLF, plus a UTF-8 scalar in the successful response. Do not
+            // close this stream: the client should take the complete reply and cancel.
+            const bytes = Buffer.from(reply.body);
+            const split = bytes.indexOf(Buffer.from('é')) + 1;
+            res.write(bytes.subarray(0, 1));
+            setImmediate(() => {
+                if (res.destroyed) return;
+                res.write(bytes.subarray(1, split));
+                setImmediate(() => { if (!res.destroyed) res.write(bytes.subarray(split)); });
+            });
+            return;
+        }
+        return res.end(reply.body);
     });
     const fixture = http.createServer(app);
     await new Promise((r) => fixture.listen(0, '127.0.0.1', r));
@@ -151,24 +217,72 @@ const leafCall = (records, zone, owner) => {
         const agentRes = await fetch(atFixture(agentCall.url));
         assert.strictEqual(agentRes.status, 200);
         assert.strictEqual((await agentRes.json()).name, 'fixture');
-        const mcpRes = await fetch(atFixture(mcpCall.url), {
-            method: 'POST',
+        const requestId = 1;
+        const postInitialize = (reply = null) => fetch(atFixture(mcpCall.url) + (reply ? '?reply=' + reply : ''), {
+            method: mcpCall.method,
             headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'dnsaid-runbook-test', version: '0' } } }),
+            body: JSON.stringify({
+                jsonrpc: '2.0', id: requestId, method: 'initialize',
+                params: { protocolVersion: LEGACY_VERSIONS[0], capabilities: {}, clientInfo: { name: 'dnsaid-runbook-test', version: '0' } },
+            }),
+            signal: AbortSignal.timeout(5000),
         });
-        assert.strictEqual(mcpRes.status, 200, 'the MCP initialize POST answers');
-        const mcpReply = await mcpRes.json();
-        assert.strictEqual(verifyMcpInitialize(mcpReply, 1).result.serverInfo.name, 'fixture-mcp');
-        // The same reply SSE-framed verifies too; wrong id / missing fields do not.
-        verifyMcpInitialize(`event: message\ndata: ${JSON.stringify(mcpReply)}\n\n`, 1);
-        assert.throws(() => verifyMcpInitialize({ ...mcpReply, id: 2 }, 1), /id matches/, 'a mismatched JSON-RPC id is refused');
-        assert.throws(() => verifyMcpInitialize({ ...mcpReply, result: { protocolVersion: '2025-03-26', serverInfo: { name: 'x' } } }, 1), /capabilities/, 'a reply with no capabilities is refused');
-        assert.throws(() => verifyMcpInitialize({ ...mcpReply, result: { capabilities: {}, serverInfo: { name: 'x' } } }, 1), /protocolVersion/, 'a reply with no negotiated version is refused');
+        assert.strictEqual((await verifyMcpInitialize(await postInitialize(), requestId)).result.protocolVersion, '2025-03-26');
+        assert.strictEqual(seen[0].body.params.protocolVersion, '2025-11-25', 'the client accepts a supported older selection');
+        let checked = 1;
+        const responseFor = (type, body, extra = {}) => {
+            const key = 'case-' + ++checked;
+            replies.set(key, { type, body, ...extra });
+            return postInitialize(key);
+        };
+        const json = 'application/json; charset=utf-8', sse = 'text/event-stream; charset=utf-8';
+        for (const version of LEGACY_VERSIONS) {
+            const msg = initResult(requestId, version);
+            assert.deepEqual(await verifyMcpInitialize(await responseFor(json, JSON.stringify(msg)), requestId), msg);
+            assert.deepEqual(await verifyMcpInitialize(await responseFor(sse, sseEvent(msg, '\r')), requestId), msg);
+        }
+        const good = initResult(requestId);
+        const notice = { jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: 'hello' } };
+        await assert.rejects(async () => verifyMcpInitialize(await responseFor(sse, sseEvent(good).slice(0, -1)), requestId),
+            /complete matching/, 'a complete JSON line without an SSE event delimiter is not a reply');
+        await assert.rejects(async () => verifyMcpInitialize(await responseFor(sse, sseEvent(notice) + sseEvent(initResult(2))), requestId),
+            /complete matching/, 'notifications and a different response ID are not proof');
+        const mixed = '\r\n: keepalive\r\n\r\ndata:\r\n\r\n' + sseEvent(notice, '\r\n')
+            + sseEvent({ jsonrpc: '2.0', id: requestId, method: 'ping' }, '\r\n') + sseEvent(initResult(2), '\r\n')
+            + 'event: message\r\ndata: {"jsonrpc":"2.0",\r\ndata: "id":1,"result":'
+            + JSON.stringify({ ...good.result, serverInfo: { name: 'café', version: '1' } }) + '}\r\n\r\n';
+        assert.strictEqual((await verifyMcpInitialize(await responseFor(sse, mixed, { open: true }), requestId)).result.serverInfo.name, 'café');
+        await closed;
+        const invalid = {
+            'missing JSON-RPC marker': { ...good, jsonrpc: undefined },
+            'wrong JSON-RPC marker': { ...good, jsonrpc: '1.0' },
+            'wrong ID': { ...good, id: 2 },
+            'wrong ID type': { ...good, id: '1' },
+            'missing ID': { ...good, id: undefined },
+            'RPC error': { jsonrpc: '2.0', id: requestId, error: { code: -32601, message: 'method not found' } },
+            'result plus error': { ...good, error: null },
+            'missing result': { ...good, result: undefined },
+            'missing version': { ...good, result: { ...good.result, protocolVersion: undefined } },
+            'unsupported version': initResult(requestId, '2026-07-28'),
+            'missing capabilities': { ...good, result: { ...good.result, capabilities: undefined } },
+            'array capabilities': { ...good, result: { ...good.result, capabilities: [] } },
+            'missing serverInfo': { ...good, result: { ...good.result, serverInfo: undefined } },
+            'blank server name': { ...good, result: { ...good.result, serverInfo: { name: ' ', version: '1' } } },
+            'missing server version': { ...good, result: { ...good.result, serverInfo: { name: 'fixture' } } },
+            'nonstring server version': { ...good, result: { ...good.result, serverInfo: { name: 'fixture', version: 1 } } },
+        };
+        for (const [what, msg] of Object.entries(invalid)) {
+            await assert.rejects(async () => verifyMcpInitialize(await responseFor(json, JSON.stringify(msg)), requestId), what + ' (JSON)');
+            await assert.rejects(async () => verifyMcpInitialize(await responseFor(sse, sseEvent(msg)), requestId), what + ' (SSE)');
+        }
+        await assert.rejects(async () => verifyMcpInitialize(await responseFor('text/plain', JSON.stringify(good)), requestId), /JSON or SSE/);
+        await assert.rejects(async () => verifyMcpInitialize(await responseFor(json, JSON.stringify(good), { status: 503 }), requestId), /HTTP 200/);
+        console.log('dnsaid-runbook: ' + checked + ' inert legacy initialize HTTP responses checked (JSON and complete SSE)');
         // Catalog URL derivation: default port stays out, an explicit port stays in.
         assert.strictEqual(catalogUrl(records, ZONE), `https://catalog.openvibe.network${REGISTRY_PATH}`, 'default-port catalog URL');
         const portRecords = dnsAidRecords(ZONE, endpoints, { registry: { target: 'catalog.openvibe.network', port: 8443, alpn: ['h2'] } });
         assert.strictEqual(catalogUrl(portRecords, ZONE), `https://catalog.openvibe.network:8443${REGISTRY_PATH}`, 'explicit-port catalog URL keeps the advertised port');
-        assert.strictEqual(seen.length, 1);
+        assert.strictEqual(seen.length, checked);
         assert.strictEqual(seen[0].method, 'POST');
         assert.match(seen[0].accept, /text\/event-stream/);
         assert.strictEqual(seen[0].body.method, 'initialize');
@@ -196,7 +310,7 @@ const leafCall = (records, zone, owner) => {
 
         // The runbook names the discovery this test performs (secondary to the behavior above).
         const runbook = fs.readFileSync(path.join(__dirname, '..', 'docs', 'dns-aid-runbook.md'), 'utf8');
-        for (const needle of ['HTTPS catalog', REGISTRY_PATH, 'type=SVCB', 'Tools Diagnostics cannot do this step', 'rejects SVCB', 'txtvers=1', 'never concatenated', 'JSON-RPC POST', 'initialize', 'Rollback', 'returns only this pointer', 'derive the catalog URL', 'capabilities', 'until the old records’ TTL']) {
+        for (const needle of ['HTTPS catalog', REGISTRY_PATH, 'type=SVCB', 'Tools Diagnostics cannot do this step', 'rejects SVCB', 'txtvers=1', 'never concatenated', 'JSON-RPC POST', 'initialize', 'Rollback', 'returns only this pointer', 'derive the catalog URL', 'capabilities', 'until the old records’ TTL', 'Legacy Streamable HTTP initialization only', 'modern-only endpoints', 'dual-era endpoints', 'not evidence that a modern endpoint', 'EOF is not an event terminator']) {
             assert.ok(runbook.includes(needle), `runbook names: ${needle}`);
         }
         // The worked example is verbatim: every generated record line and every derived

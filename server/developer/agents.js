@@ -189,14 +189,18 @@ const GRANT_MODES = ['auto', 'confirm'];
 
 /** Sensitive per the installed catalog, read on every call (never stored), so a capability marked later counts at once. */
 const isSensitive = (capability) => { const c = capabilities.get(String(capability)); return !!(c && c.sensitive); };
+// Live's private, non-retaining OCR socket authorizes the direct service only.
+// A stored row or confirmation must never delegate that capability to an agent.
+const isDirectServiceOnly = (capability) => capability === 'vision.text.read';
+
 /** What a grant means now: a sensitive capability is always confirmed, whatever mode the owner stored. */
 const effectiveMode = (grant) => (isSensitive(grant.capability) ? 'confirm' : grant.mode);
 
 /**
  * The delegation ceiling: the capabilities the agent's host may use for this project at `audience`, now.
  * App host: the app's effectiveGrants (approved ∩ allowance, ∪ the sandbox allowance for a sandbox app, ∩ grantable).
- * Service host: its unexpired principal_grants, never an `internal` capability. Either way only `active` ones, and
- * nothing for a revoked agent, a revoked host app or an archived project.
+ * Service host: its unexpired principal_grants, never an `internal` capability. Either way, only `active` ones,
+ * never a direct-service-only capability, and nothing for a revoked agent, revoked host app or archived project.
  */
 async function ceiling(db, agent, audience, settings) {
     if (agent.status === 'revoked') return new Set();
@@ -210,7 +214,7 @@ async function ceiling(db, agent, audience, settings) {
         held = (await require('../identity/principals').grantsFor(db, agent.host_service, audience)).map((g) => g.capability)
             .filter((c) => { const m = capabilities.get(c); return m && m.visibility !== 'internal'; });
     }
-    return new Set(held.filter((c) => { const m = capabilities.get(c); return m && m.status === 'active'; }));
+    return new Set(held.filter((c) => !isDirectServiceOnly(c) && capabilities.get(c)?.status === 'active'));
 }
 
 async function withinHost(db, agent, capability, settings) {
@@ -397,7 +401,7 @@ async function setBudget(db, actor, projectId, agentId, capability, body, { ctx 
     await db.tx(async () => {
         const cur = await db.prepare('SELECT * FROM dev_agents WHERE id = ? FOR UPDATE').get(agent.id);
         if (cur.status === 'revoked') fail(409, 'agent.revoked', 'agent is revoked');
-        if (!await db.prepare("SELECT 1 AS ok FROM dev_agent_grants WHERE agent_id = ? AND capability = ? AND status = 'active' FOR SHARE").get(agent.id, cap)) {
+        if (isDirectServiceOnly(cap) || !await db.prepare("SELECT 1 AS ok FROM dev_agent_grants WHERE agent_id = ? AND capability = ? AND status = 'active' FOR SHARE").get(agent.id, cap)) {
             fail(404, 'grant.not_found', 'the agent holds no active grant for that capability');
         }
         const q = await db.prepare('SELECT * FROM dev_quotas WHERE project_id = ? AND capability = ?').get(project.id, cap);
@@ -439,7 +443,7 @@ async function internalAgentView(db, agentId, audience) {
     if (!a) return null;
     const now = nowIso();
     const held = (await db.prepare("SELECT * FROM dev_agent_grants WHERE agent_id = ? AND audience = ? AND status = 'active' ORDER BY capability").all(a.id, String(audience)))
-        .filter((g) => !g.expires_at || g.expires_at > now);
+        .filter((g) => !isDirectServiceOnly(g.capability) && (!g.expires_at || g.expires_at > now));
     const concerned = held.length > 0 || (a.host_kind === 'service' && `openvibe.${a.host_service}` === String(audience));
     const grants = a.status !== 'active' ? [] : held;
     const caps = new Set(grants.map((g) => g.capability));

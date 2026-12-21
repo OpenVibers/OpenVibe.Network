@@ -49,28 +49,28 @@ function fakeFetch(routes) {
 (async () => {
     const db = getDb();
     const rows = () => db.prepare('SELECT * FROM feed_items ORDER BY id').all();
-    // Production's shape: the public sites, except Live and Work read at an internal address.
+    // Production's shape: the public sites, except Live read at an internal address.
     const make = (routes) => createFeedSources({
         db, now: () => NOW, log: { warn() {} },
         config: { networkUrl: 'https://openvibe.network', services: { live: { internalUrl: 'http://127.0.0.1:3000' } }, feed: {
-            todayUrl: 'https://openvibe.today', workUrl: 'http://127.0.0.1:4700', dealsUrl: 'https://openvibe.deals',
+            todayUrl: 'https://openvibe.today', dealsUrl: 'https://openvibe.deals',
             newsUrl: 'https://openvibe.news', reportUrl: 'https://openvibe.report',
         } },
         fetchImpl: fakeFetch(routes),
     });
 
-    // ── Work and Today: their own pages ──
+    // ── Today: its own page ──
     let src = make({
-        '/api/v1/jobs': { jobs: [{ id: 'job_yz2qr4vbs67s290keb90bgvgxx', title: 'Werkstudent', company: 'Maomao', url: 'https://www.arbeitnow.com/jobs/companies/maomao/werkstudent-1', first_seen_at: new Date(NOW - 60e3).toISOString() }] },
         '/api/v1/events': { events: [{ id: 'tev_WNZSWPBJY9RYWAGYNS0X', title: "Saint Leopold's Day", visibility: 'public', status: 'scheduled',
             starts_at: new Date(NOW + 86400e3).toISOString(), created_at: new Date(NOW - 60e3).toISOString(), url: 'https://date.nager.at/api/v3/PublicHolidays/2026/AT' }] },
     });
-    await src.workJobs();
     await src.todayEvents();
-    const job = (await rows()).find((r) => r.source_service === 'work');
-    assert.strictEqual(job.url, 'https://openvibe.work/jobs/job_yz2qr4vbs67s290keb90bgvgxx', 'a job opens Work\'s own page (an internal fetch base is never a link)');
     const event = (await rows()).find((r) => r.source_service === 'today');
     assert.strictEqual(event.url, 'https://openvibe.today/e/tev_WNZSWPBJY9RYWAGYNS0X', 'an event opens Today\'s own page, not the source\'s API');
+    // A Work card (site-feeds reads Work's own /api/v1/feed/public; the old hand-written reader is retired).
+    await db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name, origin, visibility, occurred_at)
+        VALUES ('work', 'job', ?, 'work', 'Werkstudent', 'Maomao · Build.', ?, 'work', 'Work', 'system', 'public', ?)`)
+        .run('job_yz2qr4vbs67s290keb90bgvgxx', 'https://openvibe.work/jobs/job_yz2qr4vbs67s290keb90bgvgxx', new Date(NOW - 60e3).toISOString());
 
     // ── Live on air: its picture, refreshed each poll ──
     const live = (thumb) => make({
