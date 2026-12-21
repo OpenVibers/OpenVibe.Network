@@ -130,15 +130,17 @@ module.exports = {
     // request to Network's P1 ingest with a svc:network token scoped network.analytics.ingest. Unset
     // ANALYTICS_INGEST_URL: off, nothing mounted or sent (see server/analytics/collector.js). Approved site hosts are
     // the svc:network sites in NETWORK_ANALYTICS_P1_SOURCES (the receiver's own allowlist); unset means
-    // openvibe.network alone, and requests on other hosts are ignored.
+    // openvibe.network alone, and an explicitly empty/invalid/other-service-only map fails closed.
     analytics: {
         ingestUrl: String(process.env.ANALYTICS_INGEST_URL || '').trim(),
         visitorKey: String(process.env.ANALYTICS_VISITOR_KEY || '').trim(),
+        sources: process.env.NETWORK_ANALYTICS_P1_SOURCES,
         hosts: (() => {
+            if (process.env.NETWORK_ANALYTICS_P1_SOURCES === undefined) return null;
             try {
-                const map = JSON.parse(process.env.NETWORK_ANALYTICS_P1_SOURCES || '{}');
-                return map && typeof map === 'object' && !Array.isArray(map) && Array.isArray(map['svc:network']) ? map['svc:network'] : null;
-            } catch { return null; }
+                const map = JSON.parse(process.env.NETWORK_ANALYTICS_P1_SOURCES);
+                return map && typeof map === 'object' && !Array.isArray(map) && Array.isArray(map['svc:network']) ? map['svc:network'] : [];
+            } catch { return []; }
         })(),
     },
 

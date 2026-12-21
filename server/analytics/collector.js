@@ -6,14 +6,18 @@
  * One bounded event per finished request goes to Network's P1 ingest through openvibe-sdk/analytics. Off unless
  * ANALYTICS_INGEST_URL is set: a missing 32-byte ANALYTICS_VISITOR_KEY or service-token signer turns the collector
  * off with one warning, never the service. Network's application serves several hosts, so requests are only
- * collected on the approved site hosts (by default `openvibe.network`, or the `svc:network` sites in
- * NETWORK_ANALYTICS_P1_SOURCES); each host is its own SDK collector with that canonical site. Requests on other hosts
- * are ignored rather than attributed to Network.
+ * collected on the approved site hosts: when NETWORK_ANALYTICS_P1_SOURCES is unset the default is `openvibe.network`;
+ * when set it must be a valid source map whose `svc:network` sites are canonical domains owned by Network (the same
+ * explicit allowlist and single-owner rule as the P1 receiver). An explicitly empty, invalid or other-service-only
+ * map turns collection off instead of falling back to the default. Each approved host is its own SDK collector under
+ * that canonical site; requests on other hosts are ignored rather than attributed to Network.
  *
- * Behind Network's proxy, `req.ip` is Express's trusted client address (trust proxy = Cloudflare → Nginx → Node), so
- * the SDK hashes that address or omits identity rather than grouping distinct visitors behind one socket peer.
- * `describeRequest` sends the full Express route template (mount prefix included) through the estate's metrics
- * routeLabel, never a raw path or query.
+ * Behind Network's proxy, `req.ip` is Express's trusted client address (trust proxy = Cloudflare → Nginx → Node).
+ * Without a trusted forwarded client address the collector passes null to the SDK, which omits visitor and session
+ * IDs instead of hashing the socket peer. `describeRequest` sends the full Express route template (mount prefix
+ * included) through the estate's metrics routeLabel, or a server-set fixed label for middleware routes such as
+ * Link's `/machines` hub, never a raw path or query. The local ingest route itself is never collected, even when
+ * the outbound receiver lives at a different path.
  *
  * Network signs its own svc:network token with selfToken (scope network.analytics.ingest) only while the documented
  * principal grant for client `network`, capability `network.analytics.ingest`, audience `openvibe.network` is
@@ -22,11 +26,16 @@
  */
 const { collect } = require('openvibe-sdk/analytics');
 const { routeLabel } = require('openvibe-shared/metrics');
+const contracts = require('openvibe-contracts');
+const { parseSourceSites, MOUNT: P1_MOUNT } = require('./p1-routes');
 
 const SITE = 'openvibe.network';
 const INGEST_SCOPE = 'network.analytics.ingest';
 const CLIENT_ID = 'network';
 const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const ROUTE_LABEL_RE = /^\/(?!\/)[A-Za-z0-9_:/.*{}@+-]{0,199}$/;
+const LOCAL_INGEST_PATH = `${P1_MOUNT}/ingest`.toLowerCase();
+let canonicalOwners = null;
 
 function normalizeHost(value) {
     return String(value || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/:\d+$/, '').replace(/\.$/, '');
@@ -38,29 +47,70 @@ function requestHost(req) {
     return normalizeHost(raw.split(',')[0]);
 }
 
-/** The approved site hosts from an explicit option, config.analytics.hosts, or NETWORK_ANALYTICS_P1_SOURCES. */
-function approvedHosts({ hosts, analytics = {}, env = process.env } = {}) {
-    let list = hosts;
-    if (!Array.isArray(list)) list = analytics.hosts;
-    if (!Array.isArray(list)) list = analytics.sites;
-    if (!Array.isArray(list) && env && env.NETWORK_ANALYTICS_P1_SOURCES) {
-        try {
-            const parsed = JSON.parse(env.NETWORK_ANALYTICS_P1_SOURCES);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed['svc:network'])) list = parsed['svc:network'];
-        } catch { /* invalid source map: collector falls back to its own site */ }
+/** Manifest domain -> canonical service owner, from Contracts. Duplicate domains are ambiguous (null). */
+function ownersByHost() {
+    if (canonicalOwners) return canonicalOwners;
+    const owners = new Map();
+    const manifests = contracts && contracts.services && Array.isArray(contracts.services.manifests) ? contracts.services.manifests : [];
+    for (const service of manifests) {
+        for (const domain of Array.isArray(service.domains) ? service.domains : []) {
+            const host = normalizeHost(domain);
+            if (!HOST_RE.test(host)) continue;
+            if (owners.has(host) && owners.get(host) !== service.id) owners.set(host, null);
+            else owners.set(host, service.id);
+        }
     }
+    canonicalOwners = owners;
+    return owners;
+}
+
+function networkOwnedHost(host) {
+    return ownersByHost().get(host) === CLIENT_ID;
+}
+
+/** Validate an explicit host list: every entry must be a valid canonical domain owned by Network. */
+function ownedHosts(list) {
+    if (!Array.isArray(list)) return [];
     const out = [];
-    for (const value of Array.isArray(list) ? list : []) {
+    for (const value of list) {
         const host = normalizeHost(value);
-        if (HOST_RE.test(host) && !out.includes(host)) out.push(host);
+        if (!HOST_RE.test(host) || !networkOwnedHost(host)) return [];
+        if (!out.includes(host)) out.push(host);
     }
-    return out.length ? out : [SITE];
+    return out;
+}
+
+/** Parse the explicit source map with the receiver's own uniqueness rules and keep only Network-owned sites. */
+function sourceMapHosts(raw) {
+    let sources;
+    try { sources = parseSourceSites(raw); } catch { return []; }
+    const own = sources.get('svc:network');
+    if (!own || !own.size) return [];
+    return ownedHosts([...own]);
+}
+
+/**
+ * The approved canonical site hosts: explicit option, config sources/hosts, or NETWORK_ANALYTICS_P1_SOURCES.
+ * The default openvibe.network applies only when no host configuration is present; configured empty, invalid or
+ * other-service-only maps fail closed (no hosts).
+ */
+function approvedHosts({ hosts, analytics = {}, env = process.env } = {}) {
+    if (hosts !== undefined) return ownedHosts(hosts);
+    if (analytics.sources !== undefined) return sourceMapHosts(analytics.sources);
+    if (analytics.hosts !== undefined && analytics.hosts !== null) return ownedHosts(analytics.hosts);
+    if (analytics.sites !== undefined && analytics.sites !== null) return ownedHosts(analytics.sites);
+    if (env && Object.prototype.hasOwnProperty.call(env, 'NETWORK_ANALYTICS_P1_SOURCES') && env.NETWORK_ANALYTICS_P1_SOURCES !== undefined) {
+        return sourceMapHosts(env.NETWORK_ANALYTICS_P1_SOURCES);
+    }
+    return [SITE];
 }
 
 /** The full Express route template (mount prefix included), or null. Never a raw URL or query. */
 function describeRequest(req) {
     try {
-        if (!req || !req.route) return { route: null };
+        if (!req) return { route: null };
+        if (typeof req.ovAnalyticsRoute === 'string' && ROUTE_LABEL_RE.test(req.ovAnalyticsRoute)) return { route: req.ovAnalyticsRoute };
+        if (!req.route) return { route: null };
         const label = routeLabel(req);
         return { route: label && label !== 'unmatched' ? label : null };
     } catch {
@@ -68,11 +118,23 @@ function describeRequest(req) {
     }
 }
 
-/** Network's trusted client address behind Cloudflare → Nginx → Node, as Express computes it. */
+/**
+ * Network's trusted client address behind Cloudflare → Nginx → Node, as Express computes it. Without a trusted
+ * forwarded address (no X-Forwarded-For accepted by the app's trust proxy) returns null so the SDK omits visitor and
+ * session IDs instead of hashing the socket peer.
+ */
 function clientIp(req) {
     if (!req) return null;
-    if (typeof req.ip === 'string' && req.ip) return req.ip;
-    return req.socket ? req.socket.remoteAddress || null : null;
+    let ips;
+    try { ips = req.ips; } catch { ips = null; }
+    if (!Array.isArray(ips) || ips.length === 0) return null;
+    return typeof req.ip === 'string' && req.ip ? req.ip : null;
+}
+
+function isLocalIngest(req) {
+    const raw = req && (req.originalUrl !== undefined ? req.originalUrl : req.url);
+    if (typeof raw !== 'string' || !raw) return false;
+    return raw.split('?', 1)[0].toLowerCase().replace(/\/+$/, '') === LOCAL_INGEST_PATH;
 }
 
 /**
@@ -115,6 +177,9 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
         return null;
     }
     const sites = approvedHosts({ hosts, analytics, env });
+    if (!sites.length && log && typeof log.warn === 'function') {
+        log.warn('[Analytics] collector off: no approved Network site hosts (NETWORK_ANALYTICS_P1_SOURCES has no valid svc:network sites)');
+    }
     try {
         const collectors = new Map();
         for (const site of sites) {
@@ -124,10 +189,14 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
             }));
         }
         const all = () => [...collectors.values()];
-        const middleware = (req, res, next) => {
+        const collectorFor = (req) => {
             const host = requestHost(req);
-            const collector = collectors.get(host)
+            return collectors.get(host)
                 || (host.startsWith('www.') ? collectors.get(host.slice(4)) : null);
+        };
+        const middleware = (req, res, next) => {
+            if (isLocalIngest(req)) return next();
+            const collector = collectorFor(req);
             if (!collector) return next();
             return collector(req, res, next);
         };
@@ -139,9 +208,8 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
         middleware.flush = () => Promise.all(all().map((collector) => collector.flush())).then(() => undefined);
         middleware.stop = () => Promise.all(all().map((collector) => collector.stop())).then(() => undefined);
         middleware.recordUpgrade = (req, result = {}) => {
-            const host = requestHost(req);
-            const collector = collectors.get(host)
-                || (host.startsWith('www.') ? collectors.get(host.slice(4)) : null);
+            if (isLocalIngest(req)) return false;
+            const collector = collectorFor(req);
             return collector ? collector.recordUpgrade(req, result) : false;
         };
         middleware.hosts = sites.slice();
@@ -152,4 +220,4 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
     }
 }
 
-module.exports = { createAnalyticsCollector, createNetworkTokenSource, SITE, INGEST_SCOPE, CLIENT_ID, approvedHosts, describeRequest };
+module.exports = { createAnalyticsCollector, createNetworkTokenSource, SITE, INGEST_SCOPE, CLIENT_ID, LOCAL_INGEST_PATH, approvedHosts, describeRequest };

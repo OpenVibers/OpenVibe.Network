@@ -22,7 +22,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const {
-    createAnalyticsCollector, createNetworkTokenSource, SITE, INGEST_SCOPE,
+    createAnalyticsCollector, createNetworkTokenSource, SITE, INGEST_SCOPE, approvedHosts,
 } = require('../server/analytics/collector');
 const { createSelfTokens } = require('../server/identity/self-token');
 const { bootServer } = require('./helpers/boot-server');
@@ -90,6 +90,27 @@ const claimsOf = (authorization) => JSON.parse(Buffer.from(String(authorization)
         getServiceToken: () => 't', fetchImpl: fakeFetch([]), log: logged,
     }), null, 'invalid visitor key: no collector');
     assert.match(warnings.join('\n'), /collector off/, 'the invalid key is warned, not thrown');
+
+    // Explicitly configured host/source maps fail closed; the default applies only when unset; canonical ownership enforced.
+    assert.deepStrictEqual(approvedHosts({ hosts: [], analytics: {}, env: {} }), [], 'explicit empty hosts option is not the default');
+    assert.deepStrictEqual(approvedHosts({ analytics: { hosts: [] }, env: {} }), [], 'explicit empty config hosts is not the default');
+    assert.deepStrictEqual(approvedHosts({ analytics: {}, env: {} }), [SITE], 'unset host configuration defaults to openvibe.network');
+    for (const bad of ['', 'not-json', '{}', '[]', JSON.stringify({ 'svc:live': ['openvibe.live'] }),
+        JSON.stringify({ 'svc:network': [] }), JSON.stringify({ 'svc:network': ['openvibe.live'] }),
+        JSON.stringify({ 'svc:network': ['openvibe.network', 'openvibe.live'] }),
+        JSON.stringify({ 'svc:network': ['openvibe.network'], 'svc:live': ['openvibe.network'] }),
+        JSON.stringify({ 'svc:network': ['www.openvibe.network'] })]) {
+        assert.deepStrictEqual(approvedHosts({ analytics: {}, env: { NETWORK_ANALYTICS_P1_SOURCES: bad } }), [], `configured source map fails closed: ${bad}`);
+    }
+    assert.deepStrictEqual(approvedHosts({
+        analytics: {}, env: { NETWORK_ANALYTICS_P1_SOURCES: JSON.stringify({ 'svc:live': ['openvibe.live'], 'svc:network': [SITE, 'openvibe.link'] }) },
+    }), [SITE, 'openvibe.link'], 'only canonical Network-owned svc:network sites are approved');
+    const emptyMapCollector = createAnalyticsCollector({
+        config: { analytics: { ingestUrl: INGEST, visitorKey: VISITOR_KEY } }, env: { NETWORK_ANALYTICS_P1_SOURCES: '{}' },
+        getServiceToken: () => 't', fetchImpl: fakeFetch([]), log: silent,
+    });
+    assert.ok(emptyMapCollector && Array.isArray(emptyMapCollector.hosts) && emptyMapCollector.hosts.length === 0,
+        'explicitly empty source map: no approved hosts');
 
     // Configured: approved hosts, trusted client address, full route templates and production mount order.
     const calls = [];
@@ -176,6 +197,65 @@ const claimsOf = (authorization) => JSON.parse(Buffer.from(String(authorization)
     }
     assert.deepStrictEqual([collector.stats().captured, collector.stats().delivered, collector.stats().buffered], [6, 6, 0],
         'stats count the captured and delivered events across the approved site collectors');
+
+    // A direct request with no trusted forwarded client address omits visitor and session IDs rather than hashing the socket.
+    {
+        const directCalls = [];
+        const directCollector = createAnalyticsCollector({
+            config: { analytics: { ingestUrl: INGEST, visitorKey: VISITOR_KEY } },
+            getServiceToken: () => 't', fetchImpl: fakeFetch(directCalls), log: silent,
+        });
+        const directApp = express();
+        directApp.set('trust proxy', 2);
+        directApp.use(directCollector);
+        directApp.get('/direct', (_req, res) => res.json({ ok: true }));
+        const directServer = await new Promise((resolve) => { const s = directApp.listen(0, '127.0.0.1', () => resolve(s)); });
+        try {
+            await request(`http://127.0.0.1:${directServer.address().port}`, '/direct', { headers: { 'user-agent': ua } });
+            await directCollector.flush();
+        } finally {
+            await new Promise((resolve) => directServer.close(resolve));
+            await directCollector.stop();
+        }
+        const directEvents = directCalls.flatMap((c) => c.body.events);
+        assert.strictEqual(directEvents.length, 1, 'the direct request is still counted');
+        assert.strictEqual(directEvents[0].visitor, null, 'no trusted client address: visitor omitted, not the socket hashed');
+        assert.strictEqual(directEvents[0].session, null, 'no trusted client address: session omitted');
+        assert.ok(!JSON.stringify(directCalls).includes('127.0.0.1'), 'the loopback socket is never hashed or sent');
+    }
+
+    // The local ingest route is never collected, even when the outbound receiver is configured at another path.
+    {
+        const skipCalls = [];
+        const skipCollector = createAnalyticsCollector({
+            config: { analytics: { ingestUrl: 'https://network.test/collect', visitorKey: VISITOR_KEY } },
+            getServiceToken: () => 't', fetchImpl: fakeFetch(skipCalls), log: silent,
+        });
+        const skipApp = express();
+        skipApp.set('trust proxy', 2);
+        skipApp.use(skipCollector);
+        skipApp.post('/api/v1/analytics/ingest', (_req, res) => res.json({ accepted: 0, duplicates: 0, dropped: 0 }));
+        skipApp.get('/other', (_req, res) => res.json({ ok: true }));
+        const skipServer = await new Promise((resolve) => { const s = skipApp.listen(0, '127.0.0.1', () => resolve(s)); });
+        const skipBase = `http://127.0.0.1:${skipServer.address().port}`;
+        try {
+            await request(skipBase, '/api/v1/analytics/ingest', {
+                method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': ua, 'x-forwarded-for': '198.51.100.9, 10.0.0.1' }, body: '{"events":[]}',
+            });
+            await skipCollector.flush();
+            assert.strictEqual(skipCollector.stats().captured, 0, 'local ingest route skipped even with a different outbound receiver path');
+            assert.strictEqual(skipCalls.length, 0, 'no self-ingest loop at a different receiver path');
+            await request(skipBase, '/other', { headers: { 'user-agent': ua, 'x-forwarded-for': '198.51.100.10, 10.0.0.1' } });
+            await skipCollector.flush();
+        } finally {
+            await new Promise((resolve) => skipServer.close(resolve));
+            await skipCollector.stop();
+        }
+        assert.strictEqual(skipCollector.stats().captured, 1, 'ordinary routes are still collected');
+        const skipEvents = skipCalls.flatMap((c) => c.body.events);
+        assert.strictEqual(skipEvents.length, 1);
+        assert.strictEqual(skipEvents[0].route, '/other');
+    }
 
     // The self-signer only mints the ingest capability while the documented principal grant is active.
     {
@@ -272,6 +352,10 @@ const claimsOf = (authorization) => JSON.parse(Buffer.from(String(authorization)
             await hit('/api/v1/feed?secret=raw-production-feed');
             await hit('/api/v1/terms?secret=raw-production-term');
             await hit('/machines?ov_handoff=raw-production-handoff', { host: 'openvibe.link' });
+            await hit('/machines?sso=none', { host: 'openvibe.link' });
+            await hit('/machines/dev_01ABC/screen?desk=raw-production-desk', { host: 'openvibe.link' });
+            await hit('/pair', { host: 'openvibe.link' });
+            await hit('/panel', { host: 'openvibe.link' });
             await hit('/api/v1/terms?secret=raw-unapproved', { host: 'not-approved.example' });
             await hit('/api/v1/analytics/ingest', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"events":[]}' });
             const allEvents = () => ingestCalls.flatMap((c) => c.body && Array.isArray(c.body.events) ? c.body.events : []);
@@ -283,14 +367,16 @@ const claimsOf = (authorization) => JSON.parse(Buffer.from(String(authorization)
                 }
                 return false;
             };
-            assert.ok(await waitFor(() => allEvents().length >= 4), `production server delivers the captured events (saw ${allEvents().length})`);
+            assert.ok(await waitFor(() => allEvents().length >= 8), `production server delivers the captured events (saw ${allEvents().length})`);
             await new Promise((resolve) => setTimeout(resolve, 300));
             const prodEvents = allEvents();
-            assert.strictEqual(prodEvents.length, 4, `only approved hosts and non-ingest requests are collected: ${prodEvents.map((e) => `${e.site} ${e.route}`).join(', ')}`);
+            assert.strictEqual(prodEvents.length, 8, `only approved hosts and non-ingest requests are collected: ${prodEvents.map((e) => `${e.site} ${e.route}`).join(', ')}`);
             assert.ok(prodEvents.some((e) => e.site === SITE && e.route === '/api/v1/feed'), 'feed records /api/v1/feed');
             assert.ok(prodEvents.some((e) => e.site === SITE && e.route === '/api/v1/terms'), 'terms records /api/v1/terms');
             assert.ok(prodEvents.some((e) => e.site === SITE && e.route === '/openapi.json'), 'the earlier Network route is collected');
-            assert.ok(prodEvents.some((e) => e.site === 'openvibe.link'), 'Link\'s /machines is attributed to openvibe.link');
+            const linkEvents = prodEvents.filter((e) => e.site === 'openvibe.link');
+            assert.strictEqual(linkEvents.length, 5, 'guest redirect, hub view and aliases on Link are collected under openvibe.link');
+            assert.ok(linkEvents.every((e) => e.route === '/machines'), `Link /machines labels guest redirects, hub views and aliases: ${linkEvents.map((e) => e.route).join(', ')}`);
             assert.ok(!prodEvents.some((e) => e.route === '/'), 'no route records /');
             assert.ok(!prodEvents.some((e) => /analytics\/ingest/i.test(String(e.route || ''))), 'ingest itself is not collected');
             for (const call of ingestCalls) {
@@ -302,14 +388,14 @@ const claimsOf = (authorization) => JSON.parse(Buffer.from(String(authorization)
                 assert.ok(tokenClaims.cap.includes(INGEST_SCOPE));
             }
             const rawProd = JSON.stringify(ingestCalls.map((c) => c.body));
-            for (const secret of ['raw-production-feed', 'raw-production-term', 'raw-production-handoff', 'raw-unapproved', 'not-approved', '198.51.100', 'ProductionMountProbe']) {
+            for (const secret of ['raw-production-feed', 'raw-production-term', 'raw-production-handoff', 'raw-production-desk', 'raw-unapproved', 'not-approved', '198.51.100', 'ProductionMountProbe']) {
                 assert.ok(!rawProd.includes(secret), `no raw value reaches the production collector batch: ${secret}`);
             }
             // Revoke the documented grant: the collector must stop minting and no further batch reaches ingest.
             await database.prepare("UPDATE principal_grants SET revoked_at = ov_now(), revoked_by = 'test' WHERE client_id = 'network' AND capability = ? AND audience = 'openvibe.network'").run(INGEST_SCOPE);
             await hit('/openapi.json');
             await new Promise((resolve) => setTimeout(resolve, 1600));
-            assert.strictEqual(allEvents().length, 4, 'after revoking the grant no batch is uploaded (the self-signer is not asked to mint)');
+            assert.strictEqual(allEvents().length, 8, 'after revoking the grant no batch is uploaded (the self-signer is not asked to mint)');
         } finally {
             if (srv) await srv.stop();
             await new Promise((resolve) => { ingestServer.closeAllConnections?.(); ingestServer.close(resolve); });
