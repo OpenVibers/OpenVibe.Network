@@ -706,7 +706,7 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400))) {
             return res.status(400).json({ error: 'Malformed JSON body', code: 'connections.invalid_json' });
         }
-        if (err && err.type === 'charset.unsupported') {
+        if (err && (err.type === 'charset.unsupported' || err.type === 'encoding.unsupported')) {
             return res.status(415).json({ error: 'Unsupported request encoding', code: 'connections.unsupported_encoding' });
         }
         // Never log an error message here: a parser or database message could carry a request credential fragment.

@@ -413,6 +413,8 @@ const { getDb } = require('../server/db/database');
         }
         const unknownCharset = await postJson(scopedNumber, { headers: { 'content-type': 'application/json; charset=utf-unknown' } });
         assert.deepStrictEqual([unknownCharset.status, unknownCharset.body.code], [415, 'connections.unsupported_encoding']);
+        const unsupportedBrotli = await postJson(zlib.brotliCompressSync(Buffer.from(scopedNumber)), { headers: { 'content-encoding': 'br' } });
+        assert.deepStrictEqual([unsupportedBrotli.status, unsupportedBrotli.body.code], [415, 'connections.unsupported_encoding'], 'unsupported Brotli request encoding is 415');
 
         // Unsupported and no-effect PATCH/PUT bodies are refused, leave the row/audit untouched, while real edits
         // (and keyless clears of an existing credential) still work.
