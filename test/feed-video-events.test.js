@@ -6,6 +6,7 @@ const assert = require('assert');
 const { getDb } = require('../server/db/database');
 const { createSiteFeeds } = require('../server/feed/site-feeds');
 const { eventToItems, apply } = require('../server/feed/events');
+const feedStore = require('../server/feed/store');
 
 (async () => {
     const db = getDb();
@@ -184,6 +185,75 @@ const { eventToItems, apply } = require('../server/feed/events');
     await apply(db, eventToItems(event('vup_F', { at: RESTORED, envelopeAt: ENVELOPE, title: 'Old event F' })));
     assert.strictEqual((await meta('vup_F')).occurred_at, RESTORED, 'late event after restoration keeps publication position');
     assert.strictEqual((await meta('vup_F')).title, 'Restored clock', 'late event after restoration keeps restored metadata');
+
+    // Legacy rows can already carry the later event-envelope clock, including rows a delayed event
+    // has classified as site-backed. An ordinary HTTP item is authoritative for their publication order.
+    const siteHistory = item('vup_reconcile_history', { at: '2026-12-21T05:00:00.000Z', title: 'Older public history' });
+    const siteRestored = item('vup_reconcile_restored', { at: '2026-12-21T05:30:00.000Z', title: 'Reappearing upload' });
+    clockState.respond = async () => response(feedBody([siteHistory, siteRestored]), '"r0"');
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    const historyBefore = await meta(siteHistory.id);
+
+    const legacy = item('vup_reconcile_legacy', { at: '2026-12-21T11:00:00.000Z', title: 'Corrected legacy upload' });
+    const marked = item('vup_reconcile_marked', { at: '2026-12-21T10:55:00.000Z', title: 'Corrected classified legacy upload' });
+    for (const old of [legacy, marked]) {
+        await feedStore.upsertItem(db, {
+            source_service: 'media-hub', source_type: 'video', source_id: old.id, kind: 'video',
+            title: 'Old event card', url: old.url, occurred_at: ENVELOPE,
+        });
+        assert.ok(!await state(old.id), 'legacy card has no per-video state before reconciliation');
+    }
+    await apply(db, eventToItems(event(marked.id, { at: marked.at, envelopeAt: ENVELOPE })));
+    assert.equal((await state(marked.id)).site_metadata, true, 'the first late event treats the existing card as site-backed');
+    assert.equal((await meta(marked.id)).occurred_at, ENVELOPE, 'an event does not move an existing site-backed row');
+
+    const newer = item('vup_reconcile_newer', { at: '2026-12-21T11:00:01.000Z', title: 'Newer upload' });
+    const freshEvent = item('vup_reconcile_event', { at: '2026-12-21T10:50:00.000Z', title: 'Refreshed event-first upload' });
+    const eventFallback = item('vup_reconcile_fallback', { at: '2026-12-21T10:45:00.000Z', title: 'Event with later publication proof' });
+    await apply(db, eventToItems(event(freshEvent.id, { at: freshEvent.at, envelopeAt: ENVELOPE })));
+    const olderEnvelope = event(eventFallback.id, { envelopeAt: ENVELOPE });
+    delete olderEnvelope.payload.published_at;
+    await apply(db, eventToItems(olderEnvelope));
+    assert.equal((await meta(freshEvent.id)).occurred_at, freshEvent.at, 'a current event already starts at its own publication time');
+    assert.equal((await meta(eventFallback.id)).occurred_at, ENVELOPE, 'an event without publication proof has the legacy fallback clock');
+
+    const publicOrder = async () => {
+        const { rows } = await feedStore.listItems(db, { site: 'media-hub', kind: 'video', limit: 100 });
+        return rows.filter((row) => row.source_id.startsWith('vup_reconcile_')).map((row) => [row.source_id, feedStore.iso(row.occurred_at), row.title]);
+    };
+    const expectedOrder = (items) => items.map(({ id, at, title }) => [id, at, title]);
+    const active = [newer, legacy, marked, freshEvent, eventFallback];
+    const after200 = expectedOrder([...active, siteHistory]);
+    clockState.respond = async () => response(feedBody(active, [{ type: 'video', id: siteRestored.id }]), '"r1"');
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    assert.deepEqual(await publicOrder(), after200, 'an ordinary 200 corrects older envelope clocks and keeps the truly newer upload first');
+    assert.deepEqual(await meta(siteHistory.id), historyBefore, 'still-public older history outside the returned list stays unchanged');
+    assert.ok(!await meta(siteRestored.id), 'explicit withdrawal still removes the older upload');
+
+    const after304 = async (etag, expected) => {
+        clockState.respond = async () => {
+            assert.equal(clockState.seenInm.at(-1), etag, 'only the applied 200 validator is sent');
+            return response(null, null, 304);
+        };
+        t += 5 * 60 * 1000;
+        assert.equal((await clockFeeds.run()).changed, 0);
+        assert.deepEqual(await publicOrder(), expected, 'a conditional 304 leaves the corrected publication order alone');
+    };
+    await after304('"r1"', after200);
+
+    const invalid = { ...newer, at: 'not-a-timestamp', title: 'Invalid clock must not replace this card' };
+    const missing = { ...legacy, at: undefined, title: 'Missing clock must not replace this card' };
+    clockState.respond = async () => response(feedBody([invalid, missing, marked, freshEvent, eventFallback], [], [siteRestored]), '"r2"');
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    const restoredOrder = expectedOrder([...active, siteRestored, siteHistory]);
+    assert.deepEqual(await publicOrder(), restoredOrder, 'invalid/missing times do not touch cards; unchanged clocks and a restored original position survive');
+    assert.deepEqual(await meta(siteHistory.id), historyBefore);
+    await apply(db, eventToItems(event(legacy.id, { at: legacy.at, envelopeAt: ENVELOPE, title: 'Delayed stale event' })));
+    await apply(db, eventToItems(event(siteRestored.id, { at: siteRestored.at, envelopeAt: ENVELOPE, title: 'Delayed restore event' })));
+    await after304('"r2"', restoredOrder);
 
     console.log('feed-video-events: event-only cards reconcile through HTTP withdrawals and delayed events cannot resurrect them');
     process.exit(0);

@@ -152,8 +152,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                 // Work's feed is the authoritative publication clock: a legacy card first written by the retired
                 // reader may have first_seen_at where the listing's posted_at belongs, so overlapping rows move to it.
+                // The Video feed also owns publication time, including cards from the pre-ledger event clock.
                 const res = videoFeed && row.source_type === 'video'
-                    ? await store.applyVideoSiteItem(db, row)
+                    ? await store.applyVideoSiteItem(db, row, { touch: true })
                     : await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
                 if (res && res.created) created++;
             }
