@@ -143,6 +143,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const at = now();
         const out = await getJson(`${urls.today}/api/v1/events?from=${encodeURIComponent(new Date(at).toISOString())}&to=${encodeURIComponent(new Date(at + 60 * DAY).toISOString())}&limit=100`);
         let created = 0;
+        const seen = new Set();
         for (const e of (Array.isArray(out.events) ? out.events : [])) {
             if (!e || typeof e.id !== 'string' || !e.id || typeof e.title !== 'string' || !e.title.trim()) continue;
             if (e.visibility !== 'public' || e.status === 'cancelled') continue;
@@ -159,7 +160,38 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 counts: Number.isSafeInteger(Number(e.attending)) && Number(e.attending) > 0 ? { people: Number(e.attending) } : {},
             });
             if (r.created) created++;
+            seen.add(e.id);
         }
+        // Reconcile pre-rollout Today cards: the old reader retained every card it once wrote, and Today's new
+        // feed-withdrawal receipt starts empty, so cards whose event became followers-only, cancelled or deleted
+        // would otherwise stay public forever. Cards absent from the upcoming public page are checked against
+        // Today's public event endpoint: a definitive non-public/missing answer removes the card, a public aging
+        // event is kept as history, and a temporary read failure retains the card for the next poll.
+        try {
+            const existing = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'today' AND source_type = 'event' ORDER BY id").all();
+            const candidates = (Array.isArray(existing) ? existing : [])
+                .map((row) => String(row && row.source_id || ''))
+                .filter((id) => /^[A-Za-z0-9._:~-]{1,160}$/.test(id) && !seen.has(id))
+                .slice(0, 100);
+            for (const id of candidates) {
+                try {
+                    const res = await fetchImpl(`${urls.today}/api/v1/events/${encodeURIComponent(id)}`, {
+                        headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000),
+                    });
+                    if (res.status === 404 || res.status === 410) {
+                        await store.removeItem(db, 'today', 'event', id);
+                        continue;
+                    }
+                    if (!res.ok) continue;
+                    const event = await res.json().catch(() => null);
+                    if (!event || typeof event !== 'object' || Array.isArray(event) || Array.isArray(event.events)) continue;
+                    if (event.id != null && String(event.id) !== id) continue;
+                    if (event.visibility !== 'public' || event.status === 'cancelled') {
+                        await store.removeItem(db, 'today', 'event', id);
+                    }
+                } catch { /* retention on read failure; the next poll retries */ }
+            }
+        } catch { /* reconciliation never breaks the Today refresh */ }
         return created;
     }
 
