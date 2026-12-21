@@ -15,6 +15,7 @@
  * last good list when a refresh fails. One guarded request per open site, at most 256 KB and 3 s each, six at a
  * time, once an hour (server/index.js), never more terms than a small bounded list.
  */
+const crypto = require('crypto');
 const https = require('https');
 const { safeLookup } = require('openvibe-shared/egress');
 
@@ -105,11 +106,15 @@ function parseDocLinks(markdown, site) {
         // A site's own slug list ("whip") and generic titles ("The API", "For developers") are not readable terms;
         // a titled entry for the same page wins.
         if (!/\s/.test(label) || /^[a-z0-9][a-z0-9-]*$/.test(label) || GENERIC_DOC_LABEL.test(label)) continue;
-        const slug = path.replace(/^\/+/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'index';
+        const slug = path.replace(/^\/+/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'index';
+        // Distinct paths need distinct ids even when their readable slugs collide (nested vs hyphenated, or a long
+        // shared prefix): a short hash of the canonical lower-case path keeps the id injective. Genuine
+        // /index.md aliases normalize to the same path (and pathKey) and still share one id.
+        const pathHash = crypto.createHash('sha256').update(pathKey).digest('hex').slice(0, 10);
         const hash = /^#[A-Za-z0-9_-]+$/.test(u.hash || '') ? u.hash : '';
         const summary = plain(m[3], 160) || `Documentation on ${host}`;
         seenPath.add(pathKey);
-        out.push({ id: `docs:${siteId}:${slug}`, label, aliases: [], url: `https://${host}${path}${hash}`, summary, site: siteId, kind: 'page' });
+        out.push({ id: `docs:${siteId}:${slug}-${pathHash}`, label, aliases: [], url: `https://${host}${path}${hash}`, summary, site: siteId, kind: 'page' });
     }
     return out;
 }

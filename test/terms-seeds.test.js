@@ -3,12 +3,34 @@
 // site's published documentation pages from its /llms.txt docs list join the registry, with bounded fetched input,
 // safe same-host links, last-good retention on failure and label dedupe against the registry.
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const S = require('../server/terms/seeds');
 const T = require('../server/terms');
 
-const db = { prepare() { return { run: async () => ({ changes: 0 }), all: async () => [] }; } };
+const requestRows = new Map();
+const db = { prepare(sql) {
+    const q = sql.trim();
+    return {
+        run: async (...a) => {
+            if (/^INSERT INTO term_requests/.test(q)) {
+                const [k, name] = a;
+                if (!requestRows.has(k)) requestRows.set(k, { name, count: 1, status: 'open' });
+                return { changes: 1 };
+            }
+            if (/^UPDATE term_requests SET status = 'done'/.test(q)) {
+                const [url, summary, k] = a;
+                const r = requestRows.get(k);
+                if (!r) return { changes: 0 };
+                Object.assign(r, { status: 'done', url, summary });
+                return { changes: 1 };
+            }
+            return { changes: 0 };
+        },
+        all: async () => /status = 'done'/.test(q) ? [...requestRows.values()].filter((r) => r.status === 'done') : [],
+    };
+} };
 const catalog = { peek: () => ({ catalog: { tools: [] } }) };
 const sites = [
     { id: 'live', name: 'Live', host: 'openvibe.live', tagline: 'Go live', status: 'open' },
@@ -32,6 +54,11 @@ const liveLlms = [
     '- [The API](https://openvibe.live/docs/api-guide.md): generic title skipped',
     '- [Events](https://openvibe.live/docs/events.md): single generic word skipped',
 ].join('\n');
+const docId = (site, path) => {
+    const slug = path.replace(/^\/+/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'index';
+    const hash = crypto.createHash('sha256').update(path.toLowerCase()).digest('hex').slice(0, 10);
+    return `docs:${site}:${slug}-${hash}`;
+};
 
 const servicesV1 = [
     '- [OpenVibe.Services developer guide](https://openvibe.services/docs.md): generated from the pinned contracts',
@@ -65,9 +92,9 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
 
     // Docs: same-host .md twins under /docs, /documentation or /developers; titled first entry wins; slug labels skipped.
     const liveTerms = S.parseDocLinks(liveLlms, { id: 'live', host: 'openvibe.live' });
-    assert.deepStrictEqual(liveTerms.map((t) => t.id), ['docs:live:docs-go-live-in-your-browser', 'docs:live:docs-whip']);
+    assert.deepStrictEqual(liveTerms.map((t) => t.id), [docId('live', '/docs/go-live-in-your-browser'), docId('live', '/docs/whip')]);
     assert.deepStrictEqual(liveTerms[1], {
-        id: 'docs:live:docs-whip',
+        id: docId('live', '/docs/whip'),
         label: 'Browser publishing for other sites',
         aliases: [],
         url: 'https://openvibe.live/docs/whip#publishing-from-a-browser',
@@ -75,6 +102,28 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         site: 'live',
         kind: 'page',
     });
+
+    // Distinct paths stay distinct IDs: nested vs hyphenated, long shared prefixes; genuine /index.md aliases share one.
+    const distinctLlms = [
+        '- [Nested page](https://openvibe.live/docs/a/b.md): nested',
+        '- [Hyphenated page](https://openvibe.live/docs/a-b.md): hyphenated',
+        `- [Long prefix one](https://openvibe.live/docs/${'x'.repeat(90)}-one.md): long one`,
+        `- [Long prefix two](https://openvibe.live/docs/${'x'.repeat(90)}-two.md): long two`,
+        '- [Index alias titled](https://openvibe.live/developers/index.md): index alias',
+        '- [Index alias direct](https://openvibe.live/developers.md): same page alias',
+    ].join('\n');
+    const distinctTerms = S.parseDocLinks(distinctLlms, { id: 'live', host: 'openvibe.live' });
+    assert.strictEqual(distinctTerms.length, 5, 'five unique paths parsed (the /index.md alias deduped)');
+    const ids = distinctTerms.map((t) => t.id);
+    assert.strictEqual(new Set(ids).size, 5, 'nested and hyphenated and long-prefix paths stay distinct; /index.md aliases share one id');
+    assert.strictEqual(distinctTerms.find((t) => t.label === 'Nested page').id, docId('live', '/docs/a/b'));
+    assert.strictEqual(distinctTerms.find((t) => t.label === 'Hyphenated page').id, docId('live', '/docs/a-b'));
+    assert.notStrictEqual(distinctTerms.find((t) => t.label === 'Nested page').id, distinctTerms.find((t) => t.label === 'Hyphenated page').id);
+    const longIds = distinctTerms.filter((t) => /^Long prefix/.test(t.label)).map((t) => t.id);
+    assert.strictEqual(longIds.length, 2);
+    assert.notStrictEqual(longIds[0], longIds[1], 'long shared prefixes keep both pages');
+    assert.strictEqual(distinctTerms.find((t) => t.label === 'Index alias titled').id, docId('live', '/developers'));
+    assert.ok(!distinctTerms.some((t) => t.label === 'Index alias direct'), 'the /index.md alias does not create a second page');
 
     // One guarded request per open site, bounded concurrency, failures keep the last good list, huge answers fail.
     const fetched = [];
@@ -106,10 +155,10 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     assert.ok(fetched.includes('https://openvibe.live/llms.txt') && !fetched.some((u) => u.includes('soon')));
     assert.ok(peak <= S.DOCS_AT_ONCE, 'fetches stay within the concurrency bound');
     assert.strictEqual(first.length, 4);
-    assert.deepStrictEqual(first.slice(0, 2).map((t) => t.id), ['docs:live:docs-go-live-in-your-browser', 'docs:live:docs-whip']);
-    assert.strictEqual(first[2].id, 'docs:services:docs');
+    assert.deepStrictEqual(first.slice(0, 2).map((t) => t.id), [docId('live', '/docs/go-live-in-your-browser'), docId('live', '/docs/whip')]);
+    assert.strictEqual(first[2].id, docId('services', '/docs'));
     assert.strictEqual(first[2].label, 'OpenVibe.Services developer guide');
-    assert.strictEqual(first[3].id, 'docs:services:docs-events');
+    assert.strictEqual(first[3].id, docId('services', '/docs/events'));
     assert.strictEqual(first[3].summary, 'Documentation on openvibe.services');
     assert.strictEqual(warnings, 1, 'a failed refresh logs one bounded summary, not per-site spam');
 
@@ -117,7 +166,7 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     servicesMode = 'v2';
     const second = await docs.refresh();
     assert.strictEqual(fetched.length, 6);
-    assert.deepStrictEqual(second.map((t) => t.id), ['docs:live:docs-go-live-in-your-browser', 'docs:live:docs-whip', 'docs:services:docs']);
+    assert.deepStrictEqual(second.map((t) => t.id), [docId('live', '/docs/go-live-in-your-browser'), docId('live', '/docs/whip'), docId('services', '/docs')]);
     assert.strictEqual(second[2].label, 'OpenVibe.Services capability catalog', 'a site that answers updates its terms');
     assert.strictEqual(second[0].label, 'How to go live in your browser', 'a site that fails keeps its last good terms');
     assert.strictEqual(warnings, 1, 'the warning is rate limited to once per refresh window');
@@ -142,12 +191,17 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         sites: () => sites.slice(0, 1),
         fetchImpl: async () => ({
             status: 200,
-            text: async () => `${liveLlms}\n- [Connect](https://openvibe.live/docs/connect.md): already a registry term\n- [OpenVibe.Live API guide](https://openvibe.live/docs/guide.md): the first calls\n`,
+            text: async () => `${liveLlms}\n- [OpenVibe Connect](https://openvibe.live/docs/connect.md): already a curated title\n- [Mac and Linux installer](https://openvibe.live/docs/installer.md): already a curated alias\n- [OpenVibe.Live API guide](https://openvibe.live/docs/guide.md): the first calls\n- [Tailscale Funnel](https://openvibe.live/docs/tailscale-funnel.md): approved Wiki page wins\n- [cloudflare   tunnel](https://openvibe.live/docs/cloudflare-tunnel.md): normalized Wiki title wins\n`,
         }),
         log: { warn() {} },
     });
     const terms = T.createTerms({ db, sites: () => sites.slice(0, 1), catalog, products, docs: docsSource, log: { warn() {} } });
     await terms.refresh();
+    // Approved Wiki answers exist before harvested docs refresh; their normalized titles must not be overridden.
+    await terms.request('Tailscale Funnel');
+    assert.strictEqual((await terms.done('Tailscale Funnel', 'https://openvibe.wiki/glossary/tailscale-funnel', 'Wiki answer')).ok, true);
+    await terms.request('cloudflare tunnel');
+    assert.strictEqual((await terms.done('cloudflare tunnel', 'https://openvibe.wiki/glossary/cloudflare-tunnel', 'Wiki alias answer')).ok, true);
     let g = terms.get();
     assert.ok(g.terms.some((t) => t.id === 'product:pics' && t.url === 'https://openvibe.pics/'), 'product catalog terms are seeded');
     assert.ok(!g.terms.some((t) => t.id.startsWith('docs:')), 'no docs terms before the docs source has a snapshot');
@@ -155,9 +209,18 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     await docsSource.refresh();
     await terms.refresh();
     g = terms.get();
-    assert.ok(g.terms.some((t) => t.id === 'docs:live:docs-whip' && t.kind === 'page'));
-    assert.ok(g.terms.some((t) => t.id === 'docs:live:docs-guide' && t.label === 'OpenVibe.Live API guide'));
-    assert.ok(!g.terms.some((t) => t.id === 'docs:live:docs-connect'), 'a docs label already taken by a registry term is skipped');
+    assert.ok(g.terms.some((t) => t.id === docId('live', '/docs/whip') && t.kind === 'page'));
+    assert.ok(g.terms.some((t) => t.id === docId('live', '/docs/guide') && t.label === 'OpenVibe.Live API guide'));
+    assert.ok(!g.terms.some((t) => t.url === 'https://openvibe.live/docs/connect'), 'a docs title matching a curated title is skipped');
+    assert.ok(!g.terms.some((t) => t.url === 'https://openvibe.live/docs/installer'), 'a docs title matching a curated alias is skipped');
+    assert.ok(g.terms.some((t) => t.label === 'OpenVibe Connect' && t.url === 'https://connect.openvibe.link/'), 'curated Connect stays');
+    assert.ok(g.terms.some((t) => t.label === 'the Link installer' && t.aliases.includes('Mac and Linux installer')), 'curated installer alias stays');
+    const tf = g.terms.find((t) => t.url === 'https://openvibe.wiki/glossary/tailscale-funnel');
+    assert.ok(tf && tf.label === 'Tailscale Funnel' && tf.kind === 'concept', 'approved Wiki answer is preserved over harvested docs');
+    assert.ok(!g.terms.some((t) => t.url === 'https://openvibe.live/docs/tailscale-funnel'), 'harvested Tailscale Funnel docs do not override the Wiki link');
+    const cf = g.terms.find((t) => t.url === 'https://openvibe.wiki/glossary/cloudflare-tunnel');
+    assert.ok(cf && cf.kind === 'concept', 'normalized title collision keeps the approved Wiki answer');
+    assert.ok(!g.terms.some((t) => t.url === 'https://openvibe.live/docs/cloudflare-tunnel'), 'normalized harvested docs title does not override the Wiki link');
     assert.notStrictEqual(g.version, before, 'the registry version changes when docs terms join');
 
     // The default product source reads OpenVibe.Contracts' product manifests: the real extra product domains join.

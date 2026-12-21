@@ -94,7 +94,9 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         const cat = catalog && typeof catalog.peek === 'function' ? catalog.peek().catalog || catalog.peek() : catalog;
         const base = [...CURATED, ...siteTerms(listed), ...seeds.productTerms(productList(), listed), ...toolTerms(cat)];
         const docList = docs && typeof docs.terms === 'function' ? docs.terms() : (Array.isArray(docs) ? docs : []);
-        const taken = new Set(base.flatMap((t) => [key(t.label), ...((t.aliases || []).map(key))]));
+        // Approved Wiki answers and curated/base terms keep their labels and aliases: harvested docs never override
+        // an existing term (curated, site, product, tool or an approved Wiki page) by normalized title or alias.
+        const taken = new Set([...base, ...answered].flatMap((t) => [key(t.label), ...((t.aliases || []).map(key))]));
         const baseIds = new Set(base.map((t) => t.id));
         const docTerms = [];
         const seenDoc = new Set();
