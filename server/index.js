@@ -174,11 +174,16 @@ if (analyticsP1) app.use(analyticsP1Routes.MOUNT, analyticsP1);
 // Export parts (ADR-033) carry up to 20 MB and are parsed by their own route.
 const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
+const formBody = express.urlencoded({ extended: true });
+const isConnectionsRequest = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path);
 app.use((req, res, next) => {
+    // Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.
+    // Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).
+    if (isConnectionsRequest(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use(express.urlencoded({ extended: true }));
+app.use((req, res, next) => (isConnectionsRequest(req) ? next() : formBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.
@@ -491,6 +496,10 @@ const jwt = require('jsonwebtoken');
 // Sliding session guard (server/auth/session.js): renewable tokens are accepted and renewed.
 const authCtx = () => ({ db, publicKey, config });
 const requireAuth = require('./auth/session').makeRequireAuth(authCtx, authRoutes.signToken);
+// Linked accounts (plan-restream-accounts-1220 B1): a person's streaming/outside connections, encrypted at rest,
+// with per-site connections.use:<platform> grants. A valid Network service token authenticates the site half and a
+// normal person session manages the owner half inside the router.
+app.use('/api/v1/connections', rateLimit({ windowMs: 60_000, max: 120 }), require('./connections/connections').router({ requireAuth }));
 // The extension's private-issuer Dock token, accepted only on the mounts that name a scope. Every
 // other route keeps `requireAuth`, which refuses the different issuer.
 const requireDock = (scope) => require('./auth/session').makeRequireAuth(authCtx, authRoutes.signToken, { dockScope: scope });
