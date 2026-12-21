@@ -31,8 +31,8 @@ function createP1Source({ db, now = () => Date.now() }) {
     const all = async (sql, ...p) => { try { return await db.prepare(sql).all(...p); } catch { return null; } };
 
     /** The window's days, oldest first, and the days of the window before it. */
-    function windows(days) {
-        const t = now();
+    function windows(days, at) {
+        const t = at == null ? now() : at;
         const cur = [];
         for (let i = days - 1; i >= 0; i--) cur.push(dayOf(t - i * DAY));
         const prev = [];
@@ -44,8 +44,8 @@ function createP1Source({ db, now = () => Date.now() }) {
      * The page views per site, or null when the P1 store is not here or has nothing for the window (the caller
      * then keeps the old source). Only the sites the P1 store counts now are in the answer.
      */
-    async function pageviews(days) {
-        const { cur, prev } = windows(days);
+    async function pageviews(days, at) {
+        const { cur, prev } = windows(days, at);
         const curSet = new Set(cur);
         // Only the window: a row dated later is not this window's business, and it may not claim the window before.
         const rows = await all(`SELECT day, site, page_views::bigint AS n FROM analytics_p1_rollups
@@ -65,10 +65,12 @@ function createP1Source({ db, now = () => Date.now() }) {
         const sum = (m) => [...m.values()].reduce((a, n) => a + n, 0);
         const out = new Map();
         for (const [id, e] of raw) {
-            if (!e.cur.size) continue;                  // the P1 store does not count this site now: the old source does
+            // The windows are independent: a site the store counted only in the window before still has that
+            // window's number - the store does not un-count it because it has no row for the days now.
+            if (!e.cur.size && !e.prev.size) continue;
             // The days the store counted, and only those: a day it has no row for is the old source's to answer.
             out.set(id, {
-                total: sum(e.cur),
+                total: e.cur.size ? sum(e.cur) : null,
                 prev: e.prev.size ? sum(e.prev) : null,
                 daily: e.cur,
                 prevDaily: e.prev,

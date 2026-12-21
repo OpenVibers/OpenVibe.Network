@@ -33,7 +33,7 @@ const { createP1Source } = require('../server/stats/p1-source');
     const p1 = createP1Source({ db, now: () => NOW });
     const pv = await p1.pageviews(7);
     assert.ok(pv, 'the P1 store answers');
-    assert.deepStrictEqual([...pv.keys()].sort(), ['blog', 'chat', 'tools', 'wiki'], 'only the sites the store counts now');
+    assert.deepStrictEqual([...pv.keys()].sort(), ['blog', 'chat', 'rent', 'tools', 'wiki'], 'the sites the store counts, in either window');
 
     const chat = pv.get('chat');
     assert.strictEqual(chat.total, 40, 'the page views of the window');
@@ -46,7 +46,13 @@ const { createP1Source } = require('../server/stats/p1-source');
     assert.strictEqual(pv.get('tools').total, 8, 'a subdomain counts for its site');
     assert.strictEqual(pv.get('blog').total, 3, 'a small count is read as it is');
     assert.strictEqual(pv.get('wiki').total, 0, 'a zero is a zero');
-    assert.ok(!pv.has('rent'), 'a site the store does not count now has no number: the old source answers');
+    // The windows are independent: a site the store counted only in the window before still has that window's
+    // number, and no number for the window now (the old source answers that).
+    const rent = pv.get('rent');
+    assert.strictEqual(rent.total, null, 'no number for the window now');
+    assert.strictEqual(rent.prev, 12, 'the window before keeps its number');
+    assert.strictEqual(rent.daily.size, 0, 'and no days of the window now');
+    assert.strictEqual(rent.prevDaily.get(day(9)), 12, 'the days it counted before');
     assert.ok(![...pv.values()].some((e) => e.total === 900), 'the bots are not in the page views');
 
     // A site with no rows in the window before has no number for it, not a zero.

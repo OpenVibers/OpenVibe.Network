@@ -84,13 +84,15 @@ function emailKind(type) {
 }
 function windowOf(q) { const d = parseInt(q, 10); return WINDOWS.includes(d) ? d : 30; }
 
-function createOpenStats({ db, selfToken = () => null, statusRows = () => [], prometheusUrl, liveUrl, release = null, fetchImpl = globalThis.fetch, now = () => Date.now(), toolsOf = toolsCatalog, sites = SITES }) {
+function createOpenStats({ db, selfToken = () => null, statusRows = () => [], prometheusUrl, liveUrl, release = null, fetchImpl = globalThis.fetch, now = () => Date.now(), toolsOf = toolsCatalog, sites = SITES, p1Public = false }) {
     const prom = String(prometheusUrl || 'http://127.0.0.1:9090').replace(/\/+$/, '');
     const live = String(liveUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
     const cache = new Map();   // days → { at, promise }
     // The new source: the P1 rollups. It answers null when the store is not on this deployment, and the old
-    // source answers then.
+    // source answers then. It is read only where the deployment has approved publishing it: the ingest switch may
+    // be on for a canary (docs/analytics-p1.md), and a canary's rows are not this page's business.
     const p1Source = createP1Source({ db, now });
+    const p1Approved = !!p1Public;
     // The publication gate: the sites this page publishes. A site that is not one of them is not counted at all, so
     // its numbers never reach the chart, the headline or the CSV.
     const openSites = sites.filter((s) => s.status === 'open');
@@ -105,14 +107,14 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     const all = async (sql, ...p) => { try { return await db.prepare(sql).all(...p); } catch { return null; } };
     const one = async (sql, ...p) => { try { const r = await db.prepare(sql).get(...p); return r ? num(r.n) : null; } catch { return null; } };
 
-    /** The days of the window, oldest first. */
-    function daysOf(days) { const out = []; const t = now(); for (let i = days - 1; i >= 0; i--) out.push(dayOf(t - i * DAY)); return out; }
+    /** The days of the window, oldest first, from the one as-of moment the computation is made at. */
+    function daysOf(days, at) { const out = []; const t = at == null ? now() : at; for (let i = days - 1; i >= 0; i--) out.push(dayOf(t - i * DAY)); return out; }
 
     // ── Page views: the P1 rollups where a service reports, the navbar beacon for every other site ──
     // One site, one day, one source: the new source wins the days it counted, the old source answers the days it
     // does not cover, so a day the new source only just started counting never erases the history before it.
-    async function pageviews(days) {
-        const [beacon, p1] = await Promise.all([beaconPageviews(days), p1Source.pageviews(days)]);
+    async function pageviews(days, at) {
+        const [beacon, p1] = await Promise.all([beaconPageviews(days, at), p1Approved ? p1Source.pageviews(days, at) : null]);
         if (!beacon && !p1) return null;            // neither source answered: the page says so, never a zero
         const bySite = new Map();
         const ids = new Set([...(beacon ? beacon.keys() : []), ...(p1 ? p1.keys() : [])]);
@@ -124,8 +126,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             const before = !!(p && p.prevDaily.size) || !!(b && b.prevDaily.size);
             const daily = new Map();
             const prevDaily = new Map();
-            for (const d of daysOf(days)) daily.set(d, dayCount(p && p.daily, b && b.daily, d, now));
-            for (const d of daysBefore(days)) prevDaily.set(d, dayCount(p && p.prevDaily, b && b.prevDaily, d, before));
+            for (const d of daysOf(days, at)) daily.set(d, dayCount(p && p.daily, b && b.daily, d, now));
+            for (const d of daysBefore(days, at)) prevDaily.set(d, dayCount(p && p.prevDaily, b && b.prevDaily, d, before));
             bySite.set(id, {
                 total: now ? sumValues(daily) : null,
                 prev: before ? sumValues(prevDaily) : null,
@@ -147,15 +149,18 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
 
     const sumValues = (m) => [...m.values()].reduce((a, n) => a + (n || 0), 0);
 
-    /** The days of the window before, oldest first. */
-    function daysBefore(days) { const out = []; const t = now() - days * DAY; for (let i = days - 1; i >= 0; i--) out.push(dayOf(t - i * DAY)); return out; }
+    /** The days of the window before, oldest first, from the same as-of moment. */
+    function daysBefore(days, at) { const out = []; const t = (at == null ? now() : at) - days * DAY; for (let i = days - 1; i >= 0; i--) out.push(dayOf(t - i * DAY)); return out; }
 
     // The old source: the navbar beacon per site and day, two windows back (this one, and the one before).
-    async function beaconPageviews(days) {
-        const since = dayOf(now() - (2 * days - 1) * DAY);
-        const rows = await all('SELECT day, host, SUM(hits)::bigint AS n FROM frame_hits WHERE day >= ? GROUP BY day, host', since);
+    async function beaconPageviews(days, at) {
+        const t = at == null ? now() : at;
+        const cur = daysOf(days, t), prev = daysBefore(days, t);
+        // The two windows' bounds: a row from a later day is not this window's business, and it may not stand in
+        // for the window before it either (a row from the future is evidence of nothing).
+        const rows = await all('SELECT day, host, SUM(hits)::bigint AS n FROM frame_hits WHERE day >= ? AND day <= ? GROUP BY day, host', prev[0], cur[cur.length - 1]);
         if (!rows) return null;
-        const window = new Set(daysOf(days));
+        const window = new Set(cur);
         const bySite = new Map();
         for (const r of rows) {
             const site = siteForHost(r.host);
@@ -170,9 +175,11 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     }
 
     // ── Tool page views: the same anonymous beacon, kept by the tool's own host (yt.openvibe.tools, …) ──
-    async function toolPageviews() {
-        const since = dayOf(now() - 13 * DAY);
-        const rows = await all('SELECT day, host, SUM(hits)::bigint AS n FROM frame_hits WHERE day >= ? GROUP BY day, host', since);
+    async function toolPageviews(at) {
+        const t = at == null ? now() : at;
+        const since = dayOf(t - 13 * DAY);
+        const until = dayOf(t);
+        const rows = await all('SELECT day, host, SUM(hits)::bigint AS n FROM frame_hits WHERE day >= ? AND day <= ? GROUP BY day, host', since, until);
         if (!rows) return null;
         const catalog = toolsOf() || { tools: [] };
         const byHost = new Map();
@@ -181,8 +188,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 ...((t.hosts && t.hosts.aliases) || []), ...((t.hosts && t.hosts.mirrors) || [])];
             for (const h of hosts) if (h) byHost.set(String(h).toLowerCase(), t);
         }
-        const sevenFrom = dayOf(now() - 6 * DAY);
-        const prevFrom = dayOf(now() - 13 * DAY);
+        const sevenFrom = dayOf(t - 6 * DAY);
+        const prevFrom = dayOf(t - 13 * DAY);
         const byTool = new Map();
         for (const r of rows) {
             const tool = byHost.get(String(r.host).toLowerCase());
@@ -198,8 +205,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
 
     // ── OpenVibe.Live counts its own page views (its own navbar and analytics): totals for the windows ──
     // ── Distinct visitors per site (frame/visitors.js, 11-16): each day's distinct visitors, summed over the window ──
-    async function visitorsBySite(days) {
-        const window = new Set(daysOf(days));
+    async function visitorsBySite(days, at) {
+        const window = new Set(daysOf(days, at));
         const since = [...window].sort()[0];
         const rows = await all(`SELECT day, host, visitors::bigint AS n FROM frame_visitor_days WHERE day >= ?
             UNION ALL SELECT day, host, COUNT(*)::bigint AS n FROM frame_visitors WHERE day >= ? GROUP BY day, host`, since, since);
@@ -230,14 +237,15 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     }
 
     // ── Accounts and OpenCoins: Network's own tables ──
-    async function accounts(days) {
+    async function accounts(days, at) {
         const real = 'COALESCE(is_anon, 0) = 0 AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_test, 0) = 0';
-        const since = (d) => new Date(now() - d * DAY).toISOString().slice(0, 19).replace('T', ' ');
+        const t = at == null ? now() : at;
+        const since = (d) => new Date(t - d * DAY).toISOString().slice(0, 19).replace('T', ' ');
         const total = await one(`SELECT COUNT(*) AS n FROM users WHERE ${real}`);
         if (total == null) return null;
         const rows = await all(`SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? GROUP BY 1`, since(days));
         const map = new Map((rows || []).map((r) => [r.day, Number(r.n) || 0]));
-        const daily = daysOf(days).map((d) => ({ day: d, n: map.get(d) || 0 }));
+        const daily = daysOf(days, t).map((d) => ({ day: d, n: map.get(d) || 0 }));
         return {
             total, new: daily.reduce((a, d) => a + d.n, 0),
             prev: await one(`SELECT COUNT(*) AS n FROM users WHERE ${real} AND created_at >= ? AND created_at < ?`, since(2 * days), since(days)),
@@ -334,26 +342,40 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     }
 
     async function compute(days) {
-        const [pv, livePv, acc, coin, tr, liveN, tpv, uses, vis] = await Promise.all([pageviews(days), livePageviews(days), accounts(days), coins(days), traffic(), liveNumbers(), toolPageviews(), useCounts(), visitorsBySite(days)]);
+        // One as-of moment for the whole computation: the windows and their bounds are derived from it, so a
+        // refresh that crosses UTC midnight cannot label the days it queried with the next window.
+        const at = now();
+        const [pv, livePv, acc, coin, tr, liveN, tpv, uses, vis] = await Promise.all([pageviews(days, at), livePageviews(days), accounts(days, at), coins(days), traffic(), liveNumbers(), toolPageviews(at), useCounts(), visitorsBySite(days, at)]);
         let services = null;
         try {
             const rows = statusRows().filter((r) => r.exposure && r.exposure.state === 'live');
             const known = rows.filter((r) => r.status !== 'unknown');
             if (known.length) services = { up: known.filter((r) => r.status === 'up').length, checked: known.length };
         } catch { services = null; }
-        const window = daysOf(days);
-        const today = dayOf(now());
-        const sevenFrom = dayOf(now() - 6 * DAY);
-        const prevFrom = dayOf(now() - 13 * DAY);
-        const prevSevenTo = dayOf(now() - 7 * DAY);
-        // The sum of the days in a range. A day the source cannot say (null) makes the whole range unknown: a
-        // total is never a sum that leaves out what it may not show.
+        const window = daysOf(days, at);
+        const prevWindow = daysBefore(days, at);
+        const today = dayOf(at);
+        const sevenFrom = dayOf(at - 6 * DAY);
+        const prevFrom = dayOf(at - 13 * DAY);
+        const prevSevenTo = dayOf(at - 7 * DAY);
+        // The sum of the days in a range, as the page shows them. A day the source cannot say (null) makes the
+        // whole range unknown: a total is never a sum that leaves out what it may not show. A day the rule hides
+        // (one to four) is not in the sum either: the total is the sum of the rows the page shows, so the
+        // difference between the two never says what the rule hides. A range of hidden days and nothing else is
+        // unknown, never a measured zero.
         const sumDays = (map, from, to) => {
             if (!map) return null;
             let total = 0;
             let seen = false;
-            for (const [day, n] of map) if (day >= from && day <= to) { if (n == null) return null; total += n; seen = true; }
-            return seen ? total : null;
+            let hidden = false;
+            for (const [day, n] of map) if (day >= from && day <= to) {
+                if (n == null) return null;                  // the source cannot say that day: the range is unknown
+                const v = publish(n);
+                if (v == null) { hidden = true; continue; }   // the rule hides that day: it is not in the sum
+                total += v; seen = true;
+            }
+            if (!seen) return null;                         // nothing to show: unknown, never a measured zero
+            return hidden && total === 0 ? null : total;       // only hidden days besides the zeros: unknown, not a zero
         };
         const useOfSite = (s) => (uses && uses.sites.get(s.service)) || (uses && uses.sites.get(s.id))
             || (s.id === 'media-hub' && uses && uses.sites.get('video')) || (s.id === 'stream' && uses && uses.sites.get('openre')) || null;
@@ -361,16 +383,22 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             const e = pv && pv.get(s.id);
             const isLive = s.id === 'live';
             // The counts as they are; what the page publishes is decided by one rule, for every source. Live counts
-            // its own visits: its own analytics answers when no source counts it (its days are not split out), and
-            // the people it counts keep their own numbers either way.
-            const liveOwn = isLive && livePv && !(e && e.total != null) ? livePv : null;
-            const rawTotal = liveOwn ? liveOwn.total : (e ? e.total : null);
-            const rawPrev = liveOwn ? liveOwn.prev : (e ? e.prev : null);
+            // its own visits: its own analytics answers the window it has (its days are not split out), and the people
+            // it counts keep their own numbers either way. Each window is answered on its own: a source may have the
+            // days of this window and not the days of the one before it.
+            const liveNow = isLive && livePv ? livePv.total : null;
+            const liveBefore = isLive && livePv ? livePv.prev : null;
+            const ownTotal = e ? sumDays(e.daily, window[0], window[window.length - 1]) : null;
+            const ownPrev = e ? sumDays(e.prevDaily, prevWindow[0], prevWindow[prevWindow.length - 1]) : null;
+            const rawTotal = ownTotal != null ? ownTotal : liveNow;
+            const rawPrev = ownPrev != null ? ownPrev : liveBefore;
             const total = publish(rawTotal);
             const prev = publish(rawPrev);
             const opens24 = e ? publish(dayValue(e.daily, today)) : null;
-            const opens7 = e ? publish(sumDays(e.daily, sevenFrom, today)) : (liveOwn && days === 7 ? publish(liveOwn.total) : null);
-            const opensPrev7 = e ? publish(sumDays(e.prevDaily, prevFrom, prevSevenTo)) : (liveOwn && days === 7 ? publish(liveOwn.prev) : null);
+            const opens7Raw = e ? sumDays(e.daily, sevenFrom, today) : null;
+            const opens7 = opens7Raw != null ? opens7Raw : (liveNow != null && days === 7 ? publish(liveNow) : null);
+            const opensPrev7Raw = e ? sumDays(e.prevDaily, prevFrom, prevSevenTo) : null;
+            const opensPrev7 = opensPrev7Raw != null ? opensPrev7Raw : (liveBefore != null && days === 7 ? publish(liveBefore) : null);
             const use = useOfSite(s);
             const t = tr && tr.byJob.get(s.service);
             return {
@@ -401,8 +429,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         for (const [id, e] of tpv || new Map()) {
             const t = e.tool;
             const opens24 = publish(e.daily.get(today) || 0);
-            const opens7 = publish(sumDays(e.daily, sevenFrom, today));
-            const opensPrev7 = publish(sumDays(e.prevDaily, prevFrom, prevSevenTo));
+            const opens7 = sumDays(e.daily, sevenFrom, today);
+            const opensPrev7 = sumDays(e.prevDaily, prevFrom, prevSevenTo);
             const use = (uses && uses.tools.get(id)) || (uses && uses.tools.get(subOf(t))) || null;
             tools.push({
                 id: t.id, name: t.name || t.id, short: t.id, host: (t.hosts && t.hosts.canonical) || null,
@@ -438,11 +466,24 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         // Network-wide page views per day: every site's own count, the P1 rollups where a service reports and the
         // navbar beacon for the rest (Live counts its own; its days are not split out). A day a site may not say is
         // not in the day's count either: the page shows what it may show, and nothing else.
-        const daily = window.map((d) => ({ day: d, n: publish([...(pv ? pv.values() : [])].reduce((a, e) => a + (publish(dayValue(e.daily, d)) || 0), 0)) }));
+        const daily = window.map((d) => {
+            const raw = [...(pv ? pv.values() : [])].map((e) => dayValue(e.daily, d));
+            const shown = raw.map((v) => publish(v)).filter((v) => v != null);
+            const hidden = raw.some((v) => v != null && publish(v) == null);
+            // A day every site may not say is unknown, not a measured zero.
+            if (!shown.length) return { day: d, n: null };
+            const sum = shown.reduce((a, v) => a + v, 0);
+            return { day: d, n: hidden && sum === 0 ? null : publish(sum) };
+        });
         // The totals are the rows: the sum of what the page shows. A site that may not say its count is not in the
         // total either - otherwise the difference between the two would say the count the rule hides.
-        const pvTotal = publish(sites.reduce((a, s) => a + (s.pageviews || 0), 0));
-        const pvPrev = publish(sites.reduce((a, s) => a + (s.pageviews_prev || 0), 0));
+        const shownTotals = sites.map((s) => s.pageviews).filter((v) => v != null);
+        const shownPrevTotals = sites.map((s) => s.pageviews_prev).filter((v) => v != null);
+        const sumTotals = shownTotals.reduce((a, v) => a + v, 0);
+        const sumPrevTotals = shownPrevTotals.reduce((a, v) => a + v, 0);
+        // A total no site may say is unknown, never a measured zero.
+        const pvTotal = shownTotals.length ? (sites.some((s) => s.pageviews == null) && sumTotals === 0 ? null : publish(sumTotals)) : null;
+        const pvPrev = shownPrevTotals.length ? (sites.some((s) => s.pageviews_prev == null) && sumPrevTotals === 0 ? null : publish(sumPrevTotals)) : null;
         const sources = [];
         const from = new Set([...(pv ? pv.values() : [])].map((e) => e.source));
         if (from.has('p1')) sources.push('the P1 rollups');

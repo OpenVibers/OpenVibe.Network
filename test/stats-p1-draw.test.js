@@ -42,6 +42,8 @@ const { SITES } = require('../server/frame/sites');
 
     const stats = createOpenStats({
         db, selfToken: () => null, statusRows: () => [], now: () => NOW,
+        // The deployment has approved publishing the P1 rollups (the public cutover), so the page reads them.
+        p1Public: true,
         // The publication gate: the page publishes every site but one.
         sites: SITES.filter((s) => s.id !== 'wiki'),
         toolsOf: () => ({ tools: [
