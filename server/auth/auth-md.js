@@ -50,7 +50,10 @@ function buildAuthMd(doc) {
         'Talk to the token endpoint as your registered client: a confidential client sends its',
         '`client_secret` (`client_secret_post`); a public client sends none and must use PKCE',
         '(`S256`). Register the client and its exact redirect URIs first (developer docs) — the',
-        'authorization endpoint only redirects to URIs registered for that client, matched exactly.',
+        'authorization endpoint only redirects to URIs registered for that client. Send the',
+        'registered URI exactly as registered: older clients are matched case-insensitively,',
+        'but developer apps must match byte-for-byte, and the token request must repeat the',
+        'same `redirect_uri` the authorization request used.',
         '',
     ];
     return lines.join('\n');
