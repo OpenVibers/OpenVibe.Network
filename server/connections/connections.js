@@ -479,6 +479,16 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         const body = req.body || {};
         if (typeof body !== 'object' || Array.isArray(body)) fail(422, 'connections.invalid_body', 'body must be a JSON object');
         const kr = requireKey(req.app.locals.config); // storage readiness before any upstream call
+        // Inputs are fully validated before credentials are sent upstream:
+        // non-string/oversized usernames, passwords or labels never leave here.
+        const labelValue = body.label;
+        const labelOk = labelValue == null
+            || (typeof labelValue === 'string' && labelValue.trim().length >= 1 && labelValue.trim().length <= 256 && !/[\x00-\x1f\x7f]/.test(labelValue));
+        if (typeof body.user_name !== 'string' || !body.user_name.trim() || body.user_name.trim().length > 256
+            || typeof body.password !== 'string' || !body.password || body.password.length > 1024
+            || !labelOk) {
+            fail(422, 'connections.invalid_body', 'user_name, password and label must be strings within limits');
+        }
         let signed;
         try {
             signed = await robotstreamer.signInWithPassword(

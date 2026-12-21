@@ -57,10 +57,59 @@ const { getDb } = require('../server/db/database');
     const stringId = await adapter.signInWithPassword({ user_name: 'eve-bot', password: 'pw' }, async () => ({ ok: true, status: 200, json: async () => ({ status: 'ok', token: 't', user_id: '777', user_name: 'n' }) }));
     assert.strictEqual(stringId.account_id, '777', 'a canonical numeric-string id is accepted');
 
+    // The 64 KiB cap is enforced while streaming: an oversized chunked reply
+    // is cut off at the cap, not after buffering; the deadline holds through
+    // body reads; an interrupted stream and a refused redirect fail generically.
+    const bigChunks = Array.from({ length: 20 }, () => Buffer.alloc(8192, 'x'));
+    let pulled = 0;
+    const chunkedRes = () => ({ ok: true, status: 200, body: {
+        getReader: () => {
+            let i = 0;
+            return {
+                read: async () => { if (i >= bigChunks.length) return { done: true }; pulled++; return { done: false, value: bigChunks[i++] }; },
+                cancel: async () => { i = bigChunks.length; },
+            };
+        },
+    } });
+    await assert.rejects(adapter.signInWithPassword({ user_name: 'e', password: 'pw' }, async () => chunkedRes()), /RobotStreamer sign-in failed/, 'oversized chunked body refused');
+    assert.ok(pulled <= 9, `streaming stopped at the cap (pulled ${pulled} of 20 chunks)`);
+    const interruptedRes = () => ({ ok: true, status: 200, body: { getReader: () => { let n = 0; return {
+        read: async () => { n++; if (n === 2) throw new Error('socket reset'); return { done: false, value: Buffer.from('{"status"') }; },
+        cancel: async () => {},
+    }; } } });
+    await assert.rejects(adapter.signInWithPassword({ user_name: 'e', password: 'pw' }, async () => interruptedRes()), /RobotStreamer sign-in failed/, 'interrupted reply refused');
+    const slowRes = () => ({ ok: true, status: 200, body: { getReader: () => ({
+        read: async () => { await new Promise((r) => setTimeout(r, 400)); return { done: false, value: Buffer.from('{}') }; },
+        cancel: async () => {},
+    }) } });
+    const slowStart = Date.now();
+    await assert.rejects(adapter.signInWithPassword({ user_name: 'e', password: 'pw' }, async () => slowRes(), { timeoutMs: 120 }), /RobotStreamer sign-in failed/, 'deadline holds through body reads');
+    assert.ok(Date.now() - slowStart < 1500, 'slow body cut near the deadline, not at stream end');
+    await assert.rejects(adapter.signInWithPassword({ user_name: 'e', password: 'pw' }, async () => { throw new TypeError('redirect mode is error'); }), /RobotStreamer sign-in failed/, 'a refused redirect fails generically');
+
+    // Malformed credential inputs are type-checked (never coerced) and never
+    // reach upstream; malformed upstream labels are refused too.
+    let fetchCalls = 0;
+    const countingFetch = async (...a) => { fetchCalls++; return okFetch(...a); };
+    const badInputs = [
+        { user_name: 42, password: 'pw' }, { user_name: 'e', password: 42 },
+        { user_name: {}, password: 'pw' }, { user_name: ['e'], password: 'pw' },
+        { user_name: '   ', password: 'pw' }, { user_name: 'x'.repeat(257), password: 'pw' },
+        { user_name: 'e', password: '' }, { user_name: 'e', password: 'x'.repeat(1025) },
+    ];
+    for (const bad of badInputs) {
+        await assert.rejects(adapter.signInWithPassword(bad, countingFetch), /RobotStreamer sign-in failed/, `malformed credentials refused: ${JSON.stringify(bad).slice(0, 44)}`);
+    }
+    assert.strictEqual(fetchCalls, 0, 'malformed credentials never reach upstream');
+    for (const badLabel of [42, 'x'.repeat(257), 'bad\x01label']) {
+        await assert.rejects(adapter.signInWithPassword({ user_name: 'e', password: 'pw' }, async () => ({ ok: true, status: 200, json: async () => ({ status: 'ok', token: 't', user_id: 7, user_name: badLabel }) })), /RobotStreamer sign-in failed/, 'malformed upstream label refused');
+    }
+
     let upstreamImpl = okFetch;
+    let servedCalls = 0;
     const app = express();
     Object.assign(app.locals, { db, config, privateKey: keys.privateKey, publicKey: keys.publicKey });
-    app.use('/api/v1/connections', connections.router({ requireAuth, robotstreamerFetch: (...a) => upstreamImpl(...a) }));
+    app.use('/api/v1/connections', connections.router({ requireAuth, robotstreamerFetch: (...a) => { servedCalls++; return upstreamImpl(...a); } }));
     const server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -131,6 +180,18 @@ const { getDb } = require('../server/db/database');
             config.secrets.key = savedKey;
         }
 
+        // Malformed label/credentials are refused before any upstream call.
+        const callsBeforeMalformed = servedCalls;
+        const badLabelRes = await call('POST', '/api/v1/connections/robotstreamer/sign-in', {
+            headers: await as(61), body: { user_name: 'eve-bot', password: 'pw', label: 42 },
+        });
+        assert.strictEqual(badLabelRes.status, 422, 'a non-string label is refused');
+        const badCredRes = await call('POST', '/api/v1/connections/robotstreamer/sign-in', {
+            headers: await as(61), body: { user_name: 42, password: 'pw' },
+        });
+        assert.strictEqual(badCredRes.status, 422, 'a non-string username is refused');
+        assert.strictEqual(servedCalls, callsBeforeMalformed, 'malformed sign-in never reaches upstream');
+
         // A sign-in finishing after the account ceased to be active inserts
         // nothing: the owner ceases active WHILE the upstream call is in flight,
         // and the create transaction's locked owner check refuses the write.
@@ -152,6 +213,47 @@ const { getDb } = require('../server/db/database');
         } finally {
             upstreamImpl = okFetch;
         }
+
+        // Real erasure (account-data schedule + erase under the owner lock),
+        // both completion orders against a real sign-in.
+        const accountData = require('../server/identity/account-data');
+        const erasePerson = async (userId) => {
+            const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+            const deletion = await accountData.scheduleDeletion(db, user, { auth_time: Math.floor(Date.now() / 1000) }, user.username);
+            const row = await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(deletion.body.deletion_id);
+            return accountData.erase(db, row, { now: Date.parse(row.delete_after) });
+        };
+        const connCount = async (subject) => Number((await db.prepare('SELECT COUNT(*) AS n FROM connections WHERE subject_id = ?').get(subject)).n);
+
+        // Sign-in completes first, then real erasure removes the credential.
+        const SUBJ_B = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPH';
+        await db.prepare(`INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES (65, 'connb', 'B', 'x', ?, 'user') ON CONFLICT (id) DO NOTHING`).run(SUBJ_B);
+        const signB = await call('POST', '/api/v1/connections/robotstreamer/sign-in', {
+            headers: await as(65), body: { user_name: 'eve-bot', password: 'pw' },
+        });
+        assert.strictEqual(signB.status, 201, 'sign-in before erasure stores the credential');
+        assert.strictEqual(await connCount(SUBJ_B), 1);
+        await erasePerson(65);
+        assert.strictEqual(await connCount(SUBJ_B), 0, 'real erasure after sign-in removes the credential');
+
+        // Real erasure lands while the upstream sign-in is still in flight:
+        // the completing sign-in must insert nothing.
+        const SUBJ_A = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPQ';
+        await db.prepare(`INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES (64, 'conna', 'A', 'x', ?, 'user') ON CONFLICT (id) DO NOTHING`).run(SUBJ_A);
+        let releaseUp = null;
+        let enteredUpstream = false;
+        upstreamImpl = () => new Promise((resolve) => { enteredUpstream = true; releaseUp = () => resolve(okFetch()); });
+        const inflight = call('POST', '/api/v1/connections/robotstreamer/sign-in', {
+            headers: await as(64), body: { user_name: 'eve-bot', password: 'pw' },
+        });
+        for (let i = 0; i < 200 && !enteredUpstream; i++) await new Promise((r) => setTimeout(r, 10));
+        assert.ok(enteredUpstream, 'upstream sign-in is in flight');
+        await erasePerson(64);
+        releaseUp();
+        const signA = await inflight;
+        assert.strictEqual(signA.status, 403, 'a sign-in completing after real erasure is refused');
+        assert.strictEqual(await connCount(SUBJ_A), 0, 'no credential inserted after real erasure');
+        upstreamImpl = okFetch;
     } finally {
         server.close();
     }
