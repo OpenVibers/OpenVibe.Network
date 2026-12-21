@@ -252,6 +252,11 @@ async function createConnection(db, req, kr, subject, body, { maxPerPlatform, ac
     const identity = { subject_id: subject, platform, account_id: accountId };
     const sealed = sealSecret(kr, identity, secret);
     const created = await db.tx(async () => {
+        // Atomic with erasure: lock the owner row the way erasure does, so a write
+        // that finishes after the account was erased finds no active owner and
+        // inserts nothing (a write that lands first is erased with the person).
+        const owner = await db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL AND merged_into IS NULL FOR UPDATE').get(subject);
+        if (!owner) fail(403, 'connections.sign_in', 'sign in with an account to manage connections');
         const existing = await db.prepare('SELECT id FROM connections WHERE subject_id = ? AND platform = ? AND account_id = ?').get(subject, platform, accountId);
         if (existing) fail(409, 'connections.exists', 'this account is already linked for that platform');
         const count = Number((await db.prepare('SELECT COUNT(*) AS n FROM connections WHERE subject_id = ? AND platform = ?').get(subject, platform)).n || 0);
@@ -473,6 +478,7 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         addLimiter(subject);
         const body = req.body || {};
         if (typeof body !== 'object' || Array.isArray(body)) fail(422, 'connections.invalid_body', 'body must be a JSON object');
+        const kr = requireKey(req.app.locals.config); // storage readiness before any upstream call
         let signed;
         try {
             signed = await robotstreamer.signInWithPassword(
@@ -482,7 +488,6 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         } catch {
             fail(502, 'connections.robotstreamer_signin_failed', 'RobotStreamer sign-in failed');
         }
-        const kr = requireKey(req.app.locals.config);
         const connection = await createConnection(db, req, kr, subject, {
             platform: 'robotstreamer',
             account_id: signed.account_id,
