@@ -17,6 +17,18 @@ const EXPLANATION = "Your Actor's browsing on OpenVibe computers goes out throug
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const newSession = () => 'ses_' + Array.from(crypto.randomBytes(26), b => CROCKFORD[b % 32]).join('');
+// Session credentials stay stable across desk refreshes (Link#257 FIX 1): derived
+// deterministically from the configured secret, purpose, session and node, so an
+// unchanged desk refresh returns the same credential and healthy exit tunnels are
+// not closed by rotation. A node/session change rotates; no key configured -> null
+// (the caller mints a random one, the previous behaviour).
+function egressCredential(config, purpose, sessionId, nodeId) {
+    const raw = config?.secrets?.key;
+    if (typeof raw !== 'string' || !raw) return null;
+    const decoded = Buffer.from(raw, 'base64');
+    const key = decoded.length === 32 ? decoded : crypto.createHash('sha256').update(raw).digest();
+    return crypto.createHmac('sha256', key).update(`egress-credential:${purpose}:${sessionId}:${nodeId || ''}`).digest('base64url');
+}
 const fail = (status, code) => Object.assign(new Error(code), { status, code: `egress.${code}` });
 const wrap = fn => async (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -178,7 +190,7 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
                 .get(machine, req.params.desk, now());
             if (!row) throw fail(404, 'desk_unknown');
             const route = await selectRoute(db, row.owner_subject, now());
-            const credential = crypto.randomBytes(32).toString('base64url');
+            const credential = egressCredential(config, 'main', row.session_id, route.device || '') || crypto.randomBytes(32).toString('base64url');
             await db.prepare('UPDATE link_egress_sessions SET credential_hash = ?, node_id = ? WHERE session_id = ? AND ended = false')
                 .run(sha(credential), route.device || null, row.session_id);
             // 12-19: every site rule that goes through a machine other than the desk's main route gets its own session
@@ -189,7 +201,9 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
                 if (r.mode !== 'link') { routes.push(r); continue; }
                 if (route.mode === 'link' && r.device === route.device) { routes.push({ ...r, session_id: row.session_id, credential }); continue; }
                 if (!extra.has(r.device)) {
-                    const sid = newSession(), cred = crypto.randomBytes(32).toString('base64url');
+                    const existingRoute = await db.prepare('SELECT session_id FROM link_egress_route_sessions WHERE parent_session = ? AND node_id = ?').get(row.session_id, r.device);
+                    const sid = existingRoute?.session_id || newSession();
+                    const cred = egressCredential(config, 'route', row.session_id, r.device) || crypto.randomBytes(32).toString('base64url');
                     await db.prepare(`INSERT INTO link_egress_route_sessions(session_id, parent_session, node_id, credential_hash, expires_at)
                         VALUES (?, ?, ?, ?, ?) ON CONFLICT(parent_session, node_id) DO UPDATE SET session_id = EXCLUDED.session_id,
                         credential_hash = EXCLUDED.credential_hash, expires_at = EXCLUDED.expires_at, ended = false`)
@@ -242,4 +256,4 @@ function publicRouter() {
     return r;
 }
 
-module.exports = { cloudMachine, publicRouter, mount, settings, validateSettings, selectRoute, open, EXPLANATION, DEFAULT_BYTES };
+module.exports = { cloudMachine, publicRouter, mount, settings, validateSettings, selectRoute, open, egressCredential, EXPLANATION, DEFAULT_BYTES };

@@ -35,6 +35,21 @@ const egress = require('../server/link/egress');
         VALUES (?,?,'machine','desk-test',?,?,?)`).run(session, owner, own.id, hash, now + 60000);
     const request = { session_id: session, credential, node_id: own.id };
     assert.equal((await egress.open(db, request, now)).node_id, own.id);
+    // Credential stability across desk refreshes (Link#257 FIX 1): an unchanged
+    // session+node derives the same credential every refresh, so healthy exit
+    // tunnels are not closed by rotation; a node or session change rotates.
+    const egrConfig = { secrets: { key: crypto.randomBytes(32).toString('base64') } };
+    const derived1 = egress.egressCredential(egrConfig, 'main', session, own.id);
+    const derived2 = egress.egressCredential(egrConfig, 'main', session, own.id);
+    assert.strictEqual(derived1, derived2, 'unchanged session+node derive the same credential');
+    assert.match(derived1, /^[A-Za-z0-9_-]{43}$/, 'derived credential has the egress token shape');
+    assert.notStrictEqual(egress.egressCredential(egrConfig, 'main', session, foreign.id), derived1, 'a node change rotates the credential');
+    assert.notStrictEqual(egress.egressCredential(egrConfig, 'route', session, own.id), derived1, 'route credentials differ from main credentials');
+    assert.strictEqual(egress.egressCredential({}, 'main', session, own.id), null, 'no key configured: no derivation (caller mints)');
+    const derivedSession = `ses_${ids.ulid()}`;
+    await db.prepare(`INSERT INTO link_egress_sessions(session_id,owner_subject,machine,desk,node_id,credential_hash,expires_at)
+        VALUES (?,?,'machine','desk-derived',?,?,?)`).run(derivedSession, owner, own.id, crypto.createHash('sha256').update(derived1).digest('hex'), now + 60000);
+    assert.equal((await egress.open(db, { session_id: derivedSession, credential: derived1, node_id: own.id }, now)).node_id, own.id, 'a derived credential opens its session, and only its own');
     // 12-13: Link's exit sends its id as link_id (internal/egress/client.go); every session was refused until this read it.
     const { node_id: _n, ...asLinkSends } = request;
     assert.equal((await egress.open(db, { ...asLinkSends, link_id: own.id }, now)).node_id, own.id, 'link_id is the exit, as Link sends it');
