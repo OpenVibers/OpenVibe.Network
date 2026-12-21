@@ -84,7 +84,7 @@ function emailKind(type) {
 }
 function windowOf(q) { const d = parseInt(q, 10); return WINDOWS.includes(d) ? d : 30; }
 
-function createOpenStats({ db, selfToken = () => null, statusRows = () => [], prometheusUrl, liveUrl, release = null, fetchImpl = globalThis.fetch, now = () => Date.now(), toolsOf = toolsCatalog, sites = SITES, p1Public = false }) {
+function createOpenStats({ db, selfToken = () => null, statusRows = () => [], prometheusUrl, liveUrl, release = null, fetchImpl = globalThis.fetch, now = () => Date.now(), toolsOf = toolsCatalog, sites = SITES, p1Public }) {
     const prom = String(prometheusUrl || 'http://127.0.0.1:9090').replace(/\/+$/, '');
     const live = String(liveUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
     const cache = new Map();   // days → { at, promise }
@@ -92,7 +92,9 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     // source answers then. It is read only where the deployment has approved publishing it: the ingest switch may
     // be on for a canary (docs/analytics-p1.md), and a canary's rows are not this page's business.
     const p1Source = createP1Source({ db, now });
-    const p1Approved = !!p1Public;
+    // The deployment's own switch decides (NETWORK_ANALYTICS_P1_PUBLIC): the ingest switch may be on for a
+    // canary, and a canary's rows are not the public page's business. A caller may say so for a test.
+    const p1Approved = p1Public == null ? process.env.NETWORK_ANALYTICS_P1_PUBLIC === '1' : !!p1Public;
     // The publication gate: the sites this page publishes. A site that is not one of them is not counted at all, so
     // its numbers never reach the chart, the headline or the CSV.
     const openSites = sites.filter((s) => s.status === 'open');
