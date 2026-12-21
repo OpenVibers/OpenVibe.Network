@@ -119,23 +119,97 @@ function cleanAccountId(value) {
     if (!v || v.length > 200 || /[\u0000-\u001f]/.test(v)) fail(422, 'connections.invalid_account', 'account_id must be 1-200 printable characters');
     return v;
 }
-/** Reject numeric JSON account ids whose exact source token is fractional/exponential (JSON.parse may round it to an integer). */
+/** Decode raw JSON body bytes with the charset body-parser decodes with (it accepts only utf-* charsets). */
+function decodeRawJsonBody(buf, encoding) {
+    if (!Buffer.isBuffer(buf)) return typeof buf === 'string' ? buf : '';
+    const charset = String(encoding || 'utf-8').trim().toLowerCase() || 'utf-8';
+    try {
+        // body-parser uses iconv-lite, where bare utf-16 picks endianness from the BOM (or zeros), not just LE.
+        if (charset === 'utf-16' || charset === 'utf16') {
+            if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf.subarray(2));
+            if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf.subarray(2));
+            if (buf.length >= 2 && buf[0] === 0 && buf[1] !== 0) return new TextDecoder('utf-16be').decode(buf);
+            return new TextDecoder('utf-16le').decode(buf);
+        }
+        return new TextDecoder(charset).decode(buf);
+    } catch { return buf.toString('utf8'); }
+}
+
+/**
+ * Read the effective top-level account_id token from a raw JSON object (already syntax-checked by the parser).
+ * Nested account_id fields are skipped as part of their enclosing value, escaped keys decode like JSON.parse,
+ * and duplicate top-level keys follow JSON.parse's last-one-wins rule. Returns { number, token } or null when
+ * the top-level object has no account_id; the caller only needs the token for a numeric decoded value.
+ */
+function topLevelAccountIdToken(raw) {
+    const s = String(raw || '');
+    let i = s.charCodeAt(0) === 0xfeff ? 1 : 0;
+    const n = s.length;
+    const ws = () => { while (i < n && (s[i] === ' ' || s[i] === '\t' || s[i] === '\n' || s[i] === '\r')) i++; };
+    const readString = () => {
+        const start = i;
+        i++;
+        while (i < n) {
+            const c = s[i];
+            if (c === '\\') { i += 2; continue; }
+            if (c === '"') { i++; return JSON.parse(s.slice(start, i)); }
+            i++;
+        }
+        throw new Error('unterminated JSON string');
+    };
+    const skipValue = () => {
+        ws();
+        const c = s[i];
+        if (c === '"') { readString(); return; }
+        if (c === '{' || c === '[') {
+            let depth = 0;
+            while (i < n) {
+                const ch = s[i];
+                if (ch === '"') { readString(); continue; }
+                if (ch === '{' || ch === '[') depth++;
+                else if (ch === '}' || ch === ']') { depth--; i++; if (depth === 0) return; continue; }
+                i++;
+            }
+            throw new Error('unterminated JSON value');
+        }
+        while (i < n && !/[\s,\]}]/.test(s[i])) i++;
+    };
+    ws();
+    if (s[i] !== '{') return null;
+    i++;
+    ws();
+    if (s[i] === '}') return null;
+    let effective = null;
+    for (;;) {
+        ws();
+        if (s[i] !== '"') throw new Error('expected JSON key');
+        const key = readString();
+        ws();
+        if (s[i] !== ':') throw new Error('expected JSON colon');
+        i++;
+        ws();
+        const start = i;
+        skipValue();
+        const token = s.slice(start, i);
+        if (key === 'account_id') {
+            effective = { number: /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(token), token };
+        }
+        ws();
+        if (s[i] === ',') { i++; continue; }
+        if (s[i] === '}') break;
+        throw new Error('expected comma or close');
+    }
+    return effective;
+}
+
+/** Reject numeric JSON account ids whose effective top-level source token is fractional/exponential (JSON.parse may round it). */
 function assertExactAccountIdToken(req) {
     const raw = req && req.rawJsonBody;
     if (typeof raw !== 'string' || !raw || !req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return;
     if (typeof req.body.account_id !== 'number') return;
-    let token = null;
-    try {
-        JSON.parse(raw, function (key, value, context) {
-            if (key === 'account_id' && typeof value === 'number' && context && typeof context.source === 'string') token = context.source;
-            return value;
-        });
-    } catch { /* the body parser already validated JSON; fall back to the plain scanner */ }
-    if (token == null) {
-        const m = /"account_id"\s*:\s*(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s*[,}])/.exec(raw);
-        token = m ? m[1] : null;
-    }
-    if (token != null && !/^-?(?:0|[1-9]\d*)$/.test(token)) {
+    let effective = null;
+    try { effective = topLevelAccountIdToken(raw); } catch { effective = null; }
+    if (!effective || !effective.number || !/^-?(?:0|[1-9]\d*)$/.test(effective.token)) {
         fail(422, 'connections.invalid_account', 'account_id must be a string or a plain safe integer');
     }
 }
@@ -333,7 +407,18 @@ async function createConnection(db, req, kr, subject, body, { maxPerPlatform, ac
 /** Replace or clear a connection's credential (and metadata) in place; all rows change with one audit transaction. */
 async function updateConnection(db, req, kr, subject, id, body, { platforms = null, actorVia = null, config = null, site = null, platform = null } = {}) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'connections.invalid_body', 'body must be a JSON object');
-    if (!Object.keys(body).length) fail(422, 'connections.invalid_body', 'body must name at least one field to change');
+    const keys = Object.keys(body);
+    if (!keys.length) fail(422, 'connections.invalid_body', 'body must name at least one field to change');
+    const allowedFields = ['platform', 'account_id', 'label', 'avatar', 'scopes', 'state', 'secret', 'clear_secret', 'clearSecret'];
+    if (req && req.connectionSite) allowedFields.push('subject');
+    for (const key of keys) {
+        if (!allowedFields.includes(key)) fail(422, 'connections.invalid_body', `body has an unsupported field: ${String(key).slice(0, 40)}`);
+    }
+    for (const key of ['clear_secret', 'clearSecret']) {
+        if (Object.prototype.hasOwnProperty.call(body, key) && typeof body[key] !== 'boolean') {
+            fail(422, 'connections.invalid_body', `${key} must be true or false`);
+        }
+    }
     const updated = await db.tx(async () => {
         await activeSubject(db, subject, { lock: true });
         const allowed = site ? await lockLiveGrants(db, subject, site, platform) : (Array.isArray(platforms) ? platforms : null);
@@ -353,32 +438,40 @@ async function updateConnection(db, req, kr, subject, id, body, { platforms = nu
         }
         const set = {};
         const changed = [];
-        if (Object.prototype.hasOwnProperty.call(body, 'label')) { set.label = cleanText(body.label, 'label', 200); changed.push('label'); }
-        if (Object.prototype.hasOwnProperty.call(body, 'avatar')) { set.avatar = cleanText(body.avatar, 'avatar', 500); changed.push('avatar'); }
-        if (Object.prototype.hasOwnProperty.call(body, 'scopes')) { set.scopes = JSON.stringify(cleanScopes(body.scopes)); changed.push('scopes'); }
-        if (Object.prototype.hasOwnProperty.call(body, 'state')) { set.state = cleanState(body.state); changed.push('state'); }
+        if (Object.prototype.hasOwnProperty.call(body, 'label')) {
+            const value = cleanText(body.label, 'label', 200);
+            if (value !== (row.label || null)) { set.label = value; changed.push('label'); }
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'avatar')) {
+            const value = cleanText(body.avatar, 'avatar', 500);
+            if (value !== (row.avatar || null)) { set.avatar = value; changed.push('avatar'); }
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'scopes')) {
+            const value = JSON.stringify(cleanScopes(body.scopes));
+            if (value !== JSON.stringify(parseScopes(row.scopes))) { set.scopes = value; changed.push('scopes'); }
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'state')) {
+            const value = cleanState(body.state);
+            if (value !== (row.state || 'linked')) { set.state = value; changed.push('state'); }
+        }
+        const hadSecret = row.secret_enc != null && row.secret_enc !== '';
         let secretChange = null;
         if (Object.prototype.hasOwnProperty.call(body, 'secret')) {
             if (body.secret === null || body.secret === '') {
-                set.secret_enc = null;
-                secretChange = 'cleared';
+                if (hadSecret) { set.secret_enc = null; secretChange = 'cleared'; }
             } else {
                 if (!kr) fail(503, 'connections.unavailable', 'connections are not configured on this Network (NETWORK_SECRETS_KEY)');
                 set.secret_enc = sealSecret(kr, { subject_id: row.subject_id, platform: row.platform, account_id: row.account_id }, cleanSecret(body.secret));
                 secretChange = 'replaced';
             }
         } else if (body.clear_secret === true || body.clearSecret === true) {
-            set.secret_enc = null;
-            secretChange = 'cleared';
+            if (hadSecret) { set.secret_enc = null; secretChange = 'cleared'; }
         }
         if (secretChange) changed.push('secret');
+        if (!changed.length) fail(422, 'connections.invalid_body', 'body does not change any connection field');
         const cols = Object.keys(set);
-        if (cols.length) {
-            await db.prepare(`UPDATE connections SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ov_now() WHERE id = ?`)
-                .run(...cols.map((c) => set[c]), row.id);
-        } else {
-            await db.prepare('UPDATE connections SET updated_at = ov_now() WHERE id = ?').run(row.id);
-        }
+        await db.prepare(`UPDATE connections SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ov_now() WHERE id = ?`)
+            .run(...cols.map((c) => set[c]), row.id);
         const next = await db.prepare('SELECT id, subject_id, platform, account_id, label, avatar, secret_enc, scopes, state, created_at, updated_at, used_at FROM connections WHERE id = ?').get(row.id);
         await audit(db, req, subject, 'update', {
             connection_id: Number(row.id), platform: row.platform, account_id: row.account_id, changed,
@@ -425,7 +518,7 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
     });
     r.use(express.json({
         limit: '32kb',
-        verify: (req, res, buf) => { req.rawJsonBody = buf.toString('utf8'); },
+        verify: (req, res, buf, encoding) => { req.rawJsonBody = decodeRawJsonBody(buf, encoding); },
     }));
     // A valid Network service token (svc:<site>) carrying the dedicated connections capability authenticates a site;
     // a service token without it is refused, and every other bearer goes through the person's normal session guard.

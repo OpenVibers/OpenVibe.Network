@@ -7,6 +7,7 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const http = require('http');
+const zlib = require('zlib');
 const express = require('express');
 const { serviceAuth, capabilities } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
@@ -19,9 +20,11 @@ const { getDb } = require('../server/db/database');
     const BOB = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPB';
     const CAROL = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPC';
     const DAVE = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPD';
+    const ERIN = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPE';
     await db.prepare(`INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES
         (31, 'connann', 'Ann', 'x', ?, 'user'), (32, 'connbob', 'Bob', 'x', ?, 'user'),
-        (33, 'conncarol', 'Carol', 'x', ?, 'user'), (34, 'conndave', 'Dave', 'x', ?, 'user')`).run(ANN, BOB, CAROL, DAVE);
+        (33, 'conncarol', 'Carol', 'x', ?, 'user'), (34, 'conndave', 'Dave', 'x', ?, 'user'),
+        (35, 'connerin', 'Erin', 'x', ?, 'user')`).run(ANN, BOB, CAROL, DAVE, ERIN);
 
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
     const ISSUER = 'https://openvibe.network';
@@ -41,6 +44,13 @@ const { getDb } = require('../server/db/database');
     const server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
+    // A second app with room for the many add requests in the review block (the main app keeps addLimit=5 to test 429).
+    const reviewApp = express();
+    Object.assign(reviewApp.locals, { db, config, privateKey: keys.privateKey, publicKey: keys.publicKey });
+    reviewApp.use('/api/v1/connections', connections.router({ requireAuth, maxPerPlatform: 50, addLimit: 500, windowMs: 60_000 }));
+    const reviewServer = http.createServer(reviewApp);
+    await new Promise((resolve) => reviewServer.listen(0, '127.0.0.1', resolve));
+    const reviewBase = `http://127.0.0.1:${reviewServer.address().port}`;
 
     const tok = async (id) => signToken(await db.prepare('SELECT * FROM users WHERE id = ?').get(id), keys.privateKey, config);
     const as = async (id) => ({ authorization: `Bearer ${await tok(id)}` });
@@ -328,6 +338,136 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual((await fractional.json()).code, 'connections.invalid_account');
         assert.strictEqual((await call('DELETE', '/api/v1/connections/1.0000000000000001', { headers: carol })).status, 400, 'a fractional path id is refused');
 
+        // Finding 1/2 review: effective top-level account_id is validated from the exact decoded JSON the parser
+        // consumes (strings, safe integers, fractional/exponent forms, nested fields, escaped keys, duplicates,
+        // accepted charsets and compressed bodies), and PATCH/PUT bodies must be supported and actually change a field.
+        const erin = await as(35);
+        const rawCall = async (method, path, { body, headers = {}, token } = {}) => {
+            const auth = token || (await erin).authorization;
+            const r = await fetch(reviewBase + path, { method, headers: { authorization: auth, ...headers }, body });
+            const text = await r.text();
+            return { status: r.status, body: text ? JSON.parse(text) : null };
+        };
+        const reviewCall = async (method, path, { headers = {}, body } = {}) => {
+            const r = await fetch(reviewBase + path, {
+                method,
+                headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
+                body: body !== undefined ? JSON.stringify(body) : undefined,
+            });
+            const text = await r.text();
+            return { status: r.status, headers: r.headers, text, body: text ? JSON.parse(text) : null };
+        };
+        const postJson = async (json, { headers = {}, token } = {}) => await rawCall('POST', '/api/v1/connections', {
+            body: json, headers: { 'content-type': 'application/json', ...headers }, token,
+        });
+        const validAccountPost = async (json, headers = {}) => {
+            const r = await postJson(json, { headers });
+            assert.strictEqual(r.status, 201, `${json.slice(0, 90)}: ${JSON.stringify(r.body)}`);
+            const del = await rawCall('DELETE', `/api/v1/connections/${r.body.connection.id}`);
+            assert.strictEqual(del.status, 200);
+            return r.body.connection;
+        };
+        assert.strictEqual((await validAccountPost(JSON.stringify({ platform: 'custom', account_id: 'plain-string', secret: 's' }))).account_id, 'plain-string', 'string account_id accepted');
+        assert.strictEqual((await validAccountPost(JSON.stringify({ platform: 'custom', account_id: 42, secret: 's' }))).account_id, '42', 'safe integer account_id accepted');
+        assert.strictEqual((await validAccountPost('{"platform":"custom","\\u0061ccount_id":"escaped-key","secret":"s"}')).account_id, 'escaped-key', 'escaped top-level account_id key decoded like JSON.parse');
+        assert.strictEqual((await validAccountPost('{"platform":"custom","nested":{"account_id":1e3,"arr":[{"account_id":1.5}]},"account_id":"nested-ignored","secret":"s"}')).account_id, 'nested-ignored', 'nested account_id fields do not affect the top-level id');
+        assert.strictEqual((await validAccountPost('{"platform":"custom","account_id":1e3,"account_id":"last-key-wins","secret":"s"}')).account_id, 'last-key-wins', 'duplicate account_id keys follow JSON.parse last-one-wins');
+        assert.strictEqual((await validAccountPost(JSON.stringify({ platform: 'custom', account_id: 'acct-\u00e9', secret: 's' }))).account_id, 'acct-\u00e9', 'UTF-8 string escapes accepted');
+        for (const bad of ['1e3', '1E+3', '1.0', '1.5', '1.00000000000000001', '9007199254740992']) {
+            const r = await postJson(`{"platform":"custom","account_id":${bad},"secret":"s"}`);
+            assert.deepStrictEqual([r.status, r.body.code], [422, 'connections.invalid_account'], `numeric account_id token ${bad} is not a plain safe integer`);
+        }
+        const escapedBad = await postJson('{"platform":"custom","account_id":"first-ok","\\u0061ccount_id":1e3,"secret":"s"}');
+        assert.deepStrictEqual([escapedBad.status, escapedBad.body.code], [422, 'connections.invalid_account'], 'escaped duplicate key is the effective account_id');
+        const gzipInvalid = await rawCall('POST', '/api/v1/connections', {
+            headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+            body: zlib.gzipSync(Buffer.from('{"platform":"custom","account_id":1e3,"secret":"s"}')),
+        });
+        assert.deepStrictEqual([gzipInvalid.status, gzipInvalid.body.code], [422, 'connections.invalid_account'], 'gzip-encoded exponent account_id rejected');
+        const gzipValid = await rawCall('POST', '/api/v1/connections', {
+            headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+            body: zlib.gzipSync(Buffer.from('{"platform":"custom","account_id":"gzip-ok","secret":"s"}')),
+        });
+        assert.strictEqual(gzipValid.status, 201, JSON.stringify(gzipValid.body));
+        assert.strictEqual((await rawCall('DELETE', `/api/v1/connections/${gzipValid.body.connection.id}`)).status, 200);
+        const utf16Invalid = await rawCall('POST', '/api/v1/connections', {
+            headers: { 'content-type': 'application/json; charset=utf-16le' },
+            body: Buffer.from('{"platform":"custom","account_id":1e3,"secret":"s"}', 'utf16le'),
+        });
+        assert.deepStrictEqual([utf16Invalid.status, utf16Invalid.body.code], [422, 'connections.invalid_account'], 'UTF-16LE exponent account_id rejected');
+        const utf16Valid = await rawCall('POST', '/api/v1/connections', {
+            headers: { 'content-type': 'application/json; charset=utf-16le' },
+            body: Buffer.from('{"platform":"custom","account_id":"utf16-ok","secret":"s"}', 'utf16le'),
+        });
+        assert.strictEqual(utf16Valid.status, 201, JSON.stringify(utf16Valid.body));
+        assert.strictEqual((await rawCall('DELETE', `/api/v1/connections/${utf16Valid.body.connection.id}`)).status, 200);
+        const utf16beBody = Buffer.from('{"platform":"custom","account_id":1e3,"secret":"s"}', 'utf16le').swap16();
+        const utf16beInvalid = await rawCall('POST', '/api/v1/connections', {
+            headers: { 'content-type': 'application/json; charset=utf-16be' }, body: utf16beBody,
+        });
+        assert.deepStrictEqual([utf16beInvalid.status, utf16beInvalid.body.code], [422, 'connections.invalid_account'], 'UTF-16BE exponent account_id rejected');
+        const utf16BomInvalid = await rawCall('POST', '/api/v1/connections', {
+            headers: { 'content-type': 'application/json; charset=utf-16' },
+            body: Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from('{"platform":"custom","account_id":1e3,"secret":"s"}', 'utf16le').swap16()]),
+        });
+        assert.deepStrictEqual([utf16BomInvalid.status, utf16BomInvalid.body.code], [422, 'connections.invalid_account'], 'bare UTF-16 with a BE BOM rejects exponent account_id');
+        const nestedBad = await postJson('{"platform":"custom","meta":{"account_id":1e3},"account_id":42,"secret":"s"}');
+        assert.strictEqual(nestedBad.status, 201, JSON.stringify(nestedBad.body));
+        assert.strictEqual(nestedBad.body.connection.account_id, '42', 'safe top-level integer accepted despite nested numeric field');
+        assert.strictEqual((await rawCall('DELETE', `/api/v1/connections/${nestedBad.body.connection.id}`)).status, 200);
+
+        // Unsupported and no-effect PATCH/PUT bodies are refused, leave the row/audit untouched, while real edits
+        // (and keyless clears of an existing credential) still work.
+        let erinConn = await reviewCall('POST', '/api/v1/connections', { headers: erin, body: { platform: 'custom', account_id: 'edit-me', label: 'Before', secret: 's' } });
+        assert.strictEqual(erinConn.status, 201, erinConn.text);
+        const erinId = erinConn.body.connection.id;
+        const auditsBefore = Number((await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'connection.update'").get()).n);
+        const erinBefore = await db.prepare('SELECT * FROM connections WHERE id = ?').get(erinId);
+        for (const [method, body, why] of [
+            ['PATCH', { bogus: true }, 'unsupported field'],
+            ['PUT', { metadata: { label: 'x' } }, 'unsupported metadata field'],
+            ['PATCH', { label: 'Before' }, 'same label no effect'],
+            ['PUT', { label: 'Before', platform: 'custom' }, 'same fields no effect'],
+            ['PATCH', { platform: 'custom' }, 'immutable same platform no effect'],
+            ['PUT', { account_id: 'edit-me' }, 'immutable same account no effect'],
+            ['PATCH', { clear_secret: false }, 'clear_secret false no effect'],
+            ['PATCH', { clearSecret: false }, 'clearSecret false no effect'],
+        ]) {
+            const r = await reviewCall(method, `/api/v1/connections/${erinId}`, { headers: erin, body });
+            assert.deepStrictEqual([r.status, r.body.code], [422, 'connections.invalid_body'], `${why}: ${method} ${JSON.stringify(body)}`);
+        }
+        const afterBad = await db.prepare('SELECT * FROM connections WHERE id = ?').get(erinId);
+        assert.strictEqual(afterBad.label, erinBefore.label, 'refused no-effect bodies leave metadata unchanged');
+        assert.strictEqual(afterBad.updated_at, erinBefore.updated_at, 'refused no-effect bodies do not touch updated_at');
+        assert.strictEqual(Number((await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'connection.update'").get()).n), auditsBefore, 'refused bodies record no update audit');
+        const badType = await reviewCall('PATCH', `/api/v1/connections/${erinId}`, { headers: erin, body: { clear_secret: 'yes' } });
+        assert.deepStrictEqual([badType.status, badType.body.code], [422, 'connections.invalid_body'], 'clear_secret must be boolean');
+        const trimLabel = await reviewCall('PATCH', `/api/v1/connections/${erinId}`, { headers: erin, body: { label: '  After  ' } });
+        assert.strictEqual(trimLabel.status, 200, trimLabel.text);
+        assert.strictEqual(trimLabel.body.connection.label, 'After');
+        const auditAfter = await db.prepare("SELECT details FROM audit_log WHERE action = 'connection.update' ORDER BY id DESC LIMIT 1").get();
+        assert.ok(String(auditAfter.details).includes('["label"]'), 'the audit names the changed field');
+        // Clearing an already cleared secret is a no-effect body; clearing an existing one works without the key.
+        const cleared = await reviewCall('PATCH', `/api/v1/connections/${erinId}`, { headers: erin, body: { secret: null } });
+        assert.strictEqual(cleared.status, 200, cleared.text);
+        const clearedAgain = await reviewCall('PUT', `/api/v1/connections/${erinId}`, { headers: erin, body: { secret: null } });
+        assert.deepStrictEqual([clearedAgain.status, clearedAgain.body.code], [422, 'connections.invalid_body'], 'clearing an already cleared secret is no effect');
+        erinConn = await reviewCall('POST', '/api/v1/connections', { headers: erin, body: { platform: 'kick', account_id: 'keyless-clear', secret: 'still-there' } });
+        assert.strictEqual(erinConn.status, 201, erinConn.text);
+        config.secrets.key = '';
+        try {
+            const clearNoKey = await reviewCall('PATCH', `/api/v1/connections/${erinConn.body.connection.id}`, { headers: erin, body: { clear_secret: true } });
+            assert.strictEqual(clearNoKey.status, 200, clearNoKey.text);
+            assert.strictEqual(clearNoKey.body.connection.secret_state, 'cleared', 'clear_secret clears an existing credential without the key');
+            const keylessNoOp = await reviewCall('PATCH', `/api/v1/connections/${erinConn.body.connection.id}`, { headers: erin, body: { clear_secret: true } });
+            assert.deepStrictEqual([keylessNoOp.status, keylessNoOp.body.code], [422, 'connections.invalid_body'], 'a second clear without the key is refused as no effect');
+            const keylessEdit = await reviewCall('PATCH', `/api/v1/connections/${erinConn.body.connection.id}`, { headers: erin, body: { label: 'Keyless edit' } });
+            assert.strictEqual(keylessEdit.status, 200, keylessEdit.text);
+            assert.strictEqual(keylessEdit.body.connection.label, 'Keyless edit', 'keyless metadata edits still work');
+        } finally {
+            config.secrets.key = SECRETS_KEY;
+        }
+
         // Finding 1: a tombstoned subject is refused at the operation even with a live grant row left behind.
         await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'twitch', 'connections.use')").run(DAVE);
         await db.prepare('UPDATE users SET merged_into = 31 WHERE subject_id = ?').run(DAVE);
@@ -336,6 +476,7 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual(inactive.body.code, 'connections.subject_inactive', 'a deleted account cannot be read even with a grant row');
     } finally {
         server.close();
+        reviewServer.close();
     }
     quiet('connections: encrypted stored accounts, per-site grants, soft cap/rate limit, isolation and write-only secrets pass');
 })().catch((err) => { console.error(err.stack || err); process.exit(1); });
