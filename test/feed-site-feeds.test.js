@@ -190,6 +190,129 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     const bulkAgain = await bulkFeeds.run();
     assert.strictEqual(bulkAgain.changed, 0);
     assert.deepStrictEqual(bulkInm, [null, '"bulk1"'], 'only after every bounded batch is handled does the next poll get 304');
+    // Mid-batch failures: the response is applied atomically (all writes in one transaction) and the previous
+    // ETag is invalidated before the first write. A failed response leaves the prior rows intact and forces the
+    // next poll to ask unconditionally, so a source that reverts to its last public state cannot answer 304 and
+    // leave a card missing; an ETag is accepted only after the whole response committed.
+    {
+        const store = require('../server/feed/store');
+        const atomItem = (id, title, at = '2026-12-11T10:00:00.000Z') => ({
+            id, type: 'item', kind: 'update', title, text: title, url: `https://openvibe.atomic/i/${id}`, at,
+        });
+        const atomInm = [];
+        let atomBody = { site: 'atomic', site_name: 'Atomic', items: [atomItem('atom_a', 'Atom A'), atomItem('atom_b', 'Atom B')], withdrawn: [], restored: [] };
+        let atomTag = '"atom0"';
+        const atomFeeds = createSiteFeeds({
+            db, now: () => t, log: null, sites: [{ id: 'atomic', name: 'Atomic', url: 'https://openvibe.atomic' }],
+            fetchImpl: async (url, opts) => {
+                atomInm.push(opts.headers['If-None-Match'] || null);
+                if (opts.headers['If-None-Match'] === atomTag) return new Response(null, { status: 304 });
+                return new Response(JSON.stringify(atomBody), { status: 200, headers: { 'content-type': 'application/json', etag: atomTag } });
+            },
+        });
+        t += 5 * 60 * 1000;
+        await atomFeeds.run();
+        let atomRows = await db.prepare("SELECT source_id, title FROM feed_items WHERE source_service = 'atomic' ORDER BY source_id").all();
+        assert.deepStrictEqual(atomRows.map((x) => x.source_id), ['atom_a', 'atom_b'], 'atomic baseline stored');
+
+        // Second response: withdraw atom_a, restore/update atom_b, insert atom_c; fail when upserting atom_c after
+        // the withdrawal and restore already ran inside the batch. Everything must roll back.
+        atomBody = {
+            site: 'atomic', site_name: 'Atomic', items: [atomItem('atom_c', 'Atom C')],
+            withdrawn: [{ type: 'item', id: 'atom_a' }],
+            restored: [atomItem('atom_b', 'Atom B restored', '2026-12-10T09:00:00.000Z')],
+        };
+        atomTag = '"atom1"';
+        const origUpsert = store.upsertItem;
+        let upserts = 0;
+        store.upsertItem = async (...args) => {
+            upserts++;
+            if (args[1] && args[1].source_id === 'atom_c') throw new Error('mid-batch upsert failure');
+            return await origUpsert(...args);
+        };
+        let atomRun;
+        try {
+            t += 5 * 60 * 1000;
+            atomRun = await atomFeeds.run();
+        } finally { store.upsertItem = origUpsert; }
+        assert.strictEqual(atomRun.changed, 0, 'failed response is not counted as changed');
+        atomRows = await db.prepare("SELECT source_id, title FROM feed_items WHERE source_service = 'atomic' ORDER BY source_id").all();
+        assert.deepStrictEqual(atomRows.map((x) => x.source_id), ['atom_a', 'atom_b'], 'mid-batch failure rolls back the withdrawal and restore in the same response');
+        assert.strictEqual(atomRows[1].title, 'Atom B', 'rolled-back restore keeps the prior card fields');
+        assert.strictEqual(upserts, 1, 'the failing upsert ran after earlier writes in the batch');
+
+        // Retry with the same (unchanged) response: the invalidated validator forces an unconditional 200; all
+        // writes commit before the new ETag is accepted, and only then can a conditional poll answer 304.
+        atomInm.length = 0;
+        t += 5 * 60 * 1000;
+        const atomRetry = await atomFeeds.run();
+        assert.ok(atomInm.every((v) => v === null), 'after a failed response the next poll sends no stale validator');
+        assert.strictEqual(atomRetry.changed, 1, 'unchanged retry reconciles the whole response');
+        atomRows = await db.prepare("SELECT source_id, title, occurred_at FROM feed_items WHERE source_service = 'atomic' ORDER BY source_id").all();
+        assert.deepStrictEqual(atomRows.map((x) => x.source_id), ['atom_b', 'atom_c'], 'unchanged retry applies withdrawal, restore and insert together');
+        assert.strictEqual(atomRows[0].title, 'Atom B restored');
+        assert.strictEqual(new Date(atomRows[0].occurred_at).toISOString(), '2026-12-10T09:00:00.000Z');
+        atomInm.length = 0;
+        t += 5 * 60 * 1000;
+        const atom304 = await atomFeeds.run();
+        assert.deepStrictEqual(atomInm, ['"atom1"'], 'conditional poll sends the accepted ETag only after full reconciliation');
+        assert.strictEqual(atom304.changed, 0, '304 only after the full response committed');
+
+        // Reverted source: start from its last public state, fail a withdrawal batch mid-way, then let the source
+        // return to that same last public state and ETag. Because the old validator was invalidated before writes,
+        // the next poll asks unconditionally (200) and reconciles instead of getting a 304 that skips missing cards.
+        const revItem = (id, title) => ({
+            id, type: 'item', kind: 'update', title, text: title, url: `https://openvibe.revert/i/${id}`, at: '2026-12-11T10:00:00.000Z',
+        });
+        const revInm = [];
+        let revMode = 'initial';
+        const revLastPublic = { site: 'revert', site_name: 'Revert', items: [revItem('rev_a', 'Revert A'), revItem('rev_b', 'Revert B')], withdrawn: [], restored: [] };
+        const revWithdraw = { site: 'revert', site_name: 'Revert', items: [], withdrawn: [{ type: 'item', id: 'rev_a' }, { type: 'item', id: 'rev_b' }], restored: [] };
+        const revFeeds = createSiteFeeds({
+            db, now: () => t, log: null, sites: [{ id: 'revert', name: 'Revert', url: 'https://openvibe.revert' }],
+            fetchImpl: async (url, opts) => {
+                const inm = opts.headers['If-None-Match'] || null;
+                revInm.push({ inm, mode: revMode });
+                if (revMode === 'reverted' && inm === '"rev0"') return new Response(null, { status: 304 });
+                if (revMode === 'initial') return new Response(JSON.stringify(revLastPublic), { status: 200, headers: { 'content-type': 'application/json', etag: '"rev0"' } });
+                if (revMode === 'withdraw') return new Response(JSON.stringify(revWithdraw), { status: 200, headers: { 'content-type': 'application/json', etag: '"rev1"' } });
+                if (revMode === 'reverted') return new Response(JSON.stringify(revLastPublic), { status: 200, headers: { 'content-type': 'application/json', etag: '"rev0"' } });
+                return new Response(null, { status: 304 });
+            },
+        });
+        t += 5 * 60 * 1000;
+        await revFeeds.run();
+        revMode = 'withdraw';
+        const origRemove = store.removeItem;
+        let removes = 0;
+        store.removeItem = async (...args) => {
+            removes++;
+            if (removes === 2) throw new Error('mid-batch withdrawal failure');
+            return await origRemove(...args);
+        };
+        try {
+            t += 5 * 60 * 1000;
+            const failed = await revFeeds.run();
+            assert.strictEqual(failed.changed, 0, 'mid-batch withdrawal failure does not commit');
+        } finally { store.removeItem = origRemove; }
+        let revRows = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'revert' ORDER BY source_id").all();
+        assert.deepStrictEqual(revRows.map((x) => x.source_id), ['rev_a', 'rev_b'], 'partial withdrawal rolls back entirely');
+
+        revMode = 'reverted';
+        revInm.length = 0;
+        t += 5 * 60 * 1000;
+        const revRetry = await revFeeds.run();
+        assert.deepStrictEqual(revInm, [{ inm: null, mode: 'reverted' }], 'reverted source is asked unconditionally, not with its stale ETag');
+        assert.strictEqual(revRetry.changed, 1, 'reverted retry flushes back to its last public state');
+        revRows = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'revert' ORDER BY source_id").all();
+        assert.deepStrictEqual(revRows.map((x) => x.source_id), ['rev_a', 'rev_b'], 'both public cards are present after reverted reconciliation');
+        revInm.length = 0;
+        t += 5 * 60 * 1000;
+        await revFeeds.run();
+        assert.deepStrictEqual(revInm, [{ inm: '"rev0"', mode: 'reverted' }], 'the reverted ETag is accepted only after reconciliation');
+        revRows = await db.prepare("SELECT COUNT(*)::int AS n FROM feed_items WHERE source_service = 'revert'").get();
+        assert.strictEqual(Number(revRows.n), 2, '304 after reverted reconciliation keeps both cards');
+    }
     console.log('feed-site-feeds: every site is read one way, and only what is its own and public is taken');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

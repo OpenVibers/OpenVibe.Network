@@ -77,7 +77,11 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}) },
             });
         } catch { return { failed: true }; }
-        if (r.status === 304) return { unchanged: true };
+        // A 304 is only meaningful when this reader actually sent the validator. Once a 200 response starts
+        // applying, the old validator is invalidated BEFORE any write: if a write fails partway, the next poll
+        // must ask unconditionally (200) instead of letting a source that reverted to its last public state
+        // answer 304 and skip reconciliation of the rows this response was supposed to restore.
+        if (r.status === 304) return st.etag ? { unchanged: true } : { failed: true };
         if (r.status === 404) { state.set(site.id, { missingUntil: now() + MISSING_WAIT_MS }); return { missing: true }; }
         if (!r.ok) return { failed: true };
         let d;
@@ -85,58 +89,69 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         if (!d || d.site !== site.id || !Array.isArray(d.items)) return { failed: true };
         const siteName = String(d.site_name || site.name || site.id).slice(0, 40);
         const explicit = Array.isArray(d.withdrawn);
-        let removed = 0;
-        let created = 0;
         const withdrawnKeys = new Set();
-        // Explicit withdrawals run first, in bounded batches, until every entry is handled. Only after the whole list
-        // is done is the response's ETag accepted (so a large withdrawal set can never be skipped behind a 304).
-        // A key named here never gets ingested below: withdrawal wins over items and restored.
         if (explicit) {
-            for (let i = 0; i < d.withdrawn.length; i += WITHDRAW_BATCH) {
-                for (const w of d.withdrawn.slice(i, i + WITHDRAW_BATCH)) {
-                    if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
-                    const type = String(w.type);
-                    const id = String(w.id);
-                    withdrawnKeys.add(`${type}:${id}`);
-                    removed += await store.removeItem(db, site.id, type, id);
+            for (const w of d.withdrawn) {
+                if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
+                withdrawnKeys.add(`${String(w.type)}:${String(w.id)}`);
+            }
+        }
+        state.set(site.id, { etag: null });
+        // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
+        // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
+        const applied = await db.tx(async () => {
+            let removed = 0;
+            let created = 0;
+            // Explicit withdrawals run first, in bounded batches, until every entry is handled. A key named here
+            // never gets ingested below: withdrawal wins over items and restored.
+            if (explicit) {
+                for (let i = 0; i < d.withdrawn.length; i += WITHDRAW_BATCH) {
+                    for (const w of d.withdrawn.slice(i, i + WITHDRAW_BATCH)) {
+                        if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
+                        const type = String(w.type);
+                        const id = String(w.id);
+                        removed += await store.removeItem(db, site.id, type, id);
+                    }
                 }
             }
-        }
-        for (const it of d.items.slice(0, 100)) {
-            const row = feedRow(site, base, siteName, it);
-            if (!row) continue;
-            if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
-            const res = await store.upsertItem(db, row);
-            if (res && res.created) created++;
-        }
-        // Republished rows outside the page window arrive as full items in `restored`; keep their original
-        // timestamp (touch ensures an existing row is moved to the source's original publication time too).
-        if (Array.isArray(d.restored)) {
-            for (let i = 0; i < d.restored.length; i += WITHDRAW_BATCH) {
-                for (const it of d.restored.slice(i, i + WITHDRAW_BATCH)) {
-                    const row = feedRow(site, base, siteName, it);
-                    if (!row) continue;
-                    if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
-                    const res = await store.upsertItem(db, { ...row, touch: true });
-                    if (res && res.created) created++;
+            for (const it of d.items.slice(0, 100)) {
+                const row = feedRow(site, base, siteName, it);
+                if (!row) continue;
+                if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
+                const res = await store.upsertItem(db, row);
+                if (res && res.created) created++;
+            }
+            // Republished rows outside the page window arrive as full items in `restored`; keep their original
+            // timestamp (touch ensures an existing row is moved to the source's original publication time too).
+            if (Array.isArray(d.restored)) {
+                for (let i = 0; i < d.restored.length; i += WITHDRAW_BATCH) {
+                    for (const it of d.restored.slice(i, i + WITHDRAW_BATCH)) {
+                        const row = feedRow(site, base, siteName, it);
+                        if (!row) continue;
+                        if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
+                        const res = await store.upsertItem(db, { ...row, touch: true });
+                        if (res && res.created) created++;
+                    }
                 }
             }
-        }
-        // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first list had 43
-        // releases, its next one twelve): per type, only rows newer than the list's oldest item; older ones are history.
-        // A source with explicit withdrawals owns its removals, so the cutoff never touches its still-public history.
-        if (!explicit) {
-            const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
-            const byType = new Map();
-            for (const it of taken) {
-                const e = byType.get(it.type) || { ids: [], oldest: Infinity };
-                e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
-                byType.set(it.type, e);
+            // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first
+            // list had 43 releases, its next one twelve): per type, only rows newer than the list's oldest item; older
+            // ones are history. A source with explicit withdrawals owns its removals, so the cutoff never touches its
+            // still-public history.
+            if (!explicit) {
+                const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
+                const byType = new Map();
+                for (const it of taken) {
+                    const e = byType.get(it.type) || { ids: [], oldest: Infinity };
+                    e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
+                    byType.set(it.type, e);
+                }
+                for (const [type, e] of byType) removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString() });
             }
-            for (const [type, e] of byType) removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString() });
-        }
+            return { created, removed };
+        });
         state.set(site.id, { etag: r.headers.get('etag') || null });
-        return { changed: true, created, removed };
+        return { changed: true, created: applied.created, removed: applied.removed };
     }
 
     async function run() {
