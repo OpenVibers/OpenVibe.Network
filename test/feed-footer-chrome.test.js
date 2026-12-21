@@ -22,9 +22,9 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('feed-
         await p.goto(t.base + '/', { maxMs: 20000 });
         await p.evaluate(`new Promise((resolve)=>{let n=0;const t=setInterval(()=>{if(document.querySelector('#ov-footer a[href="/llms.txt"]')||++n>100){clearInterval(t);resolve()}},50)})`);
         const links = await p.evaluate(`Array.from(document.querySelectorAll('#ov-footer a')).map(a=>a.getAttribute('href'))`);
-        assert.ok(links.includes('/docs'), 'footer has docs');
+        assert.ok(links.includes('https://openvibe.services/docs'), 'footer links to the Services developer docs');
         assert.ok(links.includes('/llms.txt'), 'footer has llms.txt');
-        console.log('feed-footer-chrome: 302 keeps query; real footer has /docs and /llms.txt');
+        console.log('feed-footer-chrome: 302 keeps query; real footer has Services developer docs and /llms.txt');
     } catch (e) { primary = e; }
     // Teardown: settle the launch, close the browser if one started, stop the server, and only
     // then remove the profile dir -- every step attempted, none hidden. A cleanup failure is
