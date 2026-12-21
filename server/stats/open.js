@@ -132,7 +132,9 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 total: now ? sumValues(daily) : null,
                 prev: before ? sumValues(prevDaily) : null,
                 daily, prevDaily,
-                source: p && p.daily.size ? 'p1' : 'beacon',
+                // The source that answered, in either window: a site the new source counted only before is
+                // still counted by the new source.
+                source: p && (p.daily.size || p.prevDaily.size) ? 'p1' : 'beacon',
             });
         }
         return bySite.size ? bySite : null;
