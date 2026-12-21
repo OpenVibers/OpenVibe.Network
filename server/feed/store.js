@@ -66,10 +66,13 @@ async function upsertItem(db, it) {
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
         const had = await find.get(...key);
+        const incomingOrigin = it.origin || 'user';
+        // A later read that only knows a system/default author never downgrades an existing user/ai attribution.
+        const origin = had && incomingOrigin === 'system' && had.origin && had.origin !== 'system' ? had.origin : incomingOrigin;
         const values = [
             String(it.kind), String(it.title || '').slice(0, 300), it.text == null ? null : String(it.text).slice(0, 300),
             String(it.url), String(it.site || it.source_service).slice(0, 40), String(it.site_name || it.site || it.source_service).slice(0, 40),
-            it.actor_subject || null, it.actor_name ? String(it.actor_name).slice(0, 80) : null, it.origin || 'user',
+            it.actor_subject || null, it.actor_name ? String(it.actor_name).slice(0, 80) : null, origin,
             it.visibility === 'followers' ? 'followers' : 'public',
             it.picture_url || null, it.preview_url || null,
             Number.isFinite(Number(it.media_ratio)) && Number(it.media_ratio) > 0 ? Number(it.media_ratio) : null,
@@ -99,7 +102,7 @@ async function upsertItem(db, it) {
             const moving = it.touch === true;
             await db.prepare(`UPDATE feed_items SET kind = ?, title = ?, text = ?, url = ?, site = ?, site_name = ?,
                     actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?), origin = ?, visibility = ?,
-                    picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = ?,
+                    picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = COALESCE(?, starts_at),
                     price_amount = COALESCE(?, price_amount), price_currency = COALESCE(?, price_currency),
                     was_price = COALESCE(?, was_price), store_name = COALESCE(?, store_name),
                     occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, updated_at = now()
