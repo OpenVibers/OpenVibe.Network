@@ -421,10 +421,16 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             const total = publish(rawTotal);
             const prev = publish(rawPrev);
             const opens24 = e ? publish(dayValue(e.daily, today)) : null;
+            // The seven days are the window now, and the seven before them the window before it, when the page shows
+            // seven days. They answer the same way the window above answers: the old source answers a window the
+            // sources do not count, and a window they count but hide entirely is unknown - never the old source's
+            // number standing beside the new source's days.
             const opens7Raw = e ? sumDays(e.daily, sevenFrom, today) : null;
-            const opens7 = opens7Raw != null ? opens7Raw : (liveNow != null && days === 7 ? publish(liveNow) : null);
+            const opens7 = opens7Raw != null ? opens7Raw
+                : (!e || !e.coveredNow) && liveNow != null && days === 7 ? publish(liveNow) : null;
             const opensPrev7Raw = e ? sumDays(e.prevDaily, prevFrom, prevSevenTo) : null;
-            const opensPrev7 = opensPrev7Raw != null ? opensPrev7Raw : (liveBefore != null && days === 7 ? publish(liveBefore) : null);
+            const opensPrev7 = opensPrev7Raw != null ? opensPrev7Raw
+                : (!e || !e.coveredBefore) && liveBefore != null && days === 7 ? publish(liveBefore) : null;
             const use = useOfSite(s);
             const t = tr && tr.byJob.get(s.service);
             return {

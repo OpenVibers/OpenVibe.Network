@@ -75,6 +75,11 @@ const { SITES } = require('../server/frame/sites');
     assert.strictEqual(site(approved, 'live').pageviews, null, "an all-hidden window is unknown, not Live's own analytics");
     assert.strictEqual(point(site(approved, 'live'), day(0)).n, null, 'and the days stay on the source that counted them');
     assert.strictEqual(site(approved, 'live').pageviews_prev, 700, "Live's own analytics keeps the window before");
+    // The seven days answer the same way: the sources count them, so the old source's number does not stand in for a
+    // window the new source hides entirely - and the seven days before them, which no source counts, are Live's own.
+    assert.strictEqual(site(approved, 'live').opens_7d, undefined, "the seven days the sources count are not Live's own number");
+    assert.strictEqual(site(approved, 'live').opens_prev_7d, 700, "the seven days before them are Live's own");
+    assert.strictEqual(site(approved, 'live').growth_7d_pct, null, 'the growth of an unknown week is unknown, never a number');
     // A row from the future is not the history of the window before.
     assert.strictEqual(site(approved, 'rent').pageviews_prev, null, "tomorrow's row is not the window before");
 
