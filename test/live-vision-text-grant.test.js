@@ -3,11 +3,11 @@
  * Live's ephemeral on-screen OCR reader (OpenVibe.Live #1650, server/ai/viewers/ocr-ephemeral.js) requests a service
  * token as client id live (svc:live) with audience openvibe.vision and explicit scope vision.text.read. The grant is
  * explicit-scope-only: a token requested without a scope keeps minting only vision.image.review, never this private
- * OCR capability. Vision #377's TLS receiver checks svc:live plus that narrow capability; Vision #378's companion
+ * OCR capability. Hosted agents cannot receive it. Vision #377's TLS receiver checks svc:live plus that narrow capability; Vision #378's companion
  * route-scoped enforcement refuses svc:live on ordinary POST /api/v1/ocr and MCP vision.read_text (403 / tool error
  * before image load, OCR, AI, store or event), limits the grant to the non-retaining socket, and must deploy BEFORE
  * Network grants socket access. An image-review grant is not enough and no wildcard or substitution is allowed. The
- * grant is static because pinned openvibe-contracts 0.483.0 defines vision.text.read.
+ * pinned Contracts catalog defines vision.text.read.
  *
  *   node --import ./test/helpers/pg-preload.mjs test/live-vision-text-grant.test.js
  */
@@ -49,7 +49,7 @@ const crypto = require('crypto');
         'the seeded grant belongs to Live for openvibe.vision alone');
     const liveRows = await grantsFor(db, 'live', 'openvibe.vision');
     assert.deepStrictEqual(liveRows.map((g) => g.capability), ['vision.image.review', 'vision.text.read'],
-        'both grant rows stay visible to grantsFor and the admin/ceiling checks');
+        'both grant rows stay visible to direct service issuance and the admin inventory');
 
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048,
         publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
@@ -79,6 +79,8 @@ const crypto = require('crypto');
         'omitting scope keeps the existing image-review default and never adds the private OCR capability');
     const fullClaims = verify(full.body.access_token);
     assert.deepStrictEqual(fullClaims.cap, ['vision.image.review'], 'the default Live Vision token carries no vision.text.read');
+    const empty = await mint('live', 'openvibe.vision', '');
+    assert.deepStrictEqual([empty.status, empty.body.scope], [200, 'vision.image.review']);
     assert.deepStrictEqual(EXPLICIT_SCOPE_ONLY_GRANTS, [['live', 'vision.text.read', 'openvibe.vision']],
         'only Live\'s private OCR capability is explicit-scope-only');
     assert.strictEqual(isExplicitScopeOnly('live', 'openvibe.vision', 'vision.text.read'), true);
@@ -116,8 +118,10 @@ const crypto = require('crypto');
         assert.strictEqual(defaulted.body.scope, 'vision.image.review', `${clientId}'s unscoped Vision token keeps only image review`);
     }
 
-    // A service-hosted agent under Live follows the same explicit-scope-only rule: an unscoped agent token leaves out
-    // vision.text.read; naming it in scope mints it when the agent holds the delegated grant.
+    // The delegated grant ceiling must exclude private OCR, even though Live itself
+    // holds it. Assert that policy before exercising real grant and issuer denials.
+    const agents = require('../server/developer/agents');
+    const confirmations = require('../server/developer/confirmations');
     const ownerSubject = `usr_${'0'.repeat(25)}1`;
     const projectId = `prj_${'0'.repeat(25)}2`;
     const agentId = `agt_${'0'.repeat(25)}3`;
@@ -130,18 +134,41 @@ const crypto = require('crypto');
         .run(projectId, ownerSubject, now, ownerSubject);
     await db.prepare("INSERT INTO dev_agents (id, project_id, owner_subject, host_kind, host_service, environment, name, created_by) VALUES (?, ?, ?, 'service', 'live', 'production', 'Live OCR agent', ?)")
         .run(agentId, projectId, ownerSubject, ownerSubject);
-    for (const capability of ['vision.image.review', 'vision.text.read']) {
-        await db.prepare("INSERT INTO dev_agent_grants (agent_id, capability, audience, mode, status, granted_at, granted_by, updated_at) VALUES (?, ?, 'openvibe.vision', 'auto', 'active', ?, ?, ?)")
-            .run(agentId, capability, now, ownerSubject, now);
-    }
-    const agentDefault = await mint('live', 'openvibe.vision', undefined, { agent: agentId });
-    assert.strictEqual(agentDefault.status, 200, JSON.stringify(agentDefault.body));
-    assert.strictEqual(agentDefault.body.scope, 'vision.image.review', 'an unscoped Live agent token does not inherit vision.text.read');
-    assert.deepStrictEqual(verify(agentDefault.body.access_token).cap, ['vision.image.review']);
-    const agentExplicit = await mint('live', 'openvibe.vision', 'vision.text.read', { agent: agentId });
-    assert.strictEqual(agentExplicit.status, 200, JSON.stringify(agentExplicit.body));
-    assert.strictEqual(agentExplicit.body.scope, 'vision.text.read', 'an agent token mints vision.text.read only when named in scope');
-    assert.deepStrictEqual(verify(agentExplicit.body.access_token).cap, ['vision.text.read']);
+    const agent = await db.prepare('SELECT * FROM dev_agents WHERE id = ?').get(agentId);
+    const agentCeiling = await agents.ceiling(db, agent, 'openvibe.vision');
+    assert.deepStrictEqual([...agentCeiling], ['vision.image.review'], 'Live’s hosted-agent ceiling excludes direct-only private OCR');
+    const owner = { subject: ownerSubject, label: `user:${ownerSubject}` };
+    const setGrant = (capability, mode) => agents.putGrant(db, owner, projectId, agentId, capability, { mode }, {});
+    await assert.rejects(setGrant('vision.text.read', 'confirm'), (err) => err.status === 403 && err.code === 'grant.beyond_host');
+    assert.ok(!await db.prepare('SELECT 1 FROM dev_agent_grants WHERE agent_id = ? AND capability = ?').get(agentId, 'vision.text.read'),
+        'a refused request does not leave a delegated grant row');
+    assert.strictEqual((await setGrant('vision.image.review', 'auto')).within_host, true, 'ordinary image review remains delegable');
 
-    console.log('live vision text grant: svc:live mints the narrow vision.text.read scope only when explicitly requested on openvibe.vision');
+    // A record already present before the policy change is not an authority to mint,
+    // confirm, or advertise the direct-only grant to the owning service.
+    await db.prepare("INSERT INTO dev_agent_grants (agent_id, capability, audience, mode, status, granted_at, granted_by, updated_at) VALUES (?, 'vision.text.read', 'openvibe.vision', 'confirm', 'active', ?, ?, ?)")
+        .run(agentId, now, ownerSubject, now);
+    await assert.rejects(confirmations.create(db, {
+        agentId, capability: 'vision.text.read', audience: 'openvibe.vision',
+        summary: 'synthetic policy denial', requestDigest: '0'.repeat(64),
+    }), (err) => err.status === 403 && err.code === 'grant.not_delegated');
+    await assert.rejects(agents.setBudget(db, owner, projectId, agentId, 'vision.text.read', { limit: 1, window: 'day' }, {}),
+        (err) => err.status === 404 && err.code === 'grant.not_found');
+    const listed = await agents.internalAgentView(db, agentId, 'openvibe.vision');
+    assert.deepStrictEqual(listed.grants.map((g) => g.capability), ['vision.image.review']);
+    for (const staleMode of ['confirm', 'auto']) {
+        await db.prepare('UPDATE dev_agent_grants SET mode = ? WHERE agent_id = ? AND capability = ?').run(staleMode, agentId, 'vision.text.read');
+        for (const scope of [undefined, '', 'vision.image.review']) {
+            const ordinary = await mint('live', 'openvibe.vision', scope, { agent: agentId });
+            assert.deepStrictEqual([ordinary.status, ordinary.body.scope], [200, 'vision.image.review']);
+            assert.deepStrictEqual(verify(ordinary.body.access_token).cap, ['vision.image.review']);
+        }
+        for (const scope of ['vision.text.read', 'vision.image.review vision.text.read']) {
+            const denied = await mint('live', 'openvibe.vision', scope, { agent: agentId });
+            assert.deepStrictEqual([denied.status, denied.body.error], [400, 'invalid_scope']);
+            assert.strictEqual(Object.hasOwn(denied.body, 'access_token'), false);
+        }
+    }
+
+    console.log('live vision text grant: direct explicit OCR works; delegated grants, reuse and minting deny it; image review remains');
 })().catch((err) => { console.error(err); process.exit(1); });

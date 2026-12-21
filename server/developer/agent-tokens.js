@@ -20,8 +20,8 @@
  *   400 invalid_target        a sandbox agent asking for an audience that does not accept sandbox tokens
  *   400 invalid_scope         a scope the agent does not hold now (no grant, revoked or expired, outside the host's
  *                             ceiling, budget 0), or nothing at all for the audience. An omitted scope mints the
- *                             held auto/confirm grants except those its service host holds explicit-scope-only
- *                             (e.g. Live's vision.text.read), which must be named in `scope`.
+ *                             held auto/confirm grants except any explicit-scope-only grants. A direct-service-only
+ *                             capability such as Live's private OCR is never in the delegation ceiling.
  * Every issuance and refusal writes a dev_audit row (agent.token_issued / agent.token_refused: audience, cap,
  * cap_confirm, jti, expiry, or the error and the internal reason); never a secret or the token.
  */

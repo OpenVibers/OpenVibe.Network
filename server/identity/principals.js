@@ -175,8 +175,8 @@ const DEFAULT_GRANTS = [
     // Live #1650 / Vision #377 (12-20): Live's unwired on-screen OCR reader (server/ai/viewers/ocr-ephemeral.js) asks
     // Network for a service token with audience openvibe.vision and explicit scope vision.text.read, and Vision's TLS
     // ephemeral OCR receiver checks svc:live plus this narrow capability. The grant is explicit-scope-only
-    // (EXPLICIT_SCOPE_ONLY_GRANTS below), so a token requested without a scope keeps minting only
-    // vision.image.review and never this private OCR capability. Vision #378 blocks svc:live on ordinary
+    // and never delegated to an agent (developer/agents.js). A direct token requested without a scope
+    // keeps minting only vision.image.review, never this private OCR capability. Vision #378 blocks svc:live on ordinary
     // POST /api/v1/ocr and MCP vision.read_text (403 / tool error before image load, OCR, AI, store or event) and
     // limits this grant to the non-retaining socket; Vision #378 must deploy BEFORE Network grants socket access.
     // It is distinct from vision.image.review: never substitute that grant or a wildcard, and the reader stays off
@@ -1140,9 +1140,9 @@ const DEFAULT_GRANTS = [
 // Grants obtainable only when the token request explicitly names the capability in `scope`. Omitting `scope` mints
 // the audience's ordinary default grants and never these; naming one in `scope` mints it when its row is active and
 // unexpired. Rows stay in DEFAULT_GRANTS and principal_grants so the schema, admin audit trail and grantsFor stay
-// unchanged; only token selection filters them out of unscoped defaults (service tokens in issueToken and
-// service-hosted agent tokens in server/developer/agent-tokens.js). Live's private OCR socket capability (Live #1650 /
-// Vision #377) is explicit-scope-only: Vision #378 blocks svc:live on ordinary REST/MCP OCR and limits the grant to
+// unchanged; direct token selection in issueToken filters them out of unscoped defaults.
+// Live's private OCR socket capability (Live #1650 / Vision #377) is direct-service-only in the
+// agent delegation ceiling. Vision #378 blocks svc:live on ordinary REST/MCP OCR and limits the grant to
 // the non-retaining socket, and it must deploy BEFORE Network grants socket access.
 const EXPLICIT_SCOPE_ONLY_GRANTS = [
     ['live', 'vision.text.read', 'openvibe.vision'],
