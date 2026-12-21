@@ -173,6 +173,13 @@ async function networkPart(db, userId) {
     const byUser = async (name, table, opts) => { const r = await rowsOf(db, table, 'user_id = ?', [u.id], opts); add(name, r.rows, r.truncated); };
     await byUser('sign_in_providers.json', 'linked_accounts');
     await byUser('sessions.json', 'user_sessions');
+    if (u.subject_id) {
+        // Linked streaming/outside accounts (plan-restream B1): metadata only, never the encrypted credential.
+        const connections = await rowsOf(db, 'connections', 'subject_id = ?', [u.subject_id], { omit: ['secret_enc'] });
+        add('connections.json', connections.rows, connections.truncated);
+        const grants = await rowsOf(db, 'connection_grants', 'subject_id = ?', [u.subject_id]);
+        add('connection_grants.json', grants.rows, grants.truncated);
+    }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
     }
@@ -450,6 +457,10 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
         await del('analytics_p1_events', `account IN ${inS}`, subjects);
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
         await del('person_presence', `subject_id IN ${inS}`, subjects, 'presence');
+        // Linked accounts and their per-site grants (plan-restream B1): credentials are gone with the person and
+        // every folded account, never left active for a tombstoned subject.
+        await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
+        await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
