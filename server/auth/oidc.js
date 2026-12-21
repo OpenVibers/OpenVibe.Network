@@ -12,6 +12,7 @@
 // a string, the same value access tokens carry; `subject_id` is its canonical usr_ id (ADR-001).
 // ═══════════════════════════════════════════════════════════════
 const jwt = require('jsonwebtoken');
+const { buildAuthMd } = require('./auth-md');
 
 const KID = 'ov-network-1';           // the kid /api/.well-known/jwks publishes for the RS256 key
 const ID_TOKEN_TTL_S = 3600;
@@ -54,9 +55,24 @@ function sendMetadata(req, res) {
     res.json(metadata(req.app.locals.config));
 }
 
+function sendAuthMd(req, res) {
+    res.set('Cache-Control', 'public, max-age=3600');
+    res.type('text/markdown; charset=utf-8').send(buildAuthMd(metadata(req.app.locals.config)));
+}
+
 /** Mount the root discovery documents on the app (before the 404 handler). */
 function mount(app) {
     app.get(['/.well-known/openid-configuration', '/.well-known/oauth-authorization-server'], sendMetadata);
+    app.get('/auth.md', sendAuthMd);
+}
+
+/**
+ * Register only /auth.md. index.js calls this before the agent-layer Markdown middleware,
+ * which otherwise intercepts /auth.md as a page twin and 404s it (review round on #1556);
+ * mount() above still registers the same route for any other mounter — first handler wins.
+ */
+function mountAuthMd(app) {
+    app.get('/auth.md', sendAuthMd);
 }
 
 const wantsOpenid = (scope) => String(scope || '').split(/\s+/).includes('openid');
@@ -114,4 +130,4 @@ async function userinfo(req, res) {
     res.json({ sub: String(user.id), ...claims });
 }
 
-module.exports = { metadata, mount, sendMetadata, idToken, userinfo, wantsOpenid, cleanNonce, noreplyEmail, KID, ID_TOKEN_TTL_S };
+module.exports = { metadata, mount, mountAuthMd, sendMetadata, idToken, userinfo, wantsOpenid, cleanNonce, noreplyEmail, KID, ID_TOKEN_TTL_S };
