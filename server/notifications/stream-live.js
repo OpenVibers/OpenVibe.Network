@@ -102,7 +102,7 @@ async function verifyPublicContinuity({ liveUrl, fetchImpl = globalThis.fetch, u
     ];
     for (const path of paths) {
         try {
-            const res = await fetchImpl(`${base}${path}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+            const res = await fetchImpl(`${base}${path}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
             if (!res || !res.ok) continue;
             const data = await res.json().catch(() => null);
             const row = rowsOf(data).find((s) => s && Number(s.id) === newId);
