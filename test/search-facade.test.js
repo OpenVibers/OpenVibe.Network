@@ -95,7 +95,7 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
         assert.match(first.headers.get('vary'), /Cookie/);
         const text = await first.text();
         assert.match(text, /^# Search results for: "solstice"/);
-        assert.match(text, /## https:\/\/openvibe\.blog\/p\/solstice\.md \(score: 0\.91\)/);
+        assert.match(text, /## https:\/\/openvibe\.blog\/p\/solstice \(score: 0\.91\)/);
         assert.match(text, /A public passage about solstice\./);
         let target = new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`);
         assert.equal(target.pathname, '/api/v1/query');
@@ -182,7 +182,7 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
         const mixed = await fetch(`${base}/.well-known/search?q=things&scopes=network,web`);
         const mixedText = await mixed.text();
         assert.ok(mixedText.includes('## https://example.com/page\n'), 'an external URL keeps its canonical address');
-        assert.ok(mixedText.includes('## https://openvibe.wiki/p/x.md (score: 0.50)'), 'a known OpenVibe twin keeps its .md address and real score');
+        assert.ok(mixedText.includes('## https://openvibe.wiki/p/x (score: 0.50)'), 'without a twin receipt, the canonical URL keeps its real score');
         assert.ok(mixedText.includes('## https://openvibe.pics/i/cat\n'), 'a Pics picture has no twin and keeps its canonical URL');
         assert.ok(!mixedText.includes('score: 0.00'), 'missing scores are not fabricated as 0.00');
         searchAnswer = {
@@ -340,9 +340,9 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
             const signedNetMd = searchMarkdown('q', [{ title: 'Authorized network', url: 'https://openvibe.wiki/p/private-net', snippet: 'n', score: 0.5, scope: 'network' }], null, { signedIn: true });
             assert.ok(signedNetMd.includes('## https://openvibe.wiki/p/private-net (score: 0.50)\n') && !signedNetMd.includes('/private-net.md'));
             const publicNetMd = searchMarkdown('q', [{ title: 'Public network', url: 'https://openvibe.wiki/p/public-net', snippet: 'p', visibility: 'public', scope: 'network' }], null, { signedIn: true });
-            assert.ok(publicNetMd.includes('## https://openvibe.wiki/p/public-net.md\n'), 'an explicitly public page still gets its known twin');
+            assert.ok(publicNetMd.includes('## https://openvibe.wiki/p/public-net\n'), 'public visibility alone does not prove a twin');
             const bareMd = searchMarkdown('q', [{ title: 'Bare', url: 'https://openvibe.wiki/p/bare', snippet: 'b' }]);
-            assert.ok(bareMd.includes('## https://openvibe.wiki/p/bare.md\n'));
+            assert.ok(bareMd.includes('## https://openvibe.wiki/p/bare\n'));
             const pathPrivateMd = searchMarkdown('q', [{ title: 'Private path', url: 'https://openvibe.wiki/account/settings', snippet: 'x' }]);
             assert.ok(pathPrivateMd.includes('## https://openvibe.wiki/account/settings\n') && !pathPrivateMd.includes('/account/settings.md'));
 

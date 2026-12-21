@@ -5,9 +5,9 @@
  * One call searches every OpenVibe site's public passages (scopes=network,web by default), optionally narrowed
  * with site=<host>; limit defaults to 10 (at most 10 passages). It delegates to OpenVibe.Search's fabric
  * (config.services.search.internalUrl, fixed /api/v1/query path) using this operator-configured URL only, forwarding
- * the caller's Authorization so a signed-in person keeps the fabric's rules while anonymous callers get only public
- * results. The answer is Markdown passages, each naming its source canonical URL (or its Markdown twin when the site
- * has one) and score when the fabric knows it; never a generated answer. Empty queries answer 200 with guidance; over
+ * the caller's Authorization or Search's ov_token session cookie so the fabric applies the same access rules.
+ * The answer is Markdown passages, with a canonical URL unless Search proves an exact public twin, and a score
+ * when known; never a generated answer. The site-filter path requires Search #501's pre-limit filtering. Empty queries answer 200 with guidance; over
  * 200 characters or a bad site/scope answers 400; auth/throttling statuses (401/403/429) and backoff are preserved;
  * an unavailable index answers 503 + Retry-After. Search responses are never publicly cached (the fabric enforces
  * immediate privacy changes); each anonymous caller keeps its own per-address budget. HEAD is answered locally as
@@ -17,7 +17,7 @@
 const crypto = require('crypto');
 const { twinUrl } = require('openvibe-shared/agent-layer');
 
-const SITE_RE = /^[a-z0-9.-]{1,253}$/;
+const SITE_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const SCOPES = new Set(['network', 'mine', 'web', 'news', 'images', 'video', 'products', 'people', 'places', 'code']);
 const MAX_BODY_BYTES = 65536;
 const MINUTE_MS = 60 * 1000;
@@ -73,17 +73,29 @@ function formatExplainNote(notes) {
 }
 
 /**
- * How an empty answer should be exposed to clients (SDK #395 only distinguishes 503 indexed:false from a 200
- * indexed:true empty search): an only-unindexed answer and an all-unavailable answer are 503 (unavailable carries
- * the 30-second Retry-After, unindexed none), while a genuine indexed-empty answer and sign-in guidance stay 200.
+ * Distinguish an incomplete read, unindexed answers, sign-in guidance, and a search that actually completed.
+ * Mixed unindexed plus sign-in guidance is actionable, not an outage.
  */
-function emptyAnswerState(answer) {
+function incompleteAnswer(answer) {
+    const explain = answer.route?.explain || [];
+    const answered = new Set(explain.filter((row) => row?.ok === true).map((row) => row.scope));
+    return explain.some((row) => row
+        // Search #501's bounded web fallback can have hits but still lack full site coverage.
+        && (/site-filtered results are incomplete/i.test(String(row.skipped || ''))
+            || (row.ok === false && !row.skipped && !answered.has(row.scope))));
+}
+
+function emptyAnswerState(answer, incomplete) {
+    if (incomplete) return 'unavailable';
     const explain = answer && answer.route && Array.isArray(answer.route.explain) ? answer.route.explain : [];
     if (explain.some((row) => row && row.ok === true)) return 'indexed';
     const notes = explainNotes(answer);
     if (!notes.length) return 'indexed';
-    if (notes.every((n) => n.reasons.every((r) => /not indexed/i.test(r)))) return 'unindexed';
-    if (notes.every((n) => n.reasons.every((r) => /signed[- ]?in|sign[- ]?in/i.test(r)))) return 'signin';
+    const reasons = notes.flatMap((n) => n.reasons);
+    const unindexed = (r) => /not indexed/i.test(r);
+    const signin = (r) => /signed[- ]?in|sign[- ]?in/i.test(r);
+    if (reasons.every(unindexed)) return 'unindexed';
+    if (reasons.some(signin) && reasons.every((r) => signin(r) || unindexed(r))) return 'signin';
     return 'unavailable';
 }
 
@@ -98,6 +110,7 @@ function searchMarkdown(q, results, answer = null, context = {}) {
         : [...new Set([...explain.map((e) => e && e.scope).filter(Boolean).map(String), ...items.map((r) => r && r.scope).filter(Boolean).map(String)])];
     const okScopes = [...new Set(explain.filter((e) => e && e.ok === true).map((e) => String(e.scope || 'scope')))];
     const emptyLines = () => {
+        if (context.incomplete) return ['Search did not finish; no passages were available from the pages read.', '', ...(notes.length ? [formatExplainNote(notes), ''] : [])];
         if (!okScopes.length && notes.length) {
             const allUnindexed = notes.every((n) => n.reasons.every((r) => /not indexed/i.test(r)));
             if (allUnindexed) {
@@ -125,7 +138,7 @@ function searchMarkdown(q, results, answer = null, context = {}) {
     for (const r of items.slice(0, 10)) {
         const url = r && r.url ? String(r.url) : '';
         if (!url) continue;
-        const target = knownTwinUrl(url, r, context) ? twinUrl(url) : url;
+        const target = knownTwinUrl(url, r) ? r.markdown_url : url;
         const rawScore = r ? r.score : null;
         const n = rawScore === null || rawScore === undefined || rawScore === '' ? NaN : Number(rawScore);
         const score = Number.isFinite(n) ? ` (score: ${Math.max(0, n).toFixed(2)})` : '';
@@ -180,8 +193,8 @@ function resultIsPublic(result) {
     return [result.document, result.doc].some((nested) => nested && typeof nested === 'object' && twinMarkersPublic(nested));
 }
 
-/** A Markdown twin is known for our sites' public pages; external web URLs, private hits and Pics pictures stay canonical. */
-function knownTwinUrl(url, result, context = {}) {
+/** A public result is not by itself proof that this particular representation exists. */
+function knownTwinUrl(url, result) {
     if (resultIsPrivate(result)) return false;
     let u;
     try { u = new URL(String(url)); } catch { return false; }
@@ -190,18 +203,10 @@ function knownTwinUrl(url, result, context = {}) {
     if (!OURS.test(host)) return false;
     const path = u.pathname.replace(/\/+$/, '') || '/';
     if (NO_TWIN_PATH.test(path) || SIGN_IN_PATH.test(path) || PRIVATE_PATH.test(path)) return false;
-    const scope = String(result && result.scope || '').trim().toLowerCase();
-    const kind = String(result && result.kind || '').trim().toLowerCase();
-    const looksSearch = Boolean(scope || kind === 'document' || (result && (result.owner != null || result.type != null || result.id != null)));
-    if (looksSearch) {
-        if (scope === 'mine') return false;
-        // An authorized signed-in Network/vertical hit can be private even when Search omits visibility; only an
-        // explicit public mark (or a public web page) verifies its twin.
-        const signedIn = Boolean(context && (context.signedIn || context.credential));
-        if (!resultIsPublic(result) && scope !== 'web' && signedIn) return false;
-    }
-    if (host === 'openvibe.pics' || host.endsWith('.openvibe.pics')) return PICS_TWIN_PATH.test(path);
-    return true;
+    if ((host === 'openvibe.pics' || host.endsWith('.openvibe.pics')) && !PICS_TWIN_PATH.test(path)) return false;
+    // The assigned Search transport does not send this proof yet; stay canonical until it does.
+    const alternate = result?.markdown_url;
+    return resultIsPublic(result) && typeof alternate === 'string' && alternate === twinUrl(url);
 }
 
 async function readRequestBody(req) {
@@ -285,6 +290,25 @@ function clientIp(req) {
     return req.ip || (req.socket && req.socket.remoteAddress) || '';
 }
 
+/** Match the bare alias, but check DNS label boundaries on both forms before dispatch. */
+function parseSite(raw) {
+    const host = String(raw).trim().toLowerCase().replace(/\.$/, '');
+    if (host === 'www' || host.length > 253 || !host.split('.').every((label) => SITE_LABEL.test(label))) return null;
+    return host.replace(/^www\./, '');
+}
+
+// The operator-configured Search recognizes this exact cookie. Keep the original wire value and
+// duplicate precedence; never carry another site's ambient cookies or user-supplied identity headers.
+function searchCookie(header) {
+    for (const item of String(header || '').split(';')) {
+        const eq = item.indexOf('=');
+        if (eq <= 0 || item.slice(0, eq).trim() !== 'ov_token') continue;
+        const value = item.slice(eq + 1).trim();
+        return value ? 'ov_token=' + value : '';
+    }
+    return '';
+}
+
 function hostMatches(host, site) {
     const h = String(host || '').toLowerCase().replace(/^www\./, '');
     const s = String(site || '').toLowerCase().replace(/^www\./, '');
@@ -351,7 +375,8 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
         if (url.pathname !== '/.well-known/search') return next();
         const methodHead = req.method === 'HEAD';
         const auth = req.headers && req.headers.authorization ? String(req.headers.authorization) : '';
-        const credential = Boolean(auth || (req.headers && req.headers.cookie));
+        const forwardedCookie = auth ? '' : searchCookie(req.headers?.cookie);
+        const credential = Boolean(auth || req.headers?.cookie);
         const send = (status, body, { retryAfter = null, extraHeaders = null } = {}) => {
             res.statusCode = status;
             res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
@@ -385,37 +410,39 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
             if (charLength(q) > 200) return send(400, '# Search query too long\n\nQueries are at most 200 characters.\n');
             const rawLimit = parseInt(parsed.limit, 10);
             const limit = Math.min(10, Math.max(1, Number.isFinite(rawLimit) ? rawLimit : 10));
-            const scopes = parsed.scopes ? String(parsed.scopes).split(',').map((s) => s.trim()).filter(Boolean).slice(0, 10) : ['network', 'web'];
+            const scopes = parsed.scopes
+                ? [...new Set(String(parsed.scopes).split(',').map((s) => s.trim()).filter(Boolean))]
+                : ['network', 'web'];
             if (!scopes.length || scopes.some((s) => !SCOPES.has(s))) return send(400, '# Search scopes are not valid\n\nUse scopes from network, mine, web and the vertical scopes.\n');
             let site = null;
             if (parsed.site != null && String(parsed.site).trim() !== '') {
-                site = String(parsed.site).trim().toLowerCase().replace(/\.$/, '');
-                if (!SITE_RE.test(site) || site.startsWith('.') || site.endsWith('.') || site.includes('..')) return send(400, '# Invalid site filter\n\nsite must be a host name.\n');
-                // Search's host matching does not strip www from the filter, so ask for the bare host and accept both
-                // www and bare result hosts locally.
-                if (site.startsWith('www.')) site = site.slice(4);
-                if (!site || !SITE_RE.test(site)) return send(400, '# Invalid site filter\n\nsite must be a host name.\n');
+                site = parseSite(parsed.site);
+                if (!site) return send(400, '# Invalid site filter\n\nsite must be a host name.\n');
             }
             // HEAD is metadata only: answer locally without touching Search, so a cold hybrid query cannot start a
             // billable embedding (depth=quick still does) and no provider is ever dispatched.
             if (methodHead) return send(200, '');
             const outHeaders = { Accept: 'application/json' };
             if (auth) outHeaders.Authorization = auth;
+            else if (forwardedCookie) outHeaders.Cookie = forwardedCookie;
             const ip = clientIp(req);
             if (ip) outHeaders['X-Forwarded-For'] = String(ip);
-            const siteMatches = (results) => {
-                if (!site) return results;
-                return results.filter((r) => {
-                    if (!r || typeof r !== 'object') return false;
-                    let host = r.site ? String(r.site) : '';
-                    if (!host && r.url) { try { host = new URL(String(r.url)).hostname; } catch { host = ''; } }
-                    return hostMatches(host, site);
-                });
+            const resultsByUrl = new Map();
+            const collect = (rows) => {
+                for (const r of rows) {
+                    if (!r || typeof r.url !== 'string') continue;
+                    let url;
+                    try { url = new URL(r.url); } catch { continue; }
+                    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) continue;
+                    if (site && !hostMatches(url.hostname, site)) continue;
+                    if (!resultsByUrl.has(url.href)) resultsByUrl.set(url.href, { ...r, url: url.href });
+                }
             };
-            const allResults = [];
             const explainRows = [];
             const explainKeys = new Set();
-            let mergedAnswer = null;
+            let incomplete = false;
+            let throttled = false;
+            let retryAfter = null;
             const freshAllowed = parsed.freshness && ['any', 'day', 'week', 'month', 'year'].includes(String(parsed.freshness));
             const addExplain = (explain) => {
                 if (!Array.isArray(explain)) return;
@@ -471,76 +498,79 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
             };
             if (!site) {
                 const result = await fetchPage(buildTarget(scopes.join(',')));
-                if (result.error) {
-                    log.warn(`[agent-search] Search unavailable: ${result.error && result.error.message ? result.error.message : result.error}`);
-                    return send(503, '# Search is unavailable\n\nThe network index could not be read. Ask again in half a minute.\n', { retryAfter: 30 });
-                }
+                if (result.error) log.warn('[agent-search] Search unavailable:', result.error.message || result.error);
                 if (result.failure) return sendFailure(result.failure);
-                mergedAnswer = result.answer;
-                allResults.push(...result.answer.results);
-                addExplain(result.answer.route && result.answer.route.explain);
+                collect(result.answer.results);
+                addExplain(result.answer.route?.explain);
             } else {
-                // A site filter asks each requested scope separately: Search only carries a cursor for a single
-                // network/mine scope, so the default network,web request had no cursor and dropped a valid rank-52
-                // site hit. Each scope keeps its own bounded cursor loop, and a failed continuation keeps the hits
-                // already collected instead of discarding them.
                 let anyScopeOk = false;
                 const failures = [];
-                let firstPageAnswer = null;
+                const unfinished = (scope, reason, retry = null) => {
+                    incomplete = true;
+                    const until = (value) => typeof value === 'number' ? now() + value * 1000 : Date.parse(value);
+                    if (retry != null && (retryAfter == null || until(retry) > until(retryAfter))) retryAfter = retry;
+                    addExplain([{ scope, step: 'index', ok: false, count: 0, skipped: reason }]);
+                };
+                scopesLoop:
                 for (const scope of scopes) {
                     let cursor = null;
-                    const seenCursors = new Set();
-                    let scopeOk = false;
+                    const seen = new Set();
                     for (let page = 0; page < 10; page++) {
                         const result = await fetchPage(buildTarget(scope, cursor));
-                        if (result.error || result.failure) {
+                        if (result.failure) {
+                            const failure = result.failure;
+                            if (result.error) log.warn('[agent-search] Search unavailable:', result.error.message || result.error);
                             if (page === 0) {
-                                if (result.error) log.warn(`[agent-search] Search unavailable: ${result.error && result.error.message ? result.error.message : result.error}`);
-                                failures.push({ ...result.failure, scope });
-                            } else if (result.error) {
-                                log.warn(`[agent-search] Search continuation failed for ${scope}: ${result.error && result.error.message ? result.error.message : result.error}`);
+                                if ([400, 401, 403, 413].includes(failure.status)) return sendFailure(failure);
+                                failures.push(failure);
                             }
-                            // A continuation failure preserves earlier pages' hits.
+                            unfinished(scope, page ? 'continuation unavailable' : 'unavailable', failure.retry);
+                            if (failure.status === 429) { throttled = true; break scopesLoop; } // shared upstream; honor the wait
                             break;
                         }
-                        const pageAnswer = result.answer;
-                        scopeOk = true;
                         anyScopeOk = true;
-                        if (!firstPageAnswer) firstPageAnswer = pageAnswer;
-                        allResults.push(...pageAnswer.results);
-                        addExplain(pageAnswer.route && pageAnswer.route.explain);
-                        const nextCursor = pageAnswer.next_cursor != null && String(pageAnswer.next_cursor).trim() ? String(pageAnswer.next_cursor) : null;
-                        if (!nextCursor || seenCursors.has(nextCursor)) break;
-                        if (siteMatches(allResults).length >= limit) break;
-                        seenCursors.add(nextCursor);
-                        cursor = nextCursor;
+                        const answer = result.answer;
+                        collect(answer.results);
+                        addExplain(answer.route?.explain);
+                        if (resultsByUrl.size >= limit) break;
+                        const next = answer.next_cursor;
+                        if (next == null) {
+                            // A truly exhausted paginated scope explicitly sends null. Older Search without
+                            // this contract may have capped before filtering, and cannot prove an empty result.
+                            if (!Object.hasOwn(answer, 'next_cursor') && ['network', 'mine'].includes(scope)
+                                && !explainNotes(answer).some(n => n.reasons.some(r => /not indexed|signed[- ]?in|sign[- ]?in/i.test(r)))) {
+                                unfinished(scope, 'continuation status unavailable');
+                            }
+                            break;
+                        }
+                        if (typeof next !== 'string' || !next.trim()) {
+                            unfinished(scope, 'continuation cursor unavailable');
+                            break;
+                        }
+                        if (seen.has(next)) {
+                            unfinished(scope, 'continuation stopped at a repeated cursor');
+                            break;
+                        }
+                        if (page === 9) {
+                            unfinished(scope, 'continuation page limit reached');
+                            break;
+                        }
+                        seen.add(next);
+                        cursor = next;
                     }
-                    if (!scopeOk) explainRows.push({ scope, step: 'index', ok: false, count: 0, skipped: 'unavailable' });
                 }
-                if (!anyScopeOk && failures.length) return sendFailure(failures[0]);
-                mergedAnswer = firstPageAnswer
-                    ? { ...firstPageAnswer, route: { ...(firstPageAnswer.route || {}), explain: explainRows } }
-                    : { results: [], route: { explain: explainRows } };
+                if (!anyScopeOk && failures.length) return sendFailure(failures.find((f) => f.status === 429) || failures[0]);
             }
-            if (!site && mergedAnswer) mergedAnswer = { ...mergedAnswer, route: { ...(mergedAnswer.route || {}), explain: explainRows } };
-            const filtered = siteMatches(allResults);
-            const seenUrls = new Set();
-            const deduped = [];
-            for (const r of filtered) {
-                const key = r && r.url ? String(r.url) : null;
-                if (key) {
-                    if (seenUrls.has(key)) continue;
-                    seenUrls.add(key);
-                }
-                deduped.push(r);
-            }
-            const rendered = searchMarkdown(q, deduped.slice(0, limit), mergedAnswer, { scopes, signedIn: credential });
-            if (!deduped.length) {
-                const state = emptyAnswerState(mergedAnswer);
+            const answer = { route: { explain: explainRows } };
+            incomplete ||= incompleteAnswer(answer);
+            const items = [...resultsByUrl.values()].slice(0, limit);
+            const rendered = searchMarkdown(q, items, answer, { scopes, incomplete });
+            if (!items.length) {
+                const state = emptyAnswerState(answer, incomplete);
                 if (state === 'unindexed') return send(503, rendered);
-                if (state === 'unavailable') return send(503, rendered, { retryAfter: 30 });
+                if (state === 'unavailable') return send(throttled ? 429 : 503, rendered, { retryAfter: retryAfter ?? 30 });
             }
-            return send(200, rendered);
+            return send(200, rendered, { retryAfter: retryAfter ?? (incomplete ? 30 : null) });
         } catch (err) {
             return next(err);
         }
