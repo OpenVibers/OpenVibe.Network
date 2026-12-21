@@ -79,22 +79,35 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const fetchBase = String(site.fetchUrl || site.url).replace(/\/+$/, '');
         const altBase = site.altUrl ? String(site.altUrl).replace(/\/+$/, '') : null;
         const bases = [...new Set([base, fetchBase, altBase].filter(Boolean))];
+        const endpoints = [...new Set([fetchBase, altBase].filter(Boolean))];
         const request = async (b) => await fetchImpl(`${b}${PATH}?limit=50`, {
             redirect: 'error', signal: AbortSignal.timeout(5000),
             headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}) },
         });
         let r = null;
-        try { r = await request(fetchBase); } catch { r = null; }
-        if (altBase && altBase !== fetchBase && (!r || r.status === 404)) {
-            try { const fallback = await request(altBase); if (fallback) r = fallback; } catch { /* keep primary answer */ }
+        let absent = 0;
+        let failed = false;
+        for (const endpoint of endpoints) {
+            let res = null;
+            try { res = await request(endpoint); } catch { failed = true; continue; }
+            if (res.status === 404) { absent++; continue; }
+            if (res.ok || res.status === 304) { r = res; break; }
+            failed = true;
         }
-        if (!r) return { failed: true };
+        if (!r) {
+            // Back off only when every configured endpoint answered 404. A 404 from one endpoint plus a connection
+            // failure (or another error) from the other is transient, so the next poll must retry immediately.
+            if (!failed && endpoints.length > 0 && absent === endpoints.length) {
+                state.set(site.id, { missingUntil: now() + MISSING_WAIT_MS });
+                return { missing: true };
+            }
+            return { failed: true };
+        }
         // A 304 is only meaningful when this reader actually sent the validator. Once a 200 response starts
         // applying, the old validator is invalidated BEFORE any write: if a write fails partway, the next poll
         // must ask unconditionally (200) instead of letting a source that reverted to its last public state
         // answer 304 and skip reconciliation of the rows this response was supposed to restore.
         if (r.status === 304) return st.etag ? { unchanged: true } : { failed: true };
-        if (r.status === 404) { state.set(site.id, { missingUntil: now() + MISSING_WAIT_MS }); return { missing: true }; }
         if (!r.ok) return { failed: true };
         let d;
         try { d = await r.json(); } catch { return { failed: true }; }
