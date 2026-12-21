@@ -298,7 +298,10 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         assert.deepStrictEqual((await rows()).map((r) => r.source_id), [], 'both legacy cards removed');
         assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_LEGACY', 'tev_ACTIVE_SITE'],
             'legacy-first erasure purges; active account 404 keeps its reversible position receipt');
-        // A verified permanent removal purges an existing receipt even when the card row is already gone.
+        // A verified permanent removal purges an existing receipt even when the card row is already gone (the
+        // site-feed explicit withdrawal path for an already-hidden event); a reversible withdrawal keeps it.
+        await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE', { permanent: false });
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_LEGACY', 'tev_ACTIVE_SITE'], 'reversible withdrawal keeps an existing receipt');
         await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE', { permanent: true });
         assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_LEGACY'], 'permanent removal deletes an existing receipt');
 
@@ -315,7 +318,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             const id = decodeURIComponent(m[1]);
             initialCalls.push(id);
             if (id === 'tev_RL_A') return json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' }));
-            if (id === 'tev_RL_B' && limited) return json({ code: 'rate_limited' }, 429);
+            if (id === 'tev_RL_B' && limited) return new Response(JSON.stringify({ code: 'rate_limited' }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '0' } });
             if (id === 'tev_RL_B') return json(event(id, { visibility: 'followers' }));
             if (id === 'tev_RL_C') return json(event(id, { status: 'cancelled' }));
             return json({ events: [] });
@@ -340,6 +343,72 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         assert.ok(resumedCalls.includes('tev_RL_C'), 'later cards are checked once the limit clears');
         assert.strictEqual(await cursor(), '', 'a completed resumed cycle resets the cursor');
         assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_RL_B'], 'resumed follower hide keeps a reversible receipt; cancelled C is purged');
+
+        // (6) A by-ID public event moved beyond Today's 60-day window stays withdrawn (tombstone kept, no restore on
+        // 304); returning inside the window restores it at the original position.
+        await reset();
+        await seed('tev_FAR_TOMB', 'Moved far festival', new Date(NOW + 86400000).toISOString(), '2026-12-03T00:00:00.000Z');
+        await makeSource(makeFetch({ byId: async () => json(event('tev_FAR_TOMB', { visibility: 'followers' })) })).todayEvents();
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_FAR_TOMB']);
+        assert.deepStrictEqual(await rows(), []);
+        await makeSource(makeFetch({ byId: async () => json(event('tev_FAR_TOMB', {
+            starts_at: new Date(NOW + 90 * 86400000).toISOString(), created_at: '2026-12-20T00:00:00.000Z',
+        })) })).todayEvents();
+        assert.deepStrictEqual(await rows(), [], 'a beyond-window by-ID event is not restored over its withdrawal');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_FAR_TOMB'], 'beyond-window keeps the position receipt');
+        await makeSource(makeFetch({ byId: async () => json(event('tev_FAR_TOMB', {
+            title: 'Back in window', starts_at: new Date(NOW + 10 * 86400000).toISOString(), created_at: '2026-12-20T00:00:00.000Z',
+        })) })).todayEvents();
+        const near = await rows();
+        assert.deepStrictEqual(near.map((r) => r.source_id), ['tev_FAR_TOMB'], 'the event restores when eligible again');
+        assert.strictEqual(new Date(near[0].occurred_at).toISOString(), '2026-12-03T00:00:00.000Z', 'restored at the original position');
+        assert.deepStrictEqual(await tombstones(), []);
+
+        // (7) Retry-After cooldown: a list 429 stops all Today requests, preserves progress, and a forced poll
+        // during the cooldown makes no calls; after the cooldown Today resumes and handles detail normally.
+        await reset();
+        await seed('tev_COOLDOWN', 'Cooldown event', startsAt2);
+        await db.prepare(`INSERT INTO feed_state (key, value, updated_at) VALUES ('today-reconcile', ?, now())
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(JSON.stringify({ cursor: 'tev_PREV_CURSOR', at: new Date(NOW).toISOString() }));
+        let coolClock = NOW;
+        const coolCalls = [];
+        let listLimited = true;
+        const coolFetch = async (url) => {
+            const u = new URL(String(url));
+            coolCalls.push(u.pathname);
+            if (u.pathname === '/api/v1/events') {
+                if (listLimited) return new Response(JSON.stringify({ code: 'rate_limited' }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '30' } });
+                return json({ events: [], from: 'x', to: 'y' });
+            }
+            const m = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
+            if (m) return json({ code: 'today.not_found' }, 404);
+            return json({}, 404);
+        };
+        const coolSource = createFeedSources({
+            db, fetchImpl: coolFetch, now: () => coolClock, log: { warn() {} },
+            config: { networkUrl: 'https://openvibe.network', feed: { todayUrl: TODAY } },
+        });
+        await coolSource.todayEvents();
+        assert.deepStrictEqual(coolCalls, ['/api/v1/events'], 'a list 429 skips detail reconciliation entirely');
+        const stateValue = async () => {
+            const v = (await db.prepare("SELECT value FROM feed_state WHERE key = 'today-reconcile'").get()).value;
+            return typeof v === 'string' ? JSON.parse(v) : v;
+        };
+        let coolState = await stateValue();
+        assert.strictEqual(coolState.cursor, 'tev_PREV_CURSOR', 'progress cursor preserved across the cooldown');
+        assert.ok(Number(coolState.retry_until) > NOW, 'Retry-After is stored');
+        // A forced poll (runOnce force or direct source call) during the cooldown makes zero Today requests.
+        await coolSource.todayEvents();
+        assert.deepStrictEqual(coolCalls, ['/api/v1/events'], 'forced poll during cooldown makes no requests');
+        assert.deepStrictEqual((await rows()).map((r) => r.source_id), ['tev_COOLDOWN'], 'cards stay during cooldown');
+        listLimited = false;
+        coolClock = NOW + 31_000;
+        await coolSource.todayEvents();
+        assert.deepStrictEqual(coolCalls.slice(1), ['/api/v1/events', '/api/v1/events/tev_COOLDOWN'], 'after Retry-After the list and resumed detail run');
+        assert.deepStrictEqual((await rows()).map((r) => r.source_id), [], 'remote progress resumed and removed the event');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_COOLDOWN'], 'reversible 404 keeps its receipt');
+        coolState = await stateValue();
+        assert.strictEqual(coolState.retry_until, 0, 'completed resumed sweep clears the cooldown');
 
         console.log('feed-today-reconcile: explicit Today results, cursor/budget advancement, tombstones and original-position restoration');
         process.exit(0);

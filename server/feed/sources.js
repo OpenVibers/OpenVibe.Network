@@ -192,13 +192,32 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         };
     };
 
-    async function readTodayCursor() {
+    async function readTodayState() {
         const row = await db.prepare('SELECT value FROM feed_state WHERE key = ?').get(TODAY_RECONCILE_KEY);
-        return row && row.value && typeof row.value.cursor === 'string' ? row.value.cursor : '';
+        let parsed = null;
+        if (row && row.value != null) {
+            if (typeof row.value === 'string') { try { parsed = JSON.parse(row.value); } catch { parsed = null; } }
+            else if (typeof row.value === 'object') parsed = row.value;
+        }
+        const cursor = parsed && typeof parsed.cursor === 'string' ? parsed.cursor : '';
+        const retryUntil = parsed && Number.isFinite(Number(parsed.retry_until)) ? Number(parsed.retry_until) : 0;
+        return { cursor, retryUntil };
     }
-    async function writeTodayCursor(cursor) {
+    async function writeTodayState(cursor, retryUntil = 0) {
         await db.prepare(`INSERT INTO feed_state (key, value, updated_at) VALUES (?, ?, now())
-            ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()`).run(TODAY_RECONCILE_KEY, JSON.stringify({ cursor, at: new Date(now()).toISOString() }));
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()`).run(TODAY_RECONCILE_KEY, JSON.stringify({ cursor, retry_until: retryUntil || 0, at: new Date(now()).toISOString() }));
+    }
+    function retryAfterMs(res, nowMs) {
+        let raw = '';
+        try { raw = res && res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('retry-after') || '') : ''; } catch { raw = ''; }
+        raw = raw.trim();
+        if (raw) {
+            const secs = Number(raw);
+            if (Number.isFinite(secs) && secs >= 0) return Math.min(3600_000, Math.max(0, Math.round(secs * 1000)));
+            const when = Date.parse(raw);
+            if (Number.isFinite(when)) return Math.max(0, Math.min(3600_000, when - nowMs));
+        }
+        return 60_000;
     }
 
     /** One explicit Today event read, bounded by the remaining poll budget; missing/invalid/partial reads retain cards. */
@@ -226,7 +245,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             }
             // Today's public API rate limit (429): stop this sweep at the first limited event and resume there
             // on the next poll; temporary failures are retained and retried, never treated as removals.
-            if (res.status === 429) return { kind: 'rate_limited' };
+            if (res.status === 429) return { kind: 'rate_limited', retryAfterMs: retryAfterMs(res, now()) };
             if (res.status !== 200) return { kind: 'unavailable' };
             const event = await res.json().catch(() => null);
             if (!event || typeof event !== 'object' || Array.isArray(event) || Array.isArray(event.events)) return { kind: 'unavailable' };
@@ -248,9 +267,21 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     async function todayEvents() {
         const at = now();
+        let state;
+        try { state = await readTodayState(); } catch { state = { cursor: '', retryUntil: 0 }; }
+        // Respect a stored Retry-After/rate-limit cooldown even on forced polls: make no Today requests,
+        // keep the saved cursor/progress and let the other feed sources keep running.
+        if (state.retryUntil && at < state.retryUntil) return 0;
         let out = { events: [] };
         try {
-            out = await getJson(`${urls.today}/api/v1/events?from=${encodeURIComponent(new Date(at).toISOString())}&to=${encodeURIComponent(new Date(at + 60 * DAY).toISOString())}&limit=100`);
+            const listUrl = `${urls.today}/api/v1/events?from=${encodeURIComponent(new Date(at).toISOString())}&to=${encodeURIComponent(new Date(at + 60 * DAY).toISOString())}&limit=100`;
+            const res = await fetchImpl(listUrl, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10000) });
+            if (res && res.status === 429) {
+                await writeTodayState(state.cursor, at + retryAfterMs(res, at));
+                return 0;
+            }
+            if (!res || !res.ok) throw new Error(`${listUrl} answered ${res ? res.status : 'no response'}`);
+            out = await res.json();
         } catch (err) {
             // An unavailable upcoming list must not stop the independent, bounded by-ID reconciliation below.
             if (log && log.warn) log.warn('[Feed sources] Today events:', err && err.message ? err.message : err);
@@ -287,7 +318,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 .map((row) => String(row && row.source_id || ''))
                 .filter((id) => /^[A-Za-z0-9._:~-]{1,160}$/.test(id) && !seen.has(id));
             if (candidates.length) {
-                const saved = await readTodayCursor();
+                const saved = state.cursor;
                 let start = saved ? candidates.findIndex((id) => id > saved) : 0;
                 if (start < 0) start = 0;
                 const deadline = Date.now() + TODAY_RECONCILE_BUDGET_MS;
@@ -295,6 +326,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 let examined = 0;
                 let last = saved;
                 let stopped = false;
+                let retryAt = 0;
                 while (examined < candidates.length) {
                     if (Date.now() >= deadline) { stopped = true; break; }
                     const id = candidates[idx];
@@ -304,8 +336,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                         const result = await readTodayEvent(id, deadline);
                         if (result.kind === 'rate_limited') {
                             // Leave this event and every later card for the next poll: keep the cursor at the
-                            // last completed id (not the limited one), so the next sweep resumes right here.
+                            // last completed id (not the limited one), so the next sweep resumes right here,
+                            // and pause Today requests until Retry-After has passed.
                             stopped = true;
+                            retryAt = at + (Number.isFinite(result.retryAfterMs) ? result.retryAfterMs : 60_000);
                             break;
                         }
                         last = id;
@@ -313,6 +347,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                             await store.removeItem(db, 'today', 'event', id, { permanent: result.permanent === true });
                             if (result.permanent) tombstoneIds.delete(id);
                         } else if (result.kind === 'public' && tombstoneIds.has(id)) {
+                            const starts = Date.parse(String(result.event.starts_at || ''));
+                            if (Number.isFinite(starts) && starts > at + 60 * DAY) {
+                                // A public event moved beyond Today's 60-day window stays withdrawn (its
+                                // old card was retired); keep its position receipt for when it ages back in.
+                                continue;
+                            }
                             const payload = todayCardPayload(result.event, null, at);
                             if (payload) {
                                 // store.upsertItem restores the original feed id and occurrence time from the tombstone.
@@ -326,7 +366,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                         last = id;
                     }
                 }
-                await writeTodayCursor(stopped ? last : '');
+                await writeTodayState(stopped ? last : '', retryAt);
             }
         } catch { /* reconciliation never breaks the Today refresh */ }
         return created;
