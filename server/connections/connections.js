@@ -552,6 +552,7 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
 
 module.exports = {
     router, createConnection, updateConnection, connectionView, grantView, openSecret, sealSecret, keyring,
+    personSubject, serviceSubject, requireGrant, activeGrants, audit,
     MAX_PER_PLATFORM, MAX_SECRET_BYTES, MAX_SCOPES, ADD_LIMIT, ADD_WINDOW_MS, STATES, SERVICE_CAPABILITY,
     ConnectionError, _internals: { cleanPlatform, cleanSite, cleanAccountId, cleanText, cleanScopes, cleanState, cleanSecret },
 };

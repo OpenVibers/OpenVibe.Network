@@ -497,6 +497,9 @@ const requireAuth = require('./auth/session').makeRequireAuth(authCtx, authRoute
 // Linked accounts (plan-restream-accounts-1220 B1): a person's streaming/outside connections, encrypted at rest,
 // with per-site connections.use:<platform> grants. A valid Network service token authenticates the site half and a
 // normal person session manages the owner half inside the router.
+// OAuth platform adapters (B3: Twitch/Kick/YouTube sign-in → connections). Mounted first so its
+// /oauth/* and /:id/targets routes win over the connections router's /:id shapes.
+app.use('/api/v1/connections', rateLimit({ windowMs: 60_000, max: 120 }), require('./connections/oauth').router({ requireAuth }));
 app.use('/api/v1/connections', rateLimit({ windowMs: 60_000, max: 120 }), require('./connections/connections').router({ requireAuth }));
 // The extension's private-issuer Dock token, accepted only on the mounts that name a scope. Every
 // other route keeps `requireAuth`, which refuses the different issuer.
