@@ -7,13 +7,15 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const express = require('express');
-const { searchFacade } = require('../server/search-facade');
+const { searchFacade, searchMarkdown } = require('../server/search-facade');
 
 let searchCalls = [];
 let searchStatus = 200;
 let searchHeaders = {};
 let searchErrorBody = { error: 'down' };
 let searchPages = null;
+let searchPagesScope = null;
+let searchPageFailures = null;
 let facadeFetchCalls = 0;
 let searchAnswer = {
     results: [
@@ -29,9 +31,21 @@ const searchServer = http.createServer((req, res) => {
     let body = searchStatus === 200 ? searchAnswer : searchErrorBody;
     const parsedUrl = new URL(req.url, 'http://127.0.0.1');
     const requestedLimit = parseInt(parsedUrl.searchParams.get('limit'), 10);
+    const scopesParam = parsedUrl.searchParams.get('scopes') || '';
+    const cursor = parsedUrl.searchParams.get('cursor') || '';
+    if (searchStatus === 200 && searchPageFailures && searchPageFailures[cursor]) {
+        const f = searchPageFailures[cursor];
+        res.statusCode = f.status;
+        for (const [k, v] of Object.entries(f.headers || {})) res.setHeader(k, v);
+        res.end(JSON.stringify(f.body === undefined ? { error: 'failed' } : f.body));
+        return;
+    }
     if (searchStatus === 200 && searchPages) {
-        const cursor = parsedUrl.searchParams.get('cursor') || '';
-        body = searchPages[cursor] || searchPages[''] || searchAnswer;
+        if (searchPagesScope && scopesParam !== searchPagesScope) {
+            body = { results: [], next_cursor: null, route: { explain: [{ scope: scopesParam.split(',')[0] || 'web', step: 'index', ok: true, count: 0 }] } };
+        } else {
+            body = searchPages[cursor] || searchPages[''] || searchAnswer;
+        }
     } else if (searchStatus === 200 && Array.isArray(searchAnswer.results) && Number.isFinite(requestedLimit)) {
         body = { ...searchAnswer, results: searchAnswer.results.slice(0, Math.max(1, requestedLimit)) };
     }
@@ -152,7 +166,8 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
         // external canonical URLs are never invented as 0.00 or .md twins.
         searchAnswer = { results: [], route: { explain: [{ scope: 'images', step: 'index', ok: false, count: 0, skipped: 'not indexed yet' }] } };
         const unindexed = await fetch(`${base}/.well-known/search?q=none&scopes=images`);
-        assert.equal(unindexed.status, 200);
+        assert.equal(unindexed.status, 503, 'only-unindexed answers are not reported as an indexed empty search');
+        assert.equal(unindexed.headers.get('retry-after'), null, 'unindexed has no retry backoff (distinct from unavailable)');
         const unindexedText = await unindexed.text();
         assert.match(unindexedText, /not indexed yet/i);
         assert.ok(!unindexedText.includes('No public passages matched'), 'unindexed is not reported as indexed-empty');
@@ -270,7 +285,66 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
             assert.match(deepText, /Deep blog one/);
             assert.match(deepText, /Deep blog two/);
             assert.ok(!deepText.includes('Other 0'), 'site filtering happens before the local limit');
+
+            // www/bare site aliases are normalized for Search (Search's host matcher does not strip www from site).
+            searchAnswer = { results: [{ title: 'www blog hit', url: 'https://www.openvibe.blog/p/www', snippet: 'Alias hit.', score: 0.7, site: 'www.openvibe.blog' }] };
+            searchCalls = [];
+            const aliasSite = await fetch(`${featureBase}/.well-known/search?q=alias&site=www.openvibe.blog&scopes=network`);
+            assert.equal(aliasSite.status, 200);
+            assert.match(await aliasSite.text(), /www blog hit/);
+            assert.equal(new URL(searchCalls[0].url, `http://127.0.0.1:${searchServer.address().port}`).searchParams.get('site'), 'openvibe.blog', 'site filter is normalized to the bare host upstream');
             searchAnswer = defaultAnswer;
+
+            // Default Network+web asks each scope separately so a rank-52 site hit follows the network cursor.
+            searchPages = {
+                '': { results: topTenOthers, next_cursor: 'page-2', route: { explain: [{ scope: 'network', step: 'index', ok: true, count: 10 }] } },
+                'page-2': { results: [
+                    { title: 'Rank 52 blog hit', url: 'https://openvibe.blog/p/rank-52', snippet: 'Found after the first page.', score: 0.75, site: 'openvibe.blog' },
+                ], next_cursor: null, route: { explain: [{ scope: 'network', step: 'index', ok: true, count: 1 }] } },
+            };
+            searchPagesScope = 'network';
+            searchCalls = [];
+            const splitSite = await fetch(`${featureBase}/.well-known/search?q=deep&site=openvibe.blog&limit=1`);
+            assert.equal(splitSite.status, 200);
+            const splitText = await splitSite.text();
+            assert.match(splitText, /Rank 52 blog hit/, 'default Network+web follows the per-scope cursor instead of dropping the rank-52 site hit');
+            assert.ok(!splitText.includes('Other 0'));
+            const splitUrls = searchCalls.map((c) => new URL(c.url, `http://127.0.0.1:${searchServer.address().port}`));
+            assert.ok(splitUrls.some((u) => u.searchParams.get('scopes') === 'network' && !u.searchParams.get('cursor')), 'Network is requested alone');
+            assert.ok(splitUrls.some((u) => u.searchParams.get('scopes') === 'network' && u.searchParams.get('cursor') === 'page-2'), 'the network scope follows its cursor');
+            assert.ok(splitUrls.some((u) => u.searchParams.get('scopes') === 'web'), 'web is requested separately');
+
+            // A failed continuation preserves the site hits already collected from earlier pages.
+            searchPages = {
+                '': { results: [
+                    ...topTenOthers,
+                    { title: 'Page one blog hit', url: 'https://openvibe.blog/p/page-one', snippet: 'Kept before the failed continuation.', score: 0.8, site: 'openvibe.blog' },
+                ], next_cursor: 'page-2', route: { explain: [{ scope: 'network', step: 'index', ok: true, count: 11 }] } },
+                'page-2': { results: [], next_cursor: null },
+            };
+            searchPageFailures = { 'page-2': { status: 503, headers: { 'retry-after': '17' }, body: { error: 'down' } } };
+            searchCalls = [];
+            const failedContinuation = await fetch(`${featureBase}/.well-known/search?q=keep&site=openvibe.blog&scopes=network&limit=2`);
+            assert.equal(failedContinuation.status, 200, 'a failed continuation preserves earlier hits instead of returning an error');
+            const failedContinuationText = await failedContinuation.text();
+            assert.match(failedContinuationText, /Page one blog hit/);
+            assert.equal(searchCalls.length, 2, 'page one and the attempted continuation were requested');
+            searchPages = null;
+            searchPagesScope = null;
+            searchPageFailures = null;
+            searchAnswer = defaultAnswer;
+
+            // Private mine/authorized Network hits keep canonical URLs; only verified public pages get .md twins.
+            const privateMineMd = searchMarkdown('q', [{ title: 'Private mine', url: 'https://openvibe.wiki/p/private', snippet: 'secret', score: 0.5, scope: 'mine' }]);
+            assert.ok(privateMineMd.includes('## https://openvibe.wiki/p/private (score: 0.50)\n') && !privateMineMd.includes('/private.md'));
+            const signedNetMd = searchMarkdown('q', [{ title: 'Authorized network', url: 'https://openvibe.wiki/p/private-net', snippet: 'n', score: 0.5, scope: 'network' }], null, { signedIn: true });
+            assert.ok(signedNetMd.includes('## https://openvibe.wiki/p/private-net (score: 0.50)\n') && !signedNetMd.includes('/private-net.md'));
+            const publicNetMd = searchMarkdown('q', [{ title: 'Public network', url: 'https://openvibe.wiki/p/public-net', snippet: 'p', visibility: 'public', scope: 'network' }], null, { signedIn: true });
+            assert.ok(publicNetMd.includes('## https://openvibe.wiki/p/public-net.md\n'), 'an explicitly public page still gets its known twin');
+            const bareMd = searchMarkdown('q', [{ title: 'Bare', url: 'https://openvibe.wiki/p/bare', snippet: 'b' }]);
+            assert.ok(bareMd.includes('## https://openvibe.wiki/p/bare.md\n'));
+            const pathPrivateMd = searchMarkdown('q', [{ title: 'Private path', url: 'https://openvibe.wiki/account/settings', snippet: 'x' }]);
+            assert.ok(pathPrivateMd.includes('## https://openvibe.wiki/account/settings\n') && !pathPrivateMd.includes('/account/settings.md'));
 
             // Declared text/plain bodies beginning with [ or { are search text, not JSON.
             searchCalls = [];
@@ -382,6 +456,8 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
                 { scope: 'web', step: 'deepseek', ok: false, count: 0, ms: 12 },
             ] } };
             const failedEmpty = await fetch(`${featureBase}/.well-known/search?q=hit&scopes=web`);
+            assert.equal(failedEmpty.status, 503, 'all-unavailable answer is 503 so it does not look like an indexed empty search');
+            assert.equal(failedEmpty.headers.get('retry-after'), '30', 'unavailable carries the default retry backoff');
             const failedEmptyText = await failedEmpty.text();
             assert.match(failedEmptyText, /exchange unavailable/i);
             assert.match(failedEmptyText, /deepseek unavailable/i);
@@ -412,6 +488,21 @@ const queryHttp = (base, path, body, { headers = {}, chunks = null } = {}) => ne
             searchErrorBody = { retry_after_seconds: 42 };
             const bodyRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
             assert.equal(bodyRetry.headers.get('retry-after'), '42', 'invalid header falls back to the body backoff');
+            searchStatus = 503;
+            searchHeaders = {};
+            searchErrorBody = null;
+            const nullBodyRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
+            assert.equal(nullBodyRetry.status, 503);
+            assert.equal(nullBodyRetry.headers.get('retry-after'), '30', 'a JSON null error body falls back to 30, not 0');
+            searchErrorBody = { retry_after_seconds: 0 };
+            const zeroBodyRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
+            assert.equal(zeroBodyRetry.headers.get('retry-after'), '0', 'an actual zero body backoff stays 0');
+            searchErrorBody = { retry_after_seconds: null };
+            const nullFieldRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
+            assert.equal(nullFieldRetry.headers.get('retry-after'), '30', 'a null body field is absent, not zero');
+            searchErrorBody = { retry_after_seconds: true };
+            const boolFieldRetry = await fetch(`${featureBase}/.well-known/search?q=solstice`);
+            assert.equal(boolFieldRetry.headers.get('retry-after'), '30', 'a boolean body field is invalid, not one second');
             searchStatus = 200;
             searchHeaders = {};
             searchErrorBody = { error: 'down' };

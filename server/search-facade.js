@@ -26,6 +26,9 @@ const ANON_LIMITS = { minute: 30, hour: 600 };
 // OpenVibe hosts whose public Markdown twins the shared agent layer serves.
 const OURS = /(?:^|\.)(?:openvibe\.[a-z]+|openre\.stream|open\.shoes)$/i;
 const PICS_TWIN_PATH = /^\/(?:exif|content-policy|ai-training|terms|privacy|dmca|updates)?$/;
+const NO_TWIN_PATH = /^\/(?:api|auth|oauth|internal|admin|metrics|release-metrics|realtime|ws|mcp|_openvibe|\.well-known|shared|assets|static)(?:\/|$|\.)/i;
+const SIGN_IN_PATH = /^\/(?:login|log-in|signin|sign-in|signup|sign-up|register)(?:\/|$)/i;
+const PRIVATE_PATH = /^\/(?:account|accounts|settings|preferences|my|me|dashboard|profile\/edit|notifications?|messages?|inbox|dms?|saved|bookmarks|library|history|billing|wallet|subscriptions?|checkout|console|manage|studio|moderation|reports?|sessions?|tokens?|keys?|integrations?|private|drafts?|signout|logout)(?:\/|$)/i;
 
 const charLength = (value) => Array.from(String(value == null ? '' : value)).length;
 const sliceChars = (value, max) => Array.from(String(value == null ? '' : value)).slice(0, max).join('');
@@ -69,6 +72,21 @@ function formatExplainNote(notes) {
     return `> Note: ${notes.map((n) => `${n.scope}: ${n.reasons.join('; ')}`).join('; ')}.`;
 }
 
+/**
+ * How an empty answer should be exposed to clients (SDK #395 only distinguishes 503 indexed:false from a 200
+ * indexed:true empty search): an only-unindexed answer and an all-unavailable answer are 503 (unavailable carries
+ * the 30-second Retry-After, unindexed none), while a genuine indexed-empty answer and sign-in guidance stay 200.
+ */
+function emptyAnswerState(answer) {
+    const explain = answer && answer.route && Array.isArray(answer.route.explain) ? answer.route.explain : [];
+    if (explain.some((row) => row && row.ok === true)) return 'indexed';
+    const notes = explainNotes(answer);
+    if (!notes.length) return 'indexed';
+    if (notes.every((n) => n.reasons.every((r) => /not indexed/i.test(r)))) return 'unindexed';
+    if (notes.every((n) => n.reasons.every((r) => /signed[- ]?in|sign[- ]?in/i.test(r)))) return 'signin';
+    return 'unavailable';
+}
+
 function searchMarkdown(q, results, answer = null, context = {}) {
     const query = sliceChars(String(q == null ? '' : q).replace(/\s+/g, ' ').trim(), 200);
     const lines = [`# Search results for: "${query.replace(/"/g, '\\"')}"`, ''];
@@ -107,7 +125,7 @@ function searchMarkdown(q, results, answer = null, context = {}) {
     for (const r of items.slice(0, 10)) {
         const url = r && r.url ? String(r.url) : '';
         if (!url) continue;
-        const target = knownTwinUrl(url, r) ? twinUrl(url) : url;
+        const target = knownTwinUrl(url, r, context) ? twinUrl(url) : url;
         const rawScore = r ? r.score : null;
         const n = rawScore === null || rawScore === undefined || rawScore === '' ? NaN : Number(rawScore);
         const score = Number.isFinite(n) ? ` (score: ${Math.max(0, n).toFixed(2)})` : '';
@@ -127,14 +145,61 @@ function searchMarkdown(q, results, answer = null, context = {}) {
     return lines.join('\n');
 }
 
-/** A Markdown twin is known for our sites' public pages; external web URLs and Pics pictures stay canonical. */
-function knownTwinUrl(url, result) {
+function twinMarkersPrivate(result) {
+    if (!result || typeof result !== 'object') return false;
+    const lower = (v) => String(v == null ? '' : v).trim().toLowerCase();
+    if (lower(result.scope) === 'mine' || result.mine === true) return true;
+    if (result.visibility != null && lower(result.visibility) !== 'public') return true;
+    if (result.private === true || result.isPrivate === true || result.is_private === true || result.confidential === true) return true;
+    if (result.restricted === true || result.isRestricted === true || result.is_restricted === true) return true;
+    if (result.public === false || result.isPublic === false || result.is_public === false) return true;
+    if (result.indexable === false || result.indexable === 'false' || result.isIndexable === false || result.is_indexable === false) return true;
+    if (result.requiresAuth === true || result.requires_auth === true || result.authRequired === true || result.auth_required === true) return true;
+    if (result.ownerOnly === true || result.owner_only === true || result.personal === true || result.isPersonal === true) return true;
+    if (result.acl != null || result.acl_subjects != null || result.aclSubjects != null || result.aclUsers != null || result.aclGroups != null
+        || result.accessControl != null || result.access_control != null || result.allowed_subjects != null || result.allowedSubjects != null
+        || result.allowed_users != null || result.allowedUsers != null || result.allowed_groups != null || result.allowedGroups != null) return true;
+    return false;
+}
+function resultIsPrivate(result) {
+    if (twinMarkersPrivate(result)) return true;
+    if (!result || typeof result !== 'object') return false;
+    return [result.document, result.doc].some((nested) => nested && typeof nested === 'object' && twinMarkersPrivate(nested));
+}
+function twinMarkersPublic(result) {
+    if (!result || typeof result !== 'object') return false;
+    const lower = (v) => String(v == null ? '' : v).trim().toLowerCase();
+    if (result.visibility != null) return lower(result.visibility) === 'public';
+    if (result.public === true || result.isPublic === true || result.is_public === true) return true;
+    if (result.indexable === true || result.isIndexable === true || result.is_indexable === true) return true;
+    return false;
+}
+function resultIsPublic(result) {
+    if (twinMarkersPublic(result)) return true;
+    if (!result || typeof result !== 'object') return false;
+    return [result.document, result.doc].some((nested) => nested && typeof nested === 'object' && twinMarkersPublic(nested));
+}
+
+/** A Markdown twin is known for our sites' public pages; external web URLs, private hits and Pics pictures stay canonical. */
+function knownTwinUrl(url, result, context = {}) {
+    if (resultIsPrivate(result)) return false;
     let u;
     try { u = new URL(String(url)); } catch { return false; }
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     const host = u.hostname.toLowerCase();
     if (!OURS.test(host)) return false;
     const path = u.pathname.replace(/\/+$/, '') || '/';
+    if (NO_TWIN_PATH.test(path) || SIGN_IN_PATH.test(path) || PRIVATE_PATH.test(path)) return false;
+    const scope = String(result && result.scope || '').trim().toLowerCase();
+    const kind = String(result && result.kind || '').trim().toLowerCase();
+    const looksSearch = Boolean(scope || kind === 'document' || (result && (result.owner != null || result.type != null || result.id != null)));
+    if (looksSearch) {
+        if (scope === 'mine') return false;
+        // An authorized signed-in Network/vertical hit can be private even when Search omits visibility; only an
+        // explicit public mark (or a public web page) verifies its twin.
+        const signedIn = Boolean(context && (context.signedIn || context.credential));
+        if (!resultIsPublic(result) && scope !== 'web' && signedIn) return false;
+    }
     if (host === 'openvibe.pics' || host.endsWith('.openvibe.pics')) return PICS_TWIN_PATH.test(path);
     return true;
 }
@@ -228,21 +293,29 @@ function hostMatches(host, site) {
 
 const HTTP_DATE_RE = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/;
 
+function retryValue(raw) {
+    if (raw == null || raw === '') return null;
+    if (typeof raw === 'boolean' || typeof raw === 'object') return null;
+    if (typeof raw === 'string' && !/^\s*\d+(?:\.\d+)?\s*$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.min(86400, Math.ceil(n)) : null;
+}
+
 async function upstreamRetryAfter(upstream) {
     const header = upstream && upstream.headers && typeof upstream.headers.get === 'function' ? upstream.headers.get('retry-after') : null;
     const rawHeader = header == null ? '' : String(header).trim();
-    if (/^\d+$/.test(rawHeader)) {
-        const fromHeader = parseInt(rawHeader, 10);
-        if (Number.isFinite(fromHeader) && fromHeader >= 0) return Math.min(86400, fromHeader);
-    } else if (rawHeader && HTTP_DATE_RE.test(rawHeader) && Number.isFinite(Date.parse(rawHeader))) {
-        return rawHeader;
-    }
+    if (/^\d+$/.test(rawHeader)) return Math.min(86400, parseInt(rawHeader, 10));
+    if (rawHeader && HTTP_DATE_RE.test(rawHeader) && Number.isFinite(Date.parse(rawHeader))) return rawHeader;
     try {
         let body = null;
         if (upstream && typeof upstream.json === 'function') body = await upstream.json();
         else if (upstream && typeof upstream.text === 'function') { try { body = JSON.parse(await upstream.text()); } catch { /* not json */ } }
-        const n = Number(body && (body.retry_after_seconds != null ? body.retry_after_seconds : (body.retry_after != null ? body.retry_after : body.retryAfter)));
-        if (Number.isFinite(n) && n >= 0) return Math.min(86400, Math.ceil(n));
+        // An absent/invalid field (or a JSON null body) is not a zero backoff; an actual 0 stays 0.
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+        const raw = Object.prototype.hasOwnProperty.call(body, 'retry_after_seconds') ? body.retry_after_seconds
+            : Object.prototype.hasOwnProperty.call(body, 'retry_after') ? body.retry_after
+                : body.retryAfter;
+        return retryValue(raw);
     } catch { /* no body */ }
     return null;
 }
@@ -316,8 +389,12 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
             if (!scopes.length || scopes.some((s) => !SCOPES.has(s))) return send(400, '# Search scopes are not valid\n\nUse scopes from network, mine, web and the vertical scopes.\n');
             let site = null;
             if (parsed.site != null && String(parsed.site).trim() !== '') {
-                site = String(parsed.site).trim().toLowerCase();
-                if (!SITE_RE.test(site)) return send(400, '# Invalid site filter\n\nsite must be a host name.\n');
+                site = String(parsed.site).trim().toLowerCase().replace(/\.$/, '');
+                if (!SITE_RE.test(site) || site.startsWith('.') || site.endsWith('.') || site.includes('..')) return send(400, '# Invalid site filter\n\nsite must be a host name.\n');
+                // Search's host matching does not strip www from the filter, so ask for the bare host and accept both
+                // www and bare result hosts locally.
+                if (site.startsWith('www.')) site = site.slice(4);
+                if (!site || !SITE_RE.test(site)) return send(400, '# Invalid site filter\n\nsite must be a host name.\n');
             }
             // HEAD is metadata only: answer locally without touching Search, so a cold hybrid query cannot start a
             // billable embedding (depth=quick still does) and no provider is ever dispatched.
@@ -338,48 +415,10 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
             const allResults = [];
             const explainRows = [];
             const explainKeys = new Set();
-            const seenCursors = new Set();
-            let firstAnswer = null;
-            let cursor = null;
-            // A site filter may match below Search's per-page cap; when Search returns a network/mine cursor, follow
-            // it until enough site matches are collected (bounded), instead of dropping valid matches after page one.
-            const maxPages = site ? 10 : 1;
-            for (let page = 0; page < maxPages; page++) {
-                const target = new URL(`${base}/api/v1/query`);
-                target.searchParams.set('q', q);
-                target.searchParams.set('scopes', scopes.join(','));
-                target.searchParams.set('limit', String(site ? 50 : limit));
-                if (site) target.searchParams.set('site', site);
-                if (cursor) target.searchParams.set('cursor', cursor);
-                if (parsed.freshness && ['any', 'day', 'week', 'month', 'year'].includes(String(parsed.freshness))) target.searchParams.set('freshness', String(parsed.freshness));
-                let upstream;
-                try {
-                    upstream = await fetchImpl(target.href, {
-                        method: 'GET', redirect: 'error', headers: outHeaders,
-                        signal: AbortSignal.timeout(Math.max(250, Number(timeoutMs) || 8000)),
-                    });
-                } catch (err) {
-                    log.warn(`[agent-search] Search unavailable: ${err && err.message ? err.message : err}`);
-                    return send(503, '# Search is unavailable\n\nThe network index could not be read. Ask again in half a minute.\n', { retryAfter: 30 });
-                }
-                if (!upstream || !upstream.ok) {
-                    const status = upstream ? upstream.status : 503;
-                    const retry = upstream ? await upstreamRetryAfter(upstream) : null;
-                    const extra = {};
-                    const wwwAuth = upstream && upstream.headers && typeof upstream.headers.get === 'function' ? upstream.headers.get('www-authenticate') : null;
-                    if (wwwAuth) extra['WWW-Authenticate'] = wwwAuth;
-                    if (status === 400) return send(400, '# Search request refused\n\nThe query is not valid.\n');
-                    if (status === 401) return send(401, '# Search needs sign-in\n\nThe search fabric needs a valid sign-in for this request.\n', { extraHeaders: extra });
-                    if (status === 403) return send(403, '# Search refused this caller\n\nThe search fabric refused this request.\n', { extraHeaders: extra });
-                    if (status === 413) return send(413, '# Search request too large\n\nThe query is too large.\n');
-                    if (status === 429) return send(429, '# Search is busy\n\nToo many searches; retry after the wait.\n', { retryAfter: retry != null ? retry : 30 });
-                    return send(503, '# Search is unavailable\n\nThe network index could not be read. Ask again in half a minute.\n', { retryAfter: retry != null ? retry : 30 });
-                }
-                const pageAnswer = await upstream.json().catch(() => null);
-                if (!pageAnswer || !Array.isArray(pageAnswer.results)) return send(503, '# Search is unavailable\n\nThe network index answered unexpectedly.\n', { retryAfter: 30 });
-                if (!firstAnswer) firstAnswer = pageAnswer;
-                allResults.push(...pageAnswer.results);
-                const explain = pageAnswer.route && Array.isArray(pageAnswer.route.explain) ? pageAnswer.route.explain : [];
+            let mergedAnswer = null;
+            const freshAllowed = parsed.freshness && ['any', 'day', 'week', 'month', 'year'].includes(String(parsed.freshness));
+            const addExplain = (explain) => {
+                if (!Array.isArray(explain)) return;
                 for (const row of explain) {
                     let key;
                     try { key = JSON.stringify(row); } catch { key = String(row); }
@@ -387,16 +426,103 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
                     explainKeys.add(key);
                     explainRows.push(row);
                 }
-                const nextCursor = pageAnswer.next_cursor != null && String(pageAnswer.next_cursor).trim() ? String(pageAnswer.next_cursor) : null;
-                if (!site) break;
-                if (siteMatches(allResults).length >= limit) break;
-                if (!nextCursor || seenCursors.has(nextCursor)) break;
-                seenCursors.add(nextCursor);
-                cursor = nextCursor;
+            };
+            const buildTarget = (scopeParam, cursor = null) => {
+                const target = new URL(`${base}/api/v1/query`);
+                target.searchParams.set('q', q);
+                target.searchParams.set('scopes', scopeParam);
+                target.searchParams.set('limit', String(site ? 50 : limit));
+                if (site) target.searchParams.set('site', site);
+                if (cursor) target.searchParams.set('cursor', cursor);
+                if (freshAllowed) target.searchParams.set('freshness', String(parsed.freshness));
+                return target;
+            };
+            const failureOf = async (upstream) => {
+                const status = upstream ? upstream.status : 503;
+                const retry = upstream ? await upstreamRetryAfter(upstream) : null;
+                const extra = {};
+                const wwwAuth = upstream && upstream.headers && typeof upstream.headers.get === 'function' ? upstream.headers.get('www-authenticate') : null;
+                if (wwwAuth) extra['WWW-Authenticate'] = wwwAuth;
+                return { status, retry, extra };
+            };
+            const sendFailure = (failure) => {
+                const status = failure.status;
+                if (status === 400) return send(400, '# Search request refused\n\nThe query is not valid.\n');
+                if (status === 401) return send(401, '# Search needs sign-in\n\nThe search fabric needs a valid sign-in for this request.\n', { extraHeaders: failure.extra });
+                if (status === 403) return send(403, '# Search refused this caller\n\nThe search fabric refused this request.\n', { extraHeaders: failure.extra });
+                if (status === 413) return send(413, '# Search request too large\n\nThe query is too large.\n');
+                if (status === 429) return send(429, '# Search is busy\n\nToo many searches; retry after the wait.\n', { retryAfter: failure.retry != null ? failure.retry : 30 });
+                return send(503, '# Search is unavailable\n\nThe network index could not be read. Ask again in half a minute.\n', { retryAfter: failure.retry != null ? failure.retry : 30 });
+            };
+            const fetchPage = async (target) => {
+                let upstream;
+                try {
+                    upstream = await fetchImpl(target.href, {
+                        method: 'GET', redirect: 'error', headers: outHeaders,
+                        signal: AbortSignal.timeout(Math.max(250, Number(timeoutMs) || 8000)),
+                    });
+                } catch (err) {
+                    return { error: err, failure: { status: 503, retry: null, extra: {} } };
+                }
+                if (!upstream || !upstream.ok) return { failure: await failureOf(upstream) };
+                const answer = await upstream.json().catch(() => null);
+                if (!answer || !Array.isArray(answer.results)) return { failure: { status: 503, retry: null, extra: {} } };
+                return { answer };
+            };
+            if (!site) {
+                const result = await fetchPage(buildTarget(scopes.join(',')));
+                if (result.error) {
+                    log.warn(`[agent-search] Search unavailable: ${result.error && result.error.message ? result.error.message : result.error}`);
+                    return send(503, '# Search is unavailable\n\nThe network index could not be read. Ask again in half a minute.\n', { retryAfter: 30 });
+                }
+                if (result.failure) return sendFailure(result.failure);
+                mergedAnswer = result.answer;
+                allResults.push(...result.answer.results);
+                addExplain(result.answer.route && result.answer.route.explain);
+            } else {
+                // A site filter asks each requested scope separately: Search only carries a cursor for a single
+                // network/mine scope, so the default network,web request had no cursor and dropped a valid rank-52
+                // site hit. Each scope keeps its own bounded cursor loop, and a failed continuation keeps the hits
+                // already collected instead of discarding them.
+                let anyScopeOk = false;
+                const failures = [];
+                let firstPageAnswer = null;
+                for (const scope of scopes) {
+                    let cursor = null;
+                    const seenCursors = new Set();
+                    let scopeOk = false;
+                    for (let page = 0; page < 10; page++) {
+                        const result = await fetchPage(buildTarget(scope, cursor));
+                        if (result.error || result.failure) {
+                            if (page === 0) {
+                                if (result.error) log.warn(`[agent-search] Search unavailable: ${result.error && result.error.message ? result.error.message : result.error}`);
+                                failures.push({ ...result.failure, scope });
+                            } else if (result.error) {
+                                log.warn(`[agent-search] Search continuation failed for ${scope}: ${result.error && result.error.message ? result.error.message : result.error}`);
+                            }
+                            // A continuation failure preserves earlier pages' hits.
+                            break;
+                        }
+                        const pageAnswer = result.answer;
+                        scopeOk = true;
+                        anyScopeOk = true;
+                        if (!firstPageAnswer) firstPageAnswer = pageAnswer;
+                        allResults.push(...pageAnswer.results);
+                        addExplain(pageAnswer.route && pageAnswer.route.explain);
+                        const nextCursor = pageAnswer.next_cursor != null && String(pageAnswer.next_cursor).trim() ? String(pageAnswer.next_cursor) : null;
+                        if (!nextCursor || seenCursors.has(nextCursor)) break;
+                        if (siteMatches(allResults).length >= limit) break;
+                        seenCursors.add(nextCursor);
+                        cursor = nextCursor;
+                    }
+                    if (!scopeOk) explainRows.push({ scope, step: 'index', ok: false, count: 0, skipped: 'unavailable' });
+                }
+                if (!anyScopeOk && failures.length) return sendFailure(failures[0]);
+                mergedAnswer = firstPageAnswer
+                    ? { ...firstPageAnswer, route: { ...(firstPageAnswer.route || {}), explain: explainRows } }
+                    : { results: [], route: { explain: explainRows } };
             }
-            const mergedAnswer = firstAnswer
-                ? { ...firstAnswer, route: { ...(firstAnswer.route || {}), explain: explainRows } }
-                : firstAnswer;
+            if (!site && mergedAnswer) mergedAnswer = { ...mergedAnswer, route: { ...(mergedAnswer.route || {}), explain: explainRows } };
             const filtered = siteMatches(allResults);
             const seenUrls = new Set();
             const deduped = [];
@@ -408,7 +534,13 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
                 }
                 deduped.push(r);
             }
-            return send(200, searchMarkdown(q, deduped.slice(0, limit), mergedAnswer, { scopes }));
+            const rendered = searchMarkdown(q, deduped.slice(0, limit), mergedAnswer, { scopes, signedIn: credential });
+            if (!deduped.length) {
+                const state = emptyAnswerState(mergedAnswer);
+                if (state === 'unindexed') return send(503, rendered);
+                if (state === 'unavailable') return send(503, rendered, { retryAfter: 30 });
+            }
+            return send(200, rendered);
         } catch (err) {
             return next(err);
         }
