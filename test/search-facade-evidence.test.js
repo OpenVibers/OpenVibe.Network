@@ -79,18 +79,29 @@ check('DNS label boundaries reject locally; normal bare/www inputs work', async 
 });
 
 check('canonical is the fallback, even on our public hosts; only exact public proof can link a twin', async (get) => {
-    const robots = item('robots', 'https://openvibe.blog/robots.txt');
+    const publicFiles = [
+        'robots.txt', 'sitemap.xml', 'feed.json', 'docs/guide.pdf', 'updates/readme.md',
+    ].map((path) => {
+        const url = 'https://openvibe.blog/' + path;
+        return { ...item(path, url), visibility: 'public', markdown_url: url + '.md' };
+    });
     const safe = { ...item('verified'), visibility: 'public', markdown_url: target + 'verified.md' };
     const wrong = { ...item('wrong'), visibility: 'public', markdown_url: target + 'another.md' };
     const restricted = { ...item('restricted'), visibility: 'public', scope: 'mine', markdown_url: target + 'restricted.md' };
-    answer = () => page([{ ...robots, visibility: 'public' }, ...[safe, wrong, restricted]]);
-    const r = await get('/.well-known/search?q=ordinary&limit=4');
-    assert.match(r.body, /## https:\/\/openvibe\.blog\/robots\.txt \(score/);
+    answer = () => page([...publicFiles, safe, wrong, restricted]);
+    const r = await get('/.well-known/search?q=ordinary&limit=10');
+    for (const { url, markdown_url } of publicFiles) {
+        assert.ok(r.body.includes('## ' + url + ' (score:'), 'file stays canonical: ' + url);
+        assert.ok(!r.body.includes(markdown_url), 'file does not advertise a made-up twin: ' + url);
+    }
     assert.match(r.body, /\/verified\.md \(score/);
     assert.match(r.body, /\/wrong \(score/);
     assert.match(r.body, /\/restricted \(score/);
     assert.doesNotMatch(r.body, /robots\.txt\.md|another\.md|restricted\.md/);
     assert.match(searchMarkdown('other', [item('no-proof')]), /\/no-proof \(score/);
+    const versioned = { url: 'https://openvibe.blog/guide/v1.2', visibility: 'public',
+        markdown_url: 'https://openvibe.blog/guide/v1.2.md' };
+    assert.match(searchMarkdown('Versioned page', [versioned]), /\/guide\/v1\.2\.md/, 'a version-shaped page can still have a proved twin');
 });
 
 check('exhausted, omitted legacy cursor, failed and malformed continuations, loop, cap and backoff', async (get) => {
@@ -135,6 +146,50 @@ check('exhausted, omitted legacy cursor, failed and malformed continuations, loo
     assert.equal(cappedWeb.status, 503);
     assert.match(cappedWeb.body, /site-filtered results are incomplete/);
     assert.doesNotMatch(cappedWeb.body, /No public passages matched/);
+});
+
+check('a failed Video or Places index stays partial even when another index matched', async (get) => {
+    const date = 'Wed, 21 Oct 2099 07:28:00 GMT';
+    const body = (results, explain, retry) => Response.json({ results, next_cursor: null, route: { explain } },
+        { headers: retry == null ? {} : { 'Retry-After': retry } });
+    for (const scope of ['video', 'places']) for (const site of ['', '&site=openvibe.blog']) {
+        const url = '/.well-known/search?q=ordinary&scopes=' + scope + site;
+        for (const hits of [[], [item('kept', target + scope)]]) {
+            const healthy = { scope, step: 'index', ok: true, count: hits.length, ms: 3 };
+            const failed = { scope, step: 'index', ok: false, count: 0, ms: 3 };
+            for (const rows of [[healthy, failed], [failed, healthy]]) for (const retry of [null, '0', date]) {
+                answer = () => body(hits, rows, retry);
+                const partial = await get(url);
+                assert.equal(partial.status, hits.length ? 200 : 503, scope + site);
+                assert.equal(partial.headers['retry-after'], retry ?? '30', scope + site);
+                assert.match(partial.body, /did not finish/);
+                assert.doesNotMatch(partial.body, /No public passages matched/);
+                assert.match(partial.body, new RegExp(scope + ': unavailable'));
+                if (hits.length) {
+                    assert.match(partial.body, /Partial results/);
+                    assert.match(partial.body, /\*\*kept\*\*/);
+                }
+            }
+        }
+        answer = () => body([], [{ scope, step: 'index', ok: true, count: 0 }]);
+        const complete = await get(url);
+        assert.equal(complete.status, 200);
+        assert.equal(complete.headers['retry-after'], undefined);
+        assert.match(complete.body, /No public passages matched/);
+    }
+    answer = () => body([], { scope: 'places', ok: true }, '17');
+    const malformed = await get('/.well-known/search?q=ordinary&scopes=places');
+    assert.equal(malformed.status, 503, 'an invalid provider explanation does not look like a complete search');
+    assert.equal(malformed.headers['retry-after'], '17');
+    // A failed optional provider does not invalidate a completed web fallback.
+    answer = () => body([], [
+        { scope: 'web', step: 'legacy', ok: false, count: 0 },
+        { scope: 'web', step: 'open_index', ok: true, count: 0 },
+    ]);
+    const fallback = await get('/.well-known/search?q=ordinary&scopes=web');
+    assert.equal(fallback.status, 200);
+    assert.equal(fallback.headers['retry-after'], undefined);
+    assert.match(fallback.body, /No public passages matched/);
 });
 
 check('unindexed + sign-in is not an outage, and all-unindexed is not complete-empty', async (get) => {

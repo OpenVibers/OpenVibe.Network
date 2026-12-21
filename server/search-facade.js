@@ -25,6 +25,8 @@ const HOUR_MS = 60 * MINUTE_MS;
 const ANON_LIMITS = { minute: 30, hour: 600 };
 // OpenVibe hosts whose public Markdown twins the shared agent layer serves.
 const OURS = /(?:^|\.)(?:openvibe\.[a-z]+|openre\.stream|open\.shoes)$/i;
+// A named file is already its own representation, even if discovery proposes a twin.
+const FILE_SUFFIX = /\.[a-z][a-z0-9]{0,11}$/i;
 const PICS_TWIN_PATH = /^\/(?:exif|content-policy|ai-training|terms|privacy|dmca|updates)?$/;
 const NO_TWIN_PATH = /^\/(?:api|auth|oauth|internal|admin|metrics|release-metrics|realtime|ws|mcp|_openvibe|\.well-known|shared|assets|static)(?:\/|$|\.)/i;
 const SIGN_IN_PATH = /^\/(?:login|log-in|signin|sign-in|signup|sign-up|register)(?:\/|$)/i;
@@ -82,7 +84,9 @@ function incompleteAnswer(answer) {
     return explain.some((row) => row
         // Search #501's bounded web fallback can have hits but still lack full site coverage.
         && (/site-filtered results are incomplete/i.test(String(row.skipped || ''))
-            || (row.ok === false && !row.skipped && !answered.has(row.scope))));
+            // An index scope can fan out: e.g. Video/Places returns one successful row and
+            // one failure if only one of its indexes could be read. A healthy sibling is not coverage.
+            || (row.ok === false && !row.skipped && (row.step === 'index' || !answered.has(row.scope)))));
 }
 
 function emptyAnswerState(answer, incomplete) {
@@ -153,6 +157,7 @@ function searchMarkdown(q, results, answer = null, context = {}) {
         lines.push(...emptyLines());
         return lines.join('\n');
     }
+    if (context.incomplete) lines.push('> Partial results: search did not finish.', '');
     if (notes.length) lines.push(formatExplainNote(notes), '');
     lines.push(...body);
     return lines.join('\n');
@@ -202,7 +207,9 @@ function knownTwinUrl(url, result) {
     const host = u.hostname.toLowerCase();
     if (!OURS.test(host)) return false;
     const path = u.pathname.replace(/\/+$/, '') || '/';
-    if (NO_TWIN_PATH.test(path) || SIGN_IN_PATH.test(path) || PRIVATE_PATH.test(path)) return false;
+    let filename;
+    try { filename = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1)); } catch { return false; }
+    if (FILE_SUFFIX.test(filename) || NO_TWIN_PATH.test(path) || SIGN_IN_PATH.test(path) || PRIVATE_PATH.test(path)) return false;
     if ((host === 'openvibe.pics' || host.endsWith('.openvibe.pics')) && !PICS_TWIN_PATH.test(path)) return false;
     // The assigned Search transport does not send this proof yet; stay canonical until it does.
     const alternate = result?.markdown_url;
@@ -325,11 +332,17 @@ function retryValue(raw) {
     return Number.isFinite(n) && n >= 0 ? Math.min(86400, Math.ceil(n)) : null;
 }
 
-async function upstreamRetryAfter(upstream) {
+function retryAfterHeader(upstream) {
     const header = upstream && upstream.headers && typeof upstream.headers.get === 'function' ? upstream.headers.get('retry-after') : null;
     const rawHeader = header == null ? '' : String(header).trim();
     if (/^\d+$/.test(rawHeader)) return Math.min(86400, parseInt(rawHeader, 10));
     if (rawHeader && HTTP_DATE_RE.test(rawHeader) && Number.isFinite(Date.parse(rawHeader))) return rawHeader;
+    return null;
+}
+
+async function upstreamRetryAfter(upstream) {
+    const header = retryAfterHeader(upstream);
+    if (header != null) return header;
     try {
         let body = null;
         if (upstream && typeof upstream.json === 'function') body = await upstream.json();
@@ -443,6 +456,10 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
             let incomplete = false;
             let throttled = false;
             let retryAfter = null;
+            const keepBackoff = (retry) => {
+                const until = (value) => typeof value === 'number' ? now() + value * 1000 : Date.parse(value);
+                if (retry != null && (retryAfter == null || until(retry) > until(retryAfter))) retryAfter = retry;
+            };
             const freshAllowed = parsed.freshness && ['any', 'day', 'week', 'month', 'year'].includes(String(parsed.freshness));
             const addExplain = (explain) => {
                 if (!Array.isArray(explain)) return;
@@ -493,22 +510,29 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
                 }
                 if (!upstream || !upstream.ok) return { failure: await failureOf(upstream) };
                 const answer = await upstream.json().catch(() => null);
-                if (!answer || !Array.isArray(answer.results)) return { failure: { status: 503, retry: null, extra: {} } };
-                return { answer };
+                const retry = retryAfterHeader(upstream);
+                if (!answer || !Array.isArray(answer.results)
+                    || (answer.route?.explain != null && !Array.isArray(answer.route.explain))) {
+                    return { failure: { status: 503, retry, extra: {} } };
+                }
+                return { answer, retry };
+            };
+            const acceptPage = ({ answer, retry }) => {
+                collect(answer.results);
+                addExplain(answer.route?.explain);
+                if (retry != null && incompleteAnswer(answer)) keepBackoff(retry);
             };
             if (!site) {
                 const result = await fetchPage(buildTarget(scopes.join(',')));
                 if (result.error) log.warn('[agent-search] Search unavailable:', result.error.message || result.error);
                 if (result.failure) return sendFailure(result.failure);
-                collect(result.answer.results);
-                addExplain(result.answer.route?.explain);
+                acceptPage(result);
             } else {
                 let anyScopeOk = false;
                 const failures = [];
                 const unfinished = (scope, reason, retry = null) => {
                     incomplete = true;
-                    const until = (value) => typeof value === 'number' ? now() + value * 1000 : Date.parse(value);
-                    if (retry != null && (retryAfter == null || until(retry) > until(retryAfter))) retryAfter = retry;
+                    keepBackoff(retry);
                     addExplain([{ scope, step: 'index', ok: false, count: 0, skipped: reason }]);
                 };
                 scopesLoop:
@@ -530,8 +554,7 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
                         }
                         anyScopeOk = true;
                         const answer = result.answer;
-                        collect(answer.results);
-                        addExplain(answer.route?.explain);
+                        acceptPage(result);
                         if (resultsByUrl.size >= limit) break;
                         const next = answer.next_cursor;
                         if (next == null) {
@@ -570,7 +593,7 @@ function searchFacade({ config, fetchImpl = globalThis.fetch, timeoutMs = 8000, 
                 if (state === 'unindexed') return send(503, rendered);
                 if (state === 'unavailable') return send(throttled ? 429 : 503, rendered, { retryAfter: retryAfter ?? 30 });
             }
-            return send(200, rendered, { retryAfter: retryAfter ?? (incomplete ? 30 : null) });
+            return send(200, rendered, { retryAfter: incomplete ? (retryAfter ?? 30) : null });
         } catch (err) {
             return next(err);
         }
