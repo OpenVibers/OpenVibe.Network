@@ -17,7 +17,7 @@
  */
 const express = require('express');
 const store = require('./store');
-const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, BULK_WORD, RUN_PAGE } = require('./card');
+const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
 const { createFeedSources } = require('./sources');
 const { createEffects } = require('./effects');
@@ -248,8 +248,14 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         for (const card of [...lead, ...kept].filter((c) => c.bulk)) {
             const b = card.bulk;
             delete card.bulk;
+            const isCoupons = couponsRun(b.kind, b.site);
+            // A filtered singleton keeps its own offer. Never manufacture a one-row group using the entire hour's
+            // count, or add unrelated offers to the count when a Coupons search selected only some of them.
+            if (isCoupons && !card.group) continue;
             let n = card.group ? card.group.count : 1;
-            try { n = Math.max(n, await store.countBulk(db, b)); } catch { /* the page's own count */ }
+            if (!isCoupons || !q) {
+                try { n = Math.max(n, await store.countBulk(db, b)); } catch { /* the page's own count */ }
+            }
             if (n < 2) continue;
             if (!card.group) card.group = { count: n, items: [{ id: card.id, url: card.url, title: card.title, media: card.media }] };
             // A run of deals shows each one's picture in its rows; one product's picture over "321 new deals" says nothing.
