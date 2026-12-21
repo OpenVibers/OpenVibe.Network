@@ -218,11 +218,21 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
     await follow(DAVE, HANK);
     const discordCalls = [];
     const liveRows = new Map();
+    const endedRows = new Map();
     let clock = Date.now();
     consumer = await createEventsConsumer({
         db, notifications, secrets: SECRET, now: () => clock,
         liveUrl: 'http://live.test',
-        liveFetch: async () => ({ ok: true, status: 200, json: async () => ({ streams: [...liveRows.values()] }) }),
+        liveFetch: async (url) => {
+            const m = /\/api\/streams\/(\d+)$/.exec(String(url));
+            if (m) {
+                const row = endedRows.get(Number(m[1]));
+                return row
+                    ? { ok: true, status: 200, json: async () => ({ stream: { ...row } }) }
+                    : { ok: false, status: 404, json: async () => ({}) };
+            }
+            return { ok: true, status: 200, json: async () => ({ streams: [...liveRows.values()] }) };
+        },
         discord: () => ({ sendLiveAlert: async (streamer, stream) => { discordCalls.push([streamer, stream]); return { sent: true }; } }),
     });
     const liveEvent = (over = {}, payload = {}) => {
@@ -523,12 +533,14 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
             assert.ok(stale && JSON.parse(stale.rich_content).context.replay === true, 'old replay preserved');
         }
 
-        // Out-of-order End of a verified resumed stream before its Start: with the public chain verification, the
+        // Out-of-order End of a verified resumed stream before its Start: Live's live feed excludes the ended row,
+        // so the durable public single-stream proof (GET /api/streams/:id -> { stream }) verifies its chain and the
         // existing notice becomes the ended replay for stream 507 and is never revived live.
         await db.prepare("UPDATE notifications SET is_read = 1 WHERE user_id = 22 AND type = 'STREAM_LIVE'").run();
         rr = await post(endedEventFor(507, { duration: 9 }), { now: clock });
         assert.strictEqual(rr.body.detail.notices, 0, 'no notice yet for the out-of-order ended stream');
-        liveRows.set(507, { id: 507, broadcast_id: 501, title: 'Part three', protocol: 'rtmp' });
+        endedRows.set(507, { id: 507, broadcast_id: 501, title: 'Part three', protocol: 'rtmp', username: 'carol', is_live: false, ended_at: new Date(clock).toISOString() });
+        assert.ok(!liveRows.has(507), 'the ended part is absent from the live feed, like real Live');
         const part3 = liveEvent({ subject: { type: 'stream', id: '507', revision: 1 } }, { stream_id: 507, title: 'Part three' });
         rr = await post(part3, { now: clock });
         assert.strictEqual(rr.body.outcome, 'refreshed', JSON.stringify(rr.body));
@@ -584,6 +596,46 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
         assert.strictEqual(rr.body.outcome, 'skipped:ended', JSON.stringify(rr.body));
         for (const uid of [21, 23, 24]) assert.strictEqual((await goLives(uid)).length, rowCountsBefore[uid], `user ${uid}: no false go-live notice after its End`);
         assert.strictEqual(discordCalls.length, discordAt, 'no Discord alert for already-ended or refreshed streams');
+
+        // Resumed title/protocol come exclusively from the verified Live row; a blank public value never falls
+        // back to the event payload or the old notice context.
+        liveRows.set(512, { id: 512, broadcast_id: 501, title: '   ', protocol: '', username: 'carol', is_live: true });
+        const blankResume = liveEvent({ subject: { type: 'stream', id: '512', revision: 1 } }, { stream_id: 512, title: 'Private title must not leak', protocol: 'hls' });
+        rr = await post(blankResume, { now: clock });
+        assert.strictEqual(rr.body.outcome, 'refreshed', JSON.stringify(rr.body));
+        for (const uid of [21, 22, 24]) {
+            const n = (await latestNotices(uid)).find((x) => JSON.parse(x.rich_content).context.stream_id === 512);
+            assert.ok(n, `user ${uid}: blank verified resume notice`);
+            assert.strictEqual(n.message, 'Started streaming');
+            assert.ok(!n.title.includes('Private') && !n.message.includes('Private') && !n.rich_content.includes('Private'), 'event title never leaks');
+            const rich = JSON.parse(n.rich_content);
+            assert.strictEqual(rich.context.title, 'Started streaming');
+            assert.strictEqual(rich.context.protocol, null, 'blank verified protocol clears the old notice protocol');
+        }
+
+    }
+
+    // If Network first announces a middle part, it records the durable broadcast root from Live's public proof,
+    // so the next verified continuation (same root) still refreshes notices instead of being skipped as unrelated.
+    {
+        await db.prepare("DELETE FROM stream_live_announcements WHERE streamer_key = '20'").run();
+        await db.prepare("DELETE FROM notifications WHERE type = 'STREAM_LIVE' AND sender_id = 20").run();
+        liveRows.set(520, { id: 520, broadcast_id: 501, title: 'Middle start', protocol: 'rtmp', username: 'carol', is_live: true });
+        let rr = await post(liveEvent({ subject: { type: 'stream', id: '520', revision: 1 } }, { stream_id: 520, title: 'Middle start' }), { now: clock });
+        assert.strictEqual(rr.body.outcome, 'notified', JSON.stringify(rr.body));
+        const first = await db.prepare("SELECT stream_id, broadcast_id FROM stream_live_announcements WHERE streamer_key = '20' ORDER BY sent_at DESC, id DESC LIMIT 1").get();
+        assert.deepStrictEqual([first.stream_id, first.broadcast_id], ['520', '501'], 'the first announcement stores the durable broadcast root');
+        liveRows.set(521, { id: 521, broadcast_id: 501, title: 'Root continuation', protocol: 'rtmp', username: 'carol', is_live: true });
+        rr = await post(liveEvent({ subject: { type: 'stream', id: '521', revision: 1 } }, { stream_id: 521, title: 'Root continuation' }), { now: clock });
+        assert.strictEqual(rr.body.outcome, 'refreshed', JSON.stringify(rr.body));
+        assert.deepStrictEqual(rr.body.detail, { stream_id: 521, notices: 3 });
+        for (const uid of [21, 22, 24]) {
+            const n = (await db.prepare("SELECT * FROM notifications WHERE user_id = ? AND type = 'STREAM_LIVE' ORDER BY seq DESC LIMIT 1").get(uid));
+            assert.strictEqual(JSON.parse(n.rich_content).context.stream_id, 521);
+            assert.ok(/is live!$/.test(n.title));
+        }
+        const ann = await db.prepare("SELECT stream_id, broadcast_id FROM stream_live_announcements WHERE streamer_key = '20' ORDER BY sent_at DESC, id DESC LIMIT 1").get();
+        assert.deepStrictEqual([ann.stream_id, ann.broadcast_id], ['521', '501']);
     }
 
     // Old out-of-order proof rows are pruned when a new End is recorded; recent proofs remain.

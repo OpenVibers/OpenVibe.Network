@@ -77,23 +77,52 @@ async function noteStreamEnded(db, { streamId, streamerKey, name, endedAt, durat
     return true;
 }
 
+/** Strip public row text to the bounded fields Network keeps on a notice. */
+const cleanPublicTitle = (v) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+const cleanPublicProtocol = (v) => typeof v === 'string' ? v.replace(/[^a-z]/g, '').slice(0, 20) : '';
+
+function publicRowProof(row, { liveFeed = false } = {}) {
+    if (!row || typeof row !== 'object') return null;
+    const chain = Number(row.broadcast_id != null ? row.broadcast_id : row.broadcastId);
+    if (!Number.isSafeInteger(chain) || chain < 1) return null;
+    const ended = liveFeed ? false : (row.is_live === false || row.is_live === 0 || row.is_live == null);
+    const name = typeof row.display_name === 'string' && row.display_name.trim()
+        ? row.display_name.replace(/[\u0000-\u001f\u007f<>]/g, ' ').trim().slice(0, 60)
+        : (typeof row.username === 'string' && row.username.trim() ? row.username.trim().slice(0, 40) : null);
+    return {
+        broadcast_id: chain,
+        title: cleanPublicTitle(row.title) || null,
+        protocol: cleanPublicProtocol(row.protocol) || null,
+        started_at: row.started_at || null,
+        ended_at: row.ended_at || null,
+        is_live: !ended,
+        name,
+        duration_seconds: Number.isFinite(Number(row.duration_seconds)) && Number(row.duration_seconds) > 0 ? Number(row.duration_seconds) : null,
+    };
+}
+
 /**
- * Verify with Live's public channel state that `streamId` is a currently live, public normal stream belonging to
- * the same durable broadcast chain as the last announced stream. Returns the verified public title/protocol or
- * null. Private/unlisted agent streams are absent from this endpoint; the event payload alone is never proof.
+ * Read Live's public stream proof: first its public channel/live feeds (public, non-agent rows), then the
+ * durable single-stream endpoint (`GET /api/streams/:id` -> `{ stream }`) for an already-ended row that the
+ * live feeds deliberately exclude. Only a row for this channel with a durable broadcast_id is proof.
  */
-async function verifyPublicContinuity({ liveUrl, fetchImpl = globalThis.fetch, username, streamId, lastBroadcastId, timeoutMs = 1500 }) {
+async function verifyPublicStream({ liveUrl, fetchImpl = globalThis.fetch, username, streamId, timeoutMs = 1500 }) {
     const base = String(liveUrl || '').replace(/\/+$/, '');
     const name = String(username || '');
     const newId = Number(streamId);
-    const broadcast = Number(lastBroadcastId);
-    if (!base || !name || !Number.isSafeInteger(newId) || newId < 1 || !Number.isSafeInteger(broadcast) || broadcast < 1) return null;
+    if (!base || !name || !Number.isSafeInteger(newId) || newId < 1) return null;
     const rowsOf = (data) => {
         if (!data || typeof data !== 'object') return [];
         if (Array.isArray(data.streams)) return data.streams;
         if (Array.isArray(data.liveStreams)) return data.liveStreams;
         if (Array.isArray(data.live_streams)) return data.live_streams;
         return [];
+    };
+    const belongs = (row) => {
+        if (!row || Number(row.id) !== newId) return false;
+        if (row.username && String(row.username).toLowerCase() !== name.toLowerCase()) return false;
+        if (row.channel && row.channel.username && String(row.channel.username).toLowerCase() !== name.toLowerCase()) return false;
+        return true;
     };
     const paths = [
         `/api/streams/channel/${encodeURIComponent(name)}/live`,
@@ -105,18 +134,30 @@ async function verifyPublicContinuity({ liveUrl, fetchImpl = globalThis.fetch, u
             const res = await fetchImpl(`${base}${path}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
             if (!res || !res.ok) continue;
             const data = await res.json().catch(() => null);
-            const row = rowsOf(data).find((s) => s && Number(s.id) === newId);
+            const row = rowsOf(data).find(belongs);
             if (!row) continue;
-            const chain = Number(row.broadcast_id != null ? row.broadcast_id : row.broadcastId);
-            if (!Number.isSafeInteger(chain) || chain !== broadcast) continue;
-            if (row.username && String(row.username).toLowerCase() !== name.toLowerCase()) continue;
-            if (row.channel && row.channel.username && String(row.channel.username).toLowerCase() !== name.toLowerCase()) continue;
-            const title = typeof row.title === 'string' ? row.title.replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
-            const protocol = typeof row.protocol === 'string' ? row.protocol.replace(/[^a-z]/g, '').slice(0, 20) : '';
-            return { broadcast_id: chain, title: title || null, protocol: protocol || null, started_at: row.started_at || null };
+            const proof = publicRowProof(row, { liveFeed: true });
+            if (proof) return proof;
         } catch { /* try the next public shape; unavailable means not verified */ }
     }
-    return null;
+    // A resumed part that already ended is no longer in the live feeds. Live's durable public stream row still
+    // carries its broadcast chain; only an ended row is accepted here so a private live agent stream is never proof.
+    try {
+        const res = await fetchImpl(`${base}/api/streams/${newId}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+        if (!res || !res.ok) return null;
+        const data = await res.json().catch(() => null);
+        const row = data && data.stream && typeof data.stream === 'object' ? data.stream : null;
+        if (!belongs(row) || !(row.is_live === false || row.is_live === 0 || row.is_live == null)) return null;
+        return publicRowProof(row);
+    } catch { return null; }
+}
+
+/** Verify a public stream belongs to the same durable broadcast chain as the last announced stream. */
+async function verifyPublicContinuity({ liveUrl, fetchImpl = globalThis.fetch, username, streamId, lastBroadcastId, timeoutMs = 1500 }) {
+    const broadcast = Number(lastBroadcastId);
+    if (!Number.isSafeInteger(broadcast) || broadcast < 1) return null;
+    const proof = await verifyPublicStream({ liveUrl, fetchImpl, username, streamId, timeoutMs });
+    return proof && proof.broadcast_id === broadcast ? proof : null;
 }
 
 /**
@@ -125,7 +166,7 @@ async function verifyPublicContinuity({ liveUrl, fetchImpl = globalThis.fetch, u
  * relabel notices. Proven continuations are returned as `{ skipped: true, reason: 'resume', ... }` before the daily
  * cap so they can refresh notices without a new alert. `force` bypasses the cooldown, never the daily cap.
  */
-async function claimAnnouncement(db, { streamerKey, streamId, force = false, now = Date.now(), verifyResume = null }) {
+async function claimAnnouncement(db, { streamerKey, streamId, force = false, now = Date.now(), verifyResume = null, verifyStream = null }) {
     try { ensureAnnouncements(db); } catch { /* exists */ }
     const key = String(streamerKey).toLowerCase();
     const cooldownMin = Math.max(1, parseInt(await setting(db, 'stream_live_cooldown_min'), 10) || 60);
@@ -145,8 +186,12 @@ async function claimAnnouncement(db, { streamerKey, streamId, force = false, now
             verified = await verifyResume({ last, lastStream, lastBroadcast, newStream, sinceMin, cooldownMin });
         } catch { verified = null; }
         if (verified) {
+            const storedEnd = await endedStream(db, newStream);
+            const verifiedEnd = verified.is_live === false && !storedEnd
+                ? { stream_id: newStream, name: verified.name || null, ended_at: verified.ended_at || null, duration_seconds: verified.duration_seconds || null }
+                : null;
             return { skipped: true, reason: 'resume', last_id: last.id, last_stream_id: lastStream, last_broadcast_id: lastBroadcast,
-                stream_id: newStream, verified, ended: await endedStream(db, newStream) };
+                stream_id: newStream, verified, ended: storedEnd || verifiedEnd };
         }
     }
     if (newStream && await endedStream(db, newStream)) {
@@ -158,9 +203,19 @@ async function claimAnnouncement(db, { streamerKey, streamId, force = false, now
         return { skipped: true, reason: 'cooldown', next_allowed_at: new Date(lastMs + cooldownMin * 60000).toISOString(),
             last_id: last ? last.id : null, last_stream_id: lastStream, last_broadcast_id: lastBroadcast };
     }
-    await db.prepare('INSERT INTO stream_live_announcements (streamer_key, stream_id, broadcast_id) VALUES (?, ?, ?)').run(key, newStream, newStream);
+    // Remember the durable broadcast root, not the row id: Network may first hear of a middle part. Live's public
+    // stream proof supplies the root when available; an unproved first announcement falls back to its own id.
+    let durableBroadcast = newStream;
+    if (newStream && typeof verifyStream === 'function') {
+        try {
+            const proof = await verifyStream({ newStream });
+            const root = Number(proof && proof.broadcast_id);
+            if (Number.isSafeInteger(root) && root > 0) durableBroadcast = String(root);
+        } catch { /* unavailable proof keeps the row id */ }
+    }
+    await db.prepare('INSERT INTO stream_live_announcements (streamer_key, stream_id, broadcast_id) VALUES (?, ?, ?)').run(key, newStream, durableBroadcast);
     await db.prepare("DELETE FROM stream_live_announcements WHERE sent_at < datetime('now','-7 days')").run();
-    return { ok: true };
+    return { ok: true, broadcast_id: durableBroadcast };
 }
 
 /** People who asked for every go-live on the network (preference category stream_live_all). */
@@ -256,7 +311,7 @@ function resumedNotice(row, { name, streamId, title, protocol, eventId, url }) {
                 ...kept,
                 stream_id: streamId,
                 title: message,
-                protocol: protocol || kept.protocol || null,
+                protocol: protocol || null,
                 ...(eventId ? { event_id: eventId } : {}),
             },
         }),
@@ -270,4 +325,4 @@ async function noteAnnouncementStream(db, id, streamId) {
     return true;
 }
 
-module.exports = { ensureAnnouncements, lockStreamer, verifyPublicContinuity, claimAnnouncement, endedStream, noteStreamEnded, allLiveSubscribers, streamLiveNotification, channelUrl, canonicalChannelUrl, replayUrl, durationText, endedNotice, resumedNotice, noteAnnouncementStream };
+module.exports = { ensureAnnouncements, lockStreamer, verifyPublicStream, verifyPublicContinuity, claimAnnouncement, endedStream, noteStreamEnded, allLiveSubscribers, streamLiveNotification, channelUrl, canonicalChannelUrl, replayUrl, durationText, endedNotice, resumedNotice, noteAnnouncementStream };

@@ -237,7 +237,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     const inbox = createPgInbox(db, { table: INBOX_TABLE, now });
     const userBySubject = db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0');
     const feedItemOf = db.prepare('SELECT title, url FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? LIMIT 1');
-    const streamerBySubject = db.prepare('SELECT id, username, display_name, avatar_url FROM users WHERE subject_id = ?');
+    const streamerBySubject = db.prepare('SELECT id, username, display_name, avatar_url FROM users WHERE subject_id = ? AND deleted_at IS NULL');
     const followersOf = db.prepare("SELECT follower_subject FROM user_follows WHERE target_type = 'channel' AND target_id = ? AND active = 1");
     // Announced schedules per streamer in the last 24 hours (one notice per follower each, so distinct events).
     const scheduledToday = db.prepare(`SELECT COUNT(DISTINCT (rich_content::jsonb -> 'context' ->> 'today_event_id')) AS n FROM notifications
@@ -293,6 +293,9 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
             verifyResume: async ({ lastBroadcast }) => streamLive.verifyPublicContinuity({
                 liveUrl, fetchImpl: liveFetch, username: v.username, streamId: v.streamId, lastBroadcastId: lastBroadcast,
             }),
+            verifyStream: async () => streamLive.verifyPublicStream({
+                liveUrl, fetchImpl: liveFetch, username: v.username, streamId: v.streamId,
+            }),
         });
         if (claim.skipped) {
             // A continuation verified against Live's public channel state (same broadcast chain, within the window)
@@ -322,7 +325,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
                 } else {
                     for (const r of rows) {
                         const f = streamLive.resumedNotice(r, {
-                            name, streamId: v.streamId, title: claim.verified.title || v.title, protocol: claim.verified.protocol || v.protocol,
+                            name, streamId: v.streamId, title: claim.verified.title, protocol: claim.verified.protocol,
                             eventId: event.event_id, url: v.url,
                         });
                         await resumeNotice.run(f.title, f.message, f.url, f.icon, f.rich_content, r.id);
