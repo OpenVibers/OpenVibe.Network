@@ -27,8 +27,15 @@ const DAY = 86400000;
 const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
 const dayOfRow = (v) => (v instanceof Date ? dayOf(v.getTime()) : String(v).slice(0, 10));
 
-function createP1Source({ db, now = () => Date.now() }) {
+function createP1Source({ db, now = () => Date.now(), scope = null }) {
     const all = async (sql, ...p) => { try { return await db.prepare(sql).all(...p); } catch { return null; } };
+    // The sites this deployment approved for the P1 store: a rollup for a site outside the scope is not this
+    // page's business, whatever the site catalog says. Nothing configured, nothing counted.
+    const approved = new Set();
+    for (const host of scope || []) {
+        const site = siteForHost(String(host));
+        if (site) approved.add(site.id);
+    }
 
     /** The window's days, oldest first, and the days of the window before it. */
     function windows(days, at) {
@@ -55,6 +62,7 @@ function createP1Source({ db, now = () => Date.now() }) {
         for (const r of rows) {
             const site = siteForHost(r.site);
             if (!site) continue;                        // not one of our sites
+            if (!approved.has(site.id)) continue;      // not one of the sites this deployment approved
             const day = dayOfRow(r.day);
             const n = Number(r.n) || 0;
             let e = raw.get(site.id);

@@ -44,6 +44,11 @@ const { SITES } = require('../server/frame/sites');
         db, selfToken: () => null, statusRows: () => [], now: () => NOW,
         // The deployment has approved publishing the P1 rollups (the public cutover), so the page reads them.
         p1Public: true,
+        // The scope the deployment configured for the P1 store: the sites the store is approved for.
+        p1Sites: new Set(SITES.map((s) => s.host).filter(Boolean)),
+        // The fetch is stubbed: this test is about the page's own numbers, not about a service that happens to
+        // run on this machine.
+        fetchImpl: async () => ({ ok: false, json: async () => ({}), text: async () => '' }),
         // The publication gate: the page publishes every site but one.
         sites: SITES.filter((s) => s.id !== 'wiki'),
         toolsOf: () => ({ tools: [
@@ -90,6 +95,17 @@ const { SITES } = require('../server/frame/sites');
     // The tools' opens are traffic too: one rule for every count in the JSON.
     assert.strictEqual(tool('tools').opens_24h, 40);
     assert.strictEqual(tool('design').opens_24h, null, "a tool's small count is hidden like a site's");
+
+    // Every source that supplied days is credited: a site that uses both is credited with both.
+    const onlyTools = await createOpenStats({
+        db, selfToken: () => null, statusRows: () => [], now: () => NOW,
+        p1Public: true, p1Sites: new Set(SITES.map((s) => s.host).filter(Boolean)),
+        sites: SITES.filter((s) => s.id === 'tools'),
+        toolsOf: () => ({ tools: [] }),
+        fetchImpl: async () => ({ ok: false, json: async () => ({}), text: async () => '' }),
+    }).collect(7);
+    assert.ok(onlyTools.note.includes('the P1 rollups'), 'the new source is credited');
+    assert.ok(onlyTools.note.includes("the shared navbar's anonymous counter"), 'and the old source that supplied days too');
 
     // The CSV: an empty cell for a count the page may not say, never a zero.
     const app = express();

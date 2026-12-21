@@ -23,6 +23,8 @@ const { SITES } = require('../server/frame/sites');
     await hit.run(day(0), 'openvibe.games', 40);
     await hit.run(day(1), 'openvibe.games', 3);
     await hit.run(day(0), 'openvibe.blog', 3);
+    // A tool with a count today: the tool series has days of its own.
+    await hit.run(day(0), 'openvibe.tools', 40);
     // Two days ago every site that is counted has a count too small to say: the day itself is unknown.
     await hit.run(day(2), 'openvibe.blog', 3);
     await hit.run(day(2), 'openvibe.games', 2);
@@ -31,7 +33,8 @@ const { SITES } = require('../server/frame/sites');
     // the new source counted only in the window before.
     const roll = db.prepare('INSERT INTO analytics_p1_rollups (day, site, hour, bot, requests, anonymous_requests, page_views, visitors) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
     await roll.run(day(0), 'openvibe.games', -1, false, 14, 2, 12, 5);
-    await roll.run(day(0), 'openvibe.live', -1, false, 40, 5, 30, 9);
+    await roll.run(day(0), 'openvibe.live', -1, false, 40, 5, 3, 2);
+    await roll.run(day(-3), 'openvibe.live', -1, false, 40, 5, 30, 9);
     await roll.run(day(2), 'openvibe.live', -1, false, 1, 0, 1, 1);
     await roll.run(day(8), 'openvibe.vision', -1, false, 9, 1, 9, 2);
 
@@ -45,6 +48,9 @@ const { SITES } = require('../server/frame/sites');
     const stats = (over) => createOpenStats(Object.assign({
         db, selfToken: () => 'tok', statusRows: () => [], now: () => NOW, fetchImpl: liveAnswer,
         p1Public: true, sites,
+        // The scope the deployment configured for the P1 store: the sites the store is approved for.
+        p1Sites: new Set(sites.map((s) => s.host).filter(Boolean)),
+        toolsOf: () => ({ tools: [{ id: 'tools', name: 'Tools', hosts: { canonical: 'openvibe.tools' } }] }),
     }, over || {}));
 
     const approved = await stats().collect(7);
@@ -65,7 +71,9 @@ const { SITES } = require('../server/frame/sites');
     assert.strictEqual(site(approved, 'vision').pageviews, null, 'the site has no number for the window now');
     assert.strictEqual(site(approved, 'vision').pageviews_prev, 9, "the window before keeps the new source's number");
     // Live: the new source has the days now, Live's own analytics has the window before. Each window on its own.
-    assert.strictEqual(site(approved, 'live').pageviews, 30, "the new source has Live's days now");
+    // A window whose every count is hidden is unknown: the old source's number never stands in for it.
+    assert.strictEqual(site(approved, 'live').pageviews, null, "an all-hidden window is unknown, not Live's own analytics");
+    assert.strictEqual(point(site(approved, 'live'), day(0)).n, null, 'and the days stay on the source that counted them');
     assert.strictEqual(site(approved, 'live').pageviews_prev, 700, "Live's own analytics keeps the window before");
     // A row from the future is not the history of the window before.
     assert.strictEqual(site(approved, 'rent').pageviews_prev, null, "tomorrow's row is not the window before");
@@ -81,6 +89,13 @@ const { SITES } = require('../server/frame/sites');
     let clock = NOW;
     const crossing = await stats({ now: () => { const v = clock; clock = NOW + DAY; return v; } }).collect(7);
     assert.strictEqual(point(site(crossing, 'games'), day(0)).n, 12, 'the days keep the window they were read for');
+    const crossingTool = crossing.tools.find((t) => t.id === 'tools');
+    assert.ok(crossingTool.daily.some((p) => p.day === day(0)), 'the tool series keeps the day it was read for');
+    assert.ok(!crossingTool.daily.some((p) => p.day === tomorrow), 'and never adds a day the query did not read');
+
+    // Three days later the new source has a count the page may say: it wins the window it counts.
+    const later = await stats({ now: () => NOW + 3 * DAY }).collect(7);
+    assert.strictEqual(site(later, 'live').pageviews, 30, "the new source has Live's days now");
 
     // A previous window no site knows is unknown, never a measured zero.
     const one = await stats({ sites: SITES.filter((s) => s.id === 'blog') }).collect(7);

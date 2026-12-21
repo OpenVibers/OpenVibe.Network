@@ -25,6 +25,8 @@ const seo = require('openvibe-shared/seo');
 const icons = require('openvibe-shared/ov-icons');
 const { SITES, siteForHost, ICON_ALIAS } = require('../frame/sites');
 const { createP1Source } = require('./p1-source');
+// The rule for the P1 scope lives with the ingest route: one configuration, one reading of it.
+const { parseSourceSites } = require('../analytics/p1-routes');
 // The Tools catalog gives a tool's own hosts, name and icon: a tool is a destination beside a site.
 const toolsCatalog = () => require('../domains/catalog').peek().catalog;
 
@@ -83,15 +85,26 @@ function emailKind(type) {
     return words(raw).slice(0, 60);
 }
 function windowOf(q) { const d = parseInt(q, 10); return WINDOWS.includes(d) ? d : 30; }
+/** The configured P1 scope: the sites this deployment approved for the store. Nothing configured, nothing published. */
+function scopeFromEnv() {
+    try {
+        const sources = parseSourceSites(process.env.NETWORK_ANALYTICS_P1_SOURCES);
+        return new Set([...sources.values()].flatMap((s) => [...s]));
+    } catch { return new Set(); }
+}
 
-function createOpenStats({ db, selfToken = () => null, statusRows = () => [], prometheusUrl, liveUrl, release = null, fetchImpl = globalThis.fetch, now = () => Date.now(), toolsOf = toolsCatalog, sites = SITES, p1Public }) {
+function createOpenStats({ db, selfToken = () => null, statusRows = () => [], prometheusUrl, liveUrl, release = null, fetchImpl = globalThis.fetch, now = () => Date.now(), toolsOf = toolsCatalog, sites = SITES, p1Public, p1Sites }) {
     const prom = String(prometheusUrl || 'http://127.0.0.1:9090').replace(/\/+$/, '');
     const live = String(liveUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
     const cache = new Map();   // days → { at, promise }
     // The new source: the P1 rollups. It answers null when the store is not on this deployment, and the old
     // source answers then. It is read only where the deployment has approved publishing it: the ingest switch may
     // be on for a canary (docs/analytics-p1.md), and a canary's rows are not this page's business.
-    const p1Source = createP1Source({ db, now });
+    // The sites the deployment configured for the P1 store: the same configuration the ingest route reads
+    // (NETWORK_ANALYTICS_P1_SOURCES) and the same scope the public summary counts. A rollup for a site outside it
+    // is not this page's business, whatever the site catalog says.
+    const p1Scope = p1Sites == null ? scopeFromEnv() : new Set(p1Sites);
+    const p1Source = createP1Source({ db, now, scope: p1Scope });
     // The deployment's own switch decides (NETWORK_ANALYTICS_P1_PUBLIC): the ingest switch may be on for a
     // canary, and a canary's rows are not the public page's business. A caller may say so for a test.
     const p1Approved = p1Public == null ? process.env.NETWORK_ANALYTICS_P1_PUBLIC === '1' : !!p1Public;
@@ -134,9 +147,14 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 total: now ? sumValues(daily) : null,
                 prev: before ? sumValues(prevDaily) : null,
                 daily, prevDaily,
-                // The source that answered, in either window: a site the new source counted only before is
-                // still counted by the new source.
-                source: p && (p.daily.size || p.prevDaily.size) ? 'p1' : 'beacon',
+                // Every source that supplied days is credited, not only the one that won the day: a site the
+                // new source counted only before is still counted by the new source, and a site that uses both is
+                // credited with both.
+                source: [...(p && (p.daily.size || p.prevDaily.size) ? ['p1'] : []), ...(b && (b.daily.size || b.prevDaily.size) ? ['beacon'] : [])],
+                // Whether the sources count this window at all: the old source answers the window they do not
+                // cover, and a window they cover but hide entirely is unknown - never the old source's number.
+                coveredNow: now,
+                coveredBefore: before,
             });
         }
         return bySite.size ? bySite : null;
@@ -394,8 +412,12 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             const liveBefore = isLive && livePv ? livePv.prev : null;
             const ownTotal = e ? sumDays(e.daily, window[0], window[window.length - 1]) : null;
             const ownPrev = e ? sumDays(e.prevDaily, prevWindow[0], prevWindow[prevWindow.length - 1]) : null;
-            const rawTotal = ownTotal != null ? ownTotal : liveNow;
-            const rawPrev = ownPrev != null ? ownPrev : liveBefore;
+            // The fallback is decided by coverage, not by what the page may show: a window the sources count is
+            // their answer, even when the rule hides every one of its days (an all-suppressed window is unknown,
+            // never the old source's number beside the new source's days). The old source answers the window the
+            // sources do not cover.
+            const rawTotal = e && e.coveredNow ? ownTotal : liveNow;
+            const rawPrev = e && e.coveredBefore ? ownPrev : liveBefore;
             const total = publish(rawTotal);
             const prev = publish(rawPrev);
             const opens24 = e ? publish(dayValue(e.daily, today)) : null;
@@ -423,7 +445,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
 
         // Tools, one per tool host, in the same shape as a site: opens today and over seven days, the seven before
         // and the distinct signed-in people. A tool with no beacon row is left out, never shown with a zero.
-        const sevenDays = daysOf(7);
+        const sevenDays = daysOf(7, at);
         const catalog = toolsOf() || { tools: [] };
         const subOf = (t) => {
             const host = String((t.hosts && (t.hosts.canonical || t.hosts.short)) || '').split('.')[0].toLowerCase();
@@ -489,7 +511,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const pvTotal = shownTotals.length ? (sites.some((s) => s.pageviews == null) && sumTotals === 0 ? null : publish(sumTotals)) : null;
         const pvPrev = shownPrevTotals.length ? (sites.some((s) => s.pageviews_prev == null) && sumPrevTotals === 0 ? null : publish(sumPrevTotals)) : null;
         const sources = [];
-        const from = new Set([...(pv ? pv.values() : [])].map((e) => e.source));
+        const from = new Set([...(pv ? pv.values() : [])].flatMap((e) => e.source));
         if (from.has('p1')) sources.push('the P1 rollups');
         if (from.has('beacon')) sources.push("the shared navbar's anonymous counter");
         if (livePv) sources.push("OpenVibe.Live's own analytics");

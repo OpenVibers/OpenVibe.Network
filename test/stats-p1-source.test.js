@@ -29,11 +29,16 @@ const { createP1Source } = require('../server/stats/p1-source');
     await roll.run(day(9), 'openvibe.rent', -1, false, 15, 1, 12, 4);
     // Not one of our sites.
     await roll.run(day(0), 'evil.example', -1, false, 999, 0, 999, 9);
+    // A site the deployment did not approve for the P1 store: the scope decides, not the site catalog.
+    await roll.run(day(0), 'openvibe.live', -1, false, 70, 3, 70, 4);
 
-    const p1 = createP1Source({ db, now: () => NOW });
+    // The scope the deployment configured: the sites the P1 store is approved for. Live is not one of them.
+    const scope = ['openvibe.chat', 'openvibe.tools', 'openvibe.blog', 'openvibe.wiki', 'openvibe.rent', 'openvibe.games'];
+    const p1 = createP1Source({ db, now: () => NOW, scope });
     const pv = await p1.pageviews(7);
     assert.ok(pv, 'the P1 store answers');
     assert.deepStrictEqual([...pv.keys()].sort(), ['blog', 'chat', 'rent', 'tools', 'wiki'], 'the sites the store counts, in either window');
+    assert.ok(!pv.has('live'), 'a rollup for a site outside the configured scope is not counted');
 
     const chat = pv.get('chat');
     assert.strictEqual(chat.total, 40, 'the page views of the window');
@@ -65,6 +70,10 @@ const { createP1Source } = require('../server/stats/p1-source');
     await roll.run(day(-1), 'openvibe.wiki', -1, false, 9, 0, 9, 3);
     const withFuture = await p1.pageviews(7);
     assert.strictEqual(withFuture.get('wiki').prev, null, 'a row dated later may not claim the window before');
+
+    // No configured scope, nothing counted: the scope is what says a rollup may be published.
+    const unscoped = createP1Source({ db, now: () => NOW });
+    assert.strictEqual(await unscoped.pageviews(7), null, 'without a configured scope nothing is counted');
 
     // The P1 store is not on this deployment: the answer is null, so the caller keeps the old source.
     const broken = createP1Source({ db: { prepare() { throw new Error('relation does not exist'); } }, now: () => NOW });
