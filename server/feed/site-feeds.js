@@ -46,7 +46,13 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const at = it && Date.parse(it.at);
         if (!url || !ID.test(String(it.id || '')) || !TYPE.test(String(it.type || '')) || !it.title || !Number.isFinite(at)) return null;
         const actor = it.actor && typeof it.actor === 'object' ? it.actor : {};
-        const startsMs = it.starts_at != null ? Date.parse(String(it.starts_at)) : NaN;
+        let startsMs = it.starts_at != null ? Date.parse(String(it.starts_at)) : NaN;
+        // Today's feed item states its structured start when available; older/plain items only carry the card's
+        // "Starts YYYY-MM-DD HH:MM UTC" label, which keeps the stored starts_at in sync on reschedule too.
+        if (!Number.isFinite(startsMs) && site.id === 'today' && String(it.type) === 'event') {
+            const label = /^Starts (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC\b/.exec(String(it.text || ''));
+            if (label) startsMs = Date.parse(`${label[1]}T${label[2]}:00Z`);
+        }
         return {
             source_service: site.id, source_type: String(it.type), source_id: String(it.id),
             kind: KINDS.has(it.kind) ? it.kind : 'update', title: String(it.title).slice(0, 300), text: it.text ? String(it.text).slice(0, 300) : null,

@@ -77,7 +77,7 @@ const store = require('../server/feed/store');
     };
     await feeds.run();
     let newFirst = (await todayRows()).find((r) => r.source_id === 'tev_newfirst000000001');
-    assert.strictEqual(newFirst.starts_at, null);
+    assert.strictEqual(newFirst.starts_at, '2026-12-21T15:00:00.000Z', 'site-feeds parses the card label when no explicit starts_at is present');
     assert.strictEqual(newFirst.actor_subject, OWNER);
     assert.strictEqual(newFirst.origin, 'user');
     await store.upsertItem(db, {
@@ -102,6 +102,64 @@ const store = require('../server/feed/store');
     assert.strictEqual(kept.actor_subject, OWNER, 'a later system/default read does not erase attribution');
     assert.strictEqual(kept.origin, 'user', 'a later system/default read does not downgrade origin');
     assert.strictEqual(kept.starts_at, '2026-12-21T15:00:00.000Z', 'a later read without starts_at keeps the structured start');
+
+    // Rescheduling keeps card text and structured start in sync in both reader orders, including a site-feed item
+    // whose starts_at is only present as the card label (fallback) and legacy-later updates.
+    const legacyResched = {
+        source_service: 'today', source_type: 'event', source_id: 'tev_resched00000000001', kind: 'event',
+        title: 'Coming up: Before move', text: 'Starts 2026-12-21 15:00 UTC · Details', url: 'https://openvibe.today/e/tev_resched00000000001',
+        site: 'today', site_name: 'Today', actor_subject: OWNER, origin: 'user', starts_at: '2026-12-21T15:00:00.000Z',
+        occurred_at: '2026-12-20T07:00:00.000Z', counts: {},
+    };
+    await store.upsertItem(db, legacyResched);
+    answer = {
+        etag: '"t4"',
+        items: [{
+            id: 'tev_resched00000000001', type: 'event', kind: 'event', title: 'Coming up: After move',
+            text: 'Starts 2026-12-22 17:30 UTC · Details', url: 'https://openvibe.today/e/tev_resched00000000001',
+            at: '2026-12-20T07:00:00.000Z', actor: { subject: OWNER }, starts_at: '2026-12-22T17:30:00.000Z',
+        }],
+    };
+    await feeds.run();
+    let resched = (await todayRows()).find((r) => r.source_id === 'tev_resched00000000001');
+    assert.ok(resched.text.startsWith('Starts 2026-12-22 17:30 UTC'), 'site-feeds updates the rescheduled card text');
+    assert.strictEqual(resched.starts_at, '2026-12-22T17:30:00.000Z', 'site-feeds updates the structured start when today item carries it');
+    const { cardOf } = require('../server/feed/card');
+    assert.strictEqual(cardOf(resched).starts_at, '2026-12-22T17:30:00.000Z', 'rescheduled card shows the new start');
+    // Site-feeds item without starts_at but with the new label also updates; legacy afterwards agrees.
+    answer = {
+        etag: '"t5"',
+        items: [{
+            id: 'tev_resched00000000001', type: 'event', kind: 'event', title: 'Coming up: After move again',
+            text: 'Starts 2026-12-23 09:15 UTC · Details', url: 'https://openvibe.today/e/tev_resched00000000001',
+            at: '2026-12-20T07:00:00.000Z', actor: { subject: OWNER },
+        }],
+    };
+    await feeds.run();
+    resched = (await todayRows()).find((r) => r.source_id === 'tev_resched00000000001');
+    assert.ok(resched.text.startsWith('Starts 2026-12-23 09:15 UTC'));
+    assert.strictEqual(resched.starts_at, '2026-12-23T09:15:00.000Z', 'text label fallback keeps structured start in sync');
+    // Site-feeds first with the old start, legacy after moving it again: both card text and structured start update.
+    await db.prepare("DELETE FROM feed_items WHERE source_service = 'today' AND source_id = 'tev_resched2'||'0000000001'").run();
+    answer = {
+        etag: '"t6"',
+        items: [{
+            id: 'tev_resched200000000001', type: 'event', kind: 'event', title: 'Coming up: Site first',
+            text: 'Starts 2026-12-21 15:00 UTC · Details', url: 'https://openvibe.today/e/tev_resched200000000001',
+            at: '2026-12-20T06:00:00.000Z', actor: { subject: OWNER }, starts_at: '2026-12-21T15:00:00.000Z',
+        }],
+    };
+    await feeds.run();
+    await store.upsertItem(db, {
+        source_service: 'today', source_type: 'event', source_id: 'tev_resched200000000001', kind: 'event',
+        title: 'Coming up: Legacy moved', text: 'Starts 2026-12-24 10:00 UTC · Details', url: 'https://openvibe.today/e/tev_resched200000000001',
+        site: 'today', site_name: 'Today', actor_subject: OWNER, origin: 'user', starts_at: '2026-12-24T10:00:00.000Z',
+        occurred_at: '2026-12-20T06:00:00.000Z', counts: {},
+    });
+    const moved = (await todayRows()).find((r) => r.source_id === 'tev_resched200000000001');
+    assert.ok(moved.text.startsWith('Starts 2026-12-24 10:00 UTC'), 'legacy reschedule updates the card text');
+    assert.strictEqual(moved.starts_at, '2026-12-24T10:00:00.000Z', 'legacy reschedule updates the structured start too');
+    assert.strictEqual(cardOf(moved).starts_at, '2026-12-24T10:00:00.000Z');
 
     console.log('feed-today-orders: both Today readers preserve starts_at attribution and test-account exclusion');
     process.exit(0);
