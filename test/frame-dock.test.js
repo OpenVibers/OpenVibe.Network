@@ -19,6 +19,8 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 
 (async () => {
     const asked = [];
     let down = false;
+    let wipeMode = 'ok';
+    let wipeAccepted = false;
     const stub = (name, handler) => {
         const server = http.createServer((req, res) => {
             const chunks = [];
@@ -45,7 +47,18 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 
             res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=10' });
             return res.end(JPEG);
         }
-        if (/^\/api\/v1\/me\/agent-view\/(pause|curtain|mute|end|wipe)$/.test(u.pathname) && req.method === 'POST') {
+        if (u.pathname === '/api/v1/me/agent-view/wipe' && req.method === 'POST') {
+            res.setHeader('content-type', 'application/json');
+            if (wipeMode === 'refuse') { res.statusCode = 409; return res.end(JSON.stringify({ error: 'wipe_not_chatplays' })); }
+            if (wipeMode === 'error') { res.statusCode = 502; return res.end(JSON.stringify({ error: 'codes refreshing the view' })); }
+            if (wipeMode === 'slow') {
+                wipeAccepted = true;
+                setTimeout(() => { try { res.end(JSON.stringify({ agent: { id: 'ags_1', control: 'wipe' } })); } catch { /* the relay left */ } }, 30000).unref();
+                return;
+            }
+            return res.end(JSON.stringify({ agent: { id: 'ags_1', state: 'live', control: 'wipe' } }));
+        }
+        if (/^\/api\/v1\/me\/agent-view\/(pause|curtain|mute|end)$/.test(u.pathname) && req.method === 'POST') {
             res.setHeader('content-type', 'application/json');
             return res.end(JSON.stringify({ agent: { id: 'ags_1', state: 'live', control: u.pathname.split('/').pop() } }));
         }
@@ -129,6 +142,30 @@ const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 
         assert.deepStrictEqual(JSON.parse(hit.body), { paused: true }, 'the body passes');
         assert.strictEqual(hit.auth, TOKEN, 'and the token');
     }
+
+    // Wipe outcomes stay three: acceptance (2xx pass-through with the real {stream_id} payload),
+    // explicit refusal (4xx pass-through), and unknown (202) — never a generic 502 rejection.
+    ({ r, d } = await send('/agent-view/wipe', { stream_id: 'ags_1' }));
+    assert.strictEqual(r.status, 200, 'an answered wipe is acceptance');
+    assert.strictEqual(d.agent.control, 'wipe');
+    hit = asked.filter((x) => x.url === '/api/v1/me/agent-view/wipe').at(-1);
+    assert.deepStrictEqual(JSON.parse(hit.body), { stream_id: 'ags_1' }, "the real Dock payload (stream_id) passes upstream");
+    wipeMode = 'refuse';
+    ({ r, d } = await send('/agent-view/wipe', { stream_id: 'ags_1' }));
+    assert.strictEqual(r.status, 409, 'an explicit refusal passes as refusal');
+    assert.strictEqual(d.error, 'wipe_not_chatplays');
+    wipeMode = 'error';
+    ({ r, d } = await send('/agent-view/wipe', { stream_id: 'ags_1' }));
+    assert.strictEqual(r.status, 202, 'a downstream 5xx while refreshing is unknown, not rejection');
+    assert.strictEqual(d.outcome, 'unknown');
+    assert.strictEqual(d.stream_id, 'ags_1');
+    wipeMode = 'slow';
+    wipeAccepted = false;
+    ({ r, d } = await send('/agent-view/wipe', { stream_id: 'ags_1' }));
+    assert.strictEqual(r.status, 202, 'acceptance with a delayed acknowledgment answers unknown, promptly');
+    assert.strictEqual(d.outcome, 'unknown');
+    assert.strictEqual(wipeAccepted, true, 'Codes took the wipe before its acknowledgment stalled');
+    wipeMode = 'ok';
 
     // The timeline passes its four filters and drops anything else.
     ({ d } = await get('/agent/timeline?mode=code&needs_you=1&cursor=c2&scope=shared&subject=usr_other&limit=500', { Authorization: TOKEN }));
