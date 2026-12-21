@@ -28,6 +28,7 @@ const crypto = require('node:crypto');
 const express = require('express');
 const cache = require('openvibe-shared/cache-policy');
 const { serviceAuth, capabilities } = require('openvibe-contracts');
+const CONNECTION_CAPABILITY = require('../identity/connections-capability');
 const subjects = require('../identity/subjects');
 
 const PLATFORM_RE = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -44,8 +45,7 @@ const SCOPE_TOKEN_RE = /^[\x21\x23-\x5b\x5d-\x7e]+$/;
 const ADD_LIMIT = 60;
 const ADD_WINDOW_MS = 60 * 1000;
 const KEY_ID = 'k1';
-const SERVICE_CAPABILITY = 'network.connections.use';
-const SERVICE_CAPABILITY_ALIASES = [SERVICE_CAPABILITY, 'connections.use'];
+const SERVICE_CAPABILITY = CONNECTION_CAPABILITY.id;
 
 class ConnectionError extends Error {
     constructor(status, code, detail, retryAfter = null) {
@@ -119,6 +119,33 @@ function cleanAccountId(value) {
     if (!v || v.length > 200 || /[\u0000-\u001f]/.test(v)) fail(422, 'connections.invalid_account', 'account_id must be 1-200 printable characters');
     return v;
 }
+/** Reject numeric JSON account ids whose exact source token is fractional/exponential (JSON.parse may round it to an integer). */
+function assertExactAccountIdToken(req) {
+    const raw = req && req.rawJsonBody;
+    if (typeof raw !== 'string' || !raw || !req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return;
+    if (typeof req.body.account_id !== 'number') return;
+    let token = null;
+    try {
+        JSON.parse(raw, function (key, value, context) {
+            if (key === 'account_id' && typeof value === 'number' && context && typeof context.source === 'string') token = context.source;
+            return value;
+        });
+    } catch { /* the body parser already validated JSON; fall back to the plain scanner */ }
+    if (token == null) {
+        const m = /"account_id"\s*:\s*(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s*[,}])/.exec(raw);
+        token = m ? m[1] : null;
+    }
+    if (token != null && !/^-?(?:0|[1-9]\d*)$/.test(token)) {
+        fail(422, 'connections.invalid_account', 'account_id must be a string or a plain safe integer');
+    }
+}
+function parseConnectionId(raw) {
+    const s = String(raw == null ? '' : raw);
+    if (!/^[1-9][0-9]{0,14}$/.test(s)) fail(400, 'connections.invalid_id', 'connection id must be a positive integer');
+    const id = Number(s);
+    if (!Number.isSafeInteger(id) || id <= 0) fail(400, 'connections.invalid_id', 'connection id must be a positive integer');
+    return id;
+}
 function cleanText(value, field, max = 200) {
     if (value == null) return null;
     if (typeof value !== 'string') fail(422, `connections.invalid_${field}`, `${field} must be a string`);
@@ -163,10 +190,17 @@ function parseScopes(raw) {
         return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
     } catch { return []; }
 }
+function secretStateOf(row, config) {
+    if (!row || !row.secret_enc) return 'cleared';
+    if (config == null) return 'present';
+    return openSecret(config, row) != null ? 'present' : 'unreadable';
+}
 function connectionView(row, config = null) {
     // "has_secret" means a credential can actually be opened with the configured keyring: after a key rotation (or a
     // damaged ciphertext) the old envelope is unreadable and must not be advertised as a present credential.
-    const hasSecret = Boolean(row.secret_enc) && (config == null ? true : Boolean(openSecret(config, row)));
+    // "secret_state" distinguishes a cleared credential (removed on request) from an unreadable one (stored under a
+    // key this process does not hold), so a client knows whether there is anything to replace or simply none at all.
+    const secretState = secretStateOf(row, config);
     return {
         id: Number(row.id),
         platform: row.platform,
@@ -175,7 +209,9 @@ function connectionView(row, config = null) {
         avatar: row.avatar || null,
         scopes: parseScopes(row.scopes),
         state: row.state || 'linked',
-        has_secret: hasSecret,
+        has_secret: secretState === 'present',
+        secret_state: secretState,
+        secret_unreadable: secretState === 'unreadable',
         created_at: row.created_at,
         updated_at: row.updated_at,
         used_at: row.used_at || null,
@@ -207,6 +243,7 @@ async function personSubject(db, req) {
     let subject = req.user.subject_id;
     if (!SUBJECT_RE.test(String(subject || ''))) subject = await subjects.ensureUserSubject(db, req.user);
     if (!SUBJECT_RE.test(String(subject || ''))) fail(403, 'connections.sign_in', 'sign in with an account to manage connections');
+    await activeSubject(db, String(subject));
     return String(subject);
 }
 function serviceSubject(req, body = null) {
@@ -215,6 +252,13 @@ function serviceSubject(req, body = null) {
     const subject = String(raw || '').trim();
     if (!SUBJECT_RE.test(subject)) fail(400, 'connections.bad_subject', 'a site request must name the person in X-OV-Subject (usr_ subject id)');
     return subject;
+}
+
+/** An account subject still exists as a live account; tombstoned and folded-away subjects cannot act. */
+async function activeSubject(db, subject, { lock = false } = {}) {
+    const row = await db.prepare(`SELECT id, subject_id, deleted_at, merged_into, is_anon FROM users WHERE subject_id = ?${lock ? ' FOR UPDATE' : ''}`).get(subject);
+    if (!row || row.deleted_at || row.merged_into || row.is_anon) fail(403, 'connections.subject_inactive', 'the named subject is not an active account');
+    return row;
 }
 
 async function activeGrants(db, subject, site = null) {
@@ -227,9 +271,20 @@ async function requireGrant(db, subject, site, platform) {
     const row = await db.prepare("SELECT 1 AS ok FROM connection_grants WHERE subject_id = ? AND site = ? AND platform = ? AND capability = 'connections.use' AND revoked_at IS NULL").get(subject, site, platform);
     if (!row) fail(403, 'connections.grant_required', `this site has no connections.use:${platform} grant from the person`);
 }
+/** Lock the subject's live connection.use grants (optionally one platform) inside the caller's write transaction. */
+async function lockLiveGrants(db, subject, site, platform = null) {
+    const params = [subject, site];
+    let sql = "SELECT platform FROM connection_grants WHERE subject_id = ? AND site = ? AND capability = 'connections.use' AND revoked_at IS NULL";
+    if (platform) { sql += ' AND platform = ?'; params.push(platform); }
+    sql += ' ORDER BY platform FOR UPDATE';
+    const rows = await db.prepare(sql).all(...params);
+    if (!rows.length) fail(403, 'connections.grant_required', platform ? `this site has no connections.use:${platform} grant from the person` : 'this site has no connections grant from the person');
+    return rows.map((r) => r.platform);
+}
 /** Verify the site's live subject/site/platform grant before any connection lookup or mutation. */
 async function requireServiceGrants(db, req, { platform = null, body = null } = {}) {
     const subject = serviceSubject(req, body);
+    await activeSubject(db, subject);
     if (platform) {
         await requireGrant(db, subject, req.connectionSite, platform);
         return { subject, platforms: [platform] };
@@ -239,7 +294,7 @@ async function requireServiceGrants(db, req, { platform = null, body = null } = 
     return { subject, platforms };
 }
 
-async function createConnection(db, req, kr, subject, body, { maxPerPlatform, actorVia = null, config = null } = {}) {
+async function createConnection(db, req, kr, subject, body, { maxPerPlatform, actorVia = null, config = null, site = null } = {}) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'connections.invalid_body', 'body must be a JSON object');
     const platform = cleanPlatform(body.platform);
     const accountId = cleanAccountId(body.account_id);
@@ -248,9 +303,12 @@ async function createConnection(db, req, kr, subject, body, { maxPerPlatform, ac
     const scopes = cleanScopes(body.scopes);
     const state = cleanState(body.state);
     const secret = cleanSecret(body.secret);
+    if (!kr) fail(503, 'connections.unavailable', 'connections are not configured on this Network (NETWORK_SECRETS_KEY)');
     const identity = { subject_id: subject, platform, account_id: accountId };
     const sealed = sealSecret(kr, identity, secret);
     const created = await db.tx(async () => {
+        await activeSubject(db, subject, { lock: true });
+        if (site) await lockLiveGrants(db, subject, site, platform);
         const existing = await db.prepare('SELECT id FROM connections WHERE subject_id = ? AND platform = ? AND account_id = ?').get(subject, platform, accountId);
         if (existing) fail(409, 'connections.exists', 'this account is already linked for that platform');
         const count = Number((await db.prepare('SELECT COUNT(*) AS n FROM connections WHERE subject_id = ? AND platform = ?').get(subject, platform)).n || 0);
@@ -273,13 +331,16 @@ async function createConnection(db, req, kr, subject, body, { maxPerPlatform, ac
 }
 
 /** Replace or clear a connection's credential (and metadata) in place; all rows change with one audit transaction. */
-async function updateConnection(db, req, kr, subject, id, body, { platforms = null, actorVia = null, config = null } = {}) {
+async function updateConnection(db, req, kr, subject, id, body, { platforms = null, actorVia = null, config = null, site = null, platform = null } = {}) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'connections.invalid_body', 'body must be a JSON object');
+    if (!Object.keys(body).length) fail(422, 'connections.invalid_body', 'body must name at least one field to change');
     const updated = await db.tx(async () => {
+        await activeSubject(db, subject, { lock: true });
+        const allowed = site ? await lockLiveGrants(db, subject, site, platform) : (Array.isArray(platforms) ? platforms : null);
         let row;
-        if (Array.isArray(platforms)) {
-            row = await db.prepare(`SELECT * FROM connections WHERE id = ? AND subject_id = ? AND platform IN (${platforms.map(() => '?').join(',')}) FOR UPDATE`)
-                .get(id, subject, ...platforms);
+        if (Array.isArray(allowed)) {
+            row = await db.prepare(`SELECT * FROM connections WHERE id = ? AND subject_id = ? AND platform IN (${allowed.map(() => '?').join(',')}) FOR UPDATE`)
+                .get(id, subject, ...allowed);
         } else {
             row = await db.prepare('SELECT * FROM connections WHERE id = ? AND subject_id = ? FOR UPDATE').get(id, subject);
         }
@@ -302,6 +363,7 @@ async function updateConnection(db, req, kr, subject, id, body, { platforms = nu
                 set.secret_enc = null;
                 secretChange = 'cleared';
             } else {
+                if (!kr) fail(503, 'connections.unavailable', 'connections are not configured on this Network (NETWORK_SECRETS_KEY)');
                 set.secret_enc = sealSecret(kr, { subject_id: row.subject_id, platform: row.platform, account_id: row.account_id }, cleanSecret(body.secret));
                 secretChange = 'replaced';
             }
@@ -347,8 +409,24 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
     if (typeof requireAuth !== 'function') throw new TypeError('connections router: requireAuth is required');
     const r = express.Router();
     const addLimiter = createAddLimiter({ addLimit, windowMs, now });
-    r.use(express.json({ limit: '32kb' }));
+    // No-store first: parse errors, unsupported media and every other middleware refusal carry it too.
     r.use((req, res, next) => { res.set('Cache-Control', cache.htmlHeaders({ private: true })); next(); });
+    r.use((req, res, next) => {
+        const withBody = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE';
+        if (!withBody) return next();
+        const declared = String(req.headers['content-type'] || '').trim();
+        const hasBody = Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding']);
+        if (!declared && !hasBody) return next();
+        const type = declared.split(';')[0].trim().toLowerCase();
+        if (type !== 'application/json') {
+            return next(new ConnectionError(415, 'connections.unsupported_media_type', 'request body must be sent as application/json'));
+        }
+        return next();
+    });
+    r.use(express.json({
+        limit: '32kb',
+        verify: (req, res, buf) => { req.rawJsonBody = buf.toString('utf8'); },
+    }));
     // A valid Network service token (svc:<site>) carrying the dedicated connections capability authenticates a site;
     // a service token without it is refused, and every other bearer goes through the person's normal session guard.
     r.use((req, res, next) => {
@@ -363,8 +441,8 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
                 if (v && v.ok === true) {
                     const claims = v.claims || {};
                     if (claims.actor_type !== 'service') return next(new ConnectionError(403, 'connections.bad_service', 'connections service tokens must be service principals'));
-                    const granted = SERVICE_CAPABILITY_ALIASES.some((cap) => capabilities.grants(claims.cap, cap));
-                    if (!granted) return next(new ConnectionError(403, 'connections.service_capability', `a connections service token needs the ${SERVICE_CAPABILITY} capability`));
+                    const verdict = capabilities.check(claims, SERVICE_CAPABILITY);
+                    if (!verdict.allowed) return next(new ConnectionError(403, 'connections.service_capability', `a connections service token needs the ${SERVICE_CAPABILITY} capability`));
                     const sub = String(claims.sub || '');
                     if (!sub.startsWith('svc:')) return next(new ConnectionError(403, 'connections.bad_service', 'service token must name a svc site'));
                     const site = sub.slice(4).toLowerCase();
@@ -375,6 +453,9 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
             } catch { /* fall through to the session guard for a person token */ }
         }
         return requireAuth(req, res, next);
+    });
+    r.use((req, res, next) => {
+        try { assertExactAccountIdToken(req); next(); } catch (err) { next(err); }
     });
 
     const handle = (fn) => async (req, res, next) => {
@@ -398,7 +479,8 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         const site = cleanSite(body.site);
         const platform = cleanPlatform(body.platform);
         const row = await db.tx(async () => {
-            const existing = await db.prepare('SELECT * FROM connection_grants WHERE subject_id = ? AND site = ? AND platform = ?').get(subject, site, platform);
+            await activeSubject(db, subject, { lock: true });
+            const existing = await db.prepare('SELECT * FROM connection_grants WHERE subject_id = ? AND site = ? AND platform = ? FOR UPDATE').get(subject, site, platform);
             if (existing && !existing.revoked_at) return existing;
             if (existing) {
                 await db.prepare("UPDATE connection_grants SET revoked_at = NULL, capability = 'connections.use', created_at = ov_now() WHERE subject_id = ? AND site = ? AND platform = ?").run(subject, site, platform);
@@ -419,7 +501,8 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         const site = cleanSite(req.params.site);
         const platform = cleanPlatform(req.params.platform);
         await db.tx(async () => {
-            const row = await db.prepare('SELECT * FROM connection_grants WHERE subject_id = ? AND site = ? AND platform = ? AND revoked_at IS NULL').get(subject, site, platform);
+            await activeSubject(db, subject, { lock: true });
+            const row = await db.prepare('SELECT * FROM connection_grants WHERE subject_id = ? AND site = ? AND platform = ? AND revoked_at IS NULL FOR UPDATE').get(subject, site, platform);
             if (!row) fail(404, 'connections.grant_not_found', 'no active grant for that site and platform');
             await db.prepare('UPDATE connection_grants SET revoked_at = ov_now() WHERE subject_id = ? AND site = ? AND platform = ?').run(subject, site, platform);
             await audit(db, req, subject, 'revoke', { site, platform, capability: `connections.use:${platform}` });
@@ -432,8 +515,11 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         const platform = req.query.platform != null && String(req.query.platform).trim() !== '' ? cleanPlatform(req.query.platform) : null;
         if (req.connectionSite) {
             const { subject, platforms } = await requireServiceGrants(db, req, { platform });
-            const rows = await db.prepare(`SELECT id, subject_id, platform, account_id, label, avatar, secret_enc, scopes, state, created_at, updated_at, used_at
-                FROM connections WHERE subject_id = ? AND platform IN (${platforms.map(() => '?').join(',')}) ORDER BY platform, id`).all(subject, ...platforms);
+            const rows = await db.prepare(`SELECT c.id, c.subject_id, c.platform, c.account_id, c.label, c.avatar, c.secret_enc, c.scopes, c.state, c.created_at, c.updated_at, c.used_at
+                FROM connections c WHERE c.subject_id = ? AND c.platform IN (${platforms.map(() => '?').join(',')})
+                AND EXISTS (SELECT 1 FROM connection_grants g WHERE g.subject_id = c.subject_id AND g.site = ? AND g.platform = c.platform AND g.capability = 'connections.use' AND g.revoked_at IS NULL)
+                AND EXISTS (SELECT 1 FROM users u WHERE u.subject_id = c.subject_id AND u.deleted_at IS NULL AND u.merged_into IS NULL AND COALESCE(u.is_anon, 0) = 0)
+                ORDER BY c.platform, c.id`).all(subject, ...platforms, req.connectionSite);
             return res.json({ connections: rows.map((row) => connectionView(row, req.app.locals.config)) });
         }
         const subject = await personSubject(db, req);
@@ -446,50 +532,48 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
     r.post('/', handle(async (req, res) => {
         const db = req.app.locals.db;
         const body = req.body || {};
+        if (!body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'connections.invalid_body', 'body must be a JSON object');
         let subject;
         let via = null;
+        let site = null;
         if (req.connectionSite) {
             const platform = cleanPlatform(body.platform);
             const granted = await requireServiceGrants(db, req, { platform, body });
             subject = granted.subject;
             via = req.connectionSite;
+            site = req.connectionSite;
         } else {
             subject = await personSubject(db, req);
         }
         addLimiter(subject);
         const kr = requireKey(req.app.locals.config);
-        const connection = await createConnection(db, req, kr, subject, body, { maxPerPlatform, actorVia: via, config: req.app.locals.config });
+        const connection = await createConnection(db, req, kr, subject, body, { maxPerPlatform, actorVia: via, config: req.app.locals.config, site });
         res.status(201).json({ connection });
     }));
 
     const updateHandler = handle(async (req, res) => {
         const db = req.app.locals.db;
-        const id = Number(req.params.id);
-        if (!Number.isSafeInteger(id) || id <= 0) fail(400, 'connections.invalid_id', 'connection id must be a positive integer');
+        const id = parseConnectionId(req.params.id);
         const body = req.body || {};
         if (!body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'connections.invalid_body', 'body must be a JSON object');
+        if (!Object.keys(body).length) fail(422, 'connections.invalid_body', 'body must name at least one field to change');
         let subject;
-        let platforms = null;
         let via = null;
+        let site = null;
+        let platform = null;
         if (req.connectionSite) {
             const rawPlatform = body.platform != null && String(body.platform).trim() !== '' ? body.platform
                 : (req.query.platform != null && String(req.query.platform).trim() !== '' ? req.query.platform : null);
-            if (rawPlatform != null) {
-                const platform = cleanPlatform(rawPlatform);
-                const granted = await requireServiceGrants(db, req, { platform, body });
-                subject = granted.subject;
-                platforms = granted.platforms;
-            } else {
-                const granted = await requireServiceGrants(db, req, { body });
-                subject = granted.subject;
-                platforms = granted.platforms;
-            }
+            platform = rawPlatform != null ? cleanPlatform(rawPlatform) : null;
+            const granted = await requireServiceGrants(db, req, { platform, body });
+            subject = granted.subject;
             via = req.connectionSite;
+            site = req.connectionSite;
         } else {
             subject = await personSubject(db, req);
         }
-        const kr = requireKey(req.app.locals.config);
-        const connection = await updateConnection(db, req, kr, subject, id, body, { platforms, actorVia: via, config: req.app.locals.config });
+        const kr = keyring(req.app.locals.config);
+        const connection = await updateConnection(db, req, kr, subject, id, body, { actorVia: via, config: req.app.locals.config, site, platform });
         res.json({ connection });
     });
     r.patch('/:id', updateHandler);
@@ -497,27 +581,29 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
 
     r.delete('/:id', handle(async (req, res) => {
         const db = req.app.locals.db;
-        const id = Number(req.params.id);
-        if (!Number.isSafeInteger(id) || id <= 0) fail(400, 'connections.invalid_id', 'connection id must be a positive integer');
+        const id = parseConnectionId(req.params.id);
         let subject;
-        let platforms = null;
         let via = null;
+        let site = null;
+        let platform = null;
         if (req.connectionSite) {
             const rawPlatform = req.query.platform != null && String(req.query.platform).trim() !== '' ? req.query.platform
                 : (req.body && req.body.platform != null && String(req.body.platform).trim() !== '' ? req.body.platform : null);
-            const platform = rawPlatform != null ? cleanPlatform(rawPlatform) : null;
+            platform = rawPlatform != null ? cleanPlatform(rawPlatform) : null;
             const granted = await requireServiceGrants(db, req, { platform, body: req.body || null });
             subject = granted.subject;
-            platforms = granted.platforms;
             via = req.connectionSite;
+            site = req.connectionSite;
         } else {
             subject = await personSubject(db, req);
         }
         const row = await db.tx(async () => {
+            await activeSubject(db, subject, { lock: true });
+            const allowed = site ? await lockLiveGrants(db, subject, site, platform) : null;
             let found;
-            if (Array.isArray(platforms)) {
-                found = await db.prepare(`SELECT id, subject_id, platform, account_id FROM connections WHERE id = ? AND subject_id = ? AND platform IN (${platforms.map(() => '?').join(',')}) FOR UPDATE`)
-                    .get(id, subject, ...platforms);
+            if (Array.isArray(allowed)) {
+                found = await db.prepare(`SELECT id, subject_id, platform, account_id FROM connections WHERE id = ? AND subject_id = ? AND platform IN (${allowed.map(() => '?').join(',')}) FOR UPDATE`)
+                    .get(id, subject, ...allowed);
             } else {
                 found = await db.prepare('SELECT id, subject_id, platform, account_id FROM connections WHERE id = ? AND subject_id = ? FOR UPDATE').get(id, subject);
             }
@@ -549,7 +635,6 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
     });
     return r;
 }
-
 module.exports = {
     router, createConnection, updateConnection, connectionView, grantView, openSecret, sealSecret, keyring,
     MAX_PER_PLATFORM, MAX_SECRET_BYTES, MAX_SCOPES, ADD_LIMIT, ADD_WINDOW_MS, STATES, SERVICE_CAPABILITY,

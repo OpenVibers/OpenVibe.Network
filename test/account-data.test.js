@@ -200,6 +200,20 @@ const server = http.createServer(app);
         assert.deepStrictEqual([r.status, r.body.error], [429, 'export.too_soon'], 'one a day');
         assert.ok(Number(r.headers.get('retry-after')) > 0);
 
+        // Direct and nested folded accounts are all in the person's export, metadata only (never credential columns).
+        const foldRoot = await mk('foldroot'); const fold1 = await mk('fold1'); const fold2 = await mk('fold2');
+        await db.prepare('UPDATE users SET merged_into = ? WHERE id = ?').run(foldRoot.id, fold1.id);
+        await db.prepare('UPDATE users SET merged_into = ? WHERE id = ?').run(fold1.id, fold2.id);
+        for (const [u, label] of [[foldRoot, 'root'], [fold1, 'one'], [fold2, 'two']]) {
+            await db.prepare(`INSERT INTO connections (subject_id, platform, account_id, label, secret_enc, scopes, state)
+                VALUES (?, 'twitch', ?, ?, 'k1.secret.ciphertext', '[]', 'linked')`).run(u.subject_id, `acct-${label}`, label);
+            await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'twitch', 'connections.use')").run(u.subject_id);
+        }
+        const foldPart = await accountData.networkPart(db, foldRoot.id);
+        const foldConnections = foldPart.files.find((f) => f.name === 'connections.json').content;
+        assert.deepStrictEqual(foldConnections.map((c) => c.account_id).sort(), ['acct-one', 'acct-root', 'acct-two'], 'nested folded accounts are in the export');
+        assert.ok(!JSON.stringify(foldPart).includes('secret_enc') && !JSON.stringify(foldPart).includes('k1.secret'), 'folded connection credentials are never exported');
+
         // Every expected service answers: ready at once.
         await runBounded(['community', 'games', 'media'], 3, (s) => db.prepare("UPDATE principal_grants SET revoked_at = ov_now() WHERE client_id = ? AND capability = 'network.account.export.contribute'").run(s));
         r = await call('POST', '/api/v1/account/export', tok(eve));
@@ -237,10 +251,15 @@ const server = http.createServer(app);
         const del = r.body.deletion_id;
         const due = Date.parse(r.body.delete_after);
         const old = await mk('dana_old');
+        const older = await mk('dana_older');
         await db.prepare('UPDATE users SET merged_into = ? WHERE id = ?').run(dana.id, old.id);
+        await db.prepare('UPDATE users SET merged_into = ? WHERE id = ?').run(old.id, older.id);
         await db.prepare(`INSERT INTO connections (subject_id, platform, account_id, label, secret_enc, scopes, state)
             VALUES (?, 'twitch', 'tw-old', 'Old alias Twitch', 'k1.old.alias.secret', '[]', 'linked')`).run(old.subject_id);
         await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'twitch', 'connections.use')").run(old.subject_id);
+        await db.prepare(`INSERT INTO connections (subject_id, platform, account_id, label, secret_enc, scopes, state)
+            VALUES (?, 'kick', 'kick-older', 'Nested alias Kick', 'k1.older.alias.secret', '[]', 'linked')`).run(older.subject_id);
+        await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'kick', 'connections.use')").run(older.subject_id);
         assert.strictEqual((await require('../server/identity/account-aliases').effectiveUser(db, await db.prepare('SELECT * FROM users WHERE id = ?').get(old.id))).id, dana.id, 'legacy alias sign-in resolves to the surviving account');
         assert.strictEqual((await accountData.sweep(db, { dir: exportDir, now: due - 60000 })).deleted, 0, 'nothing before the date');
         assert.strictEqual((await db.prepare('SELECT username FROM users WHERE id = ?').get(dana.id)).username, 'dana');
@@ -287,8 +306,8 @@ const server = http.createServer(app);
         }
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM user_modules WHERE subject_id = ?').get(dana.subject_id)).n, 0);
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM person_presence WHERE subject_id = ?').get(dana.subject_id)).n, 0, 'presence erased');
-        assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM connections WHERE subject_id IN (?, ?)').get(dana.subject_id, old.subject_id)).n, 0, 'connections erased for the person and folded alias');
-        assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM connection_grants WHERE subject_id IN (?, ?)').get(dana.subject_id, old.subject_id)).n, 0, 'connection grants erased for the person and folded alias');
+        assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM connections WHERE subject_id IN (?, ?, ?)').get(dana.subject_id, old.subject_id, older.subject_id)).n, 0, 'connections erased for the person, direct and nested folded aliases');
+        assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM connection_grants WHERE subject_id IN (?, ?, ?)').get(dana.subject_id, old.subject_id, older.subject_id)).n, 0, 'connection grants erased for the person, direct and nested folded aliases');
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM user_follows WHERE follower_subject = ? OR target_id = ?').get(dana.subject_id, dana.subject_id)).n, 0, 'follows both ways');
         assert.strictEqual(wallet.getBalance ? await wallet.getBalance(db, dana.id) : (await db.prepare('SELECT balance FROM wallets WHERE user_id = ?').get(dana.id)).balance, 0);
         assert.strictEqual((await db.prepare("SELECT COUNT(*) AS n FROM coin_transactions WHERE user_id = ? AND reason = 'account_deleted'").get(dana.id)).n, 1, 'one closing entry; the ledger stays');
@@ -298,12 +317,13 @@ const server = http.createServer(app);
         const p = await subjects.resolve(db, { subject_id: dana.subject_id });
         assert.deepStrictEqual([p.deleted, p.display_name], [true, 'Deleted account']);
         assert.strictEqual((await subjects.resolve(db, { subject_id: old.subject_id })).deleted, true, 'the alias is a tombstone after its survivor is deleted');
+        assert.strictEqual((await subjects.resolve(db, { subject_id: older.subject_id })).deleted, true, 'the nested alias is a tombstone too');
         r = await call('GET', '/api/v1/account/deletion', oldToken);
         assert.strictEqual(r.status, 401, 'old tokens are refused');
         const ev = await events('network.account.deleted');
         assert.strictEqual(ev.length, 1);
         assert.ok(validate('network.account.deleted@1', ev[0].payload).valid);
-        assert.deepStrictEqual([ev[0].payload.deletion_id, ev[0].payload.subject, ev[0].payload.aliases], [del, dana.subject_id, [old.subject_id]]);
+        assert.deepStrictEqual([ev[0].payload.deletion_id, ev[0].payload.subject, ev[0].payload.aliases], [del, dana.subject_id, [old.subject_id, older.subject_id]]);
         assert.ok((await events('network.user.token_valid_after')).some((e) => e.payload.reason === 'account_deleted'));
         assert.strictEqual((await accountData.sweep(db, { dir: exportDir, now: due + 5000 })).deleted, 0, 'once');
         assert.strictEqual((await events('network.link.revoked')).length, 1, 'a second sweep emits nothing new');

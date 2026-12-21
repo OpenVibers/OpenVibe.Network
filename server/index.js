@@ -175,13 +175,15 @@ if (analyticsP1) app.use(analyticsP1Routes.MOUNT, analyticsP1);
 const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
 const formBody = express.urlencoded({ extended: true });
+const isConnectionsRequest = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path);
 app.use((req, res, next) => {
     // Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.
-    if (/^\/api\/v1\/connections(?:\/|$)/.test(req.path)) return next();
+    // Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).
+    if (isConnectionsRequest(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use((req, res, next) => (/^\/api\/v1\/connections(?:\/|$)/.test(req.path) ? next() : formBody(req, res, next)));
+app.use((req, res, next) => (isConnectionsRequest(req) ? next() : formBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.

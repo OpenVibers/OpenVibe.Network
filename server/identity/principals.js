@@ -16,6 +16,7 @@
  */
 const crypto = require('crypto');
 const { serviceAuth, capabilities, assertValid, http } = require('openvibe-contracts');
+require('./connections-capability');
 const runTokens = require('./run-tokens');
 
 const TOKEN_TTL_S = 300;
@@ -118,6 +119,9 @@ const DEFAULT_GRANTS = [
     // contracts 0.41.0). A service reading another's namespace sees only the fields `readers` lists for it.
     ['live', 'network.modules.read', SELF_AUDIENCE, ['live.profile', 'live.stats', 'live.loyalty', 'live.layout']],
     ['live', 'network.modules.write', SELF_AUDIENCE, ['live.profile', 'live.stats', 'live.loyalty', 'live.layout']],
+    // Linked accounts (plan-restream-accounts-1220 B1): Live calls /api/v1/connections with its normal service token;
+    // the person's live per-site connections.use:<platform> grant still decides every subject and platform.
+    ['live', 'network.connections.use', SELF_AUDIENCE, []],
     ['chat', 'network.modules.read', SELF_AUDIENCE, CHAT_NAMESPACES],
     ['chat', 'network.modules.write', SELF_AUDIENCE, CHAT_NAMESPACES],
     // Presence (plan 2026-10-22 track X item 9): Chat draws the dot in its DMs and member lists. The API enforces

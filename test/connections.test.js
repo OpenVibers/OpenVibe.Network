@@ -8,7 +8,7 @@ const assert = require('assert');
 const crypto = require('crypto');
 const http = require('http');
 const express = require('express');
-const { serviceAuth } = require('openvibe-contracts');
+const { serviceAuth, capabilities } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
 
 (async () => {
@@ -32,6 +32,8 @@ const { getDb } = require('../server/db/database');
     const connections = require('../server/connections/connections');
     assert.strictEqual(connections.MAX_PER_PLATFORM, 50, 'soft cap default is 50 per platform');
     assert.strictEqual(connections.ADD_LIMIT, 60, 'add rate limit default');
+    assert.ok(capabilities.get(connections.SERVICE_CAPABILITY), 'the connections service capability is registered in Contracts (or its local proposal until the pinned release carries it)');
+    assert.ok(require('../server/identity/principals').DEFAULT_GRANTS.some((g) => g[0] === 'live' && g[1] === connections.SERVICE_CAPABILITY && g[2] === 'openvibe.network'), 'normal Live service-token issuance carries the connections capability');
 
     const app = express();
     Object.assign(app.locals, { db, config, privateKey: keys.privateKey, publicKey: keys.publicKey });
@@ -178,6 +180,7 @@ const { getDb } = require('../server/db/database');
             headers: carol, body: { platform: 'kick', account_id: 'big', secret: 'big-secret', label: 'x'.repeat(34_000) },
         });
         assert.deepStrictEqual([tooBig.status, tooBig.body.code], [413, 'connections.payload_too_large']);
+        assert.match(String(tooBig.headers.get('cache-control')), /no-store/, 'the size parser error is private, no-store');
         const malformed = await fetch(base + '/api/v1/connections', {
             method: 'POST', headers: { ...carol, 'content-type': 'application/json' },
             body: '{"platform":"kick","account_id":"bad-json","secret":"malformed-secret-value"',
@@ -185,7 +188,18 @@ const { getDb } = require('../server/db/database');
         const malformedText = await malformed.text();
         assert.strictEqual(malformed.status, 400);
         assert.strictEqual(JSON.parse(malformedText).code, 'connections.invalid_json');
+        assert.match(String(malformed.headers.get('cache-control')), /no-store/, 'the JSON parser error is private, no-store');
         assert.ok(!malformedText.includes('malformed-secret-value'), 'parse errors never echo the body secret');
+        // An unsupported form body must not be silently ignored into a 200 no-op update.
+        const formPatch = await fetch(base + `/api/v1/connections/${conn1.id}`, {
+            method: 'PATCH', headers: { ...carol, 'content-type': 'application/x-www-form-urlencoded' }, body: 'label=form-label',
+        });
+        const formPatchBody = await formPatch.json();
+        assert.strictEqual(formPatch.status, 415);
+        assert.strictEqual(formPatchBody.code, 'connections.unsupported_media_type');
+        assert.match(String(formPatch.headers.get('cache-control')), /no-store/);
+        const emptyPatch = await call('PATCH', '/api/v1/connections/1', { headers: carol, body: {} });
+        assert.deepStrictEqual([emptyPatch.status, emptyPatch.body.code], [422, 'connections.invalid_body'], 'an empty JSON update is not a fake success');
 
         // Finding 6: valid OAuth URL scopes accepted, malformed scopes and rounding/unsafe numeric ids refused.
         assert.strictEqual((await call('POST', '/api/v1/connections', {
@@ -275,6 +289,51 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual(r.status, 201, r.text);
         const auditRow = await db.prepare("SELECT details FROM audit_log WHERE action = 'connection.create' AND details LIKE ? ORDER BY id DESC LIMIT 1").get('%audited%');
         assert.ok(auditRow && !String(auditRow.details).includes('audit-ok-secret'));
+
+        // Finding 3: a missing encryption key still lets metadata edits and clearing work, and cleared vs unreadable
+        // credentials are distinct (unreadable has ciphertext that the current key cannot open; cleared has none).
+        const clearedView = connections.connectionView(await db.prepare('SELECT * FROM connections WHERE id = ?').get(yt.id), config);
+        assert.strictEqual(clearedView.secret_state, 'cleared', 'a cleared credential says cleared');
+        assert.strictEqual(clearedView.secret_unreadable, false);
+        assert.strictEqual(bobViews.get(bobRow.id).secret_state, 'unreadable', 'an unreadable credential says unreadable');
+        assert.strictEqual(bobViews.get(bobRow.id).secret_unreadable, true);
+        const savedEnvKey = process.env.NETWORK_SECRETS_KEY;
+        delete process.env.NETWORK_SECRETS_KEY;
+        config.secrets.key = '';
+        try {
+            r = await call('PATCH', `/api/v1/connections/${bobRow.id}`, { headers: bob, body: { label: 'Edited without key' } });
+            assert.strictEqual(r.status, 200, r.text);
+            assert.strictEqual(r.body.connection.label, 'Edited without key');
+            assert.deepStrictEqual([r.body.connection.has_secret, r.body.connection.secret_state], [false, 'unreadable']);
+            const beforeClear = await db.prepare('SELECT secret_enc FROM connections WHERE id = ?').get(bobRow.id);
+            assert.ok(beforeClear.secret_enc, 'the unreadable credential is still stored');
+            r = await call('PUT', `/api/v1/connections/${bobRow.id}`, { headers: bob, body: { secret: null } });
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual([r.body.connection.has_secret, r.body.connection.secret_state, r.body.connection.secret_unreadable], [false, 'cleared', false]);
+            assert.strictEqual((await db.prepare('SELECT secret_enc FROM connections WHERE id = ?').get(bobRow.id)).secret_enc, null, 'clearing removes the unreadable credential without the key');
+            r = await call('PATCH', `/api/v1/connections/${bobRow.id}`, { headers: bob, body: { secret: 'new-secret-without-key' } });
+            assert.strictEqual(r.status, 503, 'setting a new secret still requires the key');
+        } finally {
+            config.secrets.key = SECRETS_KEY;
+            if (savedEnvKey !== undefined) process.env.NETWORK_SECRETS_KEY = savedEnvKey;
+        }
+
+        // Finding 5: fractional JSON numbers that JS would round to an integer are refused before validation; a
+        // fractional path id is also refused rather than rounded.
+        const fractional = await fetch(base + '/api/v1/connections', {
+            method: 'POST', headers: { ...carol, 'content-type': 'application/json' },
+            body: '{"platform":"youtube","account_id":1.00000000000000001,"secret":"frac-secret"}',
+        });
+        assert.strictEqual(fractional.status, 422);
+        assert.strictEqual((await fractional.json()).code, 'connections.invalid_account');
+        assert.strictEqual((await call('DELETE', '/api/v1/connections/1.0000000000000001', { headers: carol })).status, 400, 'a fractional path id is refused');
+
+        // Finding 1: a tombstoned subject is refused at the operation even with a live grant row left behind.
+        await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'twitch', 'connections.use')").run(DAVE);
+        await db.prepare('UPDATE users SET merged_into = 31 WHERE subject_id = ?').run(DAVE);
+        const inactive = await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': DAVE } });
+        assert.strictEqual(inactive.status, 403);
+        assert.strictEqual(inactive.body.code, 'connections.subject_inactive', 'a deleted account cannot be read even with a grant row');
     } finally {
         server.close();
     }
