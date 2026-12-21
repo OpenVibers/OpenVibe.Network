@@ -1124,7 +1124,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     const dockAuth = (req) => (/^Bearer [A-Za-z0-9._~+/=-]{10,4096}$/.test(String(req.get('authorization') || '')) ? req.get('authorization') : '');
     const DOCK_ID = /^[A-Za-z0-9._~:-]{1,160}$/;
     const dockId = (v) => (DOCK_ID.test(String(v || '')) ? String(v) : '');
-    function dockRelay(service, method, upstream, { image = false, maxBytes = 64 * 1024, timeoutMs = 15000 } = {}) {
+    function dockRelay(service, method, upstream, { image = false, maxBytes = 64 * 1024, timeoutMs = 15000, wipe = false } = {}) {
         const upstreamPath = typeof upstream === 'function' ? upstream : () => upstream;
         const fallback = service === 'codes' ? 'http://127.0.0.1:4900' : 'http://127.0.0.1:4950';
         return async (req, res) => {
@@ -1146,19 +1146,35 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 const text = await r.text();
                 res.set('Content-Type', 'application/json; charset=utf-8');
                 if (Buffer.byteLength(text) > maxBytes) return res.status(502).json({ error: 'The Dock service answer was too large' });
+                if (wipe && r.status >= 500) return wipeUnknown(req, res);
                 return res.status(r.status).send(text);
-            } catch { return res.status(502).json({ error: 'The Dock service did not answer' }); }
+            } catch { return wipe ? wipeUnknown(req, res) : res.status(502).json({ error: 'The Dock service did not answer' }); }
         };
+    }
+    // Wipe outcomes are three, and the relay must not blur them: Codes' 2xx is acceptance (the Dock
+    // then polls the view for the confirmed stamp), its 4xx is an explicit refusal, and anything else
+    // — a timeout or 5xx while Codes refreshes — is UNKNOWN: the wipe may already be accepted there.
+    // Answering a generic 502 made the Dock report a rejection Codes never sent; 202 hands the call
+    // to the confirmation poll, which is the only thing that can settle it.
+    function wipeUnknown(req, res) {
+        const streamId = req.body && typeof req.body.stream_id === 'string' ? req.body.stream_id.slice(0, 160) : null;
+        return res.status(202).json({
+            outcome: 'unknown',
+            stream_id: streamId,
+            error: 'wipe outcome unknown: Codes did not confirm acceptance in time; confirm by the agent view, not by retrying blind',
+        });
     }
     const dockJson = express.json({ limit: '8kb' });
     router.options(['/agent-view', '/agent-view/*', '/agent/*', '/agents/*', '/codes-agents/*', '/tasks/*', '/actor', '/actor/*', '/codes-tasks', '/codes-tasks/*', '/codes-runs/*', '/agent-runs/*'], (req, res) => {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Last-Event-ID', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE', 'Access-Control-Max-Age': '600' });
         res.status(204).end();
     });
-    // OpenVibe.Codes: the person's agent stream, its last still, and the four controls.
+    // OpenVibe.Codes: the person's agent stream, its last still, and the five controls (wipe included:
+    // the Dock on an ordinary site reaches Codes only through this relay).
     router.get('/agent-view', dockRelay('codes', 'GET', '/api/v1/me/agent-view'));
     router.get('/agent-view/frame', dockRelay('codes', 'GET', '/api/v1/me/agent-view/frame', { image: true }));
     for (const what of ['pause', 'curtain', 'mute', 'end']) router.post(`/agent-view/${what}`, dockJson, dockRelay('codes', 'POST', `/api/v1/me/agent-view/${what}`));
+    router.post('/agent-view/wipe', dockJson, dockRelay('codes', 'POST', '/api/v1/me/agent-view/wipe', { wipe: true, timeoutMs: 6000 }));
     // OpenVibe.Actor: the one timeline behind the Dock, the approvals answered in the mode that owns them, the
     // kill switch, and the task hand-off the timeline's Take over / Give it back buttons use.
     router.get('/agent/timeline', dockRelay('actor', 'GET', (req) => {
