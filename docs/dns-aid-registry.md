@@ -41,6 +41,7 @@ old concatenated v=1 leaf list.
 
 For an MCP leaf perform Streamable HTTP initialization using a JSON-RPC POST and
 Accept: application/json, text/event-stream, not GET. Network's own agent descriptor names
-OpenVibe.Services' MCP endpoint, not the catalog hostname. The stacked runbook (#1559) must
-follow the catalog, decode TXT fields individually and use POST before rollout. Actual host
-configuration and DNS publication remain operator actions.
+OpenVibe.Services' MCP endpoint, not the catalog hostname. The publish/verify/rollback
+procedure is docs/dns-aid-runbook.md (superseding the closed #1559): it follows this catalog,
+decodes TXT fields individually and verifies MCP by POST. Actual host configuration and DNS
+publication remain operator actions.
