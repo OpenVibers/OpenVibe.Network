@@ -33,6 +33,7 @@ const createNotificationRoutes = require('./notifications/routes');
 const createAdminRoutes = require('./admin/routes');
 const createSetupRoutes = require('./setup/routes');
 const networkAnalytics = require('./analytics/network'); // ADR-021: no IP/user id, route templates, 30-day raw retention
+const { createAnalyticsCollector, createNetworkTokenSource } = require('./analytics/collector');
 const { DiscordService } = require('./discord/discord-service');
 const createDiscordRoutes = require('./discord/routes');
 const createCoinsRoutes = require('./coins/routes');
@@ -43,6 +44,22 @@ const { signToken } = require('./auth/routes');
 const ready = (async () => {
 
 const app = express();
+// SDK request analytics collector (plan-analytics-1219 P1, turning it on): mounted before every route (including
+// /openapi.json and the mounted API routers below) so a finished request is seen wherever it is served. It is off
+// unless ANALYTICS_INGEST_URL and a 32-byte ANALYTICS_VISITOR_KEY are set; only the approved site hosts are
+// collected (see server/analytics/collector.js), and the SDK skips the ingest path itself. Network signs its own
+// svc:network token lazily (the keypair and database load below) only while the documented principal grant is active.
+let analyticsCollector = null;
+analyticsCollector = createAnalyticsCollector({
+    config,
+    getServiceToken: createNetworkTokenSource({
+        getDb: () => app.locals.db,
+        getSelfToken: (audience, capabilities) => app.locals.selfToken && app.locals.selfToken(audience, capabilities),
+    }),
+    fetchImpl: globalThis.fetch,
+    log: console,
+});
+if (analyticsCollector) app.use(analyticsCollector);
 // Every HTML page Network sends links openvibe-shared files at their content hash (server/shared-rev.js): bare links
 // were asked again every five minutes, and boost.js swaps pages only when their script sets match, so all pages are
 // stamped the same way, here, whoever rendered them.
@@ -1594,6 +1611,7 @@ gracefulStop({
         () => require('./identity/profile-events').stop(),
         () => require('./identity/grants-admin').stop(),
         () => require('./developer/confirmations').stop(),
+        () => (analyticsCollector ? analyticsCollector.stop() : undefined),
         () => svc.telemetry.stop(),
     ],
     close: [
