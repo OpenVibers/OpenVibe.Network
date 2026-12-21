@@ -1071,11 +1071,12 @@ app.use('/api/v1/me/keys', locker.meRouter(requireAuth, { notifications: notific
 
 // The consent registry (L24, 2026-10-31; contracts 0.256.0): every use of a person's content or likeness for AI or
 // data is off until that person turns it on. The person's choices sit behind the session (like the Dock's) and are
-// never cached; services ask the check with a service token holding network.consent.read.
+// never cached; services ask the purpose check with a service token holding network.consent.read, while the
+// current AI activity/lender choices check requires its own dedicated network.ai_activity.read grant.
 const consent = require('./consent').createConsent({ db });
 app.locals.consent = consent;   // /oauth/confirm records an app's sign-in answer through it (C4)
 app.use('/api/v1/me/consent', require('./consent').router({ consent, requireAuth }));
-app.use('/internal/consent', require('./identity/principals').guard('network.consent.read'), require('./consent').internalRouter({ consent }));
+app.use('/internal/consent', require('./consent').internalRouter({ consent }));
 
 // Label preferences (L1, 2026-10-31; contracts 0.257.0 network.label-prefs@1): show, blur or hide for each of
 // the six labels, stored in the person's site prefs so one choice covers every OpenVibe site. Session only.
