@@ -98,7 +98,14 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
     // ── Service route behind the dedicated network.ai_activity.read guard. ──
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const config = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
-    assert.ok(capabilities.get(AI_ACTIVITY_CAPABILITY.id), 'the dedicated AI activity consent capability is registered locally');
+    const capability = capabilities.get(AI_ACTIVITY_CAPABILITY.id);
+    assert.ok(capability && capability.owner === 'network' && capability.status === 'active' && capability.visibility === 'first-party',
+        'the dedicated AI activity consent capability comes from the pinned Contracts release');
+    assert.deepStrictEqual(capability.implementedBy, ['POST /internal/consent/ai-activity/check']);
+    assert.ok(/legacy network\.consent\.read grants do not authorize/.test(capability.description),
+        'the Contracts manifest states that the legacy consent grant does not carry over');
+    assert.strictEqual(AI_ACTIVITY_CAPABILITY.description, capability.description,
+        'the local helper exposes the Contracts manifest without registering its own copy');
     assert.deepStrictEqual(
         principals.DEFAULT_GRANTS.filter(([, cap]) => cap === AI_ACTIVITY_CAPABILITY.id).map(([client, , aud]) => [client, aud]).sort(),
         AI_ACTIVITY_CAPABILITY.approvedCallers.map((client) => [client, principals.SELF_AUDIENCE]).sort(),
