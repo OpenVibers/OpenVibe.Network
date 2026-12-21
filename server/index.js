@@ -174,14 +174,23 @@ if (analyticsP1) app.use(analyticsP1Routes.MOUNT, analyticsP1);
 // Export parts (ADR-033) carry up to 20 MB and are parsed by their own route.
 const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
+const urlencBody = express.urlencoded({ extended: true });
+// Hosted agent descriptors are capped at 64 KiB by their own router parser (agent-generate):
+// neither global parser may run first and widen that cap. The predicate matches the variants
+// Express's own mount routing accepts — trailing slash, case, percent-encoded path — because
+// an exact-string exemption let those spellings reach the router already parsed at 1mb (JSON)
+// or 100kb (form bodies, the JSON-only route never declared).
+const agentGeneratePath = (path) => {
+    let p = path;
+    try { p = decodeURIComponent(p); } catch { /* keep the raw path */ }
+    return /^\/api\/v1\/agent\/generate\/?$/i.test(p);
+};
 app.use((req, res, next) => {
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
-    // Hosted agent descriptors are capped at 64 KiB by their own router parser (agent-generate):
-    // the global 1mb parser must not run first and silently widen that cap.
-    if (req.method === 'POST' && req.path === '/api/v1/agent/generate') return next();
+    if (req.method === 'POST' && agentGeneratePath(req.path)) { req._agentGenSkipBody = true; return next(); }
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use(express.urlencoded({ extended: true }));
+app.use((req, res, next) => (req._agentGenSkipBody ? next() : urlencBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.

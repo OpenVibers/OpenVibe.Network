@@ -24,6 +24,12 @@ const { mcpCard: servedMcpCard } = require('openvibe-shared/agent-hospitality');
 
 const bad = (message) => { const err = new Error(message); err.status = 400; return err; };
 const abs = (home, value) => new URL(value, home).href;
+// A declared endpoint must land on http(s): absolutizing alone happily passes ftp:, javascript:
+// and friends through into the manifest (and a blank/whitespace value resolves to the homepage).
+function assertHttp(url, what) {
+    const { protocol } = new URL(url);
+    if (protocol !== 'http:' && protocol !== 'https:') throw bad(`${what} must be an http(s) URL or path`);
+}
 
 const STRING_ENDPOINTS = ['api', 'openapi', 'docs', 'llms', 'llmsFull', 'sitemap', 'status'];
 // Manifest relations Shared defaults from home alone; a hosted descriptor that never declared
@@ -44,36 +50,63 @@ function normalizeDescriptor(descriptor) {
     }
     if (!home.startsWith('http://') && !home.startsWith('https://')) throw bad('descriptor.home (or site) must be an http(s) URL or hostname');
     const d = { ...descriptor, home };
+    // One canonical site form (hostname): site given as bare host, URL, or derived from
+    // home/canonical all render identically in manifest.site and the returned site.
+    d.site = new URL(home).hostname;
     for (const field of ['purpose', 'version']) {
         if (d[field] != null && typeof d[field] !== 'string') throw bad(`descriptor.${field} must be a string`);
     }
     for (const field of STRING_ENDPOINTS) {
         if (d[field] == null) continue;
-        if (typeof d[field] !== 'string' || !d[field]) throw bad(`descriptor.${field} must be a string URL or path`);
-        try { d[field] = abs(home, d[field]); } catch { throw bad(`descriptor.${field} must be a valid URL or path`); }
+        if (typeof d[field] !== 'string') throw bad(`descriptor.${field} must be a string URL or path`);
+        const value = d[field].trim();
+        if (!value) throw bad(`descriptor.${field} must not be blank`);
+        let absolute;
+        try { absolute = abs(home, value); } catch { throw bad(`descriptor.${field} must be a valid URL or path`); }
+        assertHttp(absolute, `descriptor.${field}`);
+        d[field] = absolute;
     }
     if (d.mcp != null) {
         if (typeof d.mcp !== 'object' || Array.isArray(d.mcp)) throw bad('descriptor.mcp must be an object');
-        const url = d.mcp.url || d.mcp.endpoint;
-        if (typeof url !== 'string' || !url) throw bad('descriptor.mcp.url (or endpoint) is required when mcp is declared');
-        try { d.mcp = { ...d.mcp, url: abs(home, url) }; } catch { throw bad('descriptor.mcp.url must be a valid URL or path'); }
+        const candidates = [d.mcp.url, d.mcp.endpoint].filter((v) => v != null);
+        if (candidates.some((v) => typeof v !== 'string')) throw bad('descriptor.mcp.url must be a string URL or path');
+        const url = candidates.map((v) => v.trim()).find(Boolean);
+        if (!url) throw bad('descriptor.mcp.url (or endpoint) is required when mcp is declared');
+        let absolute;
+        try { absolute = abs(home, url); } catch { throw bad('descriptor.mcp.url must be a valid URL or path'); }
+        assertHttp(absolute, 'descriptor.mcp.url');
+        d.mcp = { ...d.mcp, url: absolute };
         delete d.mcp.endpoint; // canonicalized to url above — never advertise the alias twice
+        if (d.mcp.transport != null) {
+            if (typeof d.mcp.transport !== 'string' || !d.mcp.transport.trim()) throw bad('descriptor.mcp.transport must be a non-blank string');
+            d.mcp.transport = d.mcp.transport.trim();
+        }
     }
     if (d.agent != null) {
         if (typeof d.agent !== 'object' || Array.isArray(d.agent)) throw bad('descriptor.agent must be an object');
-        if (typeof d.agent.url !== 'string' || !d.agent.url) throw bad('descriptor.agent.url is required when agent is declared');
-        if (d.agent.protocol != null && typeof d.agent.protocol !== 'string') throw bad('descriptor.agent.protocol must be a string');
+        if (typeof d.agent.url !== 'string' || !d.agent.url.trim()) throw bad('descriptor.agent.url is required when agent is declared');
         let url;
-        try { url = abs(home, d.agent.url); } catch { throw bad('descriptor.agent.url must be a valid URL or path'); }
+        try { url = abs(home, d.agent.url.trim()); } catch { throw bad('descriptor.agent.url must be a valid URL or path'); }
+        assertHttp(url, 'descriptor.agent.url');
+        // One canonical protocolBinding (A2A enum); aliases and casing normalize to it, and the
+        // legacy `protocol` field carries the same canonical value (see agentCard).
+        let protocol = 'JSONRPC';
+        if (d.agent.protocol != null) {
+            if (typeof d.agent.protocol !== 'string' || !d.agent.protocol.trim()) throw bad('descriptor.agent.protocol must be a non-blank string');
+            protocol = { JSONRPC: 'JSONRPC', GRPC: 'GRPC', 'HTTP+JSON': 'HTTP+JSON', 'HTTP+REST': 'HTTP+JSON' }[d.agent.protocol.trim().toUpperCase()];
+            if (!protocol) throw bad('descriptor.agent.protocol must be JSONRPC, GRPC or HTTP+JSON');
+        }
         if (d.agent.skills != null) {
             if (!Array.isArray(d.agent.skills)) throw bad('descriptor.agent.skills must be an array');
             d.agent.skills.forEach((skill, i) => {
-                if (!skill || typeof skill !== 'object' || typeof skill.id !== 'string' || !skill.id || typeof skill.name !== 'string' || !skill.name) {
-                    throw bad(`descriptor.agent.skills[${i}] requires id and name`);
+                if (!skill || typeof skill !== 'object' || Array.isArray(skill)) throw bad(`descriptor.agent.skills[${i}] must be an object`);
+                for (const f of ['id', 'name', 'description']) {
+                    if (typeof skill[f] !== 'string' || !skill[f].trim()) throw bad(`descriptor.agent.skills[${i}].${f} is required`);
                 }
+                if (!Array.isArray(skill.tags) || skill.tags.some((t) => typeof t !== 'string')) throw bad(`descriptor.agent.skills[${i}].tags must be an array of strings`);
             });
         }
-        d.agent = { ...d.agent, url };
+        d.agent = { ...d.agent, url, protocol };
     }
     return d;
 }
@@ -88,7 +121,11 @@ function apiCatalog(d) {
     if (m.docs) entry['service-doc'] = [{ href: m.docs, type: 'text/html', title: 'Documentation' }];
     if (d.status) entry.status = [{ href: d.status, type: 'text/html', title: 'Status' }];
     entry.self = [{ href: m.home, type: 'text/html' }];
-    return { linkset: [entry] };
+    const linkset = [entry];
+    // An API declared without an OpenAPI description (or docs) is still a service the catalog
+    // must name: it gets its own entry anchored at the API base rather than vanishing.
+    if (m.api && !m.openapi) linkset.push({ anchor: m.api, self: [{ href: m.api, type: 'application/json', title: `${m.name || 'OpenVibe'} API` }] });
+    return { linkset };
 }
 
 // MCP server card (design §3): only for a descriptor that declares an MCP endpoint, and in the
@@ -96,7 +133,11 @@ function apiCatalog(d) {
 // first, then the network's), not a bespoke serverInfo/transport object no client here speaks.
 function mcpCard(d) {
     if (!d.mcp) return null;
-    return servedMcpCard(d);
+    const card = servedMcpCard(d);
+    // servedMcpCard always points llms at /llms.txt; a hosted descriptor that never declared an
+    // llms surface must not invent one, and a declared custom llms URL wins over the default path.
+    if (d.llms) card.llms = d.llms; else delete card.llms;
+    return card;
 }
 
 // A2A agent card (design §3): only where an A2A transport url is declared. Both interface
@@ -105,7 +146,8 @@ function mcpCard(d) {
 // AgentCard requires the field.
 function agentCard(d) {
     if (!d.agent) return null;
-    const interfaces = [{ url: d.agent.url, protocol: d.agent.protocol || 'JSONRPC' }];
+    const binding = d.agent.protocol || 'JSONRPC';
+    const interfaces = [{ url: d.agent.url, protocolBinding: binding, protocol: binding }];
     return {
         name: d.name,
         description: d.purpose || '',
