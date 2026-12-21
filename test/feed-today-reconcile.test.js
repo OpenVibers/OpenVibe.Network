@@ -86,7 +86,11 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         const after = await rows();
         assert.deepStrictEqual(strip(after), kept.slice().sort(),
             'explicit non-public/not_found removes; partial 200/206, generic 404/410, invalid and unavailable keep');
-        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), removed.slice().sort(), 'removed pre-rollout cards are tombstoned');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_DELETED', 'tev_FOLLOW', 'tev_PRIVATE'].sort(),
+            'privately withdrawn cards keep one position receipt; permanently cancelled cards are purged');
+        const receipt = await db.prepare('SELECT * FROM feed_today_tombstones WHERE source_id = ?').get('tev_FOLLOW');
+        assert.deepStrictEqual(Object.keys(receipt).sort(), ['feed_id', 'occurred_at', 'removed_at', 'source_id'],
+            'a tombstone stores only position metadata, never title, description, URL or actor');
         assert.strictEqual(after.find((r) => r.source_id === 'tev_UP').title, 'Coming up: Event tev_UP', 'upcoming public card is refreshed');
         assert.strictEqual(after.find((r) => r.source_id === 'tev_AGE').title, 'Legacy tev_AGE', 'still-public aging history keeps its card');
         assert.strictEqual(await cursor(), '', 'a full fast cycle clears the cursor');
@@ -147,6 +151,72 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         assert.strictEqual(new Date(siteRows[0].occurred_at).toISOString(), '2026-12-06T00:00:00.000Z', 'original position is preserved');
         assert.deepStrictEqual(await tombstones(), [], 'an existing card clears its tombstone without another restore');
 
+        // (2b) One original position across reader orders: a site-first removal and a legacy-first removal both keep
+        // the original feed id/time, including equal timestamps, so restoring does not change feed order or cursors.
+        await reset();
+        const equalAt = '2026-12-10T12:00:00.000Z';
+        const startsAt = new Date(NOW + 86400000).toISOString();
+        const insertCard = (id, title) => db.prepare(`INSERT INTO feed_items
+            (source_service, source_type, source_id, kind, title, text, url, site, site_name, origin, visibility, occurred_at, starts_at)
+            VALUES ('today', 'event', ?, 'event', ?, 'Legacy text', ?, 'today', 'Today', 'system', 'public', ?, ?)`)
+            .run(id, title, `${TODAY}/e/${id}`, equalAt, startsAt);
+        await insertCard('tev_POS_A', 'Position A');
+        await insertCard('tev_POS_B', 'Position B');
+        const original = await db.prepare(`SELECT id, source_id, occurred_at FROM feed_items
+            WHERE source_service = 'today' ORDER BY occurred_at DESC, id DESC`).all();
+        assert.deepStrictEqual(original.map((r) => r.source_id), ['tev_POS_B', 'tev_POS_A'], 'two cards share one timestamp ordered by feed id');
+        const originalId = new Map(original.map((r) => [r.source_id, r.id]));
+
+        // Site-first: site-feeds/removeItem removes the first card; only the position receipt remains.
+        await store.removeItem(db, 'today', 'event', 'tev_POS_A');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_POS_A']);
+        const posReceipt = await db.prepare('SELECT * FROM feed_today_tombstones WHERE source_id = ?').get('tev_POS_A');
+        assert.strictEqual(Number(posReceipt.feed_id), originalId.get('tev_POS_A'), 'site-first withdrawal keeps the original feed id');
+        assert.strictEqual(new Date(posReceipt.occurred_at).toISOString(), equalAt, 'site-first withdrawal keeps the original occurrence time');
+        const agedEvent = (id) => event(id, { status: 'done', starts_at: '2026-12-09T00:00:00.000Z', created_at: equalAt });
+        await makeSource(makeFetch({ byId: async (id) => json(agedEvent(id)) })).todayEvents();
+        let equalRows = await db.prepare(`SELECT id, source_id, occurred_at FROM feed_items
+            WHERE source_service = 'today' ORDER BY occurred_at DESC, id DESC`).all();
+        assert.deepStrictEqual(equalRows.map((r) => [r.source_id, Number(r.id)]), [['tev_POS_B', Number(originalId.get('tev_POS_B'))], ['tev_POS_A', Number(originalId.get('tev_POS_A'))]],
+            'site-first removal returns at the exact original position after aging out, without changing equal-timestamp order');
+        assert.deepStrictEqual(await tombstones(), [], 'the restored card consumes its receipt');
+
+        // Legacy-first: reconciliation removes the second card, then the upcoming page (or feed restore) puts it
+        // back through store.upsertItem; original id/time and the feed cursor order stay unchanged.
+        await makeSource(makeFetch({
+            byId: async (id) => json(id === 'tev_POS_B'
+                ? event(id, { visibility: 'followers', created_at: equalAt })
+                : event(id, { status: 'done', starts_at: '2026-12-09T00:00:00.000Z', created_at: equalAt })),
+        })).todayEvents();
+        assert.deepStrictEqual(strip(await rows()), ['tev_POS_A'], 'legacy reconciliation withdraws the other card');
+        await makeSource(makeFetch({
+            upcoming: [event('tev_POS_B', { created_at: '2026-12-20T00:00:00.000Z' })],
+            byId: async (id) => json(event(id, { created_at: equalAt })),
+        })).todayEvents();
+        equalRows = await db.prepare(`SELECT id, source_id, occurred_at FROM feed_items
+            WHERE source_service = 'today' ORDER BY occurred_at DESC, id DESC`).all();
+        assert.deepStrictEqual(equalRows.map((r) => [r.source_id, Number(r.id)]), [['tev_POS_B', Number(originalId.get('tev_POS_B'))], ['tev_POS_A', Number(originalId.get('tev_POS_A'))]],
+            'legacy-first restore keeps the original id/time so equal-timestamp order and keyset cursors do not move');
+        assert.strictEqual(new Date(equalRows[0].occurred_at).toISOString(), equalAt);
+
+        // (2c) An upcoming-list 503 skips only the list; healthy by-ID reconciliation still advances and keeps cards.
+        await reset();
+        await seed('tev_LISTDOWN_PRIVATE', 'Legacy private', startsAt);
+        await seed('tev_LISTDOWN_PUBLIC', 'Legacy public', startsAt);
+        const listDownCalls = [];
+        const listDownFetch = async (url) => {
+            const u = new URL(String(url));
+            if (u.pathname === '/api/v1/events') return json({ code: 'today.unavailable' }, 503);
+            const match = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
+            const id = decodeURIComponent(match[1]);
+            listDownCalls.push(id);
+            return id === 'tev_LISTDOWN_PRIVATE' ? json(event(id, { visibility: 'followers' })) : json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' }));
+        };
+        await makeSource(listDownFetch).todayEvents();
+        assert.deepStrictEqual(listDownCalls.slice().sort(), ['tev_LISTDOWN_PRIVATE', 'tev_LISTDOWN_PUBLIC'], 'by-ID reconciliation runs despite the list 503');
+        assert.deepStrictEqual(strip(await rows()), ['tev_LISTDOWN_PUBLIC'], 'the private card is removed while the public card stays');
+        assert.strictEqual(await cursor(), '', 'the bounded cursor finishes its cycle even when the upcoming list is unavailable');
+
         // (3a) More than 100 legacy cards are all checked in one fast poll (cursor walks past the old fixed first 100).
         await reset();
         const bulk = [];
@@ -158,7 +228,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             VALUES ${bulkValues}`).run();
         const bulkCalls = [];
         const bulkAnswers = (id) => (id === 'tev_BULK_120'
-            ? json(event(id, { status: 'cancelled' }))
+            ? json(event(id, { visibility: 'followers' }))
             : json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' })));
         await makeSource(makeFetch({ byId: async (id) => bulkAnswers(id), calls: bulkCalls })).todayEvents();
         assert.strictEqual(new Set(bulkCalls).size, 130, 'every legacy card beyond 100 is checked');
