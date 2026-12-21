@@ -214,10 +214,12 @@ async function apply(db, mapped) {
             }
         }
         if (it.source_service === 'media-hub' && it.source_type === 'video') {
-            // A MediaHub video's HTTP feed owns withdrawal state: do not let a delayed public event recreate a
-            // card that the site feed already withdrew (the feed clears the marker when it is public again).
-            const withdrawn = await db.prepare('SELECT 1 AS gone FROM feed_video_withdrawals WHERE source_id = ?').get(String(it.source_id));
-            if (withdrawn) continue;
+            // The shared per-video decision keeps a delayed publish event from resurrecting a withdrawn card or
+            // replacing the site feed's current public metadata; unrelated event rows still go through upsertItem.
+            const res = await store.applyVideoEvent(db, it);
+            if (res && res.skipped) continue;
+            n++;
+            continue;
         }
         await store.upsertItem(db, it);
         n++;

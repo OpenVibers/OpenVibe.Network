@@ -127,14 +127,6 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
         const videoFeed = site.id === 'media-hub';
-        const rememberVideoWithdrawal = async (id) => {
-            if (!videoFeed) return;
-            await db.prepare(`INSERT INTO feed_video_withdrawals (source_id) VALUES (?) ON CONFLICT (source_id) DO UPDATE SET withdrawn_at = now()`).run(id);
-        };
-        const clearVideoWithdrawal = async (id) => {
-            if (!videoFeed) return;
-            await db.prepare('DELETE FROM feed_video_withdrawals WHERE source_id = ?').run(id);
-        };
         const applied = await db.tx(async () => {
             let removed = 0;
             let created = 0;
@@ -146,10 +138,11 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
                         const type = String(w.type);
                         const id = String(w.id);
-                        removed += await store.removeItem(db, site.id, type, id);
-                        // A withdrawn media-hub video leaves a marker so a delayed mediahub.video.published event
-                        // cannot recreate the card; the HTTP feed's later item/restored entry clears it.
-                        if (videoFeed && type === 'video') await rememberVideoWithdrawal(id);
+                        // A withdrawn media-hub video records the decision in feed_video_state under the per-video
+                        // lock so a delayed mediahub.video.published event cannot recreate the card.
+                        removed += videoFeed && type === 'video'
+                            ? await store.withdrawVideoItem(db, id)
+                            : await store.removeItem(db, site.id, type, id);
                     }
                 }
             }
@@ -157,10 +150,11 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 const row = feedRow(site, bases, siteName, it);
                 if (!row) continue;
                 if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
-                if (videoFeed && row.source_type === 'video') await clearVideoWithdrawal(row.source_id);
                 // Work's feed is the authoritative publication clock: a legacy card first written by the retired
                 // reader may have first_seen_at where the listing's posted_at belongs, so overlapping rows move to it.
-                const res = await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
+                const res = videoFeed && row.source_type === 'video'
+                    ? await store.applyVideoSiteItem(db, row)
+                    : await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
                 if (res && res.created) created++;
             }
             // Republished rows outside the page window arrive as full items in `restored`; keep their original
@@ -171,8 +165,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         const row = feedRow(site, bases, siteName, it);
                         if (!row) continue;
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
-                        if (videoFeed && row.source_type === 'video') await clearVideoWithdrawal(row.source_id);
-                        const res = await store.upsertItem(db, { ...row, touch: true });
+                        const res = videoFeed && row.source_type === 'video'
+                            ? await store.applyVideoSiteItem(db, row, { touch: true })
+                            : await store.upsertItem(db, { ...row, touch: true });
                         if (res && res.created) created++;
                     }
                 }
