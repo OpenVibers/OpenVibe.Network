@@ -28,8 +28,10 @@
 const express = require('express');
 const { ids, validate, http } = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
+const principals = require('../identity/principals');
 const apps = require('./apps');
 const aiActivity = require('./ai-activity');
+const AI_ACTIVITY_CAPABILITY = require('./ai-activity-capability');
 
 const TEXT_VERSION = '2026-10-31.1';
 const KINDS = ['streams', 'vods', 'clips', 'voice', 'chat', 'posts', 'pictures', 'code'];
@@ -599,10 +601,16 @@ function router({ consent, requireAuth }) {
     return r;
 }
 
-/** The service check, behind network.consent.read (service token only). */
+/**
+ * The service checks (service tokens only): the purpose check behind network.consent.read, and the current
+ * AI activity/lender choices behind the dedicated network.ai_activity.read grant. Each route carries its own
+ * guard so the legacy content/likeness grant can never read private AI activity settings.
+ */
 function internalRouter({ consent }) {
     const r = express.Router();
-    r.post('/check', async (req, res) => {
+    const requireConsentRead = principals.guard('network.consent.read');
+    const requireAiActivityRead = principals.guard(AI_ACTIVITY_CAPABILITY.id);
+    r.post('/check', requireConsentRead, async (req, res) => {
         res.set('Cache-Control', 'no-store');
         try {
             const v = validate(REQUEST_CONTRACT, req.body);
@@ -617,7 +625,7 @@ function internalRouter({ consent }) {
     });
     // Current AI activity and lender consent from the account switches (site_prefs.ai_activity), so a producer or
     // highlight renderer can verify what is on right now. Unknown/deleted/merged subjects answer false, never an error.
-    r.post('/ai-activity/check', async (req, res) => {
+    r.post('/ai-activity/check', requireAiActivityRead, async (req, res) => {
         res.set('Cache-Control', 'no-store');
         try {
             res.json(await consent.checkAiActivity(req.body));
@@ -634,5 +642,5 @@ module.exports = {
     apps,
     PURPOSES, PURPOSE_BY_ID, TEXT_VERSION, KINDS, WRITE_LIMIT, WRITE_WINDOW_MS, MAX_SUBJECTS,
     createConsent, router, internalRouter, eventEnvelope, publish, exportOf, revokeForDeletion,
-    ConsentError, CHOICE_CONTRACT, REQUEST_CONTRACT, RESULT_CONTRACT, MINE_CONTRACT,
+    ConsentError, CHOICE_CONTRACT, REQUEST_CONTRACT, RESULT_CONTRACT, MINE_CONTRACT, AI_ACTIVITY_CAPABILITY,
 };

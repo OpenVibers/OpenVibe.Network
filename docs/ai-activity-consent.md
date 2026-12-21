@@ -7,12 +7,15 @@
 `GET /api/auth/me preferences.ai_activity` are owned by
 `server/preferences/ai-activity.js`).
 
-First-party services holding `network.consent.read` recheck the choices for one or
-more subjects through the existing `/internal/consent` mount:
+Approved first-party AI-activity callers (`live`, `ai`, `blog`, `bot`, `media`)
+holding the dedicated `network.ai_activity.read` grant recheck the choices for one
+or more subjects through the existing `/internal/consent` mount. The legacy
+content/likeness `network.consent.read` grant does not authorize this private
+settings check, and the original consent purposes are unchanged:
 
 ```
 POST /internal/consent/ai-activity/check
-Authorization: Bearer <service token with network.consent.read>
+Authorization: Bearer <service token with network.ai_activity.read>
 Content-Type: application/json
 
 { "subjects": ["usr_..."] }
@@ -35,9 +38,16 @@ Rules:
   with `consent.invalid` (`consent.too_many_subjects` above the limit).
 - Unknown, malformed, deleted or merged-away subjects answer both choices `false`
   exactly like someone who never chose; the answer never says whether an account
-  exists.
+  exists. Malformed subject strings are never sent to the database, and every
+  requested key receives a safe default (including keys such as `__proto__`).
 - Only the exact boolean `true` in `site_prefs.ai_activity` turns a choice on.
   Missing rows, malformed JSON or wrong value types are off.
 - A failed check is a `5xx` (`consent.error`), so the caller treats both choices
   as off and shows no name. A stored consent claim or cached answer is never
   proof for a later highlight or naming.
+
+## Rollout
+
+Deploy OpenVibe.Network#1538 (the account switches and preferences writer) before
+enabling producers to call this check; then verify a switch on followed by a switch
+off is reflected on the next fresh check.

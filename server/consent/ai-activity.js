@@ -11,18 +11,22 @@
  * the future private weekly view must recheck the person's CURRENT choice at that moment: a stored
  * consent claim or a cached answer is never proof.
  *
- * Exposed behind the existing `/internal/consent` mount (network.consent.read service-token guard):
+ * Exposed behind the existing `/internal/consent` mount with the dedicated network.ai_activity.read service-token
+ * guard (separate from the legacy content/likeness network.consent.read grant):
  *
  *   POST /internal/consent/ai-activity/check { subjects: [usr_...] }
  *     → { subjects: { [subject]: { show_ai_activity, show_me_as_lender } }, checked_at }
  *
  * Unknown, malformed, deleted or merged-away subjects answer both false, exactly like someone who
- * never chose, so the answer never tells whether an account exists. Only the exact boolean `true`
- * turns a choice on; malformed storage or a missing row leaves it off. A failed check is a 5xx, so the
- * caller must treat both choices as off and show no name.
+ * never chose, so the answer never tells whether an account exists. Only canonical usr_ subjects are
+ * looked up; every requested key (including malformed strings such as __proto__) gets a false default and
+ * the response map preserves each key. Only the exact boolean `true` turns a choice on; malformed storage
+ * or a missing row leaves it off. A failed check is a 5xx, so the caller must treat both choices as off and
+ * show no name.
  */
 const MAX_SUBJECTS = 500;
 const MAX_SUBJECT_LENGTH = 100;
+const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const OFF = Object.freeze({ show_ai_activity: false, show_me_as_lender: false });
 
 function invalid(message, status = 422, code = 'consent.invalid') {
@@ -66,15 +70,22 @@ async function check(db, input, { now = () => Date.now() } = {}) {
     if (!db) throw new TypeError('ai-activity consent check: db is required');
     const body = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
     const subjects = normalizeSubjects(body.subjects);
-    const rows = await db.prepare(`SELECT u.subject_id, p.site_prefs
-        FROM users u LEFT JOIN user_preferences p ON p.user_id = u.id
-        WHERE u.subject_id = ANY(?) AND u.deleted_at IS NULL AND u.merged_into IS NULL`).all(subjects);
+    const canonical = subjects.filter((subject) => SUBJECT_RE.test(subject));
+    const rows = canonical.length
+        ? await db.prepare(`SELECT u.subject_id, p.site_prefs
+            FROM users u LEFT JOIN user_preferences p ON p.user_id = u.id
+            WHERE u.subject_id = ANY(?) AND u.deleted_at IS NULL AND u.merged_into IS NULL`).all(canonical)
+        : [];
     const out = {};
-    for (const subject of subjects) out[subject] = { ...OFF };
+    const put = (subject, value) => {
+        Object.defineProperty(out, subject, { value, enumerable: true, configurable: true, writable: true });
+    };
+    for (const subject of subjects) put(subject, { ...OFF });
+    const asked = new Set(subjects);
     for (const row of rows) {
-        if (row && Object.prototype.hasOwnProperty.call(out, row.subject_id)) out[row.subject_id] = choicesFromSitePrefs(row.site_prefs);
+        if (row && asked.has(row.subject_id)) put(row.subject_id, choicesFromSitePrefs(row.site_prefs));
     }
     return { subjects: out, checked_at: new Date(now()).toISOString() };
 }
 
-module.exports = { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS, MAX_SUBJECT_LENGTH };
+module.exports = { check, choicesFromSitePrefs, normalizeSubjects, SUBJECT_RE, MAX_SUBJECTS, MAX_SUBJECT_LENGTH };

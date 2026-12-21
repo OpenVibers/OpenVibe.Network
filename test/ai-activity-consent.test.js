@@ -1,18 +1,20 @@
 'use strict';
 // AI activity consent check for first-party services (plan-ai-activity-1217): the two account choices are
 // show_ai_activity and show_me_as_lender in user_preferences.site_prefs.ai_activity, both off by default.
-// A producer/renderer rechecks them through POST /internal/consent/ai-activity/check behind the existing
-// network.consent.read service guard; unknown, malformed, deleted and merged subjects answer false without
-// revealing whether an account exists; only exact boolean true counts as on.
+// A producer/renderer rechecks them through POST /internal/consent/ai-activity/check behind the dedicated
+// network.ai_activity.read service guard (not the legacy content/likeness network.consent.read grant); unknown,
+// malformed, deleted and merged subjects answer false without revealing whether an account exists; only exact
+// boolean true counts as on.
 //   node --import ./test/helpers/pg-preload.mjs test/ai-activity-consent.test.js
 const assert = require('assert');
 const crypto = require('crypto');
 const http = require('http');
 const express = require('express');
-const { ids } = require('openvibe-contracts');
+const { ids, capabilities } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
 const principals = require('../server/identity/principals');
 const consentMod = require('../server/consent');
+const AI_ACTIVITY_CAPABILITY = require('../server/consent/ai-activity-capability');
 const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require('../server/consent/ai-activity');
 
 (async () => {
@@ -77,13 +79,34 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
     assert.deepStrictEqual(direct.subjects[merged.subject_id], off, 'merged-away account is off');
     assert.deepStrictEqual(direct.subjects[unknown], off, 'unknown subject answers false, never an error');
 
-    // ── Service route behind network.consent.read. ──
+    // ── Malformed subjects stay out of the database and keep a safe default for every key. ──
+    let queried = null;
+    const fakeDb = { prepare: () => ({ all: async (subjects) => { queried = subjects; return []; } }) };
+    const validA = `usr_${ids.ulid()}`, validB = `usr_${ids.ulid()}`;
+    const mixed = await check(fakeDb, { subjects: ['not-a-subject', '__proto__', 'constructor', validA, 'usr_bad', validB, '__proto__'] }, { now: () => nowMs });
+    assert.deepStrictEqual(queried, [validA, validB], 'only canonical subjects reach the database query');
+    assert.deepStrictEqual(Object.keys(mixed.subjects), ['not-a-subject', '__proto__', 'constructor', validA, 'usr_bad', validB], 'every accepted key is preserved');
+    for (const key of Object.keys(mixed.subjects)) assert.deepStrictEqual(mixed.subjects[key], off, `${key} has the safe false default`);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(mixed.subjects, '__proto__'), true, '__proto__ is an own data key, not prototype mutation');
+    assert.strictEqual(({}).show_ai_activity, undefined, 'no prototype pollution');
+    let touchedDb = false;
+    const malformedOnly = await check({ prepare: () => { touchedDb = true; return { all: async () => [] }; } }, { subjects: ['not-a-subject', '__proto__'] }, { now: () => nowMs });
+    assert.strictEqual(touchedDb, false, 'a malformed-only request does not touch the database');
+    assert.deepStrictEqual(malformedOnly.subjects['not-a-subject'], off);
+    assert.deepStrictEqual(malformedOnly.subjects['__proto__'], off);
+
+    // ── Service route behind the dedicated network.ai_activity.read guard. ──
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const config = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
+    assert.ok(capabilities.get(AI_ACTIVITY_CAPABILITY.id), 'the dedicated AI activity consent capability is registered locally');
+    assert.deepStrictEqual(
+        principals.DEFAULT_GRANTS.filter(([, cap]) => cap === AI_ACTIVITY_CAPABILITY.id).map(([client, , aud]) => [client, aud]).sort(),
+        AI_ACTIVITY_CAPABILITY.approvedCallers.map((client) => [client, principals.SELF_AUDIENCE]).sort(),
+        'only approved AI activity callers hold the dedicated grant');
     const app = express();
     app.use(express.json());
     Object.assign(app.locals, { db, config, privateKey: keys.privateKey, publicKey: keys.publicKey });
-    app.use('/internal/consent', principals.guard('network.consent.read'), consentMod.internalRouter({ consent }));
+    app.use('/internal/consent', consentMod.internalRouter({ consent }));
     const server = http.createServer(app);
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -115,8 +138,31 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
         r = await call({ subjects: [both.subject_id] });
         assert.ok([401, 403].includes(r.status), `no service token is refused (${r.status})`);
         r = await call({ subjects: [both.subject_id] }, await serviceToken('quest'));
-        assert.strictEqual(r.status, 403, 'a service without network.consent.read is refused');
+        assert.strictEqual(r.status, 403, 'a service without the dedicated grant is refused');
         assert.strictEqual(r.body.code, 'capability.denied');
+        // Legacy content/likeness consent holders (network.consent.read) do not read private AI activity settings.
+        for (const legacy of ['vision', 'cam', 'media-hub', 'actor']) {
+            const denied = await call({ subjects: [both.subject_id] }, await serviceToken(legacy));
+            assert.strictEqual(denied.status, 403, `${legacy} holds only network.consent.read and is refused`);
+            assert.strictEqual(denied.body.code, 'capability.denied');
+        }
+        // An approved producer that does not hold the legacy consent grant can still use this dedicated check.
+        const blog = await serviceToken('blog');
+        r = await call({ subjects: [both.subject_id, showOnly.subject_id] }, blog);
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        assert.deepStrictEqual(r.body.subjects[both.subject_id], { show_ai_activity: true, show_me_as_lender: true });
+        assert.deepStrictEqual(r.body.subjects[showOnly.subject_id], { show_ai_activity: true, show_me_as_lender: false });
+
+        // Malformed keys are preserved and answer false, and a fresh mounted on→off recheck changes the answer.
+        r = await call({ subjects: ['not-a-subject', '__proto__', 'constructor', both.subject_id] }, live);
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        assert.strictEqual(Object.prototype.hasOwnProperty.call(r.body.subjects, '__proto__'), true, '__proto__ key survives the JSON response');
+        for (const key of ['not-a-subject', '__proto__', 'constructor']) assert.deepStrictEqual(r.body.subjects[key], off, `${key} answers false`);
+        assert.deepStrictEqual(r.body.subjects[both.subject_id], { show_ai_activity: true, show_me_as_lender: true });
+        await setPrefs(both.id, { ai_activity: { show_ai_activity: false, show_me_as_lender: false } });
+        r = await call({ subjects: [both.subject_id] }, live);
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        assert.deepStrictEqual(r.body.subjects[both.subject_id], off, 'mounted route reflects a fresh on→off update without caching');
 
         for (const bad of [{}, { subjects: [] }, { subjects: 'nope' }, { subjects: [123] }, { subjects: [''] }]) {
             r = await call(bad, live);
