@@ -16,6 +16,8 @@
  */
 const crypto = require('crypto');
 const { serviceAuth, capabilities, assertValid, http } = require('openvibe-contracts');
+require('./connections-capability');
+const AI_ACTIVITY_CAPABILITY = require('../consent/ai-activity-capability');
 const runTokens = require('./run-tokens');
 
 const TOKEN_TTL_S = 300;
@@ -118,6 +120,9 @@ const DEFAULT_GRANTS = [
     // contracts 0.41.0). A service reading another's namespace sees only the fields `readers` lists for it.
     ['live', 'network.modules.read', SELF_AUDIENCE, ['live.profile', 'live.stats', 'live.loyalty', 'live.layout']],
     ['live', 'network.modules.write', SELF_AUDIENCE, ['live.profile', 'live.stats', 'live.loyalty', 'live.layout']],
+    // Linked accounts (plan-restream-accounts-1220 B1): Live calls /api/v1/connections with its normal service token;
+    // the person's live per-site connections.use:<platform> grant still decides every subject and platform.
+    ['live', 'network.connections.use', SELF_AUDIENCE, []],
     ['chat', 'network.modules.read', SELF_AUDIENCE, CHAT_NAMESPACES],
     ['chat', 'network.modules.write', SELF_AUDIENCE, CHAT_NAMESPACES],
     // Presence (plan 2026-10-22 track X item 9): Chat draws the dot in its DMs and member lists. The API enforces
@@ -171,6 +176,16 @@ const DEFAULT_GRANTS = [
     ...['media.object.read', 'media.object.list', 'media.object.upload', 'media.object.delete'].map(cap => ['live', cap, 'openvibe.media', ['live']]),
     // VIS-6: Live's auto-clip text guard reports a category-3 AI text to Vision.
     ['live', 'vision.image.review', 'openvibe.vision', []],
+    // Live #1650 / Vision #377 (12-20): Live's unwired on-screen OCR reader (server/ai/viewers/ocr-ephemeral.js) asks
+    // Network for a service token with audience openvibe.vision and explicit scope vision.text.read, and Vision's TLS
+    // ephemeral OCR receiver checks svc:live plus this narrow capability. The grant is explicit-scope-only
+    // and never delegated to an agent (developer/agents.js). A direct token requested without a scope
+    // keeps minting only vision.image.review, never this private OCR capability. Vision #378 blocks svc:live on ordinary
+    // POST /api/v1/ocr and MCP vision.read_text (403 / tool error before image load, OCR, AI, store or event) and
+    // limits this grant to the non-retaining socket; Vision #378 must deploy BEFORE Network grants socket access.
+    // It is distinct from vision.image.review: never substitute that grant or a wildcard, and the reader stays off
+    // until both services deploy.
+    ['live', 'vision.text.read', 'openvibe.vision', []],
     // media-hub: a record-only stream records into OpenVibe.Video's tenant as its owner's private video (plan 2026-10-22 §3 D1).
     ['openre', 'media.object.upload', 'openvibe.media', ['live', 'media-hub']],
     // Compatibility register C-71: Inventory (Workshop badge images) and MediaHub (its library) reach Media with their
@@ -1072,6 +1087,10 @@ const DEFAULT_GRANTS = [
     // cannot ask treats every purpose as off. None of these rows was ever granted or revoked before, so none needs a
     // RESTORED_GRANTS entry (that list is only for a default that was once revoked).
     ...['live', 'vision', 'ai', 'media-hub', 'cam', 'chat', 'actor'].map((svc) => [svc, 'network.consent.read', SELF_AUDIENCE, []]),
+    // AI activity naming consent (plan-ai-activity-1217): approved producers recheck show_ai_activity and
+    // show_me_as_lender through the dedicated network.ai_activity.read grant. This is separate from the legacy
+    // content/likeness network.consent.read grants above (which keep their original purposes untouched).
+    ...AI_ACTIVITY_CAPABILITY.approvedCallers.map((svc) => [svc, AI_ACTIVITY_CAPABILITY.id, SELF_AUDIENCE, []]),
     // The Agent Streams plan (S1, Contracts 0.298.0): Codes and Actor start and steer the person's agent stream on
     // OpenVibe.Live (live.agent_stream.publish, the audience openvibe.live). They act for the person and for nobody
     // else, so the grant is unscoped and the audience is Live's alone.
@@ -1121,6 +1140,22 @@ const DEFAULT_GRANTS = [
     ['actor', 'mail.agent.reply', 'openvibe.mail', []],
     ['actor', 'mail.agent.answering', 'openvibe.mail', []],
 ];
+
+// Grants obtainable only when the token request explicitly names the capability in `scope`. Omitting `scope` mints
+// the audience's ordinary default grants and never these; naming one in `scope` mints it when its row is active and
+// unexpired. Rows stay in DEFAULT_GRANTS and principal_grants so the schema, admin audit trail and grantsFor stay
+// unchanged; direct token selection in issueToken filters them out of unscoped defaults.
+// Live's private OCR socket capability (Live #1650 / Vision #377) is direct-service-only in the
+// agent delegation ceiling. Vision #378 blocks svc:live on ordinary REST/MCP OCR and limits the grant to
+// the non-retaining socket, and it must deploy BEFORE Network grants socket access.
+const EXPLICIT_SCOPE_ONLY_GRANTS = [
+    ['live', 'vision.text.read', 'openvibe.vision'],
+];
+const explicitScopeKey = (clientId, audience, capability) => `${clientId}|${audience}|${capability}`;
+const EXPLICIT_SCOPE_ONLY = new Set(EXPLICIT_SCOPE_ONLY_GRANTS.map(([client, capability, audience]) => explicitScopeKey(client, audience, capability)));
+function isExplicitScopeOnly(clientId, audience, capability) {
+    return EXPLICIT_SCOPE_ONLY.has(explicitScopeKey(clientId, audience, capability));
+}
 
 // What a node principal (a person's own machine, paired with its credential) may do for its owner outside Network's
 // own audience. The Agent Streams plan (S1, contracts 0.298.0): the desk publishes the person's agent stream on
@@ -1260,9 +1295,12 @@ async function ensureSchema(db) {
 }
 
 async function grantsFor(db, clientId, audience) {
-    // An expired grant stops counting at once; grants-admin.expireDue() records the expiry.
+    // An expired grant stops counting at once; grants-admin.expireDue() records the expiry. Capability ids are
+    // always concrete: a malformed wildcard row (e.g. network.*) is not a grant and must never become a token
+    // cap claim, since capabilities.grants expands a trailing .* over every capability in that namespace.
     return (await db.prepare('SELECT capability, namespaces FROM principal_grants WHERE client_id = ? AND audience = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ov_now()) ORDER BY capability')
-        .all(clientId, audience)).map(r => ({ capability: r.capability, namespaces: JSON.parse(r.namespaces || '[]') }));
+        .all(clientId, audience)).map(r => ({ capability: r.capability, namespaces: JSON.parse(r.namespaces || '[]') }))
+        .filter(g => !String(g.capability).includes('*'));
 }
 
 function sameSecret(a, b) {
@@ -1273,7 +1311,8 @@ function sameSecret(a, b) {
 
 /**
  * grant_type=client_credentials. Returns { status, body } (OAuth error shapes on failure).
- * `scope` (space-separated capability ids) narrows the token; omitted = every grant for the audience.
+ * `scope` (space-separated capability ids) narrows the token; omitted = every ordinary grant for the audience
+ * (explicit-scope-only grants such as Live's vision.text.read must be named in `scope`).
  *
  * A run token (Codes C3): with `on_behalf_of` (a usr_ subject) the token names the person it acts for, and may live
  * up to two hours (`ttl`, at most MAX_RUN_TOKEN_TTL_S). Only a service that holds the consent grant for that audience
@@ -1297,7 +1336,9 @@ async function issueToken(db, { clientId, clientSecret, audience, scope, private
     if (!aud) return { status: 400, body: { error: 'invalid_request', error_description: 'audience is required' } };
     const grants = await grantsFor(db, client.client_id, aud);
     const wanted = scope ? String(scope).split(/\s+/).filter(Boolean) : null;
-    let chosen = wanted ? grants.filter(g => wanted.includes(g.capability)) : grants;
+    let chosen = wanted
+        ? grants.filter(g => wanted.includes(g.capability))
+        : grants.filter(g => !isExplicitScopeOnly(client.client_id, aud, g.capability));
     if (wanted && wanted.some(w => !chosen.find(g => g.capability === w))) {
         return { status: 400, body: { error: 'invalid_scope', error_description: `not granted: ${wanted.filter(w => !chosen.find(g => g.capability === w)).join(' ')}` } };
     }
@@ -1462,4 +1503,4 @@ function guardAny(caps, opts) {
     };
 }
 
-module.exports = { ensureSchema, issueToken, guard, guardAny, grantsFor, recordDecision, DEFAULT_GRANTS, NODE_GRANTS, REVOKED_GRANTS, RESTORED_GRANTS, TOKEN_TTL_S, SELF_AUDIENCE };
+module.exports = { ensureSchema, issueToken, guard, guardAny, grantsFor, recordDecision, DEFAULT_GRANTS, EXPLICIT_SCOPE_ONLY_GRANTS, isExplicitScopeOnly, NODE_GRANTS, REVOKED_GRANTS, RESTORED_GRANTS, TOKEN_TTL_S, SELF_AUDIENCE };
