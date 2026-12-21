@@ -52,9 +52,10 @@ const rarityRank = (r) => Math.max(0, RARITY.indexOf(r));
 /**
  * The view-store ref for a public profile page (plan views analytics, network:profile). The immutable Network
  * subject is the stable item key — renames never split one person's counts and a reused handle is a different
- * person's item — and Media derives the creator from that key server-side. A hidden/private profile, a test (QA)
- * account, an untracked DNT/GPC request, or a user without a valid subject has no ref (no private ID exposure and
- * no ordinary public views from QA visits).
+ * person's item — and Media derives the creator from that key server-side. Rollout is gated on Media #764 being
+ * deployed (stable-subject creator attribution), verified with one profile view reaching the right owner. A
+ * hidden/private profile, a test (QA) account, an untracked DNT/GPC request (header or browser preference), or a
+ * user without a valid subject has no ref (no private ID exposure and no ordinary public views from QA visits).
  */
 function profileViewRef(u, { track = true } = {}) {
     if (!u || !track || Number(u.is_test)) return null;
@@ -723,7 +724,7 @@ ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact'
 ${viewRef ? '<script src="/shared/ov-views.js" defer></script>' : ''}
 <script src="/shared/navbar.js" defer></script>
 <script src="/js/account-safety.js" defer></script>
-<script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:location.origin,links:${JSON.stringify(pageLinks.NETWORK)}});}catch(e){}${viewRef ? "try{var m=document.querySelector('meta[name=\"ov-open-view\"]');var ref=m?JSON.parse(m.getAttribute('content')||'null'):null;if(ref&&window.OpenVibeViews&&typeof window.OpenVibeViews.open==='function')window.OpenVibeViews.open(ref);}catch(e){}" : ''}});</script>
+<script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:location.origin,links:${JSON.stringify(pageLinks.NETWORK)}});}catch(e){}${viewRef ? "try{var m=document.querySelector('meta[name=\"ov-open-view\"]');var ref=m?JSON.parse(m.getAttribute('content')||'null'):null;if(ref&&window.OpenVibeViews&&typeof window.OpenVibeViews.open==='function'&&!(navigator.globalPrivacyControl===true||navigator.doNotTrack==='1'))window.OpenVibeViews.open(ref);}catch(e){}" : ''}});</script>
 </body>
 </html>`;
 }

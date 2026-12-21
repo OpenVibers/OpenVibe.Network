@@ -38,6 +38,7 @@ assert.deepStrictEqual(metaRef(html), { service: 'network', kind: 'profile', id:
 assert.ok(html.includes('<script src="/shared/ov-views.js" defer></script>'), 'the shared views client is loaded');
 assert.ok(html.indexOf('/shared/ov-views.js') < html.indexOf('/shared/navbar.js'), 'ov-views.js loads before the navbar');
 assert.ok(html.includes("window.OpenVibeViews&&typeof window.OpenVibeViews.open==='function'") && html.includes('window.OpenVibeViews.open(ref)'), 'the page calls OpenVibeViews.open with the meta ref');
+assert.ok(html.includes("!(navigator.globalPrivacyControl===true||navigator.doNotTrack==='1')"), 'the page checks the browser DNT/GPC preference before starting the view');
 assert.ok(!html.includes('"creator"'), 'no client creator attribution is rendered');
 
 // A hidden (not indexed) profile keeps its immutable subject out of the HTML and sends no view beacon.
