@@ -343,7 +343,7 @@ function createAddLimiter({ addLimit, windowMs, now }) {
     };
 }
 
-function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_PLATFORM, addLimit = ADD_LIMIT, windowMs = ADD_WINDOW_MS } = {}) {
+function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_PLATFORM, addLimit = ADD_LIMIT, windowMs = ADD_WINDOW_MS, fetchImpl = null, robotstreamer = null } = {}) {
     if (typeof requireAuth !== 'function') throw new TypeError('connections router: requireAuth is required');
     const r = express.Router();
     const addLimiter = createAddLimiter({ addLimit, windowMs, now });
@@ -380,6 +380,11 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
     const handle = (fn) => async (req, res, next) => {
         try { await fn(req, res); } catch (err) { next(err); }
     };
+
+    // RobotStreamer adapter (plan-restream-accounts-1220 B2): sign-in + cached robot targets under this router,
+    // inheriting its authentication, capability check, body parser and error shape. It exposes both the platform
+    // path (/robotstreamer/:id/targets) and the shared connection path (/:id/targets) for robotstreamer rows.
+    r.use(require('./robotstreamer').router({ now, maxPerPlatform, fetchImpl, ...(robotstreamer || {}) }));
 
     r.get('/grants', handle(async (req, res) => {
         if (req.connectionSite) fail(403, 'connections.grants_person_only', 'only the person can manage site grants');
