@@ -242,32 +242,33 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             timer = setTimeout(() => { try { controller.abort(); } catch { /* already aborted */ } resolve({ kind: 'unavailable' }); }, ms);
         });
         try {
-            const request = Promise.resolve().then(() => fetchImpl(`${urls.today}/api/v1/events/${encodeURIComponent(id)}`, {
+            const request = Promise.resolve().then(() => fetchImpl(`${urls.today}/api/v1/events/${encodeURIComponent(id)}?feed_status=1`, {
                 headers: { accept: 'application/json', ...todayHeaders() }, signal: controller.signal,
             }));
             request.catch(() => {});
             const res = await Promise.race([request, timedOut]);
             if (!res || res.kind === 'unavailable' || typeof res.status !== 'number') return { kind: 'unavailable' };
-            if (res.status === 404) {
-                const body = await res.json().catch(() => null);
-                return body && typeof body === 'object' && !Array.isArray(body) && body.code === 'today.not_found'
-                    ? { kind: 'gone' } : { kind: 'unavailable' };
-            }
             // Today's public API rate limit (429): stop this sweep at the first limited event and resume there
             // on the next poll; temporary failures are retained and retried, never treated as removals.
             if (res.status === 429) return { kind: 'rate_limited', retryUntil: retryDeadline(res, now()) };
+            // An indistinguishable 404 (no publication proof), 410, 5xx, partial or invalid reply retains the card
+            // and any recoverable position receipt: only a matching verified status-only receipt removes it.
             if (res.status !== 200) return { kind: 'unavailable' };
-            const event = await res.json().catch(() => null);
-            if (!event || typeof event !== 'object' || Array.isArray(event) || Array.isArray(event.events)) return { kind: 'unavailable' };
-            if (typeof event.id !== 'string' || event.id !== id) return { kind: 'unavailable' };
-            if (typeof event.title !== 'string' || !event.title.trim() || !Number.isFinite(Date.parse(String(event.starts_at || '')))) return { kind: 'unavailable' };
-            if (typeof event.visibility !== 'string' || (event.visibility !== 'public' && event.visibility !== 'followers')) return { kind: 'unavailable' };
-            if (typeof event.status !== 'string' || !TODAY_STATUSES.has(event.status)) return { kind: 'unavailable' };
-            // Cancelled is terminal even when the event was followers-only (today's public event endpoint can
-            // still report its status); a followed-only/followers event that still exists is only a reversible hide.
-            if (event.status === 'cancelled') return { kind: 'gone', permanent: true };
-            if (event.visibility !== 'public') return { kind: 'gone' };
-            return { kind: 'public', event };
+            const body = await res.json().catch(() => null);
+            if (!body || typeof body !== 'object' || Array.isArray(body) || Array.isArray(body.events)) return { kind: 'unavailable' };
+            if (typeof body.id !== 'string' || body.id !== id) return { kind: 'unavailable' };
+            // Today's authenticated feed_status receipt: { id, status: 'removed'|'hidden', at } — only these keys.
+            if (body.status === 'removed' || body.status === 'hidden') {
+                const keys = Object.keys(body);
+                if (!keys.every((k) => k === 'id' || k === 'status' || k === 'at')) return { kind: 'unavailable' };
+                if (typeof body.at !== 'string' || !Number.isFinite(Date.parse(body.at))) return { kind: 'unavailable' };
+                return { kind: body.status };
+            }
+            // A public event returned by feed_status keeps the normal public event shape.
+            if (typeof body.title !== 'string' || !body.title.trim() || !Number.isFinite(Date.parse(String(body.starts_at || '')))) return { kind: 'unavailable' };
+            if (body.visibility !== 'public') return { kind: 'unavailable' };
+            if (typeof body.status !== 'string' || !TODAY_STATUSES.has(body.status) || body.status === 'cancelled') return { kind: 'unavailable' };
+            return { kind: 'public', event: body };
         } catch {
             return { kind: 'unavailable' };
         } finally {
@@ -353,9 +354,13 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                             break;
                         }
                         last = id;
-                        if (result.kind === 'gone') {
-                            await store.removeItem(db, 'today', 'event', id, { permanent: result.permanent === true });
-                            if (result.permanent) tombstoneIds.delete(id);
+                        if (result.kind === 'removed') {
+                            // Matching, verified terminal removal: purge the active card and any already-hidden receipt.
+                            await store.removeItem(db, 'today', 'event', id, { permanent: true });
+                            tombstoneIds.delete(id);
+                        } else if (result.kind === 'hidden') {
+                            // Verified reversible hide: remove the active card and keep one recoverable position receipt.
+                            await store.removeItem(db, 'today', 'event', id, { permanent: false });
                         } else if (result.kind === 'public') {
                             const starts = Date.parse(String(result.event.starts_at || ''));
                             if (Number.isFinite(starts) && starts > at + 60 * DAY) {

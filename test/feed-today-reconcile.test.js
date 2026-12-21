@@ -1,8 +1,10 @@
 'use strict';
 // Pre-rollout Today cards reconciliation: cards retained by the old reader (and absent from Today's new feed
-// withdrawal receipt) are checked against Today's public event endpoint with a cursor and bounded time budget.
-// Only explicit matching Today results remove or restore cards; still-public aging history stays, partial/generic/
-// unavailable reads retain cards, and removed cards restore at their original position from Network tombstones.
+// withdrawal receipt) are checked against Today's authenticated feed_status receipt with a cursor and bounded time
+// budget. Only a matching verified status-only removed/hidden result removes a card: removed purges the active card
+// and any receipt, hidden keeps one recoverable position receipt, and still-public aging history stays. Public
+// returns restore at the original position in either reader order; indistinguishable 404, malformed, partial,
+// unavailable and 429 replies retain cards and positions.
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
 const { createFeedSources } = require('../server/feed/sources');
@@ -35,6 +37,8 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         owner_subject: 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7W', ...extra,
     });
     const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    // Today #379's authenticated feed_status contract: a status-only { id, status: 'removed'|'hidden', at } receipt.
+    const receipt = (id, status, at = '2026-12-21T11:00:00.000Z') => ({ id, status, at });
     const makeFetch = ({ upcoming = [], byId = () => json({}, 404), calls = null } = {}) => async (url, opts = {}) => {
         const u = new URL(String(url));
         if (u.pathname === '/api/v1/events') {
@@ -57,16 +61,16 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         await reset();
         const ids = ['tev_UP', 'tev_AGE', 'tev_CANCEL', 'tev_FOLLOW_CANCEL', 'tev_FOLLOW', 'tev_DELETED', 'tev_PRIVATE', 'tev_ERR',
             'tev_PARTIAL_EMPTY', 'tev_PARTIAL_FOLLOW', 'tev_206', 'tev_WRONG_ID', 'tev_GENERIC_404', 'tev_HTML_404',
-            'tev_BAD_JSON', 'tev_410', 'tev_BAD_STATUS'];
+            'tev_BAD_JSON', 'tev_410', 'tev_BAD_STATUS', 'tev_PUBLIC_404', 'tev_BAD_REMOVED', 'tev_BAD_HIDDEN'];
         for (const id of ids) await seed(id, `Legacy ${id}`, id === 'tev_AGE' ? '2026-12-10T00:00:00.000Z' : new Date(NOW + 86400000).toISOString());
         const answers = {
             tev_UP: () => json(event('tev_UP')),
             tev_AGE: () => json(event('tev_AGE', { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' })),
-            tev_CANCEL: () => json(event('tev_CANCEL', { status: 'cancelled' })),
-            tev_FOLLOW_CANCEL: () => json(event('tev_FOLLOW_CANCEL', { visibility: 'followers', status: 'cancelled' })),
-            tev_FOLLOW: () => json({ code: 'today.not_found', message: 'No such event.' }, 404),
-            tev_DELETED: () => json({ code: 'today.not_found' }, 404),
-            tev_PRIVATE: () => json(event('tev_PRIVATE', { visibility: 'followers' })),
+            tev_CANCEL: () => json(receipt('tev_CANCEL', 'removed')),
+            tev_FOLLOW_CANCEL: () => json(receipt('tev_FOLLOW_CANCEL', 'removed')),
+            tev_FOLLOW: () => json(receipt('tev_FOLLOW', 'hidden')),
+            tev_DELETED: () => json(receipt('tev_DELETED', 'removed')),
+            tev_PRIVATE: () => json(receipt('tev_PRIVATE', 'hidden')),
             tev_ERR: () => json({ code: 'today.unavailable' }, 503),
             tev_PARTIAL_EMPTY: () => json({}),
             tev_PARTIAL_FOLLOW: () => json({ id: 'tev_PARTIAL_FOLLOW', visibility: 'followers', status: 'scheduled' }),
@@ -77,6 +81,9 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             tev_BAD_JSON: () => new Response('{not json', { status: 200, headers: { 'content-type': 'application/json' } }),
             tev_410: () => json({ code: 'today.not_found' }, 410),
             tev_BAD_STATUS: () => json(event('tev_BAD_STATUS', { status: 'mystery' })),
+            tev_PUBLIC_404: () => json({ code: 'today.not_found', message: 'No such event.' }, 404),
+            tev_BAD_REMOVED: () => json({ id: 'tev_BAD_REMOVED', status: 'removed' }),
+            tev_BAD_HIDDEN: () => json({ id: 'tev_BAD_HIDDEN', status: 'hidden', at: 'not-a-date' }),
         };
         await makeSource(makeFetch({
             upcoming: [event('tev_UP')],
@@ -86,11 +93,11 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         const kept = ids.filter((id) => !removed.includes(id));
         const after = await rows();
         assert.deepStrictEqual(strip(after), kept.slice().sort(),
-            'explicit non-public/not_found removes; partial 200/206, generic 404/410, invalid and unavailable keep');
-        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_DELETED', 'tev_FOLLOW', 'tev_PRIVATE'].sort(),
-            'reversible hides keep one position receipt; cancelled including followers-only are purged');
-        const receipt = await db.prepare('SELECT * FROM feed_today_tombstones WHERE source_id = ?').get('tev_FOLLOW');
-        assert.deepStrictEqual(Object.keys(receipt).sort(), ['feed_id', 'occurred_at', 'removed_at', 'source_id'],
+            'verified removed/hidden remove; partial 200/206, indistinguishable 404/410, malformed, invalid and unavailable keep');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_FOLLOW', 'tev_PRIVATE'].sort(),
+            'verified hidden keeps one position receipt; verified removed including followers-only cancellation are purged');
+        const receiptRow = await db.prepare('SELECT * FROM feed_today_tombstones WHERE source_id = ?').get('tev_FOLLOW');
+        assert.deepStrictEqual(Object.keys(receiptRow).sort(), ['feed_id', 'occurred_at', 'removed_at', 'source_id'],
             'a tombstone stores only position metadata, never title, description, URL or actor');
         assert.strictEqual(after.find((r) => r.source_id === 'tev_UP').title, 'Coming up: Event tev_UP', 'upcoming public card is refreshed');
         assert.strictEqual(after.find((r) => r.source_id === 'tev_AGE').title, 'Legacy tev_AGE', 'still-public aging history keeps its card');
@@ -102,8 +109,8 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         await seed('tev_RESTORE_MID', 'Legacy mid', new Date(NOW + 86400000).toISOString(), '2026-12-07T00:00:00.000Z');
         await seed('tev_KEEP_NEW', 'Legacy new', new Date(NOW + 86400000).toISOString(), '2026-12-10T00:00:00.000Z');
         const beforeRestore = {
-            tev_RESTORE_OLD: () => json(event('tev_RESTORE_OLD', { visibility: 'followers', created_at: '2026-12-05T00:00:00.000Z' })),
-            tev_RESTORE_MID: () => json({ code: 'today.not_found' }, 404),
+            tev_RESTORE_OLD: () => json(receipt('tev_RESTORE_OLD', 'hidden')),
+            tev_RESTORE_MID: () => json(receipt('tev_RESTORE_MID', 'hidden')),
             tev_KEEP_NEW: () => json(event('tev_KEEP_NEW', { status: 'done', starts_at: '2026-12-09T00:00:00.000Z', created_at: '2026-12-10T00:00:00.000Z' })),
         };
         await makeSource(makeFetch({ byId: async (id) => beforeRestore[id]() })).todayEvents();
@@ -138,7 +145,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         // Today's feed restoration arrives first (simulated upsert), then legacy reconciliation cleans the tombstone.
         await reset();
         await seed('tev_SITE_FIRST', 'Legacy site first', new Date(NOW + 86400000).toISOString(), '2026-12-06T00:00:00.000Z');
-        await makeSource(makeFetch({ byId: async () => json(event('tev_SITE_FIRST', { visibility: 'followers' })) })).todayEvents();
+        await makeSource(makeFetch({ byId: async () => json(receipt('tev_SITE_FIRST', 'hidden')) })).todayEvents();
         assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_SITE_FIRST']);
         await store.upsertItem(db, {
             source_service: 'today', source_type: 'event', source_id: 'tev_SITE_FIRST', kind: 'event',
@@ -186,7 +193,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         // back through store.upsertItem; original id/time and the feed cursor order stay unchanged.
         await makeSource(makeFetch({
             byId: async (id) => json(id === 'tev_POS_B'
-                ? event(id, { visibility: 'followers', created_at: equalAt })
+                ? receipt(id, 'hidden')
                 : event(id, { status: 'done', starts_at: '2026-12-09T00:00:00.000Z', created_at: equalAt })),
         })).todayEvents();
         assert.deepStrictEqual(strip(await rows()), ['tev_POS_A'], 'legacy reconciliation withdraws the other card');
@@ -211,7 +218,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             const match = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
             const id = decodeURIComponent(match[1]);
             listDownCalls.push(id);
-            return id === 'tev_LISTDOWN_PRIVATE' ? json(event(id, { visibility: 'followers' })) : json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' }));
+            return id === 'tev_LISTDOWN_PRIVATE' ? json(receipt(id, 'hidden')) : json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' }));
         };
         await makeSource(listDownFetch).todayEvents();
         assert.deepStrictEqual(listDownCalls.slice().sort(), ['tev_LISTDOWN_PRIVATE', 'tev_LISTDOWN_PUBLIC'], 'by-ID reconciliation runs despite the list 503');
@@ -229,7 +236,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             VALUES ${bulkValues}`).run();
         const bulkCalls = [];
         const bulkAnswers = (id) => (id === 'tev_BULK_120'
-            ? json(event(id, { visibility: 'followers' }))
+            ? json(receipt(id, 'hidden'))
             : json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' })));
         await makeSource(makeFetch({ byId: async (id) => bulkAnswers(id), calls: bulkCalls })).todayEvents();
         assert.strictEqual(new Set(bulkCalls).size, 130, 'every legacy card beyond 100 is checked');
@@ -289,21 +296,33 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         await store.removeItem(db, 'today', 'event', 'tev_ERASE_SITE');
         await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE');
         assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_SITE'], 'site-first account erasure purges its receipt');
-        // Legacy-first removal (by-ID 404 indistinguishable from reversible hide): erased owner purged, active kept.
+        // Legacy-first reversible hidden receipt: an erased owner's receipt is purged while an active owner keeps one.
         const eraseCalls = [];
         await makeSource(makeFetch({
-            byId: async (id) => { eraseCalls.push(id); return json({ code: 'today.not_found' }, 404); },
+            byId: async (id) => { eraseCalls.push(id); return json(receipt(id, 'hidden')); },
             calls: eraseCalls,
         })).todayEvents();
         assert.deepStrictEqual((await rows()).map((r) => r.source_id), [], 'both legacy cards removed');
         assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_LEGACY', 'tev_ACTIVE_SITE'],
-            'legacy-first erasure purges; active account 404 keeps its reversible position receipt');
+            'legacy-first erasure purges; an active account hidden receipt keeps its reversible position');
+        // Indistinguishable 404 retains active cards and receipts; only a matching verified status-only removed purges them.
+        await seed('tev_TOMB_PURGE', 'Tomb purge', startsAt2);
+        await makeSource(makeFetch({ byId: async () => json(receipt('tev_TOMB_PURGE', 'hidden')) })).todayEvents();
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_SITE', 'tev_TOMB_PURGE', 'tev_ACTIVE_LEGACY'].sort());
+        await makeSource(makeFetch({ byId: async (id) => json({ code: 'today.not_found' }, 404) })).todayEvents();
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_SITE', 'tev_TOMB_PURGE', 'tev_ACTIVE_LEGACY'].sort(),
+            'indistinguishable 404 retains receipts and any recoverable positions');
+        await makeSource(makeFetch({ byId: async (id) => json(receipt(id, 'removed')) })).todayEvents();
+        assert.deepStrictEqual(await tombstones(), [], 'a matching verified removed receipt purges already-hidden receipts');
+        // Restore one active card so the explicit site-feed withdrawal tests below keep their existing receipt subject.
+        await seed('tev_ACTIVE_SITE', 'Active site-first', startsAt2);
+        await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE');
         // A verified permanent removal purges an existing receipt even when the card row is already gone (the
         // site-feed explicit withdrawal path for an already-hidden event); a reversible withdrawal keeps it.
         await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE', { permanent: false });
-        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_LEGACY', 'tev_ACTIVE_SITE'], 'reversible withdrawal keeps an existing receipt');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_SITE'], 'reversible withdrawal keeps the existing receipt');
         await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE', { permanent: true });
-        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_LEGACY'], 'permanent removal deletes an existing receipt');
+        assert.deepStrictEqual(await tombstones(), [], 'permanent removal deletes an existing receipt');
 
         // (5) Today's 429 rate limit stops the sweep at the first limited id; the cursor resumes there without
         // dropping cards or blocking later cards once the limit clears.
@@ -319,8 +338,8 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             initialCalls.push(id);
             if (id === 'tev_RL_A') return json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' }));
             if (id === 'tev_RL_B' && limited) return new Response(JSON.stringify({ code: 'rate_limited' }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '0' } });
-            if (id === 'tev_RL_B') return json(event(id, { visibility: 'followers' }));
-            if (id === 'tev_RL_C') return json(event(id, { status: 'cancelled' }));
+            if (id === 'tev_RL_B') return json(receipt(id, 'hidden'));
+            if (id === 'tev_RL_C') return json(receipt(id, 'removed'));
             return json({ events: [] });
         };
         const limitedSource = makeSource(limitFetch);
@@ -348,7 +367,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         // 304); returning inside the window restores it at the original position.
         await reset();
         await seed('tev_FAR_TOMB', 'Moved far festival', new Date(NOW + 86400000).toISOString(), '2026-12-03T00:00:00.000Z');
-        await makeSource(makeFetch({ byId: async () => json(event('tev_FAR_TOMB', { visibility: 'followers' })) })).todayEvents();
+        await makeSource(makeFetch({ byId: async () => json(receipt('tev_FAR_TOMB', 'hidden')) })).todayEvents();
         assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_FAR_TOMB']);
         assert.deepStrictEqual(await rows(), []);
         await makeSource(makeFetch({ byId: async () => json(event('tev_FAR_TOMB', {
@@ -381,7 +400,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
                 return json({ events: [], from: 'x', to: 'y' });
             }
             const m = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
-            if (m) return json({ code: 'today.not_found' }, 404);
+            if (m) return json(receipt(decodeURIComponent(m[1]), 'hidden'));
             return json({}, 404);
         };
         const coolSource = createFeedSources({
@@ -406,7 +425,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         await coolSource.todayEvents();
         assert.deepStrictEqual(coolCalls.slice(1), ['/api/v1/events', '/api/v1/events/tev_COOLDOWN'], 'after Retry-After the list and resumed detail run');
         assert.deepStrictEqual((await rows()).map((r) => r.source_id), [], 'remote progress resumed and removed the event');
-        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_COOLDOWN'], 'reversible 404 keeps its receipt');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_COOLDOWN'], 'reversible hidden keeps its receipt');
         coolState = await stateValue();
         assert.strictEqual(coolState.retry_until, 0, 'completed resumed sweep clears the cooldown');
 
@@ -525,8 +544,8 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         const authFetch = async (url, opts = {}) => {
             const u = new URL(String(url));
             if (u.pathname === '/api/v1/events') return json({ events: [] });
-            authCalls.push({ path: u.pathname, auth: (opts.headers || {}).authorization || (opts.headers || {}).Authorization || null });
-            return json(event('tev_AUTH_READ', { visibility: 'followers', status: 'cancelled' }));
+            authCalls.push({ path: u.pathname, query: u.search, auth: (opts.headers || {}).authorization || (opts.headers || {}).Authorization || null });
+            return json(receipt('tev_AUTH_READ', 'removed'));
         };
         const authSource = createFeedSources({
             db, fetchImpl: authFetch, now: () => NOW, log: { warn() {} },
@@ -536,8 +555,9 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         await authSource.todayEvents();
         assert.deepStrictEqual(tokenCalls, [['openvibe.today', ['today.feed.reconcile']]]);
         assert.ok(authCalls.every((c) => c.auth === 'Bearer today-svc-token'), 'detail read presents Network service token');
-        assert.deepStrictEqual(await rows(), [], 'service-only cancelled followers event is a terminal removal');
-        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), [], 'service-confirmed cancellation purges the receipt');
+        assert.ok(authCalls.every((c) => c.path === '/api/v1/events/tev_AUTH_READ' && c.query === '?feed_status=1'), 'Network requests Today\'s authenticated feed_status receipt');
+        assert.deepStrictEqual(await rows(), [], 'service-only removed receipt is a terminal removal');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), [], 'service-confirmed removal purges the receipt');
 
         console.log('feed-today-reconcile: explicit Today results, cursor/budget advancement, tombstones and original-position restoration');
         process.exit(0);
