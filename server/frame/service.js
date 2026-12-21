@@ -3,7 +3,7 @@
 // OpenVibe Frame data: what the navbar and footer of every site show.
 //
 //   GET /api/frame?host=<hostname>     public, CORS *, max-age=600, ETag
-//   GET /api/frame/pulse               public, CORS *, max-age=30: { live_now, watching, sites, views_7d, live, updated }
+//   GET /api/frame/pulse               public, CORS *, max-age=30: { live_now, watching, watching_complete, sites, views_7d, live, updated }
 //   GET /api/frame/commands?site=&q=   the composer's / menu: site commands, network defaults, a person's own
 //   GET /api/frame/mentions?q=&site=   the composer's @ menu: public people, the person's agents, places (max 8)
 //   GET /api/frame/feed, /api/frame/wall  the menu's Feed and wall: Community's /api/v1/feed and /api/v1/pulse, relayed
@@ -528,6 +528,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         return true;
     };
     const viewersOf = (st) => Math.max(0, Number(st.total_viewer_count != null ? st.total_viewer_count : st.viewer_count) || 0);
+    // The menu can claim a count only when Live measured every contributing destination.
+    const verifiedViewersOf = (st) => st.viewer_count_complete === true
+        && Number.isSafeInteger(st.total_viewer_count) && st.total_viewer_count >= 0 ? st.total_viewer_count : null;
     // Live's public list, held 30 s and shared by /pulse and /online. Null when Live does not answer.
     let liveAt = 0;
     let liveValue = null;
@@ -546,9 +549,15 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             return Number.isSafeInteger(id) && id > 0 ? String(id) : '';
         };
         const oneLine = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+        const verifiedWatching = streams?.reduce((sum, st) => {
+            const viewers = verifiedViewersOf(st);
+            if (sum === null || viewers === null || !Number.isSafeInteger(sum + viewers)) return null;
+            return sum + viewers;
+        }, 0) ?? null;
         liveValue = streams ? {
             channels: streams.length,
             watching: streams.reduce((a, st) => a + viewersOf(st), 0),
+            verifiedWatching,
             list: streams.filter((st) => /^[A-Za-z0-9_-]{1,40}$/.test(String(st.username || ''))).slice(0, 8).map((st) => {
                 const avatar = /^https:\/\//i.test(String(st.avatar_url || '')) ? String(st.avatar_url).slice(0, 500) : null;
                 const several = perName.get(String(st.username).toLowerCase()) > 1;
@@ -559,6 +568,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                     name: (several && oneLine(st.title) ? `${person}: ${oneLine(st.title)}` : person).slice(0, 100),
                     url: `https://openvibe.live/@${encodeURIComponent(st.username)}${slot ? `/${encodeURIComponent(slot)}` : ''}`,
                     viewers: viewersOf(st),
+                    verifiedViewers: verifiedViewersOf(st),
                     ...(avatar ? { avatar } : {}),
                 };
             }),
@@ -571,10 +581,13 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const views = Object.entries(rank.scores || {}).filter(([k]) => !k.includes(':')).reduce((a, [, n]) => a + (Number(n) || 0), 0);
         return {
             live_now: live ? live.channels : null,
-            watching: live ? live.watching : null,
+            watching: live?.verifiedWatching ?? null,
+            watching_complete: live != null && live.verifiedWatching !== null,
             sites: LISTED_TOTAL,
             views_7d: views > 0 ? Math.round(views) : null,
-            live: live ? live.list.map(({ username, ...c }) => c) : null,   // the username is for matching people, not the pulse
+            live: live ? live.list.map(({ name, url, avatar, verifiedViewers }) => ({
+                name, url, viewers: verifiedViewers, viewers_complete: verifiedViewers !== null, ...(avatar ? { avatar } : {}),
+            })) : null,
             updated: new Date().toISOString(),
         };
     }
@@ -585,7 +598,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             await pulseInflight;
         }
         res.set({ 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Cache-Control': 'public, max-age=30, stale-while-revalidate=120', 'Content-Type': 'application/json; charset=utf-8' });
-        res.send(JSON.stringify(pulse || { live_now: null, watching: null, sites: LISTED_TOTAL, views_7d: null, live: null, updated: null }));
+        res.send(JSON.stringify(pulse || { live_now: null, watching: null, watching_complete: false, sites: LISTED_TOTAL, views_7d: null, live: null, updated: null }));
     });
 
     // ── GET /api/frame/online — who is on the network, and a few counts (owner, 2026-11-10) ────────────────────────
