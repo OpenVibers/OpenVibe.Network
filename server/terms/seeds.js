@@ -78,23 +78,75 @@ function productTerms(products, listed) {
     return out;
 }
 
+// Only relevant Markdown blocks: the same outside-code lines feed both discovery and the HTML check.
+const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S|$)/;
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const HTML_TYPE = /^\s*(?:text\/html|application\/xhtml\+xml)\s*(?:;|$)/i;
+
+function docsMarkdownLines(markdown) {
+    const outside = [];
+    const lists = [];   // indentation where each enclosing item starts its content
+    let fence = null;
+    let comment = false;
+    for (let line of markdown.replace(/^\uFEFF/, '').split(/\r\n?|\n/, DOCS_LINES_MAX)) {
+        let extra = 0;
+        line = line.replace(/\t/g, (_, at) => {
+            const width = 4 - (at + extra) % 4;
+            extra += width - 1;
+            return ' '.repeat(width);
+        });
+        if (fence) {
+            if (line.trim() && /^ */.exec(line)[0].length < fence.indent) {
+                // An unclosed fence ends at the end of its enclosing list item (or at EOF at the top level).
+                fence = null;
+            } else {
+                const hit = FENCE_LINE.exec(line.slice(fence.indent));
+                if (hit && hit[1][0] === fence.char && hit[1].length >= fence.len && !hit[2].trim()) fence = null;
+                continue;
+            }
+        }
+        // A heading or maintenance fragment can follow one or more HTML comments, on either line.
+        while (comment || /^ *<!--/.test(line)) {
+            const rest = comment ? line : line.slice(line.indexOf('<!--') + 4);
+            const end = rest.indexOf('-->');
+            comment = end < 0;
+            line = comment ? '' : rest.slice(end + 3);
+            if (comment) break;
+        }
+        if (!line.trim()) continue;
+
+        const indent = /^ */.exec(line)[0].length;
+        while (lists.length && indent < lists[lists.length - 1]) lists.pop();
+        let base = lists[lists.length - 1] || 0;
+        let marker;
+        while ((marker = LIST_ITEM.exec(line.slice(base)))) {
+            base += marker[0].length;
+            lists.push(base);
+        }
+        const content = line.slice(base);
+        const hit = FENCE_LINE.exec(content);
+        if (hit && (hit[1][0] !== '`' || !hit[2].includes('`'))) {
+            fence = { indent: base, char: hit[1][0], len: hit[1].length };
+        } else if (!/^ {4}/.test(content)) {
+            outside.push(line);
+        }
+    }
+    return outside;
+}
+
 /** Docs pages listed in one site's /llms.txt Markdown: same host, a .md twin under docs/documentation/developers. */
 function parseDocLinks(markdown, site) {
+    return parseDocLines(typeof markdown === 'string' ? docsMarkdownLines(markdown) : [], site);
+}
+
+function parseDocLines(lines, site) {
     const host = String((site && site.host) || '').toLowerCase();
-    if (!host || typeof markdown !== 'string') return [];
+    if (!host) return [];
     const siteId = clip(site.id || host, 40);
     const out = [];
     const seenPath = new Set();
-    const lines = markdown.split(/\r?\n/);
-    let fence = null;   // an open ``` or ~~~ fence: examples inside it are not real links
-    for (let i = 0; i < lines.length && i < DOCS_LINES_MAX && out.length < DOCS_PER_SITE; i++) {
-        const line = lines[i];
-        const fenceMark = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-        if (fence) {
-            if (fenceMark && fenceMark[1][0] === fence.char && fenceMark[1].length >= fence.len && !fenceMark[2].trim()) fence = null;
-            continue;
-        }
-        if (fenceMark) { fence = { char: fenceMark[1][0], len: fenceMark[1].length }; continue; }
+    for (const line of lines) {
+        if (out.length >= DOCS_PER_SITE) break;
         if (line.length > 2000) continue;
         const m = /^\s*[-*]\s+\[([^\]]{1,120})\]\(([^)\s]+)\)(?:\s*[:—–-]\s*(.*))?\s*$/.exec(line);
         if (!m) continue;
@@ -126,12 +178,12 @@ function parseDocLinks(markdown, site) {
     return out;
 }
 
-/** A 200 HTML maintenance page is not a valid docs listing: reject it so the site's last good terms stay. */
-function validDocsListing(text) {
-    const s = String(text == null ? '' : text).replace(/^\uFEFF/, '');
-    if (s.includes('\u0000')) return false;
-    if (/^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|title\b|meta\b|h[1-6]\b|p\b|div\b|main\b|section\b|center\b|script\b|style\b)/i.test(s)) return false;
-    return !/(?:<!doctype\s+html\b|<html[\s>]|<\/html>|<head[\s>]|<\/head>|<body[\s>]|<\/body>)/i.test(s.slice(0, 4096));
+// Look at the document's outside-code preamble, not the literal HTML shown in Markdown examples.
+function validDocsListing(text, lines) {
+    if (text.includes('\u0000')) return false;
+    const preamble = lines.join('\n').slice(0, 4096).trimStart();
+    if (/^(?:<\?xml[^>]*\?>\s*)?<(?:!doctype\s+html\b|\/?(?:html|head|body|title|meta|h[1-6]|p|div|main|section|article|header|footer|center|script|style)(?=[\s/>]))/i.test(preamble)) return false;
+    return !/^\s*<(?:!doctype\s+html\b|\/?(?:html|head|body)(?=[\s/>]))/im.test(preamble);
 }
 
 /** One guarded https GET (fixed open-site hosts, safe lookup, no redirects, bounded bytes and time). */
@@ -152,7 +204,7 @@ function guardedGet(rawUrl, { timeoutMs = DOCS_TIMEOUT_MS, maxBytes = DOCS_BYTES
             if (res.statusCode >= 300 && res.statusCode < 400) { res.destroy(); return done(new Error('redirect refused')); }
             if (res.statusCode !== 200) { res.resume(); return done(new Error(`status ${res.statusCode}`)); }
             const type = String((res.headers && res.headers['content-type']) || '');
-            if (/^\s*text\/html\b/i.test(type)) { res.destroy(); return done(new Error('HTML response')); }
+            if (HTML_TYPE.test(type)) { res.destroy(); return done(new Error('HTML response')); }
             const chunks = [];
             let size = 0;
             res.on('data', (chunk) => {
@@ -201,16 +253,11 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
         const res = await fetchImpl(url, { headers: { accept: 'text/plain' }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
         if (!res || res.status !== 200) throw new Error(`status ${res && res.status}`);
         const type = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('content-type') || '') : '';
-        if (/^\s*text\/html\b/i.test(type)) throw new Error('HTML response');
+        if (HTML_TYPE.test(type)) throw new Error('HTML response');
         const text = String(await res.text());
         if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error('response too large');
-        if (!validDocsListing(text)) throw new Error('invalid docs listing');
         return text;
-    } : async (url) => {
-        const text = await guardedGet(url, { timeoutMs, maxBytes });
-        if (!validDocsListing(text)) throw new Error('invalid docs listing');
-        return text;
-    };
+    } : (url) => guardedGet(url, { timeoutMs, maxBytes });
     async function refresh() {
         if (!enabled) return snapshot;
         if (inflight) return inflight;
@@ -222,7 +269,9 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
                 const host = String(site.host).toLowerCase();
                 try {
                     const text = await read(`https://${host}/llms.txt`);
-                    byHost.set(host, parseDocLinks(text, { ...site, host }));
+                    const lines = docsMarkdownLines(text);
+                    if (!validDocsListing(text, lines)) throw new Error('invalid docs listing');
+                    byHost.set(host, parseDocLines(lines, { ...site, host }));
                     ok += 1;
                 } catch {
                     failed += 1;

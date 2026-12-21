@@ -163,6 +163,29 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     ].join('\n');
     const fencedTerms = S.parseDocLinks(fencedLlms, { id: 'live', host: 'openvibe.live' });
     assert.deepStrictEqual(fencedTerms.map((t) => t.label), ['Real page outside fences'], 'backtick and tilde fenced examples are skipped');
+    const ticks = String.fromCharCode(96).repeat(3);
+    const example = '- [Configuration example](https://openvibe.live/docs/setup-example.md)';
+    const real = '- [Production settings](https://openvibe.live/docs/production-settings.md)';
+    const visible = ['Production settings'];
+    const fenceCases = [
+        ['dash list', ['- ' + ticks + 'markdown', '  ' + example, '  ' + ticks, real]],
+        ['star list', ['* ~~~markdown', '  ' + example, '  ~~~', real]],
+        ['plus list', ['+ ~~~markdown', '  ' + example, '  ~~~', real]],
+        ['ordered list', ['12. ~~~~markdown', '    ' + example, '    ~~~~~', real]],
+        ['ordered parenthesis', ['1) ' + ticks + 'markdown', '   ' + example, '   ' + ticks, real]],
+        ['fence on nested list continuation', ['- Part one', '  - Samples', '    ~~~markdown', '    ' + example, '    ~~~', '    ' + real]],
+        ['tabs use list indentation', ['- Part one', '\t~~~markdown', '\t' + example, '\t~~~', real]],
+        ['three-space indent and longer close', ['   ' + ticks + 'markdown', example, ' ' + ticks + '  ' + example, ticks + ' ', real]],
+        ['a wrong/short/annotated close does not end a fence', ['- ~~~~markdown', '  ' + example, '  ' + ticks, '  ~~~', '  ~~~~not yet', '  ' + example, '  ~~~~~', real]],
+        ['unclosed nested fence stops at the list item', ['- ~~~markdown', '  ' + example, '', real]],
+        ['unclosed top-level fence hides the rest', [real, ticks + 'markdown', example, '~~~']],
+        ['inline backtick example is not a fence', [ticks + 'example' + ticks, real]],
+        ['a leading HTML comment is not a list of pages', ['<!-- editor notes', example, '-->', real]],
+    ];
+    for (const [name, lines] of fenceCases) {
+        assert.deepStrictEqual(S.parseDocLinks(lines.join('\n'), sites[0]).map(t => t.label), visible, name);
+    }
+
 
     // One guarded request per open site, bounded concurrency, failures keep the last good list, huge answers fail.
     const fetched = [];
@@ -235,7 +258,18 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
                 return { status: 200, headers: { get: () => 'text/html; charset=utf-8' }, text: async () => '<!DOCTYPE html><html><body><h1>Maintenance</h1></body></html>' };
             }
             if (recoverMode === 'html-body') return { status: 200, text: async () => '<!doctype html><html><body>Down for maintenance</body></html>' };
+            if (recoverMode === 'comment-fragment') {
+                return new Response('<!---->\n<!-- hosting\nmaintenance -->\n<div role="status"><h1>Scheduled maintenance</h1></div>', {
+                    headers: { 'content-type': 'text/plain; charset=utf-8' },
+                });
+            }
+            if (recoverMode === 'same-line-comment-fragment') return new Response('<!-- hosting maintenance --> <main>Scheduled maintenance</main>');
+            if (recoverMode === 'xhtml-type') return new Response('<p>Planned maintenance</p>', { headers: { 'content-type': 'application/xhtml+xml' } });
+            if (recoverMode === 'with-html-example') {
+                return new Response('# OpenVibe.Live\n\n- ~~~html\n  <!doctype html>\n  <html><body>Example document</body></html>\n  ~~~\n' + real);
+            }
             if (recoverMode === 'empty') return { status: 200, text: async () => '# OpenVibe.Live\n\nNo documentation pages listed.\n' };
+            if (recoverMode === 'blank') return new Response('');
             return { status: 200, text: async () => liveLlms };
         },
         log: { warn() {} },
@@ -249,17 +283,27 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     await recoverTerms.refresh();
     const stableVersion = recoverTerms.get().version;
     assert.ok(recoverTerms.get().terms.some((t) => t.id === validIds[0]), 'docs terms are in the registry');
-    for (const mode of ['html-type', 'html-body']) {
+    for (const mode of ['html-type', 'html-body', 'comment-fragment', 'same-line-comment-fragment', 'xhtml-type']) {
         recoverMode = mode;
         assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.id), validIds, `${mode}: invalid HTML 200 keeps the last good listing`);
         await recoverTerms.refresh();
         assert.strictEqual(recoverTerms.get().version, stableVersion, `${mode}: invalid response keeps the registry ETag`);
     }
+    recoverMode = 'with-html-example';
+    assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.label), visible, 'HTML inside Markdown code is not a maintenance response');
+    await recoverTerms.refresh();
+    assert.notStrictEqual(recoverTerms.get().version, stableVersion, 'a genuine new listing updates the ETag');
+    assert.ok(recoverTerms.get().terms.some((t) => t.url === 'https://openvibe.live/docs/production-settings'));
     recoverMode = 'empty';
     assert.deepStrictEqual(await recoverDocs.refresh(), [], 'a valid empty listing is accepted');
     await recoverTerms.refresh();
     assert.notStrictEqual(recoverTerms.get().version, stableVersion, 'a valid empty listing changes the registry ETag');
     assert.ok(!recoverTerms.get().terms.some((t) => t.id.startsWith('docs:')), 'a valid empty listing removes the site docs terms');
+    const emptyVersion = recoverTerms.get().version;
+    recoverMode = 'blank';
+    assert.deepStrictEqual(await recoverDocs.refresh(), [], 'a genuinely blank response is a valid empty listing');
+    await recoverTerms.refresh();
+    assert.strictEqual(recoverTerms.get().version, emptyVersion);
     recoverMode = 'valid';
     assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.id), validIds, 'a later valid listing recovers');
     await recoverTerms.refresh();
