@@ -171,6 +171,11 @@ const DEFAULT_GRANTS = [
     ...['media.object.read', 'media.object.list', 'media.object.upload', 'media.object.delete'].map(cap => ['live', cap, 'openvibe.media', ['live']]),
     // VIS-6: Live's auto-clip text guard reports a category-3 AI text to Vision.
     ['live', 'vision.image.review', 'openvibe.vision', []],
+    // Live #1650 / Vision #377 (12-20): Live's unwired on-screen OCR reader (server/ai/viewers/ocr-ephemeral.js) asks
+    // Network for a service token with audience openvibe.vision and scope vision.text.read, and Vision's TLS
+    // ephemeral OCR receiver checks svc:live plus this narrow capability. It is distinct from vision.image.review:
+    // never substitute that grant or a wildcard, and the reader stays off until the deployment carries both services.
+    ['live', 'vision.text.read', 'openvibe.vision', []],
     // media-hub: a record-only stream records into OpenVibe.Video's tenant as its owner's private video (plan 2026-10-22 §3 D1).
     ['openre', 'media.object.upload', 'openvibe.media', ['live', 'media-hub']],
     // Compatibility register C-71: Inventory (Workshop badge images) and MediaHub (its library) reach Media with their
