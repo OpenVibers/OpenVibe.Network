@@ -12,6 +12,7 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     let t = Date.parse('2026-12-11T12:00:00Z');
     const asked = [];
     let toolsTag = '"v1"';
+    let funTag = null;
     const answers = {
         'https://openvibe.tools': () => new Response(JSON.stringify({ site: 'tools', site_name: 'Tools', items: [
             { id: 'tool_pdf', type: 'tool', kind: 'update', title: 'PDF to text', text: 'Plain text from a PDF.', url: 'https://openvibe.tools/pdf', picture: 'https://openvibe.tools/p.png', at: '2026-12-11T10:00:00Z', counts: { views: 3 } },
@@ -26,6 +27,7 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
         const u = new URL(url);
         asked.push({ origin: u.origin, path: u.pathname, inm: opts.headers['If-None-Match'] || null });
         if (u.origin === 'https://openvibe.tools' && opts.headers['If-None-Match'] === toolsTag) return new Response(null, { status: 304 });
+        if (u.origin === 'https://openvibe.fun' && funTag && opts.headers['If-None-Match'] === funTag) return new Response(null, { status: 304 });
         return answers[u.origin]();
     };
     const feeds = createSiteFeeds({ db, fetchImpl, now: () => t, log: null, sites: [
@@ -89,6 +91,105 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     await feeds.run();
     const left4 = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' ORDER BY source_id").all()).map((x) => x.source_id);
     assert.deepStrictEqual(left4, [], 'empty feed explicit withdrawal removes the last item of its type');
+
+    // Explicit-withdrawal sources own their removals: still-public history omitted from a page (even between the
+    // oldest and newest shown items) is never cut by the generic time-window rule. Withdrawal wins over items and
+    // restored entries before ingestion, and `restored` republishes rows outside the page at original timestamps.
+    const funResponse = (tag, body) => () => new Response(JSON.stringify({ site: 'fun', site_name: 'Fun', ...body }), {
+        status: 200, headers: { 'content-type': 'application/json', etag: tag },
+    });
+    const funOld = { id: 'fun_old', type: 'quest', kind: 'quest', title: 'Old quest', text: 'Old text', url: 'https://openvibe.fun/q/old', at: '2026-12-11T08:00:00.000Z' };
+    const funX = { id: 'fun_x', type: 'quest', kind: 'quest', title: 'History quest', text: 'History text', url: 'https://openvibe.fun/q/x', at: '2026-12-11T10:00:00.000Z' };
+    const funNew = { id: 'fun_new', type: 'new', kind: 'event', title: 'New quest', text: 'New text', url: 'https://openvibe.fun/q/new', at: '2026-12-11T11:00:00.000Z' };
+    answers['https://openvibe.fun'] = funResponse('"fun1"', { items: [funOld, funX], withdrawn: [], restored: [] });
+    funTag = '"fun1"';
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    let funRows = await db.prepare("SELECT source_id, title FROM feed_items WHERE source_service = 'fun' ORDER BY source_id").all();
+    assert.deepStrictEqual(funRows.map((x) => x.source_id), ['fun_old', 'fun_x'], 'explicit source initial page stored');
+    // Page drops fun_x while still public history (between oldest 08:00 and newest 11:00); explicit protocol keeps it.
+    answers['https://openvibe.fun'] = funResponse('"fun2"', { items: [funNew, funOld], withdrawn: [], restored: [] });
+    funTag = '"fun2"';
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    funRows = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'fun' ORDER BY source_id").all();
+    assert.deepStrictEqual(funRows.map((x) => x.source_id), ['fun_new', 'fun_old', 'fun_x'], 'explicit withdrawals keep still-public history outside the current page');
+    // Same key in items/restored and withdrawn: withdrawal wins (removed existing rows, never creates new ones).
+    const funBoth = { id: 'fun_both', type: 'new', kind: 'event', title: 'Never ingest this', text: 'Never', url: 'https://openvibe.fun/q/both', at: '2026-12-11T12:00:00.000Z' };
+    answers['https://openvibe.fun'] = funResponse('"fun3"', {
+        items: [
+            { ...funX, title: 'Stale leak title', text: 'Stale leak text' }, funBoth, funNew,
+        ],
+        withdrawn: [
+            { type: 'quest', id: 'fun_x' }, { type: 'new', id: 'fun_both' }, { type: 'quest', id: 'fun_old' },
+        ],
+        restored: [
+            { ...funBoth, title: 'Restored but withdrawn', at: '2026-12-02T00:00:00.000Z' },
+            { ...funOld, title: 'Restored but withdrawn', at: '2026-12-01T00:00:00.000Z' },
+        ],
+    });
+    funTag = '"fun3"';
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    funRows = await db.prepare("SELECT source_id, title, text FROM feed_items WHERE source_service = 'fun' ORDER BY source_id").all();
+    assert.deepStrictEqual(funRows.map((x) => x.source_id), ['fun_new'], 'withdrawal wins over overlapping items and restored entries');
+    assert.strictEqual(funRows[0].title, 'New quest', 'the surviving row keeps its stable card fields');
+    // Restore fun_old outside the page limit with its original timestamp; invalid restored rows are ignored.
+    const funRestoredOld = { ...funOld, title: 'Restored old quest', text: 'Back from expiry' };
+    answers['https://openvibe.fun'] = funResponse('"fun4"', {
+        items: [],
+        withdrawn: [],
+        restored: [
+            funRestoredOld,
+            { id: 'fun_bad_origin', type: 'quest', kind: 'quest', title: 'Bad origin', url: 'https://evil.example/q', at: '2026-12-11T08:00:00.000Z' },
+            { id: 'bad/id', type: 'quest', kind: 'quest', title: 'Bad id', url: 'https://openvibe.fun/q/bad', at: '2026-12-11T08:00:00.000Z' },
+            { id: 'fun_bad_date', type: 'quest', kind: 'quest', title: 'Bad date', url: 'https://openvibe.fun/q/bad-date', at: 'not-a-date' },
+        ],
+    });
+    funTag = '"fun4"';
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    funRows = await db.prepare("SELECT source_id, title, text, occurred_at FROM feed_items WHERE source_service = 'fun' ORDER BY source_id").all();
+    assert.deepStrictEqual(funRows.map((x) => x.source_id), ['fun_new', 'fun_old'], 'restored outside-window row returns; invalid restored rows and active history stay safe');
+    assert.strictEqual(funRows[1].title, 'Restored old quest');
+    assert.strictEqual(new Date(funRows[1].occurred_at).toISOString(), '2026-12-11T08:00:00.000Z', 'restored row keeps its original timestamp');
+    // The next poll conditions on the new ETag and receives 304 without stale title/text sneaking back.
+    answers['https://openvibe.fun'] = funResponse('"fun4"', { items: [], withdrawn: [], restored: [] });
+    asked.length = 0;
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    assert.ok(asked.some((a) => a.origin === 'https://openvibe.fun' && a.inm === '"fun4"'), 'conditional request sends the updated ETag');
+    funRows = await db.prepare("SELECT source_id, title FROM feed_items WHERE source_service = 'fun' ORDER BY source_id").all();
+    assert.deepStrictEqual(funRows.map((x) => x.source_id), ['fun_new', 'fun_old'], '304 keeps restored and active rows stable');
+    assert.strictEqual(funRows[1].title, 'Restored old quest');
+
+    // More than 2,000 explicit withdrawals: Network advances bounded batches until every entry is handled, and only
+    // then accepts the ETag; the next poll gets 304 with nothing skipped.
+    const bulkCount = 2007;
+    await db.exec(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, url, site, site_name, occurred_at)
+        SELECT 'bulk', 'item', 'bulk_' || g, 'update', 'Bulk job ' || g, 'https://openvibe.bulk/jobs/' || g, 'bulk', 'Bulk', '2026-12-11T00:00:00Z'::timestamptz
+        FROM generate_series(1, ${bulkCount}) AS g`);
+    const bulkWithdrawn = [];
+    for (let i = 1; i <= bulkCount; i++) bulkWithdrawn.push({ type: 'item', id: `bulk_${i}` });
+    const bulkInm = [];
+    const bulkFeeds = createSiteFeeds({
+        db, now: () => t, log: null, sites: [{ id: 'bulk', name: 'Bulk', url: 'https://openvibe.bulk' }],
+        fetchImpl: async (url, opts) => {
+            bulkInm.push(opts.headers['If-None-Match'] || null);
+            if (opts.headers['If-None-Match'] === '"bulk1"') return new Response(null, { status: 304 });
+            return new Response(JSON.stringify({ site: 'bulk', site_name: 'Bulk', items: [], withdrawn: bulkWithdrawn }), {
+                status: 200, headers: { 'content-type': 'application/json', etag: '"bulk1"' },
+            });
+        },
+    });
+    const bulkRun = await bulkFeeds.run();
+    assert.strictEqual(bulkRun.changed, 1);
+    const bulkLeft = await db.prepare("SELECT COUNT(*)::int AS n FROM feed_items WHERE source_service = 'bulk'").get();
+    assert.strictEqual(Number(bulkLeft.n), 0, 'all withdrawals beyond the first 2,000 are removed before the ETag is accepted');
+    t += 5 * 60 * 1000;
+    const bulkAgain = await bulkFeeds.run();
+    assert.strictEqual(bulkAgain.changed, 0);
+    assert.deepStrictEqual(bulkInm, [null, '"bulk1"'], 'only after every bounded batch is handled does the next poll get 304');
     console.log('feed-site-feeds: every site is read one way, and only what is its own and public is taken');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

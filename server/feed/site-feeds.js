@@ -13,12 +13,18 @@
  *     each item   a row of feed_items: source_service the site, source_type and source_id the item's, the site's name,
  *                 public; a list that names another site, or a row that is not a thing of the site, is not taken
  *     withdrawn   optional [{ type, id }]: explicit withdrawals for rows the site no longer lists (last/oldest item,
- *                 empty feed, unlisted/hidden/cancelled work); removing them never depends on the list time window
+ *                 empty feed, unlisted/hidden/cancelled work). Processed in bounded batches until every entry is
+ *                 handled before the ETag is accepted; withdrawal wins over any same-key item/restored entry.
+ *     restored    optional [item]: full items for republished rows that are outside the site's page limit; ingested
+ *                 at their original timestamp even though they are not in the current page.
+ *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
+ *                 so the old generic per-type time-window removal is skipped and still-public history cannot be cut.
  */
 const store = require('./store');
 
 const PATH = '/api/v1/feed/public';
 const MISSING_WAIT_MS = 60 * 60 * 1000;
+const WITHDRAW_BATCH = 2000;
 const ID = /^[A-Za-z0-9._:~-]{1,160}$/;
 const TYPE = /^[a-z][a-z0-9_-]{0,39}$/;
 const KINDS = new Set(['post', 'pic', 'clip', 'video', 'live', 'meme', 'deal', 'work', 'game', 'wiki', 'news', 'poll', 'update', 'stream', 'event', 'quest', 'report']);
@@ -34,6 +40,23 @@ const https = (v) => { try { const u = new URL(String(v || '')); return u.protoc
 
 function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6 } = {}) {
     const state = new Map();   // site id → { etag, missingUntil }
+
+    function feedRow(site, base, siteName, it) {
+        const url = it && onSite(it.url, base);
+        const at = it && Date.parse(it.at);
+        if (!url || !ID.test(String(it.id || '')) || !TYPE.test(String(it.type || '')) || !it.title || !Number.isFinite(at)) return null;
+        const actor = it.actor && typeof it.actor === 'object' ? it.actor : {};
+        return {
+            source_service: site.id, source_type: String(it.type), source_id: String(it.id),
+            kind: KINDS.has(it.kind) ? it.kind : 'update', title: String(it.title).slice(0, 300), text: it.text ? String(it.text).slice(0, 300) : null,
+            url, site: site.id, site_name: siteName,
+            actor_subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(actor.subject || '')) ? actor.subject : null,
+            actor_name: actor.name ? String(actor.name).slice(0, 80) : null,
+            origin: actor.subject || actor.name ? 'user' : 'system', visibility: 'public',
+            picture_url: https(it.picture), counts: it.counts && typeof it.counts === 'object' ? it.counts : {},
+            occurred_at: new Date(at).toISOString(),
+        };
+    }
 
     async function readSite(site) {
         const st = state.get(site.id) || {};
@@ -53,42 +76,56 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         try { d = await r.json(); } catch { return { failed: true }; }
         if (!d || d.site !== site.id || !Array.isArray(d.items)) return { failed: true };
         const siteName = String(d.site_name || site.name || site.id).slice(0, 40);
+        const explicit = Array.isArray(d.withdrawn);
+        let removed = 0;
         let created = 0;
+        const withdrawnKeys = new Set();
+        // Explicit withdrawals run first, in bounded batches, until every entry is handled. Only after the whole list
+        // is done is the response's ETag accepted (so a large withdrawal set can never be skipped behind a 304).
+        // A key named here never gets ingested below: withdrawal wins over items and restored.
+        if (explicit) {
+            for (let i = 0; i < d.withdrawn.length; i += WITHDRAW_BATCH) {
+                for (const w of d.withdrawn.slice(i, i + WITHDRAW_BATCH)) {
+                    if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
+                    const type = String(w.type);
+                    const id = String(w.id);
+                    withdrawnKeys.add(`${type}:${id}`);
+                    removed += await store.removeItem(db, site.id, type, id);
+                }
+            }
+        }
         for (const it of d.items.slice(0, 100)) {
-            const url = it && onSite(it.url, base);
-            const at = it && Date.parse(it.at);
-            if (!url || !ID.test(String(it.id || '')) || !TYPE.test(String(it.type || '')) || !it.title || !Number.isFinite(at)) continue;
-            const actor = it.actor && typeof it.actor === 'object' ? it.actor : {};
-            const res = await store.upsertItem(db, {
-                source_service: site.id, source_type: String(it.type), source_id: String(it.id),
-                kind: KINDS.has(it.kind) ? it.kind : 'update', title: String(it.title).slice(0, 300), text: it.text ? String(it.text).slice(0, 300) : null,
-                url, site: site.id, site_name: siteName,
-                actor_subject: /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(actor.subject || '')) ? actor.subject : null,
-                actor_name: actor.name ? String(actor.name).slice(0, 80) : null,
-                origin: actor.subject || actor.name ? 'user' : 'system', visibility: 'public',
-                picture_url: https(it.picture), counts: it.counts && typeof it.counts === 'object' ? it.counts : {},
-                occurred_at: new Date(at).toISOString(),
-            });
+            const row = feedRow(site, base, siteName, it);
+            if (!row) continue;
+            if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
+            const res = await store.upsertItem(db, row);
             if (res && res.created) created++;
+        }
+        // Republished rows outside the page window arrive as full items in `restored`; keep their original
+        // timestamp (touch ensures an existing row is moved to the source's original publication time too).
+        if (Array.isArray(d.restored)) {
+            for (let i = 0; i < d.restored.length; i += WITHDRAW_BATCH) {
+                for (const it of d.restored.slice(i, i + WITHDRAW_BATCH)) {
+                    const row = feedRow(site, base, siteName, it);
+                    if (!row) continue;
+                    if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
+                    const res = await store.upsertItem(db, { ...row, touch: true });
+                    if (res && res.created) created++;
+                }
+            }
         }
         // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first list had 43
         // releases, its next one twelve): per type, only rows newer than the list's oldest item; older ones are history.
-        const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
-        const byType = new Map();
-        for (const it of taken) {
-            const e = byType.get(it.type) || { ids: [], oldest: Infinity };
-            e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
-            byType.set(it.type, e);
-        }
-        let removed = 0;
-        for (const [type, e] of byType) removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString() });
-        // Explicit withdrawals (site feed-source `withdrawn`): remove previously public rows that were unlisted,
-        // restricted, hidden or cancelled, including the last item of a type, the oldest item and an empty feed.
-        // Still-public history outside the page limit is never named here, so it stays in the feed.
-        const withdrawn = Array.isArray(d.withdrawn) ? d.withdrawn.slice(0, 2000) : [];
-        for (const w of withdrawn) {
-            if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
-            removed += await store.removeItem(db, site.id, String(w.type), String(w.id));
+        // A source with explicit withdrawals owns its removals, so the cutoff never touches its still-public history.
+        if (!explicit) {
+            const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
+            const byType = new Map();
+            for (const it of taken) {
+                const e = byType.get(it.type) || { ids: [], oldest: Infinity };
+                e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
+                byType.set(it.type, e);
+            }
+            for (const [type, e] of byType) removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString() });
         }
         state.set(site.id, { etag: r.headers.get('etag') || null });
         return { changed: true, created, removed };
