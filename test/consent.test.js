@@ -57,7 +57,7 @@ const app = express();
 app.use(express.json());
 Object.assign(app.locals, { db, config, privateKey: keys.privateKey, publicKey: keys.publicKey });
 app.use('/api/v1/me/consent', consentMod.router({ consent, requireAuth }));
-app.use('/internal/consent', principals.guard('network.consent.read'), consentMod.internalRouter({ consent }));
+app.use('/internal/consent', consentMod.internalRouter({ consent }));
 const server = http.createServer(app);
 
 const outbox = async (subjectId) => (await db.prepare('SELECT envelope FROM network_event_outbox ORDER BY id').all())

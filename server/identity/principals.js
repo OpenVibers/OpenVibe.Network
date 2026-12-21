@@ -16,6 +16,7 @@
  */
 const crypto = require('crypto');
 const { serviceAuth, capabilities, assertValid, http } = require('openvibe-contracts');
+const AI_ACTIVITY_CAPABILITY = require('../consent/ai-activity-capability');
 const runTokens = require('./run-tokens');
 
 const TOKEN_TTL_S = 300;
@@ -1082,6 +1083,10 @@ const DEFAULT_GRANTS = [
     // cannot ask treats every purpose as off. None of these rows was ever granted or revoked before, so none needs a
     // RESTORED_GRANTS entry (that list is only for a default that was once revoked).
     ...['live', 'vision', 'ai', 'media-hub', 'cam', 'chat', 'actor'].map((svc) => [svc, 'network.consent.read', SELF_AUDIENCE, []]),
+    // AI activity naming consent (plan-ai-activity-1217): approved producers recheck show_ai_activity and
+    // show_me_as_lender through the dedicated network.ai_activity.read grant. This is separate from the legacy
+    // content/likeness network.consent.read grants above (which keep their original purposes untouched).
+    ...AI_ACTIVITY_CAPABILITY.approvedCallers.map((svc) => [svc, AI_ACTIVITY_CAPABILITY.id, SELF_AUDIENCE, []]),
     // The Agent Streams plan (S1, Contracts 0.298.0): Codes and Actor start and steer the person's agent stream on
     // OpenVibe.Live (live.agent_stream.publish, the audience openvibe.live). They act for the person and for nobody
     // else, so the grant is unscoped and the audience is Live's alone.
@@ -1286,9 +1291,12 @@ async function ensureSchema(db) {
 }
 
 async function grantsFor(db, clientId, audience) {
-    // An expired grant stops counting at once; grants-admin.expireDue() records the expiry.
+    // An expired grant stops counting at once; grants-admin.expireDue() records the expiry. Capability ids are
+    // always concrete: a malformed wildcard row (e.g. network.*) is not a grant and must never become a token
+    // cap claim, since capabilities.grants expands a trailing .* over every capability in that namespace.
     return (await db.prepare('SELECT capability, namespaces FROM principal_grants WHERE client_id = ? AND audience = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ov_now()) ORDER BY capability')
-        .all(clientId, audience)).map(r => ({ capability: r.capability, namespaces: JSON.parse(r.namespaces || '[]') }));
+        .all(clientId, audience)).map(r => ({ capability: r.capability, namespaces: JSON.parse(r.namespaces || '[]') }))
+        .filter(g => !String(g.capability).includes('*'));
 }
 
 function sameSecret(a, b) {
