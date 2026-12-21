@@ -46,6 +46,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const at = it && Date.parse(it.at);
         if (!url || !ID.test(String(it.id || '')) || !TYPE.test(String(it.type || '')) || !it.title || !Number.isFinite(at)) return null;
         const actor = it.actor && typeof it.actor === 'object' ? it.actor : {};
+        const startsMs = it.starts_at != null ? Date.parse(String(it.starts_at)) : NaN;
         return {
             source_service: site.id, source_type: String(it.type), source_id: String(it.id),
             kind: KINDS.has(it.kind) ? it.kind : 'update', title: String(it.title).slice(0, 300), text: it.text ? String(it.text).slice(0, 300) : null,
@@ -54,6 +55,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             actor_name: actor.name ? String(actor.name).slice(0, 80) : null,
             origin: actor.subject || actor.name ? 'user' : 'system', visibility: 'public',
             picture_url: https(it.picture), counts: it.counts && typeof it.counts === 'object' ? it.counts : {},
+            starts_at: Number.isFinite(startsMs) ? new Date(startsMs).toISOString() : null,
             occurred_at: new Date(at).toISOString(),
         };
     }
