@@ -7,7 +7,9 @@
  * publishing that list, with no change here.
  *
  *   createSiteFeeds({ db, sites, fetchImpl, now, log }) → { run() → { asked, changed, created, missing } }
- *     sites       [{ id, url }]: the open sites (server/frame/sites.js), each read at <url>/api/v1/feed/public
+ *     sites       [{ id, url, fetchUrl? }]: the open sites (server/frame/sites.js), each read at
+ *                 <fetchUrl || url>/api/v1/feed/public; `url` stays the canonical public link base when a
+ *                 configured transport (e.g. OV_WORK_URL loopback) is not the public origin
  *     every pass  the sites that are due: a site with a list every pass (its ETag answers 304 while nothing changed), a
  *                 site without one (404) an hour later; six at a time, five seconds each
  *     each item   a row of feed_items: source_service the site, source_type and source_id the item's, the site's name,
@@ -143,7 +145,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 const row = feedRow(site, bases, siteName, it);
                 if (!row) continue;
                 if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
-                const res = await store.upsertItem(db, row);
+                // Work's feed is the authoritative publication clock: a legacy card first written by the retired
+                // reader may have first_seen_at where the listing's posted_at belongs, so overlapping rows move to it.
+                const res = await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
                 if (res && res.created) created++;
             }
             // Republished rows outside the page window arrive as full items in `restored`; keep their original
