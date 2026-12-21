@@ -116,8 +116,11 @@ function eventToItems(event) {
     if (type === 'mediahub.video.published') {
         const url = urlOf(p);
         if (!url) return { items: [], remove: [] };
+        // Position the card at the upload's actual publication time, not the event envelope timestamp (which can
+        // differ and must not make arrival order change the feed position).
         return { items: [item({ service: 'media-hub', type: 'video', id: idOf(event, p, 'video_id'), kind: 'video',
-            title: clean(p.title, 160) || 'A video', text: p.description || p.excerpt, url, media: mediaOf(p), counts: countsOf(p) })], remove: [] };
+            title: clean(p.title, 160) || 'A video', text: p.description || p.excerpt, url, media: mediaOf(p), counts: countsOf(p),
+            at: store.iso(p.published_at) || at })], remove: [] };
     }
     if (type === 'mediahub.picture.uploaded') {
         const url = urlOf(p);

@@ -30,7 +30,7 @@ const { eventToItems, apply } = require('../server/feed/events');
     const event = (id, o = {}) => ({
         event_id: `evt_${id}_${o.n || 1}`, event_type: 'mediahub.video.published', version: 1, source: 'mediahub', visibility: 'public',
         actor: { type: 'user', id: 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7W' }, subject: { type: 'video', id },
-        timestamp: o.at || '2026-12-21T10:00:00.000Z',
+        timestamp: o.envelopeAt || o.at || '2026-12-21T10:00:00.000Z',
         payload: {
             video_id: id, title: o.title || 'A video', canonical_url: `https://openvibe.video/u/${id}`,
             published_at: o.at || '2026-12-21T10:00:00.000Z', description: o.description === undefined ? 'Old caption' : o.description,
@@ -133,6 +133,57 @@ const { eventToItems, apply } = require('../server/feed/events');
     await apply(db, eventToItems(picture));
     const unrelated = await db.prepare("SELECT title FROM feed_items WHERE source_service = 'media-hub' AND source_type = 'picture' AND source_id = 'pic_1'").get();
     assert.strictEqual(unrelated && unrelated.title, 'A picture', 'unrelated media-hub events still apply while a video is withdrawn');
+
+    // Publication clock vs envelope timestamp: the card's position must be the upload's publication time in both
+    // arrival orders, after restoration, and across a 304.
+    const clockState = { etag: '"c0"', respond: async () => response(feedBody(), '"c0"'), seenInm: [] };
+    const clockFeeds = createSiteFeeds({
+        db, now: () => t, log: null,
+        sites: [{ id: 'media-hub', name: 'Video', url: 'https://openvibe.video' }],
+        fetchImpl: async (_url, init) => {
+            clockState.seenInm.push(init && init.headers ? init.headers['If-None-Match'] : null);
+            return await clockState.respond();
+        },
+    });
+    const PUB = '2026-12-21T08:15:00.000Z';
+    const ENVELOPE = '2026-12-21T12:34:56.000Z';
+    // Site-first with the site's publication time, then a late event carrying a different envelope timestamp.
+    clockState.respond = async () => response(feedBody([item('vup_D', { at: PUB, title: 'Site clock' })]), '"c1"');
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    assert.strictEqual((await meta('vup_D')).occurred_at, PUB, 'site-first uses site publication time');
+    await apply(db, eventToItems(event('vup_D', { at: PUB, envelopeAt: ENVELOPE, title: 'Late envelope' })));
+    assert.strictEqual((await meta('vup_D')).occurred_at, PUB, 'late event keeps the publication position, not its envelope clock');
+    assert.strictEqual((await meta('vup_D')).title, 'Site clock', 'late event still preserves site metadata');
+    clockState.respond = async () => { assert.strictEqual(clockState.seenInm.at(-1), '"c1"', 'conditional clock poll sends ETag'); return response(null, null, 304); };
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    assert.strictEqual((await meta('vup_D')).occurred_at, PUB, '304 preserves the publication position');
+
+    // Event-first with a distinct envelope clock uses payload.published_at, then the site feed keeps that position.
+    const PUB2 = '2026-12-21T07:45:00.000Z';
+    await apply(db, eventToItems(event('vup_E', { at: PUB2, envelopeAt: ENVELOPE, title: 'Event clock' })));
+    assert.strictEqual((await meta('vup_E')).occurred_at, PUB2, 'event-first card uses payload publication time, not envelope timestamp');
+    clockState.respond = async () => response(feedBody([item('vup_D', { at: PUB, title: 'Site clock' }), item('vup_E', { at: PUB2, title: 'Site clock E' })]), '"c2"');
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    assert.strictEqual((await meta('vup_E')).occurred_at, PUB2, 'site feed after event-first keeps the same publication position');
+    assert.strictEqual((await meta('vup_E')).title, 'Site clock E');
+
+    // Restoration uses the restored item's original publication time even when a delayed event has another envelope clock.
+    clockState.respond = async () => response(feedBody([item('vup_D', { at: PUB, title: 'Site clock' }), item('vup_E', { at: PUB2, title: 'Site clock E' })], [{ type: 'video', id: 'vup_F' }]), '"c3"');
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    assert.ok((await gone()).some((x) => x.source_id === 'vup_F'), 'vup_F withdrawal recorded before restoration');
+    const RESTORED = '2026-12-21T06:15:00.000Z';
+    clockState.respond = async () => response(feedBody([item('vup_D', { at: PUB, title: 'Site clock' }), item('vup_E', { at: PUB2, title: 'Site clock E' })], [], [item('vup_F', { at: RESTORED, title: 'Restored clock' })]), '"c4"');
+    t += 5 * 60 * 1000;
+    await clockFeeds.run();
+    assert.strictEqual((await meta('vup_F')).occurred_at, RESTORED, 'restoration takes the restored item publication time');
+    assert.strictEqual((await meta('vup_F')).title, 'Restored clock');
+    await apply(db, eventToItems(event('vup_F', { at: RESTORED, envelopeAt: ENVELOPE, title: 'Old event F' })));
+    assert.strictEqual((await meta('vup_F')).occurred_at, RESTORED, 'late event after restoration keeps publication position');
+    assert.strictEqual((await meta('vup_F')).title, 'Restored clock', 'late event after restoration keeps restored metadata');
 
     console.log('feed-video-events: event-only cards reconcile through HTTP withdrawals and delayed events cannot resurrect them');
     process.exit(0);
