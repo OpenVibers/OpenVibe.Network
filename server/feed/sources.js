@@ -216,6 +216,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 return body && typeof body === 'object' && !Array.isArray(body) && body.code === 'today.not_found'
                     ? { kind: 'gone' } : { kind: 'unavailable' };
             }
+            // Today's public API rate limit (429): stop this sweep at the first limited event and resume there
+            // on the next poll; temporary failures are retained and retried, never treated as removals.
+            if (res.status === 429) return { kind: 'rate_limited' };
             if (res.status !== 200) return { kind: 'unavailable' };
             const event = await res.json().catch(() => null);
             if (!event || typeof event !== 'object' || Array.isArray(event) || Array.isArray(event.events)) return { kind: 'unavailable' };
@@ -223,8 +226,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             if (typeof event.title !== 'string' || !event.title.trim() || !Number.isFinite(Date.parse(String(event.starts_at || '')))) return { kind: 'unavailable' };
             if (typeof event.visibility !== 'string' || (event.visibility !== 'public' && event.visibility !== 'followers')) return { kind: 'unavailable' };
             if (typeof event.status !== 'string' || !TODAY_STATUSES.has(event.status)) return { kind: 'unavailable' };
-            if (event.visibility !== 'public') return { kind: 'gone' };
+            // Cancelled is terminal even when the event was followers-only (today's public event endpoint can
+            // still report its status); a followed-only/followers event that still exists is only a reversible hide.
             if (event.status === 'cancelled') return { kind: 'gone', permanent: true };
+            if (event.visibility !== 'public') return { kind: 'gone' };
             return { kind: 'public', event };
         } catch {
             return { kind: 'unavailable' };
@@ -287,16 +292,18 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     const id = candidates[idx];
                     idx = (idx + 1) % candidates.length;
                     examined++;
-                    last = id;
                     try {
                         const result = await readTodayEvent(id, deadline);
+                        if (result.kind === 'rate_limited') {
+                            // Leave this event and every later card for the next poll: keep the cursor at the
+                            // last completed id (not the limited one), so the next sweep resumes right here.
+                            stopped = true;
+                            break;
+                        }
+                        last = id;
                         if (result.kind === 'gone') {
-                            await store.removeItem(db, 'today', 'event', id);
-                            if (result.permanent) {
-                                // Cancelled is a permanent removal: do not keep a position receipt for it.
-                                await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(id);
-                                tombstoneIds.delete(id);
-                            }
+                            await store.removeItem(db, 'today', 'event', id, { permanent: result.permanent === true });
+                            if (result.permanent) tombstoneIds.delete(id);
                         } else if (result.kind === 'public' && tombstoneIds.has(id)) {
                             const payload = todayCardPayload(result.event, null, at);
                             if (payload) {
@@ -306,7 +313,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                                 tombstoneIds.delete(id);
                             }
                         }
-                    } catch { /* retention on read failure; the next poll retries */ }
+                    } catch {
+                        // Retention on read failure; the next poll retries this card.
+                        last = id;
+                    }
                 }
                 await writeTodayCursor(stopped ? last : '');
             }

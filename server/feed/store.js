@@ -167,19 +167,27 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
     });
 }
 
-async function removeItem(db, service, type, id) {
+async function removeItem(db, service, type, id, { permanent = false } = {}) {
     const sid = String(id);
     if (service === 'today' && type === 'event') {
         // Site-first Today withdrawals (site-feeds / the old reader) must leave a position receipt so a later public
-        // event can return at the same spot, including when its original timestamp ties another card.
+        // event can return at the same spot, including when its original timestamp ties another card. Verified
+        // terminal removals (permanent cancellation, or an erased owner account) purge the receipt instead;
+        // reversible hides and the indistinguishable public 404 keep it.
         return await db.tx(async () => {
-            const row = await db.prepare(`SELECT id, occurred_at FROM feed_items
-                WHERE source_service = 'today' AND source_type = 'event' AND source_id = ?`).get(sid);
-            if (row) {
+            const row = await db.prepare(`SELECT f.id, f.occurred_at,
+                    CASE WHEN u.deleted_at IS NOT NULL THEN 1 ELSE 0 END AS owner_erased
+                FROM feed_items f
+                LEFT JOIN users u ON u.subject_id = f.actor_subject
+                WHERE f.source_service = 'today' AND f.source_type = 'event' AND f.source_id = ?`).get(sid);
+            const terminal = permanent === true || Boolean(row && Number(row.owner_erased) === 1);
+            const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, sid);
+            if (terminal) {
+                await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(sid);
+            } else if (row) {
                 await db.prepare(`INSERT INTO feed_today_tombstones (source_id, feed_id, occurred_at, removed_at) VALUES (?, ?, ?, now())
                     ON CONFLICT (source_id) DO UPDATE SET removed_at = now()`).run(sid, row.id, row.occurred_at);
             }
-            const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, sid);
             return Number(r.changes || 0);
         });
     }

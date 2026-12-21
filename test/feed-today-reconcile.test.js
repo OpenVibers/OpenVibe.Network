@@ -55,7 +55,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
     try {
         // (1) Explicit matching results: removals, kept aging history, and retention on partial/generic/invalid reads.
         await reset();
-        const ids = ['tev_UP', 'tev_AGE', 'tev_CANCEL', 'tev_FOLLOW', 'tev_DELETED', 'tev_PRIVATE', 'tev_ERR',
+        const ids = ['tev_UP', 'tev_AGE', 'tev_CANCEL', 'tev_FOLLOW_CANCEL', 'tev_FOLLOW', 'tev_DELETED', 'tev_PRIVATE', 'tev_ERR',
             'tev_PARTIAL_EMPTY', 'tev_PARTIAL_FOLLOW', 'tev_206', 'tev_WRONG_ID', 'tev_GENERIC_404', 'tev_HTML_404',
             'tev_BAD_JSON', 'tev_410', 'tev_BAD_STATUS'];
         for (const id of ids) await seed(id, `Legacy ${id}`, id === 'tev_AGE' ? '2026-12-10T00:00:00.000Z' : new Date(NOW + 86400000).toISOString());
@@ -63,6 +63,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             tev_UP: () => json(event('tev_UP')),
             tev_AGE: () => json(event('tev_AGE', { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' })),
             tev_CANCEL: () => json(event('tev_CANCEL', { status: 'cancelled' })),
+            tev_FOLLOW_CANCEL: () => json(event('tev_FOLLOW_CANCEL', { visibility: 'followers', status: 'cancelled' })),
             tev_FOLLOW: () => json({ code: 'today.not_found', message: 'No such event.' }, 404),
             tev_DELETED: () => json({ code: 'today.not_found' }, 404),
             tev_PRIVATE: () => json(event('tev_PRIVATE', { visibility: 'followers' })),
@@ -81,13 +82,13 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             upcoming: [event('tev_UP')],
             byId: async (id) => (answers[id] ? answers[id]() : json({}, 404)),
         })).todayEvents();
-        const removed = ['tev_CANCEL', 'tev_FOLLOW', 'tev_DELETED', 'tev_PRIVATE'];
+        const removed = ['tev_CANCEL', 'tev_FOLLOW_CANCEL', 'tev_FOLLOW', 'tev_DELETED', 'tev_PRIVATE'];
         const kept = ids.filter((id) => !removed.includes(id));
         const after = await rows();
         assert.deepStrictEqual(strip(after), kept.slice().sort(),
             'explicit non-public/not_found removes; partial 200/206, generic 404/410, invalid and unavailable keep');
         assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_DELETED', 'tev_FOLLOW', 'tev_PRIVATE'].sort(),
-            'privately withdrawn cards keep one position receipt; permanently cancelled cards are purged');
+            'reversible hides keep one position receipt; cancelled including followers-only are purged');
         const receipt = await db.prepare('SELECT * FROM feed_today_tombstones WHERE source_id = ?').get('tev_FOLLOW');
         assert.deepStrictEqual(Object.keys(receipt).sort(), ['feed_id', 'occurred_at', 'removed_at', 'source_id'],
             'a tombstone stores only position metadata, never title, description, URL or actor');
@@ -269,6 +270,76 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         assert.strictEqual(slowCalls[0], 'tev_SLOW_2', 'the next poll starts after the saved cursor instead of retrying the same first card');
         assert.deepStrictEqual(slowCalls.slice().sort(), ['tev_SLOW_0', 'tev_SLOW_1', 'tev_SLOW_2', 'tev_SLOW_3'], 'the next poll walks the remaining and wrapped cards');
         assert.strictEqual(await cursor(), '', 'finishing the full cycle resets the cursor');
+
+        // (4) Erased owner accounts purge position receipts in both reader orders; active owners keep reversible hides
+        // (including an indistinguishable public 404).
+        await reset();
+        const erasedSubject = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7X';
+        const activeSubject = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7Y';
+        await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, deleted_at) VALUES (99101, 'erased-test', 'x', ?, '2026-12-21T00:00:00.000Z')").run(erasedSubject);
+        await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, deleted_at) VALUES (99102, 'active-test', 'x', ?, NULL)").run(activeSubject);
+        const startsAt2 = new Date(NOW + 86400000).toISOString();
+        await seed('tev_ERASE_SITE', 'Erased site-first', startsAt2);
+        await seed('tev_ACTIVE_SITE', 'Active site-first', startsAt2);
+        await seed('tev_ERASE_LEGACY', 'Erased legacy-first', startsAt2);
+        await seed('tev_ACTIVE_LEGACY', 'Active legacy-first', startsAt2);
+        await db.prepare("UPDATE feed_items SET actor_subject = ? WHERE source_id IN ('tev_ERASE_SITE', 'tev_ERASE_LEGACY')").run(erasedSubject);
+        await db.prepare("UPDATE feed_items SET actor_subject = ? WHERE source_id IN ('tev_ACTIVE_SITE', 'tev_ACTIVE_LEGACY')").run(activeSubject);
+        // Site-first removal (site-feeds withdrawal path): erased owner gets no receipt; active owner keeps one.
+        await store.removeItem(db, 'today', 'event', 'tev_ERASE_SITE');
+        await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_SITE'], 'site-first account erasure purges its receipt');
+        // Legacy-first removal (by-ID 404 indistinguishable from reversible hide): erased owner purged, active kept.
+        const eraseCalls = [];
+        await makeSource(makeFetch({
+            byId: async (id) => { eraseCalls.push(id); return json({ code: 'today.not_found' }, 404); },
+            calls: eraseCalls,
+        })).todayEvents();
+        assert.deepStrictEqual((await rows()).map((r) => r.source_id), [], 'both legacy cards removed');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_LEGACY', 'tev_ACTIVE_SITE'],
+            'legacy-first erasure purges; active account 404 keeps its reversible position receipt');
+        // A verified permanent removal purges an existing receipt even when the card row is already gone.
+        await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE', { permanent: true });
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_LEGACY'], 'permanent removal deletes an existing receipt');
+
+        // (5) Today's 429 rate limit stops the sweep at the first limited id; the cursor resumes there without
+        // dropping cards or blocking later cards once the limit clears.
+        await reset();
+        for (const id of ['tev_RL_A', 'tev_RL_B', 'tev_RL_C']) await seed(id, `Rate limit ${id}`, startsAt2);
+        const initialCalls = [];
+        let limited = true;
+        const limitFetch = async (url, opts = {}) => {
+            const u = new URL(String(url));
+            if (u.pathname === '/api/v1/events') return json({ events: [] });
+            const m = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
+            const id = decodeURIComponent(m[1]);
+            initialCalls.push(id);
+            if (id === 'tev_RL_A') return json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' }));
+            if (id === 'tev_RL_B' && limited) return json({ code: 'rate_limited' }, 429);
+            if (id === 'tev_RL_B') return json(event(id, { visibility: 'followers' }));
+            if (id === 'tev_RL_C') return json(event(id, { status: 'cancelled' }));
+            return json({ events: [] });
+        };
+        const limitedSource = makeSource(limitFetch);
+        await limitedSource.todayEvents();
+        assert.deepStrictEqual(initialCalls, ['tev_RL_A', 'tev_RL_B'], 'sweep stops at the first 429 and does not check later cards');
+        assert.strictEqual(await cursor(), 'tev_RL_A', 'cursor saves the last completed id before the rate-limited one');
+        assert.deepStrictEqual((await rows()).map((r) => r.source_id), ['tev_RL_C', 'tev_RL_B', 'tev_RL_A'], 'no card dropped on the rate limit');
+        assert.deepStrictEqual(await tombstones(), [], 'no receipt created for the rate-limited card');
+        limited = false;
+        const resumedCalls = [];
+        const resumedFetch = async (url, opts = {}) => {
+            const res = await limitFetch(url, opts);
+            const u = new URL(String(url));
+            const m = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
+            if (m) resumedCalls.push(decodeURIComponent(m[1]));
+            return res;
+        };
+        await makeSource(resumedFetch).todayEvents();
+        assert.strictEqual(resumedCalls[0], 'tev_RL_B', 'the next poll resumes at the first rate-limited id');
+        assert.ok(resumedCalls.includes('tev_RL_C'), 'later cards are checked once the limit clears');
+        assert.strictEqual(await cursor(), '', 'a completed resumed cycle resets the cursor');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_RL_B'], 'resumed follower hide keeps a reversible receipt; cancelled C is purged');
 
         console.log('feed-today-reconcile: explicit Today results, cursor/budget advancement, tombstones and original-position restoration');
         process.exit(0);
