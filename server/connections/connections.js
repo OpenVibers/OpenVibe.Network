@@ -29,6 +29,7 @@ const express = require('express');
 const cache = require('openvibe-shared/cache-policy');
 const { serviceAuth, capabilities } = require('openvibe-contracts');
 const subjects = require('../identity/subjects');
+const robotstreamer = require('./robotstreamer');
 
 const PLATFORM_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const SITE_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -343,7 +344,7 @@ function createAddLimiter({ addLimit, windowMs, now }) {
     };
 }
 
-function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_PLATFORM, addLimit = ADD_LIMIT, windowMs = ADD_WINDOW_MS } = {}) {
+function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_PLATFORM, addLimit = ADD_LIMIT, windowMs = ADD_WINDOW_MS, robotstreamerFetch = null } = {}) {
     if (typeof requireAuth !== 'function') throw new TypeError('connections router: requireAuth is required');
     const r = express.Router();
     const addLimiter = createAddLimiter({ addLimit, windowMs, now });
@@ -459,6 +460,36 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         addLimiter(subject);
         const kr = requireKey(req.app.locals.config);
         const connection = await createConnection(db, req, kr, subject, body, { maxPerPlatform, actorVia: via, config: req.app.locals.config });
+        res.status(201).json({ connection });
+    }));
+
+    // RobotStreamer password sign-in (plan-restream B2): the person signs in here
+    // once; the returned token is stored as the connection secret, encrypted.
+    // Person-only (a site never holds the password), add-limited like any add.
+    r.post('/robotstreamer/sign-in', handle(async (req, res) => {
+        if (req.connectionSite) fail(403, 'connections.person_only', 'only the person can sign in to RobotStreamer here');
+        const db = req.app.locals.db;
+        const subject = await personSubject(db, req);
+        addLimiter(subject);
+        const body = req.body || {};
+        if (typeof body !== 'object' || Array.isArray(body)) fail(422, 'connections.invalid_body', 'body must be a JSON object');
+        let signed;
+        try {
+            signed = await robotstreamer.signInWithPassword(
+                { user_name: body.user_name, password: body.password },
+                robotstreamerFetch || fetch,
+            );
+        } catch {
+            fail(502, 'connections.robotstreamer_signin_failed', 'RobotStreamer sign-in failed');
+        }
+        const kr = requireKey(req.app.locals.config);
+        const connection = await createConnection(db, req, kr, subject, {
+            platform: 'robotstreamer',
+            account_id: signed.account_id,
+            label: body.label != null ? body.label : signed.label,
+            secret: signed.secret,
+            scopes: signed.scopes,
+        }, { maxPerPlatform, config: req.app.locals.config });
         res.status(201).json({ connection });
     }));
 
