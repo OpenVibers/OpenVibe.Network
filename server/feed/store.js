@@ -66,10 +66,13 @@ async function upsertItem(db, it) {
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
         const had = await find.get(...key);
+        const incomingOrigin = it.origin || 'user';
+        // A later read that only knows a system/default author never downgrades an existing user/ai attribution.
+        const origin = had && incomingOrigin === 'system' && had.origin && had.origin !== 'system' ? had.origin : incomingOrigin;
         const values = [
             String(it.kind), String(it.title || '').slice(0, 300), it.text == null ? null : String(it.text).slice(0, 300),
             String(it.url), String(it.site || it.source_service).slice(0, 40), String(it.site_name || it.site || it.source_service).slice(0, 40),
-            it.actor_subject || null, it.actor_name ? String(it.actor_name).slice(0, 80) : null, it.origin || 'user',
+            it.actor_subject || null, it.actor_name ? String(it.actor_name).slice(0, 80) : null, origin,
             it.visibility === 'followers' ? 'followers' : 'public',
             it.picture_url || null, it.preview_url || null,
             Number.isFinite(Number(it.media_ratio)) && Number(it.media_ratio) > 0 ? Number(it.media_ratio) : null,
@@ -99,7 +102,7 @@ async function upsertItem(db, it) {
             const moving = it.touch === true;
             await db.prepare(`UPDATE feed_items SET kind = ?, title = ?, text = ?, url = ?, site = ?, site_name = ?,
                     actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?), origin = ?, visibility = ?,
-                    picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = ?,
+                    picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = COALESCE(?, starts_at),
                     price_amount = COALESCE(?, price_amount), price_currency = COALESCE(?, price_currency),
                     was_price = COALESCE(?, was_price), store_name = COALESCE(?, store_name),
                     occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, updated_at = now()
@@ -201,7 +204,7 @@ const RUN_KINDS = ['deal', 'news', 'event', 'work'];
 const ITEM_DISCUSSION_RE = '/forum/(pastes|clips|videos)/item-[0-9]+(#.*)?$';
 const isItemDiscussionUrl = (url) => new RegExp(ITEM_DISCUSSION_RE).test(String(url || ''));
 
-async function listItems(db, { kind = '', site = '', q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, skipBursts = [], runsApart = false } = {}) {
+async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, skipBursts = [], runsApart = false } = {}) {
     const where = [];
     const args = [];
     // A burst an earlier page showed as one card (its kind, site and UTC hour, no person): its rows are not read again.
@@ -214,6 +217,10 @@ async function listItems(db, { kind = '', site = '', q = '', followed = [], foll
     where.push("NOT (i.source_service = 'community' AND i.url ~ ?)"); args.push(ITEM_DISCUSSION_RE);
     if (kind) { where.push('i.kind = ?'); args.push(kind); }
     if (site) { where.push('i.site = ?'); args.push(site); }
+    // 12-20 (the owner: a site's own Feed page, "the feed but filtered to only openvibe.video related shit … from deals to
+    // video etc"): several kinds or sites at once, e.g. kinds=live,video,clip,stream for a video site.
+    if (Array.isArray(kinds) && kinds.length) { where.push(`i.kind IN (${kinds.map(() => '?').join(', ')})`); args.push(...kinds); }
+    if (Array.isArray(sites) && sites.length) { where.push(`i.site IN (${sites.map(() => '?').join(', ')})`); args.push(...sites); }
     if (q) { where.push('(i.title ILIKE ? OR i.text ILIKE ?)'); args.push(`%${q}%`, `%${q}%`); }
     if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
     if (runsApart) {
