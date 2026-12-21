@@ -56,7 +56,16 @@ function openSites() {
 function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null } = {}) {
     const feed = config.feed || {};
     // Every open site's own feed (12-11, site-feeds.js): a site joins the feed by publishing openvibe-shared/feed-source.
-    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites: Array.isArray(feed.sites) ? feed.sites : openSites() });
+    // Work's configured transport (OV_WORK_URL, often loopback) stays separate from the canonical public link base.
+    const configuredSites = Array.isArray(feed.sites) ? feed.sites : openSites();
+    const workTransport = String(feed.workUrl || '').replace(/\/+$/, '');
+    const sites = configuredSites.map((site) => {
+        if (!site || site.id !== 'work') return site;
+        const canonical = /^https:\/\//.test(String(site.url || '')) ? String(site.url).replace(/\/+$/, '') : 'https://openvibe.work';
+        const transport = String(workTransport || site.fetchUrl || canonical).replace(/\/+$/, '');
+        return transport === canonical ? { ...site, url: canonical } : { ...site, url: canonical, fetchUrl: transport };
+    });
+    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites });
     const urls = {
         community: String(feed.communityUrl || (config.services && config.services.community && config.services.community.internalUrl) || 'https://openvibe.community').replace(/\/+$/, ''),
         today: String(feed.todayUrl || 'https://openvibe.today').replace(/\/+$/, ''),
