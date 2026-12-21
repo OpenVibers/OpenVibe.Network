@@ -10,7 +10,7 @@ const assert = require('assert');
 const crypto = require('crypto');
 const http = require('http');
 const express = require('express');
-const { ids, capabilities } = require('openvibe-contracts');
+const { ids, capabilities, serviceAuth } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
 const principals = require('../server/identity/principals');
 const consentMod = require('../server/consent');
@@ -98,7 +98,14 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
     // ── Service route behind the dedicated network.ai_activity.read guard. ──
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const config = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
-    assert.ok(capabilities.get(AI_ACTIVITY_CAPABILITY.id), 'the dedicated AI activity consent capability is registered locally');
+    const capability = capabilities.get(AI_ACTIVITY_CAPABILITY.id);
+    assert.ok(capability && capability.owner === 'network' && capability.status === 'active' && capability.visibility === 'first-party',
+        'the dedicated AI activity consent capability comes from the pinned Contracts release');
+    assert.deepStrictEqual(capability.implementedBy, ['POST /internal/consent/ai-activity/check']);
+    assert.ok(/legacy network\.consent\.read grants do not authorize/.test(capability.description),
+        'the Contracts manifest states that the legacy consent grant does not carry over');
+    assert.strictEqual(AI_ACTIVITY_CAPABILITY.description, capability.description,
+        'the local helper exposes the Contracts manifest without registering its own copy');
     assert.deepStrictEqual(
         principals.DEFAULT_GRANTS.filter(([, cap]) => cap === AI_ACTIVITY_CAPABILITY.id).map(([client, , aud]) => [client, aud]).sort(),
         AI_ACTIVITY_CAPABILITY.approvedCallers.map((client) => [client, principals.SELF_AUDIENCE]).sort(),
@@ -172,6 +179,40 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
         r = await call({ subjects: Array.from({ length: MAX_SUBJECTS + 1 }, () => `usr_${ids.ulid()}`) }, live);
         assert.strictEqual(r.status, 422, 'at most 500 subjects a call');
         assert.strictEqual(r.body.code, 'consent.too_many_subjects');
+
+        // Wildcard refusal at the actual issuance boundary: a valid wildcard scope names no exact grant, and a
+        // malformed wildcard row in principal_grants (e.g. network.*) is never minted into a token cap claim
+        // that capabilities.grants would expand over network.ai_activity.read.
+        const mint = (client, scope) => principals.issueToken(db, {
+            clientId: client, clientSecret: `${client}-secret`, audience: 'openvibe.network', scope,
+            privateKey: keys.privateKey, issuer: config.jwt.issuer,
+        });
+        let minted = await mint('live', 'network.*');
+        assert.strictEqual(minted.status, 400, 'a valid wildcard scope is refused at issuance');
+        assert.strictEqual(minted.body.error, 'invalid_scope');
+        assert.match(minted.body.error_description, /not granted: network\.\*/);
+        await db.prepare('UPDATE oauth_clients SET client_secret = ? WHERE client_id = ?').run('vision-secret', 'vision');
+        await db.prepare("INSERT INTO principal_grants (client_id, capability, audience, namespaces, granted_by) VALUES ('vision', 'network.*', 'openvibe.network', '[]', 'default')").run();
+        try {
+            minted = await mint('vision', 'network.*');
+            assert.strictEqual(minted.status, 400, 'a wildcard grant row cannot be requested as a scope');
+            assert.strictEqual(minted.body.error, 'invalid_scope');
+            minted = await mint('vision');
+            assert.strictEqual(minted.status, 200, JSON.stringify(minted.body));
+            const claims = serviceAuth.verifyServiceToken(minted.body.access_token, {
+                publicKey: keys.publicKey, issuer: config.jwt.issuer, audience: 'openvibe.network',
+            });
+            assert.ok(claims.ok, claims.reason);
+            assert.ok(!claims.claims.cap.some((cap) => String(cap).includes('*')), 'wildcard grant rows are never minted into cap claims');
+            assert.strictEqual(capabilities.check(claims.claims, AI_ACTIVITY_CAPABILITY.id).allowed, false,
+                'the minted token cannot satisfy the private AI activity check');
+            assert.ok(!claims.claims.cap.includes(AI_ACTIVITY_CAPABILITY.id), 'legacy Vision still has no exact dedicated grant');
+            r = await call({ subjects: [both.subject_id] }, minted.body.access_token);
+            assert.strictEqual(r.status, 403, 'a wildcard grant row does not authorize the route');
+            assert.strictEqual(r.body.code, 'capability.denied');
+        } finally {
+            await db.prepare("DELETE FROM principal_grants WHERE client_id = 'vision' AND capability = 'network.*' AND audience = 'openvibe.network'").run();
+        }
     } finally {
         server.close();
     }
