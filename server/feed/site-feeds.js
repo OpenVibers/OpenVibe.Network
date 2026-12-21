@@ -41,8 +41,14 @@ const https = (v) => { try { const u = new URL(String(v || '')); return u.protoc
 function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6 } = {}) {
     const state = new Map();   // site id → { etag, missingUntil }
 
-    function feedRow(site, base, siteName, it) {
-        const url = it && onSite(it.url, base);
+    function feedRow(site, bases, siteName, it) {
+        let url = null;
+        if (it && typeof it.url === 'string') {
+            for (const base of bases) {
+                const u = onSite(it.url, base);
+                if (u) { url = u; break; }
+            }
+        }
         const at = it && Date.parse(it.at);
         if (!url || !ID.test(String(it.id || '')) || !TYPE.test(String(it.type || '')) || !it.title || !Number.isFinite(at)) return null;
         const actor = it.actor && typeof it.actor === 'object' ? it.actor : {};
@@ -69,14 +75,20 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
     async function readSite(site) {
         const st = state.get(site.id) || {};
         if (st.missingUntil && now() < st.missingUntil) return { skipped: true };
-        const base = String(site.url).replace(/\/+$/, '');
-        let r;
-        try {
-            r = await fetchImpl(`${base}${PATH}?limit=50`, {
-                redirect: 'error', signal: AbortSignal.timeout(5000),
-                headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}) },
-            });
-        } catch { return { failed: true }; }
+        const base = String(site.linkUrl || site.url).replace(/\/+$/, '');
+        const fetchBase = String(site.fetchUrl || site.url).replace(/\/+$/, '');
+        const altBase = site.altUrl ? String(site.altUrl).replace(/\/+$/, '') : null;
+        const bases = [...new Set([base, fetchBase, altBase].filter(Boolean))];
+        const request = async (b) => await fetchImpl(`${b}${PATH}?limit=50`, {
+            redirect: 'error', signal: AbortSignal.timeout(5000),
+            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}) },
+        });
+        let r = null;
+        try { r = await request(fetchBase); } catch { r = null; }
+        if (altBase && altBase !== fetchBase && (!r || r.status === 404)) {
+            try { const fallback = await request(altBase); if (fallback) r = fallback; } catch { /* keep primary answer */ }
+        }
+        if (!r) return { failed: true };
         // A 304 is only meaningful when this reader actually sent the validator. Once a 200 response starts
         // applying, the old validator is invalidated BEFORE any write: if a write fails partway, the next poll
         // must ask unconditionally (200) instead of letting a source that reverted to its last public state
@@ -115,7 +127,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 }
             }
             for (const it of d.items.slice(0, 100)) {
-                const row = feedRow(site, base, siteName, it);
+                const row = feedRow(site, bases, siteName, it);
                 if (!row) continue;
                 if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                 const res = await store.upsertItem(db, row);
@@ -126,7 +138,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             if (Array.isArray(d.restored)) {
                 for (let i = 0; i < d.restored.length; i += WITHDRAW_BATCH) {
                     for (const it of d.restored.slice(i, i + WITHDRAW_BATCH)) {
-                        const row = feedRow(site, base, siteName, it);
+                        const row = feedRow(site, bases, siteName, it);
                         if (!row) continue;
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                         const res = await store.upsertItem(db, { ...row, touch: true });
