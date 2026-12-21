@@ -814,9 +814,6 @@ app.use(require('./status/routes').createStatusRoutes({ ecosystem, release }));
 const openStats = require('./stats/open').createOpenStats({
     db, selfToken, release, statusRows: () => require('./status/routes').rows(ecosystem),
     prometheusUrl: config.prometheusUrl || process.env.PROMETHEUS_URL, liveUrl: process.env.OV_LIVE_INTERNAL_URL,
-    // The P1 rollups are read only where the deployment has approved publishing them (docs/analytics-p1.md): the
-    // ingest switch may be on for a canary, and a canary's rows are not the public page's business.
-    p1Public: process.env.NETWORK_ANALYTICS_P1_PUBLIC === '1',
 });
 // The front door's five things people do now (plan L43): Report's public popularity answer, held five minutes, and
 // the person's own "Try next" from Report's aggregate co-usage. The fixed starter list is the floor only when Report
