@@ -235,7 +235,10 @@ function render({ releaseId = '', data } = {}) {
         + groups.map(({ group, sites }) => `<li><a href="#group-${esc(group.id)}">${esc(group.name)}<small>${sites.length}</small></a></li>`).join('')
         + `<li><a href="#recipes">Recipes</a></li><li><a href="#mcp">The network's MCP tools</a></li></ol></nav>`;
     const sitesHtml = groups.map(({ group, sites }) => `<section class="sc-sec" id="group-${esc(group.id)}" aria-labelledby="h-${esc(group.id)}"><h2 id="h-${esc(group.id)}">${esc(group.name)}</h2><div class="sc-grid">${sites.map(siteCard).join('')}</div></section>`).join('\n');
-    const recipesHtml = RECIPES.map((r, i) => `<section class="sc-sec" id="recipe-${i + 1}" aria-labelledby="hr-${i + 1}"><h3 id="hr-${i + 1}">${i + 1}. ${esc(r.title)}</h3><p>${esc(r.body)}</p><pre>${esc(r.calls.join('\n'))}</pre></section>`).join('\n');
+    const recipesHtml = RECIPES.map((r, i) => `<section class="sc-sec" id="recipe-${i + 1}" aria-labelledby="hr-${i + 1}">
+<h3 id="hr-${i + 1}">${i + 1}. ${esc(r.title)}</h3><p>${esc(r.body)}</p>
+<div class="sc-code"><figure><pre tabindex="0" role="region" aria-labelledby="hr-${i + 1}"><code>${esc(r.calls.join('\n'))}</code></pre></figure></div>
+</section>`).join('\n');
     const mcpHtml = data.mcp.ok
         ? `<p>${esc(data.mcp.tools.length)} tools, live from <a href="${esc(MCP_URL)}">openvibe.services/mcp</a> (tools/list):</p><ul>${data.mcp.tools.map((t) => `<li><code>${esc(t.name)}</code>${t.description ? ` — ${esc(t.description)}` : ''}</li>`).join('')}</ul>`
         : `<p>The network's MCP server (<a href="${esc(MCP_URL)}">openvibe.services/mcp</a>) did not answer just now; its tools are listed in its own agent.json and docs.</p>`;
