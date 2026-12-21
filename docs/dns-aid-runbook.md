@@ -92,7 +92,10 @@ query form rejects SVCB — so never verify the records there; use `dig` or a Do
 2. Index: SVCB query at `_index._agents.<zone>` answers with the registry endpoint (target,
    `alpn`, `port`); TXT query at the same name answers `txtvers=1` and
    `path=/api/v1/registry/dns-aid` as separate strings.
-3. HTTPS catalog: `GET https://<registry-target>/api/v1/registry/dns-aid` answers the
+3. HTTPS catalog: derive the catalog URL from the index records — host and port from the
+   index SVCB (the port stays out of the URL only when it decodes to the default 443; an
+   explicit advertised port stays in), path from the index TXT — then GET it
+   (`https://<registry-target>[:advertised-port]/api/v1/registry/dns-aid`). It answers the
    catalog JSON (`version`, `zone`, `entries[]` with `name`/`service`/exact `owner`). Confirm
    it names exactly the leaves you published. Another Host must not receive the catalog.
 4. Leaves: for each catalog entry, an SVCB query at its exact owner answers with target,
@@ -105,9 +108,13 @@ query form rejects SVCB — so never verify the records there; use `dig` or a Do
    companion TXT (`/` when nothing was advertised). The agent leaf is a plain GET. An MCP
    leaf is a **JSON-RPC POST** to its advertised path — Streamable HTTP `initialize` with
    `Accept: application/json, text/event-stream`, never a GET — and is derived only where a
-   leaf advertises `proto=mcp`. A zone without an MCP leaf derives no MCP request.
-6. Reachability: each derived call answers. A leaf pointing at a dead endpoint is worse than
-   no leaf: remove it.
+   leaf advertises `proto=mcp`. A zone without an MCP leaf derives no MCP request. Verify
+   the reply (JSON body or SSE `data:` frame): its JSON-RPC `id` must match the request id,
+   `result.protocolVersion` must name the negotiated version, `result.capabilities` must be
+   present, and `result.serverInfo.name` must be present — a reply missing any of these is
+   not a working MCP endpoint, whatever its HTTP status.
+6. Reachability: each derived call answers and verifies as above. A leaf pointing at a dead
+   endpoint is worse than no leaf: remove it.
 
 ### Worked example
 
@@ -143,6 +150,8 @@ derive only the first line.
 
 Remove every generated record at the registrar: the `_agents.<zone>` SVCB pointer, the
 `_index._agents.<zone>` SVCB and TXT, and each leaf's SVCB (and companion TXT where present).
-Unset `NETWORK_DNSAID_REGISTRY_JSON` on the registry host to unmount the HTTPS catalog.
+Keep the previous catalog reachable until the old records’ TTL has elapsed — do not unmount
+the registry host or change its answers while resolvers may still hold the removed records —
+then unset `NETWORK_DNSAID_REGISTRY_JSON` on the registry host to unmount the HTTPS catalog.
 Nothing else references the records — the HTTP surfaces (agent.json, MCP) keep working
 unaffected; Diagnostics simply stops seeing DNS-AID for that zone until records return.

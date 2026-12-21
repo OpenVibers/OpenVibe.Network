@@ -45,6 +45,25 @@ function discover(records, zone) {
     const indexTxt = txtFields(resolve(records, index, 'TXT')[0].value);
     return { pointer, index, registry, catalogPath: indexTxt.path };
 }
+// The runbook's catalog URL, derived from the index records.
+const catalogUrl = (records, zone) => {
+    const disc = discover(records, zone);
+    return `https://${disc.registry.target}${disc.registry.port === 443 ? '' : `:${disc.registry.port}`}${disc.catalogPath}`;
+};
+// The runbook's MCP initialize verification, over a JSON or SSE-framed reply.
+const verifyMcpInitialize = (payload, requestId) => {
+    let msg = payload;
+    if (typeof payload === 'string') {
+        const line = payload.split('\n').find((l) => l.startsWith('data:'));
+        assert.ok(line, 'SSE reply carries a data frame');
+        msg = JSON.parse(line.slice(5).trim());
+    }
+    assert.strictEqual(msg.id, requestId, 'JSON-RPC id matches the request');
+    assert.ok(typeof msg.result?.protocolVersion === 'string' && msg.result.protocolVersion, 'negotiated protocolVersion present');
+    assert.ok(msg.result.capabilities && typeof msg.result.capabilities === 'object', 'capabilities present');
+    assert.ok(typeof msg.result.serverInfo?.name === 'string' && msg.result.serverInfo.name, 'serverInfo name present');
+    return msg;
+};
 const leafCall = (records, zone, owner) => {
     const svcb = decodeSVCB(resolve(records, owner, 'SVCB')[0].value);
     const txt = resolve(records, owner, 'TXT');
@@ -67,7 +86,7 @@ const leafCall = (records, zone, owner) => {
     app.get('/.well-known/agent.json', (req, res) => res.json({ name: 'fixture' }));
     app.post('/mcp', express.json(), (req, res) => {
         seen.push({ method: req.method, accept: req.get('accept') || '', body: req.body });
-        return res.json({ jsonrpc: '2.0', id: req.body && req.body.id, result: { protocolVersion: '2025-03-26', serverInfo: { name: 'fixture-mcp' } } });
+        return res.json({ jsonrpc: '2.0', id: req.body && req.body.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fixture-mcp' } } });
     });
     const fixture = http.createServer(app);
     await new Promise((r) => fixture.listen(0, '127.0.0.1', r));
@@ -138,7 +157,17 @@ const leafCall = (records, zone, owner) => {
             body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'dnsaid-runbook-test', version: '0' } } }),
         });
         assert.strictEqual(mcpRes.status, 200, 'the MCP initialize POST answers');
-        assert.strictEqual((await mcpRes.json()).result.serverInfo.name, 'fixture-mcp');
+        const mcpReply = await mcpRes.json();
+        assert.strictEqual(verifyMcpInitialize(mcpReply, 1).result.serverInfo.name, 'fixture-mcp');
+        // The same reply SSE-framed verifies too; wrong id / missing fields do not.
+        verifyMcpInitialize(`event: message\ndata: ${JSON.stringify(mcpReply)}\n\n`, 1);
+        assert.throws(() => verifyMcpInitialize({ ...mcpReply, id: 2 }, 1), /id matches/, 'a mismatched JSON-RPC id is refused');
+        assert.throws(() => verifyMcpInitialize({ ...mcpReply, result: { protocolVersion: '2025-03-26', serverInfo: { name: 'x' } } }, 1), /capabilities/, 'a reply with no capabilities is refused');
+        assert.throws(() => verifyMcpInitialize({ ...mcpReply, result: { capabilities: {}, serverInfo: { name: 'x' } } }, 1), /protocolVersion/, 'a reply with no negotiated version is refused');
+        // Catalog URL derivation: default port stays out, an explicit port stays in.
+        assert.strictEqual(catalogUrl(records, ZONE), `https://catalog.openvibe.network${REGISTRY_PATH}`, 'default-port catalog URL');
+        const portRecords = dnsAidRecords(ZONE, endpoints, { registry: { target: 'catalog.openvibe.network', port: 8443, alpn: ['h2'] } });
+        assert.strictEqual(catalogUrl(portRecords, ZONE), `https://catalog.openvibe.network:8443${REGISTRY_PATH}`, 'explicit-port catalog URL keeps the advertised port');
         assert.strictEqual(seen.length, 1);
         assert.strictEqual(seen[0].method, 'POST');
         assert.match(seen[0].accept, /text\/event-stream/);
@@ -167,7 +196,7 @@ const leafCall = (records, zone, owner) => {
 
         // The runbook names the discovery this test performs (secondary to the behavior above).
         const runbook = fs.readFileSync(path.join(__dirname, '..', 'docs', 'dns-aid-runbook.md'), 'utf8');
-        for (const needle of ['HTTPS catalog', REGISTRY_PATH, 'type=SVCB', 'Tools Diagnostics cannot do this step', 'rejects SVCB', 'txtvers=1', 'never concatenated', 'JSON-RPC POST', 'initialize', 'Rollback', 'returns only this pointer']) {
+        for (const needle of ['HTTPS catalog', REGISTRY_PATH, 'type=SVCB', 'Tools Diagnostics cannot do this step', 'rejects SVCB', 'txtvers=1', 'never concatenated', 'JSON-RPC POST', 'initialize', 'Rollback', 'returns only this pointer', 'derive the catalog URL', 'capabilities', 'until the old records’ TTL']) {
             assert.ok(runbook.includes(needle), `runbook names: ${needle}`);
         }
         // The worked example is verbatim: every generated record line and every derived
