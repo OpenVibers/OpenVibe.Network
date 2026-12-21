@@ -2,8 +2,10 @@
 /**
  * Live's ephemeral on-screen OCR reader (OpenVibe.Live #1650, server/ai/viewers/ocr-ephemeral.js) requests a service
  * token as client id live (svc:live) with audience openvibe.vision and scope vision.text.read. Vision #377's TLS
- * receiver checks svc:live plus that narrow capability; an image-review grant is not enough and no wildcard or
- * substitution is allowed. The grant is static because pinned openvibe-contracts 0.482.0 defines vision.text.read.
+ * receiver checks svc:live plus that narrow capability; its companion route-scoped enforcement refuses svc:live on
+ * ordinary POST /api/v1/ocr and MCP vision.read_text, so the grant only authorizes the non-retaining socket. An
+ * image-review grant is not enough and no wildcard or substitution is allowed. The grant is static because pinned
+ * openvibe-contracts 0.482.0 defines vision.text.read.
  *
  *   node --import ./test/helpers/pg-preload.mjs test/live-vision-text-grant.test.js
  */
