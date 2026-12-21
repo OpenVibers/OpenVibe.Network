@@ -1265,9 +1265,12 @@ async function ensureSchema(db) {
 }
 
 async function grantsFor(db, clientId, audience) {
-    // An expired grant stops counting at once; grants-admin.expireDue() records the expiry.
+    // An expired grant stops counting at once; grants-admin.expireDue() records the expiry. Capability ids are
+    // always concrete: a malformed wildcard row (e.g. network.*) is not a grant and must never become a token
+    // cap claim, since capabilities.grants expands a trailing .* over every capability in that namespace.
     return (await db.prepare('SELECT capability, namespaces FROM principal_grants WHERE client_id = ? AND audience = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ov_now()) ORDER BY capability')
-        .all(clientId, audience)).map(r => ({ capability: r.capability, namespaces: JSON.parse(r.namespaces || '[]') }));
+        .all(clientId, audience)).map(r => ({ capability: r.capability, namespaces: JSON.parse(r.namespaces || '[]') }))
+        .filter(g => !String(g.capability).includes('*'));
 }
 
 function sameSecret(a, b) {
