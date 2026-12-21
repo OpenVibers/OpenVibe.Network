@@ -12,6 +12,8 @@
  *                 site without one (404) an hour later; six at a time, five seconds each
  *     each item   a row of feed_items: source_service the site, source_type and source_id the item's, the site's name,
  *                 public; a list that names another site, or a row that is not a thing of the site, is not taken
+ *     withdrawn   optional [{ type, id }]: explicit withdrawals for rows the site no longer lists (last/oldest item,
+ *                 empty feed, unlisted/hidden/cancelled work); removing them never depends on the list time window
  */
 const store = require('./store');
 
@@ -80,6 +82,14 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         }
         let removed = 0;
         for (const [type, e] of byType) removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString() });
+        // Explicit withdrawals (site feed-source `withdrawn`): remove previously public rows that were unlisted,
+        // restricted, hidden or cancelled, including the last item of a type, the oldest item and an empty feed.
+        // Still-public history outside the page limit is never named here, so it stays in the feed.
+        const withdrawn = Array.isArray(d.withdrawn) ? d.withdrawn.slice(0, 2000) : [];
+        for (const w of withdrawn) {
+            if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
+            removed += await store.removeItem(db, site.id, String(w.type), String(w.id));
+        }
         state.set(site.id, { etag: r.headers.get('etag') || null });
         return { changed: true, created, removed };
     }

@@ -69,6 +69,26 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     const left2 = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' AND source_type = 'tool' ORDER BY source_id").all()).map((x) => x.source_id);
     assert.deepStrictEqual(left2, ['tool_new', 'tool_old'], 'tool_pdf (10:00) is inside the list\'s time now and not in it: it leaves');
     void r3;
+    // Explicit withdrawals from a site: remove both types regardless of the page's time window, ignore bad entries,
+    // preserve still-listed rows, and handle the last item / empty feed (including a fresh ETag after withdrawal).
+    answers['https://openvibe.tools'] = () => new Response(JSON.stringify({ site: 'tools', site_name: 'Tools', items: [
+        { id: 'tool_new', type: 'tool', title: 'A newer tool', url: 'https://openvibe.tools/n', at: '2026-12-11T10:30:00Z' },
+    ], withdrawn: [
+        { id: 'tool_old', type: 'tool' }, { id: 'by_alex', type: 'guide' }, { id: 'bad/id', type: 'tool' }, { id: 'x', type: 'not a type' },
+    ] }), { status: 200, headers: { 'content-type': 'application/json', etag: '"v4"' } });
+    toolsTag = '"v4"';
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    const left3 = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' ORDER BY source_id").all()).map((x) => x.source_id);
+    assert.deepStrictEqual(left3, ['tool_new'], 'explicit withdrawals remove the old tool and the guide; invalid entries and the still-listed row stay safe');
+    answers['https://openvibe.tools'] = () => new Response(JSON.stringify({ site: 'tools', site_name: 'Tools', items: [], withdrawn: [
+        { id: 'tool_new', type: 'tool' },
+    ] }), { status: 200, headers: { 'content-type': 'application/json', etag: '"v5"' } });
+    toolsTag = '"v5"';
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    const left4 = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' ORDER BY source_id").all()).map((x) => x.source_id);
+    assert.deepStrictEqual(left4, [], 'empty feed explicit withdrawal removes the last item of its type');
     console.log('feed-site-feeds: every site is read one way, and only what is its own and public is taken');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
