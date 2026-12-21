@@ -239,6 +239,12 @@ async function requireServiceGrants(db, req, { platform = null, body = null } = 
     return { subject, platforms };
 }
 
+async function lockConnectionOwner(db, subject) {
+    const owner = await db.prepare(`SELECT id FROM users WHERE subject_id = ?
+        AND deleted_at IS NULL AND merged_into IS NULL AND COALESCE(is_anon, 0) = 0 FOR UPDATE`).get(subject);
+    if (!owner) fail(403, 'connections.sign_in', 'sign in with an active account to manage connections');
+}
+
 async function createConnection(db, req, kr, subject, body, { maxPerPlatform, actorVia = null, config = null } = {}) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(422, 'connections.invalid_body', 'body must be a JSON object');
     const platform = cleanPlatform(body.platform);
@@ -251,6 +257,7 @@ async function createConnection(db, req, kr, subject, body, { maxPerPlatform, ac
     const identity = { subject_id: subject, platform, account_id: accountId };
     const sealed = sealSecret(kr, identity, secret);
     const created = await db.tx(async () => {
+        await lockConnectionOwner(db, subject);
         const existing = await db.prepare('SELECT id FROM connections WHERE subject_id = ? AND platform = ? AND account_id = ?').get(subject, platform, accountId);
         if (existing) fail(409, 'connections.exists', 'this account is already linked for that platform');
         const count = Number((await db.prepare('SELECT COUNT(*) AS n FROM connections WHERE subject_id = ? AND platform = ?').get(subject, platform)).n || 0);
@@ -343,15 +350,10 @@ function createAddLimiter({ addLimit, windowMs, now }) {
     };
 }
 
-function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_PLATFORM, addLimit = ADD_LIMIT, windowMs = ADD_WINDOW_MS } = {}) {
-    if (typeof requireAuth !== 'function') throw new TypeError('connections router: requireAuth is required');
-    const r = express.Router();
-    const addLimiter = createAddLimiter({ addLimit, windowMs, now });
-    r.use(express.json({ limit: '32kb' }));
-    r.use((req, res, next) => { res.set('Cache-Control', cache.htmlHeaders({ private: true })); next(); });
+function connectionAuth(requireAuth) {
     // A valid Network service token (svc:<site>) carrying the dedicated connections capability authenticates a site;
     // a service token without it is refused, and every other bearer goes through the person's normal session guard.
-    r.use((req, res, next) => {
+    return (req, res, next) => {
         const header = String(req.headers.authorization || '');
         const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
         if (token) {
@@ -375,7 +377,16 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
             } catch { /* fall through to the session guard for a person token */ }
         }
         return requireAuth(req, res, next);
-    });
+    };
+}
+
+function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_PLATFORM, addLimit = ADD_LIMIT, windowMs = ADD_WINDOW_MS } = {}) {
+    if (typeof requireAuth !== 'function') throw new TypeError('connections router: requireAuth is required');
+    const r = express.Router();
+    const addLimiter = createAddLimiter({ addLimit, windowMs, now });
+    r.use(express.json({ limit: '32kb' }));
+    r.use((req, res, next) => { res.set('Cache-Control', cache.htmlHeaders({ private: true })); next(); });
+    r.use(connectionAuth(requireAuth));
 
     const handle = (fn) => async (req, res, next) => {
         try { await fn(req, res); } catch (err) { next(err); }
@@ -552,7 +563,7 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
 
 module.exports = {
     router, createConnection, updateConnection, connectionView, grantView, openSecret, sealSecret, keyring,
-    personSubject, serviceSubject, requireGrant, activeGrants, audit,
+    personSubject, serviceSubject, requireGrant, activeGrants, audit, connectionAuth, lockConnectionOwner,
     MAX_PER_PLATFORM, MAX_SECRET_BYTES, MAX_SCOPES, ADD_LIMIT, ADD_WINDOW_MS, STATES, SERVICE_CAPABILITY,
     ConnectionError, _internals: { cleanPlatform, cleanSite, cleanAccountId, cleanText, cleanScopes, cleanState, cleanSecret },
 };

@@ -461,6 +461,7 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
         // every folded account, never left active for a tombstoned subject.
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
+        await del('connection_oauth_states', `subject_id IN ${inS}`, subjects, 'connection_oauth_states');
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
