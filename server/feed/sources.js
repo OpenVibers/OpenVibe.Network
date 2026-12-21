@@ -45,25 +45,48 @@ const sqlFrom = (v) => {
 };
 const siteName = (id) => ({ live: 'Live', today: 'Today', network: 'Network', quest: 'Quest', play: 'Games', games: 'Games', meme: 'Meme', pics: 'Pics', space: 'Space', work: 'Work', deals: 'Deals', news: 'News', report: 'Report', community: 'Community' })[id] || id;
 
-/** The open sites, each read at its own address (server/frame/sites.js): what site-feeds.js asks for a feed. */
+/**
+ * The open sites, each read at its own address (server/frame/sites.js): what site-feeds.js asks for a feed.
+ * Inventory's public pages live at openvibe.my/inventory while its API/feed stays on the service host; keep the hub
+ * path for canonical links and the standalone service host as the fallback transport so both configurations ingest.
+ */
 function openSites() {
     try {
-        return require('../frame/sites').SITES.filter((x) => x.status === 'open' && x.host)
-            .map((x) => ({ id: x.id, name: x.name, url: x.url && /^https:\/\//.test(x.url) ? new URL(x.url).origin : `https://${x.host}` }));
+        return require('../frame/sites').SITES.filter((x) => x.status === 'open' && x.host).map((x) => {
+            const canonical = x.url && /^https:\/\//.test(x.url) ? String(x.url).replace(/\/+$/, '') : `https://${x.host}`;
+            if (x.id === 'inventory') {
+                const standalone = `https://${x.host}`;
+                const hasHubPath = canonical !== standalone && new URL(canonical).pathname !== '/';
+                return { id: x.id, name: x.name, url: hasHubPath ? canonical : standalone, linkUrl: canonical,
+                    ...(hasHubPath ? { altUrl: standalone } : {}) };
+            }
+            return { id: x.id, name: x.name, url: x.url && /^https:\/\//.test(x.url) ? new URL(x.url).origin : `https://${x.host}` };
+        });
     } catch { return []; }
 }
 
 function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null } = {}) {
     const feed = config.feed || {};
     // Every open site's own feed (12-11, site-feeds.js): a site joins the feed by publishing openvibe-shared/feed-source.
-    // Work's configured transport (OV_WORK_URL, often loopback) stays separate from the canonical public link base.
+    // Work's configured transport (OV_WORK_URL, often loopback) stays separate from the canonical public link base,
+    // while Inventory keeps its hub path for canonical links and the standalone host as fallback transport.
     const configuredSites = Array.isArray(feed.sites) ? feed.sites : openSites();
     const workTransport = String(feed.workUrl || '').replace(/\/+$/, '');
     const sites = configuredSites.map((site) => {
-        if (!site || site.id !== 'work') return site;
-        const canonical = /^https:\/\//.test(String(site.url || '')) ? String(site.url).replace(/\/+$/, '') : 'https://openvibe.work';
-        const transport = String(workTransport || site.fetchUrl || canonical).replace(/\/+$/, '');
-        return transport === canonical ? { ...site, url: canonical } : { ...site, url: canonical, fetchUrl: transport };
+        if (!site || typeof site !== 'object') return site;
+        if (site.id === 'work') {
+            const canonical = /^https:\/\//.test(String(site.url || '')) ? String(site.url).replace(/\/+$/, '') : 'https://openvibe.work';
+            const transport = String(workTransport || site.fetchUrl || canonical).replace(/\/+$/, '');
+            return transport === canonical ? { ...site, url: canonical } : { ...site, url: canonical, fetchUrl: transport };
+        }
+        if (site.id !== 'inventory') return site;
+        const given = /^https?:\/\//.test(String(site.url || '')) ? String(site.url).replace(/\/+$/, '') : '';
+        const poll = given || 'https://openvibe.my/inventory';
+        const link = /^https:\/\//.test(String(site.linkUrl || '')) ? String(site.linkUrl).replace(/\/+$/, '')
+            : (new URL(poll).hostname === 'openvibe.my' ? poll : 'https://openvibe.my/inventory');
+        const alt = site.altUrl ? String(site.altUrl).replace(/\/+$/, '')
+            : (new URL(poll).hostname === 'openvibe.my' ? 'https://inventory.openvibe.network' : '');
+        return { ...site, url: poll, linkUrl: link, ...(alt && alt !== poll ? { altUrl: alt } : {}) };
     });
     const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites });
     const urls = {
