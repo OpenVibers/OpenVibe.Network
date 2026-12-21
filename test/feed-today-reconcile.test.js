@@ -1,59 +1,206 @@
 'use strict';
 // Pre-rollout Today cards reconciliation: cards retained by the old reader (and absent from Today's new feed
-// withdrawal receipt) are checked against Today's public event endpoint; stale non-public/missing cards are removed,
-// still-public aging events stay as history and read failures retain the card for the next poll.
+// withdrawal receipt) are checked against Today's public event endpoint with a cursor and bounded time budget.
+// Only explicit matching Today results remove or restore cards; still-public aging history stays, partial/generic/
+// unavailable reads retain cards, and removed cards restore at their original position from Network tombstones.
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
 const { createFeedSources } = require('../server/feed/sources');
+const store = require('../server/feed/store');
 
 const TODAY = 'https://today.test';
 const NOW = Date.parse('2026-12-21T12:00:00.000Z');
 
 (async () => {
     const db = getDb();
-    const ids = () => db.prepare("SELECT source_id, title FROM feed_items WHERE source_service = 'today' ORDER BY source_id").all();
-    const seed = (id, title, startsAt) => db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name, origin, visibility, occurred_at, starts_at)
-        VALUES ('today', 'event', ?, 'event', ?, 'x', ?, 'today', 'Today', 'system', 'public', ?, ?)`)
-        .run(id, title, `${TODAY}/e/${id}`, '2026-12-01T00:00:00.000Z', startsAt);
+    const rows = () => db.prepare(`SELECT source_id, title, text, url, starts_at, occurred_at FROM feed_items
+        WHERE source_service = 'today' ORDER BY occurred_at DESC, source_id DESC`).all();
+    const tombstones = () => db.prepare('SELECT source_id FROM feed_today_tombstones ORDER BY source_id').all();
+    const cursor = async () => {
+        const row = await db.prepare("SELECT value FROM feed_state WHERE key = 'today-reconcile'").get();
+        return row && row.value && typeof row.value.cursor === 'string' ? row.value.cursor : '';
+    };
+    const reset = async () => {
+        await db.prepare("DELETE FROM feed_items WHERE source_service = 'today'").run();
+        await db.prepare('DELETE FROM feed_today_tombstones').run();
+        await db.prepare("DELETE FROM feed_state WHERE key = 'today-reconcile'").run();
+    };
+    const seed = (id, title, startsAt, occurredAt = '2026-12-01T00:00:00.000Z') => db.prepare(`INSERT INTO feed_items
+        (source_service, source_type, source_id, kind, title, text, url, site, site_name, origin, visibility, occurred_at, starts_at)
+        VALUES ('today', 'event', ?, 'event', ?, 'Legacy text', ?, 'today', 'Today', 'system', 'public', ?, ?)`)
+        .run(id, title, `${TODAY}/e/${id}`, occurredAt, startsAt);
     const event = (id, extra = {}) => ({
         id, title: `Event ${id}`, description: 'desc', visibility: 'public', status: 'scheduled',
         starts_at: new Date(NOW + 86400000).toISOString(), created_at: '2026-12-01T00:00:00.000Z',
         owner_subject: 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7W', ...extra,
     });
-    const answers = {
-        tev_UP: () => new Response(JSON.stringify(event('tev_UP')), { status: 200 }),
-        tev_AGE: () => new Response(JSON.stringify(event('tev_AGE', { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' })), { status: 200 }),
-        tev_CANCEL: () => new Response(JSON.stringify(event('tev_CANCEL', { status: 'cancelled' })), { status: 200 }),
-        tev_FOLLOW: () => new Response('{"code":"today.not_found"}', { status: 404 }),
-        tev_DELETED: () => new Response('{"code":"today.not_found"}', { status: 404 }),
-        tev_PRIVATE: () => new Response(JSON.stringify(event('tev_PRIVATE', { visibility: 'followers' })), { status: 200 }),
-        tev_ERR: () => new Response('{"code":"today.unavailable"}', { status: 503 }),
-    };
-    const fetchImpl = async (url) => {
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const makeFetch = ({ upcoming = [], byId = () => json({}, 404), calls = null } = {}) => async (url, opts = {}) => {
         const u = new URL(String(url));
         if (u.pathname === '/api/v1/events') {
-            return new Response(JSON.stringify({ events: [event('tev_UP')], from: u.searchParams.get('from'), to: u.searchParams.get('to') }), { status: 200 });
+            return json({ events: upcoming, from: u.searchParams.get('from'), to: u.searchParams.get('to') });
         }
-        const m = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
-        if (m && answers[m[1]]) return answers[m[1]]();
-        return new Response('{}', { status: 404 });
+        const match = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
+        if (!match) return json({}, 404);
+        const id = decodeURIComponent(match[1]);
+        if (calls) calls.push(id);
+        return await byId(id, opts);
     };
-    const src = createFeedSources({
-        db, fetchImpl, now: () => NOW, log: { warn() {} },
+    const makeSource = (fetchImpl, now = NOW) => createFeedSources({
+        db, fetchImpl, now: () => now, log: { warn() {} },
         config: { networkUrl: 'https://openvibe.network', feed: { todayUrl: TODAY } },
     });
+    const strip = (list) => list.map((r) => r.source_id).sort();
+
     try {
-        await db.prepare("DELETE FROM feed_items WHERE source_service = 'today'").run();
-        for (const id of ['tev_UP', 'tev_AGE', 'tev_CANCEL', 'tev_FOLLOW', 'tev_DELETED', 'tev_PRIVATE', 'tev_ERR']) {
-            await seed(id, `Legacy ${id}`, id === 'tev_AGE' ? '2026-12-10T00:00:00.000Z' : new Date(NOW + 86400000).toISOString());
-        }
-        await src.todayEvents();
-        const left = await ids();
-        assert.deepStrictEqual(left.map((r) => r.source_id), ['tev_AGE', 'tev_ERR', 'tev_UP'],
-            'cancelled, followers-only, private, deleted and 404 cards leave; aging public and temporary-error cards stay');
-        assert.strictEqual(left.find((r) => r.source_id === 'tev_AGE').title, 'Legacy tev_AGE', 'aging public history keeps its card');
-        assert.strictEqual(left.find((r) => r.source_id === 'tev_UP').title, 'Coming up: Event tev_UP', 'upcoming public card is refreshed');
-        console.log('feed-today-reconcile: pre-rollout Today cards are reconciled without dropping public history');
+        // (1) Explicit matching results: removals, kept aging history, and retention on partial/generic/invalid reads.
+        await reset();
+        const ids = ['tev_UP', 'tev_AGE', 'tev_CANCEL', 'tev_FOLLOW', 'tev_DELETED', 'tev_PRIVATE', 'tev_ERR',
+            'tev_PARTIAL_EMPTY', 'tev_PARTIAL_FOLLOW', 'tev_206', 'tev_WRONG_ID', 'tev_GENERIC_404', 'tev_HTML_404',
+            'tev_BAD_JSON', 'tev_410', 'tev_BAD_STATUS'];
+        for (const id of ids) await seed(id, `Legacy ${id}`, id === 'tev_AGE' ? '2026-12-10T00:00:00.000Z' : new Date(NOW + 86400000).toISOString());
+        const answers = {
+            tev_UP: () => json(event('tev_UP')),
+            tev_AGE: () => json(event('tev_AGE', { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' })),
+            tev_CANCEL: () => json(event('tev_CANCEL', { status: 'cancelled' })),
+            tev_FOLLOW: () => json({ code: 'today.not_found', message: 'No such event.' }, 404),
+            tev_DELETED: () => json({ code: 'today.not_found' }, 404),
+            tev_PRIVATE: () => json(event('tev_PRIVATE', { visibility: 'followers' })),
+            tev_ERR: () => json({ code: 'today.unavailable' }, 503),
+            tev_PARTIAL_EMPTY: () => json({}),
+            tev_PARTIAL_FOLLOW: () => json({ id: 'tev_PARTIAL_FOLLOW', visibility: 'followers', status: 'scheduled' }),
+            tev_206: () => new Response(JSON.stringify(event('tev_206', { visibility: 'followers' })), { status: 206, headers: { 'content-type': 'application/json' } }),
+            tev_WRONG_ID: () => json(event('tev_OTHER')),
+            tev_GENERIC_404: () => json({ error: 'not found' }, 404),
+            tev_HTML_404: () => new Response('<html>not found</html>', { status: 404, headers: { 'content-type': 'text/html' } }),
+            tev_BAD_JSON: () => new Response('{not json', { status: 200, headers: { 'content-type': 'application/json' } }),
+            tev_410: () => json({ code: 'today.not_found' }, 410),
+            tev_BAD_STATUS: () => json(event('tev_BAD_STATUS', { status: 'mystery' })),
+        };
+        await makeSource(makeFetch({
+            upcoming: [event('tev_UP')],
+            byId: async (id) => (answers[id] ? answers[id]() : json({}, 404)),
+        })).todayEvents();
+        const removed = ['tev_CANCEL', 'tev_FOLLOW', 'tev_DELETED', 'tev_PRIVATE'];
+        const kept = ids.filter((id) => !removed.includes(id));
+        const after = await rows();
+        assert.deepStrictEqual(strip(after), kept.slice().sort(),
+            'explicit non-public/not_found removes; partial 200/206, generic 404/410, invalid and unavailable keep');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), removed.slice().sort(), 'removed pre-rollout cards are tombstoned');
+        assert.strictEqual(after.find((r) => r.source_id === 'tev_UP').title, 'Coming up: Event tev_UP', 'upcoming public card is refreshed');
+        assert.strictEqual(after.find((r) => r.source_id === 'tev_AGE').title, 'Legacy tev_AGE', 'still-public aging history keeps its card');
+        assert.strictEqual(await cursor(), '', 'a full fast cycle clears the cursor');
+
+        // (2) Tombstone restoration at the original position, outside the upcoming page, in either reader order.
+        await reset();
+        await seed('tev_RESTORE_OLD', 'Legacy old', new Date(NOW + 86400000).toISOString(), '2026-12-05T00:00:00.000Z');
+        await seed('tev_RESTORE_MID', 'Legacy mid', new Date(NOW + 86400000).toISOString(), '2026-12-07T00:00:00.000Z');
+        await seed('tev_KEEP_NEW', 'Legacy new', new Date(NOW + 86400000).toISOString(), '2026-12-10T00:00:00.000Z');
+        const beforeRestore = {
+            tev_RESTORE_OLD: () => json(event('tev_RESTORE_OLD', { visibility: 'followers', created_at: '2026-12-05T00:00:00.000Z' })),
+            tev_RESTORE_MID: () => json({ code: 'today.not_found' }, 404),
+            tev_KEEP_NEW: () => json(event('tev_KEEP_NEW', { status: 'done', starts_at: '2026-12-09T00:00:00.000Z', created_at: '2026-12-10T00:00:00.000Z' })),
+        };
+        await makeSource(makeFetch({ byId: async (id) => beforeRestore[id]() })).todayEvents();
+        assert.deepStrictEqual(strip(await rows()), ['tev_KEEP_NEW'], 'the two non-public pre-rollout cards are removed');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_RESTORE_MID', 'tev_RESTORE_OLD']);
+        const afterRestore = {
+            tev_RESTORE_OLD: () => json(event('tev_RESTORE_OLD', { title: 'Restored old', created_at: '2026-12-20T00:00:00.000Z' })),
+            tev_RESTORE_MID: () => json(event('tev_RESTORE_MID', { title: 'Restored mid', status: 'done', starts_at: '2026-12-08T00:00:00.000Z', created_at: '2026-12-20T00:00:00.000Z' })),
+            tev_KEEP_NEW: () => json(event('tev_KEEP_NEW', { status: 'done', starts_at: '2026-12-09T00:00:00.000Z', created_at: '2026-12-10T00:00:00.000Z' })),
+        };
+        const created = await makeSource(makeFetch({ byId: async (id) => afterRestore[id]() })).todayEvents();
+        assert.strictEqual(created, 2, 'both tombstoned public cards are restored as new cards');
+        const restored = await rows();
+        assert.deepStrictEqual(restored.map((r) => r.source_id), ['tev_KEEP_NEW', 'tev_RESTORE_MID', 'tev_RESTORE_OLD'],
+            'restored cards return outside the upcoming page at their original positions');
+        assert.strictEqual(new Date(restored.find((r) => r.source_id === 'tev_RESTORE_OLD').occurred_at).toISOString(), '2026-12-05T00:00:00.000Z',
+            'restored old card keeps its original occurrence time despite a newer event.created_at');
+        assert.strictEqual(new Date(restored.find((r) => r.source_id === 'tev_RESTORE_MID').occurred_at).toISOString(), '2026-12-07T00:00:00.000Z',
+            'restored mid card keeps its original occurrence time');
+        assert.strictEqual(restored.find((r) => r.source_id === 'tev_RESTORE_OLD').title, 'Coming up: Restored old');
+        assert.deepStrictEqual(await tombstones(), [], 'restored tombstones are deleted');
+
+        // Legacy restored first, then Today's feed restoration arrives: position is unchanged and no duplicate row.
+        await store.upsertItem(db, {
+            source_service: 'today', source_type: 'event', source_id: 'tev_RESTORE_OLD', kind: 'event',
+            title: 'Coming up: Restored old from feed', text: 'Starts 2026-12-22 12:00 UTC', url: `${TODAY}/e/tev_RESTORE_OLD`,
+            site: 'today', site_name: 'Today', origin: 'system', occurred_at: '2026-12-05T00:00:00.000Z',
+            starts_at: new Date(NOW + 86400000).toISOString(),
+        });
+        assert.strictEqual((await rows()).filter((r) => r.source_id === 'tev_RESTORE_OLD').length, 1, 'feed restoration updates the same card');
+
+        // Today's feed restoration arrives first (simulated upsert), then legacy reconciliation cleans the tombstone.
+        await reset();
+        await seed('tev_SITE_FIRST', 'Legacy site first', new Date(NOW + 86400000).toISOString(), '2026-12-06T00:00:00.000Z');
+        await makeSource(makeFetch({ byId: async () => json(event('tev_SITE_FIRST', { visibility: 'followers' })) })).todayEvents();
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_SITE_FIRST']);
+        await store.upsertItem(db, {
+            source_service: 'today', source_type: 'event', source_id: 'tev_SITE_FIRST', kind: 'event',
+            title: 'Coming up: Site first', text: 'Starts 2026-12-22 12:00 UTC', url: `${TODAY}/e/tev_SITE_FIRST`,
+            site: 'today', site_name: 'Today', origin: 'system', occurred_at: '2026-12-06T00:00:00.000Z',
+            starts_at: new Date(NOW + 86400000).toISOString(),
+        });
+        await makeSource(makeFetch({ byId: async (id) => json(event(id, { title: 'Site first public' })) })).todayEvents();
+        const siteRows = await rows();
+        assert.strictEqual(siteRows.length, 1, 'site-feeds restoration and legacy reconciliation keep one card');
+        assert.strictEqual(new Date(siteRows[0].occurred_at).toISOString(), '2026-12-06T00:00:00.000Z', 'original position is preserved');
+        assert.deepStrictEqual(await tombstones(), [], 'an existing card clears its tombstone without another restore');
+
+        // (3a) More than 100 legacy cards are all checked in one fast poll (cursor walks past the old fixed first 100).
+        await reset();
+        const bulk = [];
+        for (let i = 0; i < 130; i++) bulk.push(`tev_BULK_${String(i).padStart(3, '0')}`);
+        const bulkStarts = new Date(NOW + 86400000).toISOString();
+        const bulkValues = bulk.map((id, i) => `('today', 'event', '${id}', 'event', 'Legacy bulk ${i}', 'Legacy text', '${TODAY}/e/${id}', 'today', 'Today', 'system', 'public', '2026-12-01T00:00:00.000Z', '${bulkStarts}')`).join(', ');
+        await db.prepare(`INSERT INTO feed_items
+            (source_service, source_type, source_id, kind, title, text, url, site, site_name, origin, visibility, occurred_at, starts_at)
+            VALUES ${bulkValues}`).run();
+        const bulkCalls = [];
+        const bulkAnswers = (id) => (id === 'tev_BULK_120'
+            ? json(event(id, { status: 'cancelled' }))
+            : json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' })));
+        await makeSource(makeFetch({ byId: async (id) => bulkAnswers(id), calls: bulkCalls })).todayEvents();
+        assert.strictEqual(new Set(bulkCalls).size, 130, 'every legacy card beyond 100 is checked');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_BULK_120'], 'the later card beyond the old 100-card window is removed');
+        assert.strictEqual((await rows()).length, 129, 'all other legacy cards remain as public history');
+
+        // (3b) A hanging endpoint only consumes a bounded budget; the cursor resumes with the next cards on the next poll.
+        await reset();
+        const slowIds = ['tev_SLOW_0', 'tev_SLOW_1', 'tev_SLOW_2', 'tev_SLOW_3'];
+        for (const id of slowIds) await seed(id, `Legacy ${id}`, new Date(NOW + 86400000).toISOString());
+        let hang = true;
+        const slowCalls = [];
+        const slowFetch = async (url, opts = {}) => {
+            const u = new URL(String(url));
+            if (u.pathname === '/api/v1/events') return json({ events: [] });
+            const match = /^\/api\/v1\/events\/(.+)$/.exec(u.pathname);
+            const id = decodeURIComponent(match[1]);
+            slowCalls.push(id);
+            if (hang) {
+                return await new Promise((_resolve, reject) => {
+                    if (opts.signal && opts.signal.aborted) return reject(new Error('aborted'));
+                    if (opts.signal) opts.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+                });
+            }
+            return json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' }));
+        };
+        const slowSource = makeSource(slowFetch);
+        const started = Date.now();
+        await slowSource.todayEvents();
+        const elapsed = Date.now() - started;
+        assert.ok(elapsed < 5000, `poll stays within its bounded time budget (${elapsed}ms)`);
+        assert.ok(slowCalls.length >= 1 && slowCalls.length < slowIds.length, 'a hanging endpoint stops after a bounded number of cards');
+        assert.strictEqual(await cursor(), slowCalls[slowCalls.length - 1], 'the cursor saves the last attempted card');
+        assert.deepStrictEqual(strip(await rows()), slowIds.slice().sort(), 'timeouts retain all cards');
+        hang = false;
+        slowCalls.length = 0;
+        await slowSource.todayEvents();
+        assert.strictEqual(slowCalls[0], 'tev_SLOW_2', 'the next poll starts after the saved cursor instead of retrying the same first card');
+        assert.deepStrictEqual(slowCalls.slice().sort(), ['tev_SLOW_0', 'tev_SLOW_1', 'tev_SLOW_2', 'tev_SLOW_3'], 'the next poll walks the remaining and wrapped cards');
+        assert.strictEqual(await cursor(), '', 'finishing the full cycle resets the cursor');
+
+        console.log('feed-today-reconcile: explicit Today results, cursor/budget advancement, tombstones and original-position restoration');
         process.exit(0);
     } catch (err) {
         console.error(err);

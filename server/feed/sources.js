@@ -33,6 +33,10 @@ const PICTURE_READS = 100;  // and up to 100 offers read one by one a run, four 
 const DAY = 24 * 60 * MINUTE;
 const QUEST_RECENT_MS = 14 * DAY;
 const QUEST_CHECK_MS = 24 * 60 * MINUTE;
+const TODAY_RECONCILE_KEY = 'today-reconcile';
+const TODAY_RECONCILE_BUDGET_MS = 3000;
+const TODAY_RECONCILE_READ_MS = 1500;
+const TODAY_STATUSES = new Set(['scheduled', 'live', 'done', 'cancelled']);
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
 const https = (u) => {
@@ -139,6 +143,81 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     }
 
     // ── Today ─────────────────────────────────────────────────
+    const todayCardPayload = (e, occurredAt = null, fallbackAt = now()) => {
+        if (!e || typeof e !== 'object') return null;
+        if (typeof e.id !== 'string' || !e.id || typeof e.title !== 'string' || !e.title.trim()) return null;
+        if (e.visibility !== 'public' || e.status === 'cancelled') return null;
+        const starts = Date.parse(String(e.starts_at || ''));
+        if (!Number.isFinite(starts)) return null;
+        const owner = subject(e.owner_subject);
+        const whenLabel = `Starts ${new Date(starts).toISOString().replace('T', ' ').slice(0, 16)} UTC`;
+        return {
+            source_service: 'today', source_type: 'event', source_id: e.id, kind: 'event',
+            title: `Coming up: ${clean(e.title, 140)}`, url: `${pub('today', 'https://openvibe.today')}/e/${encodeURIComponent(e.id)}`,
+            site: 'today', site_name: 'Today', actor_subject: owner, origin: owner ? 'user' : 'system',
+            text: [whenLabel, clean(e.description, 220)].filter(Boolean).join(' · '), starts_at: e.starts_at,
+            occurred_at: sqlFrom(occurredAt) || sqlFrom(e.created_at) || new Date(fallbackAt).toISOString(),
+            counts: Number.isSafeInteger(Number(e.attending)) && Number(e.attending) > 0 ? { people: Number(e.attending) } : {},
+        };
+    };
+
+    /** Move a removed Today card to the private Network tombstone so a later public event can restore it in place. */
+    async function tombstoneTodayCard(id) {
+        const row = await db.prepare("SELECT * FROM feed_items WHERE source_service = 'today' AND source_type = 'event' AND source_id = ?").get(id);
+        if (!row) return;
+        await db.prepare(`INSERT INTO feed_today_tombstones (source_id, card, removed_at) VALUES (?, ?, now())
+            ON CONFLICT (source_id) DO UPDATE SET card = excluded.card, removed_at = now()`).run(id, JSON.stringify(row));
+        await store.removeItem(db, 'today', 'event', id);
+    }
+
+    async function readTodayCursor() {
+        const row = await db.prepare('SELECT value FROM feed_state WHERE key = ?').get(TODAY_RECONCILE_KEY);
+        return row && row.value && typeof row.value.cursor === 'string' ? row.value.cursor : '';
+    }
+    async function writeTodayCursor(cursor) {
+        await db.prepare(`INSERT INTO feed_state (key, value, updated_at) VALUES (?, ?, now())
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()`).run(TODAY_RECONCILE_KEY, JSON.stringify({ cursor, at: new Date(now()).toISOString() }));
+    }
+
+    /** One explicit Today event read, bounded by the remaining poll budget; missing/invalid/partial reads retain cards. */
+    async function readTodayEvent(id, deadline) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { kind: 'unavailable' };
+        const ms = Math.min(TODAY_RECONCILE_READ_MS, remaining);
+        if (ms <= 0) return { kind: 'unavailable' };
+        const controller = new AbortController();
+        let timer = null;
+        const timedOut = new Promise((resolve) => {
+            timer = setTimeout(() => { try { controller.abort(); } catch { /* already aborted */ } resolve({ kind: 'unavailable' }); }, ms);
+        });
+        try {
+            const request = Promise.resolve().then(() => fetchImpl(`${urls.today}/api/v1/events/${encodeURIComponent(id)}`, {
+                headers: { accept: 'application/json' }, signal: controller.signal,
+            }));
+            request.catch(() => {});
+            const res = await Promise.race([request, timedOut]);
+            if (!res || res.kind === 'unavailable' || typeof res.status !== 'number') return { kind: 'unavailable' };
+            if (res.status === 404) {
+                const body = await res.json().catch(() => null);
+                return body && typeof body === 'object' && !Array.isArray(body) && body.code === 'today.not_found'
+                    ? { kind: 'gone' } : { kind: 'unavailable' };
+            }
+            if (res.status !== 200) return { kind: 'unavailable' };
+            const event = await res.json().catch(() => null);
+            if (!event || typeof event !== 'object' || Array.isArray(event) || Array.isArray(event.events)) return { kind: 'unavailable' };
+            if (typeof event.id !== 'string' || event.id !== id) return { kind: 'unavailable' };
+            if (typeof event.title !== 'string' || !event.title.trim() || !Number.isFinite(Date.parse(String(event.starts_at || '')))) return { kind: 'unavailable' };
+            if (typeof event.visibility !== 'string' || (event.visibility !== 'public' && event.visibility !== 'followers')) return { kind: 'unavailable' };
+            if (typeof event.status !== 'string' || !TODAY_STATUSES.has(event.status)) return { kind: 'unavailable' };
+            if (event.visibility !== 'public' || event.status === 'cancelled') return { kind: 'gone' };
+            return { kind: 'public', event };
+        } catch {
+            return { kind: 'unavailable' };
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
     async function todayEvents() {
         const at = now();
         const out = await getJson(`${urls.today}/api/v1/events?from=${encodeURIComponent(new Date(at).toISOString())}&to=${encodeURIComponent(new Date(at + 60 * DAY).toISOString())}&limit=100`);
@@ -149,47 +228,66 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             if (e.visibility !== 'public' || e.status === 'cancelled') continue;
             const starts = Date.parse(String(e.starts_at || ''));
             if (!Number.isFinite(starts) || starts <= at) continue;
-            const owner = subject(e.owner_subject);
-            const whenLabel = `Starts ${new Date(starts).toISOString().replace('T', ' ').slice(0, 16)} UTC`;
-            const r = await upsert({
-                source_service: 'today', source_type: 'event', source_id: e.id, kind: 'event',
-                title: `Coming up: ${clean(e.title, 140)}`, url: `${pub('today', 'https://openvibe.today')}/e/${encodeURIComponent(e.id)}`,
-                site: 'today', site_name: 'Today', actor_subject: owner, origin: owner ? 'user' : 'system',
-                text: [whenLabel, clean(e.description, 220)].filter(Boolean).join(' · '), starts_at: e.starts_at,
-                occurred_at: sqlFrom(e.created_at) || new Date(at).toISOString(),
-                counts: Number.isSafeInteger(Number(e.attending)) && Number(e.attending) > 0 ? { people: Number(e.attending) } : {},
-            });
+            const payload = todayCardPayload(e, null, at);
+            if (!payload) continue;
+            const r = await upsert(payload);
             if (r.created) created++;
             seen.add(e.id);
         }
         // Reconcile pre-rollout Today cards: the old reader retained every card it once wrote, and Today's new
         // feed-withdrawal receipt starts empty, so cards whose event became followers-only, cancelled or deleted
-        // would otherwise stay public forever. Cards absent from the upcoming public page are checked against
-        // Today's public event endpoint: a definitive non-public/missing answer removes the card, a public aging
-        // event is kept as history, and a temporary read failure retains the card for the next poll.
+        // would otherwise stay public forever. Walk every card/tombstone across polls with a cursor and a bounded
+        // time budget: only an explicit matching Today result removes or restores a card; partial, generic, invalid
+        // or unavailable reads retain it. Removed cards keep a private tombstone so a public event appearing again
+        // outside the upcoming page can return at its original position, in either reader order.
         try {
-            const existing = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'today' AND source_type = 'event' ORDER BY id").all();
+            await db.prepare(`DELETE FROM feed_today_tombstones WHERE source_id IN
+                (SELECT source_id FROM feed_items WHERE source_service = 'today' AND source_type = 'event')`).run();
+            const tombRows = await db.prepare('SELECT source_id FROM feed_today_tombstones').all();
+            const tombstoneIds = new Set((Array.isArray(tombRows) ? tombRows : []).map((row) => String(row && row.source_id || '')));
+            const existing = await db.prepare(`SELECT source_id FROM feed_items WHERE source_service = 'today' AND source_type = 'event'
+                UNION
+                SELECT source_id FROM feed_today_tombstones
+                ORDER BY source_id`).all();
             const candidates = (Array.isArray(existing) ? existing : [])
                 .map((row) => String(row && row.source_id || ''))
-                .filter((id) => /^[A-Za-z0-9._:~-]{1,160}$/.test(id) && !seen.has(id))
-                .slice(0, 100);
-            for (const id of candidates) {
-                try {
-                    const res = await fetchImpl(`${urls.today}/api/v1/events/${encodeURIComponent(id)}`, {
-                        headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000),
-                    });
-                    if (res.status === 404 || res.status === 410) {
-                        await store.removeItem(db, 'today', 'event', id);
-                        continue;
-                    }
-                    if (!res.ok) continue;
-                    const event = await res.json().catch(() => null);
-                    if (!event || typeof event !== 'object' || Array.isArray(event) || Array.isArray(event.events)) continue;
-                    if (event.id != null && String(event.id) !== id) continue;
-                    if (event.visibility !== 'public' || event.status === 'cancelled') {
-                        await store.removeItem(db, 'today', 'event', id);
-                    }
-                } catch { /* retention on read failure; the next poll retries */ }
+                .filter((id) => /^[A-Za-z0-9._:~-]{1,160}$/.test(id) && !seen.has(id));
+            if (candidates.length) {
+                const saved = await readTodayCursor();
+                let start = saved ? candidates.findIndex((id) => id > saved) : 0;
+                if (start < 0) start = 0;
+                const deadline = Date.now() + TODAY_RECONCILE_BUDGET_MS;
+                let idx = start;
+                let examined = 0;
+                let last = saved;
+                let stopped = false;
+                while (examined < candidates.length) {
+                    if (Date.now() >= deadline) { stopped = true; break; }
+                    const id = candidates[idx];
+                    idx = (idx + 1) % candidates.length;
+                    examined++;
+                    last = id;
+                    try {
+                        const result = await readTodayEvent(id, deadline);
+                        if (result.kind === 'gone') {
+                            await tombstoneTodayCard(id);
+                        } else if (result.kind === 'public' && tombstoneIds.has(id)) {
+                            const card = await db.prepare("SELECT card FROM feed_today_tombstones WHERE source_id = ?").get(id);
+                            if (card) {
+                                let old = card.card;
+                                if (typeof old === 'string') { try { old = JSON.parse(old); } catch { old = null; } }
+                                const payload = todayCardPayload(result.event, old && old.occurred_at, at);
+                                if (payload) {
+                                    const r = await upsert(payload);
+                                    if (r.created) created++;
+                                    await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(id);
+                                    tombstoneIds.delete(id);
+                                }
+                            }
+                        }
+                    } catch { /* retention on read failure; the next poll retries */ }
+                }
+                await writeTodayCursor(stopped ? last : '');
             }
         } catch { /* reconciliation never breaks the Today refresh */ }
         return created;
