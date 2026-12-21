@@ -286,6 +286,21 @@ const envelope = (type, payload, over = {}) => ({
     }
     ({ d } = await get('/api/v1/feed/search?q=public'));
     assert.strictEqual(d.items[0].title, 'Public post');
+    // Search keeps a site's own feed to its scope (the review of Shared #936, 12-21), by the feed's rules.
+    {
+        const s1 = await get('/api/v1/feed/search?q=A&kinds=video&limit=20');
+        assert.deepStrictEqual(s1.d.items.map((x) => x.title), ['A video'], 'search with kinds: only that kind');
+        const s2 = await get('/api/v1/feed/search?q=A&sites=live&limit=20');
+        assert.deepStrictEqual(s2.d.items.map((x) => x.title), ['A clip'], 'search with sites: only that site');
+        const s3 = await get('/api/frame/feed/search?q=A&kinds=video,clip&sites=media-hub&limit=20');
+        assert.deepStrictEqual(s3.d.items.map((x) => x.title), ['A video'], 'through the Frame: both filters');
+        const wide = await get('/api/v1/feed/search?q=A&limit=20');
+        assert.ok(wide.d.items.length >= 2, 'without a scope, search is as wide as before');
+        for (const q of ['kinds=nonsense', 'sites=Not.A.Site', 'kinds=video&sites=Not.A.Site', 'kinds=', 'sites=%20']) {
+            const r4 = await get(`/api/v1/feed/search?q=A&${q}&limit=20`);
+            assert.deepStrictEqual(r4.d.items, [], `search ${q}: nothing, not the wider search`);
+        }
+    }
     // A Deals poll (11-12: the menu showed "112 new deals" three times, one per page): the burst is one card counted
     // whole, and the next page goes past it to the burst before.
     {

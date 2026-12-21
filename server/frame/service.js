@@ -830,6 +830,8 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // The feed's filters pass through: a site (a service id), words (q, at most 80 characters, one line) and the
     // signed-in person's follows (following=1 only with their Bearer token: Community answers 401 without one).
     const qSite = (v) => (/^[a-z0-9][a-z0-9:-]{0,39}$/.test(String(v || '')) ? String(v) : '');
+    // a site's scope (kinds=live,video or sites=deals) passed on as words the feed checks itself (12-21)
+    const qList = (v) => String(v == null ? '' : v).replace(/[^a-z0-9:,-]+/g, '').slice(0, 400);
     const qWords = (v) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
     // POST /api/frame/attachments and POST /api/frame/posts — the Feed's composer with pictures (the owner, 11-09: "you
     // can make posts and put images"): a picture goes to Community's status space (multipart `file`, one image, at most
@@ -960,12 +962,12 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // Frame built without it (a unit test), never in the server.
     router.get('/feed', (req, res, next) => (feed ? feed.handleFeed(req, res, next) : relay(req, res, '/api/v1/feed', {
         kind: FEED_KINDS.includes(String(req.query.kind || '')) ? String(req.query.kind) : '',
-        site: qSite(req.query.site), q: qWords(req.query.q),
+        site: qSite(req.query.site), q: qWords(req.query.q), kinds: qList(req.query.kinds), sites: qList(req.query.sites),
         following: /^(1|true)$/.test(String(req.query.following || '')) ? '1' : '',
         cursor: qCursor(req.query.cursor), limit: qLimit(req.query.limit, 40),
     })));
     router.get('/feed/search', (req, res, next) => (feed ? feed.handleSearch(req, res, next) : relay(req, res, '/api/v1/feed/search', {
-        q: qWords(req.query.q),
+        q: qWords(req.query.q), kinds: qList(req.query.kinds), sites: qList(req.query.sites),
     })));
     router.get('/feed/examples', (req, res, next) => (feed ? feed.handleExamples(req, res, next) : relay(req, res, '/api/v1/feed/examples', {})));
     // Each site's live line for the card heads (plan §AB.46), from the same feed.
