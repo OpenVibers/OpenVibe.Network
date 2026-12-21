@@ -172,12 +172,14 @@ const DEFAULT_GRANTS = [
     // VIS-6: Live's auto-clip text guard reports a category-3 AI text to Vision.
     ['live', 'vision.image.review', 'openvibe.vision', []],
     // Live #1650 / Vision #377 (12-20): Live's unwired on-screen OCR reader (server/ai/viewers/ocr-ephemeral.js) asks
-    // Network for a service token with audience openvibe.vision and scope vision.text.read, and Vision's TLS
-    // ephemeral OCR receiver checks svc:live plus this narrow capability. Vision companion route-scoped enforcement
-    // refuses svc:live on ordinary POST /api/v1/ocr and MCP vision.read_text (403 / tool error) before image load,
-    // OCR, AI, store or event, so this grant only authorizes the private non-retaining socket. It is distinct from
-    // vision.image.review: never substitute that grant or a wildcard, and the reader stays off until the deployment
-    // carries both services.
+    // Network for a service token with audience openvibe.vision and explicit scope vision.text.read, and Vision's TLS
+    // ephemeral OCR receiver checks svc:live plus this narrow capability. The grant is explicit-scope-only
+    // (EXPLICIT_SCOPE_ONLY_GRANTS below), so a token requested without a scope keeps minting only
+    // vision.image.review and never this private OCR capability. Vision #378 blocks svc:live on ordinary
+    // POST /api/v1/ocr and MCP vision.read_text (403 / tool error before image load, OCR, AI, store or event) and
+    // limits this grant to the non-retaining socket; Vision #378 must deploy BEFORE Network grants socket access.
+    // It is distinct from vision.image.review: never substitute that grant or a wildcard, and the reader stays off
+    // until both services deploy.
     ['live', 'vision.text.read', 'openvibe.vision', []],
     // media-hub: a record-only stream records into OpenVibe.Video's tenant as its owner's private video (plan 2026-10-22 §3 D1).
     ['openre', 'media.object.upload', 'openvibe.media', ['live', 'media-hub']],
@@ -1130,6 +1132,22 @@ const DEFAULT_GRANTS = [
     ['actor', 'mail.agent.answering', 'openvibe.mail', []],
 ];
 
+// Grants obtainable only when the token request explicitly names the capability in `scope`. Omitting `scope` mints
+// the audience's ordinary default grants and never these; naming one in `scope` mints it when its row is active and
+// unexpired. Rows stay in DEFAULT_GRANTS and principal_grants so the schema, admin audit trail and grantsFor stay
+// unchanged; only token selection filters them out of unscoped defaults (service tokens in issueToken and
+// service-hosted agent tokens in server/developer/agent-tokens.js). Live's private OCR socket capability (Live #1650 /
+// Vision #377) is explicit-scope-only: Vision #378 blocks svc:live on ordinary REST/MCP OCR and limits the grant to
+// the non-retaining socket, and it must deploy BEFORE Network grants socket access.
+const EXPLICIT_SCOPE_ONLY_GRANTS = [
+    ['live', 'vision.text.read', 'openvibe.vision'],
+];
+const explicitScopeKey = (clientId, audience, capability) => `${clientId}|${audience}|${capability}`;
+const EXPLICIT_SCOPE_ONLY = new Set(EXPLICIT_SCOPE_ONLY_GRANTS.map(([client, capability, audience]) => explicitScopeKey(client, audience, capability)));
+function isExplicitScopeOnly(clientId, audience, capability) {
+    return EXPLICIT_SCOPE_ONLY.has(explicitScopeKey(clientId, audience, capability));
+}
+
 // What a node principal (a person's own machine, paired with its credential) may do for its owner outside Network's
 // own audience. The Agent Streams plan (S1, contracts 0.298.0): the desk publishes the person's agent stream on
 // OpenVibe.Live, so the machine's token carries live.agent_stream.publish for the audience openvibe.live and names
@@ -1281,7 +1299,8 @@ function sameSecret(a, b) {
 
 /**
  * grant_type=client_credentials. Returns { status, body } (OAuth error shapes on failure).
- * `scope` (space-separated capability ids) narrows the token; omitted = every grant for the audience.
+ * `scope` (space-separated capability ids) narrows the token; omitted = every ordinary grant for the audience
+ * (explicit-scope-only grants such as Live's vision.text.read must be named in `scope`).
  *
  * A run token (Codes C3): with `on_behalf_of` (a usr_ subject) the token names the person it acts for, and may live
  * up to two hours (`ttl`, at most MAX_RUN_TOKEN_TTL_S). Only a service that holds the consent grant for that audience
@@ -1305,7 +1324,9 @@ async function issueToken(db, { clientId, clientSecret, audience, scope, private
     if (!aud) return { status: 400, body: { error: 'invalid_request', error_description: 'audience is required' } };
     const grants = await grantsFor(db, client.client_id, aud);
     const wanted = scope ? String(scope).split(/\s+/).filter(Boolean) : null;
-    let chosen = wanted ? grants.filter(g => wanted.includes(g.capability)) : grants;
+    let chosen = wanted
+        ? grants.filter(g => wanted.includes(g.capability))
+        : grants.filter(g => !isExplicitScopeOnly(client.client_id, aud, g.capability));
     if (wanted && wanted.some(w => !chosen.find(g => g.capability === w))) {
         return { status: 400, body: { error: 'invalid_scope', error_description: `not granted: ${wanted.filter(w => !chosen.find(g => g.capability === w)).join(' ')}` } };
     }
@@ -1470,4 +1491,4 @@ function guardAny(caps, opts) {
     };
 }
 
-module.exports = { ensureSchema, issueToken, guard, guardAny, grantsFor, recordDecision, DEFAULT_GRANTS, NODE_GRANTS, REVOKED_GRANTS, RESTORED_GRANTS, TOKEN_TTL_S, SELF_AUDIENCE };
+module.exports = { ensureSchema, issueToken, guard, guardAny, grantsFor, recordDecision, DEFAULT_GRANTS, EXPLICIT_SCOPE_ONLY_GRANTS, isExplicitScopeOnly, NODE_GRANTS, REVOKED_GRANTS, RESTORED_GRANTS, TOKEN_TTL_S, SELF_AUDIENCE };

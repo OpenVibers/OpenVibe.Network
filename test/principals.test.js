@@ -148,18 +148,22 @@ const server = http.createServer(app);
     assert.strictEqual(t.status, 400, 'Vision has no public records, so no Search grant');
     // VIS-6: the unsafe-image review. Media, Community and Live ask Vision; Vision alone can open Media's
     // 60-second operator evidence view and apply the operator's overruling category. Since Live #1650 / Vision #377
-    // Live also holds the narrow vision.text.read scope for its unwired ephemeral OCR reader; its existing
-    // vision.image.review grant stays unchanged, and no other ordinary caller gains the OCR scope.
-    for (const [client, secret, expectedScope] of [
-        ['media', 'media-secret', 'vision.image.review'],
-        ['community', 'community-secret', 'vision.image.review'],
-        ['live', 'live-secret', 'vision.image.review vision.text.read'],
+    // Live also holds the narrow vision.text.read scope for its unwired ephemeral OCR reader, explicit-scope-only:
+    // its existing vision.image.review default stays unchanged, and no unscoped token or other ordinary caller gains
+    // the OCR scope.
+    for (const [client, secret] of [
+        ['media', 'media-secret'],
+        ['community', 'community-secret'],
+        ['live', 'live-secret'],
     ]) {
         await db.prepare('UPDATE oauth_clients SET client_secret = ? WHERE client_id = ?').run(secret, client);
         t = await token({ client_id: client, client_secret: secret, audience: 'openvibe.vision' });
         assert.strictEqual(t.status, 200, `${client}: ${JSON.stringify(t.body)}`);
-        assert.strictEqual(t.body.scope, expectedScope, `${client} ${client === 'live' ? 'sorts an image and reads text' : 'sorts an image'} through Vision`);
+        assert.strictEqual(t.body.scope, 'vision.image.review', `${client} sorts an image through Vision without an unscoped OCR grant`);
     }
+    t = await token({ client_id: 'live', client_secret: 'live-secret', audience: 'openvibe.vision', scope: 'vision.text.read' });
+    assert.strictEqual(t.status, 200, JSON.stringify(t.body));
+    assert.strictEqual(t.body.scope, 'vision.text.read', 'Live mints vision.text.read only when it asks for it');
     t = await token({ client_id: 'vision', client_secret: 'vision-secret', audience: 'openvibe.media' });
     assert.strictEqual(t.status, 200, JSON.stringify(t.body));
     assert.deepStrictEqual(t.body.scope.split(' ').sort(), ['media.object.review.decide', 'media.object.review.view'], 'Vision opens and decides Media evidence views');

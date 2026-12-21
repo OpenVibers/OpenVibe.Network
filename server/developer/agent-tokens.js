@@ -19,7 +19,9 @@
  *   400 invalid_request       no audience
  *   400 invalid_target        a sandbox agent asking for an audience that does not accept sandbox tokens
  *   400 invalid_scope         a scope the agent does not hold now (no grant, revoked or expired, outside the host's
- *                             ceiling, budget 0), or nothing at all for the audience
+ *                             ceiling, budget 0), or nothing at all for the audience. An omitted scope mints the
+ *                             held auto/confirm grants except those its service host holds explicit-scope-only
+ *                             (e.g. Live's vision.text.read), which must be named in `scope`.
  * Every issuance and refusal writes a dev_audit row (agent.token_issued / agent.token_refused: audience, cap,
  * cap_confirm, jti, expiry, or the error and the internal reason); never a secret or the token.
  */
@@ -56,7 +58,13 @@ async function mint(db, { agentId, host, audience, scope, privateKey, issuer, se
     const wanted = scope ? String(scope).split(/\s+/).filter(Boolean) : null;
     const missing = wanted ? wanted.filter((w) => !held.has(w)) : [];
     if (missing.length) return await refuse('invalid_scope', `not delegated: ${missing.join(' ')}`, 'scope not held', { missing });
-    const chosen = wanted ? [...new Set(wanted)].sort() : [...held.keys()].sort();
+    // Grants their service host may use only when a token names them in `scope` (principals.js) stay out of the
+    // unscoped default token; naming one explicitly still mints it when the agent holds it.
+    const { isExplicitScopeOnly } = require('../identity/principals');
+    const explicitOnly = (cap) => agent.host_kind === 'service' && isExplicitScopeOnly(agent.host_service, aud, cap);
+    const chosen = wanted
+        ? [...new Set(wanted)].sort()
+        : [...held.keys()].sort().filter((cap) => !explicitOnly(cap));
     if (!chosen.length) return await refuse('invalid_scope', `no delegated grants for audience ${aud}`, 'nothing held');
     const cap = chosen.filter((c) => held.get(c) === 'auto');
     const capConfirm = chosen.filter((c) => held.get(c) === 'confirm');
