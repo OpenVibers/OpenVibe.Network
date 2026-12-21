@@ -86,8 +86,15 @@ function parseDocLinks(markdown, site) {
     const out = [];
     const seenPath = new Set();
     const lines = markdown.split(/\r?\n/);
+    let fence = null;   // an open ``` or ~~~ fence: examples inside it are not real links
     for (let i = 0; i < lines.length && i < DOCS_LINES_MAX && out.length < DOCS_PER_SITE; i++) {
         const line = lines[i];
+        const fenceMark = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+        if (fence) {
+            if (fenceMark && fenceMark[1][0] === fence.char && fenceMark[1].length >= fence.len && !fenceMark[2].trim()) fence = null;
+            continue;
+        }
+        if (fenceMark) { fence = { char: fenceMark[1][0], len: fenceMark[1].length }; continue; }
         if (line.length > 2000) continue;
         const m = /^\s*[-*]\s+\[([^\]]{1,120})\]\(([^)\s]+)\)(?:\s*[:—–-]\s*(.*))?\s*$/.exec(line);
         if (!m) continue;
@@ -95,28 +102,36 @@ function parseDocLinks(markdown, site) {
         try { u = new URL(m[2], `https://${host}/`); } catch { continue; }
         if (u.protocol !== 'https:' || u.username || u.password || u.hostname.toLowerCase() !== host) continue;
         if (!/\.md$/i.test(u.pathname)) continue;
-        let path = u.pathname.replace(/\.md$/i, '').replace(/\/index$/i, '') || '/';
-        if (path === '/index') path = '/';
+        // Keep the literal path case and do not collapse a served /index page into its parent: docs paths are
+        // case-sensitive and a site may serve both /docs.md and /docs/index.md as distinct pages.
+        const path = u.pathname.replace(/\.md$/i, '') || '/';
         if (!/^\/(?:docs|documentation|developers)(?:\/|$)/i.test(path)) continue;
         if (!/^[a-z0-9/_-]+$/i.test(path) || /\.\./.test(path)) continue;
-        const pathKey = path.toLowerCase();
-        if (seenPath.has(pathKey)) continue;
+        if (seenPath.has(path)) continue;
         const label = clip(String(m[1]).replace(/[`*_]/g, '').replace(/\s+/g, ' '), 80).replace(/\s*\((?:developer )?docs?\)$/i, '').trim();
         if (label.length < 3 || /[<>]/.test(label)) continue;
         // A site's own slug list ("whip") and generic titles ("The API", "For developers") are not readable terms;
         // a titled entry for the same page wins.
         if (!/\s/.test(label) || /^[a-z0-9][a-z0-9-]*$/.test(label) || GENERIC_DOC_LABEL.test(label)) continue;
         const slug = path.replace(/^\/+/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'index';
-        // Distinct paths need distinct ids even when their readable slugs collide (nested vs hyphenated, or a long
-        // shared prefix): a short hash of the canonical lower-case path keeps the id injective. Genuine
-        // /index.md aliases normalize to the same path (and pathKey) and still share one id.
-        const pathHash = crypto.createHash('sha256').update(pathKey).digest('hex').slice(0, 10);
+        // Distinct paths need distinct ids even when their readable slugs collide (nested vs hyphenated, a long
+        // shared prefix, or case-distinct paths): a short hash of the exact case-sensitive path keeps the id
+        // injective. Only the same path (ignoring its #fragment) is a genuine alias and deduped.
+        const pathHash = crypto.createHash('sha256').update(path).digest('hex').slice(0, 10);
         const hash = /^#[A-Za-z0-9_-]+$/.test(u.hash || '') ? u.hash : '';
         const summary = plain(m[3], 160) || `Documentation on ${host}`;
-        seenPath.add(pathKey);
+        seenPath.add(path);
         out.push({ id: `docs:${siteId}:${slug}-${pathHash}`, label, aliases: [], url: `https://${host}${path}${hash}`, summary, site: siteId, kind: 'page' });
     }
     return out;
+}
+
+/** A 200 HTML maintenance page is not a valid docs listing: reject it so the site's last good terms stay. */
+function validDocsListing(text) {
+    const s = String(text == null ? '' : text).replace(/^\uFEFF/, '');
+    if (s.includes('\u0000')) return false;
+    if (/^\s*<(?:!doctype\s+html\b|html\b|head\b|body\b|title\b|meta\b|h[1-6]\b|p\b|div\b|main\b|section\b|center\b|script\b|style\b)/i.test(s)) return false;
+    return !/(?:<!doctype\s+html\b|<html[\s>]|<\/html>|<head[\s>]|<\/head>|<body[\s>]|<\/body>)/i.test(s.slice(0, 4096));
 }
 
 /** One guarded https GET (fixed open-site hosts, safe lookup, no redirects, bounded bytes and time). */
@@ -136,6 +151,8 @@ function guardedGet(rawUrl, { timeoutMs = DOCS_TIMEOUT_MS, maxBytes = DOCS_BYTES
         const req = request(u, { method: 'GET', headers: { accept: 'text/plain', 'user-agent': 'OpenVibe-Terms/1.0' }, lookup, agent: false }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400) { res.destroy(); return done(new Error('redirect refused')); }
             if (res.statusCode !== 200) { res.resume(); return done(new Error(`status ${res.statusCode}`)); }
+            const type = String((res.headers && res.headers['content-type']) || '');
+            if (/^\s*text\/html\b/i.test(type)) { res.destroy(); return done(new Error('HTML response')); }
             const chunks = [];
             let size = 0;
             res.on('data', (chunk) => {
@@ -183,10 +200,17 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
     const read = fetchImpl ? async (url) => {
         const res = await fetchImpl(url, { headers: { accept: 'text/plain' }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
         if (!res || res.status !== 200) throw new Error(`status ${res && res.status}`);
-        const text = await res.text();
-        if (Buffer.byteLength(String(text), 'utf8') > maxBytes) throw new Error('response too large');
-        return String(text);
-    } : (url) => guardedGet(url, { timeoutMs, maxBytes });
+        const type = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('content-type') || '') : '';
+        if (/^\s*text\/html\b/i.test(type)) throw new Error('HTML response');
+        const text = String(await res.text());
+        if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error('response too large');
+        if (!validDocsListing(text)) throw new Error('invalid docs listing');
+        return text;
+    } : async (url) => {
+        const text = await guardedGet(url, { timeoutMs, maxBytes });
+        if (!validDocsListing(text)) throw new Error('invalid docs listing');
+        return text;
+    };
     async function refresh() {
         if (!enabled) return snapshot;
         if (inflight) return inflight;

@@ -56,7 +56,7 @@ const liveLlms = [
 ].join('\n');
 const docId = (site, path) => {
     const slug = path.replace(/^\/+/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'index';
-    const hash = crypto.createHash('sha256').update(path.toLowerCase()).digest('hex').slice(0, 10);
+    const hash = crypto.createHash('sha256').update(path).digest('hex').slice(0, 10);
     return `docs:${site}:${slug}-${hash}`;
 };
 
@@ -103,27 +103,66 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         kind: 'page',
     });
 
-    // Distinct paths stay distinct IDs: nested vs hyphenated, long shared prefixes; genuine /index.md aliases share one.
+    // Distinct paths stay distinct IDs: nested vs hyphenated, long shared prefixes, case-distinct paths and a
+    // literal /index page. Only the same path (ignoring #fragment) is a genuine alias and deduped.
     const distinctLlms = [
         '- [Nested page](https://openvibe.live/docs/a/b.md): nested',
         '- [Hyphenated page](https://openvibe.live/docs/a-b.md): hyphenated',
         `- [Long prefix one](https://openvibe.live/docs/${'x'.repeat(90)}-one.md): long one`,
         `- [Long prefix two](https://openvibe.live/docs/${'x'.repeat(90)}-two.md): long two`,
-        '- [Index alias titled](https://openvibe.live/developers/index.md): index alias',
-        '- [Index alias direct](https://openvibe.live/developers.md): same page alias',
+        '- [Upper case page](https://openvibe.live/docs/Guide.md): upper',
+        '- [Lower case page](https://openvibe.live/docs/guide.md): lower',
+        '- [Literal index page](https://openvibe.live/docs/index.md): literal index',
+        '- [Docs root page](https://openvibe.live/docs.md): docs root',
+        '- [Fragment first](https://openvibe.live/docs/alias.md#one): first fragment',
+        '- [Fragment second](https://openvibe.live/docs/alias.md#two): same page alias',
     ].join('\n');
     const distinctTerms = S.parseDocLinks(distinctLlms, { id: 'live', host: 'openvibe.live' });
-    assert.strictEqual(distinctTerms.length, 5, 'five unique paths parsed (the /index.md alias deduped)');
+    assert.strictEqual(distinctTerms.length, 9, 'nine distinct pages parsed (the same-path fragment alias deduped)');
     const ids = distinctTerms.map((t) => t.id);
-    assert.strictEqual(new Set(ids).size, 5, 'nested and hyphenated and long-prefix paths stay distinct; /index.md aliases share one id');
+    assert.strictEqual(new Set(ids).size, 9, 'all distinct paths keep distinct ids');
     assert.strictEqual(distinctTerms.find((t) => t.label === 'Nested page').id, docId('live', '/docs/a/b'));
     assert.strictEqual(distinctTerms.find((t) => t.label === 'Hyphenated page').id, docId('live', '/docs/a-b'));
     assert.notStrictEqual(distinctTerms.find((t) => t.label === 'Nested page').id, distinctTerms.find((t) => t.label === 'Hyphenated page').id);
     const longIds = distinctTerms.filter((t) => /^Long prefix/.test(t.label)).map((t) => t.id);
     assert.strictEqual(longIds.length, 2);
     assert.notStrictEqual(longIds[0], longIds[1], 'long shared prefixes keep both pages');
-    assert.strictEqual(distinctTerms.find((t) => t.label === 'Index alias titled').id, docId('live', '/developers'));
-    assert.ok(!distinctTerms.some((t) => t.label === 'Index alias direct'), 'the /index.md alias does not create a second page');
+    const upper = distinctTerms.find((t) => t.label === 'Upper case page');
+    const lower = distinctTerms.find((t) => t.label === 'Lower case page');
+    assert.ok(upper && lower, 'both case-distinct docs paths are kept');
+    assert.strictEqual(upper.id, docId('live', '/docs/Guide'));
+    assert.strictEqual(lower.id, docId('live', '/docs/guide'));
+    assert.notStrictEqual(upper.id, lower.id, 'case-distinct paths keep distinct ids');
+    assert.strictEqual(upper.url, 'https://openvibe.live/docs/Guide');
+    assert.strictEqual(lower.url, 'https://openvibe.live/docs/guide');
+    const literalIndex = distinctTerms.find((t) => t.label === 'Literal index page');
+    const docsRoot = distinctTerms.find((t) => t.label === 'Docs root page');
+    assert.ok(literalIndex && docsRoot, 'a literal /index page and /docs root both stay');
+    assert.strictEqual(literalIndex.id, docId('live', '/docs/index'));
+    assert.strictEqual(docsRoot.id, docId('live', '/docs'));
+    assert.notStrictEqual(literalIndex.id, docsRoot.id, 'literal /index page does not collapse into its parent');
+    assert.strictEqual(literalIndex.url, 'https://openvibe.live/docs/index');
+    assert.strictEqual(docsRoot.url, 'https://openvibe.live/docs');
+    assert.strictEqual(distinctTerms.find((t) => t.label === 'Fragment first').url, 'https://openvibe.live/docs/alias#one');
+    assert.ok(!distinctTerms.some((t) => t.label === 'Fragment second'), 'a same-path fragment alias does not create a second page');
+
+    // Fenced code examples (backticks and tildes) are not real links; only Markdown list entries outside fences count.
+    const fencedLlms = [
+        '```markdown',
+        '- [Backtick example](https://openvibe.live/docs/fence-backtick.md): example',
+        '```',
+        '~~~',
+        '- [Tilde example](https://openvibe.live/docs/fence-tilde.md): example',
+        '~~~',
+        '````',
+        '- [Long fence example](https://openvibe.live/docs/fence-long.md): example',
+        '````',
+        '- [Real page outside fences](https://openvibe.live/docs/real-outside.md): real',
+        '~~~',
+        '- [Unclosed tilde example](https://openvibe.live/docs/fence-unclosed.md): example',
+    ].join('\n');
+    const fencedTerms = S.parseDocLinks(fencedLlms, { id: 'live', host: 'openvibe.live' });
+    assert.deepStrictEqual(fencedTerms.map((t) => t.label), ['Real page outside fences'], 'backtick and tilde fenced examples are skipped');
 
     // One guarded request per open site, bounded concurrency, failures keep the last good list, huge answers fail.
     const fetched = [];
@@ -185,6 +224,47 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     });
     assert.deepStrictEqual(await tiny.refresh(), [], 'an over-size answer is refused, not parsed');
     await assert.rejects(() => S.guardedGet('http://openvibe.live/llms.txt'), /https/);
+
+    // A 200 HTML maintenance page preserves the site's last good listing and the registry ETag; a valid empty
+    // listing replaces it (changing the ETag), and the next valid listing recovers.
+    let recoverMode = 'valid';
+    const recoverDocs = S.createDocsSource({
+        sites: () => [{ id: 'live', name: 'Live', host: 'openvibe.live', status: 'open' }],
+        fetchImpl: async () => {
+            if (recoverMode === 'html-type') {
+                return { status: 200, headers: { get: () => 'text/html; charset=utf-8' }, text: async () => '<!DOCTYPE html><html><body><h1>Maintenance</h1></body></html>' };
+            }
+            if (recoverMode === 'html-body') return { status: 200, text: async () => '<!doctype html><html><body>Down for maintenance</body></html>' };
+            if (recoverMode === 'empty') return { status: 200, text: async () => '# OpenVibe.Live\n\nNo documentation pages listed.\n' };
+            return { status: 200, text: async () => liveLlms };
+        },
+        log: { warn() {} },
+    });
+    const validIds = [docId('live', '/docs/go-live-in-your-browser'), docId('live', '/docs/whip')];
+    assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.id), validIds);
+    const recoverTerms = T.createTerms({
+        db, sites: () => [{ id: 'live', name: 'Live', host: 'openvibe.live', status: 'open' }],
+        catalog, products, docs: recoverDocs, log: { warn() {} },
+    });
+    await recoverTerms.refresh();
+    const stableVersion = recoverTerms.get().version;
+    assert.ok(recoverTerms.get().terms.some((t) => t.id === validIds[0]), 'docs terms are in the registry');
+    for (const mode of ['html-type', 'html-body']) {
+        recoverMode = mode;
+        assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.id), validIds, `${mode}: invalid HTML 200 keeps the last good listing`);
+        await recoverTerms.refresh();
+        assert.strictEqual(recoverTerms.get().version, stableVersion, `${mode}: invalid response keeps the registry ETag`);
+    }
+    recoverMode = 'empty';
+    assert.deepStrictEqual(await recoverDocs.refresh(), [], 'a valid empty listing is accepted');
+    await recoverTerms.refresh();
+    assert.notStrictEqual(recoverTerms.get().version, stableVersion, 'a valid empty listing changes the registry ETag');
+    assert.ok(!recoverTerms.get().terms.some((t) => t.id.startsWith('docs:')), 'a valid empty listing removes the site docs terms');
+    recoverMode = 'valid';
+    assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.id), validIds, 'a later valid listing recovers');
+    await recoverTerms.refresh();
+    assert.strictEqual(recoverTerms.get().version, stableVersion, 'recovery restores the docs terms and ETag');
+    assert.ok(recoverTerms.get().terms.some((t) => t.id === validIds[0]), 'recovered docs terms are back');
 
     // Registry integration: products join automatically, docs join after a refresh, label collisions are skipped.
     const docsSource = S.createDocsSource({
