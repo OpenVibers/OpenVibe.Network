@@ -602,17 +602,18 @@ const ALIASES = {
 };
 
 /** Search words, kind words and dates ("new clips from today") over one card. */
-function searchMatches(card, query) {
+function searchMatches(card, query, { now = Date.now(), terms = true } = {}) {
     const q = clean(query, 80).toLowerCase();
     if (!q) return true;
     const kindWord = (q.match(/\b[a-z]+\b/g) || []).find((word) => ALIASES[word]);
     const kind = kindWord && ALIASES[kindWord];
     if (kind && card.kind !== kind && !(kind === 'stream' && card.kind === 'live')) return false;
     const day = String(card.at || '').slice(0, 10);
-    if (/\btoday\b/.test(q) && day !== new Date().toISOString().slice(0, 10)) return false;
-    if (/\byesterday\b/.test(q) && day !== new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)) return false;
+    if (/\btoday\b/.test(q) && day !== new Date(now).toISOString().slice(0, 10)) return false;
+    if (/\byesterday\b/.test(q) && day !== new Date(now - 86_400_000).toISOString().slice(0, 10)) return false;
     const date = /\b\d{4}-\d{2}-\d{2}\b/.exec(q);
     if (date && day !== date[0]) return false;
+    if (!terms) return true;
     const words = q.replace(/\b(clips?|videos?|recordings?|photos?|pics?|pictures?|posts?|pastes?|streams?|live|games?|updates?|jobs?|deals?|wikis?|quests?|polls?|episodes?|spaces?|from|today|yesterday|new)\b/g, '')
         .replace(/\b\d{4}-\d{2}-\d{2}\b/g, '').trim();
     return !words || [card.title, card.text, card.site, card.site_name, card.kind, card.actor && card.actor.name]

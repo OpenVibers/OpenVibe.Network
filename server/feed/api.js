@@ -17,12 +17,13 @@
  */
 const express = require('express');
 const store = require('./store');
-const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
+const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
 const { createFeedSources } = require('./sources');
 const { createEffects } = require('./effects');
 const { createEventsPull } = require('./events');
 const session = require('../auth/session');
+const { couponOfferPage, couponRunUrl, couponOfferMatches } = require('./coupon-offers');
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const KINDS = ['post', 'pic', 'clip', 'video', 'live', 'stream', 'rundown', 'quest', 'member', 'chat', 'event', 'wiki', 'update', 'work', 'deal', 'news', 'report', 'poll', 'game', 'meme', 'paste', 'episode', 'space', 'avatar', 'banner', 'follow', 'site'];
@@ -103,6 +104,16 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     // A store's picture (Deals) on an address every site's img-src allows: Network's (server/feed/pictures.js).
     const pictures = createPictures({ privateKey, baseUrl: config.baseUrl || issuer || 'https://openvibe.network', now });
     let started = false;
+    const handleCouponOffers = couponOfferPage({ db });
+    async function finishCouponRun(card, { hour }, q) {
+        if (!card.group) return; // a real singleton keeps its own terms and link
+        let count = card.group.count;
+        try { count = Math.max(count, await store.countCouponOffers(db, { hour, q })); } catch { /* the known count */ }
+        card.group.count = count;
+        card.counts = { ...card.counts, people: count };
+        card.title = `${count.toLocaleString('en-US')} new deals this hour`;
+        if (count > card.group.items.length) card.url = couponRunUrl({ hour, q });
+    }
 
     const headers = (req, res) => {
         res.set({
@@ -199,7 +210,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
                 if (h.liked === true) cards[i].liked = true;
             });
         } catch { /* a card without a count */ }
-        if (q) cards = cards.filter((c) => searchMatches(c, q));
+        if (q) cards = cards.filter((c) => couponOfferMatches(c, q, now()));
         const folded = new Map();   // a watched card → the recording that took it (foldWatched)
         cards = foldCards(foldEpisodes(foldRestarts(foldWatched(oneCardPerThing(cards), folded), folded), folded), now());
         // A page is a stretch of time, newest first (11-23, the owner: "Timestamps are still screwed up all over in the
@@ -248,14 +259,9 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         for (const card of [...lead, ...kept].filter((c) => c.bulk)) {
             const b = card.bulk;
             delete card.bulk;
-            const isCoupons = couponsRun(b.kind, b.site);
-            // A filtered singleton keeps its own offer. Never manufacture a one-row group using the entire hour's
-            // count, or add unrelated offers to the count when a Coupons search selected only some of them.
-            if (isCoupons && !card.group) continue;
+            if (couponsRun(b.kind, b.site)) { await finishCouponRun(card, b, q); continue; }
             let n = card.group ? card.group.count : 1;
-            if (!isCoupons || !q) {
-                try { n = Math.max(n, await store.countBulk(db, b)); } catch { /* the page's own count */ }
-            }
+            try { n = Math.max(n, await store.countBulk(db, b)); } catch { /* the page's own count */ }
             if (n < 2) continue;
             if (!card.group) card.group = { count: n, items: [{ id: card.id, url: card.url, title: card.title, media: card.media }] };
             // A run of deals shows each one's picture in its rows; one product's picture over "321 new deals" says nothing.
@@ -395,8 +401,14 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
             const read = await store.listItems(db, { q, kinds, sites, followed, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
             const actors = await actorsFor(db, read.rows);
-            const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => searchMatches(c, q)), now()).map(({ bulk, ...c }) => c);
-            res.json({ items: spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want).map(pictures.card), next_cursor: null });
+            const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
+            const kept = spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want);
+            for (const card of kept) {
+                const bulk = card.bulk;
+                delete card.bulk;
+                if (bulk && couponsRun(bulk.kind, bulk.site)) await finishCouponRun(card, bulk, q);
+            }
+            res.json({ items: kept.map(pictures.card), next_cursor: null });
         } catch (err) { next(err); }
     };
     const router = express.Router();
@@ -440,7 +452,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     }
     function stop() { sources.stop(); events.stop(); }
 
-    return { router, page, handleFeed, handleWall, handleSearch, handleExamples, handleSites, start, stop, sources, events, viewerOf, pictures };
+    return { router, page, handleFeed, handleWall, handleSearch, handleExamples, handleSites, handleCouponOffers, start, stop, sources, events, viewerOf, pictures };
 }
 
 module.exports = { createFeedApi, viewerOf, actorsFor, encodeCursor, decodeCursor, KINDS };
