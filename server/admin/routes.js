@@ -187,24 +187,28 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
     const siteConfig = require('./site-config');
 
     async function getEmailMetrics() {
+        // Each row counts once: a send Resend accepted and later reported bounced, complained, failed or suppressed is
+        // a failure, not "accepted"; its effective status is the reported outcome when there is one.
+        const FAILED = "(status = 'failed' OR COALESCE(outcome, '') IN ('bounced', 'complained', 'failed', 'suppressed'))";
+        const ACCEPTED = `(status = 'sent' AND NOT ${FAILED})`;
         const summary = {
             total: (await db.prepare('SELECT COUNT(*) AS count FROM email_delivery_log').get()).count,
-            sent: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE status = 'sent'").get()).count,
-            failed: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE status = 'failed'").get()).count,
-            sent_24h: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE status = 'sent' AND created_at >= datetime('now', '-1 day')").get()).count,
-            failed_24h: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE status = 'failed' AND created_at >= datetime('now', '-1 day')").get()).count,
+            sent: (await db.prepare(`SELECT COUNT(*) AS count FROM email_delivery_log WHERE ${ACCEPTED}`).get()).count,
+            failed: (await db.prepare(`SELECT COUNT(*) AS count FROM email_delivery_log WHERE ${FAILED}`).get()).count,
+            sent_24h: (await db.prepare(`SELECT COUNT(*) AS count FROM email_delivery_log WHERE ${ACCEPTED} AND created_at >= datetime('now', '-1 day')`).get()).count,
+            failed_24h: (await db.prepare(`SELECT COUNT(*) AS count FROM email_delivery_log WHERE ${FAILED} AND created_at >= datetime('now', '-1 day')`).get()).count,
             password_resets_24h: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE email_type = 'password_reset' AND created_at >= datetime('now', '-1 day')").get()).count,
             notifications_24h: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE email_type LIKE 'notification:%' AND created_at >= datetime('now', '-1 day')").get()).count,
             tests_24h: (await db.prepare("SELECT COUNT(*) AS count FROM email_delivery_log WHERE email_type = 'test' AND created_at >= datetime('now', '-1 day')").get()).count,
-            last_sent_at: (await db.prepare("SELECT created_at FROM email_delivery_log WHERE status = 'sent' ORDER BY created_at DESC LIMIT 1").get())?.created_at || null,
-            last_failed_at: (await db.prepare("SELECT created_at FROM email_delivery_log WHERE status = 'failed' ORDER BY created_at DESC LIMIT 1").get())?.created_at || null,
+            last_sent_at: (await db.prepare(`SELECT created_at FROM email_delivery_log WHERE ${ACCEPTED} ORDER BY created_at DESC LIMIT 1`).get())?.created_at || null,
+            last_failed_at: (await db.prepare(`SELECT created_at FROM email_delivery_log WHERE ${FAILED} ORDER BY created_at DESC LIMIT 1`).get())?.created_at || null,
         };
 
         const byType = await db.prepare(`
-            SELECT email_type, status, COUNT(*) AS count
+            SELECT email_type, COALESCE(outcome, status) AS status, COUNT(*) AS count
             FROM email_delivery_log
             WHERE created_at >= datetime('now', '-30 day')
-            GROUP BY email_type, status
+            GROUP BY email_type, COALESCE(outcome, status)
             ORDER BY count DESC, email_type ASC
             LIMIT 20
         `).all();

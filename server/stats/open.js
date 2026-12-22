@@ -345,8 +345,11 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         // and by day, sent or failed. Counts only, never an address, a subject or a person.
         let email = null;
         try {
-            const rows = await db.prepare(`SELECT email_type, status, substr(created_at, 1, 10) AS day, count(*) AS n FROM email_delivery_log
-                WHERE created_at >= ? GROUP BY email_type, status, substr(created_at, 1, 10)`).all(`${window[0]} 00:00:00`);
+            // Sent = Resend accepted it and has reported no failure since; a later bounce, complaint, failure or
+            // suppression moves it to failed, so each email counts once.
+            const rows = await db.prepare(`SELECT email_type, CASE WHEN status = 'failed' OR COALESCE(outcome, '') IN ('bounced', 'complained', 'failed', 'suppressed') THEN 'failed' ELSE status END AS status,
+                substr(created_at, 1, 10) AS day, count(*) AS n FROM email_delivery_log
+                WHERE created_at >= ? GROUP BY 1, 2, 3`).all(`${window[0]} 00:00:00`);
             const kinds = new Map();
             const byDay = new Map(window.map((d) => [d, { day: d, sent: 0, failed: 0 }]));
             let sent = 0, failed = 0;

@@ -420,9 +420,21 @@ const EMAIL_STATUS_CHIPS = {
     bounced: { word: 'Bounced', tone: 'bad', long: 'The mailbox rejected the email; the address may be wrong or full.' },
     complained: { word: 'Rejected', tone: 'bad', long: 'The recipient marked the email as spam; further mail is suppressed.' },
     failed: { word: 'Failed', tone: 'bad', long: 'The email could not be sent.' },
+    suppressed: { word: 'Suppressed', tone: 'bad', long: 'Resend did not send it: the address is on its suppression list after an earlier bounce or spam report.' },
     queued: { word: 'Queued', tone: 'muted', long: 'The email is waiting to be sent.' },
     pending: { word: 'Queued', tone: 'muted', long: 'The email is waiting to be sent.' },
 };
+
+/** A row's state: Resend's later report (delivered, delayed, bounced, ...) when there is one, else the send's own status. */
+function emailRowState(row) {
+    return (row && (row.outcome || row.status)) || '';
+}
+
+/** A server time as a Date: the log writes UTC without a zone ("2026-12-21 10:00:05"), which a browser would read as local. */
+function emailUtc(value) {
+    const s = String(value || '');
+    return /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s) ? s.replace(' ', 'T') + 'Z' : s;
+}
 
 function emailStatusChip(status) {
     const key = String(status || '').toLowerCase();
@@ -488,7 +500,7 @@ async function loadEmail() {
             </form>`}
 
             <div class="card" style="padding:16px;margin-bottom:16px">
-                <h3 style="margin-bottom:10px"><i class="fa-solid fa-layer-group"></i> Delivery breakdown · last 30 days</h3><p class="admin-intro">This counts sent and failed messages by type over the last 30 days. Review it when one kind of email is failing more often than others.</p>
+                <h3 style="margin-bottom:10px"><i class="fa-solid fa-layer-group"></i> Delivery breakdown · last 30 days</h3><p class="admin-intro">This counts messages by type and state over the last 30 days; a message Resend accepted shows its later report (delivered, delayed, bounced) once there is one. Review it when one kind of email is failing more often than others.</p>
                 ${byType.length ? `
                     <table class="admin-table">
                         <thead><tr><th>Kind of email</th><th>Status</th><th>Count</th></tr></thead>
@@ -513,10 +525,10 @@ async function loadEmail() {
                         <tbody>
                             ${recent.map(row => `
                                 <tr>
-                                    <td style="white-space:nowrap">${esc(timeAgo(row.created_at))}</td>
+                                    <td style="white-space:nowrap">${esc(timeAgo(emailUtc(row.created_at)))}</td>
                                     <td>${esc(emailKindWords(row.email_type))}</td>
                                     <td>${esc(row.recipient)}</td>
-                                    <td>${emailStatusChip(row.status === 'sent' && row.outcome ? row.outcome : row.status)}${row.outcome_at ? `<div class="muted" style="font-size:11px">${esc(timeAgo(row.outcome_at))}</div>` : ''}</td>
+                                    <td>${emailStatusChip(emailRowState(row))}${row.outcome_at ? `<div class="muted" style="font-size:11px">${esc(timeAgo(emailUtc(row.outcome_at)))}</div>` : ''}</td>
                                     <td>${esc(row.subject || '-')}</td>
                                     <td style="font-size:11px;color:var(--text-muted)">${esc(row.error_message || row.outcome_reason || '-')}</td>
                                 </tr>

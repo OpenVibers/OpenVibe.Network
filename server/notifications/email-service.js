@@ -8,6 +8,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 const https = require('https');
+const { reconcileReport } = require('./resend-webhook');
 const glyphs = require('openvibe-shared/glyphs');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 
@@ -172,7 +173,7 @@ class EmailService {
         try {
             const source = fromEmail || this._fromEmail;
             const from = `${this._fromName} <${source}>`;
-            // "sent" means Resend accepted it; its id ties the later delivered/delayed/bounced report to this row.
+            // "sent" means Resend accepted it; its id ties the delivered/delayed/bounced/... report to this row.
             const accepted = await resendSend(this._apiKey, {
                 from,
                 to,
@@ -180,6 +181,7 @@ class EmailService {
                 html: htmlBody,
                 text: textBody,
             });
+            const providerId = accepted && accepted.id ? String(accepted.id).slice(0, 100) : null;
             await this._recordDelivery({
                 emailType,
                 recipient: to,
@@ -188,8 +190,12 @@ class EmailService {
                 userId,
                 notificationId,
                 metadata,
-                providerId: accepted && accepted.id ? String(accepted.id).slice(0, 100) : null,
+                providerId,
             });
+            // A report Resend sent before this row existed waits for it: apply it now, once.
+            if (providerId) {
+                try { await reconcileReport(this.db, providerId); } catch (err) { console.warn('[Email] Failed to apply an early delivery report:', err.message); }
+            }
             return true;
         } catch (err) {
             await this._recordDelivery({
