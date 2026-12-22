@@ -357,10 +357,15 @@ const CHECKLIST_STATUS = {
     unknown: 'Not checked.',
 };
 
+// Each open of the Checklist tab asks again; only the newest ask may draw, so an older reply that lands late never
+// replaces a newer one (or its error) on the screen.
+let _checklistAsk = 0;
 async function loadOperatorChecklist() {
     const c = document.getElementById('checklist-content');
+    const ask = ++_checklistAsk;
     let areas = [];
-    try { areas = (await api('/api/admin/operator-checklist')).areas || []; } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
+    try { areas = (await api('/api/admin/operator-checklist')).areas || []; } catch (err) { if (ask === _checklistAsk) c.textContent = 'Could not load: ' + err.message; return; }
+    if (ask !== _checklistAsk) return;
     c.replaceChildren();
     const colour = { up: 'var(--success, #3ee6b0)', degraded: 'var(--warning, #f5a524)', down: 'var(--danger, #ef4444)', 'not-running': 'var(--text-muted, #888)', unknown: 'var(--text-muted, #888)' };
     for (const a of areas) {
@@ -395,11 +400,14 @@ async function loadOperatorChecklist() {
 
 // Brand profiles, read back (plan new 373): every field as the public sees it now, never a change.
 const BRAND_STATE = { complete: 'Complete', partial: 'Not complete', missing: 'Not found', ok: 'OK' };
+let _brandAsk = 0;   // only the newest ask draws, like the checklist above
 async function loadBrandProfiles() {
     const c = document.getElementById('brand-profiles-content');
     if (!c) return;
+    const ask = ++_brandAsk;
     let out;
-    try { out = await api('/api/admin/brand-profiles'); } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
+    try { out = await api('/api/admin/brand-profiles'); } catch (err) { if (ask === _brandAsk) c.textContent = 'Could not load: ' + err.message; return; }
+    if (ask !== _brandAsk) return;
     c.replaceChildren();
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     if (!out.enabled) { c.appendChild(el('p', 'muted', 'No brand accounts are listed. The host setting NETWORK_BRAND_PROFILES lists them (handle=name).')); return; }
