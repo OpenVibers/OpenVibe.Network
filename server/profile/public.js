@@ -215,7 +215,7 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         if (!ch || (ch.subject_id || ch.subject) !== subject) return null;
         const streams = Array.isArray(channel.streams) ? channel.streams : [];
         return {
-            live: { title: user.display_name, username: user.username, is_live: streams.length > 0, url: `https://openvibe.live/u/${subject}` },
+            live: { title: user.display_name, username: user.username, is_live: streams.length > 0, url: `https://openvibe.live/u/${subject}`, ...liveNow(streams[0], ch) },
             videos: (Array.isArray(channel.vods) ? channel.vods : []).filter((v) => v && v.visibility === 'public' && (v.id || v.vod_id) && (v.title || v.name)).slice(0, 3).map((v) => ({
                 // Video's watch page by its public id (Track U); /v/<number> 301s there for a recording without one yet.
                 title: String(v.title || v.name).slice(0, 100), url: /^[A-Za-z0-9_-]{11}$/.test(String(v.watch_id || ''))
@@ -227,6 +227,22 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
                 seconds: Number.isFinite(Number(v.duration_seconds)) && Number(v.duration_seconds) > 0 ? Math.round(Number(v.duration_seconds)) : null,
             })),
         };
+    }
+
+    // Plan 196: the stream on now, as a picture. Live's stream-<id>-live.jpg is always its newest frame (no-cache, taken
+    // about every 30 s while watched), so the card is fresh on every visit even though this read is kept five minutes.
+    // Only a stream Live has a frame for, and never one marked adult (the stream's or the channel's mark): a public
+    // profile is not age-gated. Anything missing or odd means no picture, only the card as before.
+    function liveNow(stream, ch) {
+        if (!stream || typeof stream !== 'object') return {};
+        const id = Number(stream.id);
+        const out = {};
+        if (typeof stream.title === 'string' && stream.title.trim()) out.stream_title = stream.title.trim().slice(0, 100);
+        const safe = (stream.is_nsfw === 0 || stream.is_nsfw === false) && !Number(ch.force_nsfw);
+        if (safe && Number.isSafeInteger(id) && id > 0 && typeof stream.thumbnail_url === 'string' && stream.thumbnail_url) {
+            out.picture = `https://openvibe.live/api/thumbnails/stream-${id}-live.jpg`;
+        }
+        return out;
     }
 
     async function communityPlaces({ username, subject_id }) {
@@ -474,8 +490,15 @@ const placeCard = ({ url, media, title, line, cls = '' }) => `<li class="pf-plac
 
 function publicPlacesHtml(places) {
     const cards = [];
-    if (places.live) cards.push(placeCard({ url: places.live.url, media: placeIcon('live'), cls: places.live.is_live ? 'is-live' : '',
-        title: `@${esc(places.live.username || places.live.title)}`, line: places.live.is_live ? '<span class="pf-live">Live now</span>' : 'Live channel' }));
+    if (places.live) {
+        const live = places.live, on = live.is_live === true, handle = `@${esc(live.username || live.title)}`;
+        // On now: the stream's newest frame and its title; otherwise the channel's mark and handle.
+        const media = on && /^https:\/\/openvibe\.live\/api\/thumbnails\/stream-\d+-live\.jpg$/.test(String(live.picture || ''))
+            ? `<span class="pf-place-pic"><img src="${esc(live.picture)}" alt="" loading="lazy" decoding="async" width="96" height="54"></span>` : placeIcon('live');
+        const named = on && live.stream_title;
+        cards.push(placeCard({ url: live.url, media, cls: on ? 'is-live' : '', title: named ? esc(live.stream_title) : handle,
+            line: on ? `<span class="pf-live">Live now</span>${named ? ` · ${handle}` : ''}` : 'Live channel' }));
+    }
     for (const video of places.videos || []) cards.push(placeCard({ url: video.url, cls: 'pf-place--video',
         media: video.thumb ? `<span class="pf-place-pic"><img src="${esc(video.thumb)}?w=320&amp;fmt=webp" alt="" loading="lazy" decoding="async" width="96" height="54">${video.seconds ? `<b>${esc(clock(video.seconds))}</b>` : ''}</span>` : placeIcon('video'),
         title: esc(video.title), line: `Video${video.date ? ` · ${esc(monthDay(video.date))}` : ''}${!video.thumb && video.seconds ? ` · ${esc(clock(video.seconds))}` : ''}` }));
@@ -707,4 +730,4 @@ ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact'
 </html>`;
 }
 
-module.exports = { createPublicProfiles, renderPage, recentHtml, monthOf, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
+module.exports = { createPublicProfiles, renderPage, publicPlacesHtml, recentHtml, monthOf, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
