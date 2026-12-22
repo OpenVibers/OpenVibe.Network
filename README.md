@@ -390,11 +390,13 @@ cutover flag that held the consumer back is gone.
 **Scheduled streams.** Network keeps each Today stream's latest version (`today_event_states`: the highest `seq`,
 and a cancellation for good), so the order Events delivers in does not matter: a schedule that arrives after an
 edit announces the stream as edited (under the same window and visibility rules), and one that arrives, or is
-retried, after the cancellation announces nothing. A schedule Today wrote more than 7 days before it arrives (the
-time in its `event_id`, which every retry keeps) announces nothing either, so no schedule can outlast the kept
-version that would have stopped it. A follower with a block with the streamer either way is not told. The kept rows
-are in the streamer's export, go with their account, and are pruned 30 days after their last change once the stream
-is past.
+retried, after the cancellation announces nothing. A schedule or an edit Today wrote more than 7 days before it
+arrives (the time in its `event_id`, which every retry keeps) changes nothing either, so neither can outlast the kept
+version that would have stopped it (an old edit cannot put back a time the stream has moved on from). A follower
+with a block with the streamer either way is not told. The kept rows are in the streamer's export, go with their
+account, and are pruned 30 days after their last change once the stream is past. Each handler locks the streamer's
+`users` row before it writes (the erasure fence), so an event delivered after the account was erased keeps no row
+and tells nobody.
 
 **Project usage.** `tools.usage.recorded` and `events.usage.recorded` (hourly rollups of a developer
 project's use, `common.usage-recorded@1`) are kept per project and day (`server/developer/usage.js`,

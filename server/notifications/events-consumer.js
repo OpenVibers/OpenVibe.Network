@@ -37,8 +37,10 @@
  *                           Network keeps each stream's latest version (today_event_states), so delivery order does
  *                           not matter: a schedule that arrives after an edit announces the edited stream under its
  *                           rules, and one that arrives (or is retried) after the cancellation announces nothing.
- *                           A schedule Today wrote more than 7 days before it arrives (the time in its event_id)
- *                           announces nothing, so it can never outlast the kept version that would have stopped it.
+ *                           A schedule or an edit Today wrote more than 7 days before it arrives (the time in its
+ *                           event_id) changes nothing, so it can never outlast the kept version that would have
+ *                           stopped it. Each handler locks the streamer's users row first (the erasure fence): an
+ *                           event that arrives after the account was erased keeps nothing and tells nobody.
  *   views.milestone         a creator's item passed 10, 100, 1,000 or 10,000 real people (OpenVibe.Media
  *                           server/views/unified.js, views.milestone@1); payload.ref.creator is the creator. One
  *                           VIEW_MILESTONE notice to them — "Your clip 'Title' passed 100 people", the title from the
@@ -89,14 +91,14 @@ const LIVE_STARTED_MAX_AGE_MS = 30 * 60 * 1000;
 const SCHEDULED_PER_DAY = 3;
 const SCHEDULE_AHEAD_MIN_MS = 15 * 60 * 1000;
 const SCHEDULE_AHEAD_MAX_MS = 14 * 24 * 60 * 60 * 1000;
-// A today.event.scheduled that Today wrote more than 7 days ago announces nothing, however it got here: Today's outbox
-// retries without end and Events redelivers, so without a bound a schedule could arrive after Network forgot the
-// stream's edit or cancellation. Its age is the time in its event_id (the ULID Today minted when it wrote the change;
+// A today.event.scheduled or today.event.updated that Today wrote more than 7 days ago changes nothing, however it got
+// here: Today's outbox retries without end and Events redelivers, so without a bound a schedule (or an edit) could
+// arrive after Network forgot the stream's later edit, go-live or cancellation, announce it or put an old time back. Its age is the time in its event_id (the ULID Today minted when it wrote the change;
 // Events keeps it, and every retry carries the same one), never the envelope's timestamp, which is the send attempt.
 const TODAY_SCHEDULE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // A Today stream's kept version (today_event_states) goes 30 days after its last change, once the stream is past. It
-// must outlive TODAY_SCHEDULE_MAX_AGE_MS: any schedule older than a kept version was written before it, so by the time
-// the row goes, that schedule is refused by age. The 23 days between them are the margin for clock skew and delivery.
+// must outlive TODAY_SCHEDULE_MAX_AGE_MS: any schedule or edit older than a kept version was written before it, so by
+// the time the row goes, that event is refused by age. The 23 days between them are the margin for clock skew and delivery.
 const TODAY_STATE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 if (TODAY_STATE_KEEP_MS < TODAY_SCHEDULE_MAX_AGE_MS + 7 * 24 * 60 * 60 * 1000) throw new Error('today_event_states must outlive the schedule window');
 const TODAY_EVENT_RE = /^tev_[0-9A-Za-z]{10,40}$/;
@@ -281,6 +283,11 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     // good, and the three handlers take the stream's lock first, so a schedule and a cancellation in flight together
     // cannot both commit as if the other had not happened.
     const lockTodayEvent = db.prepare('SELECT pg_advisory_xact_lock(hashtext(?::text)) AS locked');
+    // The owner fence (as Levels'): erasure locks the streamer's users rows FOR UPDATE, then deletes their
+    // today_event_states and takes their name off the notices they sent. Each Today handler locks the streamer's row
+    // FOR SHARE before it writes either, so a delayed event either commits first (and is erased with them) or waits
+    // and then sees the tombstone, and writes nothing about an erased account.
+    const fenceStreamer = db.prepare('SELECT id, username, display_name, avatar_url, deleted_at FROM users WHERE subject_id = ? FOR SHARE');
     const todayStateOf = db.prepare('SELECT * FROM today_event_states WHERE today_event_id = ?');
     const keepTodayState = db.prepare(`INSERT INTO today_event_states (today_event_id, owner_subject, seq, status, title, channel, starts_at, tz, visibility, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -292,8 +299,17 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
 
     const todayOwner = (event) => (event.subject && event.subject.type === 'user' && ids.isSubjectId('user', event.subject.id) ? event.subject.id : null);
     const lockToday = async (id) => { await lockTodayEvent.get(`network.today-event:${id}`); };
+    /** The streamer's account, locked against erasure until this transaction ends; null when it is not here or erased. */
+    const fencedStreamer = async (subject) => {
+        if (!ids.isSubjectId('user', subject)) return null;
+        const u = await fenceStreamer.get(subject);
+        return u && !u.deleted_at ? u : null;
+    };
+    /** Whether Today wrote this event more than TODAY_SCHEDULE_MAX_AGE_MS ago (an unreadable id counts as too old). */
+    const tooOld = (event) => !(now() - eventIdTime(event.event_id) <= TODAY_SCHEDULE_MAX_AGE_MS);
 
-    /** Keep a stream's version when it is newer than the one kept (a cancellation always wins). → whether it was kept. */
+    /** Keep a stream's version when it is newer than the one kept (a cancellation always wins). → whether it was kept.
+     * The caller holds the owner fence (fencedStreamer) for the event's owner. */
     async function keepToday(event, p, status) {
         const owner = todayOwner(event);
         if (!owner || (p.kind != null && p.kind !== 'stream')) return false;
@@ -310,8 +326,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     async function todayEventScheduled(event) {
         const p0 = event.payload && typeof event.payload === 'object' ? event.payload : {};
         // Too old for the kept versions to vouch for: the stream may have moved or been cancelled since. Fail closed.
-        const written = eventIdTime(event.event_id);
-        if (event.source === 'today' && !(now() - written <= TODAY_SCHEDULE_MAX_AGE_MS)) return 'ignored:expired';
+        if (event.source === 'today' && tooOld(event)) return 'ignored:expired';
         if (event.source === 'today' && TODAY_EVENT_RE.test(String(p0.event_id || ''))) {
             await lockToday(String(p0.event_id));
             const st = await todayStateOf.get(String(p0.event_id));
@@ -326,7 +341,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         }
         const v = todayScheduled(event, { now: now() });
         if (typeof v === 'string') return v;
-        const streamer = await streamerBySubject.get(v.subject);
+        const streamer = await fencedStreamer(v.subject);
         if (!streamer) return 'ignored:channel';
         const since = new Date(now() - 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19);
         const n = Number((await scheduledToday.get(streamer.id, since))?.n) || 0;
@@ -374,7 +389,9 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
      * schedule still on its way announces it), then a new title or time rewrites the notices already in bells of the
      * people who may still have them; read state, dismissals, order and the daily window stay, and nobody without a
      * notice gets one (no create, no push). A repeat or a late older seq is 'stale'; an edit after the cancellation
-     * changes nothing. Only a still-scheduled public or followers-only stream is edited.
+     * changes nothing. Only a still-scheduled public or followers-only stream is edited. An edit Today wrote more than
+     * 7 days ago changes nothing (the kept version that would call it stale may be gone), and nothing is kept or
+     * edited for an erased streamer.
      */
     async function todayEventUpdated(event) {
         if (event.source !== 'today') return 'ignored:source';
@@ -382,8 +399,11 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         if (!TODAY_EVENT_RE.test(String(p.event_id || '')) || !Number.isSafeInteger(p.seq) || p.seq < 1) return 'ignored:payload';
         const owner = todayOwner(event);
         if (!owner) return 'ignored:subject';
+        if (tooOld(event)) return 'ignored:expired';
         const id = String(p.event_id);
         await lockToday(id);
+        const streamer = await fencedStreamer(owner);
+        if (!streamer) return 'ignored:channel';
         const st = await todayStateOf.get(id);
         if (st && st.owner_subject === owner && st.status === 'cancelled') return 'ignored:cancelled';
         if (st && st.owner_subject === owner && Number(st.seq) >= p.seq) return { outcome: 'stale', detail: { notices: Number((await scheduledNoticeCount.get(id))?.n) || 0, updated: 0 } };
@@ -394,8 +414,6 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         if (!Number.isFinite(starts)) return 'ignored:payload';
         const notices = Number((await scheduledNoticeCount.get(id))?.n) || 0;
         if (!notices) return { outcome: 'no-notices', detail: { notices: 0, updated: 0 } };
-        const streamer = await streamerBySubject.get(owner);
-        if (!streamer) return 'ignored:channel';
         const when = whenText(starts, clean(p.tz, 64));
         const message = `${clean(p.title, 120) || 'A stream'} · ${when}`;
         const r = await editScheduled.run(message, JSON.stringify([when]), new Date(starts).toISOString(), p.seq, streamer.id, id, p.seq, owner, owner, owner);
@@ -403,13 +421,14 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         return { outcome: updated ? 'updated' : 'unchanged', detail: { notices, updated } };
     }
 
-    /** today.event.cancelled: the cancellation is kept for good, and the stream's schedule notices leave every bell. */
+    /** today.event.cancelled: the cancellation is kept for good (never for an erased streamer), and the stream's
+     * schedule notices leave every bell. */
     async function todayEventCancelled(event) {
         if (event.source !== 'today') return 'ignored:source';
         const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
         if (!TODAY_EVENT_RE.test(String(p.event_id || ''))) return 'ignored:payload';
         await lockToday(String(p.event_id));
-        await keepToday(event, p, 'cancelled');
+        if (await fencedStreamer(todayOwner(event))) await keepToday(event, p, 'cancelled');
         const r = await clearScheduled.run(String(p.event_id));
         return { outcome: 'cleared', detail: { notices: r.changes || 0 } };
     }

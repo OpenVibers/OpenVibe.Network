@@ -601,7 +601,116 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
             assert.strictEqual((await ofStream(old.payload.event_id)).length, 0);
             assert.ok(TODAY_STATE_KEEP_MS > TODAY_SCHEDULE_MAX_AGE_MS, 'kept versions outlive the schedule window');
             assert.strictEqual(eventIdTime(ids.newId('event', T0)), T0);
+
+            // An edit held up past its kept version's expiry (review of 4635e86d, point 1). Day 40: a stream for day 43 is
+            // announced to Dave; its first edit (seq 1, a new title and time) is held up; the stream goes live (seq 2),
+            // which the kept version records. Day 71 the prune takes that version; on day 72 the old edit's retry must not
+            // put the live stream back to scheduled, rewrite Dave's notice, or bring a kept version back.
+            const B = T0 + 40 * DAY;
+            clock = B;
+            const s9 = writtenAt(B, 'today.event.scheduled', { title: 'Day 43 stream', starts_at: atT(43) });
+            const tid9 = s9.payload.event_id;
+            assert.strictEqual((await post(s9, { now: clock })).body.outcome, 'notified');
+            const heldEdit = writtenAt(B + 1000, 'today.event.updated', { event_id: tid9, title: 'Moved stream', starts_at: atT(44), seq: 1 });
+            r = await post(writtenAt(B + 2000, 'today.event.updated', { event_id: tid9, title: 'Day 43 stream', starts_at: atT(43), status: 'live', seq: 2 }), { now: clock });
+            assert.strictEqual(r.body.outcome, 'ignored:status');
+            assert.deepStrictEqual([(await keptRow(tid9)).status, Number((await keptRow(tid9)).seq)], ['live', 2]);
+            const [n9] = await ofStream(tid9);
+            assert.match(n9.message, /^Day 43 stream · /);
+            clock = B + 31 * DAY;
+            await post(writtenAt(clock, 'today.event.cancelled', { event_id: tev(), status: 'cancelled', seq: 1 }), { now: clock });
+            assert.strictEqual(await keptRow(tid9), undefined, 'the live version is pruned 30 days after its last change');
+            clock = B + 32 * DAY;
+            const retriedEdit = { ...heldEdit, occurred_at: new Date(clock).toISOString() };
+            r = await post(retriedEdit, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.duplicate, r.body.outcome], [200, false, 'ignored:expired'], JSON.stringify(r.body));
+            assert.strictEqual((await post(retriedEdit, { now: clock })).body.duplicate, true, 'a further retry is the inbox\'s');
+            assert.strictEqual(await keptRow(tid9), undefined, 'no kept version comes back as scheduled');
+            const [m9] = await ofStream(tid9);
+            assert.deepStrictEqual([m9.message, m9.rich_content, Number(m9.is_read), Number(m9.is_dismissed)], [n9.message, n9.rich_content, Number(n9.is_read), Number(n9.is_dismissed)], 'the notice keeps what it had');
+            // The edit window itself: an edit Today wrote just inside 7 days ago is applied; one just outside is not.
+            const s10 = writtenAt(clock, 'today.event.scheduled', { title: 'Day 75 stream', starts_at: atT(75) });
+            assert.strictEqual((await post(s10, { now: clock })).body.outcome, 'notified');
+            r = await post(writtenAt(clock - TODAY_SCHEDULE_MAX_AGE_MS + 60000, 'today.event.updated', { event_id: s10.payload.event_id, title: 'Inside the window', starts_at: atT(76), seq: 1 }), { now: clock });
+            assert.deepStrictEqual([r.body.outcome, r.body.detail], ['updated', { notices: 1, updated: 1 }], JSON.stringify(r.body));
+            r = await post(writtenAt(clock - TODAY_SCHEDULE_MAX_AGE_MS - 60000, 'today.event.updated', { event_id: s10.payload.event_id, title: 'Outside the window', starts_at: atT(77), seq: 2 }), { now: clock });
+            assert.strictEqual(r.body.outcome, 'ignored:expired');
+            assert.match((await ofStream(s10.payload.event_id))[0].message, /^Inside the window · /);
+            assert.strictEqual(Number((await keptRow(s10.payload.event_id)).seq), 1);
             clock = T0;
+        }
+
+        // Erasure holds across delayed events (review of 4635e86d, point 2). Ivy streams and Dave follows her. Her edit,
+        // cancellation and a second schedule are held up while her account is erased; when they arrive they keep no
+        // version of her streams and tell nobody anything. Every Today handler takes the erasure fence (her users row,
+        // FOR SHARE) before it writes, the lock erasure takes FOR UPDATE before it deletes.
+        {
+            const accounts = require('../server/identity/account-data');
+            const IVY = ids.newId('user');
+            await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, display_name) VALUES (26, 'ivy', 'x', ?, 'Ivy')").run(IVY);
+            await follow(DAVE, IVY);
+            const asIvy = { actor: { type: 'user', id: IVY }, subject: { type: 'user', id: IVY } };
+            const ivyEvent = (type, payload = {}) => todayEvent(type, { channel: 'ivy', ...payload }, asIvy);
+            const ofStream = async (tid) => (await db.prepare("SELECT * FROM notifications WHERE type = 'STREAM_SCHEDULED' AND rich_content::jsonb -> 'context' ->> 'today_event_id' = ?").all(tid));
+            const keptOfIvy = async () => Number((await db.prepare('SELECT COUNT(*) AS n FROM today_event_states WHERE owner_subject = ?').get(IVY)).n);
+            const at = (days) => new Date(clock + days * 86400000).toISOString();
+            const s1 = ivyEvent('today.event.scheduled', { title: 'Ivy paints', starts_at: at(2) });
+            const tid = s1.payload.event_id;
+            assert.strictEqual((await post(s1, { now: clock })).body.outcome, 'notified');
+
+            // Before erasure: the fence (a FOR SHARE read of her users row) runs before the kept version is written.
+            const order = [];
+            const traced = new Proxy(db, {
+                get(t, k) {
+                    if (k !== 'prepare') { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; }
+                    return (sql, ...rest) => {
+                        const st = t.prepare(sql, ...rest);
+                        return new Proxy(st, {
+                            get(x, m) {
+                                const f = x[m];
+                                if (['run', 'get', 'all'].includes(m) && typeof f === 'function') return (...a) => { order.push(String(sql)); return f.apply(x, a); };
+                                return typeof f === 'function' ? f.bind(x) : f;
+                            },
+                        });
+                    };
+                },
+            });
+            const main = consumer;
+            consumer = await createEventsConsumer({ db: traced, notifications, secrets: SECRET, now: () => clock });
+            r = await post(ivyEvent('today.event.updated', { event_id: tid, title: 'Ivy paints again', starts_at: at(3), seq: 1 }), { now: clock });
+            consumer = main;
+            assert.strictEqual(r.body.outcome, 'updated', JSON.stringify(r.body));
+            const fenceAt = order.findIndex((q) => /FROM users WHERE subject_id = \? FOR SHARE/.test(q));
+            const keepAt = order.findIndex((q) => /INSERT INTO today_event_states/.test(q));
+            const editAt = order.findIndex((q) => /UPDATE notifications n SET message/.test(q));
+            assert.ok(fenceAt >= 0 && fenceAt < keepAt && fenceAt < editAt, `the owner fence comes first: ${fenceAt} ${keepAt} ${editAt}`);
+            assert.strictEqual(await keptOfIvy(), 1);
+
+            // Held up while Ivy's account is erased.
+            const heldEdit = ivyEvent('today.event.updated', { event_id: tid, title: 'Ivy paints, moved', starts_at: at(4), seq: 2 });
+            const heldCancel = ivyEvent('today.event.cancelled', { event_id: tid, status: 'cancelled', seq: 3 });
+            const heldSchedule = ivyEvent('today.event.scheduled', { title: 'Ivy sculpts', starts_at: at(5) });
+            const ivy = await db.prepare('SELECT * FROM users WHERE id = 26').get();
+            const asked = await accounts.scheduleDeletion(db, ivy, { auth_time: Math.floor(Date.now() / 1000) }, 'ivy');
+            const work = await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(asked.body.deletion_id);
+            assert.ok(await accounts.erase(db, work, { now: Date.parse(work.delete_after) }), 'erased');
+            assert.strictEqual(await keptOfIvy(), 0, 'erasure takes her kept versions');
+            const [left] = await ofStream(tid);
+            assert.deepStrictEqual([left.sender_id, left.sender_name], [null, 'Deleted account']);
+
+            // They arrive now: nothing of hers comes back, nobody is told, the notice Dave has is not rewritten.
+            r = await post(heldEdit, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.outcome], [200, 'ignored:channel'], JSON.stringify(r.body));
+            assert.strictEqual(await keptOfIvy(), 0, 'a delayed edit keeps no version of an erased streamer\'s stream');
+            r = await post(heldCancel, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.outcome], [200, 'cleared'], JSON.stringify(r.body));
+            assert.strictEqual(await keptOfIvy(), 0, 'nor does a delayed cancellation');
+            r = await post(heldSchedule, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.outcome], [200, 'ignored:channel'], JSON.stringify(r.body));
+            assert.strictEqual((await ofStream(heldSchedule.payload.event_id)).length, 0);
+            const after = await ofStream(tid);
+            assert.deepStrictEqual(after.map((x) => [x.message.split(' · ')[0], x.sender_id, x.sender_name, Number(x.is_dismissed)]), [['Ivy paints again', null, 'Deleted account', 1]], 'not rewritten; only cleared');
+            assert.strictEqual(Number((await db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE sender_name = 'Ivy' OR message LIKE 'Ivy sculpts%'").get()).n), 0, 'her name is on nothing new');
         }
     }
 
