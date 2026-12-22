@@ -39,6 +39,7 @@ const TIMEOUT_MS = 4000;
 const PUBLIC_PLACE_TIMEOUT_MS = 2000;
 const PUBLIC_PLACE_TTL_MS = 5 * 60_000;
 const MAX_ITEMS = 400;   // two pages of Inventory's 200; the rest is one link away on OpenVibe.Inventory
+const COLLECTION_MAX = 24;   // owned items a profile lends other sites for their inventory grids (12-20)
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const NAME_FX_RE = /^name-fx-[a-z]{2,24}$/;   // live.name_effect.css@1 tokens (openvibe-shared items.css)
 const RARITY = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
@@ -371,7 +372,11 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             bio: String(u.bio || '').slice(0, 500),
             color: COLOR_RE.test(String(u.profile_color || '')) ? u.profile_color : null,
             member_since: String(u.created_at || '').slice(0, 10) || null,
-            showcase: inv.showcase.map((i) => ({ slot: i.slot, kind: i.kind, kind_name: i.kind_name, definition_id: i.definition_id, name: i.name, rarity: i.rarity, art: i.art, url: i.url })),
+            showcase: inv.showcase.map((i) => ({ instance_id: i.instance_id, slot: i.slot, kind: i.kind, kind_name: i.kind_name, definition_id: i.definition_id, name: i.name, rarity: i.rarity, art: i.art, url: i.url })),
+            // What they own, worn or not (12-20, the owner's Live About note: "show more, decor included"):
+            // other sites merge this under the worn showcase in their inventory grids. Capped; the whole
+            // inventory stays one link away at inventory_url.
+            collection: inv.items.slice(0, COLLECTION_MAX).map((i) => ({ instance_id: i.instance_id, definition_id: i.definition_id, kind: i.kind, kind_name: i.kind_name, name: i.name, rarity: i.rarity, art: i.art, url: i.url })),
             items: { count: inv.total, more: inv.more, by_kind: [...counts.values()], unavailable: !!inv.unavailable },
             inventory_url: SUBJECT_RE.test(String(u.subject_id || '')) ? `${INVENTORY_SITE}/u/${u.subject_id}` : null,
             // §Z.3 (11-13): a public profile's subject (its inventory_url already carries it), so the name wears its effect.
