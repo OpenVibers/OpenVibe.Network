@@ -38,9 +38,15 @@ const atMs = (v) => {
  * changes. The one post-publication change is recordWithdrawal, which removes the bucket
  * entirely: a withdrawn bucket disappears from the read, never reappearing with a revised
  * count.
+ *
+ * Off by default (`enabled`, from NETWORK_AI_ACTIVITY in server/config.js): until Events
+ * enforces the anonymous internal ai.activity envelope (Events#523) and every producer
+ * verifies public eligibility and withdrawal, a disabled store records nothing and its public
+ * reader returns nothing, whoever mounts it. Withdrawal stays available: removing is always safe.
  */
-function createRollupStore({ db, now = () => Date.now() } = {}) {
+function createRollupStore({ db, now = () => Date.now(), enabled = false } = {}) {
     if (!db || typeof db.prepare !== 'function') throw new TypeError('ai-activity rollups require a db');
+    const on = enabled === true;
 
     const valid = ({ site, kind, at, actions }) => {
         const t = atMs(at);
@@ -49,6 +55,7 @@ function createRollupStore({ db, now = () => Date.now() } = {}) {
     };
 
     async function recordVerified(input) {
+        if (!on) return { ok: false, disabled: true };
         const { site, kind, at, actions } = input || {};
         const t = valid({ site, kind, at, actions });
         if (!Number.isFinite(t)) return { ok: false };
@@ -81,6 +88,7 @@ function createRollupStore({ db, now = () => Date.now() } = {}) {
     }
 
     async function readClosedPublicRollups({ from, to } = {}) {
+        if (!on) return [];
         const fromMs = atMs(from);
         const toMs = atMs(to);
         if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return [];
@@ -98,7 +106,7 @@ function createRollupStore({ db, now = () => Date.now() } = {}) {
             }));
     }
 
-    return { recordVerified, recordWithdrawal, readClosedPublicRollups };
+    return { recordVerified, recordWithdrawal, readClosedPublicRollups, enabled: on };
 }
 
 module.exports = { createRollupStore, SITES, KINDS };

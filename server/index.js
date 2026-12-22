@@ -499,6 +499,7 @@ eventsConsumer = await require('./notifications/events-consumer').createEventsCo
     db, notifications: notificationService, secrets: config.eventsWebhookSecrets,
     discord: () => app.locals.discordService || null, moderationAudit, projectUsage,
     sharing: { apply: (event) => require('./sharing/events').applyShareEvent(sharing, event) },
+    aiActivityEnabled: config.aiActivity.enabled,
 });
 console.log(`[Events consumer] ${eventsConsumer.enabled ? 'on' : 'off (NETWORK_EVENTS_SECRET unset)'}: POST /internal/events`);
 

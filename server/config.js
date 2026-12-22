@@ -53,6 +53,14 @@ module.exports = {
         enabled: /^(1|true|on|yes)$/i.test(String(process.env.NETWORK_QR_SIGNIN || '')),
     },
 
+    // AI activity rollups (plan-ai-activity-1217; server/ai-activity-rollups.js, server/ai-activity-consumer.js): the
+    // ai.activity ingestion and the public rollup reader. Off unless NETWORK_AI_ACTIVITY is explicitly on, and it stays
+    // off until Events enforces the anonymous internal envelope (Events#523) and every producer verifies public
+    // eligibility and withdrawal. Off: no subscription by default, deliveries record nothing, the reader returns nothing.
+    aiActivity: {
+        enabled: /^(1|true|on|yes)$/i.test(String(process.env.NETWORK_AI_ACTIVITY || '')),
+    },
+
     // Project secrets (ADR-056, server/developer/secrets.js): 32 random bytes, base64 or hex. Unset = the feature is off
     // (503 secrets.unavailable); values are only ever stored encrypted under keys derived from it.
     secrets: {

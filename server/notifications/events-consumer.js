@@ -231,13 +231,16 @@ function liveStarted(event, { now, maxAgeMs }) {
  * @param {{ record(event: object): string }} [o.projectUsage]  ../developer/usage.js createProjectUsage()
  * @param {{ apply(event: object): Promise<{outcome: string, detail?: object}> }} [o.sharing]  ../sharing/events.js
  */
-async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, aiActivity = null, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console }) {
+async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, aiActivity = null, aiActivityEnabled = false, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console }) {
     const keys = Array.isArray(secrets) ? secrets.filter((s) => typeof s === 'string' && s.length >= 32) : secretsFrom(secrets);
     const inbox = createPgInbox(db, { table: INBOX_TABLE, now });
     // AI activity rollups (plan-ai-activity-1217): verified-public counts only, never anyone's inbox.
-    // Injected in tests; in production it reads/writes ai_activity_rollups through the store.
+    // Injected in tests; in production it writes ai_activity_rollups through the store. Off unless
+    // aiActivityEnabled (config.aiActivity, NETWORK_AI_ACTIVITY): while off, a delivery records nothing.
+    const aiOn = aiActivityEnabled === true;
     const aiActivityHandler = aiActivity || createAiActivityHandler({
-        store: require('../ai-activity-rollups').createRollupStore({ db, now }),
+        enabled: aiOn,
+        store: require('../ai-activity-rollups').createRollupStore({ db, now, enabled: aiOn }),
     });
     const userBySubject = db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0');
     const feedItemOf = db.prepare('SELECT title, url FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? LIMIT 1');

@@ -73,7 +73,10 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
         'chat.moderation.action', 'live.moderation.action', 'community.moderation.action', 'space.moderation.action', 'tips.interaction.moderated', 'billing.staff.action',
         ...['media', 'tools', 'games', 'wiki', 'blog', 'news', 'reviews', 'deals', 'coupons', 'trade', 'services'].map((svc) => `${svc}.moderation.action`),
         'tools.usage.recorded', 'events.usage.recorded', 'media.usage.recorded', 'ai.activity']);
-    assert.deepStrictEqual(topicsFrom([]), TOPICS, 'scripts/subscribe-events.js subscribes every topic');
+    // ai.activity is subscribed only once its ingestion is on (NETWORK_AI_ACTIVITY, off by default).
+    assert.deepStrictEqual(topicsFrom([]), TOPICS.filter((t) => t !== 'ai.activity'), 'scripts/subscribe-events.js subscribes every topic but ai.activity while it is off');
+    assert.throws(() => topicsFrom(['--topic', 'ai.activity']), /not one of/, 'ai.activity cannot be subscribed while it is off');
+    assert.deepStrictEqual(topicsFrom([], { aiActivity: true }), TOPICS, 'and every topic once it is on');
     assert.deepStrictEqual(topicsFrom(['--topic', 'live.stream.started']), ['live.stream.started']);
     assert.throws(() => topicsFrom(['--topic', 'live.*']));
 
