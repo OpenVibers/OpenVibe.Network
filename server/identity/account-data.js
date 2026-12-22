@@ -511,6 +511,8 @@ async function eraseOnce(db, candidate, at, now) {
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');
+        // Reports by or about the person go. user_report_intake stays: a count per month and reason naming nobody, which
+        // the public transparency counts read, so this erasure cannot be seen there (server/identity/report-transparency.js).
         await del('user_reports', `reporter_subject IN ${inS} OR target_subject IN ${inS}`, [...subjects, ...subjects], 'reports');
         // The person's agents first (WS-Z2), then the agents of the projects archived below.
         // Their projects' locks first, as agent creation takes them (developer/store.lockProject): no agent of theirs is created after this.

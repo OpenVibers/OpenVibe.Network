@@ -974,3 +974,8 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 #username-held{font-size:13px;color:var(--text-secondary)}
 #username-held summary{cursor:pointer;line-height:1.5;padding:12px 0;color:var(--text)}
 #username-held ul{padding-left:18px;line-height:1.6}
+
+/* A Security card whose read failed (my/core.js showLoadFailed): the reason, then Try again on its own line when it
+   wraps. Theme tokens only; a 44 px target everywhere, since the Security section is mostly opened on phones. */
+.load-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.load-failed .load-again { min-height: 44px; }
