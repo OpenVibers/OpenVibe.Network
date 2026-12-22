@@ -202,6 +202,11 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         ['single-dash Setext in a list', ['- Container', '  -', '    ' + ticks, '  ' + example, '    ' + ticks, '  ' + real]],
         ['thematic break on an ordered marker line', ['1. - - -', '     ~~~', '   ' + example, '     ~~~', real]],
         ['ATX heading before a real marker-only item', ['# Setup', '-', '  ' + ticks, '  ' + example, real]],
+        ...['2. continuation', '2) continuation', '1.', '1)', '*', '+'].map(marker => [
+            'paragraph noninterrupting marker: ' + marker,
+            ['Ordinary paragraph', marker, '  ' + ticks, example, '  ' + ticks, real],
+        ]),
+        ['genuine nested list after paragraph boundary', ['Ordinary paragraph', '', '2. Section', '   ' + ticks, '   ' + example, '   ' + ticks, real]],
         ['leading details block', ['<details>', example, '</details>', '', real]],
         ['div block in a listing', ['# Docs', '<div>', example, '</div>', '', real]],
         ['form block in a list ends at a blank', ['- Group', '', '  <form>', '  ' + example, '  </form>', '', '  ' + real]],
@@ -302,6 +307,8 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
             if (recoverMode === 'xhtml-type') return new Response('<p>Planned maintenance</p>', { headers: { 'content-type': 'application/xhtml+xml' } });
             if (recoverMode === 'table-fragment') return new Response('<!-- provider maintenance --> <table><tr><td>Back soon</td></tr></table>');
             if (recoverMode === 'form-fragment') return new Response('<!-- provider\nmaintenance -->\n<form><p>Back soon</p></form>');
+            if (recoverMode === 'prefixed-table-fragment') return new Response('Maintenance now in progress\n<!-- provider --> <table><tr><td>Back soon</td></tr></table>', { headers: { 'content-type': 'text/plain' } });
+            if (recoverMode === 'prefixed-form-fragment') return new Response('Maintenance now in progress\n<!-- provider --> <form><p>Back soon</p></form>', { headers: { 'content-type': 'text/plain' } });
             if (recoverMode === 'raw-html-example') return new Response(['<details>', example, '</details>', '', real].join('\n'));
             if (recoverMode === 'with-html-example') {
                 return new Response('# OpenVibe.Live\n\n- ~~~html\n  <!doctype html>\n  <html><body>Example document</body></html>\n  ~~~\n' + real);
@@ -339,7 +346,7 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         const etag = kept.headers.get('etag');
         assert.ok(etag);
         await kept.json();
-        for (const mode of ['table-fragment', 'form-fragment']) {
+        for (const mode of ['table-fragment', 'form-fragment', 'prefixed-table-fragment', 'prefixed-form-fragment']) {
             recoverMode = mode;
             await recoverDocs.refresh();
             await recoverTerms.refresh();

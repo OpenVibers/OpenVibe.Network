@@ -155,6 +155,9 @@ function docsMarkdownLines(markdown) {
             }
             const marker = LIST_ITEM.exec(inner);
             if (!marker) break;
+            // A non-1 ordered marker or empty marker cannot interrupt a paragraph.
+            const ordered = /^\d/.test(marker[2]);
+            if (paragraph === base && (!marker[3] || (ordered && Number(marker[2].slice(0, -1)) !== 1))) break;
             // A marker-only item still opens a container with one padding space.
             base += marker[1].length + marker[2].length + (marker[3] ? marker[3].length : 1);
             lists.push(base);
@@ -244,7 +247,11 @@ function validDocsListing(text, lines, hasDocs) {
     if (text.includes('\u0000')) return false;
     const preamble = lines.join('\n').slice(0, 4096).trimStart();
     if (/^\s*<(?:!doctype\s+html\b|\/?(?:html|head|body)(?=[\s/>]))/im.test(preamble)) return false;
-    const first = preamble.split('\n', 1)[0];
+    const [first, next = ''] = preamble.split('\n', 2);
+    // A provider maintenance caption followed by a top-level form/table is not a docs listing.
+    const outageHeading = /^(?:maintenance(?:\s+(?:now|in progress|underway)\b|[.!:]?$)|(?:scheduled|planned|under)\s+maintenance\b|(?:service\s+)?temporarily unavailable\b|back soon\b)/i;
+    const outageForm = /^ {0,3}<\/?(?:table|form)(?=\s|\/?>|$)/i;
+    if (!hasDocs && outageHeading.test(first.trim()) && outageForm.test(next)) return false;
     return hasDocs || (!htmlBlockStart(first) && !/^<\/?meta(?= |\/?>|$)/i.test(first));
 }
 
