@@ -1513,6 +1513,7 @@ app.get(['/admin', '/admin/*'], (req, res) => {
 });
 
 // The direct feed entry: send readers to the same public feed the menu consumes.
+if (feedApi) app.get('/feed/coupons', feedApi.handleCouponOffers);
 app.get('/feed', (req, res) => res.redirect(302, '/api/v1/feed' + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '')));
 
 // Anything no route above answered is a 404: JSON under /api, /internal and /oauth, otherwise a small
