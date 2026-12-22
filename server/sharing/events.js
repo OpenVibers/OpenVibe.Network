@@ -20,7 +20,7 @@
  * (OpenVibe.Contracts, branch "share"): this code waits for that release before it ships.
  */
 const store = require('./store');
-const { refOf, memberOf, partyOf, ownerOf, whenOf } = require('./refs');
+const { refOf, memberOf, partyOf, transferOf, ownerOf, whenOf } = require('./refs');
 const { resolveItem, mintViewerToken, audienceOf, siteOf } = require('./item');
 
 const TOPICS = Object.freeze([
@@ -111,6 +111,9 @@ async function notify(ctx, { to, from, kind, title, message, icon, priority = 'n
 
 /** share.granted: the person who was added is told, and the item joins their list. */
 async function granted(ctx, event, ref, payload, now) {
+    // Audience metadata is owner-targeted (the SDK emits it so consumers can invalidate a projection),
+    // not a membership to add or a person to tell.
+    if (payload.reason === 'audience_changed') return 'ignored:audience';
     const member = memberOf(payload);
     if (!member) return 'ignored:payload';
     const owner = member.addedBy || ownerOf(event, payload);
@@ -137,8 +140,16 @@ async function granted(ctx, event, ref, payload, now) {
     });
 }
 
-/** share.revoked: the item leaves that person's list. */
+/** share.revoked: a member leaves the list; a cancelled/expired preview updates its transfer only. */
 async function revoked(ctx, event, ref, payload, now) {
+    const reason = String(payload.reason || '');
+    if (reason === 'transfer_cancelled' || reason === 'transfer_expired') {
+        const id = payload.transfer_id ? String(payload.transfer_id).slice(0, 64) : null;
+        if (!id) return 'ignored:payload';
+        const changed = await store.recordTransferState(ctx.db, id, reason === 'transfer_expired' ? 'expired' : 'cancelled', now);
+        return changed ? 'revoked' : 'ignored:unknown';
+    }
+    if (reason === 'audience_changed' || reason === 'ownership_changed') return 'ignored:' + reason;
     const member = memberOf(payload);
     if (!member) return 'ignored:payload';
     const changed = await store.recordRevocation(ctx.db, {
@@ -154,20 +165,21 @@ async function revoked(ctx, event, ref, payload, now) {
 
 /** share.transfer.requested: the recipient is told, and the offer waits for them. */
 async function transferRequested(ctx, event, ref, payload, now) {
-    const from = partyOf(payload, 'from') || ownerOf(event, payload);
-    const to = partyOf(payload, 'to');
+    const info = transferOf(payload);
+    const from = info.from || ownerOf(event, payload);
+    const to = info.to;
     if (!from || !to) return 'ignored:payload';
     await store.recordTransfer(ctx.db, {
-        id: payload.transfer_id ? String(payload.transfer_id).slice(0, 64) : null,
+        id: info.id,
         service: ref.service,
         kind: ref.kind,
         itemId: ref.id,
         from,
         to,
-        keepAccess: payload.keep_access === true,
+        keepAccess: info.keepAccess,
         state: 'pending',
-        requestedAt: store.iso(payload.requested_at) || now,
-        expiresAt: store.iso(payload.expires_at),
+        requestedAt: info.requestedAt || now,
+        expiresAt: info.expiresAt,
         eventId: event.event_id,
     });
     return await notify(ctx, {
@@ -184,14 +196,14 @@ async function transferRequested(ctx, event, ref, payload, now) {
 
 /** share.transfer.accepted / .declined: the offer is answered, and the old owner is told. */
 async function transferAnswered(ctx, event, ref, payload, now, accepted) {
-    const from = partyOf(payload, 'from') || ownerOf(event, payload);
-    const to = partyOf(payload, 'to');
+    const info = transferOf(payload);
+    const from = info.from || ownerOf(event, payload);
+    const to = info.to;
     if (!from || !to) return 'ignored:payload';
     const state = accepted ? 'accepted' : 'declined';
-    const keepAccess = payload.keep_access === true;
-    const id = payload.transfer_id ? String(payload.transfer_id).slice(0, 64) : null;
+    const keepAccess = info.keepAccess;
     await store.recordTransfer(ctx.db, {
-        id,
+        id: info.id,
         service: ref.service,
         kind: ref.kind,
         itemId: ref.id,
@@ -199,8 +211,8 @@ async function transferAnswered(ctx, event, ref, payload, now, accepted) {
         to,
         keepAccess,
         state,
-        requestedAt: store.iso(payload.requested_at) || now,
-        expiresAt: store.iso(payload.expires_at),
+        requestedAt: info.requestedAt || now,
+        expiresAt: info.expiresAt,
         answeredAt: now,
         eventId: event.event_id,
     });

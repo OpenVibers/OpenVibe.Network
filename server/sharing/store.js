@@ -82,6 +82,14 @@ async function recordRevocation(db, r) {
     return res.changes || 0;
 }
 
+/** A pending transfer's cancellation or expiry: answered or terminal in Network's read model. */
+async function recordTransferState(db, id, state, answeredAt = null) {
+    if (!id || !['cancelled', 'expired'].includes(state)) return 0;
+    const res = await db.prepare(`UPDATE share_transfers SET state = ?, answered_at = COALESCE(?, answered_at)
+        WHERE id = ? AND state = 'pending'`).run(state, answeredAt, id);
+    return res.changes || 0;
+}
+
 /** A transfer, or the answer to one. */
 async function recordTransfer(db, t) {
     const id = t.id || transferId(t.from, t.to, t.service, t.kind, t.itemId);
@@ -165,7 +173,7 @@ async function countNameChecks(db, userId, since) {
 
 module.exports = {
     ensureSchema, isSubject, clean, iso, grantId, transferId,
-    recordGrant, recordRevocation, recordTransfer,
+    recordGrant, recordRevocation, recordTransfer, recordTransferState,
     listGrants, listTransfers, personBySubject, personView, listSuggestions,
     recordNameCheck, countNameChecks,
     MAX_SUGGESTIONS, MAX_ITEMS,
