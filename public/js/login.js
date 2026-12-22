@@ -1179,6 +1179,8 @@ const PROVIDER_ERRORS = {
     mfa_unavailable: 'Two-factor sign-in cannot be checked right now. Sign in with your password instead.',
     provider_access_denied: 'You cancelled on the provider’s page. No account was created.',
 };
+// The provider switched off OpenVibe's app there (plan new 31): say so, and point at the ways in that still work.
+const providerUnavailable = (name) => `Sign in with ${name} is not working right now. Use your password or another way in.`;
 const PROVIDER_NAMES = { google: 'Google', discord: 'Discord', steam: 'Steam', twitch: 'Twitch', github: 'GitHub', apple: 'Apple', microsoft: 'Microsoft', kick: 'Kick', x: 'X', roblox: 'Roblox', facebook: 'Facebook' };
 function showProviderError() {
     const code = params.get('error');
@@ -1192,7 +1194,8 @@ function showProviderError() {
         const email = params.get('email') || '';
         text = `${email ? escapeHtml(email) + ' already has' : 'This email has'} an OpenVibe account: sign in to it below, then link ${escapeHtml(name)} from your account page.`;
     } else if (code.startsWith('provider_')) {
-        text = PROVIDER_ERRORS[code] || `${escapeHtml(name)} could not finish the sign-in. Please try again.`;
+        text = code === 'provider_unavailable' ? providerUnavailable(escapeHtml(name))
+            : PROVIDER_ERRORS[code] || `${escapeHtml(name)} could not finish the sign-in. Please try again.`;
     } else if (code.startsWith('id_token') || code.startsWith('openid_')) {
         text = `${escapeHtml(name)} answered in a way this site does not trust, so nothing was signed in. Please try again.`;
     } else {

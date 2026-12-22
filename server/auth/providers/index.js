@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 const presets = require('./presets');
 const configNs = require('./config');
+const health = require('./health');
 const oidc = require('./oidc');
 const oauth2 = require('./oauth2');
 const openid2 = require('./openid2');
@@ -35,14 +36,18 @@ function createRegistry({ config = {}, fetch: fetchImpl = globalThis.fetch, log 
         if (!p) return null;
         // The owner's one master switch closes every provider at once, without deleting a single key.
         const masterOff = (store.get() || {}).signin_switch === false;
-        return { store, provider: p, values: configNs.valuesOf(store, providerId), enabled: !masterOff && configNs.isEnabled(store, providerId) };
+        // A registration the provider itself switched off (health.js) is unavailable: set up, but never offered.
+        const off = (await health.unavailable(db)).get(providerId) || null;
+        const configured = !masterOff && configNs.isEnabled(store, providerId);
+        return { store, provider: p, values: configNs.valuesOf(store, providerId), enabled: configured && !off, unavailable: configured && off ? off.reason : null };
     }
 
     /** The providers the page may draw, most used first. */
     async function listed(db) {
         const store = await configNs.forDb(db, baseUrl);
         if ((store.get() || {}).signin_switch === false) return [];
-        return configNs.enabledProviders(store);
+        const off = await health.unavailable(db);
+        return configNs.enabledProviders(store).filter((p) => !off.has(p.id));
     }
 
     /**

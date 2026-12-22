@@ -15,6 +15,7 @@
 const express = require('express');
 const configNs = require('./config');
 const presets = require('./presets');
+const health = require('./health');
 const { requireOwner } = require('../owner-guard');
 
 function createInternalConfig({ log = console } = {}) {
@@ -83,14 +84,36 @@ async function checkClient(fetchImpl, p, tokenEndpoint, values, baseUrl) {
     try { j = JSON.parse(text) || {}; } catch { j = {}; }
     const said = [j.error, j.error_description, j.message].filter((x) => typeof x === 'string').join(' ');
     const code = typeof j.error === 'string' ? ` (${j.error.slice(0, 40)})` : '';
+    // A switched-off or deleted registration (Google's disabled_client/deleted_client) is not "wrong keys": the keys are
+    // fine and the provider refuses them all the same, so the sign-in page must not offer it (plan new 31).
+    const off = health.registrationOff(said);
+    if (off) {
+        const fix = off === 'deleted_client'
+            ? `make a new app there, save its client id and secret here`
+            : `turn the app back on in ${p.name}'s developer console`;
+        return { ok: false, unavailable: off, message: `${p.name} says this app is ${off === 'deleted_client' ? 'deleted' : 'switched off'} (${off}). ${p.name} is hidden from the sign-in page until a Test passes: ${fix}, then press Test again.` };
+    }
     if (CLIENT_REFUSED.test(said) || res.status === 401) return { ok: false, message: `${p.name} refused the client id or secret${code}.` };
     if (appToken && res.status === 200 && typeof j.access_token === 'string') return { ok: true, message: `${p.name} accepted the client id and secret.` };
     if (CODE_REFUSED.test(said)) return { ok: true, message: `${p.name} accepted the client id and secret (a test code was refused, as it should be).` };
     return { ok: false, message: `${p.name}'s token service answered HTTP ${res.status}${code}: the keys could not be confirmed.` };
 }
 
-/** One line for the owner's Setup row: what the provider's own site answers with the stored keys. */
-async function testProvider({ db, baseUrl, providerId, fetch: fetchImpl = globalThis.fetch }) {
+/**
+ * One line for the owner's Setup row: what the provider's own site answers with the stored keys. A registration the
+ * provider calls switched off or deleted marks the provider unavailable (health.js); a key check that passes clears it.
+ */
+async function testProvider(opts) {
+    const out = await runTest(opts);
+    if (!out || !out.checked) return out ? { ok: out.ok, message: out.message } : out;
+    try {
+        if (out.unavailable) await health.mark(opts.db, opts.providerId, out.unavailable);
+        else if (out.ok) await health.clear(opts.db, opts.providerId);
+    } catch { /* the answer still stands; the page keeps what it had */ }
+    return { ok: out.ok, message: out.message };
+}
+
+async function runTest({ db, baseUrl, providerId, fetch: fetchImpl = globalThis.fetch }) {
     const p = presets.BY_ID.get(providerId);
     if (!p) return { ok: false, message: 'No such sign-in provider.' };
     const store = await configNs.forDb(db, baseUrl);
@@ -105,7 +128,7 @@ async function testProvider({ db, baseUrl, providerId, fetch: fetchImpl = global
             if (p.kind === 'oidc' && !p.issuerTemplate) {
                 const meta = await res.json().catch(() => ({}));
                 const checked = await checkClient(fetchImpl, p, meta && meta.token_endpoint, configNs.valuesOf(store, providerId), baseUrl);
-                if (checked) return checked;
+                if (checked) return { ...checked, checked: true };
             }
             return { ok: true, message: `${p.name} answered: its sign-in service is reachable.` };
         }
@@ -113,7 +136,7 @@ async function testProvider({ db, baseUrl, providerId, fetch: fetchImpl = global
             const res = await fetchImpl(p.authorize, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000) });
             if (res.status >= 500) return { ok: false, message: `${p.name}'s sign-in page answered HTTP ${res.status}.` };
             const checked = p.token ? await checkClient(fetchImpl, p, p.token, configNs.valuesOf(store, providerId), baseUrl) : null;
-            if (checked) return checked;
+            if (checked) return { ...checked, checked: true };
             return { ok: true, message: `${p.name}'s sign-in page answered HTTP ${res.status}.` };
         }
         const res = await fetchImpl(p.endpoint, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000) });

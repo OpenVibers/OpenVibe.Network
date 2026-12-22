@@ -234,6 +234,19 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         const p = presets.BY_ID.get(providerId);
         if (!p) return res.status(404).json({ ok: false, error: 'No such sign-in provider', code: 'unknown_provider' });
         const s = await registry.settings(db, providerId);
+        // The provider switched the owner's app off (plan new 31): its own page would only say "disabled_client", so the
+        // person stays here and reads why, with every other way in still on the page.
+        if (s && s.unavailable) {
+            await audit(db, 'signin_refused', { provider: providerId, outcome: 'provider_unavailable', detail: s.unavailable });
+            if (String(req.query.mode || '') === 'link' || forceMode === 'link') return res.status(503).json({ ok: false, error: `Sign in with ${p.name} is not available right now`, code: 'provider_unavailable' });
+            // An app's sign-in keeps its authorize query, so the password form still answers that app.
+            const app = typeof req.query.app === 'string' && req.query.app.length <= 1200 ? req.query.app : '';
+            const back = new URLSearchParams(app);
+            if (!app) back.set('return', safeReturn(req.query.return));
+            back.set('error', 'provider_unavailable');
+            back.set('provider', providerId);
+            return res.redirect(302, `${baseUrl()}/login?${back}`);
+        }
         if (!s || !s.enabled) return res.status(503).json({ ok: false, error: `Sign in with ${p.name} is not configured`, code: 'provider_not_configured' });
         const mode = forceMode || (String(req.query.mode || '') === 'link' ? 'link' : 'signin');
         if (mode === 'link' && !req.user) return res.status(401).json({ ok: false, error: 'Sign in first, then link', code: 'link_needs_session', sign_in_url: `${baseUrl()}/login?return=${encodeURIComponent(`/my`)}` });
@@ -483,6 +496,7 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         try {
             const s = await registry.settings(db, id);
             if (!s) return res.json({ ok: true, reachable: false, message: 'No such provider' });
+            if (s.unavailable) return res.json({ ok: true, reachable: false, message: `${p.name} says this app is switched off or deleted (${s.unavailable}), so it is hidden from the sign-in page. Turn it back on there, then press Test in Setup.` });
             if (!s.enabled) return res.json({ ok: true, reachable: false, message: `${p.name} is not set up yet: its keys are missing or its switch is off.` });
             if (p.kind === 'oidc' || p.kind === 'apple') {
                 const doc = await registry.discovery.get(p.issuer || p.discoveryIssuer);

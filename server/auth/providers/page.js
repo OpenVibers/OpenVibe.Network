@@ -5,7 +5,8 @@
  * and one link per switched-on provider are in the HTML as it leaves the server, not added by script.
  *
  * Only providers the owner has set up are drawn (config.isEnabled): a button that leads to "not configured" is worse
- * than no button. When none is, the section is left out and the page reads as it did before.
+ * than no button, and so is one whose app the provider itself switched off (health.js). When none is, the section is
+ * left out and the page reads as it did before.
  *
  *   const { html, providers } = await signInPage({ db, baseUrl, file })
  */
@@ -93,7 +94,8 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
         try {
             const store = await configNs.forDb(db, baseUrl);
             const all = await store.get();
-            providers = (all && all.signin_switch === false) ? [] : configNs.enabledProviders(store);
+            const off = await require('./health').unavailable(db);
+            providers = (all && all.signin_switch === false) ? [] : configNs.enabledProviders(store).filter((p) => !off.has(p.id));
         } catch { /* a fresh database without the namespace: no buttons, the page still works */ }
     }
     let html = render(source(file), providers);

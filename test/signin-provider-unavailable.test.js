@@ -1,0 +1,135 @@
+'use strict';
+// A provider whose own site switched off the owner's app (plan new 31: Google answered "disabled_client") is
+// unavailable: the owner's Setup Test says so in plain words, the sign-in page and its list leave it out, a start from
+// a stale button comes back to /login with a sentence (an app's sign-in keeps its query), a link start refuses, and a
+// Test that passes again brings it back. Wrong keys are not "switched off". Recorded answers only, no network.
+//   node --import ./test/helpers/pg-preload.mjs test/signin-provider-unavailable.test.js
+const assert = require('assert');
+const crypto = require('crypto');
+const http = require('http');
+const express = require('express');
+
+const { getDb } = require('../server/db/database');
+const authRoutes = require('../server/auth/routes');
+const { makeRequireAuth } = require('../server/auth/session');
+const providers = require('../server/auth/providers/routes');
+const configNs = require('../server/auth/providers/config');
+const page = require('../server/auth/providers/page');
+const { testProvider } = require('../server/auth/providers/internal');
+
+const BASE = 'https://openvibe.network';
+
+(async () => {
+    const db = getDb();
+    const quiet = console.log; console.log = () => {};
+    process.env.OV_CONFIG_KEKS = `k1:${crypto.randomBytes(32).toString('base64')}`;
+    process.env.OV_CONFIG_KEK_CURRENT = 'k1';
+    const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const config = { baseUrl: BASE, loginUrl: BASE, jwt: { issuer: BASE, accessTokenExpiry: '1h', refreshExpiry: '30d' } };
+
+    // Google's token endpoint answers what the test says it does today.
+    let googleToken = { status: 401, body: { error: 'disabled_client', error_description: 'The OAuth client was disabled.' } };
+    const fakeFetch = async (url) => {
+        const href = String(url);
+        const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+        if (href === 'https://accounts.google.com/.well-known/openid-configuration') {
+            return json({ issuer: 'https://accounts.google.com', authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth', token_endpoint: 'https://oauth2.googleapis.com/token', jwks_uri: 'https://www.googleapis.com/oauth2/v3/certs', id_token_signing_alg_values_supported: ['RS256'] });
+        }
+        if (href === 'https://oauth2.googleapis.com/token') return json(googleToken.body, googleToken.status);
+        throw new Error(`the test has no recorded answer for ${href}`);
+    };
+
+    const store = await configNs.forDb(db, BASE);
+    const actor = { actor: { type: 'service', id: 'network' }, reason: 'test' };
+    await store.apply({ 'google.client_id': 'google-client-sentinel', 'github.client_id': 'github-client' }, { merge: true, ...actor });
+    await store.setSecret('google.client_secret', 'google-secret-sentinel', actor);
+    await store.setSecret('github.client_secret', 'github-secret', actor);
+
+    const requireAuth = makeRequireAuth(async () => ({ db, publicKey: keys.publicKey, config }), authRoutes.signToken);
+    const app = express();
+    app.use(require('cookie-parser')());
+    Object.assign(app.locals, { db, config, privateKey: keys.privateKey, publicKey: keys.publicKey });
+    const signIn = providers.createRouter({ requireAuth, signToken: authRoutes.signToken, config, fetch: fakeFetch, log: { info() {}, warn() {}, error() {} } });
+    app.use('/api/auth/connect', signIn.router);
+    const server = http.createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const get = (path) => fetch(base + path, { redirect: 'manual' }).then(async (r) => ({ status: r.status, location: r.headers.get('location'), text: await r.text() }));
+    const listed = async () => JSON.parse((await get('/api/auth/connect')).text).providers.map((p) => p.id);
+    const test = () => testProvider({ db, baseUrl: BASE, providerId: 'google', fetch: fakeFetch });
+
+    try {
+        assert.ok((await listed()).includes('google'), 'set up and switched on: Google is offered');
+
+        // ── The owner's Test meets a switched-off client ──
+        let t = await test();
+        assert.strictEqual(t.ok, false);
+        assert.match(t.message, /Google says this app is switched off \(disabled_client\)/, 'not "wrong keys": the app is off');
+        assert.match(t.message, /hidden from the sign-in page/, 'and the owner is told what the page does about it');
+        assert.ok(!/sentinel/.test(t.message), 'no key in the message');
+        assert.deepStrictEqual(Object.keys(t).sort(), ['message', 'ok'], 'Setup gets the same two fields as before');
+
+        // ── Unavailable everywhere a person would meet it ──
+        assert.deepStrictEqual(await listed(), ['steam', 'github'], 'the list leaves Google out and keeps the rest');
+        const html = (await page.signInPage({ db, baseUrl: BASE })).html;
+        assert.ok(!html.includes('/api/auth/connect/google'), 'the server-drawn page has no Google button');
+        assert.ok(html.includes('/api/auth/connect/github'), 'and still has the others');
+        const s = await signIn.registry.settings(db, 'google');
+        assert.deepStrictEqual([s.enabled, s.unavailable], [false, 'disabled_client']);
+
+        let r = await get('/api/auth/connect/google?return=%2Fwallet');
+        assert.strictEqual(r.status, 302, 'a stale button never reaches Google');
+        let to = new URL(r.location);
+        assert.strictEqual(`${to.origin}${to.pathname}`, `${BASE}/login`);
+        assert.deepStrictEqual([to.searchParams.get('error'), to.searchParams.get('provider'), to.searchParams.get('return')], ['provider_unavailable', 'google', '/wallet']);
+        r = await get('/api/auth/connect/google?return=https%3A%2F%2Fevil.example%2F');
+        assert.strictEqual(new URL(r.location).searchParams.get('return'), '/my', 'the way back is still only ours');
+        const appQuery = 'client_id=live&redirect_uri=https%3A%2F%2Fopenvibe.live%2Fauth%2Fcallback&state=s1';
+        r = await get(`/api/auth/connect/google?app=${encodeURIComponent(appQuery)}`);
+        to = new URL(r.location);
+        assert.deepStrictEqual([to.searchParams.get('client_id'), to.searchParams.get('redirect_uri'), to.searchParams.get('error')], ['live', 'https://openvibe.live/auth/callback', 'provider_unavailable'], 'an app sign-in keeps its query, so the password form still answers the app');
+        assert.strictEqual(to.pathname, '/login');
+        r = await get('/api/auth/connect/google?mode=link');
+        assert.strictEqual(r.status, 503);
+        assert.strictEqual(JSON.parse(r.text).code, 'provider_unavailable', 'a link start refuses too');
+        const audited = await db.prepare("SELECT details FROM audit_log WHERE action = 'signin_refused' AND details LIKE '%provider_unavailable%'").all();
+        assert.ok(audited.length >= 3 && audited.every((a) => !/sentinel/.test(a.details)), 'each refusal is an audit row, with no key in it');
+        const login = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'login.js'), 'utf8');
+        assert.ok(/code === 'provider_unavailable' \? providerUnavailable/.test(login), '/login says why in its own words');
+
+        // ── Deleted is told apart; wrong keys are not "unavailable" ──
+        googleToken = { status: 401, body: { error: 'deleted_client', error_description: 'The OAuth client was deleted.' } };
+        t = await test();
+        assert.match(t.message, /deleted \(deleted_client\).*make a new app/);
+        assert.deepStrictEqual(await listed(), ['steam', 'github']);
+        await db.prepare("DELETE FROM signin_provider_health WHERE provider = 'google'").run();
+        googleToken = { status: 401, body: { error: 'invalid_client', error_description: 'The OAuth client was not found.' } };
+        t = await test();
+        assert.match(t.message, /refused the client id or secret/);
+        assert.ok((await listed()).includes('google'), 'wrong keys do not hide the button (that is the owner\'s switch)');
+
+        // ── The owner turns the client back on at Google; the next Test passes and Google is back ──
+        googleToken = { status: 401, body: { error: 'disabled_client', error_description: 'The OAuth client was disabled.' } };
+        await test();
+        assert.ok(!(await listed()).includes('google'));
+        googleToken = { status: 400, body: { error: 'invalid_grant', error_description: 'Malformed auth code.' } };
+        t = await test();
+        assert.strictEqual(t.ok, true, t.message);
+        assert.ok((await listed()).includes('google'), 'a passing Test brings Google back');
+        r = await get('/api/auth/connect/google?return=%2Fmy');
+        assert.strictEqual(r.status, 302);
+        assert.ok(r.location.startsWith('https://accounts.google.com/o/oauth2/v2/auth?'), 'and the start goes to Google again');
+
+        // ── The owner's switch off is not touched: Test on a switched-off provider changes nothing ──
+        await store.apply({ 'google.enabled': false }, { merge: true, ...actor });
+        googleToken = { status: 401, body: { error: 'disabled_client' } };
+        t = await test();
+        assert.match(t.message, /switched off\.$/, 'the owner\'s own switch answers first');
+        assert.strictEqual((await db.prepare("SELECT COUNT(*) AS n FROM signin_provider_health").get()).n * 1, 0, 'and nothing is recorded');
+
+        console.log = quiet;
+        console.log('sign-in provider unavailable: switched-off app hidden, refused in plain words, back after a passing Test: passed');
+    } finally {
+        await new Promise((res) => server.close(res));
+    }
+})().catch((err) => { console.log = console.error.bind(console); console.error(err); process.exit(1); });
