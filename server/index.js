@@ -193,14 +193,12 @@ const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
 const formBody = express.urlencoded({ extended: true });
 // Connections and the hosted generator own their body limits and JSON errors. Neither global
-// parser may parse these requests first. Express matches these paths case-insensitively.
-const ownsBody = (req) => {
-    if (/^\/api\/v1\/connections(?:\/|$)/i.test(req.path)) return true;
-    if (req.method !== 'POST') return false;
-    let path = req.path;
-    try { path = decodeURIComponent(path); } catch { /* use the raw path */ }
-    return /^\/api\/v1\/agent\/generate\/?$/i.test(path);
-};
+// parser may parse these requests first. Express matches these paths case-insensitively. The
+// generator marks its own requests through its real mount and route (claimBody), so the exclusion
+// covers every path Express routes to it, not a pattern that could drift from that.
+const agentGenerate = require('./agent-generate');
+app.use(agentGenerate.MOUNT, agentGenerate.claimBody());
+const ownsBody = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path) || agentGenerate.ownsBody(req);
 app.use((req, res, next) => {
     if (ownsBody(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
@@ -885,7 +883,7 @@ require('openvibe-shared/agent-layer').mount(app, {
 });
 // Hosted agent generators (plan-agent-web item 17): POST a descriptor to /api/v1/agent/generate and get the
 // well-known files for that site back — rate-limited like the other public API surfaces.
-app.use('/api/v1/agent', rateLimit({ windowMs: 60_000, max: 120 }), require('./agent-generate').router());
+app.use(agentGenerate.MOUNT, rateLimit({ windowMs: 60_000, max: 120 }), agentGenerate.router());
 app.use(openStats.router);
 // The signed-out front door's list (public, aggregate, five-minute cache) and the signed-in person's own Try next
 // (private, no-store, computed from their own history plus Report's aggregate pairs). Neither names another person.

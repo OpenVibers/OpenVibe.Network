@@ -26,13 +26,25 @@ const a2a = { url: '/a2a', protocolVersion: '1.0' };
     const catalog = bodyOf(bundle, '/.well-known/api-catalog');
     assert.equal(filesOf(bundle)['/.well-known/api-catalog'].contentType, 'application/linkset+json');
     assert.equal(catalog.linkset[0].anchor, 'https://example.com/');
-    assert.equal(catalog.linkset[0]['service-desc'][0].href, 'https://example.com/openapi.json');
-    assert.equal(catalog.linkset[0]['service-doc'][0].href, 'https://example.com/docs');
+    assert.deepEqual(catalog.linkset[0].self, [{ href: 'https://example.com/', type: 'text/html' }]);
+    // RFC 9727 A.1: the API's description and docs hang on the callable API's own anchor, so a
+    // client looking up that endpoint finds them (not only `self`), and not on the homepage.
     const endpoint = catalog.linkset.find((link) => link.anchor === 'https://example.com/api/v1');
     assert.equal(endpoint?.self[0].href, 'https://example.com/api/v1', 'the callable API remains discoverable alongside OpenAPI and docs');
-    const external = bodyOf(generateFiles({ ...full, api: 'https://api.example.com/v2' }), '/.well-known/api-catalog');
-    assert.equal(external.linkset.find((link) => link.anchor === 'https://api.example.com/v2')?.self[0].href, 'https://api.example.com/v2');
-    assert.ok(!('status' in catalog.linkset[0]), 'no status link the descriptor never declared');
+    assert.deepEqual(endpoint['service-desc'].map((l) => l.href), ['https://example.com/openapi.json'], 'service-desc belongs to the API anchor');
+    assert.deepEqual(endpoint['service-doc'].map((l) => l.href), ['https://example.com/docs'], 'service-doc belongs to the API anchor');
+    assert.ok(!('service-desc' in catalog.linkset[0]) && !('service-doc' in catalog.linkset[0]), 'the homepage anchor does not claim the API metadata');
+    const external = bodyOf(generateFiles({ ...full, api: 'https://api.example.com/v2', status: '/status' }), '/.well-known/api-catalog');
+    const externalApi = external.linkset.find((link) => link.anchor === 'https://api.example.com/v2');
+    assert.equal(externalApi?.self[0].href, 'https://api.example.com/v2');
+    assert.equal(externalApi['service-desc'][0].href, 'https://example.com/openapi.json');
+    assert.equal(externalApi.status[0].href, 'https://example.com/status');
+    assert.ok(!('status' in catalog.linkset[0]) && !('status' in endpoint), 'no status link the descriptor never declared');
+    // An API declared at the homepage itself is one anchor carrying the metadata, not two.
+    const rootApi = bodyOf(generateFiles({ ...full, api: '/' }), '/.well-known/api-catalog');
+    assert.equal(rootApi.linkset.length, 1);
+    assert.equal(rootApi.linkset[0].anchor, 'https://example.com/');
+    assert.equal(rootApi.linkset[0]['service-desc'][0].href, 'https://example.com/openapi.json');
     const card = bodyOf(bundle, '/.well-known/mcp.json');
     // Shared's served servers[] shape: this site's own server first, then the network's.
     assert.equal(card.servers[0].url, 'https://example.com/mcp');
@@ -99,6 +111,41 @@ const a2a = { url: '/a2a', protocolVersion: '1.0' };
     const rest = bodyOf(generateFiles({ name: 'R', home: 'https://r.example', agent: { ...a2a, protocol: 'http+rest' } }), '/.well-known/agent-card.json');
     assert.equal(rest.interfaces[0].protocolBinding, 'HTTP+JSON', 'the HTTP+REST alias canonicalizes to HTTP+JSON');
 
+    // The address is validated against its binding: gRPC's documented "hostname:port" form is
+    // accepted (A2A AgentInterface.url), while HTTP bindings still need an absolute HTTPS URL.
+    for (const [url, expected] of [['grpc.example.com:443', 'grpc.example.com:443'], [' GRPC.Example.com:50051 ', 'grpc.example.com:50051'],
+        ['[2001:db8::1]:443', '[2001:db8::1]:443'], ['https://g.example/a2a/grpc', 'https://g.example/a2a/grpc']]) {
+        const grpcCard = bodyOf(generateFiles({ name: 'G', home: 'https://g.example', agent: { ...a2a, url, protocol: 'GRPC' } }), '/.well-known/agent-card.json');
+        assert.equal(grpcCard.supportedInterfaces[0].url, expected, url);
+        assert.equal(grpcCard.supportedInterfaces[0].protocolBinding, 'GRPC');
+    }
+    for (const url of ['grpc.example.com:0', 'grpc.example.com:65536', 'bad_host.example:443', 'user:pw@grpc.example.com:443', 'http://grpc.example.com/a2a']) {
+        assert.throws(() => generateFiles({ name: 'G', home: 'https://g.example', agent: { ...a2a, url, protocol: 'GRPC' } }), /GRPC must be hostname:port or an HTTPS URL/, url);
+    }
+    for (const protocol of ['JSONRPC', 'HTTP+JSON']) {
+        assert.throws(() => generateFiles({ name: 'G', home: 'https://g.example', agent: { ...a2a, url: 'grpc.example.com:443', protocol } }), /agent\.url must resolve to an HTTPS URL/, protocol);
+    }
+
+    // Declared capabilities and media types are the card's, never overwritten with defaults.
+    const imaging = bodyOf(generateFiles({ name: 'I', home: 'https://i.example', agent: { ...a2a,
+        capabilities: { streaming: true, pushNotifications: false, extensions: [{ uri: 'https://i.example/ext/v1', required: false }] },
+        defaultInputModes: [' image/png ', 'image/jpeg'], defaultOutputModes: ['image/png'] } }), '/.well-known/agent-card.json');
+    assert.deepEqual(imaging.capabilities, { streaming: true, pushNotifications: false, extensions: [{ uri: 'https://i.example/ext/v1', required: false }] });
+    assert.deepEqual(imaging.defaultInputModes, ['image/png', 'image/jpeg']);
+    assert.deepEqual(imaging.defaultOutputModes, ['image/png']);
+    const plain = bodyOf(generateFiles({ name: 'P', home: 'https://p.example', agent: a2a }), '/.well-known/agent-card.json');
+    assert.deepEqual([plain.capabilities, plain.defaultInputModes, plain.defaultOutputModes], [{}, ['text/plain'], ['text/plain']], 'undeclared: the A2A defaults');
+    for (const [agent, message] of [
+        [{ capabilities: [] }, /capabilities must be an object/],
+        [{ capabilities: { streaming: 'yes' } }, /capabilities\.streaming must be a boolean/],
+        [{ capabilities: { extensions: [{}] } }, /extensions must be an array of objects with a uri/],
+        [{ defaultInputModes: [] }, /defaultInputModes must be a non-empty array/],
+        [{ defaultOutputModes: ['image/png', ' '] }, /defaultOutputModes must be a non-empty array/],
+        [{ defaultOutputModes: 'image/png' }, /defaultOutputModes must be a non-empty array/],
+    ]) {
+        assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: { ...a2a, ...agent } }), message, JSON.stringify(agent));
+    }
+
     // A2A required fields are never omitted: skills is [] (not absent) when none are declared.
     const bareAgent = bodyOf(generateFiles({ name: 'Bare', home: 'https://b.example', agent: a2a }), '/.well-known/agent-card.json');
     assert.deepEqual(bareAgent.skills, [], 'skills is present-but-empty when undeclared');
@@ -124,6 +171,15 @@ const a2a = { url: '/a2a', protocolVersion: '1.0' };
     assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', openapi: 'ftp://x.example/o.json' }), /openapi must be an http\(s\) URL/);
     assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', mcp: { url: 'javascript:alert(1)' } }), /mcp\.url must be an http\(s\) URL/);
     assert.throws(() => generateFiles({ name: 'X', home: 'ftp://x.example' }), /must be a valid http\(s\) URL or hostname/);
+    // No declared endpoint may embed credentials: the site publishes these files verbatim.
+    for (const field of ['api', 'openapi', 'docs', 'llms', 'llmsFull', 'sitemap', 'status']) {
+        for (const value of ['https://user:secret@x.example/p', 'https://user@x.example/p', 'https://:secret@x.example/p']) {
+            assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', [field]: value }), new RegExp(`${field} must not embed a username or password`), `${field} ${value}`);
+        }
+    }
+    for (const mcp of [{ url: 'https://user:secret@x.example/mcp' }, { endpoint: 'https://user@x.example/mcp' }]) {
+        assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', mcp }), /mcp\.url must not embed a username or password/);
+    }
     // …but padding around a real value trims, and a blank url falls back to a declared endpoint alias.
     const padded = generateFiles({ name: 'P', home: 'https://p.example', mcp: { url: '  ', endpoint: ' /mcp ' } });
     assert.equal(bodyOf(padded, '/.well-known/agent.json').mcp.url, 'https://p.example/mcp');
@@ -203,7 +259,9 @@ const a2a = { url: '/a2a', protocolVersion: '1.0' };
             assert.equal(Buffer.byteLength(body), totalBytes);
             return body;
         };
-        for (const variant of [path, path + '/', path.toUpperCase()]) {
+        // Every spelling Express routes to the generator, including an extra slash at the mount
+        // boundary, gets the generator's own parser only.
+        for (const variant of [path, path + '/', path.toUpperCase(), '/api/v1/agent//generate', '/API/v1/agent//Generate/']) {
             for (const [bytes, expected] of [[65535, 200], [65536, 200], [65537, 413]]) {
                 const res = await post(variant, sized(bytes, variant.endsWith('/')));
                 assert.equal(res.status, expected, `${variant} at ${bytes} bytes`);

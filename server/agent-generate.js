@@ -28,11 +28,16 @@ const bad = (message) => { const err = new Error(message); err.status = 400; ret
 const abs = (home, value) => new URL(value, home).href;
 // A declared endpoint must land on http(s): absolutizing alone happily passes ftp:, javascript:
 // and friends through into the manifest (and a blank/whitespace value resolves to the homepage).
+// Like the home, it must not embed credentials: the site publishes these files as they are.
 function assertHttp(url, what) {
-    const { protocol } = new URL(url);
+    const { protocol, username, password } = new URL(url);
     if (protocol !== 'http:' && protocol !== 'https:') throw bad(`${what} must be an http(s) URL or path`);
+    if (username || password) throw bad(`${what} must not embed a username or password`);
 }
 
+// A2A gRPC interfaces are addressed as "hostname:port" (AgentInterface.url), not as a URL.
+const GRPC_ADDRESS = /^(\[[0-9a-f:.]+\]|[^\s/?#@:[\]\\%]+):(\d{1,5})$/i;
+const CAPABILITY_FLAGS = ['streaming', 'pushNotifications', 'stateTransitionHistory', 'extendedAgentCard'];
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const PROTOCOL_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?$/;
 const dnsHost = (value) => {
@@ -108,12 +113,6 @@ function normalizeDescriptor(descriptor) {
     if (d.agent != null) {
         if (typeof d.agent !== 'object' || Array.isArray(d.agent)) throw bad('descriptor.agent must be an object');
         if (typeof d.agent.url !== 'string' || !d.agent.url.trim()) throw bad('descriptor.agent.url is required when agent is declared');
-        let url;
-        try { url = abs(home, d.agent.url.trim()); } catch { throw bad('descriptor.agent.url must be a valid URL or path'); }
-        const endpoint = new URL(url);
-        if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) {
-            throw bad('descriptor.agent.url must resolve to an HTTPS URL');
-        }
         const protocolVersion = typeof d.agent.protocolVersion === 'string' ? d.agent.protocolVersion.trim() : '';
         if (!PROTOCOL_VERSION.test(protocolVersion)) throw bad('descriptor.agent.protocolVersion is required (for example, 1.0 or 0.3.0)');
         // One canonical protocolBinding (A2A enum); aliases and casing normalize to it, and the
@@ -123,6 +122,17 @@ function normalizeDescriptor(descriptor) {
             if (typeof d.agent.protocol !== 'string' || !d.agent.protocol.trim()) throw bad('descriptor.agent.protocol must be a non-blank string');
             protocol = { JSONRPC: 'JSONRPC', GRPC: 'GRPC', 'HTTP+JSON': 'HTTP+JSON', 'HTTP+REST': 'HTTP+JSON' }[d.agent.protocol.trim().toUpperCase()];
             if (!protocol) throw bad('descriptor.agent.protocol must be JSONRPC, GRPC or HTTP+JSON');
+        }
+        const url = agentAddress(home, d.agent.url.trim(), protocol);
+        const capabilities = agentCapabilities(d.agent.capabilities);
+        const modes = {};
+        for (const f of ['defaultInputModes', 'defaultOutputModes']) {
+            if (d.agent[f] == null) continue;
+            const value = d.agent[f];
+            if (!Array.isArray(value) || !value.length || value.some((m) => typeof m !== 'string' || !m.trim())) {
+                throw bad(`descriptor.agent.${f} must be a non-empty array of non-blank media types`);
+            }
+            modes[f] = value.map((m) => m.trim());
         }
         const skillIds = new Set();
         const skills = d.agent.skills ?? [];
@@ -146,9 +156,48 @@ function normalizeDescriptor(descriptor) {
             }
             return clean;
         });
-        d.agent = { ...d.agent, url, protocol, protocolVersion, skills: cleanSkills };
+        d.agent = { ...d.agent, ...modes, url, protocol, protocolVersion, capabilities, skills: cleanSkills };
     }
     return d;
+}
+
+// An A2A interface address is checked against its binding: HTTP bindings need an absolute HTTPS
+// URL; gRPC also takes the spec's "hostname:port" form (which URL parsing would misread as a
+// scheme). Neither may carry credentials.
+function agentAddress(home, raw, protocol) {
+    const grpc = protocol === 'GRPC' && GRPC_ADDRESS.exec(raw);
+    if (grpc) {
+        const port = Number(grpc[2]);
+        let host;
+        try { host = new URL(`https://${grpc[1]}`).hostname; } catch { host = ''; }
+        if (!host || !(host.startsWith('[') || dnsHost(host)) || port < 1 || port > 65535) {
+            throw bad('descriptor.agent.url for GRPC must be hostname:port or an HTTPS URL');
+        }
+        return `${host}:${port}`;
+    }
+    let url;
+    try { url = abs(home, raw); } catch { throw bad('descriptor.agent.url must be a valid URL or path'); }
+    const endpoint = new URL(url);
+    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) {
+        throw bad(protocol === 'GRPC' ? 'descriptor.agent.url for GRPC must be hostname:port or an HTTPS URL'
+            : 'descriptor.agent.url must resolve to an HTTPS URL');
+    }
+    return url;
+}
+
+// Declared A2A capabilities are the publisher's to state: kept as given once their types check.
+function agentCapabilities(value) {
+    if (value == null) return {};
+    if (typeof value !== 'object' || Array.isArray(value)) throw bad('descriptor.agent.capabilities must be an object');
+    for (const flag of CAPABILITY_FLAGS) {
+        if (value[flag] != null && typeof value[flag] !== 'boolean') throw bad(`descriptor.agent.capabilities.${flag} must be a boolean`);
+    }
+    if (value.extensions != null) {
+        if (!Array.isArray(value.extensions) || value.extensions.some((e) => !e || typeof e !== 'object' || Array.isArray(e) || typeof e.uri !== 'string' || !e.uri.trim())) {
+            throw bad('descriptor.agent.capabilities.extensions must be an array of objects with a uri');
+        }
+    }
+    return { ...value };
 }
 
 // RFC 9727 API Catalog: a linkset over what the (normalized) descriptor really serves. Mirrors the
@@ -156,15 +205,17 @@ function normalizeDescriptor(descriptor) {
 // Takes a normalized descriptor (generateFiles normalizes once and passes it down).
 function apiCatalog(d) {
     const m = agentManifest(d);
-    const entry = { anchor: m.home };
-    if (m.openapi) entry['service-desc'] = [{ href: m.openapi, type: 'application/vnd.oai.openapi+json', title: `${m.name || 'OpenVibe'} API` }];
-    if (m.docs) entry['service-doc'] = [{ href: m.docs, type: 'text/html', title: 'Documentation' }];
-    if (d.status) entry.status = [{ href: d.status, type: 'text/html', title: 'Status' }];
-    entry.self = [{ href: m.home, type: 'text/html' }];
-    const linkset = [entry];
-    // The described interface and the callable endpoint are different resources. Keep both.
-    if (m.api) linkset.push({ anchor: m.api, self: [{ href: m.api, type: 'application/json', title: `${m.name || 'OpenVibe'} API` }] });
-    return { linkset };
+    const metadata = {};
+    if (m.openapi) metadata['service-desc'] = [{ href: m.openapi, type: 'application/vnd.oai.openapi+json', title: `${m.name || 'OpenVibe'} API` }];
+    if (m.docs) metadata['service-doc'] = [{ href: m.docs, type: 'text/html', title: 'Documentation' }];
+    if (d.status) metadata.status = [{ href: d.status, type: 'text/html', title: 'Status' }];
+    const homeEntry = { anchor: m.home, self: [{ href: m.home, type: 'text/html' }] };
+    // RFC 9727 (Appendix A.1): the description, docs and status describe the API, so they hang on
+    // the callable API's anchor; a client looking up that endpoint finds them there. Without a
+    // declared API they describe the site and stay on the home anchor.
+    if (!m.api) return { linkset: [{ anchor: m.home, ...metadata, self: homeEntry.self }] };
+    const apiEntry = { anchor: m.api, ...metadata, self: [{ href: m.api, type: 'application/json', title: `${m.name || 'OpenVibe'} API` }] };
+    return { linkset: m.api === m.home ? [apiEntry] : [homeEntry, apiEntry] };
 }
 
 // MCP server card (design §3): only for a descriptor that declares an MCP endpoint, and in the
@@ -193,9 +244,9 @@ function agentCard(d) {
         version: d.version || '1.0.0',
         supportedInterfaces: interfaces,
         interfaces,
-        capabilities: {},
-        defaultInputModes: ['text/plain'],
-        defaultOutputModes: ['text/plain'],
+        capabilities: d.agent.capabilities || {},
+        defaultInputModes: d.agent.defaultInputModes || ['text/plain'],
+        defaultOutputModes: d.agent.defaultOutputModes || ['text/plain'],
         skills: d.agent.skills || [],
     };
 }
@@ -223,12 +274,27 @@ function generateFiles(descriptor) {
     };
 }
 
+// The generator owns its body: server/index.js mounts claimBody() at MOUNT ahead of the global
+// parsers and skips them for any request it marks. The claim is the same Express mount and route
+// as router(), so it matches exactly the paths Express sends to the generator (an extra slash at
+// the mount boundary, a trailing slash, any casing) — a hand-written path pattern drifts from that.
+const MOUNT = '/api/v1/agent';
+const ROUTE = '/generate';
+const OWNS_BODY = Symbol('agent-generate owns body');
+function claimBody() {
+    const r = express.Router();
+    r.all(ROUTE, (req, res, next) => { req[OWNS_BODY] = true; next(); });
+    return r;
+}
+const ownsBody = (req) => req[OWNS_BODY] === true;
+
 function router() {
     const r = express.Router();
-    // The 64 KiB cap is enforced HERE, and server/index.js exempts this route from the global
-    // 1mb parser so the wider parser cannot run first and silently widen the cap. Oversize
-    // posts answer 413 JSON; malformed JSON answers 400 JSON — never the HTML error page.
-    r.post('/generate', express.json({ limit: '64kb' }), (req, res) => {
+    // The 64 KiB cap is enforced HERE, and the global 1mb JSON and form parsers skip what
+    // claimBody() marked, so neither can run first and widen the cap or turn a form into a
+    // descriptor. Oversize posts answer 413 JSON; malformed JSON answers 400 JSON — never the
+    // HTML error page.
+    r.post(ROUTE, express.json({ limit: '64kb' }), (req, res) => {
         try {
             res.json(generateFiles(req.body));
         } catch (err) {
@@ -243,4 +309,4 @@ function router() {
     return r;
 }
 
-module.exports = { generateFiles, apiCatalog, mcpCard, agentCard, router, normalizeDescriptor };
+module.exports = { generateFiles, apiCatalog, mcpCard, agentCard, router, normalizeDescriptor, MOUNT, claimBody, ownsBody };
