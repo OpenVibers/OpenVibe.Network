@@ -335,7 +335,7 @@ A person can set a do-not-disturb window with `GET`/`PUT /api/notifications/quie
 
 Each category can choose `digest`: `off` (the default, NULL), `hourly`, `daily` or `weekly`, through `PUT /api/notifications/preferences`. A digested category is not emailed one by one: `runDigests()` sends one summary email after the period is due (daily and weekly at 08:00 or later in the person's quiet-hours zone, never during quiet hours), lists up to 20 items and says "and N more", then marks them emailed. It runs every 15 minutes in `server/index.js` and uses the same daily caps and verified/bounced-address checks as the email queue.
 
-Each category can also choose `push` (migration `0125_notification_push_channel.sql`): NULL (the default) or `true` sends a browser push to the person's subscribed devices, `false` keeps that category's notices in the bell without a push. An explicit `false` wins over everything, `critical` included, as an explicit `email: false` does for mail; otherwise quiet hours hold a normal push (it is not sent later; the bell has it) and let a `critical` one through. `create()` and a keyed `upsert()`'s first sighting share this rule (`pushHeld()`), read from the database at dispatch and once more by `sendPush()` right before it sends, so a "push off" saved a moment earlier holds that push. Each switch takes `true` or `false` (also `1`/`0`; `null` on `email` and `push` for the default); anything else is refused with 400, never read as on. A request writes only the channels it names, so two edits of one category at once both stay.
+Each category can also choose `push` (migration `0128_notification_push_channel.sql`): NULL (the default) or `true` sends a browser push to the person's subscribed devices, `false` keeps that category's notices in the bell without a push. An explicit `false` wins over everything, `critical` included, as an explicit `email: false` does for mail; otherwise quiet hours hold a normal push (it is not sent later; the bell has it) and let a `critical` one through. `create()` and a keyed `upsert()`'s first sighting share this rule (`pushHeld()`), read from the database at dispatch and once more by `sendPush()` right before it sends, so a "push off" saved a moment earlier holds that push. Each switch takes `true` or `false` (also `1`/`0`; `null` on `email` and `push` for the default); anything else is refused with 400, never read as on. A request writes only the channels it names, so two edits of one category at once both stay.
 
 ### Cross-Service Push
 
@@ -653,6 +653,37 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
   like every other key column. The account's own rows keep their own 5000-row limit, so a fold never costs the export
   history it held before; the folded accounts' rows share one more 5000-row limit, and a cut in either is listed in the
   README as usual. Totals and events are read in one snapshot, so an award landing meanwhile shows in both or neither.
+
+### What the leaderboard switch hides
+
+The switch (`person_levels.leaderboard`, on by default) is about the leaderboard only. Turning it off hides the
+person from the all-time and weekly boards (`GET /api/v1/levels/board`: not in `top`, not in anyone's `around`, and
+their own `me` is `null`), gives them no `rank` (`GET /api/v1/levels/people/:username`), and hides their level on
+their user card (`server/profile/card.js`) and on their feed posts (`server/feed/api.js`). The server reads the switch
+on every request, so a card or board it built just before the change is not served again after it. The `rank` a person
+read gives is the board's all-time rank: the same people, with test accounts left out except the person themself.
+
+It does not hide the level or experience on the public page (`/@username`, profile@1), on
+`GET /api/v1/levels/people/:username`, or in `GET /api/v1/levels/batch` (the level next to a name in chat). The
+setting's text in `/my` says so. Hiding the level there too, or changing the default, is a product decision that has
+not been made; until it is, nothing here broadens the switch.
+
+The delay after a change is HTTP caching only, at most 30 seconds: the board's anonymous copy and
+`GET /api/v1/levels/people/:username` (the `rank`) are `Cache-Control: public, max-age=30`, so a shared cache or a
+browser can show the old answer for up to 30 seconds; a signed-in board read is `private, max-age=30`, so only that
+person's own browser can. The card (`no-store`) and a signed-in feed (`private, no-store`) change at once; the
+anonymous feed is `public, max-age=30` like the board. After a save, `/my` says "Saved. The leaderboards and your rank
+can take up to 30 seconds to catch up."
+
+In `/my` the switch shows only a side the server confirmed: an answer that names the setting (a boolean
+`leaderboard`). Before the first read (`GET /api/v1/me/levels`) answers and after a read that failed it shows no side,
+cannot be toggled, and offers Try again, which reads the setting again. A save is settled only by the `PUT`'s own
+answer naming the side, or by a read back that shows the side asked for (a late copy of the same save can only write
+that same side). An empty or malformed answer, a dropped connection, a timeout (408) or a 5xx leaves the outcome
+unknown, so the setting is read back at once; a read back that still shows the old side settles nothing either (the
+save may still land), so the switch keeps no side, says "Not saved yet." and Try again sends the same save once more.
+A refusal (any other 4xx) of a save made from a confirmed side is an answer: the switch returns to that side and says
+"Could not save. Try again."
 
 ## Multi-Account Switching
 

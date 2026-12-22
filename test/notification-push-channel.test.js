@@ -1,5 +1,5 @@
 'use strict';
-// The per-category push channel (migration 0125) and how it meets quiet hours and urgent notices:
+// The per-category push channel (migration 0128) and how it meets quiet hours and urgent notices:
 //   - the API: push round-trips per category (on, off, back to the default), other choices untouched;
 //   - create(): no explicit choice pushes; "push off" keeps the notice in the bell without a push, and
 //     never touches the email choice; quiet hours in the person's own zone hold a normal push and let a
