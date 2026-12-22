@@ -1,8 +1,9 @@
 'use strict';
 // SRC-01 (the page edge): a site list without explicit withdrawals is cut at the limit Network asks (50). When rows
 // share the page's oldest time (a bulk import, a date-only `at`), the cut can fall between them: the rows past it were
-// not listed, yet they are still public. Silence at the edge is not a deletion, so they stay; a row strictly inside
-// the page's time that is gone still leaves, older history stays, and an unchanged list (304) changes nothing.
+// not listed, yet they are still public. Silence at the edge is not a deletion, so they stay (a full page proves
+// nothing at all); a row strictly inside the page's time that a shorter, clean list no longer names leaves, older
+// history stays, and an unchanged list (304) changes nothing.
 // Synthetic rows only.
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
@@ -48,9 +49,9 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     assert.strictEqual(asked[asked.length - 1].inm, '"p2"');
     assert.strictEqual((await ids()).length, 59, 'a 304 changes nothing');
 
-    // Inside the page's time, silence still means gone: n04 (newer than the edge) leaves. A type's own oldest time is an
-    // edge too (a site may cap a type before the page limit: Design's twelve releases), so g2, tied with g1 at the
-    // guides' oldest listed time and not listed, stays.
+    // A clean list under the limit that names fewer listings than before (47 where 48 were) proves the missing one gone:
+    // n04 (newer than the edge) leaves. A type's own oldest time is an edge too (a site may cap a type before the page
+    // limit: Design's twelve releases), so g2, tied with g1 at the guides' oldest listed time and not listed, stays.
     page = { tag: '"p3"', items: [guides[0], ...news.filter((x) => x.id !== 'n04'), ...ties(1, 40)] };
     t += 5 * 60 * 1000;
     await feeds.run();

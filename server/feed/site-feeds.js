@@ -21,17 +21,29 @@
  *                 at their original timestamp even though they are not in the current page.
  *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
  *                 so the old generic per-type time-window removal is skipped and still-public history cannot be cut.
- *     page edge   without `withdrawn`, rows at exactly a type's oldest listed time are never removed by silence: the
- *                 page limit or the site's own per-type cap can stop between rows sharing that time, and silence
- *                 past a cut is not a deletion. Only rows strictly newer than a type's oldest listed row leave.
+ *     silence     without `withdrawn`, a row the list stops naming leaves only when the response proves the list was
+ *                 not cut for its type (SRC-01: a bounded list must not turn silence into a deletion). A list can be
+ *                 cut by the page limit (LIMIT) and by a site's own cap per type (Design: twelve releases, in its
+ *                 changelog's order, not by time), and neither cut is visible, so the proof is: a clean response (no
+ *                 continuation or partial mark, every item one this reader takes, every `at` an ISO time), under the
+ *                 limit, naming fewer of that type than the last clean response did (a cap that held more then is
+ *                 not full now, so everything of the type the site still has is listed). Then, per type, only rows
+ *                 strictly newer than its oldest listed row leave; rows at that time may sit past a cut and stay.
+ *                 A listed item keeps the row it is stored as (a post whose address is already a row updates that
+ *                 row, store.upsertItem), and so does a `restored` item. Anything less keeps every row.
  */
 const store = require('./store');
 
 const PATH = '/api/v1/feed/public';
+const LIMIT = 50;
 const MISSING_WAIT_MS = 60 * 60 * 1000;
 const WITHDRAW_BATCH = 2000;
 const ID = /^[A-Za-z0-9._:~-]{1,160}$/;
 const TYPE = /^[a-z][a-z0-9_-]{0,39}$/;
+// A response that says it goes on (a cursor, a next page, a cut) is not the whole list.
+const CONTINUED = ['next', 'next_cursor', 'cursor', 'more', 'has_more', 'partial', 'truncated'];
+// The time a site states, as openvibe-shared/feed-source serves it; a looser date ('Dec 10, 2026') proves no cutoff.
+const ISO_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const KINDS = new Set(['post', 'pic', 'clip', 'video', 'live', 'meme', 'deal', 'work', 'game', 'wiki', 'news', 'poll', 'update', 'stream', 'event', 'quest', 'report']);
 
 function onSite(url, base) {
@@ -44,7 +56,7 @@ function onSite(url, base) {
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
 function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6 } = {}) {
-    const state = new Map();   // site id → { etag, missingUntil }
+    const state = new Map();   // site id → { etag, missingUntil, counts: Map type → items named by the last clean list }
 
     function feedRow(site, bases, siteName, it) {
         let url = null;
@@ -85,7 +97,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const altBase = site.altUrl ? String(site.altUrl).replace(/\/+$/, '') : null;
         const bases = [...new Set([base, fetchBase, altBase].filter(Boolean))];
         const endpoints = [...new Set([fetchBase, altBase].filter(Boolean))];
-        const request = async (b) => await fetchImpl(`${b}${PATH}?limit=50`, {
+        const request = async (b) => await fetchImpl(`${b}${PATH}?limit=${LIMIT}`, {
             redirect: 'error', signal: AbortSignal.timeout(5000),
             headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}) },
         });
@@ -126,12 +138,24 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 withdrawnKeys.add(`${String(w.type)}:${String(w.id)}`);
             }
         }
-        state.set(site.id, { etag: null });
+        // Silence can only be read on a clean list (see the header): nothing marked as cut or continued, and every
+        // item one this reader takes with an ISO time. A malformed row can carry any time, so it never sets a cutoff.
+        const cut = CONTINUED.some((k) => d[k] !== undefined && d[k] !== null && d[k] !== false) || d.complete === false
+            || (Number.isSafeInteger(d.total) && d.total > d.items.length);
+        const clean = !explicit && !cut && d.items.every((it) => feedRow(site, bases, siteName, it) !== null && ISO_AT.test(String(it.at)));
+        state.set(site.id, { etag: null, counts: st.counts });
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
         const applied = await db.tx(async () => {
             let removed = 0;
             let created = 0;
+            // What each type's items are stored as: the listed id, and the row an item actually updated (a URL twin).
+            const kept = new Map();
+            const keep = (type, res, row) => {
+                if (!kept.has(type)) kept.set(type, new Set());
+                kept.get(type).add(row.source_id);
+                if (res && res.item && res.item.source_type === type) kept.get(type).add(String(res.item.source_id));
+            };
             // Explicit withdrawals run first, in bounded batches, until every entry is handled. A key named here
             // never gets ingested below: withdrawal wins over items and restored.
             if (explicit) {
@@ -151,6 +175,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 // Work's feed is the authoritative publication clock: a legacy card first written by the retired
                 // reader may have first_seen_at where the listing's posted_at belongs, so overlapping rows move to it.
                 const res = await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
+                keep(row.source_type, res, row);
                 if (res && res.created) created++;
             }
             // Republished rows outside the page window arrive as full items in `restored`; keep their original
@@ -162,35 +187,39 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         if (!row) continue;
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                         const res = await store.upsertItem(db, { ...row, touch: true });
+                        keep(row.source_type, res, row);
                         if (res && res.created) created++;
                     }
                 }
             }
-            // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first
-            // list had 43 releases, its next one twelve): per type, only rows newer than the list's oldest item; older
-            // ones are history. A source with explicit withdrawals owns its removals, so the cutoff never touches its
-            // still-public history.
-            if (!explicit) {
-                const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
-                const byType = new Map();
-                for (const it of taken) {
-                    const e = byType.get(it.type) || { ids: [], oldest: Infinity };
-                    e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
+            // What the site no longer lists leaves only on proof (SRC-01, see the header). Per type: the items it
+            // names now (distinct keys) and their oldest time. A type the list names fewer of than the last clean list
+            // did is not at any cap of the site's, and a clean list under the limit was not cut by the page, so every
+            // row of that type the site still has is named: an unnamed row strictly newer than the type's oldest listed
+            // row is gone. A row at that time may sit past a cut (date-only times, bulk imports) and stays; older rows
+            // are history. A type named as often as before (or more) may be at a cap that dropped a still-public row
+            // (Design: a new release pushes out the thirteenth, whatever its date): silence there proves nothing.
+            const byType = new Map();
+            if (clean) {
+                for (const it of d.items) {
+                    const e = byType.get(it.type) || { keys: new Set(), oldest: Infinity };
+                    e.keys.add(String(it.id));
+                    const at = Date.parse(it.at);
+                    if (at < e.oldest) e.oldest = at;
                     byType.set(it.type, e);
                 }
-                // The page edge (SRC-01): a list can be cut twice, at the limit Network asks for (the page) and by the
-                // site's own cap per type (Design: the 12 newest releases, then the rules). Either cut can stop in the
-                // middle of rows that share a type's oldest listed time (a bulk import, a date-only `at`), and neither
-                // is visible here, so a row at exactly that time the list did not name may simply be past a cut.
-                // Silence there is not a deletion: per type, only rows strictly newer than its oldest listed row leave.
-                // A confirmed withdrawal (the `withdrawn` array above) still removes a row at any time.
-                for (const [type, e] of byType) {
-                    removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest).toISOString() });
+                const before = st.counts || new Map();
+                if (d.items.length < LIMIT) {
+                    for (const [type, e] of byType) {
+                        if (!before.has(type) || e.keys.size >= before.get(type)) continue;
+                        removed += await store.removeMissing(db, site.id, type, [...(kept.get(type) || [])], { since: new Date(e.oldest).toISOString() });
+                    }
                 }
             }
-            return { created, removed };
+            const counts = clean ? new Map([...byType].map(([type, e]) => [type, e.keys.size])) : st.counts;
+            return { created, removed, counts };
         });
-        state.set(site.id, { etag: r.headers.get('etag') || null });
+        state.set(site.id, { etag: r.headers.get('etag') || null, counts: applied.counts });
         return { changed: true, created: applied.created, removed: applied.removed };
     }
 

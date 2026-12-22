@@ -1,0 +1,72 @@
+'use strict';
+// SRC-01 (silence is not a withdrawal): a site list without `withdrawn` removes a row it stops naming only when the
+// response proves the list was not cut. Each case runs on a site of its own, from the same clean list of three rows
+// (the 19th, 16th and 10th), then a response that names the 19th and the 10th:
+//   - a page that says it is cut (`partial`, `has_more`, a `next_cursor`, a `total` above what it served) keeps the
+//     16th; so does a page whose 10th is malformed (an off-site address, a loose date): a row this reader cannot take
+//     proves no cutoff. The same two rows on a clean list afterwards do prove it (fewer than the three before).
+//   - a post listed under a new id whose address is already a row updates that row (store.upsertItem); that stored
+//     row is what the item is, so it stays. A `restored` row stays the same way.
+// Synthetic rows only.
+const assert = require('assert');
+const { getDb } = require('../server/db/database');
+const { createSiteFeeds } = require('../server/feed/site-feeds');
+
+(async () => {
+    const db = getDb();
+    const at = (d) => `2026-12-${d}T08:00:00.000Z`;
+    const body = {};
+    let n = 0;
+    const fetchImpl = async (url) => {
+        const site = new URL(url).hostname.split('.')[0];
+        n++;
+        return new Response(JSON.stringify({ site, site_name: site, ...body[site] }), { status: 200, headers: { 'content-type': 'application/json', etag: `"${n}"` } });
+    };
+    const CASES = ['partial', 'more', 'cursor', 'total', 'offsite', 'loose', 'restore'];
+    const site = (id) => ({ id, name: id, url: `https://${id}.openvibe.test` });
+    const feeds = createSiteFeeds({ db, fetchImpl, now: () => Date.parse('2026-12-21T12:00:00Z'), log: null, sites: CASES.map(site) });
+    const twinFeeds = createSiteFeeds({ db, fetchImpl, now: () => Date.parse('2026-12-21T12:00:00Z'), log: null, sites: [site('twin')] });
+    const item = (site, id, d, extra = {}) => ({ id, type: 'note', kind: 'update', title: `Synthetic ${id}`, url: `https://${site}.openvibe.test/n/${id}`, at: at(d), ...extra });
+    const post = (id, d, path) => ({ ...item('twin', id, d), type: 'post', url: `https://twin.openvibe.test/p/${path}` });
+    const ids = async (site) => (await db.prepare('SELECT source_id FROM feed_items WHERE source_service = ? ORDER BY source_id').all(site)).map((r) => r.source_id);
+    const three = (site) => [item(site, 'n19', 19), item(site, 'n16', 16), item(site, 'n10', 10)];
+    const two = (site) => [item(site, 'n19', 19), item(site, 'n10', 10)];
+
+    for (const s of CASES) body[s] = { items: three(s) };
+    body.twin = { items: [post('n19', 19, 19), post('n16', 16, 16), post('n10', 10, 10)] };
+    await feeds.run();
+    await twinFeeds.run();
+    for (const s of [...CASES, 'twin']) assert.deepStrictEqual(await ids(s), ['n10', 'n16', 'n19'], `${s}: the first list is stored`);
+
+    // (2) A page that declares itself cut, or a malformed row at the 10th: neither proves the 16th withdrawn.
+    body.partial = { items: two('partial'), partial: true };
+    body.more = { items: two('more'), has_more: true };
+    body.cursor = { items: two('cursor'), next_cursor: 'c2' };
+    body.total = { items: two('total'), total: 3 };
+    body.offsite = { items: [item('offsite', 'n19', 19), { ...item('offsite', 'n10', 10), url: 'https://elsewhere.example/n10' }] };
+    body.loose = { items: [item('loose', 'n19', 19), { ...item('loose', 'n10', 10), at: 'Thu, 10 Dec 2026 08:00:00 GMT' }] };
+    // (3) The post at /p/19 is listed under a new id; the stored row for that address is n19, which the item updates.
+    // The 16th is not listed and the list shrank (two posts where three were): it leaves. A restored row (republished,
+    // outside the page) is stored as itself and stays the same way.
+    body.twin = { items: [post('n19b', 19, 19), post('n10', 10, 10)] };
+    body.restore = { items: two('restore'), restored: [item('restore', 'r15', 15)] };
+
+    await feeds.run();
+    await twinFeeds.run();
+    for (const s of ['partial', 'more', 'cursor', 'total']) assert.ok((await ids(s)).includes('n16'), `${s}: a page that says it is cut proves nothing withdrawn`);
+    assert.ok((await ids('offsite')).includes('n16'), 'offsite: a malformed row at the 10th sets no cutoff');
+    assert.ok((await ids('loose')).includes('n16'), 'loose: a loose date at the 10th sets no cutoff');
+
+    const twin = await db.prepare("SELECT source_id, url FROM feed_items WHERE source_service = 'twin' ORDER BY source_id").all();
+    assert.deepStrictEqual(twin.map((r) => [r.source_id, r.url]), [['n10', 'https://twin.openvibe.test/p/10'], ['n19', 'https://twin.openvibe.test/p/19']],
+        'twin: the post listed under a new id keeps its stored row; the post no longer listed (shrunken list) leaves');
+    assert.deepStrictEqual(await ids('restore'), ['n10', 'n19', 'r15'], 'restore: the restored row stays; the 16th leaves on the shrunken list');
+
+    // The same two rows on a clean list do prove it: fewer than the three of the last clean list, under the limit.
+    for (const s of ['partial', 'more', 'cursor', 'total', 'offsite', 'loose']) body[s] = { items: two(s) };
+    await feeds.run();
+    for (const s of ['partial', 'more', 'cursor', 'total', 'offsite', 'loose']) assert.deepStrictEqual(await ids(s), ['n10', 'n19'], `${s}: a clean shrunken list removes the 16th`);
+
+    console.log('feed-site-feeds-proof: cut or malformed lists keep rows; stored identities stay; clean shrunken lists remove');
+    process.exit(0);
+})().catch((e) => { console.error(e); process.exit(1); });
