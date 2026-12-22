@@ -32,19 +32,21 @@ function normalizePatch(patch) {
     return out;
 }
 
-async function read(db, userId) {
-    const prefs = await rawPrefs(db, userId);
-    const stored = prefs.ai_activity && typeof prefs.ai_activity === 'object' && !Array.isArray(prefs.ai_activity) ? prefs.ai_activity : {};
+function storedChoices(prefs) {
+    const stored = prefs && prefs.ai_activity && typeof prefs.ai_activity === 'object' && !Array.isArray(prefs.ai_activity) ? prefs.ai_activity : {};
     const out = {};
     for (const k of KEYS) out[k] = stored[k] === true;
     return out;
 }
 
+async function read(db, userId) {
+    return storedChoices(await rawPrefs(db, userId));
+}
+
 async function write(db, userId, patch) {
     const next = normalizePatch(patch);
     const prefs = await rawPrefs(db, userId);
-    const current = await read(db, userId);
-    const merged = { ...current, ...next };
+    const merged = { ...storedChoices(prefs), ...next };
     await db.prepare(`INSERT INTO user_preferences (user_id, site_prefs, updated_at) VALUES (?, ?, ov_now())
             ON CONFLICT(user_id) DO UPDATE SET site_prefs = excluded.site_prefs, updated_at = ov_now()`)
         .run(userId, JSON.stringify({ ...prefs, ai_activity: merged }));
