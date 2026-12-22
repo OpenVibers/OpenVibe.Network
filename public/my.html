@@ -269,9 +269,9 @@
                         </span>
                     </label>
                     <label class="ovk-set-row ovk-set-switch">
-                        <input type="checkbox" role="switch" class="ovk-switch" id="levels-board" checked>
+                        <input type="checkbox" role="switch" class="ovk-switch" id="levels-board" data-state="unknown" aria-describedby="levels-setting-status">
                         <span class="ovk-set-text">Experience leaderboard
-                            <small>Show me on the experience leaderboard.</small>
+                            <small id="levels-board-scope">Show me on the experience leaderboards. Off also hides your level on your card and your posts. Your public page and chat still show it.</small>
                         </span>
                     </label>
                     <p id="levels-setting-status" role="status"></p>
@@ -585,6 +585,9 @@
     <div class="section" id="sec-security">
         <div id="mfa-settings" hidden></div>
         <div id="passkey-settings" hidden></div>
+        <!-- One-time recovery codes after the first passkey (my/passkeys.js): outside the card, so refreshing it never
+             hides them before "I saved my codes". -->
+        <div id="passkey-recovery" hidden></div>
         <div class="card qr-entry" id="qr-signin-card" hidden>
             <h3><span class="icon"><i class="fa-solid fa-mobile-screen-button"></i></span> Sign in on another device</h3>
             <p>Show a code on this device, scan it with the device you want to sign in, then confirm the number it shows.</p>
