@@ -646,6 +646,22 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
   the board anyway. A ban that lands after the guard gets `403 levels.account_banned`, and an erasure or fold gets
   `404 levels.person_not_found`. No preference row comes back.
 
+### What the leaderboard switch hides
+
+The switch (`person_levels.leaderboard`, on by default) is about the leaderboard only. Turning it off hides the
+person from the all-time and weekly boards (`GET /api/v1/levels/board`: not in `top`, not in anyone's `around`, and
+their own `me` is `null`), gives them no `rank` (`GET /api/v1/levels/people/:username`), and hides their level on
+their user card (`server/profile/card.js`) and on their feed posts (`server/feed/api.js`). These read the switch on
+every request, so a card or board read just before the change does not keep showing it. The `rank` a person read
+gives is the board's all-time rank: the same people, with test accounts left out except the person themself.
+
+It does not hide the level or experience on the public page (`/@username`, profile@1), on
+`GET /api/v1/levels/people/:username`, or in `GET /api/v1/levels/batch` (the level next to a name in chat). The
+setting's text in `/my` says so. Hiding the level there too, or changing the default, is a product decision that has
+not been made; until it is, nothing here broadens the switch. The board's anonymous copy is
+`Cache-Control: public, max-age=30`, so a shared cache can show it for up to 30 seconds after the change; a
+signed-in read is private.
+
 ## Multi-Account Switching
 
 Google-style account management supporting up to 5 accounts:

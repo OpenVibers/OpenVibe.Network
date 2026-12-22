@@ -685,7 +685,8 @@ function removeAccount(id) { OpenVibeAccountSwitcher.removeAccount(id); loadAcco
 function addAccount() { window.location.href = '/login?add_account=1&return=' + encodeURIComponent(window.location.pathname); }
 function signOutAll() { OpenVibeAccountSwitcher.logoutAll(); }
 
-// Network owns this choice; leaving the board does not hide the profile's level.
+// Network owns this choice. Off hides the person from both boards, their rank, and the level on their card and feed
+// posts; the public page and chat (levels/people, levels/batch) still show it. README: What the leaderboard switch hides.
 (() => {
     const input = document.getElementById('levels-board');
     if (!input) return;
