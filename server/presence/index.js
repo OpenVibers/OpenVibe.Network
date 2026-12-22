@@ -227,10 +227,15 @@ async function update(db, subject, body, { nowMs = Date.now(), streaming = false
 /**
  * Who may see a person's status: the people that person follows, shares a DM with, or is mutual friends
  * with. The rule reads from the person seen, never from the viewer: following someone does not let you see
- * them, so a stranger cannot follow their way into anyone's status.
+ * them, so a stranger cannot follow their way into anyone's status. A person who blocked the viewer is never
+ * shown to them, whatever else connects them: a block does not end a follow, and a DM outlives it.
  */
-async function allowedFor(db, viewer, others, dmPeers) {
+async function allowedFor(db, viewer, candidates, dmPeers) {
     const allowed = new Set();
+    const blockedBy = new Set((await db.prepare(`SELECT blocker_subject FROM user_blocks WHERE blocked_subject = ? AND active = 1 AND blocker_subject = ANY(?)`)
+        .all(viewer, candidates)).map((r) => r.blocker_subject));
+    const others = candidates.filter((s) => !blockedBy.has(s));
+    if (!others.length) return [];
     // They follow the viewer ('channel' targets are the owner's subject).
     const followers = await db.prepare(`SELECT follower_subject FROM user_follows WHERE target_type = 'channel' AND target_id = ? AND active = 1 AND follower_subject = ANY(?)`)
         .all(viewer, others);

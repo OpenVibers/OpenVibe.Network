@@ -163,6 +163,29 @@ const serviceToken = (cap = 'network.presence.read') => {
     await friend(CAT, DAN, 0);
     assert.deepStrictEqual((await get(4, [CAT])).body.presence, [], 'unfriending ends it');
 
+    // ── A block hides you from the person you blocked, whatever else connects you ──
+    // A block ends a friendship but not a follow, and a DM outlives it: each path checks the block itself.
+    const blocks = require('../server/identity/blocks');
+    await blocks.setBlock(db, BOB, ANN, true);
+    assert.deepStrictEqual((await get(1, [BOB])).body.presence, [], 'Bob follows Ann, then blocks her: she no longer sees him');
+    r = await call('GET', `/internal/presence?for=${ANN}&subjects=${BOB}`, { headers: { authorization: `Bearer ${serviceToken()}` } });
+    assert.deepStrictEqual(r.body.presence, [], 'nor does Chat on her behalf');
+    await blocks.setBlock(db, CAT, ANN, true);
+    const callsBefore = dmCalls.length;
+    seen = bySubject((await get(1, [ANN, BOB, CAT])).body);
+    assert.deepStrictEqual(Object.keys(seen), [ANN], 'Cat shares a DM with Ann and blocked her: only Ann herself');
+    assert.strictEqual(dmCalls.length, callsBefore, 'Chat is not even asked about people who blocked the viewer');
+    await friend(CAT, DAN); await friend(DAN, CAT);
+    await db.prepare(`INSERT INTO user_blocks (blocker_subject, blocked_subject, active) VALUES (?, ?, 1)`).run(CAT, DAN);
+    assert.deepStrictEqual((await get(4, [CAT])).body.presence, [], 'a friendship row left beside a block shows nothing');
+    assert.strictEqual(bySubject((await get(3, [DAN])).body)[DAN].state, 'online', 'the block is one way: Cat still sees her friend Dan');
+    await db.prepare(`DELETE FROM user_blocks WHERE blocker_subject = ? AND blocked_subject = ?`).run(CAT, DAN);
+    await friend(CAT, DAN, 0); await friend(DAN, CAT, 0);
+    await blocks.setBlock(db, BOB, ANN, false);
+    await blocks.setBlock(db, CAT, ANN, false);
+    seen = bySubject((await get(1, [ANN, BOB, CAT])).body);
+    assert.deepStrictEqual(Object.keys(seen).sort(), [ANN, BOB, CAT].sort(), 'unblocking restores the follow and the DM');
+
     // ── Away after 10 minutes without input, offline after 3 minutes without a heartbeat ──
     NOW = T0 + 10 * MIN + 1000;
     assert.strictEqual((await heartbeat(2, { idle: true })).status, 200);
