@@ -146,6 +146,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         state.set(site.id, { etag: null, counts: st.counts });
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
+        const videoFeed = site.id === 'media-hub';
         const applied = await db.tx(async () => {
             let removed = 0;
             let created = 0;
@@ -164,7 +165,11 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
                         const type = String(w.type);
                         const id = String(w.id);
-                        removed += await store.removeItem(db, site.id, type, id);
+                        // A withdrawn media-hub video records the decision in feed_video_state under the per-video
+                        // lock so a delayed mediahub.video.published event cannot recreate the card.
+                        removed += videoFeed && type === 'video'
+                            ? await store.withdrawVideoItem(db, id)
+                            : await store.removeItem(db, site.id, type, id);
                     }
                 }
             }
@@ -174,7 +179,10 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                 // Work's feed is the authoritative publication clock: a legacy card first written by the retired
                 // reader may have first_seen_at where the listing's posted_at belongs, so overlapping rows move to it.
-                const res = await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
+                // The Video feed also owns publication time, including cards from the pre-ledger event clock.
+                const res = videoFeed && row.source_type === 'video'
+                    ? await store.applyVideoSiteItem(db, row, { touch: true })
+                    : await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
                 keep(row.source_type, res, row);
                 if (res && res.created) created++;
             }
@@ -186,7 +194,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         const row = feedRow(site, bases, siteName, it);
                         if (!row) continue;
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
-                        const res = await store.upsertItem(db, { ...row, touch: true });
+                        const res = videoFeed && row.source_type === 'video'
+                            ? await store.applyVideoSiteItem(db, row, { touch: true })
+                            : await store.upsertItem(db, { ...row, touch: true });
                         keep(row.source_type, res, row);
                         if (res && res.created) created++;
                     }
