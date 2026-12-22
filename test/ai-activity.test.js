@@ -64,6 +64,23 @@ async function frames(url, use) {
     } finally { clearTimeout(deadline); control.abort(); }
 }
 
+// The route unrefs its poll and expiry timers, so a mocked response alone does not keep Node
+// alive: without a referenced watchdog the script would exit 0 mid-test. Each wait on the mock
+// holds a referenced, bounded timer, and the exit guard fails a run that never reaches the end.
+function within(ms, pending, what) {
+    let timer;
+    const watchdog = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('watchdog: ' + what + ' did not happen within ' + ms + ' ms')), ms);
+    });
+    return Promise.race([pending, watchdog]).finally(() => clearTimeout(timer));
+}
+let finished = false;
+process.on('exit', () => {
+    if (finished) return;
+    console.error('AI activity test exited before its final assertion');
+    process.exitCode = 1;
+});
+
 (async () => {
     await serve({}, async url => {
         const rest = await fetch(url);
@@ -150,25 +167,21 @@ async function frames(url, use) {
     const first = blockedResponse();
     const written = once(first, 'fixture-write');
     stream({ method: 'GET' }, first);
-    await written;
+    await within(800, written, 'the first blocked write');
     assert.equal(first.listenerCount('drain'), 1);
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await within(800, new Promise(resolve => setTimeout(resolve, 25)), 'the blocked window');
     assert.equal(calls, 1, 'no repeated reads or writes while the transport is blocked');
     const resumed = once(first, 'fixture-write');
     first.emit('drain');
-    await resumed;
+    await within(800, resumed, 'the write resumed after drain');
     assert.equal(calls, 2, 'drain lets the next poll proceed');
     first.emit('close');
     assert.equal(first.listenerCount('drain'), 0, 'disconnect removes the pending drain listener');
 
     const second = blockedResponse();
-    const watchdog = AbortSignal.timeout(800);
-    const keepAlive = setTimeout(() => {}, 800); // The route deliberately unrefs its expiry.
-    try {
-        const expired = once(second, 'close', { signal: watchdog });
-        stream({ method: 'GET' }, second);
-        await expired;
-    } finally { clearTimeout(keepAlive); }
+    const expired = once(second, 'close');
+    stream({ method: 'GET' }, second);
+    await within(800, expired, 'the deadline close');
     assert.equal(second.destroyed, true, 'deadline closes a stuck socket rather than trying to flush it');
     assert.equal(second.listenerCount('drain'), 0, 'deadline removes the pending drain listener');
 
@@ -180,5 +193,6 @@ async function frames(url, use) {
         assert.deepEqual(await (await fetch(url, { signal: AbortSignal.timeout(500) })).json(), empty);
         await frames(url, async next => assert.deepEqual(await next(), empty));
     });
+    finished = true;
     process.stdout.write('AI activity: REST/SSE projection parity, privacy floor, dense backpressure, withdrawals, disconnect/deadline and HEAD passed\n');
 })().catch(err => { console.error(err); process.exitCode = 1; });
