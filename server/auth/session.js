@@ -131,7 +131,7 @@ function makeRequireAuth(getCtx, signToken, { dockScope = null } = {}) {
                 } else {
                     setSessionCookies(res, fresh);
                     res.set('X-OV-Token', fresh);                 // JS clients swap their stored token
-                    res.set('Access-Control-Expose-Headers', 'X-OV-Token');
+                    res.set('Access-Control-Expose-Headers', 'X-OV-Token, Retry-After');
                 }
             } catch { /* renewal is best-effort */ }
         }

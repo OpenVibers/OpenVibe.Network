@@ -145,7 +145,7 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
             if (url.pathname === '/api/me/balance/transfers') { res.statusCode = 201; return res.end(JSON.stringify({ transfer_id: 'btr_1', amount_nano_usd: '5000000000' })); }
             if (url.pathname === '/api/me/vibes/from-balance') { res.statusCode = 201; return res.end(JSON.stringify({ vibes: 1000, price_nano_usd: '10000000000', vibes_credit: 2250 })); }
             // Membership (12-08): Billing's person routes, as the real ones answer.
-            if (url.pathname === '/api/me/membership' && req.method === 'GET') return res.end(JSON.stringify({ membership: null, plans: [{ plan: 'plus', price_cents: 499, vibes: 4.99, per: 'month', perks: ['Restream to 5 places'] }, { plan: 'pro', price_cents: 1000, vibes: 10, per: 'month', perks: ['Everything in Plus'] }], credit_bits: 2250 }));
+            if (url.pathname === '/api/me/membership' && req.method === 'GET') return res.end(JSON.stringify({ membership: null, plans: [{ plan: 'plus', price_cents: 500, vibes: 5, per: 'month', perks: ['Restream to 5 places'] }, { plan: 'pro', price_cents: 1000, vibes: 10, per: 'month', perks: ['Everything in Plus'] }], credit_bits: 2250 }));
             if (url.pathname === '/api/me/membership' && req.method === 'POST') { res.statusCode = 201; return res.end(JSON.stringify({ membership: { plan: 'plus', status: 'active', active: true } })); }
             if (url.pathname === '/api/me/membership/cancel') return res.end(JSON.stringify({ membership: { plan: 'plus', status: 'cancelled', active: true } }));
             if (url.pathname === '/api/me/credits/topups') { res.statusCode = 201; return res.end(JSON.stringify({ intent: { id: 'pi_1' }, checkout_url: 'https://checkout.stripe.example/abc' })); }

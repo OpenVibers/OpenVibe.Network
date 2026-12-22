@@ -15,7 +15,7 @@
     let onGetVibes = null;
 
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-    const dollars = (cents) => `$${(Number(cents) / 100).toFixed(2)}`;
+    const dollars = (cents) => `$${(Number(cents) / 100).toFixed(2).replace(/\.00$/, '')}`;
     const day = (iso) => { try { return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch { return String(iso).slice(0, 10); } };
     const key = () => `mbr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -68,7 +68,7 @@
             card.appendChild(el('h3', null, p.plan === 'pro' ? 'Pro' : 'Plus'));
             const price = el('p', 'w-plan-price');
             price.appendChild(el('b', null, dollars(p.price_cents)));
-            price.appendChild(document.createTextNode(` a month · ${Number(p.vibes).toFixed(2)} Vibes`));
+            price.appendChild(document.createTextNode(` a month · ${Number(p.vibes).toFixed(2).replace(/\.00$/, '')} Vibes`));
             card.appendChild(price);
             const list = el('ul', 'w-plan-perks');
             for (const perk of p.perks || []) list.appendChild(el('li', null, perk));

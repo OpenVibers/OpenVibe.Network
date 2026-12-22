@@ -393,9 +393,10 @@ router.get('/me', requireAuth, async (req, res) => {
     await subjects.ensureUserSubject(db, req.user);
     // The shared menu reads feed_previews here: on | wifi | off, default on (server/preferences/feed-previews.js).
     const feedPreviews = await require('../preferences/feed-previews').read(db, req.user.id);
+    const aiActivity = await require('../preferences/ai-activity').read(db, req.user.id);
     res.json({
         user: { ...sanitizeUser(req.user), level: await require('../levels/store').total(db, req.user.id) },
-        preferences: { ...(prefs || { theme_id: 'vibe' }), feed_previews: feedPreviews },
+        preferences: { ...(prefs || { theme_id: 'vibe' }), feed_previews: feedPreviews, ai_activity: aiActivity },
         features: { qr_signin: require('./qr-signin').enabled(getConfig(req)) },
     });
 });
@@ -421,12 +422,25 @@ router.get('/saved-avatar', async (req, res) => {
 // The value travels with the account (site_prefs), never in a cookie, and an old tab's unknown value is refused.
 router.put('/me/preferences', requireAuth, async (req, res) => {
     const db = await getDb(req);
-    const value = req.body && req.body.feed_previews;
-    if (!require('../preferences/feed-previews').VALUES.includes(String(value))) {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const feed = body.feed_previews;
+    const aiPatch = body.ai_activity;
+    const hasFeed = feed !== undefined;
+    const hasAi = aiPatch !== undefined;
+    if (!hasFeed && !hasAi) return res.status(400).json({ error: 'feed_previews or ai_activity is required', code: 'preferences.invalid' });
+    if (hasFeed && !require('../preferences/feed-previews').VALUES.includes(String(feed))) {
         return res.status(400).json({ error: 'feed_previews must be on, wifi or off', code: 'preferences.feed_previews' });
     }
-    const stored = await require('../preferences/feed-previews').write(db, req.user.sub || req.user.id, value);
-    res.set('Cache-Control', 'private, no-store').json({ ok: true, feed_previews: stored });
+    let normalizedAi = null;
+    if (hasAi) {
+        try { normalizedAi = require('../preferences/ai-activity').normalizePatch(aiPatch); }
+        catch (err) { return res.status(err.status || 400).json({ error: err.message, code: 'preferences.ai_activity' }); }
+    }
+    const userId = req.user.sub || req.user.id;
+    const out = { ok: true };
+    if (hasFeed) out.feed_previews = await require('../preferences/feed-previews').write(db, userId, feed);
+    if (hasAi) out.ai_activity = await require('../preferences/ai-activity').write(db, userId, normalizedAi);
+    res.set('Cache-Control', 'private, no-store').json(out);
 });
 
 // ── Update Profile ───────────────────────────────────────────

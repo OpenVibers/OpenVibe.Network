@@ -63,6 +63,7 @@
                 <button class="admin-tab-btn" onclick="showTab('lineage',this)"><i class="fa-solid fa-diagram-project"></i> Lineage</button>
                 <button class="admin-tab-btn" onclick="showTab('bans',this)"><i class="fa-solid fa-ban"></i> Bans</button>
                 <button class="admin-tab-btn" onclick="showTab('flagged-speech',this)"><i class="fa-solid fa-flag"></i> Flagged speech</button>
+                <button class="admin-tab-btn" onclick="showTab('archive-requests',this)"><i class="fa-solid fa-gavel"></i> Archive removals</button>
                 <button class="admin-tab-btn" onclick="showTab('chat-logs',this)"><i class="fa-solid fa-message"></i> Chat Logs</button>
                 <button class="admin-tab-btn" onclick="showTab('moderators',this)"><i class="fa-solid fa-shield-halved"></i> Moderators</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('settings',this)"><i class="fa-solid fa-gear"></i> Settings</button>
@@ -149,6 +150,13 @@
         <p class="admin-intro">Moments in streams whose transcribed words read as one of the hard lines: sexual content involving a minor, non-consensual sexual content, or weapons of mass harm. The words are not kept. Open the recording at that moment and listen, act with the usual tools (remove the recording, ban), then mark it.</p>
         <div class="sub-tabs" id="flagged-speech-filter" role="tablist" aria-label="Which flags"></div>
         <div id="flagged-speech-content"><div class="loading">Loading...</div></div>
+    </div>
+
+    <!-- Public chat archive removal requests (plan-public-chat-1218 piece 6): Chat's queue through Live's /api/mod proxy -->
+    <div class="section admin-clarity admin-cards" id="sec-archive-requests">
+        <p class="admin-intro">People who were not signed in can ask for one archived public chat message to be removed. Open the message, read why it was flagged, then remove it from the public archive (the native chat history stays) or decline. Every decision is recorded with your staff account and any note.</p>
+        <div class="sub-tabs" id="archive-requests-filter" role="tablist" aria-label="Which removal requests"></div>
+        <div id="archive-requests-content"><div class="loading">Loading...</div></div>
     </div>
 
     <!-- Chat Logs -->
@@ -462,6 +470,7 @@
         <div id="analytics-overview">
             <div id="analytics-insights"></div>
             <div id="analytics-menu"></div>
+            <div id="analytics-follow-alerts"></div>
             <div class="stats-grid" id="analytics-stats"><div class="loading">Loading analytics...</div></div>
             <div class="card" id="analytics-realtime-card" style="display:none">
                 <h3><i class="fa-solid fa-signal" style="color:var(--success-text, var(--success))"></i> Real-time (last 5 min)</h3><p class="admin-intro">These counts cover requests in the last five minutes. Check them during an incident; higher request counts mean more activity and higher error counts mean more failures.</p>
