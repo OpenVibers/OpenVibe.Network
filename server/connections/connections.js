@@ -5,7 +5,8 @@
  * A person keeps any number of outside accounts per platform (RobotStreamer, Twitch, Kick, YouTube, custom RTMP/SRT/
  * WHIP, …) here on their Network identity: account id, label, avatar, scopes, state and used timestamp, with the
  * credential stored only encrypted (AES-256-GCM under NETWORK_SECRETS_KEY, bound to subject/platform/account_id).
- * Secrets are write-only: no response, list or audit row ever returns one.
+ * Secrets are write-only: no response, list or audit row ever returns one. Every view carries a bounded `status`
+ * (authorized only when linked and the credential opens) and the plain `next_step` to offer for it.
  *
  *   GET    /api/v1/connections[?platform=]           person: own; site (service token + X-OV-Subject): granted platforms
  *   POST   /api/v1/connections { platform, account_id, label?, avatar?, scopes?, state?, secret }
@@ -254,12 +255,31 @@ function secretStateOf(row, config) {
     if (config == null) return 'present';
     return openSecret(config, row) != null ? 'present' : 'unreadable';
 }
+// What the connection can do right now, bounded: a connection is "authorized" only when its stored state is linked
+// and its credential actually opens with this Network's key. Each status carries the one plain next step a person
+// (or the site showing the link) should offer; an unrecognised stored state is "unknown", never authorized.
+const STATUSES = ['authorized', 'needs_sign_in', 'error', 'disabled', 'unconfigured', 'unknown'];
+const NEXT_STEPS = {
+    authorized: 'none', needs_sign_in: 'sign_in_again', error: 'sign_in_again', disabled: 'turn_on',
+    unconfigured: 'wait_for_operator', unknown: 'sign_in_again',
+};
+function statusOf(row, secretState, config) {
+    const state = String((row && row.state) || 'linked');
+    if (!STATES.includes(state)) return 'unknown';
+    if (state !== 'linked') return state;
+    if (secretState === 'cleared') return 'needs_sign_in';
+    // Unverified (no config to check against) is not proof of a usable credential.
+    if (secretState === 'present') return config == null ? 'unknown' : 'authorized';
+    // Unreadable: with no key on this Network nobody can fix it but the operator; with a key, the person signs in again.
+    return keyring(config) ? 'needs_sign_in' : 'unconfigured';
+}
 function connectionView(row, config = null) {
     // "has_secret" means a credential can actually be opened with the configured keyring: after a key rotation (or a
     // damaged ciphertext) the old envelope is unreadable and must not be advertised as a present credential.
     // "secret_state" distinguishes a cleared credential (removed on request) from an unreadable one (stored under a
     // key this process does not hold), so a client knows whether there is anything to replace or simply none at all.
     const secretState = secretStateOf(row, config);
+    const status = statusOf(row, secretState, config);
     return {
         id: Number(row.id),
         platform: row.platform,
@@ -271,6 +291,8 @@ function connectionView(row, config = null) {
         has_secret: secretState === 'present',
         secret_state: secretState,
         secret_unreadable: secretState === 'unreadable',
+        status,
+        next_step: NEXT_STEPS[status],
         created_at: row.created_at,
         updated_at: row.updated_at,
         used_at: row.used_at || null,
@@ -717,6 +739,6 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
 }
 module.exports = {
     router, createConnection, updateConnection, connectionView, grantView, openSecret, sealSecret, keyring,
-    MAX_PER_PLATFORM, MAX_SECRET_BYTES, MAX_SCOPES, ADD_LIMIT, ADD_WINDOW_MS, STATES, SERVICE_CAPABILITY,
+    MAX_PER_PLATFORM, MAX_SECRET_BYTES, MAX_SCOPES, ADD_LIMIT, ADD_WINDOW_MS, STATES, STATUSES, NEXT_STEPS, SERVICE_CAPABILITY,
     ConnectionError, _internals: { cleanPlatform, cleanSite, cleanAccountId, cleanText, cleanScopes, cleanState, cleanSecret },
 };
