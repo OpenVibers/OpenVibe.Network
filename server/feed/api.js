@@ -4,7 +4,7 @@
  * GET /api/v1/feed — one feed for all of OpenVibe (feed.item@1).
  *
  *   GET /api/v1/feed?kind=&site=&q=&following=1&cursor=&limit=
- *   GET /api/v1/feed/search?q=&cursor=&limit=
+ *   GET /api/v1/feed/search?q=&kind=&site=&kinds=&sites=&following=1&limit=   the same scope as the feed
  *   GET /api/v1/feed/examples
  *   GET /api/v1/feed/wall?limit=&cursor=          the menu's older wall, the same rows and ids
  *   GET /api/v1/feed/sites                        each site's live line ("79 new today", "3 live now"), kept 5 minutes
@@ -17,12 +17,13 @@
  */
 const express = require('express');
 const store = require('./store');
-const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, BULK_WORD, RUN_PAGE } = require('./card');
+const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
 const { createFeedSources } = require('./sources');
 const { createEffects } = require('./effects');
 const { createEventsPull } = require('./events');
 const session = require('../auth/session');
+const { couponOfferPage, couponRunUrl, couponOfferMatches } = require('./coupon-offers');
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const KINDS = ['post', 'pic', 'clip', 'video', 'live', 'stream', 'rundown', 'quest', 'member', 'chat', 'event', 'wiki', 'update', 'work', 'deal', 'news', 'report', 'poll', 'game', 'meme', 'paste', 'episode', 'space', 'avatar', 'banner', 'follow', 'site'];
@@ -58,6 +59,36 @@ const decodeCursor = (v) => {
     } catch { return null; }
 };
 const burstsOf = (keys) => keys.map((k) => { const [kind, site, hour] = k.split('|'); return { kind, site, hour }; });
+/**
+ * The scope a caller asked for: a chip's singular kind or site, or a site's own Feed page's lists (kinds=live,video),
+ * known values only, eight at most; a valid singular wins over its list, and a blank singular is the All chip. A
+ * filter that was given but names nothing valid closes the answer (`closed`), never the wider feed, whatever the
+ * other filter says (12-21: kind=nonsense or site=Not.A.Site beside a valid list answered the whole feed).
+ *
+ * Following keeps its three states apart: absent (`following: null`, the whole feed), an explicit off (`false`: a blank,
+ * 0, false, no or off) and on (`true`: 1, true, yes or on). Anything else (following=maybe, a repeated following=1&
+ * following=1) is not a choice of All: it closes the answer like an invalid chip (the review of #1596).
+ */
+const FOLLOWING_ON = /^(1|true|yes|on)$/i, FOLLOWING_OFF = /^(|0|false|no|off)$/i;
+function scopeOf(query) {
+    const given = (k) => Object.prototype.hasOwnProperty.call(query, k);
+    // A repeated parameter (kind=a&kind=b) is not one value: it closes the answer rather than picking one.
+    const one = (k) => (!given(k) ? '' : typeof query[k] === 'string' ? query[k].trim() : null);
+    const list = (v, ok) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter(ok))].slice(0, 8);
+    const kindAsked = one('kind'), siteAsked = one('site');
+    const kind = kindAsked && KINDS.includes(kindAsked) ? kindAsked : '';
+    const site = siteAsked && SITE_RE.test(siteAsked) ? siteAsked : '';
+    const kinds = kind ? [] : list(query.kinds, (x) => KINDS.includes(x));
+    const sites = site ? [] : list(query.sites, (x) => SITE_RE.test(x));
+    const followingAsked = one('following');
+    const following = !given('following') ? null
+        : followingAsked !== null && FOLLOWING_ON.test(followingAsked) ? true
+            : followingAsked !== null && FOLLOWING_OFF.test(followingAsked) ? false : undefined;
+    const closed = kindAsked === null || siteAsked === null || (!!kindAsked && !kind) || (!!siteAsked && !site)
+        || (!kind && given('kinds') && !kinds.length) || (!site && given('sites') && !sites.length)
+        || following === undefined;
+    return { kind, site, kinds, sites, following: following === undefined ? false : following, closed };
+}
 const problem = (res, status, code, detail) => res.status(status).json({ type: `https://openvibe.network/problems/${code}`, title: status === 401 ? 'Unauthorized' : 'Bad request', status, code, detail });
 
 /** The person asking, when they carry a live session (Bearer or page cookie); never a service token. */
@@ -103,36 +134,63 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     // A store's picture (Deals) on an address every site's img-src allows: Network's (server/feed/pictures.js).
     const pictures = createPictures({ privateKey, baseUrl: config.baseUrl || issuer || 'https://openvibe.network', now });
     let started = false;
+    const handleCouponOffers = couponOfferPage({ db });
+    async function finishCouponRun(card, { hour }, q) {
+        let count = card.group ? card.group.count : 1;
+        try { count = Math.max(count, await store.countCouponOffers(db, { hour, q })); } catch { /* the known count */ }
+        if (count < 2) return; // a real singleton keeps its own terms and link
+        if (!card.group) {
+            // The read met one offer of this hour (newer rows filled the rest of it, or a page ended there), but the hour
+            // holds more: the hour's own group, from its first page of matching offers, in this card's place in time.
+            let run = null;
+            try {
+                const { rows } = await store.listCouponOffers(db, { hour, q });
+                [run] = rows.length > 1 ? foldCards(rows.map((r) => cardOf(r, null)), now()) : [];
+            } catch { /* the one offer read */ }
+            const one = { ...card };
+            for (const key of Object.keys(card)) delete card[key];
+            if (run && run.group) {
+                delete run.bulk;
+                Object.assign(card, run, { at: one.at });
+            } else {
+                Object.assign(card, one, {
+                    id: bulkId('deal', 'coupons', hour), url: RUN_PAGE.coupons, text: '', media: null,
+                    group: { count, items: [{ id: one.id, url: one.url, title: one.title, media: one.media }] },
+                });
+            }
+        }
+        card.group.count = count;
+        card.counts = { ...card.counts, people: count };
+        card.title = `${count.toLocaleString('en-US')} new deals this hour`;
+        if (count > card.group.items.length) card.url = couponRunUrl({ hour, q });
+    }
 
+    // An answer that can be the person's own (their follows, a follower-only item, their likes, their 401) is never kept
+    // by a shared cache: a Bearer, the page's session cookie (viewerOf reads both) or any Following selector makes it
+    // private, no-store (the review of #1596: a cookie-signed search or feed went out public, max-age=30).
+    const personal = (req) => !!req.get('authorization')
+        || !!(req.cookies && req.cookies.ov_token) || /(?:^|;\s*)ov_token=/.test(String(req.get('cookie') || ''))
+        || Object.prototype.hasOwnProperty.call(req.query || {}, 'following');
     const headers = (req, res) => {
         res.set({
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Allow-Headers': 'Authorization',
-            Vary: 'Authorization',
+            Vary: 'Authorization, Cookie',
             'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': req.get('authorization') ? 'private, no-store' : 'public, max-age=30',
+            'Cache-Control': personal(req) ? 'private, no-store' : 'public, max-age=30',
         });
     };
 
     async function page(req, { wall = false } = {}) {
-        const kind = KINDS.includes(String(req.query.kind || '')) ? String(req.query.kind) : '';
-        const site = SITE_RE.test(String(req.query.site || '')) ? String(req.query.site) : '';
-        // A site's own Feed page asks for its kinds and sites (kinds=live,video,clip): known values only, eight at most.
-        const list = (v, ok) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter(ok))].slice(0, 8);
-        const kinds = kind ? [] : list(req.query.kinds, (x) => KINDS.includes(x));
-        const sites = site ? [] : list(req.query.sites, (x) => SITE_RE.test(x));
+        const { kind, site, kinds, sites, following: followingAsked, closed } = scopeOf(req.query);
+        const following = followingAsked === true;
         const q = clean(req.query.q, 80);
-        const following = /^(1|true|yes|on)$/i.test(String(req.query.following || ''));
         const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
         const viewer = await viewerOf(req, { db, publicKey, config });
         if (following && !viewer) return { error: 'sign_in' };
-        // A filter that was given but names nothing valid answers nothing, never the wider feed (the dot's review of #1550):
-        // kinds=nonsense, a blank kinds= or kinds=%20, a valid kind beside sites=Not.A.Site; a valid singular kind or site
-        // still wins. After the sign-in check, so a signed-out Following stays 401.
-        const given = (k) => Object.prototype.hasOwnProperty.call(req.query, k);
-        if ((!kind && given('kinds') && !kinds.length) || (!site && given('sites') && !sites.length)) {
-            return { items: [], next_cursor: null };
-        }
+        // A filter that was given but names nothing valid answers nothing, never the wider feed (scopeOf), and so does a
+        // malformed Following selector. After the sign-in check, so a signed-out Following stays 401.
+        if (closed) return { items: [], next_cursor: null };
         const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
         const before = decodeCursor(String(req.query.cursor || ''));
 
@@ -199,7 +257,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
                 if (h.liked === true) cards[i].liked = true;
             });
         } catch { /* a card without a count */ }
-        if (q) cards = cards.filter((c) => searchMatches(c, q));
+        if (q) cards = cards.filter((c) => couponOfferMatches(c, q, now()));
         const folded = new Map();   // a watched card → the recording that took it (foldWatched)
         cards = foldCards(foldEpisodes(foldRestarts(foldWatched(oneCardPerThing(cards), folded), folded), folded), now());
         // A page is a stretch of time, newest first (11-23, the owner: "Timestamps are still screwed up all over in the
@@ -248,6 +306,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         for (const card of [...lead, ...kept].filter((c) => c.bulk)) {
             const b = card.bulk;
             delete card.bulk;
+            if (couponsRun(b.kind, b.site)) { await finishCouponRun(card, b, q); continue; }
             let n = card.group ? card.group.count : 1;
             try { n = Math.max(n, await store.countBulk(db, b)); } catch { /* the page's own count */ }
             if (n < 2) continue;
@@ -377,12 +436,25 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             const q = clean(req.query.q, 80);
             if (!q) return problem(res, 400, 'feed.search_required', 'Enter a search term');
             const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
+            // 12-21 (the review of Shared #936: search widened a site's own feed): search keeps the feed's scope by the
+            // feed's own rules (scopeOf): the chip's kind or site, a site's Feed page's kinds and sites, and Following
+            // (people the person follows, a session needed), so searching a tab never answers from the wider feed.
+            const { kind, site, kinds, sites, following: followingAsked, closed } = scopeOf(req.query);
+            const following = followingAsked === true;
             const viewer = await viewerOf(req, { db, publicKey, config });
+            if (following && !viewer) return problem(res, 401, 'feed.sign_in_required', 'Sign in to see the people you follow');
+            if (closed) return res.json({ items: [], next_cursor: null });
             const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
-            const read = await store.listItems(db, { q, followed, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
+            const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
             const actors = await actorsFor(db, read.rows);
-            const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => searchMatches(c, q)), now()).map(({ bulk, ...c }) => c);
-            res.json({ items: spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want).map(pictures.card), next_cursor: null });
+            const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
+            const kept = spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want);
+            for (const card of kept) {
+                const bulk = card.bulk;
+                delete card.bulk;
+                if (bulk && couponsRun(bulk.kind, bulk.site)) await finishCouponRun(card, bulk, q);
+            }
+            res.json({ items: kept.map(pictures.card), next_cursor: null });
         } catch (err) { next(err); }
     };
     const router = express.Router();
@@ -426,7 +498,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     }
     function stop() { sources.stop(); events.stop(); }
 
-    return { router, page, handleFeed, handleWall, handleSearch, handleExamples, handleSites, start, stop, sources, events, viewerOf, pictures };
+    return { router, page, handleFeed, handleWall, handleSearch, handleExamples, handleSites, handleCouponOffers, start, stop, sources, events, viewerOf, pictures };
 }
 
-module.exports = { createFeedApi, viewerOf, actorsFor, encodeCursor, decodeCursor, KINDS };
+module.exports = { createFeedApi, viewerOf, actorsFor, encodeCursor, decodeCursor, scopeOf, KINDS };
