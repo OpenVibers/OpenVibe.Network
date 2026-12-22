@@ -857,6 +857,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     const SOURCES = [
         { name: 'community-activity', every: 2 * MINUTE, run: communityActivity },
         { name: 'site-feeds', every: 5 * MINUTE, run: async () => (await siteFeeds.run()).created },
+        // What a site stops listing without saying so: a few rows a pass asked at their own page (404/410 removes them).
+        { name: 'site-feeds-sweep', every: 5 * MINUTE, run: async () => (await siteFeeds.sweep()).removed },
         { name: 'today-events', every: 10 * MINUTE, run: todayEvents },
         { name: 'network-members', every: 60 * MINUTE, run: networkMembers },
         { name: 'quest-badges', every: 15 * MINUTE, run: questBadges },
