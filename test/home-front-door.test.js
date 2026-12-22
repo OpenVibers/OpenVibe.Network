@@ -10,6 +10,9 @@ const sites = require('../server/frame/sites').LISTED;
 
 activity.setEnabled(false);
 
+assert.match(home.render().html, /name: 'Developer docs', url: 'https:\/\/openvibe\.services\/docs'/,
+    'the home footer links to the developer reference on OpenVibe.Services');
+
 // Mapping from each service's public answer.
 const live = activity.liveStreams({ streams: [
     { is_live: 1, is_nsfw: 0, username: 'alice', display_name: 'Alice', title: 'Morning coding', thumbnail_url: '/api/thumbnails/a.jpg', viewer_count: 3, category: 'tech', avatar_url: 'https://openvibe.media/avatar/alice' },
