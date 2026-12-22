@@ -139,6 +139,7 @@ async function loadUser() {
             renderProfile(data.user);
             renderAccountId(data.user);
             startUsernameEditor(data.user);
+            loadStanding();
             loadThemes(); loadThemeSubmissions();
             loadAccounts();
             renderExport(); renderDeletion();
