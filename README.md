@@ -622,6 +622,67 @@ A target is a Live channel today (`channel`, named by its owner's subject), and 
 - **Go-live source:** go-live notifications read the followers here, and only here (plan T2); there is no
   switch back to Live.
 
+## Levels and account erasure
+
+Network keeps people's experience and level (`server/levels/`). Every Levels writer takes the same owner fence
+(`store.fence`) before it writes. The fence locks the account, and any account it was folded into, `FOR SHARE` in id
+order. Account erasure locks the same rows `FOR UPDATE` in the same order, so a writer either commits first and is
+erased with the person, or it waits and is refused. A fold that moves the owner while a writer waits for its lock
+does not make it lock the new owner on top of the old ones: the fence (`levels.owner_changed`) rolls the writer's
+transaction back and `store.ownerTx` runs it again from the start, up to three times. Erasure does the same when the
+set of folded accounts changes under it (`deletion.accounts_changed`).
+
+- **Award** (`POST /internal/levels/award`, `network.levels.award`): `404 levels.person_not_found` for an erased,
+  banned or guest account. The subject of a folded account earns for the account it was folded into.
+- **Quest credit** (`POST /internal/coins/credit` from `quest` with a `quest:` reason): the contract's
+  `404 { error: user_not_found }` when the earner is erased, banned or a guest, and no coins move. A folded
+  account's earn belongs to the account it was folded into: the coins, the `network.balance.changed` notice and the
+  experience all go to that one locked owner.
+- **Backfill** (`scripts/backfill-levels.js`, a dry run unless `--apply`): it resolves each owner again under the
+  fence. A row whose owner was erased or banned meanwhile is counted as `skipped`, a row whose owner was folded
+  meanwhile goes to the new owner, and the rest of the ledger still runs.
+- **Leaderboard switch** (`PUT /api/v1/me/levels`): only for the signed-in, live account. The session guard
+  refuses a banned account (`403 Account banned`) and a deleted or merged one (`401`), and a banned person is not on
+  the board anyway. A ban that lands after the guard gets `403 levels.account_banned`, and an erasure or fold gets
+  `404 levels.person_not_found`. No preference row comes back.
+- **Self export** (`network/experience.json`): the experience events and totals of the account and of every account
+  folded into it, directly or through another folded account. These are the same rows erasure deletes. A fold moves
+  no Levels row, so each row appears once, under the account that earned it (`user_id`). Idempotency keys stay out,
+  like every other key column. The account's own rows keep their own 5000-row limit, so a fold never costs the export
+  history it held before; the folded accounts' rows share one more 5000-row limit, and a cut in either is listed in the
+  README as usual. Totals and events are read in one snapshot, so an award landing meanwhile shows in both or neither.
+
+### What the leaderboard switch hides
+
+The switch (`person_levels.leaderboard`, on by default) is about the leaderboard only. Turning it off hides the
+person from the all-time and weekly boards (`GET /api/v1/levels/board`: not in `top`, not in anyone's `around`, and
+their own `me` is `null`), gives them no `rank` (`GET /api/v1/levels/people/:username`), and hides their level on
+their user card (`server/profile/card.js`) and on their feed posts (`server/feed/api.js`). The server reads the switch
+on every request, so a card or board it built just before the change is not served again after it. The `rank` a person
+read gives is the board's all-time rank: the same people, with test accounts left out except the person themself.
+
+It does not hide the level or experience on the public page (`/@username`, profile@1), on
+`GET /api/v1/levels/people/:username`, or in `GET /api/v1/levels/batch` (the level next to a name in chat). The
+setting's text in `/my` says so. Hiding the level there too, or changing the default, is a product decision that has
+not been made; until it is, nothing here broadens the switch.
+
+The delay after a change is HTTP caching only, at most 30 seconds: the board's anonymous copy and
+`GET /api/v1/levels/people/:username` (the `rank`) are `Cache-Control: public, max-age=30`, so a shared cache or a
+browser can show the old answer for up to 30 seconds; a signed-in board read is `private, max-age=30`, so only that
+person's own browser can. The card (`no-store`) and a signed-in feed (`private, no-store`) change at once; the
+anonymous feed is `public, max-age=30` like the board. After a save, `/my` says "Saved. The leaderboards and your rank
+can take up to 30 seconds to catch up."
+
+In `/my` the switch shows only a side the server confirmed: an answer that names the setting (a boolean
+`leaderboard`). Before the first read (`GET /api/v1/me/levels`) answers and after a read that failed it shows no side,
+cannot be toggled, and offers Try again, which reads the setting again. A save is settled only by the `PUT`'s own
+answer naming the side, or by a read back that shows the side asked for (a late copy of the same save can only write
+that same side). An empty or malformed answer, a dropped connection, a timeout (408) or a 5xx leaves the outcome
+unknown, so the setting is read back at once; a read back that still shows the old side settles nothing either (the
+save may still land), so the switch keeps no side, says "Not saved yet." and Try again sends the same save once more.
+A refusal (any other 4xx) of a save made from a confirmed side is an answer: the switch returns to that side and says
+"Could not save. Try again."
+
 ## Multi-Account Switching
 
 Google-style account management supporting up to 5 accounts:
@@ -887,16 +948,18 @@ The owning service stays the authority on access; Network keeps the index and th
 ### The events
 
 Every share event arrives over OpenVibe.Events at `POST /internal/events` and is handled in
-`server/sharing/events.js`:
+`server/sharing/events.js`. Network only projects the index; the owning service's share worker sends
+the person's notification through Network's notification API, so silent grants and role edits make no
+second notice here:
 
 | Event | What Network does |
 |-------|-------------------|
-| `share.granted` | the item joins that person's list, and they get the notification `share.added` |
+| `share.granted` | the item joins that person's list (a role/expiry edit updates it silently) |
 | `share.revoked` | the item leaves that person's list |
-| `share.transfer.requested` | the offer waits for the recipient, who gets `share.transfer.requested` |
-| `share.transfer.accepted` | the recipient owns it now; the old owner gets `share.transfer.answered` |
-| `share.transfer.declined` | nothing changed; the old owner gets `share.transfer.answered` |
-| `share.access.requested` | the owner gets `share.access_requested` |
+| `share.transfer.requested` | the offer waits for the recipient |
+| `share.transfer.accepted` | the recipient owns it now; remaining members move to the new owner and the old owner keeps viewer access only when kept |
+| `share.transfer.declined` | nothing changed |
+| `share.access.requested` | nothing is stored here; the owning service notifies the owner |
 
 The payloads carry ids only (a `{ service, kind, id }` ref and a subject), never a title. The name of
 an item and its own link come from the owning service's share API, `GET /api/v1/<kind>/<id>/share`,
@@ -1048,6 +1111,6 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-sdk: v0.227.0
-- openvibe-shared: v4.486.0
+- openvibe-sdk: v0.236.0
+- openvibe-shared: v4.490.0
 <!-- versions:end -->

@@ -378,6 +378,8 @@ const DEFAULT_GRANTS = [
     ['deals', 'sources.item.read', 'openvibe.sources', []],
     ['deals', 'community.comment.write', 'openvibe.community', []],
     ['deals', 'community.comment.moderate', 'openvibe.community', []],
+    // Coupons needs only the QA list and per-subject QA projection; the guard below confines this grant.
+    ['coupons', 'identity.subject.resolve', SELF_AUDIENCE, []],
     ['coupons', 'events.event.publish', 'openvibe.events', []],
     // Coupons subscribes to the sources it watches (OpenVibe.Coupons scripts/subscribe.js), as Deals does.
     ['coupons', 'events.subscription.manage', 'openvibe.events', []],
@@ -1150,6 +1152,7 @@ const DEFAULT_GRANTS = [
 // the non-retaining socket, and it must deploy BEFORE Network grants socket access.
 const EXPLICIT_SCOPE_ONLY_GRANTS = [
     ['live', 'vision.text.read', 'openvibe.vision'],
+    ['coupons', 'identity.subject.resolve', SELF_AUDIENCE],
 ];
 const explicitScopeKey = (clientId, audience, capability) => `${clientId}|${audience}|${capability}`;
 const EXPLICIT_SCOPE_ONLY = new Set(EXPLICIT_SCOPE_ONLY_GRANTS.map(([client, capability, audience]) => explicitScopeKey(client, audience, capability)));
@@ -1421,7 +1424,7 @@ function recordDecision(db) {
  * returns the app id the request acts for; a service token may only act for its own app (svc:live ->
  * app_id 'live').
  */
-function guard(capability, { ownApp, namespace } = {}) {
+function guard(capability, { ownApp, namespace, allowCouponsQa = false } = {}) {
     if (!capabilities.get(capability)) throw new Error(`unknown capability ${capability}`);
     let check = null;
     let record = null;
@@ -1456,6 +1459,18 @@ function guard(capability, { ownApp, namespace } = {}) {
         }
         check(req, res, () => {
             const principal = req.principal;
+            // The mature identity scope also guards other reads and legacy-map writes. Coupons gets only the
+            // two QA projection routes that explicitly opt in, not the rest of that capability's surface.
+            const isCouponsIdentity = capability === 'identity.subject.resolve' && principal?.sub === 'svc:coupons';
+            const denyCoupons = () => {
+                audits.push(record({ req, capability, principal, allowed: false, code: 'capability.denied' }));
+                require('../observability').principalDenied({ req, code: 'capability.denied' });
+                return http.sendProblem(res, 403, 'capability.denied', { detail: 'QA classification is not granted for this request', ctx: req.ov });
+            };
+            if (isCouponsIdentity) {
+                res.set('Cache-Control', 'no-store');
+                if (!allowCouponsQa) return denyCoupons();
+            }
             // Agent tokens (plan T2 WS-Z2 slice 8) act at the owning services; no Network route takes one yet.
             if (principal && /^agent:/.test(String(principal.sub))) {
                 audits.push(record({ req, capability, principal, allowed: false, code: 'capability.denied' }));
@@ -1483,8 +1498,19 @@ function guard(capability, { ownApp, namespace } = {}) {
                     return http.sendProblem(res, 403, 'capability.owner_denied', { detail: `${principal.sub} may only act for app_id '${self}'` });
                 }
             }
-            audits.push(record({ req, capability, principal, allowed: true, code: null }));
-            next();
+            const allow = () => {
+                audits.push(record({ req, capability, principal, allowed: true, code: null }));
+                next();
+            };
+            if (isCouponsIdentity) {
+                // This private projection stops immediately when its own grant is disabled, even if a previously
+                // issued token has not reached its usual short expiry. Other capabilities keep their own policy.
+                return grantsFor(req.app.locals.db, 'coupons', SELF_AUDIENCE).then(
+                    (grants) => grants.some((g) => g.capability === capability) ? allow() : denyCoupons(),
+                    next,
+                );
+            }
+            allow();
         });
     };
 }
