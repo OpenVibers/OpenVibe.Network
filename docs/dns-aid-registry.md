@@ -55,12 +55,18 @@ only: the owned zones, the Contracts manifests, the Frame's doors and the vhosts
 (`exposure.publicSite: service`, the proof the registry and the Frame use); a live state without it stays `unknown`.
 The other roles are `alias`, `redirect` (with its target), `door`, `not-live`, `retired`, or `unknown` when nothing
 here explains the host. Every row has the same fields: the manifest's lifecycle (status, exposure and its label),
-the repository and files that install its vhost, the certificate a local TLS block uses, and every route's redirect
-(`location = /` and `location /` are listed apart). A retired or not-live host keeps its role and lifecycle when a
-vhost redirects it. Ownership (an owned zone, a manifest's domain or a door) is fixed before any vhost is read, so
+the repository and files that install its vhost, every certificate the local TLS blocks declare, what each block
+answers on its own listeners (`serves`, `redirects`, `same-host` or `nothing`), and every route's redirect with its
+listener (`location = /` and `location /` are listed apart). The role follows the HTTPS listeners; plain HTTP decides
+only when nothing listens with TLS, so an HTTP-only redirect never relabels a host its HTTPS block serves. Listeners
+that answer differently (two blocks on one name, nginx's implicit `*:80` included) are all listed, none is picked,
+and that is a problem. Relative (`/path`), `$scheme://$host` and scheme-relative (`//host`) targets resolve against
+the host they come from, and a server-level `return` answers before any location. A retired or not-live host keeps
+its role and lifecycle when a vhost redirects it. Ownership (an owned zone, a manifest's domain or a door) is fixed before any vhost is read, so
 the order of files and blocks changes nothing. IPv4 and IPv6 `listen` lines are parsed the same way. A certificate
-directory under `/etc/letsencrypt/live/` is only a name: the row says its coverage is `unverified`, and only the
-name's own directory or its parent's is accepted. It exits 1 on a problem: a live claim on a host that is
-redirected, a redirect off the owned zones, a vhost using another name's certificate, a vhost outside the owned
-zones, or two manifests on one host. It sends no request and asks no DNS server, so it says nothing about the
+directory under `/etc/letsencrypt/live/` is only a name: a certificate in the name's own directory or its parent's
+has coverage `unverified`; one this checkout cannot name, another name's, or none declared is `unknown`, and so is
+the host when any of its certificates is. It exits 1 on a problem: a live claim on a host that is redirected, a
+redirect off the owned zones, a vhost using another name's certificate, a vhost outside the owned zones, listeners
+that answer one host differently, or two manifests on one host. It sends no request and asks no DNS server, so it says nothing about the
 registrar, the zone, mail or a certificate's real names: those stay operator checks.

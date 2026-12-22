@@ -41,12 +41,25 @@ function parseListen(value) {
     return { family: 'ipv4', address: hp[1], port: Number(hp[2] || 80), ssl };
 }
 
+const RETURN = /(?:^|[\s;])return\s+(30[12378])\s+([^;\s]+)\s*;/;
+const SERVES = /(?:^|[\s;])(proxy_pass|fastcgi_pass|uwsgi_pass|grpc_pass|root|alias)\s/;
+
+/** One listener's identity: `ipv4 *:80`, `ipv6 [::]:443 ssl`, `unix /run/x.sock`; `(default)` when nginx's implicit *:80. */
+function listenerId(l) {
+    if (l.family === 'unix') return `unix ${l.address}${l.ssl ? ' ssl' : ''}`;
+    const addr = l.family === 'ipv6' ? `[${l.address}]` : l.address;
+    return `${l.family} ${addr}:${l.port}${l.ssl ? ' ssl' : ''}${l.synthetic ? ' (default)' : ''}`;
+}
+
 /**
- * The server blocks of one nginx file: { file, names, listens, ports, tls, cert, served, redirects, redirect }.
- * redirects are every 30x the block answers, each with its route ('*' for a server-level return, else the
- * location's own match, '= /' or '/'), code and raw target; redirect is the target of the block's catch-all
- * (server-level, else `location /`, else `location = /`) when the block serves nothing itself (a whole-host
- * redirect), or null. The other routes stay in redirects.
+ * The server blocks of one nginx file: { file, line, names, listens, ports, tls, certs, served, redirects, redirect }.
+ * line is where the block opens, so two blocks with the same listeners keep apart in any order. A block without a
+ * listen directive gets nginx's implicit `*:80`, marked synthetic. certs lists every ssl_certificate (an RSA and an
+ * ECDSA pair are two) as { path, lineage }. redirects are every 30x the block answers, each with its route ('*' for
+ * a server-level return, else the location's own match, '= /' or '/'), code, raw target, front (it is the block's
+ * whole-host answer) and inert (a server-level return answers first, so the location is never reached); redirect
+ * is the front target (server-level, else `location /`, else `location = /`) when the block serves nothing itself
+ * (a whole-host redirect), or null. A server-level return serves nothing whatever its locations hold.
  */
 function parseVhosts(text, file) {
     const out = [];
@@ -54,20 +67,21 @@ function parseVhosts(text, file) {
     const re = /(^|[\s;}])server\s*\{/g;
     let m;
     while ((m = re.exec(src))) {
+        const line = src.slice(0, m.index + m[1].length).split('\n').length;
         const { body, end } = blockAt(src, m.index + m[0].length - 1);
         re.lastIndex = end + 1;
         const top = stripBlocks(body);
         const names = ((top.match(/server_name\s+([^;]+);/) || [])[1] || '').trim().split(/\s+/).filter(Boolean).map((n) => n.toLowerCase());
         const listens = [...top.matchAll(/(?:^|[\s;])listen\s+([^;]+);/g)].map((l) => parseListen(l[1]));
-        if (!listens.length) listens.push({ family: 'ipv4', address: '*', port: 80, ssl: false });
+        if (!listens.length) listens.push({ family: 'ipv4', address: '*', port: 80, ssl: false, synthetic: true });
         const ports = uniqSorted(listens.map((l) => l.port).filter((p) => p != null)).map(Number).sort((a, b) => a - b);
         const tls = listens.some((l) => l.ssl) || /(?:^|[\s;])ssl\s+on\s*;/.test(top);
-        const certPath = (top.match(/(?:^|[\s;])ssl_certificate\s+([^;\s]+)\s*;/) || [])[1] || null;
-        const cert = certPath ? { path: certPath, lineage: (certPath.match(/^\/etc\/letsencrypt\/live\/([^/]+)\//) || [])[1] || null } : null;
+        const certs = [...top.matchAll(/(?:^|[\s;])ssl_certificate\s+([^;\s]+)\s*;/g)]
+            .map((c) => ({ path: c[1], lineage: (c[1].match(/^\/etc\/letsencrypt\/live\/([^/]+)\//) || [])[1] || null }));
         const redirects = [];
-        const serverReturn = top.match(/(?:^|[\s;])return\s+(30[12378])\s+([^;\s]+)\s*;/);
-        if (serverReturn) redirects.push({ route: '*', code: Number(serverReturn[1]), target: serverReturn[2] });
-        let served = false;
+        const serverReturn = top.match(RETURN);
+        if (serverReturn) redirects.push({ route: '*', code: Number(serverReturn[1]), target: serverReturn[2], front: false, inert: false });
+        let served = SERVES.test(top);
         const lre = /(?:^|[\s;}])location\s+([^{]+?)\s*\{/g;
         const topLevel = (i) => { let d = 0; for (let k = 0; k < i; k++) { if (body[k] === '{') d++; else if (body[k] === '}') d--; } return d === 0; };
         let lm;
@@ -77,16 +91,34 @@ function parseVhosts(text, file) {
             lre.lastIndex = loc.end + 1;
             const route = lm[1].trim().replace(/\s+/g, ' ');
             if (/\/\.well-known\/acme-challenge\/?$/.test(route)) continue;
-            if (/(?:^|[\s;])(proxy_pass|fastcgi_pass|uwsgi_pass|grpc_pass|root|alias)\s/.test(loc.body)) served = true;
-            const r = stripBlocks(loc.body).match(/(?:^|[\s;])return\s+(30[12378])\s+([^;\s]+)\s*;/);
-            if (r) redirects.push({ route, code: Number(r[1]), target: r[2] });
+            if (SERVES.test(loc.body)) served = true;
+            const r = stripBlocks(loc.body).match(RETURN);
+            if (r) redirects.push({ route, code: Number(r[1]), target: r[2], front: false, inert: !!serverReturn });
         }
-        if (/(?:^|[\s;])(proxy_pass|fastcgi_pass|uwsgi_pass|grpc_pass|root|alias)\s/.test(top)) served = true;
+        if (serverReturn) served = false;
         const front = redirects.find((r) => r.route === '*') || redirects.find((r) => r.route === '/') || redirects.find((r) => r.route === '= /');
-        out.push({ file, names, listens, ports, tls, cert, served, redirects, redirect: front && !served ? front.target : null });
+        if (front && !served) front.front = true;
+        out.push({ file, line, names, listens, ports, tls, certs, served, redirects, redirect: front && !served ? front.target : null });
     }
     return out;
 }
+
+/**
+ * A redirect target as the client reads it on `name`: $scheme, $host, $server_name and $http_host filled in, and a
+ * relative (`/path`, `$request_uri`) or scheme-relative (`//host/path`) target resolved against the listener's own
+ * origin, so it stays on the host it came from. to is the host it lands on, or null when no host can be read.
+ */
+function resolveTarget(raw, name, scheme) {
+    const target = raw.replace(/\$scheme\b/g, scheme).replace(/\$(?:host|server_name|http_host)\b/g, name);
+    const probe = target.replace(/\$\w+/g, '');
+    try { return { target, to: new URL(probe).hostname.toLowerCase(), relative: false }; } catch { /* not absolute */ }
+    try { return { target, to: new URL(probe || '/', `${scheme}://${name}/`).hostname.toLowerCase(), relative: true }; } catch { return { target, to: null, relative: true }; }
+}
+
+/** A total order for listener-specific rows, so neither the files' nor the blocks' order picks between them. */
+const byListener = (a, b) => (a.file || '').localeCompare(b.file || '') || ((a.line || 0) - (b.line || 0))
+    || a.listen.join(',').localeCompare(b.listen.join(',')) || (a.route || '').localeCompare(b.route || '')
+    || String(a.target || '').localeCompare(String(b.target || ''));
 
 /** The exposure label a manifest carries, kept on the row whatever its vhost does. */
 function lifecycleOf(m) {
@@ -99,11 +131,15 @@ function lifecycleOf(m) {
 const certFits = (name, lineage) => !!lineage && (name === lineage || name.slice(name.indexOf('.') + 1) === lineage);
 
 /**
- * One row per host: { host, role, owner, via, lifecycle, vhost, cert, target, redirects, note } and the problems found.
- * Every row has every field (null when this checkout says nothing). vhost names the repository that installs the
- * host's nginx file and the files here that do; cert is the certificate path a local TLS block uses, its lineage
- * directory and coverage 'unverified': a directory under /etc/letsencrypt/live is a name somebody chose, not the
- * certificate's names, so this checkout never claims a certificate covers a host.
+ * One row per host: { host, role, owner, via, lifecycle, vhost, cert, target, redirects, listeners, note } and the
+ * problems found. Every row has every field (null or empty when this checkout says nothing). vhost names the
+ * repository that installs the host's nginx file and the files here that do; cert lists every certificate the local
+ * TLS blocks declare (paths, lineage directories, and each one's coverage) and a coverage for the host: 'unverified'
+ * when every certificate sits in the name's own or its parent's directory under /etc/letsencrypt/live (a name
+ * somebody chose, not the certificate's names, so this checkout never claims a certificate covers a host), else
+ * 'unknown'. listeners is what each block answers ('serves', 'redirects', 'same-host' or 'nothing') on which
+ * listeners; redirects is every route's redirect with its listener. The role follows the HTTPS listeners (plain HTTP
+ * only when nothing listens with TLS); when they disagree, nothing is picked and it is a problem.
  * Ownership (an owned zone, a manifest's domain or a door) is fixed before any vhost is read, so the order of the
  * files, blocks or manifests never changes a row or a problem.
  * zones: owned apexes; manifests: Contracts manifests; doors: Frame doors ({ id, host }); vhosts: parseVhosts rows.
@@ -112,7 +148,7 @@ function buildInventory({ zones, manifests, doors = [], vhosts = [], repo = THIS
     const rows = new Map();
     const problems = [];
     const row = (host) => {
-        if (!rows.has(host)) rows.set(host, { host, role: 'unknown', owner: null, via: [], lifecycle: null, vhost: null, cert: null, target: null, redirects: [], note: null, claims: [] });
+        if (!rows.has(host)) rows.set(host, { host, role: 'unknown', owner: null, via: [], lifecycle: null, vhost: null, cert: null, target: null, redirects: [], listeners: [], note: null, claims: [] });
         return rows.get(host);
     };
     for (const z of zones) row(z);
@@ -157,35 +193,66 @@ function buildInventory({ zones, manifests, doors = [], vhosts = [], repo = THIS
         const r = row(name);
         const files = uniqSorted(blocks.map((v) => v.file));
         r.vhost = { repo, files, note: null };
-        for (const v of blocks) r.via.push(`${v.file}:${v.ports.join('+') || 'unix'}`);
+        for (const v of blocks) r.via.push(`${v.file}${v.line ? `:${v.line}` : ''} ${v.listens.map(listenerId).join(', ')}`);
+
+        // Every certificate every TLS block declares, each with what this checkout can say about it: 'unverified'
+        // when its lineage directory is the name's own or its parent's (a name somebody chose, never the
+        // certificate's names), 'unknown' when no lineage can be read, it is another name's, or none is declared.
         const tlsBlocks = blocks.filter((v) => v.tls);
         if (tlsBlocks.length) {
-            const paths = uniqSorted(tlsBlocks.map((v) => (v.cert && v.cert.path) || ''));
-            const lineages = uniqSorted(tlsBlocks.map((v) => (v.cert && v.cert.lineage) || '')).filter(Boolean);
-            r.cert = { paths: paths.filter(Boolean), lineages, coverage: 'unverified' };
+            const certificates = new Map();
+            const add = (c) => certificates.set(`${c.path}|${c.lineage}`, c);
             for (const v of tlsBlocks) {
-                const lineage = v.cert && v.cert.lineage;
-                if (!certFits(name, lineage)) problems.push(`${name}: ${v.file} uses the certificate of ${lineage || (v.cert && v.cert.path) || 'nothing'}, not its own name`);
+                const certs = (v.certs && v.certs.length) ? v.certs : [{ path: null, lineage: null }];
+                for (const c of certs) {
+                    const fits = certFits(name, c.lineage);
+                    add({ path: c.path, lineage: c.lineage, coverage: fits ? 'unverified' : 'unknown' });
+                    if (!fits) problems.push(`${name}: ${v.file} uses the certificate of ${c.lineage || c.path || 'nothing'}, not its own name`);
+                }
             }
+            const list = [...certificates.values()].sort((x, y) => String(x.path).localeCompare(String(y.path)));
+            r.cert = {
+                paths: uniqSorted(list.map((c) => c.path).filter(Boolean)),
+                lineages: uniqSorted(list.map((c) => c.lineage).filter(Boolean)),
+                certificates: list,
+                coverage: list.every((c) => c.coverage === 'unverified') ? 'unverified' : 'unknown',
+            };
         }
-        const elsewhere = [];
+
+        // What each block answers on its own listeners, and every route's redirect with the listener it is on.
         for (const v of blocks) {
+            const scheme = v.tls ? 'https' : 'http';
+            const listen = v.listens.map(listenerId);
+            let answer = null;
             for (const rd of v.redirects) {
-                const url = rd.target.replace(/\$host\b/g, name);
-                const to = hostOf(url.replace(/\$\w+/g, ''));
-                const entry = { file: v.file, ports: v.ports, route: rd.route, code: rd.code, target: url, to };
+                const { target, to, relative } = resolveTarget(rd.target, name, scheme);
+                const entry = { file: v.file, line: v.line || null, scheme, listen, ports: v.ports, route: rd.route, code: rd.code, target, to, relative, inert: !!rd.inert };
                 r.redirects.push(entry);
-                if (to === name) continue;   // http → https on the same name
+                if (rd.front && !v.served) answer = entry;
+                if (rd.inert || to === name) continue;   // never reached, or http → https / a path on the same name
                 if (!owned(to)) problems.push(`${name}: ${v.file} redirects ${rd.route === '*' ? '' : `${rd.route} `}off the network to ${rd.target}`);
-                if (v.redirect === rd.target && !v.served) elsewhere.push(entry);
             }
+            const outcome = v.served ? 'serves' : !answer ? 'nothing' : answer.to === name ? 'same-host' : 'redirects';
+            r.listeners.push({ file: v.file, line: v.line || null, scheme, listen, outcome, target: outcome === 'redirects' ? answer.target : null, to: outcome === 'redirects' ? answer.to : null });
         }
-        r.redirects.sort((a, b) => `${a.file}|${a.ports}|${a.route}|${a.target}`.localeCompare(`${b.file}|${b.ports}|${b.route}|${b.target}`));
-        if (!elsewhere.length) continue;
-        elsewhere.sort((a, b) => `${a.file}|${a.ports}|${a.route}`.localeCompare(`${b.file}|${b.ports}|${b.route}`));
-        const front = elsewhere.find((e) => e.ports.includes(443)) || elsewhere[0];
+        r.redirects.sort(byListener);
+        r.listeners.sort(byListener);
+
+        // The host's answer is what its HTTPS listeners do; plain HTTP only decides when nothing listens with TLS, so
+        // an HTTP-only redirect never relabels a host its HTTPS block serves. Listeners that disagree keep every
+        // answer listed and pick none.
+        const scheme = r.listeners.some((l) => l.scheme === 'https') ? 'https' : 'http';
+        const deciding = r.listeners.filter((l) => l.scheme === scheme);
+        const outcomes = uniqSorted(deciding.map((l) => l.outcome));
+        const targets = uniqSorted(deciding.filter((l) => l.outcome === 'redirects').map((l) => l.target));
+        if (outcomes.length > 1 || targets.length > 1) {
+            problems.push(`${name}: its ${scheme} listeners answer differently: ${deciding.map((l) => `${l.file}${l.line ? `:${l.line}` : ''} [${l.listen.join(', ')}] ${l.outcome}${l.target ? ` ${l.target}` : ''}`).join('; ')}`);
+            continue;
+        }
+        if (outcomes[0] !== 'redirects') continue;
+        const front = deciding[0];
         r.target = front.target;
-        if (r.role === 'canonical') { problems.push(`${name}: manifest ${r.owner} calls it live, but ${front.file} redirects it to ${front.to}`); r.role = 'redirect'; }
+        if (r.role === 'canonical') { problems.push(`${name}: manifest ${r.owner} calls it live, but ${uniqSorted(deciding.map((l) => l.file)).join(' and ')} redirects it to ${front.to}`); r.role = 'redirect'; }
         else if (r.role === 'unknown' || r.role === 'alias') r.role = 'redirect';
         // a door, a not-live or a retired host keeps its role and its lifecycle; its target and routes stay listed
     }
@@ -218,4 +285,4 @@ if (require.main === module) {
     process.exit(inv.problems.length ? 1 : 0);
 }
 
-module.exports = { ROLES, parseListen, parseVhosts, buildInventory, localInventory };
+module.exports = { ROLES, parseListen, listenerId, resolveTarget, parseVhosts, buildInventory, localInventory };

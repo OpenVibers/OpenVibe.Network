@@ -23,10 +23,11 @@ assert.strictEqual(vhosts.length, 7, 'every server block, none from the comment'
 assert.deepStrictEqual(vhosts[0].names, ['a.test', 'www.a.test']);
 assert.deepStrictEqual(vhosts[0].ports, [80]);
 assert.strictEqual(vhosts[0].tls, false);
-assert.strictEqual(vhosts[0].cert, null);
+assert.deepStrictEqual(vhosts[0].certs, []);
 assert.strictEqual(vhosts[0].redirect, 'https://a.test$request_uri', 'the acme-challenge root does not make a block a served site');
 assert.strictEqual(vhosts[2].redirect, null, 'a block that proxies serves the host; it is not a redirect');
-assert.deepStrictEqual(vhosts[3].cert, { path: '/etc/letsencrypt/live/a.test/fullchain.pem', lineage: 'a.test' });
+assert.deepStrictEqual(vhosts[3].certs, [{ path: '/etc/letsencrypt/live/a.test/fullchain.pem', lineage: 'a.test' }]);
+assert.deepStrictEqual(vhosts.map((v) => v.line), [3, 4, 5, 6, 7, 8, 9], 'each block keeps the line it opens on');
 
 const manifests = [
     { id: 'site-a', status: 'stable', publicOrigin: 'https://a.test', domains: ['a.test', 'www.a.test'], exposure: { state: 'live', publicSite: 'service' } },
@@ -40,7 +41,8 @@ const by = Object.fromEntries(inv.hosts.map((h) => [h.host, h]));
 const role = (h) => by[h] && by[h].role;
 assert.strictEqual(role('a.test'), 'canonical', 'its manifest says live with a public site, and its own vhost serves it');
 assert.deepStrictEqual(by['a.test'].vhost, { repo: 'OpenVibe.Network', files: ['fixture.conf'], note: null });
-assert.deepStrictEqual(by['a.test'].cert, { paths: ['/etc/letsencrypt/live/a.test/fullchain.pem'], lineages: ['a.test'], coverage: 'unverified' });
+assert.deepStrictEqual(by['a.test'].cert, { paths: ['/etc/letsencrypt/live/a.test/fullchain.pem'], lineages: ['a.test'],
+    certificates: [{ path: '/etc/letsencrypt/live/a.test/fullchain.pem', lineage: 'a.test', coverage: 'unverified' }], coverage: 'unverified' });
 assert.strictEqual(role('www.a.test'), 'redirect', 'www answers a redirect to the apex');
 assert.strictEqual(by['www.a.test'].target, 'https://a.test$request_uri', 'the target keeps that the path is carried over');
 assert.strictEqual(role('old.a.test'), 'redirect');
@@ -53,7 +55,7 @@ assert.strictEqual(role('c.test'), 'unknown', 'an owned zone nothing here explai
 assert.deepStrictEqual(by['quiet.b.test'].vhost, { repo: 'quiet', files: [], note: 'its own repository, not this checkout' }, 'a host served elsewhere names that repo as its vhost owner');
 for (const h of inv.hosts) {
     assert.ok(ROLES.includes(h.role), `${h.host}: a known role`);
-    for (const k of ['owner', 'lifecycle', 'vhost', 'cert', 'target', 'redirects', 'note']) assert.ok(k in h, `${h.host}: has ${k}, even when this checkout says nothing`);
+    for (const k of ['owner', 'lifecycle', 'vhost', 'cert', 'target', 'redirects', 'listeners', 'note']) assert.ok(k in h, `${h.host}: has ${k}, even when this checkout says nothing`);
 }
 
 const has = (re) => inv.problems.some((p) => re.test(p));
@@ -158,8 +160,94 @@ server { listen 443 ssl; server_name own.a.test; ssl_certificate /etc/ssl/own.pe
     assert.ok(four.problems.some((p) => /^deep\.x\.a\.test: listen\.conf uses the certificate of a\.test/.test(p)), 'a parent two labels up is not the name\'s certificate');
     assert.ok(four.problems.some((p) => /^own\.a\.test: listen\.conf uses the certificate of \/etc\/ssl\/own\.pem/.test(p)), 'a certificate this checkout cannot name is not assumed to fit');
     assert.ok(!four.problems.some((p) => /^both\.a\.test:/.test(p)), four.problems.join('\n'));
-    assert.deepStrictEqual(r['both.a.test'].cert, { paths: ['/etc/letsencrypt/live/a.test/fullchain.pem'], lineages: ['a.test'], coverage: 'unverified' }, 'a fitting directory is still unverified coverage');
+    assert.deepStrictEqual(r['both.a.test'].cert, { paths: ['/etc/letsencrypt/live/a.test/fullchain.pem'], lineages: ['a.test'],
+        certificates: [{ path: '/etc/letsencrypt/live/a.test/fullchain.pem', lineage: 'a.test', coverage: 'unverified' }], coverage: 'unverified' }, 'a fitting directory is still unverified coverage');
     assert.deepStrictEqual(r['both.a.test'].vhost, { repo: 'OpenVibe.Network', files: ['listen.conf'], note: null });
+}
+
+// (5) Review point 1: an HTTP-only redirect never relabels a host its HTTPS block serves; each listener's answer is
+// listed on its own; a relative, $scheme or scheme-relative target is resolved against the host it came from; a
+// server-level return answers before any location, so those locations serve nothing.
+{
+    const conf = `
+server { listen 80; listen [::]:80; server_name serve.a.test; return 301 https://www.a.test$request_uri; }
+server { listen 443 ssl; server_name serve.a.test; ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem; location / { proxy_pass http://127.0.0.1:1; } }
+server { listen 443 ssl; server_name rel.a.test; ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem; location /old/ { return 301 /new$request_uri; } location / { proxy_pass http://127.0.0.1:1; } }
+server { listen 443 ssl; server_name moved.a.test; ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem; return 301 /elsewhere; }
+server { listen 443 ssl; server_name sch.a.test; ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem; return 301 $scheme://$host/x; }
+server { listen 443 ssl; server_name proto.a.test; ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem; return 301 //b.test/x; }
+server { listen 443 ssl; server_name shadow.a.test; ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem; return 302 https://b.test/; location / { proxy_pass http://127.0.0.1:1; } }
+`;
+    const ms = [{ id: 'serve', status: 'stable', publicOrigin: 'https://serve.a.test', domains: ['serve.a.test'], exposure: { state: 'live', publicSite: 'service' } }];
+    const five = buildInventory({ zones: ['a.test', 'b.test'], manifests: ms, vhosts: parseVhosts(conf, 'listener.conf') });
+    const r = Object.fromEntries(five.hosts.map((h) => [h.host, h]));
+    assert.strictEqual(r['serve.a.test'].role, 'canonical', 'its HTTPS listener serves it; the HTTP-only redirect does not relabel it');
+    assert.strictEqual(r['serve.a.test'].target, null);
+    assert.ok(!five.problems.some((p) => /^serve\.a\.test:/.test(p)), five.problems.join('\n'));
+    assert.deepStrictEqual(r['serve.a.test'].listeners.map((l) => [l.scheme, l.listen, l.outcome, l.target]), [
+        ['http', ['ipv4 *:80', 'ipv6 [::]:80'], 'redirects', 'https://www.a.test$request_uri'],
+        ['https', ['ipv4 *:443 ssl'], 'serves', null],
+    ], 'each listener keeps its own answer');
+    assert.deepStrictEqual(r['serve.a.test'].redirects.map((d) => [d.scheme, d.route, d.to]), [['http', '*', 'www.a.test']]);
+    assert.deepStrictEqual(r['rel.a.test'].redirects.map((d) => [d.route, d.target, d.to, d.relative]), [['/old/', '/new$request_uri', 'rel.a.test', true]], 'a relative target stays on its host');
+    assert.strictEqual(r['rel.a.test'].role, 'unknown');
+    assert.strictEqual(r['moved.a.test'].role, 'unknown', 'a whole-host redirect to a path on the same host is not a redirect elsewhere');
+    assert.deepStrictEqual(r['moved.a.test'].listeners.map((l) => l.outcome), ['same-host']);
+    assert.deepStrictEqual(r['sch.a.test'].redirects.map((d) => [d.target, d.to]), [['https://sch.a.test/x', 'sch.a.test']], '$scheme and $host are filled in');
+    assert.strictEqual(r['proto.a.test'].role, 'redirect');
+    assert.deepStrictEqual(r['proto.a.test'].redirects.map((d) => d.to), ['b.test'], 'a scheme-relative target lands on its own host');
+    assert.strictEqual(r['shadow.a.test'].role, 'redirect', 'a server-level return answers before its locations');
+    assert.strictEqual(r['shadow.a.test'].target, 'https://b.test/');
+    assert.deepStrictEqual(five.problems, [], five.problems.join('\n'));
+}
+
+// (6) Review point 2: two blocks for one name, one on nginx's implicit *:80 and one on an explicit `listen 80`, keep
+// both identities in any order, and their different redirects pick no target: it is a problem, both listed.
+{
+    const conf = `
+server { server_name syn.a.test; return 301 https://a.test/one; }
+server { listen 80; server_name syn.a.test; return 301 https://b.test/two; }
+`;
+    const blocks = parseVhosts(conf, 'syn.conf');
+    assert.deepStrictEqual(blocks[0].listens, [{ family: 'ipv4', address: '*', port: 80, ssl: false, synthetic: true }]);
+    const forward = buildInventory({ zones: ['a.test', 'b.test'], manifests: [], vhosts: blocks });
+    const backward = buildInventory({ zones: ['a.test', 'b.test'], manifests: [], vhosts: [...blocks].reverse() });
+    assert.deepStrictEqual(backward, forward, 'the order of the blocks changes nothing');
+    const r = forward.hosts.find((h) => h.host === 'syn.a.test');
+    assert.strictEqual(r.target, null, 'no target is picked between disagreeing listeners');
+    assert.strictEqual(r.role, 'unknown');
+    assert.deepStrictEqual(r.listeners.map((l) => [l.line, l.listen, l.target]), [
+        [2, ['ipv4 *:80 (default)'], 'https://a.test/one'],
+        [3, ['ipv4 *:80'], 'https://b.test/two'],
+    ], 'both listeners and both targets are listed');
+    assert.deepStrictEqual(r.via, ['syn.conf:2 ipv4 *:80 (default)', 'syn.conf:3 ipv4 *:80']);
+    assert.deepStrictEqual(forward.problems, ['syn.a.test: its http listeners answer differently: syn.conf:2 [ipv4 *:80 (default)] redirects https://a.test/one; syn.conf:3 [ipv4 *:80] redirects https://b.test/two']);
+}
+
+// (7) Review point 3: every ssl_certificate a block declares is listed (an RSA and an ECDSA pair are two), and a
+// certificate whose names this checkout cannot read, or a TLS block with none, has coverage 'unknown'.
+{
+    const conf = `
+server { listen 443 ssl; server_name dual.a.test; ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem; ssl_certificate_key /k1; ssl_certificate /etc/letsencrypt/live/dual.a.test/fullchain.pem; ssl_certificate_key /k2; location / { proxy_pass http://127.0.0.1:1; } }
+server { listen 443 ssl; server_name pair.a.test; ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem; ssl_certificate /etc/letsencrypt/live/b.test/fullchain.pem; location / { proxy_pass http://127.0.0.1:1; } }
+server { listen 443 ssl; server_name own.a.test; ssl_certificate /etc/ssl/own.pem; location / { proxy_pass http://127.0.0.1:1; } }
+server { listen 443 ssl; server_name none.a.test; location / { proxy_pass http://127.0.0.1:1; } }
+`;
+    const blocks = parseVhosts(conf, 'certs.conf');
+    assert.deepStrictEqual(blocks[0].certs.map((c) => c.lineage), ['a.test', 'dual.a.test'], 'both declarations, not the key lines');
+    const seven = buildInventory({ zones: ['a.test', 'b.test'], manifests: [], vhosts: blocks });
+    const r = Object.fromEntries(seven.hosts.map((h) => [h.host, h]));
+    assert.deepStrictEqual(r['dual.a.test'].cert.paths, ['/etc/letsencrypt/live/a.test/fullchain.pem', '/etc/letsencrypt/live/dual.a.test/fullchain.pem']);
+    assert.strictEqual(r['dual.a.test'].cert.coverage, 'unverified');
+    assert.deepStrictEqual(r['pair.a.test'].cert.certificates.map((c) => [c.lineage, c.coverage]), [['a.test', 'unverified'], ['b.test', 'unknown']]);
+    assert.strictEqual(r['pair.a.test'].cert.coverage, 'unknown', 'one certificate of another name makes the host unknown');
+    assert.deepStrictEqual(r['own.a.test'].cert, { paths: ['/etc/ssl/own.pem'], lineages: [], certificates: [{ path: '/etc/ssl/own.pem', lineage: null, coverage: 'unknown' }], coverage: 'unknown' });
+    assert.deepStrictEqual(r['none.a.test'].cert, { paths: [], lineages: [], certificates: [{ path: null, lineage: null, coverage: 'unknown' }], coverage: 'unknown' });
+    assert.deepStrictEqual(seven.problems, [
+        'none.a.test: certs.conf uses the certificate of nothing, not its own name',
+        'own.a.test: certs.conf uses the certificate of /etc/ssl/own.pem, not its own name',
+        'pair.a.test: certs.conf uses the certificate of b.test, not its own name',
+    ], 'the second declaration is checked as well');
 }
 
 // This checkout: every owned zone is listed, nothing contradicts itself, and the reader never leaves the disk.
