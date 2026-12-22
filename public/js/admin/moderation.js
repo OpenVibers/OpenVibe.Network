@@ -423,9 +423,15 @@ async function loadBrandProfiles() {
             row.append(el('strong', null, f.field), el('span', 'brand-state', f.state === 'ok' ? 'OK' : f.state === 'partial' ? 'Not complete' : 'Missing'), el('span', 'brand-say', f.say));
             if (f.field === 'picture' && Array.isArray(f.shown)) {
                 const pics = el('div', 'brand-pics');
+                // Drawn at each size the place draws it (display), from the address that place asks for (request_px):
+                // the resolution asked for is not the size anyone sees.
                 for (const s of f.shown) {
-                    const img = document.createElement('img'); img.src = s.url; img.width = s.px; img.height = s.px; img.alt = s.slot + ' size, ' + s.px + ' px';
-                    const fig = el('figure'); fig.append(img, el('figcaption', 'muted', s.slot + ' · ' + s.px + ' px')); pics.appendChild(fig);
+                    for (const d of s.display || []) {
+                        const img = document.createElement('img'); img.src = s.url; img.width = d.px; img.height = d.px; img.alt = s.slot + ', shown at ' + d.px + ' px';
+                        const fig = el('figure');
+                        fig.append(img, el('figcaption', 'muted', s.slot + ' · shown at ' + d.px + ' px, ' + d.on + ' · asks for ' + s.request_px + ' px'));
+                        pics.appendChild(fig);
+                    }
                 }
                 row.appendChild(pics);
             } else if (typeof f.shown === 'string' || Array.isArray(f.shown)) row.appendChild(el('span', 'brand-shown', [].concat(f.shown).join(' · ')));

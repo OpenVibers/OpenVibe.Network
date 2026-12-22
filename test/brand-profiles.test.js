@@ -6,7 +6,8 @@
 // SSR parity and response order (review of #1622): for every listed profile the picture, links, description and search
 // verdicts equal what renderPage and /avatar actually serve for the same row (an off-Media picture is the letter, a
 // non-https or ninth link is not shown, any stored link lets the page be indexed), and an older Checklist reply that
-// lands after a newer one never replaces it.
+// lands after a newer one never replaces it. Display size (review of #1622): the picture is drawn at the sizes the
+// page's CSS draws it (112 px, 92 px on a phone), apart from the 160 px resolution the page asks /avatar for.
 //   node --import ./test/helpers/pg-preload.mjs test/brand-profiles.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -85,7 +86,7 @@ const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db
     assert.strictEqual(full.state, 'complete');
     assert.strictEqual(full.profile_url, 'https://openvibe.network/@openvibe');
     const pic = full.fields.find((f) => f.field === 'picture');
-    assert.deepStrictEqual(pic.shown.map((s) => [s.slot, s.px, s.url]), [
+    assert.deepStrictEqual(pic.shown.map((s) => [s.slot, s.request_px, s.url]), [
         ['profile', 160, `https://openvibe.network/avatar/u/${S1}?s=160`], ['chat', 32, `https://openvibe.network/avatar/u/${S1}?s=32`]]);
     assert.deepStrictEqual(full.fields.find((f) => f.field === 'links').shown, ['https://openvibe.help/']);
 
@@ -136,9 +137,9 @@ const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db
                 const res = await fetch(`http://127.0.0.1:${server.address().port}${u.pathname}${u.search}`, { redirect: 'manual' });
                 const where = res.headers.get('location');
                 await res.arrayBuffer();
-                assert.strictEqual(f.picture.state !== 'missing', res.status === 302, `${p.handle} at ${size.px} px: a picture only where /avatar serves one`);
-                if (f.picture.state === 'ok') assert.match(where, new RegExp(`\\?w=${size.px * 2}&fmt=webp$`), `${p.handle} at ${size.px} px: resized`);
-                if (f.picture.state === 'partial') assert.ok(!/[?&]w=/.test(where), `${p.handle} at ${size.px} px: served as stored`);
+                assert.strictEqual(f.picture.state !== 'missing', res.status === 302, `${p.handle} at ${size.request_px} px: a picture only where /avatar serves one`);
+                if (f.picture.state === 'ok') assert.match(where, new RegExp(`\\?w=${size.request_px * 2}&fmt=webp$`), `${p.handle} at ${size.request_px} px: resized`);
+                if (f.picture.state === 'partial') assert.ok(!/[?&]w=/.test(where), `${p.handle} at ${size.request_px} px: served as stored`);
             }
         }
     } finally { server.close(); }
@@ -148,6 +149,26 @@ const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db
         'only the first 8 stored links, https without a user or password, as the page writes them');
     assert.deepStrictEqual([seen.brandmany.picture, seen.brandpaste.picture, seen.openvibe.picture], ['partial', 'partial', 'ok'], 'served but never resized is not done');
     assert.deepStrictEqual([seen.brandtest.search, seen.brandtest.links], ['missing', 'ok'], 'a test account is never indexed');
+
+    // SSR-checklist-display-size (review of #1622): the resolution a place asks /avatar for is not the size it is drawn
+    // at. The profile slot asks for what the page's <img> asks for, and its display sizes are the widths the page's own
+    // CSS draws (112 px, 92 px on a phone), never the 160 px it asks for.
+    {
+        const rec = await usernames.lookup(db, 'openvibe', { profile: true });
+        const page = renderPage(rec, INV);
+        const prof = full.fields.find((x) => x.field === 'picture').shown.find((x) => x.slot === 'profile');
+        const img = /<img class="pf-avatar" src="([^"]*)" alt="" width="(\d+)" height="(\d+)"/.exec(page);
+        const wide = /\n\.pf-avatar\{width:(\d+)px;height:(\d+)px/.exec(page);
+        const phone = /@media \(max-width:(\d+)px\)\{[^\n]*?\.pf-avatar\{width:(\d+)px;height:(\d+)px\}/.exec(page);
+        assert.ok(img && wide && phone, 'the page draws its picture with a set width, and a smaller one on a phone');
+        assert.strictEqual(prof.request_px, Number(new URL(unesc(img[1])).searchParams.get('s')), 'asks /avatar for what the page asks for');
+        assert.deepStrictEqual(prof.display.map((d) => d.px), [Number(wide[1]), Number(phone[2])], 'drawn at the page CSS widths');
+        assert.deepStrictEqual([prof.request_px, ...prof.display.map((d) => d.px)], [160, 112, 92]);
+        assert.deepStrictEqual([img[2], img[3], wide[2], phone[3]], [wide[1], wide[1], wide[1], phone[2]], 'square, and the <img> says the wide size');
+        assert.ok(prof.display[1].on.includes(`${phone[1]} px`), 'the phone size names the page breakpoint');
+        const chat = full.fields.find((x) => x.field === 'picture').shown.find((x) => x.slot === 'chat');
+        assert.deepStrictEqual([chat.request_px, chat.display.map((d) => d.px)], [32, [32]]);
+    }
 
     // Nothing changed.
     assert.strictEqual(JSON.stringify(await db.prepare('SELECT * FROM users ORDER BY id').all()), before);
@@ -192,6 +213,21 @@ const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db
         assert.ok(list.includes('Newer') && !list.includes('Older') && !list.includes('Could not load'), `the newest checklist reply stays (older ${oldFails ? 'failed' : 'answered'} late): ${list}`);
         assert.ok(brandText.includes('@newer') && !brandText.includes('@older') && !brandText.includes('Could not load'), `the newest brand reply stays (older ${oldFails ? 'failed' : 'answered'} late): ${brandText}`);
     }
+    // The admin card draws the picture at each display size, from the address that asks for the larger resolution,
+    // and its caption tells the two apart: no picture is drawn or labelled at 160 px.
+    pending.length = 0;
+    const drawn = ctx.loadBrandProfiles();
+    pending[0].resolve({ enabled: true, checked_at: '2026-12-22T10:00:00Z', profiles: [full] });
+    await drawn;
+    const box = document.getElementById('brand-profiles-content');
+    const imgs = [...box.querySelectorAll('.brand-pics img')];
+    assert.deepStrictEqual(imgs.map((i) => [i.getAttribute('width'), i.getAttribute('height'), i.getAttribute('src')]), [
+        ['112', '112', `https://openvibe.network/avatar/u/${S1}?s=160`], ['92', '92', `https://openvibe.network/avatar/u/${S1}?s=160`],
+        ['32', '32', `https://openvibe.network/avatar/u/${S1}?s=32`]]);
+    const caps = [...box.querySelectorAll('.brand-pics figcaption')].map((x) => x.textContent);
+    assert.deepStrictEqual(caps, ['profile · shown at 112 px, wider than 560 px · asks for 160 px',
+        'profile · shown at 92 px, 560 px wide or less · asks for 160 px', 'chat · shown at 32 px, every screen · asks for 32 px']);
+    assert.ok(imgs.every((i) => !/160/.test(i.getAttribute('alt'))), 'no picture is labelled with the requested resolution as its size');
     console.log('brand-profiles: ok');
     process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });

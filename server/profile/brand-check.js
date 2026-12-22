@@ -14,15 +14,22 @@
 // sizedAvatar), so this readback and what the public is served cannot drift apart.
 const usernames = require('../identity/usernames');
 const { profileUrl, avatarUrl } = require('./links');
-const { pageFacts } = require('./public');
+const { pageFacts, PROFILE_AVATAR } = require('./public');
 const { shownAvatar, sizedAvatar } = require('./avatar');
 
 const MAX = 20;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const PLACEHOLDER_RE = /\b(lorem|ipsum|todo|tbd|placeholder|coming soon|description here|bio here|test account)\b/i;
 const SHORT_BIO = 40;
-// Where the picture is seen, at its real size: the profile page and a name in chat or a side rail.
-const SLOTS = [['profile', 160], ['chat', 32]];
+// Where the picture is seen. `request` is the resolution asked of /avatar (s=); `display` is the size it is drawn at
+// there, which is not the same: the profile page asks for 160 and draws 112, or 92 on a phone (PROFILE_AVATAR, the
+// numbers the page's own CSS uses). A name in chat or a side rail asks for and draws 32.
+const SLOTS = [
+    { slot: 'profile', request: PROFILE_AVATAR.request, display: [
+        { px: PROFILE_AVATAR.wide, on: `wider than ${PROFILE_AVATAR.phoneMax} px` },
+        { px: PROFILE_AVATAR.phone, on: `${PROFILE_AVATAR.phoneMax} px wide or less` }] },
+    { slot: 'chat', request: 32, display: [{ px: 32, on: 'every screen' }] },
+];
 
 /** 'a=A, b=B' → [{ handle, name }]: canonical handles, one each, at most 20; anything else is left out. */
 function parseList(raw) {
@@ -54,13 +61,14 @@ function verdict(want, u) {
     else if (name.toLowerCase() === want.name.toLowerCase()) fields.push(field('name', 'partial', name, `Capital letters differ from ${want.name}.`));
     else fields.push(field('name', 'missing', name, /[^A-Za-z0-9_]/.test(want.name)
         ? `Shows ${name}. A Network name cannot hold ${want.name}: list the form it accepts.` : `Shows ${name}, not ${want.name}.`));
-    // The picture as /avatar serves it at each real size: an address it never redirects to shows the letter there.
+    // The picture as /avatar serves it for each place: the address the place asks for (request_px) and the sizes it is
+    // drawn at there (display). An address /avatar never redirects to shows the letter there.
     const pic = String(u.avatar_url || '');
-    const sizes = SLOTS.map(([slot, px]) => ({ slot, px, url: avatarUrl(u, px) }));
+    const sizes = SLOTS.map((s) => ({ slot: s.slot, request_px: s.request, display: s.display.map((d) => ({ ...d })), url: avatarUrl(u, s.request) }));
     if (!pic) fields.push(field('picture', 'missing', sizes, 'Shows the plain letter, not a brand picture.'));
     else if (!shownAvatar(pic)) fields.push(field('picture', 'missing', sizes, 'The stored picture is not on openvibe.media, so the plain letter shows. Set the picture again.'));
-    else if (sizedAvatar(pic, SLOTS[1][1]) === pic) fields.push(field('picture', 'partial', sizes, 'Shown as stored, never resized. Set it again so it stays sharp at every size.'));
-    else fields.push(field('picture', 'ok', sizes, 'Stored. Look at it at both sizes before calling it done.'));
+    else if (sizedAvatar(pic, SLOTS[1].request) === pic) fields.push(field('picture', 'partial', sizes, 'Shown as stored, never resized. Set it again so it stays sharp at every size.'));
+    else fields.push(field('picture', 'ok', sizes, 'Stored. Look at it at every size it is drawn before calling it done.'));
     const color = String(u.profile_color || '');
     fields.push(COLOR_RE.test(color) ? field('colour', 'ok', color, 'The top band uses this colour.')
         : field('colour', 'missing', null, 'The top band uses the default colour.'));
