@@ -87,7 +87,7 @@ is OpenVibe.AI's `network.guest_answer`, run with Network's own service token: t
 ```http
 GET  /api/frame/ask/guest/challenge   → { algorithm: "SHA-256", salt, challenge, maxnumber, signature }
 POST /api/frame/ask/guest             { text, context?, site?, guest?, proof: { ...challenge, number } }
-                                      → 200 { answer, model, left }
+                                      → 200 { answer, model, left, counted }
 ```
 
 - **The human check:** the browser finds the `number` (0 to `maxnumber`) whose SHA-256 of `salt + number` is the
@@ -97,6 +97,11 @@ POST /api/frame/ask/guest             { text, context?, site?, guest?, proof: { 
   guest.limit` ("Sign in (free) to ask up to 100 a day"). A daily budget across all guests (`NETWORK_GUEST_AI_DAILY_ASKS`,
   3000; `NETWORK_GUEST_AI_DAILY_USD`, $5): `503 guest.ai_paused` ("resting today"). An answer that failed does
   not count.
+- **The receipt:** after the human check every reply says whether the question `counted` and how many are `left`
+  today, the smaller of the guest's and the address's. A question is counted first and checked after, one atomic
+  step per counter, so two at once cannot both take the last one. A question OpenVibe.AI's floor refuses
+  (`policy.floor_refused`) is `422 guest.answer_refused` and counts; an empty answer is `502 guest.answer_empty` and
+  a failed one `502 guest.answer_failed`, and neither counts.
 - Counted by day in `guest_asks` under keyed hashes; no address or id is kept in the clear. The run is attributed to
   `network:guest:<hash>` on OpenVibe.AI.
 

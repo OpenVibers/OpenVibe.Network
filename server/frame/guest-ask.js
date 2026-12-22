@@ -4,7 +4,7 @@
  * "anons should be able to … use AI features with abuse prevention, severe rate limits … a global cap").
  *
  *   GET  /api/frame/ask/guest/challenge   { algorithm, salt, challenge, maxnumber, signature }
- *   POST /api/frame/ask/guest             { text, context?, site?, guest?, proof }  → 200 { answer, model, left }
+ *   POST /api/frame/ask/guest             { text, context?, site?, guest?, proof }  → 200 { answer, model, left, counted }
  *
  * The gate, in order:
  *   1. a proof of work (ALTCHA's scheme): the browser finds the number n ≤ maxnumber whose SHA-256 of salt + n is the
@@ -15,6 +15,14 @@
  * The answer is OpenVibe.AI's network.guest_answer, run with Network's own service token: no tools, no search, no
  * files, 450 tokens, the cheapest interactive model, attributed to the guest. Counters are by day in guest_asks, keyed
  * by keyed hashes (never an address or an id in the clear).
+ *
+ * The receipt (plan #329, 12-22): after the human check every reply says whether the question `counted` and how many
+ * are `left` today, the smaller of the guest's and the address's. A question is counted first and checked after, one
+ * atomic step per counter, so two at once cannot both take the last one. Three outcomes are told apart:
+ *   - an answer: 200, counted;
+ *   - refused by OpenVibe.AI's floor (policy.floor_refused): 422 guest.answer_refused, counted, so the floor cannot be
+ *     probed for free;
+ *   - no answer (an empty one, guest.answer_empty, or a failure, guest.answer_failed): 502, not counted.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -68,10 +76,11 @@ function createGuestAsk({
         return null;
     }
 
-    const bump = (day, scope, k, dn, dusd) => db.prepare(`INSERT INTO guest_asks (day, scope, key, n, cost_usd) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (day, scope, key) DO UPDATE SET n = guest_asks.n + excluded.n, cost_usd = guest_asks.cost_usd + excluded.cost_usd`).run(day, scope, k, dn, dusd);
-    const count = async (day, scope, k) => {
-        const r = await db.prepare('SELECT n, cost_usd FROM guest_asks WHERE day = ? AND scope = ? AND key = ?').get(day, scope, k);
+    /** Adds to one counter and answers its new totals: the increment and the read are one statement. */
+    const bump = async (day, scope, k, dn, dusd) => {
+        const r = await db.prepare(`INSERT INTO guest_asks (day, scope, key, n, cost_usd) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (day, scope, key) DO UPDATE SET n = guest_asks.n + excluded.n, cost_usd = guest_asks.cost_usd + excluded.cost_usd
+            RETURNING n, cost_usd`).get(day, scope, k, dn, dusd);
         return { n: Number(r && r.n) || 0, usd: Number(r && r.cost_usd) || 0 };
     };
 
@@ -88,16 +97,21 @@ function createGuestAsk({
         });
         const j = await r.json().catch(() => null);
         const run = j && j.run;
+        const prov = run && run.provenance && typeof run.provenance === 'object' ? run.provenance : {};
+        const usd = (run && Number(run.cost_usd ?? (run.usage && run.usage.cost_usd) ?? prov.cost_usd)) || 0;
+        // The floor refuses before a model is called (a 403 problem) or an answer that broke it (a failed run).
+        const code = String((j && j.code) || (run && run.error && run.error.code) || '');
+        if (code === 'policy.floor_refused') return { outcome: 'refused', usd: usd > 0 ? usd : 0 };
         const text = run && run.output && typeof run.output.text === 'string' ? run.output.text.trim() : '';
-        if (!r.ok || !run || !(run.status === 'succeeded' || run.status === 'cached') || !text) {
+        const done = r.ok && run && (run.status === 'succeeded' || run.status === 'cached');
+        if (done && !text) return { outcome: 'empty', usd: 0 };
+        if (!done) {
             const err = new Error((j && (j.detail || j.error)) || 'The answer could not be written.');
             err.status = 502;
             throw err;
         }
-        const prov = run.provenance && typeof run.provenance === 'object' ? run.provenance : {};
-        const usd = Number(run.cost_usd ?? (run.usage && run.usage.cost_usd) ?? prov.cost_usd) || 0;
         const receipt = run.receipt && typeof run.receipt.why === 'string' ? { chose: clean(run.receipt.chose || '', 120) || null, why: clean(run.receipt.why, 300) } : null;
-        return { text: clean(text, 4000), model: prov.model || null, usd: usd > 0 ? usd : 0, receipt };
+        return { outcome: 'answer', text: clean(text, 4000), model: prov.model || null, usd: usd > 0 ? usd : 0, receipt };
     }
 
     const router = express.Router();
@@ -112,24 +126,38 @@ function createGuestAsk({
         const day = today(now());
         const guestKey = GUEST_RE.test(String(b.guest || '')) ? hashOf('guest', b.guest) : hashOf('ip-guest', req.ip || '');
         const ipKey = hashOf('ip', req.ip || '');
-        const [all, mine, here] = await Promise.all([count(day, 'all', '*'), count(day, 'guest', guestKey), count(day, 'ip', ipKey)]);
-        if (all.n >= dailyAsks || all.usd >= dailyUsd) {
-            return res.status(503).json({ error: 'Guest questions are resting for today. Sign in (free) to keep asking.', code: 'guest.ai_paused' });
+        // Counted first, checked after: a question past a limit is taken back at once.
+        const [all, mine, here] = await Promise.all([bump(day, 'all', '*', 1, 0), bump(day, 'guest', guestKey, 1, 0), bump(day, 'ip', ipKey, 1, 0)]);
+        const unbump = () => Promise.all([bump(day, 'all', '*', -1, 0), bump(day, 'guest', guestKey, -1, 0), bump(day, 'ip', ipKey, -1, 0)]).catch(() => {});
+        const leftAfter = (taken) => Math.max(0, Math.min(PER_GUEST - mine.n, PER_ADDRESS - here.n) + (taken ? 0 : 1));
+        if (all.n > dailyAsks || all.usd >= dailyUsd) {
+            await unbump();
+            return res.status(503).json({ error: 'Guest questions are resting for today. Sign in (free) to keep asking.', code: 'guest.ai_paused', counted: false });
         }
-        if (mine.n >= PER_GUEST || here.n >= PER_ADDRESS) {
-            return res.status(429).json({ error: `That was today's ${PER_GUEST} guest questions. Sign in (free) to ask up to 100 a day.`, code: 'guest.limit' });
+        if (mine.n > PER_GUEST || here.n > PER_ADDRESS) {
+            await unbump();
+            return res.status(429).json({ error: `That was today's ${PER_GUEST} guest questions. Sign in (free) to ask up to 100 a day.`, code: 'guest.limit', counted: false, left: 0 });
         }
-        await Promise.all([bump(day, 'all', '*', 1, 0), bump(day, 'guest', guestKey, 1, 0), bump(day, 'ip', ipKey, 1, 0)]);
+        let a;
         try {
-            const a = await answer({ question, context: clean(b.context, 2000), site: SITE_RE.test(String(b.site || '')) ? String(b.site) : '', guestKey });
-            if (a.usd > 0) await bump(day, 'all', '*', 0, a.usd);
-            res.json({ answer: a.text, model: a.model, left: Math.max(0, PER_GUEST - mine.n - 1), ...(a.receipt ? { receipt: a.receipt } : {}) });
+            a = await answer({ question, context: clean(b.context, 2000), site: SITE_RE.test(String(b.site || '')) ? String(b.site) : '', guestKey });
         } catch (err) {
-            // Nothing was answered: the question does not count.
-            await Promise.all([bump(day, 'all', '*', -1, 0), bump(day, 'guest', guestKey, -1, 0), bump(day, 'ip', ipKey, -1, 0)]).catch(() => {});
-            if (log && log.warn) log.warn('[GuestAsk] no answer:', err.message);
-            res.status(502).json({ error: 'Vibe could not answer right now. Try again in a moment.', code: 'guest.answer_failed' });
+            a = { outcome: 'failed', usd: 0, why: err.message };
         }
+        if (a.usd > 0) await bump(day, 'all', '*', 0, a.usd).catch(() => {});
+        if (a.outcome === 'answer') {
+            return res.json({ answer: a.text, model: a.model, left: leftAfter(true), counted: true, ...(a.receipt ? { receipt: a.receipt } : {}) });
+        }
+        if (a.outcome === 'refused') {
+            return res.status(422).json({ error: 'Vibe will not answer that.', code: 'guest.answer_refused', counted: true, left: leftAfter(true) });
+        }
+        // Nothing was answered: the question does not count.
+        await unbump();
+        if (a.outcome === 'empty') {
+            return res.status(502).json({ error: 'Vibe had no answer to that. Try asking another way.', code: 'guest.answer_empty', counted: false, left: leftAfter(false) });
+        }
+        if (log && log.warn) log.warn('[GuestAsk] no answer:', a.why);
+        res.status(502).json({ error: 'Vibe could not answer right now. Try again in a moment.', code: 'guest.answer_failed', counted: false, left: leftAfter(false) });
     });
 
     return { router, challenge, checkProof, _hashOf: hashOf };

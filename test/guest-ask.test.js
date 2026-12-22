@@ -7,7 +7,10 @@
 //     the page and the site; the reply says how many are left;
 //   - three a day per guest, ten per address: then 429 guest.limit with the sign-in line;
 //   - the daily budget for all guests: then 503 guest.ai_paused;
-//   - an answer that failed does not count; nothing is kept in the clear (keyed hashes only).
+//   - an answer that failed does not count; nothing is kept in the clear (keyed hashes only);
+//   - the receipt (plan #329): `left` is the smaller of the guest's and the address's, a floor refusal is
+//     guest.answer_refused and counts, an empty answer is guest.answer_empty and does not, and two questions at once
+//     cannot both take the last one.
 //   node test/guest-ask.test.js
 const assert = require('assert');
 const crypto = require('crypto');
@@ -22,9 +25,13 @@ const solve = (c) => { for (let n = 0; n <= c.maxnumber; n++) if (crypto.createH
     let t = Date.parse('2026-11-20T12:00:00Z');
     const calls = [];
     let aiFails = false;
+    let aiMode = 'answer';
     const fetchImpl = async (url, init) => {
         calls.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
         if (aiFails) return { ok: false, status: 502, json: async () => ({ error: 'down' }) };
+        if (aiMode === 'refused') return { ok: false, status: 403, json: async () => ({ code: 'policy.floor_refused', detail: 'this request breaks the hard floor' }) };
+        if (aiMode === 'refusedRun') return { ok: true, status: 201, json: async () => ({ run: { status: 'failed', output: null, error: { code: 'policy.floor_refused', detail: 'the answer broke the floor' }, cost_usd: 0.001 } }) };
+        if (aiMode === 'empty') return { ok: true, status: 201, json: async () => ({ run: { status: 'succeeded', output: { text: '   ' }, provenance: { model: 'cheap-1' } } }) };
         return { ok: true, status: 201, json: async () => ({ run: { status: 'succeeded', output: { text: 'You can go live from your browser on openvibe.live.' }, cost_usd: 0.002, provenance: { model: 'cheap-1' }, receipt: { chose: 'cheap-1', why: 'the cheapest model that fits this task' } } }) };
     };
     const g = createGuestAsk({ db, secret: 'test-secret', aiUrl: 'http://ai.test', serviceToken: () => 'svc-token', fetchImpl, now: () => t, log: { warn() {} }, dailyAsks: 11, dailyUsd: 1 });
@@ -80,13 +87,18 @@ const solve = (c) => { for (let n = 0; n <= c.maxnumber; n++) if (crypto.createH
         // A failed answer does not count.
         aiFails = true;
         r = await ask({ text: 'down?', guest: 'guest_OTHERGUESTOTHER1', proof: await proof() }, '198.51.100.9');
-        assert.deepStrictEqual([r.status, r.body.code], [502, 'guest.answer_failed']);
+        assert.deepStrictEqual([r.status, r.body.code, r.body.counted, r.body.left], [502, 'guest.answer_failed', false, 3]);
         aiFails = false;
         const other = await db.prepare("SELECT n FROM guest_asks WHERE scope = 'guest' AND key = ?").get(g._hashOf('guest', 'guest_OTHERGUESTOTHER1'));
         assert.strictEqual(Number(other.n), 0, 'refunded');
 
         // Ten per address: new guests behind the same address.
-        for (let i = 0; i < 7; i++) assert.strictEqual((await ask({ text: `x${i}`, guest: `guest_ADDRESS${String(i).padStart(8, '0')}`, proof: await proof() })).status, 200, `ask ${i}`);
+        // The receipt says the address's count when it is the smaller: the ninth from here leaves 1, the tenth 0.
+        for (let i = 0; i < 7; i++) {
+            r = await ask({ text: `x${i}`, guest: `guest_ADDRESS${String(i).padStart(8, '0')}`, proof: await proof() });
+            assert.strictEqual(r.status, 200, `ask ${i}`);
+            assert.deepStrictEqual([r.body.counted, r.body.left], [true, i === 6 ? 0 : i === 5 ? 1 : 2], `left after ask ${i}`);
+        }
         r = await ask({ text: 'eleventh from this address', guest: 'guest_ADDRESSFRESH0000', proof: await proof() });
         assert.deepStrictEqual([r.status, r.body.code], [429, 'guest.limit'], 'ten per address');
 
@@ -101,7 +113,34 @@ const solve = (c) => { for (let n = 0; n <= c.maxnumber; n++) if (crypto.createH
         const keys = (await db.prepare("SELECT key FROM guest_asks WHERE day = '2026-11-20'").all()).map((x) => x.key);
         assert.ok(keys.every((k) => k === '*' || /^[0-9a-f]{32}$/.test(k)), keys.join(','));
         assert.ok(!keys.some((k) => k.includes('203.0') || k.includes('guest_')));
-        console.log('guest ask: a human check, three a day per guest, ten per address, a budget for all; hashes only');
+        // The next day: a refusal, an empty answer and a race, told apart on the receipt.
+        t += 24 * 3600_000;
+        const R = 'guest_REFUSEDREFUSED1';
+        const nOf = async (guest) => Number((await db.prepare("SELECT n FROM guest_asks WHERE day = '2026-11-21' AND scope = 'guest' AND key = ?").get(g._hashOf('guest', guest)) || {}).n || 0);
+        aiMode = 'refused';
+        r = await ask({ text: 'something the floor refuses', guest: R, proof: await proof() }, '198.51.100.20');
+        assert.deepStrictEqual([r.status, r.body.code, r.body.counted, r.body.left], [422, 'guest.answer_refused', true, 2], JSON.stringify(r.body));
+        assert.strictEqual(r.body.answer, undefined, 'a refusal is not an answer');
+        aiMode = 'refusedRun';
+        r = await ask({ text: 'an answer the floor stops', guest: R, proof: await proof() }, '198.51.100.20');
+        assert.deepStrictEqual([r.status, r.body.code, r.body.counted, r.body.left], [422, 'guest.answer_refused', true, 1]);
+        assert.strictEqual(await nOf(R), 2, 'refusals count');
+        aiMode = 'empty';
+        r = await ask({ text: 'an empty one', guest: R, proof: await proof() }, '198.51.100.20');
+        assert.deepStrictEqual([r.status, r.body.code, r.body.counted, r.body.left], [502, 'guest.answer_empty', false, 1]);
+        assert.strictEqual(await nOf(R), 2, 'an empty answer does not count');
+        aiMode = 'answer';
+        r = await ask({ text: 'a real one', guest: R, proof: await proof() }, '198.51.100.20');
+        assert.deepStrictEqual([r.status, r.body.counted, r.body.left], [200, true, 0]);
+
+        const C = 'guest_RACERACERACERACE';
+        for (let i = 0; i < 2; i++) assert.strictEqual((await ask({ text: `r${i}`, guest: C, proof: await proof() }, '198.51.100.30')).status, 200);
+        const [p1, p2] = [await proof(), await proof()];
+        const both = await Promise.all([ask({ text: 'first', guest: C, proof: p1 }, '198.51.100.30'), ask({ text: 'second', guest: C, proof: p2 }, '198.51.100.30')]);
+        assert.deepStrictEqual(both.map((x) => x.status).sort(), [200, 429], 'one of two at once takes the last question');
+        assert.strictEqual(await nOf(C), 3, 'the refused one was taken back');
+
+        console.log('guest ask: a human check, three a day per guest, ten per address, a budget for all; hashes only; refused, empty and answered told apart with an accurate receipt');
     } finally { srv.close(); }
     process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });
