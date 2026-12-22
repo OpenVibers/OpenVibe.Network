@@ -333,11 +333,15 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 const links = p && p.links || {};
                 if (!/^pic_[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || !p.listed || !https(links.page) || !https(links.thumb)) continue;
                 seen.add(id);
+                // A gallery entry is the picture as it is now (pics.picture@1: title always, description when it has one):
+                // an emptied title or description is the change; a field the entry leaves out keeps the card's.
+                const keep = [...(p.title === undefined ? ['title'] : []), ...(p.description === undefined ? ['text'] : [])];
                 const r = await upsert({ source_service: 'pics', source_type: 'picture', source_id: id, kind: 'pic',
                     title: clean(p.title, 160) || 'Picture on OpenVibe.Pics', url: https(links.page), site: 'pics', site_name: 'Pics',
                     picture_url: https(links.thumb), actor_name: clean(p.author, 80), actor_subject: null, origin: 'user',
                     occurred_at: sqlFrom(p.published_at) || new Date(now()).toISOString(), text: clean(p.description, 280),
-                    media_ratio: Number(p.width) > 0 && Number(p.height) > 0 ? Number(p.width) / Number(p.height) : null });
+                    media_ratio: Number(p.width) > 0 && Number(p.height) > 0 ? Number(p.width) / Number(p.height) : null,
+                    ...(keep.length ? { keep } : {}) });
                 if (r.created) created++;
             }
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
@@ -682,8 +686,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             const desc = decode((/<description>([\s\S]*?)<\/description>/i.exec(body) || [])[1]);
             const url = https(link);
             if (!title || !url) continue;
+            // An item with no <description> says nothing about the words: the card keeps the ones it has.
             const r = await upsert({ source_service: 'blog', source_type: 'post', source_id: url, kind: 'update',
                 title: clean(title, 300), text: clean(desc, 280), url, site: 'blog', site_name: 'Blog',
+                ...(/<description[\s/>]/i.test(body) ? {} : { keep: ['text'] }),
                 actor_subject: null, origin: 'system', label: 'Blog',
                 occurred_at: Number.isFinite(date) ? new Date(date).toISOString() : new Date(now()).toISOString() });
             if (r.created) created++;
@@ -698,15 +704,27 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         let created = 0;
         const since = now() - 30 * DAY;
         for (const p of (Array.isArray(out.results) ? out.results : [])) {
-            if (!p || p.state !== 'published' || p.visibility !== 'public' || p.noindex) continue;
+            if (!p) continue;
+            // The page's id is the one Wiki's events name it by (the envelope subject, pg_…): its card is one row whichever
+            // wrote it first (wiki/post from Events, wiki/page from here), and a page the search shows as no longer
+            // published, public or indexable leaves the feed under both.
+            const id = clean(p.id, 100);
+            if (p.state !== 'published' || p.visibility !== 'public' || p.noindex) {
+                if (/^[A-Za-z0-9_.:-]{1,100}$/.test(id)) {
+                    await store.removeItem(db, 'wiki', 'page', id);
+                    await store.removeItem(db, 'wiki', 'post', id);
+                }
+                continue;
+            }
             const at = sqlFrom(p.revision_published_at || p.published_at || p.updated_at);
             if (!at || Date.parse(at) < since) continue;
             const url = https(p.url);
             const title = clean(p.title, 300);
             if (!url || !title) continue;
-            const r = await upsert({ source_service: 'wiki', source_type: 'page', source_id: clean(p.id, 100), kind: 'wiki',
-                title, text: '', url, site: 'wiki', site_name: 'Wiki', actor_subject: null, origin: 'system', label: 'Wiki',
-                occurred_at: at, touch: true });
+            // This read never sets a card's words (it leaves them to the page's own events): the card keeps what it has.
+            const r = await upsert({ source_service: 'wiki', source_type: 'page', source_id: id, kind: 'wiki',
+                title, text: '', keep: ['text'], aliases: [{ source_type: 'post' }], url, site: 'wiki', site_name: 'Wiki',
+                actor_subject: null, origin: 'system', label: 'Wiki', occurred_at: at, touch: true });
             if (r.created) created++;
         }
         return created;
