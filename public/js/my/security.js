@@ -75,18 +75,20 @@ async function loadNotifPrefs() {
             // push NULL = no explicit choice: on.
             const pushOn = p.push === null || p.push === undefined || !!Number(p.push);
             // email NULL = no explicit choice: go-live (stream) alerts email by default.
-            const emailOn = (p.email === null || p.email === undefined) ? cat === 'stream' : !!p.email;
+            const emailOn = (p.email === null || p.email === undefined) ? cat === 'stream' : !!Number(p.email);
             p.email = emailOn ? 1 : 0;
             const label = { social: 'Social', chat: 'Chat', game: 'Game', stream: 'Streams (go-live)', economy: 'Economy', achievement: 'Achievements', moderation: 'Moderation', system: 'System', service: 'Services', admin: 'Announcements' }[cat] || cat;
             const digest = ['hourly', 'daily', 'weekly'].includes(p.digest) ? p.digest : 'off';
             const opt = (v, l) => `<option value="${v}"${digest === v ? ' selected' : ''}>${l}</option>`;
+            // Each switch says what it is and whether it is on (role switch + aria-checked), not only by colour.
+            const sw = (field, on, name, col = '') => `<button type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${label}: ${name}" class="toggle pref-row${col} ${on ? 'on' : 'off'}" data-cat="${cat}" data-field="${field}" onclick="togglePref(this)"></button>`;
             const html = `
                 <div class="cat pref-row" title="${cat}">${label}</div>
-                <button class="toggle pref-row ${p.enabled ? 'on' : 'off'}" data-cat="${cat}" data-field="enabled" onclick="togglePref(this)"></button>
-                <button class="toggle pref-row ${p.sound ? 'on' : 'off'}" data-cat="${cat}" data-field="sound" onclick="togglePref(this)"></button>
-                <button class="toggle pref-row col-push ${pushOn ? 'on' : 'off'}" data-cat="${cat}" data-field="push" aria-label="${label}: push" onclick="togglePref(this)"></button>
-                <button class="toggle pref-row col-toast ${p.toasts ? 'on' : 'off'}" data-cat="${cat}" data-field="toasts" onclick="togglePref(this)"></button>
-                <button class="toggle pref-row col-email ${p.email ? 'on' : 'off'}" data-cat="${cat}" data-field="email" onclick="togglePref(this)"></button>
+                ${sw('enabled', !!Number(p.enabled), 'enabled')}
+                ${sw('sound', !!Number(p.sound), 'sound')}
+                ${sw('push', pushOn, 'push', ' col-push')}
+                ${sw('toasts', !!Number(p.toasts), 'toast', ' col-toast')}
+                ${sw('email', !!p.email, 'email', ' col-email')}
                 <select class="digest pref-row col-digest" data-cat="${cat}" data-was="${digest}" aria-label="${label}: how emails come" onchange="setDigest(this)">${opt('off', 'Each one')}${opt('hourly', 'Hourly')}${opt('daily', 'Daily')}${opt('weekly', 'Weekly')}</select>
             `;
             grid.insertAdjacentHTML('beforeend', html);
@@ -142,15 +144,37 @@ function showQuietStatus(q, prefix = '') {
     status.textContent = prefix + (q.in_quiet ? `Quiet now, until ${q.end} (${q.tz.replace(/_/g, ' ')}).` : `Quiet from ${q.start} to ${q.end} (${q.tz.replace(/_/g, ' ')}).`);
 }
 
-async function togglePref(btn) {
+// One switch's shown state, for the eye (on/off) and for a screen reader (aria-checked).
+function setPrefSwitch(btn, on) {
+    btn.classList.toggle('on', on);
+    btn.classList.toggle('off', !on);
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+}
+// Saves of one switch go out one after another, each with the value it shows: two quick taps can never reach
+// the server out of order and leave it holding the older choice. A failed save puts back the value the server
+// still has (the last one saved), only when no newer tap is waiting, and says so.
+const _prefSaves = new Map();
+function togglePref(btn) {
     const cat = btn.dataset.cat;
     const field = btn.dataset.field;
-    const isOn = btn.classList.contains('on');
-    btn.classList.toggle('on');
-    btn.classList.toggle('off');
-    try {
-        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, [field]: !isOn }) });
-    } catch (err) { btn.classList.toggle('on'); btn.classList.toggle('off'); }
+    const key = cat + ':' + field;
+    const want = !btn.classList.contains('on');
+    setPrefSwitch(btn, want);
+    const entry = _prefSaves.get(key) || { chain: Promise.resolve(), seq: 0, saved: !want };
+    const seq = ++entry.seq;
+    entry.chain = entry.chain.then(async () => {
+        try {
+            await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, [field]: want }) });
+            entry.saved = want;
+        } catch (err) {
+            if (seq === entry.seq) {
+                setPrefSwitch(btn, entry.saved);
+                toast('Not saved: ' + (err && err.message ? err.message : 'try again'), 'error');
+            }
+        }
+    });
+    _prefSaves.set(key, entry);
+    return entry.chain;
 }
 
 // ── Ways to sign in: the provider apps (plan §AB.20) ──

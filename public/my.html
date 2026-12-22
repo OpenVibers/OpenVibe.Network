@@ -408,11 +408,11 @@
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="col-digest">Emails</div>
                 <!-- Rows populated by JS -->
             </div>
-            <p class="muted" style="margin-top:12px;font-size:12px">Push: an alert on each device where you turned push on, even with no OpenVibe tab open. Off keeps it in the bell only. Emails: one per notice, or gathered into an hourly, daily (around 8 in the morning) or weekly digest. Urgent notices about your account always come at once, unless you turned that channel off.</p>
+            <p class="muted" style="margin-top:12px;font-size:12px" id="notif-prefs-help">Push: an alert on each device where you turned push on, even with no OpenVibe tab open. Off stops those alerts for that category; its notices still wait in the bell, and Email keeps its own switch. Emails: one per notice, or gathered into an hourly, daily (around 8 in the morning) or weekly digest. An urgent notice about your account skips the digest and quiet hours, but never a Push or Email switch you turned off.</p>
         </div>
         <div class="card" id="quiet-card">
             <h3><span class="icon"><i class="fa-solid fa-moon"></i></span> Quiet hours</h3>
-            <p class="muted" style="margin:0 0 14px;font-size:13px">During these hours no notice pops up, plays a sound or sends an email: they wait in the bell, and emails go out when the hours end. Urgent notices about your account still come through.</p>
+            <p class="muted" style="margin:0 0 14px;font-size:13px">During these hours no notice pops up, plays a sound or sends an email: they wait in the bell, and emails go out when the hours end. Urgent notices about your account still come through, except on a Push or Email switch you turned off.</p>
             <form id="quiet-form" class="quiet-form">
                 <label class="data-check"><input type="checkbox" id="quiet-on"> <span>Quiet hours on</span></label>
                 <div class="quiet-times">
