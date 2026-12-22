@@ -4,7 +4,7 @@
  * GET /api/v1/feed — one feed for all of OpenVibe (feed.item@1).
  *
  *   GET /api/v1/feed?kind=&site=&q=&following=1&cursor=&limit=
- *   GET /api/v1/feed/search?q=&cursor=&limit=
+ *   GET /api/v1/feed/search?q=&kind=&site=&kinds=&sites=&following=1&limit=   the same scope as the feed
  *   GET /api/v1/feed/examples
  *   GET /api/v1/feed/wall?limit=&cursor=          the menu's older wall, the same rows and ids
  *   GET /api/v1/feed/sites                        each site's live line ("79 new today", "3 live now"), kept 5 minutes
@@ -58,6 +58,26 @@ const decodeCursor = (v) => {
     } catch { return null; }
 };
 const burstsOf = (keys) => keys.map((k) => { const [kind, site, hour] = k.split('|'); return { kind, site, hour }; });
+/**
+ * The scope a caller asked for: a chip's singular kind or site, or a site's own Feed page's lists (kinds=live,video),
+ * known values only, eight at most; a valid singular wins over its list, and a blank singular is the All chip. A
+ * filter that was given but names nothing valid closes the answer (`closed`), never the wider feed, whatever the
+ * other filter says (12-21: kind=nonsense or site=Not.A.Site beside a valid list answered the whole feed).
+ */
+function scopeOf(query) {
+    const given = (k) => Object.prototype.hasOwnProperty.call(query, k);
+    // A repeated parameter (kind=a&kind=b) is not one value: it closes the answer rather than picking one.
+    const one = (k) => (!given(k) ? '' : typeof query[k] === 'string' ? query[k].trim() : null);
+    const list = (v, ok) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter(ok))].slice(0, 8);
+    const kindAsked = one('kind'), siteAsked = one('site');
+    const kind = kindAsked && KINDS.includes(kindAsked) ? kindAsked : '';
+    const site = siteAsked && SITE_RE.test(siteAsked) ? siteAsked : '';
+    const kinds = kind ? [] : list(query.kinds, (x) => KINDS.includes(x));
+    const sites = site ? [] : list(query.sites, (x) => SITE_RE.test(x));
+    const closed = kindAsked === null || siteAsked === null || (!!kindAsked && !kind) || (!!siteAsked && !site)
+        || (!kind && given('kinds') && !kinds.length) || (!site && given('sites') && !sites.length);
+    return { kind, site, kinds, sites, closed };
+}
 const problem = (res, status, code, detail) => res.status(status).json({ type: `https://openvibe.network/problems/${code}`, title: status === 401 ? 'Unauthorized' : 'Bad request', status, code, detail });
 
 /** The person asking, when they carry a live session (Bearer or page cookie); never a service token. */
@@ -115,24 +135,15 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     };
 
     async function page(req, { wall = false } = {}) {
-        const kind = KINDS.includes(String(req.query.kind || '')) ? String(req.query.kind) : '';
-        const site = SITE_RE.test(String(req.query.site || '')) ? String(req.query.site) : '';
-        // A site's own Feed page asks for its kinds and sites (kinds=live,video,clip): known values only, eight at most.
-        const list = (v, ok) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter(ok))].slice(0, 8);
-        const kinds = kind ? [] : list(req.query.kinds, (x) => KINDS.includes(x));
-        const sites = site ? [] : list(req.query.sites, (x) => SITE_RE.test(x));
+        const { kind, site, kinds, sites, closed } = scopeOf(req.query);
         const q = clean(req.query.q, 80);
         const following = /^(1|true|yes|on)$/i.test(String(req.query.following || ''));
         const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
         const viewer = await viewerOf(req, { db, publicKey, config });
         if (following && !viewer) return { error: 'sign_in' };
-        // A filter that was given but names nothing valid answers nothing, never the wider feed (the dot's review of #1550):
-        // kinds=nonsense, a blank kinds= or kinds=%20, a valid kind beside sites=Not.A.Site; a valid singular kind or site
-        // still wins. After the sign-in check, so a signed-out Following stays 401.
-        const given = (k) => Object.prototype.hasOwnProperty.call(req.query, k);
-        if ((!kind && given('kinds') && !kinds.length) || (!site && given('sites') && !sites.length)) {
-            return { items: [], next_cursor: null };
-        }
+        // A filter that was given but names nothing valid answers nothing, never the wider feed (scopeOf). After the
+        // sign-in check, so a signed-out Following stays 401.
+        if (closed) return { items: [], next_cursor: null };
         const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
         const before = decodeCursor(String(req.query.cursor || ''));
 
@@ -377,17 +388,16 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             const q = clean(req.query.q, 80);
             if (!q) return problem(res, 400, 'feed.search_required', 'Enter a search term');
             const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
-            // 12-21 (the review of Shared #936: search widened a site's own feed): search keeps a site's Feed page to its
-            // kinds and sites, by the feed's own rules: known values only, eight at most, and a filter that was given but
-            // names nothing valid answers nothing, never the wider search.
-            const list = (v, ok) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter(ok))].slice(0, 8);
-            const kinds = list(req.query.kinds, (x) => KINDS.includes(x));
-            const sites = list(req.query.sites, (x) => SITE_RE.test(x));
-            const given = (k) => Object.prototype.hasOwnProperty.call(req.query, k);
-            if ((given('kinds') && !kinds.length) || (given('sites') && !sites.length)) return res.json({ items: [], next_cursor: null });
+            // 12-21 (the review of Shared #936: search widened a site's own feed): search keeps the feed's scope by the
+            // feed's own rules (scopeOf): the chip's kind or site, a site's Feed page's kinds and sites, and Following
+            // (people the person follows, a session needed), so searching a tab never answers from the wider feed.
+            const { kind, site, kinds, sites, closed } = scopeOf(req.query);
+            const following = /^(1|true|yes|on)$/i.test(String(req.query.following || ''));
             const viewer = await viewerOf(req, { db, publicKey, config });
+            if (following && !viewer) return problem(res, 401, 'feed.sign_in_required', 'Sign in to see the people you follow');
+            if (closed) return res.json({ items: [], next_cursor: null });
             const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
-            const read = await store.listItems(db, { q, kinds, sites, followed, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
+            const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
             const actors = await actorsFor(db, read.rows);
             const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => searchMatches(c, q)), now()).map(({ bulk, ...c }) => c);
             res.json({ items: spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want).map(pictures.card), next_cursor: null });
@@ -437,4 +447,4 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     return { router, page, handleFeed, handleWall, handleSearch, handleExamples, handleSites, start, stop, sources, events, viewerOf, pictures };
 }
 
-module.exports = { createFeedApi, viewerOf, actorsFor, encodeCursor, decodeCursor, KINDS };
+module.exports = { createFeedApi, viewerOf, actorsFor, encodeCursor, decodeCursor, scopeOf, KINDS };
