@@ -56,9 +56,14 @@ function ensureSchema(db) { /* nothing to do */ }
 /**
  * A membership: the item is shared with `recipient` by `owner`.
  * A second grant for the same item and person updates the row (the role may have changed).
+ * A grant event older than a revocation is late and never reopens the revoked grant.
  */
 async function recordGrant(db, g) {
     const id = grantId(g.recipient, g.service, g.kind, g.itemId);
+    const existing = await db.prepare(`SELECT revoked_at FROM share_grants
+        WHERE recipient_subject = ? AND service = ? AND kind = ? AND item_id = ?`).get(g.recipient, g.service, g.kind, g.itemId);
+    const at = g.eventAt || g.grantedAt || null;
+    if (existing && existing.revoked_at && at && String(at) < String(existing.revoked_at)) return null;
     await db.prepare(`INSERT INTO share_grants
         (id, recipient_subject, owner_subject, service, kind, item_id, role, expires_at, granted_at, revoked_at, event_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
@@ -74,11 +79,12 @@ async function recordGrant(db, g) {
     return id;
 }
 
-/** The owner's access ended: the item leaves that person's list. */
+/** The owner's access ended: the item leaves that person's list. A revocation older than its grant is late. */
 async function recordRevocation(db, r) {
     const res = await db.prepare(`UPDATE share_grants SET revoked_at = ?, event_id = ?
-        WHERE recipient_subject = ? AND service = ? AND kind = ? AND item_id = ? AND revoked_at IS NULL`)
-        .run(r.revokedAt, r.eventId || null, r.recipient, r.service, r.kind, r.itemId);
+        WHERE recipient_subject = ? AND service = ? AND kind = ? AND item_id = ? AND revoked_at IS NULL
+          AND (granted_at IS NULL OR granted_at <= ?)`)
+        .run(r.revokedAt, r.eventId || null, r.recipient, r.service, r.kind, r.itemId, r.revokedAt);
     return res.changes || 0;
 }
 
@@ -90,9 +96,13 @@ async function recordTransferState(db, id, state, answeredAt = null) {
     return res.changes || 0;
 }
 
-/** A transfer, or the answer to one. */
+const TERMINAL_TRANSFER = new Set(['accepted', 'declined', 'cancelled', 'expired']);
+
+/** A transfer, or the answer to one. Returns the row id, or null when a terminal row ignores a late event. */
 async function recordTransfer(db, t) {
     const id = t.id || transferId(t.from, t.to, t.service, t.kind, t.itemId);
+    const existing = await db.prepare('SELECT state FROM share_transfers WHERE id = ?').get(id);
+    if (existing && TERMINAL_TRANSFER.has(existing.state)) return null;
     await db.prepare(`INSERT INTO share_transfers
         (id, service, kind, item_id, from_subject, to_subject, keep_access, state, requested_at, expires_at, answered_at, event_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -105,6 +115,30 @@ async function recordTransfer(db, t) {
         id, t.service, t.kind, t.itemId, t.from, t.to, t.keepAccess ? 1 : 0, t.state || 'pending',
         t.requestedAt, t.expiresAt || null, t.answeredAt || null, t.eventId || null);
     return id;
+}
+
+/**
+ * Acceptance moves the item to `to`: their incoming membership grant is obsolete, the remaining members
+ * now belong to the new owner, and the old owner gets viewer membership only when access was kept.
+ */
+async function recordTransferAcceptance(db, a) {
+    await recordRevocation(db, {
+        recipient: a.to, service: a.service, kind: a.kind, itemId: a.itemId, revokedAt: a.at, eventId: a.eventId,
+    });
+    await db.prepare(`UPDATE share_grants SET owner_subject = ?
+        WHERE owner_subject = ? AND service = ? AND kind = ? AND item_id = ?
+          AND recipient_subject <> ? AND recipient_subject <> ?`)
+        .run(a.to, a.from, a.service, a.kind, a.itemId, a.from, a.to);
+    if (a.keepAccess) {
+        await recordGrant(db, {
+            recipient: a.from, owner: a.to, service: a.service, kind: a.kind, itemId: a.itemId,
+            role: 'viewer', expiresAt: null, grantedAt: a.at, eventAt: a.at, eventId: a.eventId,
+        });
+    } else {
+        await recordRevocation(db, {
+            recipient: a.from, service: a.service, kind: a.kind, itemId: a.itemId, revokedAt: a.at, eventId: a.eventId,
+        });
+    }
 }
 
 /** The items shared with this person, newest first. A revoked or expired grant is not in the list. */
@@ -173,7 +207,7 @@ async function countNameChecks(db, userId, since) {
 
 module.exports = {
     ensureSchema, isSubject, clean, iso, grantId, transferId,
-    recordGrant, recordRevocation, recordTransfer, recordTransferState,
+    recordGrant, recordRevocation, recordTransfer, recordTransferState, recordTransferAcceptance,
     listGrants, listTransfers, personBySubject, personView, listSuggestions,
     recordNameCheck, countNameChecks,
     MAX_SUGGESTIONS, MAX_ITEMS,
