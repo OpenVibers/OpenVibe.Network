@@ -28,7 +28,10 @@
 const express = require('express');
 const { ids, validate, http } = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
+const principals = require('../identity/principals');
 const apps = require('./apps');
+const aiActivity = require('./ai-activity');
+const AI_ACTIVITY_CAPABILITY = require('./ai-activity-capability');
 
 const TEXT_VERSION = '2026-10-31.1';
 const KINDS = ['streams', 'vods', 'clips', 'voice', 'chat', 'posts', 'pictures', 'code'];
@@ -388,6 +391,11 @@ function createConsent({ db, emit, now = () => Date.now(), log = console } = {})
         if (purpose.id === 'face.recognize' && !query.feature) fail(422, 'consent.feature_required', 'face.recognize needs the feature about to run (verify, find, cast or library)');
         const kind = query.kind ? String(query.kind) : null;
         if (kind && !KINDS.includes(kind)) fail(422, 'consent.invalid', 'unknown kind');
+        // A scope the purpose does not take is the caller's mistake, never a yes. A likeness check that names content
+        // or a content check that names a recognition was answered as if the extra scope were not there; it is
+        // refused now, so the caller treats everyone as off rather than acting on a choice nobody made for that use.
+        if (kind && !purpose.kinds.includes(kind)) fail(422, 'consent.kind_not_allowed', `${purpose.id} takes no kind of content`);
+        if (query.feature && purpose.id !== 'face.recognize') fail(422, 'consent.feature_not_allowed', 'only face.recognize takes a feature');
         const feature = purpose.id === 'face.recognize' && query.feature ? String(query.feature) : null;
         const client = query.client === undefined || query.client === null || query.client === '' ? null : String(query.client);
         const at = now();
@@ -533,7 +541,12 @@ function createConsent({ db, emit, now = () => Date.now(), log = console } = {})
         return await appsOf(actor);
     }
 
-    return { mine, choose, revokeApp, check, sweep, decideApp, appsOf, forgetRefusal, _writes: writes };
+    /** Current AI activity / lender consent for services → { subjects: { [subject]: { show_ai_activity, show_me_as_lender } }, checked_at }. */
+    async function checkAiActivity(input) {
+        return await aiActivity.check(db, input, { now });
+    }
+
+    return { mine, choose, revokeApp, check, checkAiActivity, sweep, decideApp, appsOf, forgetRefusal, _writes: writes };
 }
 
 /** The person's routes, behind Network's session check (like the Dock's), and never cached. */
@@ -593,10 +606,16 @@ function router({ consent, requireAuth }) {
     return r;
 }
 
-/** The service check, behind network.consent.read (service token only). */
+/**
+ * The service checks (service tokens only): the purpose check behind network.consent.read, and the current
+ * AI activity/lender choices behind the dedicated network.ai_activity.read grant. Each route carries its own
+ * guard so the legacy content/likeness grant can never read private AI activity settings.
+ */
 function internalRouter({ consent }) {
     const r = express.Router();
-    r.post('/check', async (req, res) => {
+    const requireConsentRead = principals.guard('network.consent.read');
+    const requireAiActivityRead = principals.guard(AI_ACTIVITY_CAPABILITY.id);
+    r.post('/check', requireConsentRead, async (req, res) => {
         res.set('Cache-Control', 'no-store');
         try {
             const v = validate(REQUEST_CONTRACT, req.body);
@@ -609,6 +628,18 @@ function internalRouter({ consent }) {
             return http.sendProblem(res, 500, 'consent.error', { detail: 'could not check consent', ctx: req.ov });
         }
     });
+    // Current AI activity and lender consent from the account switches (site_prefs.ai_activity), so a producer or
+    // highlight renderer can verify what is on right now. Unknown/deleted/merged subjects answer false, never an error.
+    r.post('/ai-activity/check', requireAiActivityRead, async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        try {
+            res.json(await consent.checkAiActivity(req.body));
+        } catch (err) {
+            if (err && err.status) return http.sendProblem(res, err.status, err.code || 'consent.invalid', { detail: err.message, ctx: req.ov });
+            console.error('[Consent] ai-activity check:', err);
+            return http.sendProblem(res, 500, 'consent.error', { detail: 'could not check AI activity consent', ctx: req.ov });
+        }
+    });
     return r;
 }
 
@@ -616,5 +647,5 @@ module.exports = {
     apps,
     PURPOSES, PURPOSE_BY_ID, TEXT_VERSION, KINDS, WRITE_LIMIT, WRITE_WINDOW_MS, MAX_SUBJECTS,
     createConsent, router, internalRouter, eventEnvelope, publish, exportOf, revokeForDeletion,
-    ConsentError, CHOICE_CONTRACT, REQUEST_CONTRACT, RESULT_CONTRACT, MINE_CONTRACT,
+    ConsentError, CHOICE_CONTRACT, REQUEST_CONTRACT, RESULT_CONTRACT, MINE_CONTRACT, AI_ACTIVITY_CAPABILITY,
 };
