@@ -393,10 +393,14 @@ async function loadOperatorChecklist() {
     }
 }
 
-async function loadThemeReview() {
+// One page of pending themes (the API pages them, oldest first); `after` is the last id of the page before.
+async function loadThemeReview(after) {
     const c = document.getElementById('themes-review-content');
-    let list = [];
-    try { list = (await api('/api/admin/themes?status=pending')).themes || []; } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
+    let list = [], total = 0, next = null;
+    try {
+        const got = await api('/api/admin/themes?status=pending' + (after ? '&after=' + encodeURIComponent(after) : ''));
+        list = got.themes || []; total = Number(got.total) || list.length; next = got.next || null;
+    } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
     c.replaceChildren();
     if (!list.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'No themes are waiting for review. Return after a theme author submits one.'; c.appendChild(p); return; }
     for (const t of list) {
@@ -420,6 +424,13 @@ async function loadThemeReview() {
         const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center'; row.append(note, ok, no);
         const help = document.createElement('p'); help.className = 'admin-help'; help.textContent = 'Explain a rejection so the author can fix and resubmit the theme; for example, text is unreadable. Approval publishes the theme; there is no undo control in this queue.'; card.append(head, swatches, help, row);
         c.appendChild(card);
+    }
+    if (next || after) {
+        const pages = document.createElement('p'); pages.className = 'muted';
+        pages.textContent = `This page shows ${list.length} of the ${total} waiting. `;
+        if (after) { const first = document.createElement('button'); first.className = 'btn'; first.textContent = 'Back to the oldest'; first.onclick = () => loadThemeReview(); pages.appendChild(first); }
+        if (next) { const more = document.createElement('button'); more.className = 'btn'; more.textContent = 'Next page'; more.onclick = () => loadThemeReview(next); pages.appendChild(more); }
+        c.appendChild(pages);
     }
 }
 

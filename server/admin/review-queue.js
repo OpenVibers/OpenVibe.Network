@@ -126,10 +126,13 @@ async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), 
     return { items, errors, counts: Object.fromEntries(SITES.map((s) => [s.id, items.filter((i) => i.site === s.id).length])) };
 }
 
-/** Pending community themes as inbox items, oldest first; a database failure is a visible section error. */
-async function collectThemes({ db, now = Date.now() }) {
+/**
+ * One page of pending community themes as inbox items, oldest first, with the true number pending and the cursor of
+ * the next page (`after` is the last id of the page before); a database failure is a visible section error.
+ */
+async function collectThemes({ db, now = Date.now(), after = null }) {
     try {
-        const rows = await themeSource.listForReview(await db, 'pending');
+        const { themes: rows, total, next } = await themeSource.listForReview(await db, 'pending', { after });
         const items = rows.map((t) => {
             const at = new Date(/T/.test(String(t.created_at)) ? t.created_at : `${String(t.created_at).replace(' ', 'T')}Z`);
             if (!Number.isFinite(at.getTime())) return null;
@@ -141,9 +144,9 @@ async function collectThemes({ db, now = Date.now() }) {
                 reviewed: null,
             };
         }).filter(Boolean);
-        return { items, errors: [] };
+        return { items, errors: [], total, next, after: after ? String(after) : null };
     } catch {
-        return { items: [], errors: [{ site: THEMES.id, name: THEMES.name, status: 0 }] };
+        return { items: [], errors: [{ site: THEMES.id, name: THEMES.name, status: 0 }], total: 0, next: null, after: null };
     }
 }
 
@@ -155,7 +158,7 @@ function themeForms(item, csrf) {
     // The theme source refuses a rejection without a reason, so the form asks for one.
     const hidden = Object.entries({ ...base, decision: 'rejected' }).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('');
     const reject = `<form class="ovk-inline rq-reject" method="post" action="/admin/review/action">${hidden}`
-        + `<input class="rq-note" name="note" required maxlength="300" placeholder="Why not?" aria-label="Why it is rejected (needed)">`
+        + `<input class="rq-note" name="note" required pattern=".*\\S.*" maxlength="300" placeholder="Why not?" aria-label="Why it is rejected (needed)">`
         + kit.button({ label: 'Reject', icon: 'ban', kind: 'quiet', small: true }) + '</form>';
     return `<span class="rq-actions">${approve}${reject}</span><small class="rq-what">${esc('Approving puts it in the public theme list. Rejecting keeps it private to its author, with your reason.')}</small>`;
 }
@@ -198,20 +201,31 @@ function itemRow(item, csrf) {
     });
 }
 
-function siteSection(site, items, csrf) {
+/** Links to the next page of a source longer than one page (themes), and back to its oldest. */
+function pageLinks(site, items, paging) {
+    if (!paging || (!paging.next && !paging.after)) return '';
+    const shown = items.length;
+    const links = [
+        paging.after ? `<a href="/admin/review#rq-${esc(site.id)}">Back to the oldest</a>` : '',
+        paging.next ? `<a href="/admin/review?${esc(site.id)}_after=${encodeURIComponent(paging.next)}#rq-${esc(site.id)}">Next page</a>` : '',
+    ].filter(Boolean).join(' · ');
+    return `<p class="rq-pages">${esc(`This page shows ${shown} of the ${paging.count} waiting.`)} ${links}</p>`;
+}
+
+function siteSection(site, items, csrf, paging = null) {
+    const count = paging ? paging.count : items.length;
     const list = items.length ? kit.list(items.slice(0, FIRST).map((i) => itemRow(i, csrf))) : kit.empty({ title: 'Nothing is waiting', text: site.empty || `${site.name} has no page waiting for a person's review.` });
     const rest = items.slice(FIRST);
     const more = rest.length ? kit.fold({
         id: `rq-${site.id}-more`,
         title: `More (${rest.length})`,
-        meta: `${items.length} in all`,
+        meta: `${count} in all`,
         body: kit.list(rest.map((i) => itemRow(i, csrf))),
     }) : '';
-    return kit.section({ id: `rq-${site.id}`, title: site.name, count: items.length, note: items.length ? 'Oldest first' : '', body: list + more });
+    return kit.section({ id: `rq-${site.id}`, title: site.name, count, note: count ? 'Oldest first' : '', body: list + more + pageLinks(site, items, paging) });
 }
 
-function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null, sources = SITES }) {
-    const total = items.length;
+function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null, sources = SITES, total = items.length, paging = {} }) {
     // Stacked sections, oldest waiting first; a site with nothing waiting sits at the end.
     const failed = new Set(errors.map((e) => e.site));
     const grouped = sources.filter((site) => !failed.has(site.id)).map((site) => ({ site, items: items.filter((i) => i.site === site.id) }))
@@ -232,7 +246,7 @@ function renderPage({ items, errors, counts, csrf, config, now = Date.now(), sav
 ${kit.head({ title: 'Review queue', sub: 'Everything waiting for a person, oldest first.', back: { href: '/admin', label: 'Admin' } })}
 ${notices}
 ${stats}
-${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf)).join('\n')}
+${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, paging[site.id] || null)).join('\n')}
 </main>`;
     return shell.page({
         name: 'network', service: 'network',
@@ -249,6 +263,8 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf))
 .rq-actions form{margin:0}
 .rq-what{display:block;margin-top:6px;max-width:320px;font-size:12px;line-height:1.4;color:var(--ovk-muted,#94a3b8);text-align:right}
 .rq .ovk-row-trail{max-width:100%}
+.rq-pages{margin:12px 0 0;color:var(--ovk-muted,#94a3b8)}
+.rq-pages a{display:inline-flex;align-items:center;min-height:44px;padding:0 4px}
 .rq-reject{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .rq-note{min-height:44px;min-width:0;width:12em;max-width:100%;padding:8px 10px;border-radius:var(--ovk-radius-sm,8px);border:1px solid var(--ovk-line);background:var(--ovk-input);color:var(--ovk-text);font:inherit}
 @media (max-width:599px){
@@ -297,16 +313,21 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     const themeReviewer = (req) => Boolean(req.user && req.user.role === 'admin');
     const anyReviewer = (req) => editorial(req) || themeReviewer(req);
     // Only the sections the person's own role opens: publications for editorial staff, themes for admins.
-    const gather = async (req) => {
+    // `themesAfter`: the theme page to show (the page's ?themes_after=); the totals always count every pending row.
+    const gather = async (req, themesAfter = null) => {
         const sources = [];
+        const paging = {};
         let got = { items: [], errors: [], counts: {} };
         if (editorial(req)) { got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env }); sources.push(...SITES); }
         if (themeReviewer(req)) {
-            const t = await collectThemes({ db: (req.app.locals && req.app.locals.db) || db, now: now() });
-            got.items.push(...t.items); got.errors.push(...t.errors); got.counts[THEMES.id] = t.items.length; sources.push(THEMES);
+            const t = await collectThemes({ db: (req.app.locals && req.app.locals.db) || db, now: now(), after: themesAfter });
+            got.items.push(...t.items); got.errors.push(...t.errors); got.counts[THEMES.id] = t.total; sources.push(THEMES);
+            paging[THEMES.id] = { count: t.total, next: t.next, after: t.after };
             got.items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
         }
-        return { ...got, sources };
+        // The true number waiting: every publication item and every pending theme, not only this page's rows.
+        const total = got.items.filter((i) => i.site !== THEMES.id).length + (got.counts[THEMES.id] || 0);
+        return { ...got, sources, paging, total };
     };
     const refuse = (req, res) => {
         res.status(403).type('html').set('Cache-Control', 'no-store').send(shell.page({
@@ -323,7 +344,8 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
         try {
             const key = (req.app.locals && req.app.locals.privateKey) || privateKey;
             if (!key) throw new Error('the signing key is not loaded');
-            const got = await gather(req);
+            const after = typeof req.query.themes_after === 'string' && req.query.themes_after ? req.query.themes_after.slice(0, 200) : null;
+            const got = await gather(req, after);
             const saved = req.query.saved ? { ok: String(req.query.saved).slice(0, 300) } : null;
             const failed = req.query.error ? { error: String(req.query.error).slice(0, 300) } : null;
             res.set('Cache-Control', 'no-store').type('html').send(renderPage({
@@ -343,7 +365,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             const got = await gather(req);
             const oldest = got.items.length ? Date.parse(got.items[0].createdAt) : NaN;
             res.set('Cache-Control', 'no-store').json({
-                total: got.items.length,
+                total: got.total,
                 counts: got.counts,
                 oldest_at: Number.isFinite(oldest) ? new Date(oldest).toISOString() : null,
                 oldest_days: Number.isFinite(oldest) ? Math.max(0, Math.floor((now() - oldest) / 86400000)) : null,
