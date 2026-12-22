@@ -96,6 +96,13 @@ function bound(text, end) {
     throw refuse('analytics.invalid_range', `"${text}" is not a day or a UTC moment`);
 }
 
+/** Whether the range touches the period that is still running: the answer carries the periods that are over. */
+function running(granularity, at, fromMs, toMs) {
+    const length = granularity === 'hour' ? HOUR_MS : DAY_MS;
+    const startsAt = Math.floor(at / length) * length;
+    return startsAt <= toMs && startsAt + length > fromMs;
+}
+
 /** No key outside the contract's own: an unknown key is refused, never ignored. */
 function onlyKeys(object, allowed, what) {
     for (const key of Object.keys(object)) {
@@ -268,6 +275,7 @@ function createQueryEngine({ db, now = () => Date.now() }) {
         const current = publish(q, group(q, await rows(q, at, q.fromMs, q.toMs)));
         const page = current.list.slice(q.offset, q.offset + q.limit);
         const answer = { buckets: page, totals: current.totals, generated_at: new Date(at).toISOString() };
+        if (running(q.granularity, at, q.fromMs, q.toMs)) answer.in_progress = q.granularity;
         if (q.offset + page.length < current.list.length) {
             answer.truncated = true;
             answer.next_cursor = encodeCursor(q.offset + page.length);
@@ -275,7 +283,12 @@ function createQueryEngine({ db, now = () => Date.now() }) {
         if (q.compare === 'previous_period') {
             const shift = q.days * DAY_MS;
             const previous = publish(q, group(q, await rows(q, at, q.fromMs - shift, q.toMs - shift)));
+            // The compared rows have no cursor of their own, so a page that cannot carry them all is refused, never cut.
+            if (previous.list.length > q.offset + q.limit) {
+                throw refuse('analytics.compare_not_pageable', 'the compared period has more rows than the page carries');
+            }
             answer.compare = { totals: previous.totals, buckets: previous.list.slice(q.offset, q.offset + q.limit) };
+            if (running(q.granularity, at, q.fromMs - shift, q.toMs - shift)) answer.in_progress = q.granularity;
         }
         return answer;
     }

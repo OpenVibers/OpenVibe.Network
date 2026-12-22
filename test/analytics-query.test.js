@@ -275,6 +275,33 @@ const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10)
         assert.equal(outcome, expected, `${name}: the engine's answer`);
         if (reply) assert.equal(answerFits(reply), null, `${name}: the answer fits the contract (${answerFits(reply)})`);
     }
+    // The period that is still running is named, never drawn as finished (network.analytics-query-result@1).
+    const runningDay = await engine.run({ metrics: ['views'], dimensions: ['site'], range: { from: day(1), to: day(0), granularity: 'day' } });
+    assert.equal(runningDay.in_progress, 'day', 'a range that reaches into today names the day that is still running');
+    assert.ok(!runningDay.buckets.some((b) => b.key.day === day(0)), 'and today is not in the rows');
+    const runningHour = await engine.run({ metrics: ['views'], dimensions: ['site'], range: { from: day(0), to: day(0), granularity: 'hour' } });
+    assert.equal(runningHour.in_progress, 'hour', 'the same for the hour that is running');
+    assert.equal(runningHour.buckets.length, 0, 'and the hours that are over are the only rows');
+    assert.equal(answer.in_progress, undefined, 'a range that is over names nothing');
+    assert.equal(answerFits(runningDay), null, 'the running answer fits the contract');
+
+    // A range written as moments is the same range: the buckets it touches are the ones that answer.
+    const asMoments = await engine.run({ metrics: ['views', 'visitors', 'events'], dimensions: ['site'],
+        range: { from: `${day(2)}T00:00:00Z`, to: `${day(1)}T23:59:59.999Z`, granularity: 'day' } });
+    assert.deepStrictEqual(asMoments, answer, 'the same range written as moments is the same answer');
+    const touched = await engine.run({ metrics: ['views'], dimensions: ['site'],
+        range: { from: `${day(1)}T09:30:00Z`, to: `${day(1)}T09:30:00Z`, granularity: 'hour' } });
+    assert.equal(touched.buckets.length, 1, 'the hour a moment falls in is in the range');
+    assert.equal(touched.buckets[0].values.views, 12, 'and it carries its own count');
+    const untouched = await engine.run({ metrics: ['views'], dimensions: ['site'],
+        range: { from: `${day(1)}T10:00:00Z`, to: `${day(1)}T23:00:00Z`, granularity: 'hour' } });
+    assert.equal(untouched.buckets.length, 0, 'the hour after it is not');
+
+    // The compared period has no cursor of its own: a page that cannot carry its rows is refused, never cut.
+    await refuses({ metrics: ['views'], dimensions: ['site'], range, limit: 1, compare: 'previous_period' }, 'analytics.compare_not_pageable');
+    const whole = await engine.run({ metrics: ['views'], dimensions: ['site'], range, limit: 2, compare: 'previous_period' });
+    assert.equal(whole.compare.buckets.length, 2, 'a page that carries the compared rows answers');
+
     // Not only the cases written by hand: a thousand broken requests, each one a small change to a query the
     // contract takes. Whatever the contract refuses, the engine refuses; whatever the engine answers fits the
     // answer contract. The sequence is fixed, so a failure can be read again.
