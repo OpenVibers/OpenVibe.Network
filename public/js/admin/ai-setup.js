@@ -872,7 +872,7 @@ function renderAiSetupMachines() {
             <span class="setup-machine-name"><strong>${esc(name)}</strong><span class="muted">${esc(KIND[pl.kind] || pl.kind || '')}${pl.gpu_mb ? ` · ${Math.round(Number(pl.gpu_mb) / 1024)} GB GPU` : ''}${pl.max_machines != null ? ` · up to ${esc(String(pl.max_machines))}` : ''}</span></span>
             <span class="setup-machine-from">${esc((pl.providers || []).join(', ') || 'no provider yet')}</span></div>`).join('')}</div>`
         : '<p class="setup-note">No pool yet. A pool says what kind of machine (a desktop, a browser, a GPU …), from which providers, and how many at most.</p>';
-    const STATE = { connected: ['Connected', 'ok'], needed: ['Needed', 'bad'], not_working: ['Not working', 'bad'], optional: ['Not set', 'todo'] };
+    const STATE = { connected: ['Connected', 'ok'], needed: ['Needed', 'bad'], not_working: ['Not working', 'bad'], untested: ['Not tested', 'todo'], optional: ['Not set', 'todo'] };
     const keyRows = m.keys.length ? `<div class="setup-machines">${m.keys.map((r) => {
         const st = STATE[r.state] || [r.state, 'muted'];
         return `<div class="setup-machine"><span class="setup-machine-name"><strong>${esc(r.title)}</strong><span class="muted">${esc(r.service_name || r.service)}</span></span><span class="setup-pill ${esc(st[1])}">${esc(st[0])}</span></div>`;

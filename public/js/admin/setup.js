@@ -12,6 +12,8 @@ const SETUP = { data: null, loading: false };
 const SETUP_STATE = {
     needed: { label: 'Needed', tone: 'bad' },
     not_working: { label: 'Not working', tone: 'warn' },
+    // Saved, but no test has passed for it yet (plan 332): not counted as connected.
+    untested: { label: 'Not tested', tone: 'warn' },
     connected: { label: 'Connected', tone: 'ok' },
     optional: { label: 'Optional', tone: 'muted' },
 };
@@ -30,13 +32,14 @@ if (location.hash === '#reauth-done' && window.opener && window.opener !== windo
 
 function setupPlural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
-/** "6 things need you · 2 not working · 31 connected · 4 optional" */
+/** "6 things need you · 2 not working · 3 not tested · 31 connected · 4 optional" */
 function setupSummary(c) {
     const parts = [
         c.needed === 1 ? '1 thing needs you' : c.needed + ' things need you',
         c.not_working + ' not working',
-        c.connected + ' connected',
     ];
+    if (c.untested) parts.push(c.untested + ' not tested');
+    parts.push(c.connected + ' connected');
     if (c.optional) parts.push(c.optional + ' optional');
     return parts.join(' · ');
 }
@@ -80,7 +83,7 @@ function setupStateLine(row) {
     else parts.push('Set');
     if (row.state === 'not_working' && row.last_test) parts.push('test failed ' + setupWhen(row.last_test.at) + ': ' + row.last_test.message);
     else if (row.last_test && row.last_test.passed) parts.push('test passed ' + setupWhen(row.last_test.at));
-    else if (row.testable) parts.push('not tested yet');
+    else if (row.testable) parts.push(row.state === 'untested' ? 'saved, not tested yet: press Test' : 'not tested yet');
     return parts.join(' · ');
 }
 
@@ -142,7 +145,7 @@ function setupHead(summary) {
         + '<h2><i class="fa-solid fa-list-check" aria-hidden="true"></i> Setup</h2>'
         + '<p class="muted">Everything only you can give OpenVibe: keys, accounts, limits and a few registrations, from every part of the network. Come here when something says it needs you, or when you change a key or an account.</p>'
         + (summary ? '<p class="setup-summary" role="status">' + summary + '</p>' : '')
-        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Not working, Connected and Optional mean?') + '</p>'
+        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Not working, Not tested, Connected and Optional mean?') + '</p>'
         + '<div id="setup-fresh" class="pai-fresh" hidden><i class="fa-solid fa-lock" aria-hidden="true"></i> <span>Confirm it\'s you to change keys and money settings.</span> <a class="btn btn-primary" href="' + SETUP_SIGN_IN + '">Sign in again</a> ' + glossaryLink('fresh-sign-in') + '</div>'
         + '</header>';
 }
@@ -155,6 +158,7 @@ function setupRender(root) {
         const counts = [];
         if (g.counts.needed) counts.push('<span class="setup-count is-bad">' + setupPlural(g.counts.needed, 'needs you', 'need you') + '</span>');
         if (g.counts.not_working) counts.push('<span class="setup-count is-warn">' + g.counts.not_working + ' not working</span>');
+        if (g.counts.untested) counts.push('<span class="setup-count is-warn">' + g.counts.untested + ' not tested</span>');
         return '<section class="setup-group" id="setup-group-' + esc(g.id) + '" aria-labelledby="setup-group-h-' + esc(g.id) + '">'
             + '<h3 id="setup-group-h-' + esc(g.id) + '">' + esc(g.label) + ' ' + counts.join(' ') + '</h3>'
             + '<ol class="setup-rows">' + g.rows.map(setupRowHtml).join('') + '</ol></section>';
@@ -396,7 +400,7 @@ function setupAgentNotice(li, row, grant) {
         try {
             const data = await api('/api/admin/setup');
             const now = (data.rows || []).find((r) => r.id === row.id);
-            if (now && now.set && now.state === 'connected') { SETUP.data = data; end('Saved by your agent.', 'ok'); setupRender(document.getElementById('setup-content')); }
+            if (now && now.set && (now.state === 'connected' || now.state === 'untested')) { SETUP.data = data; end('Saved by your agent.', 'ok'); setupRender(document.getElementById('setup-content')); }
         } catch { /* try again */ }
     }, 10000);
 }

@@ -38,4 +38,18 @@ assert.strictEqual(state('Lambda Labs API key'), 'optional');
 assert.strictEqual(rows.find((r) => r.title === 'RunPod API key').alternatives, 2, 'the needed one names the others');
 assert.strictEqual(state('Most the GPUs may cost in a month'), 'optional', 'a cap matters once a provider is there');
 assert.strictEqual(rows.filter((r) => r.namespace === 'ai.gpus' && r.state === 'needed').length, 1);
+
+// Plan 332: a saved key the service can test is Not tested until a test passes, yet it still covers its group: the other
+// mail options stay optional, not "needed", while the owner tests the one he chose.
+const testable = (title, feature) => ({ ...prop(title, feature), 'x-owner-input': { group: 'mail', test: true } });
+const staged = ns('mail.sending', { postmark_token: { redacted: true, fingerprint: 'fp1' } }, {
+    postmark_token: testable('Postmark server token', 'Sending mail through Postmark'),
+    brevo_api_key: prop('Brevo API key', 'Sending mail through Brevo'),
+});
+const stagedRows = settleAlternatives(rowsOf('mail', staged));
+assert.strictEqual(stagedRows[0].state, 'untested', 'saved, never tested: Not tested, not Connected');
+assert.strictEqual(stagedRows[1].state, 'optional', 'it still covers the group');
+const passed = new Map([['mail|mail.sending|postmark_token', { passed: true, message: 'ok', at: null, tried: null }]]);
+assert.strictEqual(keyRow('mail', staged, 'postmark_token', staged.schema.properties.postmark_token, passed).state, 'connected', 'Connected once a test passed');
+assert.strictEqual(rows.find((r) => r.title === 'Amazon SES access key ID').state, 'connected', 'a value the service cannot test is unchanged');
 console.log('setup alternatives: one connected option makes the others optional; half-set and unrelated rows stay: passed');

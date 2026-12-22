@@ -156,12 +156,12 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         assert.deepStrictEqual(keys, ['ai/ai.gpus/monthly_cap', 'ai/ai.gpus/vast.key', 'chat/chat.apps/slack_client_id', 'chat/chat.apps/telegram_bot_token', ...expectSignIn].sort(), 'every field with x-owner-input, and only those');
         const tasks = r.body.rows.filter((x) => x.kind === 'task').map((x) => x.key).sort();
         assert.deepStrictEqual(tasks, ['csam_scanning', 'dmca_agent', 'dnssec_records', 'ncmec_registration', 'provider_topup', 'public_suffix_list']);
-        const rank = { needed: 0, not_working: 1, connected: 2, optional: 3 };
-        r.body.rows.forEach((row, i) => { if (i) assert.ok(rank[r.body.rows[i - 1].state] <= rank[row.state], 'rows are Needed, Not working, Connected, Optional'); });
+        const rank = { needed: 0, not_working: 1, untested: 2, connected: 3, optional: 4 };
+        r.body.rows.forEach((row, i) => { if (i) assert.ok(rank[r.body.rows[i - 1].state] <= rank[row.state], 'rows are Needed, Not working, Not tested, Connected, Optional'); });
         assert.strictEqual(r.body.rows[0].state, 'needed', 'Needed sorts first');
         assert.strictEqual(r.body.groups[0].rows[0].state, 'needed', 'the page opens on a group with something that needs the owner');
         const c = r.body.counts;
-        assert.strictEqual(c.needed + c.not_working + c.connected + c.optional, c.total, 'the counts add up');
+        assert.strictEqual(c.needed + c.not_working + c.untested + c.connected + c.optional, c.total, 'the counts add up');
         assert.strictEqual(c.total, r.body.rows.length);
         assert.strictEqual(r.body.groups.reduce((n, g) => n + g.rows.length, 0), c.total, 'every row is in one group');
         const row = (id) => r.body.rows.find((x) => x.id === id);
@@ -183,7 +183,8 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         assert.strictEqual(r.body.services.find((s) => s.service === 'media').note, 'OpenVibe.Media has not published settings yet.', 'one that does not answer too');
         assert.ok(r.body.empty_groups.some((g) => g.id === 'voices'), 'a group no service fills yet is listed as empty');
 
-        // ── A secret entered on Setup: through the proxy to the service's vault, then Connected with its hint ──
+        // ── A secret entered on Setup: through the proxy to the service's vault, then Not tested with its hint (plan 332:
+        //    a saved key the service can test is not Connected until a test of that value passes) ──
         r = await ownerCall('PUT', '/api/admin/ai/config/chat/chat.apps/secrets/telegram_bot_token', { value: SECRET, reason: 'Entered on Setup' });
         assert.strictEqual(r.status, 200, r.text);
         assert.ok(!r.text.includes(SECRET), 'the answer is the marker, never the value');
@@ -192,7 +193,10 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         assert.strictEqual(put.headers['x-ov-fresh'], '1');
         r = await ownerCall('GET', '/api/admin/setup');
         tg = r.body.rows.find((x) => x.id === 'chat/chat.apps/telegram_bot_token');
-        assert.deepStrictEqual({ state: tg.state, set: tg.set, secret: tg.secret, hint: tg.hint, last_test: tg.last_test }, { state: 'connected', set: true, secret: true, hint: SECRET.slice(-4), last_test: null });
+        assert.deepStrictEqual({ state: tg.state, set: tg.set, secret: tg.secret, hint: tg.hint, last_test: tg.last_test }, { state: 'untested', set: true, secret: true, hint: SECRET.slice(-4), last_test: null },
+            'saved but never tested is Not tested, not Connected');
+        assert.strictEqual(r.body.counts.untested, 1, 'and counted apart');
+        assert.strictEqual(r.body.groups.find((g) => g.id === 'chat-apps').counts.untested, 1, 'its group counts it too');
         assert.ok(!r.text.includes(SECRET), 'Setup never shows the value');
 
         // ── Test: the service's one-line answer; a failure makes the row Not working ──
@@ -211,13 +215,14 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         assert.strictEqual(r.status, 200, r.text);
         r = await ownerCall('GET', '/api/admin/setup');
         tg = r.body.rows.find((x) => x.id === 'chat/chat.apps/telegram_bot_token');
-        assert.deepStrictEqual({ state: tg.state, last_test: tg.last_test }, { state: 'connected', last_test: null }, 'a replaced key is not judged by the old key\'s test');
+        assert.deepStrictEqual({ state: tg.state, last_test: tg.last_test }, { state: 'untested', last_test: null }, 'a replaced key is not judged by the old key\'s test: it waits for its own');
         chatTest = { ok: true, message: 'Telegram knows the bot @openvibe_bot.' };
         r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
         assert.deepStrictEqual({ passed: r.body.passed, message: r.body.message }, { passed: true, message: 'Telegram knows the bot @openvibe_bot.' });
         r = await ownerCall('GET', '/api/admin/setup');
         tg = r.body.rows.find((x) => x.id === 'chat/chat.apps/telegram_bot_token');
-        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed }, { state: 'connected', passed: true });
+        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed }, { state: 'connected', passed: true }, 'Connected once a test of this value passed');
+        assert.strictEqual(r.body.counts.untested, 0);
 
         // ── Network's own to-dos: Mark done, kept in network.setup, and undone ──
         r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: true });

@@ -216,7 +216,7 @@
                     // The rows themselves (11-14, the owner: "bring you to a place to actually configure it while also having a
                     // link to where to actually obtain it"): the guide draws them with the Setup tab's field, Save, Test and
                     // "Where to get it". Waiting first, then the optional ones, then what is set.
-                    rows: [...needed, ...optional, ...rows.filter((r) => r.state === 'connected')].map((r) => r.id),
+                    rows: [...needed, ...optional, ...rows.filter((r) => r.state === 'untested' || r.state === 'connected')].map((r) => r.id),
                     count: needed.length,
                     open: { label: 'Open in Setup', href: `/admin/setup#${g.id}` },
                 }));

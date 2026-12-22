@@ -13,7 +13,9 @@
  * a key go through that proxy's routes, with its fresh sign-in rule, vault, audit and alerts. The state of a row:
  *   Needed       unset, and x-required-for names what waits on it
  *   Not working  set, and its last test (an ai_config_test audit row for the value set now) failed
- *   Connected    set, and not failing (tested and passed, or not tested yet); a to-do marked done
+ *   Not tested   set, and the service can test it, but no test has passed for the value set now: saved is not
+ *                proof it works (plan 332), so it is not counted as connected until its first test passes
+ *   Connected    set, and not failing (tested and passed, or a value the service cannot test); a to-do marked done
  *   Optional     unset, and nothing waits on it
  * The to-dos are Network's own namespace, network.setup (openvibe-shared/config), so marking one done is a revision
  * with its actor, history and rollback like any other setting.
@@ -29,7 +31,7 @@ const { createServiceCaller, SERVICES, label, triedDigest } = require('./ai-conf
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
 const TESTS_READ = 1000;
-const STATES = ['needed', 'not_working', 'connected', 'optional'];
+const STATES = ['needed', 'not_working', 'untested', 'connected', 'optional'];
 const STATE_RANK = Object.fromEntries(STATES.map((s, i) => [s, i]));
 // The groups and their order come with openvibe-shared (config.OWNER_INPUT_GROUPS, 4.125.0). The same list is here
 // for a Network still pinned to an older release; a row with a group neither knows lands in "Other".
@@ -154,11 +156,11 @@ const ALTERNATIVES = new Set(['mail.sending', 'billing.payments', 'connect.signi
     'host.data_sources', 'chat.apps', 'chat.voices']);
 function settleAlternatives(rows) {
     const started = new Set();   // "ns|feature" with a key set
-    const covered = new Set();   // ns with a connected feature
+    const covered = new Set();   // ns with a connected (or saved, waiting for its test) feature
     for (const r of rows) {
         if (r.kind !== 'key' || !ALTERNATIVES.has(r.namespace) || !r.required_for) continue;
         if (r.set) started.add(`${r.namespace}|${r.required_for}`);
-        if (r.set && r.state === 'connected') covered.add(r.namespace);
+        if (r.set && (r.state === 'connected' || r.state === 'untested')) covered.add(r.namespace);
     }
     for (const r of rows) {
         if (r.kind !== 'key' || r.state !== 'needed' || !ALTERNATIVES.has(r.namespace)) continue;
@@ -215,6 +217,7 @@ function keyRow(service, ns, key, prop, tests) {
     if (byDefault) state = 'connected';
     else if (!set) state = requiredFor ? 'needed' : 'optional';
     else if (test && !test.passed) state = 'not_working';
+    else if (owner.test === true && !test) state = 'untested';
     else state = 'connected';
     return {
         id: `${service}/${ns.namespace}/${key}`, kind: 'key', service, service_name: label(service), namespace: ns.namespace, key,
@@ -263,16 +266,16 @@ const byState = (a, b) => STATE_RANK[a.state] - STATE_RANK[b.state]
     || a.service_name.localeCompare(b.service_name) || a.title.localeCompare(b.title);
 
 /**
- * The checklist: rows sorted Needed, Not working, Connected, Optional; groups ordered by their most urgent row
+ * The checklist: rows sorted Needed, Not working, Not tested, Connected, Optional; groups ordered by their most urgent row
  * (so the page opens on what needs the owner), then by the design's order. The counts add up to the rows.
  */
 function checklist(rows) {
     const sorted = [...rows].sort(byState);
-    const counts = { needed: 0, not_working: 0, connected: 0, optional: 0, total: rows.length };
+    const counts = { needed: 0, not_working: 0, untested: 0, connected: 0, optional: 0, total: rows.length };
     for (const r of rows) counts[r.state] += 1;
     const groups = new Map();
     for (const r of sorted) {
-        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, not_working: 0, connected: 0, optional: 0 } });
+        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, not_working: 0, untested: 0, connected: 0, optional: 0 } });
         const g = groups.get(r.group);
         g.rows.push(r);
         g.counts[r.state] += 1;

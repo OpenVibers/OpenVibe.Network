@@ -18,12 +18,14 @@ const ctx = {
 vm.createContext(ctx);
 // glossary.js, ai.js (paiUsd) and setup.js in their load order, as admin.html loads them.
 vm.runInContext(read('glossary.js') + '\n' + read('ai.js') + '\n' + read('setup.js')
-    + '\n;globalThis.__s = { setupSummary, setupStateLine, setupFor, glossaryLink, GLOSSARY, setupAgentProvider };', ctx);
+    + '\n;globalThis.__s = { setupSummary, setupStateLine, setupFor, glossaryLink, GLOSSARY, setupAgentProvider, SETUP_STATE };', ctx);
 const S = ctx.__s;
 
 // ── The counted summary, in the design's words ──
 assert.strictEqual(S.setupSummary({ needed: 6, not_working: 2, connected: 31, optional: 0 }), '6 things need you · 2 not working · 31 connected');
 assert.strictEqual(S.setupSummary({ needed: 1, not_working: 0, connected: 4, optional: 3 }), '1 thing needs you · 0 not working · 4 connected · 3 optional');
+assert.strictEqual(S.setupSummary({ needed: 0, not_working: 0, untested: 2, connected: 4, optional: 0 }), '0 things need you · 0 not working · 2 not tested · 4 connected',
+    'saved keys with no passed test are counted apart from the connected ones (plan 332)');
 
 // ── Each state is a sentence ──
 const key = { kind: 'key', secret: true, testable: true };
@@ -33,6 +35,9 @@ assert.strictEqual(S.setupStateLine({ ...key, state: 'optional' }), '', 'optiona
 assert.strictEqual(S.setupStateLine({ ...key, state: 'not_working', set: true, hint: 'WXYZ', set_at: '2026-11-07', last_test: { passed: false, message: 'Telegram answered 401', at: 'x' } }),
     '••••WXYZ · set Nov 7 · test failed 5m ago: Telegram answered 401');
 assert.strictEqual(S.setupStateLine({ ...key, state: 'connected', set: true, hint: 'a1b2', last_test: null }), '••••a1b2 · not tested yet');
+assert.strictEqual(S.setupStateLine({ ...key, state: 'untested', set: true, hint: 'a1b2', last_test: null }), '••••a1b2 · saved, not tested yet: press Test');
+assert.strictEqual(S.SETUP_STATE.untested.label, 'Not tested', 'its own chip, not Connected');
+assert.match(S.GLOSSARY.find((g) => g.id === 'setup-states').text, /Not tested means it is saved but no test has passed yet/);
 assert.strictEqual(S.setupStateLine({ kind: 'key', state: 'connected', set: true, pinned: true, pin_env: 'NPM_TOKEN', secret: true, last_test: null }), 'From the server\'s settings file (NPM_TOKEN)');
 assert.strictEqual(S.setupStateLine({ kind: 'key', state: 'connected', set: true, value: false, type: 'boolean' }), 'Off', 'a switch says on or off, not true or false');
 assert.strictEqual(S.setupStateLine({ kind: 'key', state: 'connected', set: true, value: 2500000000, unit: 'nano_usd' }), 'Set to $2.5');

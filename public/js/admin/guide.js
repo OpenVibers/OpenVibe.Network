@@ -75,7 +75,7 @@ function guideRows(s) {
     };
     const waiting = rows.filter((r) => r.state === 'needed' || r.state === 'not_working');
     const later = rows.filter((r) => r.state === 'optional');
-    const set = rows.filter((r) => r.state === 'connected');
+    const set = rows.filter((r) => r.state === 'untested' || r.state === 'connected');
     if (waiting.length) box.append(part(waiting));
     if (later.length) {
         const d = gEl('details', 'guide-later', [gEl('summary', '', [`Later · ${later.length}: add them when you want what they unlock`]), part(later)]);

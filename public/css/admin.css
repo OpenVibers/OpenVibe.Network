@@ -374,6 +374,7 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .setup-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,340px);gap:10px 18px;align-items:start;padding:13px 14px;background:var(--bg-card);border:1px solid var(--border);border-left-width:4px;border-radius:10px}
 .setup-row.is-needed{border-left-color:var(--danger)}
 .setup-row.is-not_working{border-left-color:var(--warning)}
+.setup-row.is-untested{border-left-color:var(--warning)}
 .setup-row.is-connected{border-left-color:var(--success)}
 .setup-row.is-optional{border-left-color:var(--border)}
 .setup-row-main{min-width:0}
