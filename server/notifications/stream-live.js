@@ -254,8 +254,10 @@ async function claimAnnouncement(db, { streamerKey, streamId, force = false, now
     if (proof && proof.is_live === false) {
         const ended = { stream_id: newStream, name: proof.name || null, title: proof.title || null,
             ended_at: proof.ended_at || null, duration_seconds: proof.duration_seconds || null };
-        await noteStreamEnded(db, { streamId: newStream, streamerKey: key, name: ended.name, title: ended.title,
-            endedAt: ended.ended_at, durationSeconds: ended.duration_seconds });
+        try {
+            await noteStreamEnded(db, { streamId: newStream, streamerKey: key, name: ended.name, title: ended.title,
+                endedAt: ended.ended_at, durationSeconds: ended.duration_seconds });
+        } catch { /* proof still prevents a false alert */ }
         const root = Number(proof.broadcast_id);
         if (last && newStream !== lastStream && Number.isSafeInteger(root) && root > 0
             && (String(root) === String(lastBroadcast) || lastUnconfirmed && root <= Number(lastStream))) {

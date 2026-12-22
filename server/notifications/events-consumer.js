@@ -316,7 +316,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
                     // naming the verified resumed stream, and never revive it live.
                     for (const r of rows) {
                         const f = streamLive.endedNotice(r, {
-                            name: claim.ended.name || name, title: claim.ended.title || claim.verified.title || null,
+                            name: claim.ended.name || name, title: (claim.verified && claim.verified.title) || claim.ended.title || null,
                             streamId: v.streamId, endedAt: claim.ended.ended_at, durationSeconds: claim.ended.duration_seconds,
                         });
                         await endNotice.run(f.title, f.message || null, f.url, f.icon, f.rich_content, r.id);
@@ -393,7 +393,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         const title = clean(p.title, 200) || null;
         await streamLive.noteStreamEnded(db, { streamId, streamerKey: streamer.id, name, title, endedAt, durationSeconds: seconds });
         for (const r of rows) {
-            const f = streamLive.endedNotice(r, { name, title, streamId, endedAt, durationSeconds: seconds });
+            const f = streamLive.endedNotice(r, { name, streamId, endedAt, durationSeconds: seconds });
             await endNotice.run(f.title, f.message || null, f.url, f.icon, f.rich_content, r.id);
         }
         return rows.length;

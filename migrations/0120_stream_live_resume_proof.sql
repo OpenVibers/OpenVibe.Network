@@ -11,3 +11,4 @@ CREATE TABLE IF NOT EXISTS stream_live_ends (
     duration_seconds INTEGER,
     created_at TEXT COLLATE "C" DEFAULT ov_now()
 );
+ALTER TABLE stream_live_ends ADD COLUMN IF NOT EXISTS title TEXT COLLATE "C";
