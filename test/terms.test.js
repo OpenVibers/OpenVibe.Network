@@ -139,6 +139,18 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
                 }
                 assert.strictEqual((await post2('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@b3' }] }, 'Bearer staff')).status, 429, 'past the per-caller daily bound: refused');
                 assert.ok(!(await terms.backlinks('connect')).some((b) => b.url === 'https://openvibe.live/@b3'), 'the over-quota write recorded nothing');
+                const app3 = express();
+                app3.use('/api/v1/terms', T.router({ terms, requireAuth, mentionsPerDay: 3 }));
+                const server3 = http.createServer(app3).listen(0);
+                const base3 = `http://127.0.0.1:${server3.address().port}/api/v1/terms`;
+                try {
+                    const post3 = (urls) => fetch(`${base3}/mentions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer staff' }, body: JSON.stringify({ mentions: urls.map((u) => ({ term_id: 'connect', url: u })) }) });
+                    const batch = await Promise.all(Array.from({ length: 6 }, (_, i) => post3([`https://openvibe.live/@c${i}a`, `https://openvibe.live/@c${i}b`])));
+                    const accepted = batch.filter((r) => r.status === 200);
+                    assert.strictEqual(accepted.length, 2, 'concurrent batches never exceed the daily quota');
+                    assert.strictEqual(batch.filter((r) => r.status === 429).length, 4);
+                    assert.ok((await terms.backlinks('connect', 200)).filter((b) => b.url.includes('@c')).length <= 3, 'at most the quota reaches the store');
+                } finally { server3.close(); }
             } finally { server2.close(); }
         }
     } finally { server.close(); }

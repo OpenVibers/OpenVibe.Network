@@ -226,13 +226,24 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
         const who = req.user && (req.user.subject_id || req.user.id);
         const day = new Date().toISOString().slice(0, 10);
         const k = `${day}:${who}`;
-        if ((mentionsByDay.get(k) || 0) >= mentionsPerDay) return res.status(429).json({ error: 'mentions quota for today reached' });
+        const raw = req.body && req.body.mentions;
+        const batch = Array.isArray(raw) ? Math.min(100, raw.length) : 0;
+        const used = mentionsByDay.get(k) || 0;
+        const allowed = Math.min(batch, Math.max(0, mentionsPerDay - used));
+        if (batch && allowed <= 0) return res.status(429).json({ error: 'mentions quota for today reached' });
+        // Reserve the allowed batch synchronously before awaiting DB writes: concurrent calls cannot
+        // all pass a stale precheck, and a batch cannot overshoot the remaining daily quota.
+        if (allowed > 0) mentionsByDay.set(k, used + allowed);
         try {
-            const out = await terms.recordMentions(req.body && req.body.mentions);
-            if (mentionsByDay.size > 50_000) mentionsByDay.clear();
-            mentionsByDay.set(k, (mentionsByDay.get(k) || 0) + (out.recorded || 0));
+            const slice = Array.isArray(raw) ? raw.slice(0, allowed) : raw;
+            const out = await terms.recordMentions(slice);
+            const recorded = out.recorded || 0;
+            if (allowed > recorded) mentionsByDay.set(k, Math.max(0, (mentionsByDay.get(k) || 0) - (allowed - recorded)));
             res.json(out);
-        } catch { res.status(503).json({ error: 'unavailable' }); }
+        } catch {
+            if (allowed > 0) mentionsByDay.set(k, Math.max(0, (mentionsByDay.get(k) || 0) - allowed));
+            res.status(503).json({ error: 'unavailable' });
+        }
     });
     r.get('/:id', async (req, res) => {
         const t = terms.get().terms.find((x) => x.id === String(req.params.id));
