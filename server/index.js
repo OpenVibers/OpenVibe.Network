@@ -764,6 +764,11 @@ app.use('/api/v1/me/friends', rateLimit({ windowMs: 60_000, max: 60 }), require(
 // staff.moderation.logs read the queue. The capability check lives in the staff router.
 app.use('/api/v1/me/reports', rateLimit({ windowMs: 60_000, max: 30 }), require('./identity/user-reports').userRouter(requireAuth));
 app.use('/api/v1/staff/user-reports', rateLimit({ windowMs: 60_000, max: 60 }), requireAuth, require('./identity/user-reports').staffRouter());
+// Their public transparency counts (plan 110): per finished month, small counts hidden, no case details.
+// Off unless NETWORK_REPORT_TRANSPARENCY is on; off means the route is not mounted.
+if (require('./identity/report-transparency').isEnabled()) {
+    app.use('/api/v1/transparency/reports', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/report-transparency').router());
+}
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
 {
