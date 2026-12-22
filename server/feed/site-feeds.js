@@ -21,6 +21,14 @@
  *                 at their original timestamp even though they are not in the current page.
  *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
  *                 so the old generic per-type time-window removal is skipped and still-public history cannot be cut.
+ *     two reads   without `withdrawn`, a row the list stops naming leaves only when the next read misses it too
+ *                 (SRC-01: one bad read must not remove a row). The first miss is a receipt in feed_item_misses
+ *                 (store.confirmMissing), written in the read's transaction; while one waits, the ETag is not kept,
+ *                 so the second read is a whole new answer, never a 304 of the first. A row named in `items` or
+ *                 `restored` loses its receipt. A read with `withdrawn`, one marked partial (`partial: true`,
+ *                 `complete: false`, `truncated: true`, a `sources` part not 'ok') or one dating an item impossibly
+ *                 (unparsable, not ISO, a day its month lacks, before 2000, over a year ahead) removes nothing by
+ *                 silence and clears every receipt.
  *     complete    `complete: true` with `total` (12-21): the list is everything the site has public. Believed only when
  *                 it is validated as the whole list: `total` is a whole number equal to the items served, fewer than
  *                 the limit asked, no continuation (next, cursor, more, has_more, partial, truncated), no `restored`
@@ -69,6 +77,31 @@ function onSite(url, base) {
         const host = new URL(base).hostname;
         return u.protocol === 'https:' && (u.hostname === host || u.hostname.endsWith(`.${host}`)) ? u.href : null;
     } catch { return null; }
+}
+// A list that says it is incomplete (`partial: true`, `complete: false`, `truncated: true`, or a part of it that is not
+// 'ok') is no evidence that anything it does not name is gone.
+function markedPartial(d) {
+    if (d.partial === true || d.complete === false || d.truncated === true) return true;
+    return !!(d.sources && typeof d.sources === 'object' && Object.values(d.sources).some((v) => v !== 'ok'));
+}
+// An item's time a list can be believed about: an ISO date of a real calendar day, not before 2000 and not more than a
+// year ahead. One that is not (unparsable, 1970, 9999) would leave its own row out of the list's time or stretch that
+// time over all history. Date.parse rolls an impossible day over (2026-02-30 is March 2, 2026-04-31 is May 1) and reads
+// other shapes loosely ('Feb 30 2026'), so the day is checked against its month and only the ISO shape feed-source
+// writes is believed; such an item is still stored, but its read infers no removal (review of #1628).
+const EARLIEST_AT = Date.parse('2000-01-01T00:00:00Z');
+const AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+function realDay(s) {
+    const m = ISO_DAY.exec(s);
+    if (!m) return false;
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate();
+}
+function plausibleAt(v, nowMs) {
+    const s = String(v == null ? '' : v);
+    const t = Date.parse(s);
+    return Number.isFinite(t) && realDay(s) && t >= EARLIEST_AT && t <= nowMs + AHEAD_MS;
 }
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
@@ -194,6 +227,10 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         // the header): a stated total equal to what was served, under the limit, nothing continued or restored, and
         // every item one this reader takes. Anything less (a cut, a next page, an outage's partial answer) is unknown.
         const restoredList = Array.isArray(d.restored) ? d.restored : [];
+        const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
+        const keyOf = (it) => `${String(it.type)}:${String(it.id)}`;
+        const listedItems = d.items.filter(named);
+        const sighted = [...listedItems, ...restoredList.filter(named)];
         const continued = CONTINUED.some((k) => d[k] !== undefined && d[k] !== null && d[k] !== false);
         const complete = d.complete === true && Number.isSafeInteger(d.total) && d.total === d.items.length && d.items.length < LIMIT
             && !continued && restoredList.length === 0
@@ -219,6 +256,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const applied = await db.tx(async () => {
             let removed = 0;
             let created = 0;
+            let pending = 0;
             // Explicit withdrawals run first, in bounded batches, until every entry is handled. A key named here
             // never gets ingested below: withdrawal wins over items and restored.
             if (explicit) {
@@ -260,25 +298,36 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first
             // list had 43 releases, its next one twelve): per type, only rows newer than the list's oldest item; older
             // ones are history. A source with explicit withdrawals owns its removals, so the cutoff never touches its
-            // still-public history. The rows an item updated (a URL twin under another id) are kept as listed. A
-            // validated whole list does not need the window: it removes by ownership below, so another collector's row
-            // inside the window stays.
-            if (!explicit && !complete) {
-                const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
+            // still-public history. Silence is only believed twice: a first miss leaves a receipt, the next one removes.
+            // Every row the read names, in `items` or `restored`, is a sighting and loses its receipt, and so is the row
+            // an item updated (a URL twin under another id). A read that owns its removals (`withdrawn`), says it is
+            // partial, or dates an item impossibly infers nothing and breaks every chain of misses: only two whole, believable reads in a row remove a row (SRC-01). A validated whole list
+            // does not need the window: it removes by ownership below, so another collector's row inside it stays.
+            const believable = !explicit && !complete && !markedPartial(d) && listedItems.every((it) => plausibleAt(it.at, now()));
+            if (!believable) {
+                await store.clearMisses(db, site.id);
+            } else {
+                await store.clearMisses(db, site.id, [...sighted.map(keyOf), ...stored]);
                 const byType = new Map();
-                for (const it of taken) {
+                for (const it of listedItems) {
                     const e = byType.get(it.type) || { ids: [], oldest: Infinity };
                     e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
                     byType.set(it.type, e);
                 }
+                for (const it of sighted) {
+                    const e = byType.get(it.type);
+                    if (e) e.ids.push(String(it.id));
+                }
                 for (const [type, e] of byType) {
                     if (videoFeed && type === 'video') continue; // Video retirement uses its explicit receipt path.
-                    removed += await store.removeMissing(db, site.id, type, [...e.ids, ...(storedIds.get(type) || [])], { since: new Date(e.oldest - 1).toISOString() });
+                    const gone = await store.confirmMissing(db, site.id, type, [...e.ids, ...(storedIds.get(type) || [])], { since: new Date(e.oldest - 1).toISOString(), reads: 2 });
+                    removed += gone.removed;
+                    pending += gone.pending;
                 }
             }
             // A validated whole list: every row this reader alone stored for the site that is not what an item became
             // leaves (the oldest, the last, an empty list). Network's own cards and other collectors' rows stay; so do
-            // rows stored before via existed (their owner is unknown), which the time-window rule of a list without the
+            // rows stored before via existed (their owner is unknown), which the two-read rule of a list without the
             // flag, or a `withdrawn` entry, still removes.
             if (complete) {
                 const own = await db.prepare('SELECT id, source_type, source_id FROM feed_items WHERE source_service = ? AND via = ?').all(site.id, VIA);
@@ -287,11 +336,12 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     if (!stored.has(`${x.source_type}:${x.source_id}`)) removed += await store.removeOwned(db, x.id, VIA);
                 }
             }
-            return { created, removed };
+            return { created, removed, pending };
         });
-        state.set(site.id, { etag: r.headers.get('etag') || null });
+        // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.
+        state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null) });
         listed.set(site.id, stored);
-        return { changed: true, created: applied.created, removed: applied.removed };
+        return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
     }
 
     /** A row's own page on its site: 'gone' only on 404/410; any other answer, a timeout or an off-site redirect keeps it. */

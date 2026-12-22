@@ -42,8 +42,10 @@ async function proxyJsonRequest(req, res, targetUrl, { label, service, signToken
 
         const upstream = await fetch(targetUrl, fetchOpts);
         const contentType = upstream.headers.get('content-type') || '';
+        const cacheControl = upstream.headers.get('cache-control');
         const raw = await upstream.text();
         res.status(upstream.status);
+        if (cacheControl) res.set('Cache-Control', cacheControl);
         if (JSON_TYPE.test(contentType)) return res.type(contentType).send(raw || '{}');
         return res.type('text/plain').send(raw);
     } catch (err) {
