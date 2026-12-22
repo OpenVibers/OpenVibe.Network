@@ -46,3 +46,14 @@ legacy check does not justify removing a modern leaf. Network's own agent descri
 OpenVibe.Services' MCP endpoint, not the catalog hostname. The runbook (superseding the closed
 #1559) follows this catalog and decodes TXT fields individually. Actual host configuration
 and DNS publication remain operator actions.
+
+## Domain inventory
+
+`node scripts/domain-inventory.js` (or `--json`) lists every owned host with one role, read from this checkout
+only: the owned zones, the Contracts manifests, the Frame's doors and the vhosts in `deploy/nginx/`. A host is
+`canonical` only when its manifest says its domain serves the service; then `alias`, `redirect` (with its target),
+`door`, `not-live`, `retired`, or `unknown` when nothing here explains it. Each row says which repository installs
+its vhost and which certificate a local 443 block uses. It exits 1 on a problem: a live claim on a host that is
+redirected, a redirect off the owned zones, a vhost using another name's certificate, a vhost outside the owned
+zones, or two manifests on one host. It sends no request and asks no DNS server, so it says nothing about the
+registrar, the zone or mail: those stay operator checks.
