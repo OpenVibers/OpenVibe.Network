@@ -10,4 +10,15 @@ const { signInPage } = require('../server/auth/providers/page');
     assert.ok(!lookalike.html.includes('Sign in to open your Wallet'), 'wallet lookalikes keep the generic line');
     const reset = await signInPage({ providers: false, path: '/reset-password', returnTo: '/wallet' });
     assert.ok(!reset.html.includes('Sign in to open your Wallet'), 'only /login gets the purpose line');
+
+    // A guest opening a Vibes Pay link from another site is told what it is, and that signing in pays nothing.
+    const PAY = 'Sign in to see this payment. Nothing is paid until you confirm it.';
+    const pay = await signInPage({ providers: false, path: '/login', returnTo: '/pay/vch_01JABCDEFGHJKMNPQRSTVWXYZ0' });
+    assert.ok(pay.html.includes(`<p class="login-purpose" id="login-purpose">${PAY}</p>`), 'login with a pay-link return explains why, shown');
+    for (const returnTo of ['/pay', '/pay/', '/payments', '/pay/vch_1/extra', '//evil.example/pay/vch_1', 'https://evil.example/pay/vch_1']) {
+        const page = await signInPage({ providers: false, path: '/login', returnTo });
+        assert.ok(!page.html.includes(PAY), `${returnTo} keeps the generic line`);
+        assert.ok(page.html.includes('<p class="login-purpose" id="login-purpose" hidden></p>'), `${returnTo} keeps the line hidden`);
+    }
+    assert.ok(!(await signInPage({ providers: false, path: '/reset-password', returnTo: '/pay/vch_1' })).html.includes(PAY), 'only /login names a payment');
 })().catch((e) => { console.error(e); process.exit(1); });

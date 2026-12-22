@@ -39,10 +39,15 @@ function showLoginPurpose() {
     const returnPath = params.get('return') || params.get('next') || '';
     const onLogin = location.pathname === '/login';
     const walletReturn = onLogin && /^\/wallet(?:[/?#]|$)/.test(returnPath);
+    // A Vibes Pay link (/pay/:id) a guest opened from another site: say what it is and that signing in pays nothing.
+    const payReturn = onLogin && /^\/pay\/[^/?#]+\/?(?:[?#]|$)/.test(returnPath);
     const purpose = PURPOSE_BY_CLIENT[id] || '';
-    // The server already sent the requested Wallet sentence; do not replace it with a shorter one.
-    if (!clientName && !purpose && walletReturn) {
-        if (!el.textContent.trim()) el.textContent = 'Sign in to open your Wallet and see your balance.';
+    // The server already sent the requested sentence (server/auth/providers/page.js); do not replace it with a shorter one.
+    if (!clientName && !purpose && (walletReturn || payReturn)) {
+        if (!el.textContent.trim()) {
+            el.textContent = walletReturn ? 'Sign in to open your Wallet and see your balance.'
+                : 'Sign in to see this payment. Nothing is paid until you confirm it.';
+        }
         el.hidden = false;
         return;
     }

@@ -97,11 +97,22 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
         } catch { /* a fresh database without the namespace: no buttons, the page still works */ }
     }
     let html = render(source(file), providers);
-    const walletPath = /^\/wallet(?:[/?#]|$)/.test(String(returnTo));
-    if (path === '/login' && walletPath) {
-        html = html.replace('<p class="login-purpose" id="login-purpose" hidden></p>', '<p class="login-purpose" id="login-purpose">Sign in to open your Wallet and see your balance.</p>');
+    const purpose = path === '/login' ? loginPurpose(returnTo) : '';
+    if (purpose) {
+        html = html.replace('<p class="login-purpose" id="login-purpose" hidden></p>', () => `<p class="login-purpose" id="login-purpose">${esc(purpose)}</p>`);
     }
     return { html, providers };
 }
 
-module.exports = { signInPage, render, section, inner, button, listNames, MARK };
+/**
+ * Why /login asks, for a local return the sign-in page can name: the Wallet, or a Vibes Pay link (/pay/:id) a guest
+ * opened from another site. The same two sentences are in public/js/login.js. Anything else keeps the generic page.
+ */
+function loginPurpose(returnTo) {
+    const to = String(returnTo || '');
+    if (/^\/wallet(?:[/?#]|$)/.test(to)) return 'Sign in to open your Wallet and see your balance.';
+    if (/^\/pay\/[^/?#]+\/?(?:[?#]|$)/.test(to)) return 'Sign in to see this payment. Nothing is paid until you confirm it.';
+    return '';
+}
+
+module.exports = { signInPage, loginPurpose, render, section, inner, button, listNames, MARK };

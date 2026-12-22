@@ -7,6 +7,7 @@ const h = require('openvibe-shared/browser-harness');
 const { bootServer } = require('./helpers/boot-server');
 if (!h.findChrome()) throw new Error('Chrome is required for wallet-signin-browser');
 const WALLET = 'Sign in to open your Wallet and see your balance.';
+const PAY = 'Sign in to see this payment. Nothing is paid until you confirm it.';
 
 /**
  * Runs `fn` over `items` with at most `limit` in flight, and waits for every started item to
@@ -41,6 +42,11 @@ async function runBounded(items, limit, fn) {
             ['/login', '?return=%2Fwallet-export', true, ''],
             ['/login', '?next=%2Fwallet-export', true, ''],
             ['/reset-password', '?return=%2Fwallet', true, ''],
+            ['/login', '?return=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false, PAY],
+            ['/login', '?next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false, PAY],
+            ['/login', '?return=%2Fpayments', true, ''],
+            ['/login', '?return=%2Fpay%2Fvch_1%2Fextra', true, ''],
+            ['/reset-password', '?return=%2Fpay%2Fvch_1', true, ''],
         ], 3, async ([pathname, query, hidden, text]) => {
             const ctx = await h.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
             try {
