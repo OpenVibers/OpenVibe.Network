@@ -10,6 +10,13 @@
  * module after store.listItems() applied the visibility and test-account rules.
  */
 
+const { schema } = require('openvibe-contracts');
+// Until the separately released Contracts pin declares this optional field, keep the old closed wire shape.
+const groupTextField = schema('feed.item@1')?.properties?.group?.properties?.items?.items?.properties?.text;
+const groupTextLimit = groupTextField?.type === 'string' && Number.isSafeInteger(groupTextField.maxLength)
+    ? Math.max(0, Math.min(280, groupTextField.maxLength)) : 0;
+const couponsRun = (kind, site) => kind === 'deal' && site === 'coupons';
+
 const SITE_NAMES = {
     live: 'Live', 'media-hub': 'Video', media: 'Media', pics: 'Pics', video: 'Video', community: 'Community', blog: 'Blog',
     wiki: 'Wiki', quest: 'Quest', chat: 'Chat', tools: 'Tools', news: 'News', report: 'Report', today: 'Today',
@@ -105,6 +112,7 @@ function dealFacts(row) {
 /** One group item: what the card says, plus what the offer costs when the source stated it. */
 function groupItem(card) {
     const item = { id: card.id, url: card.url, title: card.title, media: card.media };
+    if (groupTextLimit && couponsRun(card.kind, card.site) && card.text) item.text = clean(card.text, groupTextLimit);
     // feed.item@1 1.3.0 (Contracts 0.435.0; the owner, 11-15: "views … total views"): each item keeps its own views (the
     // one view store counted every row's card before the fold).
     const seen = card.counts && Number(card.counts.views);
@@ -231,7 +239,7 @@ const BURST_WORD = { pic: ['photo', 'photos'], clip: ['clip', 'clips'], video: [
 // A poll can deliver forty of the same kind at once with no person behind them (deals, news): one card.
 const BULK_WORD = { deal: ['deal', 'deals'], news: ['story', 'stories'], event: ['event', 'events'] };
 // Where a run of new things opens (plan §AB.46): the site's own list of them, not the first item's page.
-const RUN_PAGE = { deals: 'https://openvibe.deals/new', news: 'https://openvibe.news/', today: 'https://openvibe.today/', work: 'https://openvibe.work/jobs' };
+const RUN_PAGE = { deals: 'https://openvibe.deals/new', coupons: 'https://openvibe.coupons/', news: 'https://openvibe.news/', today: 'https://openvibe.today/', work: 'https://openvibe.work/jobs' };
 // A run of deals shows its first rows: the ones with a picture go first (plan §AB.43), the rest keep their order.
 const withPicturesFirst = (cards) => [...cards.filter((c) => c.media && c.media.thumb), ...cards.filter((c) => !(c.media && c.media.thumb))];
 // An hourly deal run shows a product title once, even when a shop offers each size separately.
@@ -308,16 +316,26 @@ function foldCards(cards, now = Date.now()) {
             // One row stays itself (its own title) unless the API finds more of its hour; a run is one card per hour.
             const [one, many] = BULK_WORD[g.card.kind];
             const bulk = { kind: g.card.kind, site: g.site, hour: g.hour, one, many };
-            if (g.cards.length < 2) return { ...g.card, bulk };
+            const isCoupons = couponsRun(g.card.kind, g.site);
+            // Distinct merchant offers may have exactly the same code and title. The store's canonical
+            // service/type/source ID already identifies the offer; repeat deliveries are one offer.
+            const seen = new Set();
+            const cards = isCoupons ? g.cards.filter((c) => {
+                if (seen.has(c.id)) return false;
+                seen.add(c.id);
+                return true;
+            }) : g.cards;
+            if (cards.length < 2) return { ...g.card, bulk };
             return {
                 ...g.card,
+                ...(isCoupons ? { text: '' } : {}),
                 id: bulkId(g.card.kind, g.site, g.hour),
                 bulk,
                 ...(RUN_PAGE[g.site] ? { url: RUN_PAGE[g.site] } : {}),
-                title: `${g.cards.length} new ${many} this hour`,
+                title: `${cards.length} new ${many} this hour`,
                 media: null,   // each row shows its own picture
-                group: { count: g.cards.length, items: (g.card.kind === 'deal' ? distinctDealRows(g.cards) : g.cards).slice(0, 20).map(groupItem), ...withViews(g.cards) },
-                counts: { ...g.card.counts, people: g.cards.length },
+                group: { count: cards.length, items: (g.card.kind === 'deal' && !isCoupons ? distinctDealRows(cards) : cards).slice(0, 20).map(groupItem), ...withViews(cards) },
+                counts: { ...g.card.counts, people: cards.length },
             };
         }
         if (g.cards.length < 2) return g.card;
@@ -587,17 +605,18 @@ const ALIASES = {
 };
 
 /** Search words, kind words and dates ("new clips from today") over one card. */
-function searchMatches(card, query) {
+function searchMatches(card, query, { now = Date.now(), terms = true } = {}) {
     const q = clean(query, 80).toLowerCase();
     if (!q) return true;
     const kindWord = (q.match(/\b[a-z]+\b/g) || []).find((word) => ALIASES[word]);
     const kind = kindWord && ALIASES[kindWord];
     if (kind && card.kind !== kind && !(kind === 'stream' && card.kind === 'live')) return false;
     const day = String(card.at || '').slice(0, 10);
-    if (/\btoday\b/.test(q) && day !== new Date().toISOString().slice(0, 10)) return false;
-    if (/\byesterday\b/.test(q) && day !== new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)) return false;
+    if (/\btoday\b/.test(q) && day !== new Date(now).toISOString().slice(0, 10)) return false;
+    if (/\byesterday\b/.test(q) && day !== new Date(now - 86_400_000).toISOString().slice(0, 10)) return false;
     const date = /\b\d{4}-\d{2}-\d{2}\b/.exec(q);
     if (date && day !== date[0]) return false;
+    if (!terms) return true;
     const words = q.replace(/\b(clips?|videos?|recordings?|photos?|pics?|pictures?|posts?|pastes?|streams?|live|games?|updates?|jobs?|deals?|wikis?|quests?|polls?|episodes?|spaces?|from|today|yesterday|new)\b/g, '')
         .replace(/\b\d{4}-\d{2}-\d{2}\b/g, '').trim();
     return !words || [card.title, card.text, card.site, card.site_name, card.kind, card.actor && card.actor.name]
@@ -630,4 +649,4 @@ function wallItem(card) {
     };
 }
 
-module.exports = { bulkId, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };
+module.exports = { bulkId, couponsRun, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };

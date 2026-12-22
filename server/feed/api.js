@@ -17,12 +17,13 @@
  */
 const express = require('express');
 const store = require('./store');
-const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchMatches, searchExamples, wallItem, bulkId, BULK_WORD, RUN_PAGE } = require('./card');
+const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
 const { createFeedSources } = require('./sources');
 const { createEffects } = require('./effects');
 const { createEventsPull } = require('./events');
 const session = require('../auth/session');
+const { couponOfferPage, couponRunUrl, couponOfferMatches } = require('./coupon-offers');
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const KINDS = ['post', 'pic', 'clip', 'video', 'live', 'stream', 'rundown', 'quest', 'member', 'chat', 'event', 'wiki', 'update', 'work', 'deal', 'news', 'report', 'poll', 'game', 'meme', 'paste', 'episode', 'space', 'avatar', 'banner', 'follow', 'site'];
@@ -133,6 +134,36 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     // A store's picture (Deals) on an address every site's img-src allows: Network's (server/feed/pictures.js).
     const pictures = createPictures({ privateKey, baseUrl: config.baseUrl || issuer || 'https://openvibe.network', now });
     let started = false;
+    const handleCouponOffers = couponOfferPage({ db });
+    async function finishCouponRun(card, { hour }, q) {
+        let count = card.group ? card.group.count : 1;
+        try { count = Math.max(count, await store.countCouponOffers(db, { hour, q })); } catch { /* the known count */ }
+        if (count < 2) return; // a real singleton keeps its own terms and link
+        if (!card.group) {
+            // The read met one offer of this hour (newer rows filled the rest of it, or a page ended there), but the hour
+            // holds more: the hour's own group, from its first page of matching offers, in this card's place in time.
+            let run = null;
+            try {
+                const { rows } = await store.listCouponOffers(db, { hour, q });
+                [run] = rows.length > 1 ? foldCards(rows.map((r) => cardOf(r, null)), now()) : [];
+            } catch { /* the one offer read */ }
+            const one = { ...card };
+            for (const key of Object.keys(card)) delete card[key];
+            if (run && run.group) {
+                delete run.bulk;
+                Object.assign(card, run, { at: one.at });
+            } else {
+                Object.assign(card, one, {
+                    id: bulkId('deal', 'coupons', hour), url: RUN_PAGE.coupons, text: '', media: null,
+                    group: { count, items: [{ id: one.id, url: one.url, title: one.title, media: one.media }] },
+                });
+            }
+        }
+        card.group.count = count;
+        card.counts = { ...card.counts, people: count };
+        card.title = `${count.toLocaleString('en-US')} new deals this hour`;
+        if (count > card.group.items.length) card.url = couponRunUrl({ hour, q });
+    }
 
     // An answer that can be the person's own (their follows, a follower-only item, their likes, their 401) is never kept
     // by a shared cache: a Bearer, the page's session cookie (viewerOf reads both) or any Following selector makes it
@@ -226,7 +257,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
                 if (h.liked === true) cards[i].liked = true;
             });
         } catch { /* a card without a count */ }
-        if (q) cards = cards.filter((c) => searchMatches(c, q));
+        if (q) cards = cards.filter((c) => couponOfferMatches(c, q, now()));
         const folded = new Map();   // a watched card → the recording that took it (foldWatched)
         cards = foldCards(foldEpisodes(foldRestarts(foldWatched(oneCardPerThing(cards), folded), folded), folded), now());
         // A page is a stretch of time, newest first (11-23, the owner: "Timestamps are still screwed up all over in the
@@ -275,6 +306,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         for (const card of [...lead, ...kept].filter((c) => c.bulk)) {
             const b = card.bulk;
             delete card.bulk;
+            if (couponsRun(b.kind, b.site)) { await finishCouponRun(card, b, q); continue; }
             let n = card.group ? card.group.count : 1;
             try { n = Math.max(n, await store.countBulk(db, b)); } catch { /* the page's own count */ }
             if (n < 2) continue;
@@ -415,8 +447,14 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
             const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
             const actors = await actorsFor(db, read.rows);
-            const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => searchMatches(c, q)), now()).map(({ bulk, ...c }) => c);
-            res.json({ items: spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want).map(pictures.card), next_cursor: null });
+            const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
+            const kept = spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want);
+            for (const card of kept) {
+                const bulk = card.bulk;
+                delete card.bulk;
+                if (bulk && couponsRun(bulk.kind, bulk.site)) await finishCouponRun(card, bulk, q);
+            }
+            res.json({ items: kept.map(pictures.card), next_cursor: null });
         } catch (err) { next(err); }
     };
     const router = express.Router();
@@ -460,7 +498,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     }
     function stop() { sources.stop(); events.stop(); }
 
-    return { router, page, handleFeed, handleWall, handleSearch, handleExamples, handleSites, start, stop, sources, events, viewerOf, pictures };
+    return { router, page, handleFeed, handleWall, handleSearch, handleExamples, handleSites, handleCouponOffers, start, stop, sources, events, viewerOf, pictures };
 }
 
 module.exports = { createFeedApi, viewerOf, actorsFor, encodeCursor, decodeCursor, scopeOf, KINDS };
