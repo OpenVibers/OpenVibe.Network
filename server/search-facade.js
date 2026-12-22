@@ -30,6 +30,9 @@ const FILE_SUFFIX = /\.[a-z][a-z0-9]{0,11}$/i;
 const PICS_TWIN_PATH = /^\/(?:exif|content-policy|ai-training|terms|privacy|dmca|updates)?$/;
 const NO_TWIN_PATH = /^\/(?:api|auth|oauth|internal|admin|metrics|release-metrics|realtime|ws|mcp|_openvibe|\.well-known|shared|assets|static)(?:\/|$|\.)/i;
 const SIGN_IN_PATH = /^\/(?:login|log-in|signin|sign-in|signup|sign-up|register)(?:\/|$)/i;
+// Steps that read one independent index: Video/Places fan out to several `index` rows, and the web ladder reads each
+// open-index owner as its own `open_index` row. Any one failing leaves its scope incomplete, whatever else answered.
+const INDEX_STEPS = new Set(['index', 'open_index']);
 const PRIVATE_PATH = /^\/(?:account|accounts|settings|preferences|my|me|dashboard|profile\/edit|notifications?|messages?|inbox|dms?|saved|bookmarks|library|history|billing|wallet|subscriptions?|checkout|console|manage|studio|moderation|reports?|sessions?|tokens?|keys?|integrations?|private|drafts?|signout|logout)(?:\/|$)/i;
 
 const charLength = (value) => Array.from(String(value == null ? '' : value)).length;
@@ -84,9 +87,10 @@ function incompleteAnswer(answer) {
     return explain.some((row) => row
         // Search #501's bounded web fallback can have hits but still lack full site coverage.
         && (/site-filtered results are incomplete/i.test(String(row.skipped || ''))
-            // An index scope can fan out: e.g. Video/Places returns one successful row and
-            // one failure if only one of its indexes could be read. A healthy sibling is not coverage.
-            || (row.ok === false && !row.skipped && (row.step === 'index' || !answered.has(row.scope)))));
+            // An index scope can fan out: e.g. Video/Places returns one successful row and one failure if only
+            // one of its indexes could be read, and Web reads each open-index owner separately. A healthy sibling
+            // (another index or a later ladder step) is not coverage. A skipped step is not a failure.
+            || (row.ok === false && !row.skipped && (INDEX_STEPS.has(row.step) || !answered.has(row.scope)))));
 }
 
 function emptyAnswerState(answer, incomplete) {

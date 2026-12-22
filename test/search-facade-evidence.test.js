@@ -192,6 +192,79 @@ check('a failed Video or Places index stays partial even when another index matc
     assert.match(fallback.body, /No public passages matched/);
 });
 
+check('a failed Web open_index stays partial beside healthy siblings; skipped steps are not failures', async (get) => {
+    // Search's web ladder reads each open-index owner separately and reports step open_index (never index).
+    const date = 'Wed, 21 Oct 2099 07:28:00 GMT';
+    const failedIndex = { scope: 'web', step: 'open_index', ok: false, count: 0, ms: 2 };
+    const skippedPaid = [
+        { scope: 'web', step: 'exchange', ok: false, count: 0, skipped: 'paid providers need a signed-in person' },
+        { scope: 'web', step: 'deepseek', ok: false, count: 0, skipped: 'paid providers need a signed-in person' },
+    ];
+    const reply = (c, { network, web, hits }, retry) => {
+        const asked = c.scope.split(',');
+        const explain = [...(asked.includes('network') ? network : []), ...(asked.includes('web') ? web : [])];
+        const results = hits.filter((r) => asked.includes(r.scope));
+        return Response.json({ results, next_cursor: null, route: { explain } },
+            { headers: retry == null ? {} : { 'Retry-After': retry } });
+    };
+    const network = (count) => [{ scope: 'network', step: 'index', ok: true, count }];
+    const siblings = {
+        'healthy owner': (count) => ({ scope: 'web', step: 'open_index', ok: true, count }),
+        'healthy ladder': (count) => ({ scope: 'web', step: 'wikipedia', ok: true, count }),
+    };
+    for (const scopes of ['', '&scopes=web']) for (const site of ['', '&site=openvibe.blog']) {
+        const url = '/.well-known/search?q=ordinary' + scopes + site;
+        const label = (url.match(/scopes=\w+/) || ['default'])[0] + (site ? ' site' : '');
+        for (const [siblingName, sibling] of Object.entries(siblings)) {
+            for (const where of ['none', 'web', 'network']) {
+                if (where === 'network' && scopes) continue;
+                const hits = where === 'none' ? [] : [{ ...item('kept'), scope: where }];
+                const webHits = where === 'web' ? 1 : 0;
+                for (const order of [[failedIndex, sibling(webHits)], [sibling(webHits), failedIndex]]) {
+                    for (const retry of [null, '0', date]) {
+                        const shape = { network: network(where === 'network' ? 1 : 0), web: [...order, ...skippedPaid], hits };
+                        answer = (c) => reply(c, shape, retry);
+                        const name = `${label} ${siblingName} hits:${where} retry:${retry}`;
+                        const r = await get(url);
+                        assert.equal(r.status, hits.length ? 200 : 503, name);
+                        assert.equal(r.headers['retry-after'], retry ?? '30', name);
+                        assert.match(r.body, /did not finish/, name);
+                        assert.match(r.body, /web: open_index unavailable/, name);
+                        assert.doesNotMatch(r.body, /No public passages matched/, name);
+                        if (hits.length) {
+                            assert.match(r.body, /Partial results/, name);
+                            assert.match(r.body, /\*\*kept\*\*/, name);
+                        }
+                    }
+                }
+            }
+            // The same siblings without the failed owner are a complete search; skipped paid steps change nothing.
+            for (const hit of [false, true]) {
+                const hits = hit ? [{ ...item('kept'), scope: 'web' }] : [];
+                answer = (c) => reply(c, { network: network(0), web: [sibling(hits.length), ...skippedPaid], hits }, null);
+                const complete = await get(url);
+                assert.equal(complete.status, 200, label + ' complete ' + siblingName);
+                assert.equal(complete.headers['retry-after'], undefined, label + ' complete ' + siblingName);
+                assert.doesNotMatch(complete.body, /did not finish|Partial results|unavailable/, label + ' complete ' + siblingName);
+                if (hit) assert.match(complete.body, /\*\*kept\*\*/);
+                else assert.match(complete.body, /No public passages matched/);
+            }
+        }
+        // Wholly unavailable: every index read failed and the rest of the ladder was skipped or failed.
+        for (const retry of [null, '17']) {
+            answer = (c) => reply(c, {
+                network: [{ scope: 'network', step: 'index', ok: false, count: 0 }],
+                web: [failedIndex, ...skippedPaid, { scope: 'web', step: 'wikipedia', ok: false, count: 0 }], hits: [],
+            }, retry);
+            const down = await get(url);
+            assert.equal(down.status, 503, label + ' wholly unavailable');
+            assert.equal(down.headers['retry-after'], retry ?? '30', label + ' wholly unavailable');
+            assert.match(down.body, /did not finish/);
+            assert.doesNotMatch(down.body, /No public passages matched/);
+        }
+    }
+});
+
 check('unindexed + sign-in is not an outage, and all-unindexed is not complete-empty', async (get) => {
     const explain = [{ scope: 'images', ok: false, skipped: 'not indexed yet' }, { scope: 'mine', ok: false, skipped: 'needs a signed-in person' }];
     answer = () => Response.json({ results: [], next_cursor: null, route: { explain } });
