@@ -645,6 +645,12 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
   refuses a banned account (`403 Account banned`) and a deleted or merged one (`401`), and a banned person is not on
   the board anyway. A ban that lands after the guard gets `403 levels.account_banned`, and an erasure or fold gets
   `404 levels.person_not_found`. No preference row comes back.
+- **Self export** (`network/experience.json`): the experience events and totals of the account and of every account
+  folded into it, directly or through another folded account. These are the same rows erasure deletes. A fold moves
+  no Levels row, so each row appears once, under the account that earned it (`user_id`). Idempotency keys stay out,
+  like every other key column. The account's own rows keep their own 5000-row limit, so a fold never costs the export
+  history it held before; the folded accounts' rows share one more 5000-row limit, and a cut in either is listed in the
+  README as usual. Totals and events are read in one snapshot, so an award landing meanwhile shows in both or neither.
 
 ## Multi-Account Switching
 
