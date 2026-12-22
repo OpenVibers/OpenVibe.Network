@@ -10,6 +10,7 @@ const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real table is migrations/0108_term_requests.sql).
 const rows = new Map();
+const days = new Map();   // term_request_days (migrations/0120_term_request_days.sql)
 const db = { prepare(sql) {
     const q = sql.trim();
     return {
@@ -28,6 +29,16 @@ const db = { prepare(sql) {
                 return { changes: 1 };
             }
             return { changes: 0 };
+        },
+        get: async (...a) => {
+            if (/^INSERT INTO term_request_days/.test(q)) {
+                const [who, day, max] = a;
+                const n = days.get(`${who}|${day}`) || 0;
+                if (n >= max) return undefined;
+                days.set(`${who}|${day}`, n + 1);
+                return { count: n + 1 };
+            }
+            return undefined;
         },
         all: async (...a) => {
             if (/status = 'done'/.test(q)) return [...rows.values()].filter((r) => r.status === 'done');
@@ -67,6 +78,17 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     const refused = await Promise.all(['@someone', 'jackool', 'see https://x.y/z', 'a b c d e f g', '<script>'].map((x) => terms.request(x)));
     assert.ok(refused.every((r) => r.ok === false), 'handles, bare lower-case words, links, long phrases and markup are refused');
     assert.strictEqual((await terms.request('OpenVibe Connect')).known, true, 'a known term is not requested');
+    // typed-names: a name is a JSON string; an array, a number or an object is refused, never made into text first.
+    for (const bad of [['Tailscale Serve'], ['Tailscale', 'Serve'], 12345, { name: 'Tailscale Serve' }, true]) {
+        assert.strictEqual(T.conceptName(bad), null, `${JSON.stringify(bad)} is not a concept name`);
+        assert.deepStrictEqual(await terms.request(bad), { ok: false, error: 'not a concept name' });
+    }
+    assert.deepStrictEqual(await terms.request('Tailscale Serve', ['https://openvibe.blog/x']), { ok: false, error: 'context_url must be a string' });
+    assert.ok(![...rows.keys()].some((k) => /serve|12345/.test(k)), 'nothing typed wrong was recorded');
+    assert.strictEqual((await terms.done(['Tailscale Funnel'], 'https://openvibe.wiki/glossary/tailscale-funnel')).ok, false, 'done takes a string name');
+    assert.strictEqual((await terms.done('Tailscale Funnel', ['https://openvibe.wiki/glossary/tailscale-funnel'])).ok, false, 'and a string url');
+    assert.strictEqual((await terms.done('Tailscale Funnel', 'https://openvibe.wiki/glossary/tailscale-funnel', { s: 1 })).ok, false, 'and a string summary');
+    assert.strictEqual(rows.get('tailscale funnel').status, 'open', 'none of them answered the request');
     assert.deepStrictEqual((await terms.open()).map((r) => r.name), ['Tailscale Funnel']);
     assert.strictEqual((await terms.done('Tailscale Funnel', 'https://example.com/x')).ok, false, 'only an OpenVibe page answers a request');
     assert.strictEqual((await terms.done('Tailscale Funnel', 'https://openvibe.wiki/glossary/tailscale-funnel', 'Publish a local service to the internet')).ok, true);
@@ -99,17 +121,28 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await post('/requests/done', { name: 'Cloudflare Tunnel', url: 'https://openvibe.wiki/x' }, 'Bearer ok')).status, 403, 'only staff answer');
         assert.deepStrictEqual((await fetch(`${base}/requests`).then((x) => x.json())).requests.map((x) => x.name), ['Cloudflare Tunnel']);
     } finally { server.close(); }
-    // The request limit (plan 330): a name is checked before it is counted, each caller has their own 30 a day, and the
-    // counters are bounded by forgetting the oldest caller, never by emptying everyone's count at once.
+    // The request limit (plan 330): a name is checked before it is counted, each caller has their own 30 a day. Here the
+    // process's own counters (what counts when the database fails, store: null): bounded by forgetting the oldest
+    // caller, never by emptying everyone's count at once.
     let clock = Date.parse('2026-12-22T10:00:00Z');
     const limited = express();
     limited.use((req, _res, next) => { const m = /^Bearer (usr_\w+)$/.exec(req.headers.authorization || ''); if (m) req.user = { subject_id: m[1], role: 'user' }; next(); });
-    limited.use('/api/v1/terms', T.router({ terms, requireAuth: (req, res, next) => (req.user ? next() : res.status(401).end()), limits: { maxActors: 3, now: () => clock } }));
+    limited.use('/api/v1/terms', T.router({ terms, requireAuth: (req, res, next) => (req.user ? next() : res.status(401).end()), limits: { store: null, maxActors: 3, now: () => clock } }));
     const server2 = http.createServer(limited).listen(0);
-    const ask = (who, name) => fetch(`http://127.0.0.1:${server2.address().port}/api/v1/terms/request`, { method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${who}` }, body: JSON.stringify({ name }) });
+    const askAt = (srv, who, name, more = {}) => fetch(`http://127.0.0.1:${srv.address().port}/api/v1/terms/request`, { method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${who}` }, body: JSON.stringify({ name, ...more }) });
+    const ask = (who, name, more) => askAt(server2, who, name, more);
     try {
         for (let i = 0; i < 35; i++) assert.strictEqual((await ask('usr_typo', '@someone')).status, 400, 'a name that is not a concept is refused');
+        // typed-names at the route: refused with 400 before the limit counts them.
+        for (const bad of [['OpenVibe Connect'], 12345, { a: 1 }]) {
+            for (let i = 0; i < 12; i++) {
+                const r = await ask('usr_typo', bad);
+                assert.strictEqual(r.status, 400, `a ${typeof bad} name is refused`);
+                assert.strictEqual((await r.json()).error, 'not a concept name');
+            }
+        }
+        for (let i = 0; i < 31; i++) assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect', { context_url: ['https://openvibe.blog/x'] })).status, 400, 'a context_url that is not a string is refused');
         assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200, 'refused names never spent the day');
         for (let i = 0; i < T.REQUESTS_PER_DAY - 1; i++) assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200);
         const over = await ask('usr_typo', 'OpenVibe Connect');
@@ -129,7 +162,41 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         clock += 24 * 3600_000;
         assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200, 'a new UTC day is a new 30');
     } finally { server2.close(); }
+
+    // count-retention: the day's counts are in the database (migrations/0120_term_request_days.sql), so a restart, a
+    // deploy or a second process keeps counting the same day; a new UTC day starts again and drops the old rows.
+    if (!globalThis.__ovNetworkTestDb) await import('./helpers/pg-preload.mjs');
+    const realDb = require('../server/db/database').getDb();
+    let clock2 = Date.parse('2026-12-23T08:00:00Z');
+    const boot = () => {
+        const t = T.createTerms({ db: realDb, sites, catalog, log: { warn() {} } });
+        const a = express();
+        a.use((req, _res, next) => { const m = /^Bearer (usr_\w+)$/.exec(req.headers.authorization || ''); if (m) req.user = { subject_id: m[1], role: 'user' }; next(); });
+        a.use('/api/v1/terms', T.router({ terms: t, requireAuth: (req, res, next) => (req.user ? next() : res.status(401).end()), limits: { now: () => clock2 } }));
+        return http.createServer(a).listen(0);
+    };
+    const first = boot();
+    try {
+        for (let i = 0; i < T.REQUESTS_PER_DAY; i++) assert.strictEqual((await askAt(first, 'usr_keep', 'OpenVibe Connect')).status, 200);
+    } finally { first.close(); }
+    const second = boot();   // the service restarted: a new process, new memory, the same database
+    try {
+        const over = await askAt(second, 'usr_keep', 'OpenVibe Connect');
+        assert.strictEqual(over.status, 429, 'a restart does not give a caller a new 30 the same day');
+        assert.strictEqual((await over.json()).error, 'rate_limited');
+        assert.strictEqual(Number(over.headers.get('retry-after')), 16 * 3600, 'until the next UTC midnight');
+        assert.strictEqual((await askAt(second, 'usr_fresh', 'OpenVibe Connect')).status, 200, 'other callers keep theirs');
+        const burst = await Promise.all(Array.from({ length: T.REQUESTS_PER_DAY + 5 }, () => askAt(second, 'usr_burst', 'OpenVibe Connect')));
+        assert.strictEqual(burst.filter((r) => r.status === 200).length, T.REQUESTS_PER_DAY, 'requests at once still take exactly 30');
+        const stored = await realDb.prepare('SELECT who, day, count FROM term_request_days ORDER BY count DESC').all();
+        assert.deepStrictEqual(stored.map((x) => [x.day, Number(x.count)]), [['2026-12-23', 30], ['2026-12-23', 30], ['2026-12-23', 1]]);
+        assert.ok(!JSON.stringify(stored).includes('usr_'), 'the table keeps a hash, never the account id');
+        clock2 += 24 * 3600_000;
+        assert.strictEqual((await askAt(second, 'usr_keep', 'OpenVibe Connect')).status, 200, 'a new UTC day is a new 30');
+        assert.deepStrictEqual((await realDb.prepare('SELECT DISTINCT day FROM term_request_days').all()).map((x) => x.day), ['2026-12-24'], 'and the old day is gone');
+    } finally { second.close(); }
     // Mounted on the network.
     assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8'), /app\.use\('\/api\/v1\/terms', require\('\.\/terms'\)\.router\(\{ terms, requireAuth \}\)\)/);
-    console.log('terms: sites, tools and curated features are terms; requests are concepts, counted, answered by an OpenVibe page; public read with an ETag; 30 requests a day for each caller, counted after the name is checked');
+    console.log('terms: sites, tools and curated features are terms; requests are concepts, counted, answered by an OpenVibe page; public read with an ETag; 30 requests a day for each caller, counted after the name is checked, kept in the database across restarts');
+    process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

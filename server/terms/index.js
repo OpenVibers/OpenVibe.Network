@@ -19,7 +19,8 @@
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
- * Never a person: a request that looks like a username or a person's name is refused.
+ * Never a person: a request that looks like a username or a person's name is refused. Every field is a JSON string (or
+ * absent where it is optional): a number, an array or an object is refused, never turned into text.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -78,12 +79,22 @@ function toolTerms(catalog) {
 
 /** A request must be a concept: two to five words or one word with a capital or digit, no @, no URL, not a known name. */
 function conceptName(raw) {
+    if (typeof raw !== 'string') return null;   // ['A B'], 12345 or { toString } would pass once made text
     const name = clip(raw, 80).replace(/\s+/g, ' ');
     if (name.length < 3 || /[@<>{}\\]|https?:|\.\w{2,}\//i.test(name)) return null;
     const words = name.split(' ');
     if (words.length > 5) return null;
     if (words.length === 1 && !/[A-Z0-9]/.test(name)) return null;
     return name;
+}
+
+const optionalText = (v) => v === undefined || v === null || typeof v === 'string';
+
+/** Why a request body is refused before anything is counted or recorded, or null when it may go on. */
+function requestProblem(rawName, contextUrl) {
+    if (!conceptName(rawName)) return 'not a concept name';
+    if (!optionalText(contextUrl)) return 'context_url must be a string';
+    return null;
 }
 
 function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(), log = console } = {}) {
@@ -133,8 +144,9 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     }
     async function refresh() { await loadAnswered(); cached = build(); return cached; }
     async function request(rawName, contextUrl) {
+        const problem = requestProblem(rawName, contextUrl);
+        if (problem) return { ok: false, error: problem };
         const name = conceptName(rawName);
-        if (!name) return { ok: false, error: 'not a concept name' };
         const k = key(name);
         if (get().terms.some((t) => key(t.label) === k || (t.aliases || []).some((a) => key(a) === k))) return { ok: true, known: true };
         await db.prepare(`INSERT INTO term_requests (name_key, name, context_url) VALUES (?, ?, ?)
@@ -145,32 +157,66 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         return db.prepare("SELECT name, count, first_at, last_at FROM term_requests WHERE status = 'open' ORDER BY count DESC, first_at ASC LIMIT ?").all(Math.min(500, limit));
     }
     async function done(rawName, url, summary) {
+        if (typeof rawName !== 'string' || !rawName.trim()) return { ok: false, error: 'name must be a string' };
+        if (!optionalText(summary)) return { ok: false, error: 'summary must be a string' };
         const k = key(rawName);
-        if (!https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
+        if (typeof url !== 'string' || !https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
         const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ?").run(url, clip(summary, 200) || null, k);
         await refresh();
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
-    return { get, refresh, request, open, done, CURATED };
+    return { get, refresh, request, open, done, CURATED, requestCounts: db ? requestCounts(db) : null };
 }
 
 /**
- * The request limit: 30 a day for each signed-in caller, counted by openvibe-sdk/limits (fixed UTC-day windows, one
- * counter per caller, at most `maxActors` counters with the least recently seen forgotten first). A name that is not a
- * concept is refused before it is counted, so a typo never spends the day, and a flood of new callers can only push out
- * the oldest counters one at a time: nothing empties every caller's count at once.
+ * The day's request counts in the database (migrations/0120_term_request_days.sql), as an openvibe-sdk/limits store:
+ * a restart, a deploy or a second process keeps counting the same day. One statement checks and counts, so two requests
+ * at once cannot both take the 30th. The caller is kept only as a SHA-256 of the limit's name and actor, and only for
+ * the current UTC day: the first count of a new day deletes the days before it.
+ */
+function requestCounts(db) {
+    let prunedBefore = null;
+    return {
+        async hit(name, actor, windows, t) {
+            if (windows.length !== 1 || windows[0][0] !== 'day') throw new Error('terms: the stored counts keep UTC days only');
+            const [, max, len] = windows[0];
+            const start = Math.floor(t / len) * len;
+            const day = new Date(start * 1000).toISOString().slice(0, 10);
+            if (prunedBefore !== day) {
+                await db.prepare('DELETE FROM term_request_days WHERE day < ?').run(day);
+                prunedBefore = day;
+            }
+            const who = crypto.createHash('sha256').update(`${name}|${actor}`).digest('hex');
+            const counted = await db.prepare(`INSERT INTO term_request_days (who, day, count) VALUES (?, ?, 1)
+                ON CONFLICT (who, day) DO UPDATE SET count = term_request_days.count + 1 WHERE term_request_days.count < ?
+                RETURNING count`).get(who, day, max);
+            return counted ? { limited: false } : { limited: true, window: 'day', max, retry: start + len - t };
+        },
+    };
+}
+
+/**
+ * The request limit: 30 a day for each signed-in caller, counted by openvibe-sdk/limits in fixed UTC-day windows. The
+ * counts are kept in the database (requestCounts above, from terms.requestCounts), so they survive a restart; only if
+ * the database fails is a request counted in this process instead (at most `maxActors` counters, the least recently
+ * seen forgotten first). A body that is not a concept name (a string) is refused before it is counted, so a typo never
+ * spends the day.
  */
 const REQUESTS_PER_DAY = 30;
-function requestLimiter({ maxActors = 50_000, now } = {}) {
+function requestLimiter({ maxActors = 50_000, now, store = null, log } = {}) {
     const { createActorLimiter, defaultActor } = require('openvibe-sdk/limits');
-    return createActorLimiter({ limits: { day: REQUESTS_PER_DAY }, maxActors, standing: false, actor: defaultActor, ...(now ? { now } : {}) })('terms.request');
+    return createActorLimiter({ limits: { day: REQUESTS_PER_DAY }, maxActors, standing: false, actor: defaultActor, store,
+        ...(now ? { now } : {}), ...(log ? { log } : {}) })('terms.request');
 }
 
 function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), limits = {} }) {
     const r = express.Router();
     const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', Vary: 'Origin' });
-    const perDay = requestLimiter(limits);
-    const conceptFirst = (req, res, next) => (conceptName(req.body && req.body.name) ? next() : res.status(400).json({ ok: false, error: 'not a concept name' }));
+    const perDay = requestLimiter({ store: terms.requestCounts || null, ...limits });
+    const conceptFirst = (req, res, next) => {
+        const problem = requestProblem(req.body && req.body.name, req.body && req.body.context_url);
+        return problem ? res.status(400).json({ ok: false, error: problem }) : next();
+    };
     r.get('/', (req, res) => {
         const g = terms.get();
         cors(res).set({ ETag: `"${g.version}"`, 'Cache-Control': 'public, max-age=300' });
@@ -202,4 +248,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, requestLimiter, REQUESTS_PER_DAY, CURATED, conceptName, siteTerms, toolTerms };
+module.exports = { createTerms, router, requestLimiter, requestCounts, REQUESTS_PER_DAY, CURATED, conceptName, siteTerms, toolTerms };
