@@ -14,6 +14,8 @@ const assert = require('assert');
 const { getDb } = require('../server/db/database');
 const store = require('../server/feed/store');
 const { createSiteFeeds, SWEEP_BUDGET } = require('../server/feed/site-feeds');
+const { createFeedSources } = require('../server/feed/sources');
+const { cardOf, foldCards } = require('../server/feed/card');
 
 const FEED = '/api/v1/feed/public';
 const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed_items WHERE source_service = ? ORDER BY source_id').all(service)).map((x) => x.source_id);
@@ -121,6 +123,41 @@ const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed
     await pass();
     assert.deepStrictEqual(await ids(db, 'coupons'), ['c5', 'c9', 'collected', 'week'], 'an empty list without the flag keeps what it had');
 
+    // partial-duplicate-304 (review of #1600): a list that names one item twice, or says it is partial or goes on, has
+    // not shown that it covers everything inside its time, whether or not it says `complete`. Through two reads (the
+    // two-read rule's second look) and the 304 that follows, every still-public row inside the list's time stays.
+    const MEME = 'https://openvibe.meme';
+    const mf = createSiteFeeds({ db, fetchImpl, now: () => t, log: null, sites: [{ id: 'meme', name: 'Meme', url: MEME }], drill: false });
+    const meme = (id, hour) => ({ id, type: 'meme', kind: 'meme', title: `Meme ${id}`, url: `${MEME}/m/${id}`, at: `2026-12-21T${hour}:00:00Z` });
+    const [m4, m3, m2, m1] = [meme('m4', '11'), meme('m3', '10'), meme('m2', '09'), meme('m1', '08')];
+    lists[MEME] = () => ({ site: 'meme', items: [m4, m3, m2, m1], complete: true, total: 4 });
+    await mf.run();
+    assert.deepStrictEqual(await ids(db, 'meme'), ['m1', 'm2', 'm3', 'm4'], 'partial-duplicate-304: the whole list is stored');
+    const uncovered = [
+        ['names one item twice and says complete (3 of 3 served, 2 distinct)', { items: [m4, m4, m1], complete: true, total: 3 }],
+        ['names one item twice', { items: [m4, m1, m1] }],
+        ['says it is partial', { items: [m4, m1], partial: true }],
+        ['is truncated', { items: [m4, m1], truncated: true }],
+        ['says complete: false', { items: [m4, m1], complete: false }],
+        ['has more', { items: [m4, m1], has_more: true }],
+        ['has a next page', { items: [m4, m1], next: '/api/v1/feed/public?cursor=2' }],
+        ['has a next cursor', { items: [m4, m1], next_cursor: 'c2' }],
+    ];
+    for (const [i, [why, body]] of uncovered.entries()) {
+        tags[MEME] = `"meme-${i}"`;
+        lists[MEME] = () => ({ site: 'meme', ...body });
+        for (let read = 0; read < 2; read++) { t += 5 * 60 * 1000; await mf.run(); }
+        t += 5 * 60 * 1000;
+        assert.strictEqual((await mf.run()).changed, 0, `partial-duplicate-304: a list that ${why} is answered 304 next`);
+        assert.deepStrictEqual(await ids(db, 'meme'), ['m1', 'm2', 'm3', 'm4'], `partial-duplicate-304: a list that ${why}, read twice and then 304, keeps every still-public row`);
+    }
+    delete tags[MEME];
+    // The control: the same items, distinct and proven whole, still remove what the list no longer names.
+    lists[MEME] = () => ({ site: 'meme', items: [m4, m1], complete: true, total: 2 });
+    t += 5 * 60 * 1000;
+    await mf.run();
+    assert.deepStrictEqual(await ids(db, 'meme'), ['m1', 'm4'], 'partial-duplicate-304: a distinct, proven whole list still removes the rest');
+
     // URL twins: an item re-keyed by its site updates the row already at its address; that row is the item.
     const story = (id, hour, url) => ({ id, type: 'story', kind: 'news', title: `Story ${id}`, url, at: `2026-12-21T${hour}:00:00Z` });
     const U = 'https://openvibe.news/s/kettles';
@@ -179,6 +216,60 @@ const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed
     assert.deepStrictEqual(await priceOf('x1'), [17, 'USD', 23], 'a later unpriced read keeps $17/$23');
     await store.upsertItem(db, { ...row, price_amount: 0, price_currency: 'USD', was_price: 0 });
     assert.deepStrictEqual(await priceOf('x1'), [0, 'USD', 0], 'a stated 0 replaces it');
+
+    // currency (review of #1600): an amount that is no number (blank, false, [], {}) is unknown, never $0; a price is its
+    // amount and currency together; a new currency without a price before has none (the old one was in another currency).
+    lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d3', '11', { price: { amount: 17, currency: 'USD' }, was: 23 })] });
+    await pass();
+    assert.deepStrictEqual(await priceOf('d3'), [17, 'USD', 23], 'currency: the stored price');
+    const unknownAmounts = [['a blank', '  '], ['false', false], ['true', true], ['[]', []], ['[5]', [5]], ['{}', {}], ['null', null]];
+    for (const [why, amount] of unknownAmounts) {
+        lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d3', '11', { price: { amount, currency: 'USD' }, was: 0 })] });
+        await pass();
+        assert.deepStrictEqual(await priceOf('d3'), [17, 'USD', 23], `currency: an amount of ${why} is unknown and keeps $17/$23, never $0`);
+    }
+    for (const [why, price] of [['an amount without its currency', { amount: 30 }], ['a currency without its amount', { currency: 'EUR' }], ['a currency that is an array', { amount: 30, currency: ['EUR'] }]]) {
+        lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d3', '11', { price, was: 40 })] });
+        await pass();
+        assert.deepStrictEqual(await priceOf('d3'), [17, 'USD', 23], `currency: ${why} is half a price and changes nothing`);
+    }
+    lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d3', '11', { price: { amount: 15, currency: 'EUR' } })] });
+    await pass();
+    assert.deepStrictEqual(await priceOf('d3'), [15, 'EUR', null], 'currency: a new currency without a price before has none (not $23 compared across currencies)');
+    lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d3', '11', { price: { amount: 15, currency: 'GBP' }, was: 20 })] });
+    await pass();
+    assert.deepStrictEqual(await priceOf('d3'), [15, 'GBP', 20], 'currency: a new currency with its price before');
+    lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d3', '11', { price: { amount: 14, currency: 'gbp' } })] });
+    await pass();
+    assert.deepStrictEqual(await priceOf('d3'), [14, 'GBP', 20], 'currency: the same currency keeps its price before');
+    // The store, for every producer: half a price or a non-number is nothing, on a new row and on an edit.
+    await store.upsertItem(db, { ...row, source_id: 'x2', url: 'https://openvibe.deals/o/x2', price_amount: false, price_currency: 'USD', was_price: [] });
+    assert.deepStrictEqual(await priceOf('x2'), [null, null, null], 'currency: a false amount stores no price, not $0');
+    await store.upsertItem(db, { ...row, source_id: 'x3', url: 'https://openvibe.deals/o/x3', price_amount: 5, price_currency: null, was_price: 9 });
+    assert.deepStrictEqual(await priceOf('x3'), [null, null, null], 'currency: an amount without a currency stores no price');
+    await store.upsertItem(db, { ...row, price_amount: ' ', price_currency: 'EUR', was_price: 4 });
+    assert.deepStrictEqual(await priceOf('x1'), [0, 'USD', 0], 'currency: a blank amount with a new currency changes nothing');
+    await store.upsertItem(db, { ...row, price_amount: null, price_currency: 'EUR', was_price: null });
+    assert.deepStrictEqual(await priceOf('x1'), [0, 'USD', 0], 'currency: a currency alone never relabels the stored amount');
+    await store.upsertItem(db, { ...row, price_amount: 12, price_currency: 'EUR' });
+    assert.deepStrictEqual(await priceOf('x1'), [12, 'EUR', null], 'currency: a new currency drops the old price before');
+    // The Deals collector reads the same way: an offer whose amount is null, blank or false is no $0 deal.
+    const dealsSrc = createFeedSources({ db, now: () => t, log: { warn() {} }, config: { networkUrl: 'https://openvibe.network', feed: { dealsUrl: 'https://deals.test' } },
+        fetchImpl: async (u) => ({ ok: true, status: 200, async json() {
+            return String(u).includes('/api/v1/offers') ? { offers: [null, '', false].map((amount, i) => ({ id: `dq_${i}`, title: `Offer ${i}`, url: `https://openvibe.deals/d/q${i}`,
+                created_at: '2026-12-21T09:00:00Z', feed: { price: { amount, currency: 'USD' }, was: null } })) } : {};
+        } }) });
+    await dealsSrc.dealOffers();
+    for (const i of [0, 1, 2]) assert.deepStrictEqual(await priceOf(`dq_${i}`), [null, null, null], `currency: the Deals collector stores no $0 for offer ${i}`);
+    // And a card never says an unknown price before is 0.
+    const cardRow = async (id) => await db.prepare(`SELECT ${store.COLUMNS} FROM feed_items WHERE source_service = 'deals' AND source_id = ?`).get(id);
+    await store.upsertItem(db, { ...row, source_id: 'x4', title: 'Another offer', url: 'https://openvibe.deals/o/x4', price_amount: 9, price_currency: 'USD', was_price: 11 });
+    const folded = foldCards([await cardRow('x4'), await cardRow('x1'), await cardRow('dq_0')].map((r) => cardOf(r)), t);
+    const group = folded.find((c) => c.group);
+    assert.ok(group, 'currency: the deals fold into one run');
+    const facts = Object.fromEntries(group.group.items.map((i) => [i.id.split(':').pop(), [i.price || null, i.was === undefined ? null : i.was]]));
+    assert.deepStrictEqual(facts, { x4: [{ amount: 9, currency: 'USD' }, 11], x1: [{ amount: 12, currency: 'EUR' }, null], dq_0: [null, null] },
+        'currency: a card shows a price before only beside its price, and an unknown one as nothing, never 0');
 
     // ── 2. the slow sweep ──────────────────────────────────────────────────────────────────────────────────────────
     // Tours is read over a loopback transport (as Work's OV_WORK_URL can be); its canonical origin is the public one.

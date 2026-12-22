@@ -26,14 +26,24 @@ const iso = (v) => {
 };
 const ms = (v) => { const t = Date.parse(String(v == null ? '' : v)); return Number.isFinite(t) ? t : NaN; };
 /**
- * The price of an offer, as the feed states it: a number and an ISO code, or nothing. Nothing stated (null, undefined,
- * '', a blank) is nothing, never 0 (Number(null) is 0: an edit that left the price out used to store $0, 12-21); a
- * stated 0 is a genuine free offer and is kept as 0.
+ * The price of an offer, as the feed states it: a number and an ISO code together, or nothing. Only a number, or a
+ * string that is a plain decimal ('8', '8.00'), states an amount: nothing (null, undefined), a blank, a boolean, an
+ * array or an object is unknown, never 0 (Number(null), Number(false), Number(' ') and Number([]) are all 0: an edit
+ * that left the price out used to store $0, 12-21). A stated 0 is a genuine free offer and is kept as 0. An amount
+ * without its currency, or a currency without its amount, is half a price and states nothing (review of #1600).
  */
-const stated = (v) => v != null && !(typeof v === 'string' && !v.trim()) && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 0;
-const priceAmount = (v) => (stated(v) ? Number(v) : null);
-const priceCurrency = (v) => (/^[A-Za-z]{3}$/.test(String(v || '')) ? String(v).toUpperCase() : null);
-const wasPrice = (v) => (stated(v) ? Number(v) : null);
+const DECIMAL = /^\s*\d+(?:\.\d+)?\s*$/;
+function statedAmount(v) {
+    const n = typeof v === 'number' ? v : (typeof v === 'string' && DECIMAL.test(v) ? Number(v) : NaN);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+}
+const statedCurrency = (v) => (typeof v === 'string' && /^\s*[A-Za-z]{3}\s*$/.test(v) ? v.trim().toUpperCase() : null);
+/** → { amount, currency } or null: both halves stated, or no price at all. */
+function statedPrice(amount, currency) {
+    const a = statedAmount(amount);
+    const c = statedCurrency(currency);
+    return a != null && c ? { amount: a, currency: c } : null;
+}
 
 const countsJson = (v) => {
     if (!v || typeof v !== 'object') return '{}';
@@ -94,11 +104,14 @@ async function upsertItem(db, it) {
             Number.isFinite(Number(it.media_ratio)) && Number(it.media_ratio) > 0 ? Number(it.media_ratio) : null,
             Number.isFinite(Number(it.media_length)) && Number(it.media_length) >= 0 ? Math.round(Number(it.media_length)) : null,
             countsJson(it.counts), it.live_now === true, it.trend && typeof it.trend === 'object' ? JSON.stringify(it.trend) : null, it.label || null, iso(it.starts_at), at,
-            // What a deal costs (feed.item@1 1.1.0): the price now, the price before, and the shop.
-            // A fact the source stops stating is kept, never erased by a later read.
-            priceAmount(it.price_amount), priceCurrency(it.price_currency), wasPrice(it.was_price),
-            it.store_name ? String(it.store_name).slice(0, 60) : null,
         ];
+        // What a deal costs (feed.item@1 1.1.0): the price now, the price before, and the shop. A price is its amount and
+        // currency together; the price before is only meaningful beside a price, in that price's currency. A fact the
+        // source stops stating is kept, never erased by a later read; a new currency drops a price before that was in
+        // the old one and is not stated again (unknown, not compared across currencies).
+        const price = statedPrice(it.price_amount, it.price_currency);
+        const was = price ? statedAmount(it.was_price) : null;
+        const storeName = it.store_name ? String(it.store_name).slice(0, 60) : null;
         // One row per page (12-11, the owner: "no need for this duplicate"): a blog post came twice, from its publish event
         // (keyed by the post's id) and from the public-content read (keyed by its address). A post, story or page whose
         // address is already a row of the same source and type updates that row, keeping the better title and words.
@@ -119,18 +132,22 @@ async function upsertItem(db, it) {
             await db.prepare(`UPDATE feed_items SET kind = ?, title = ?, text = ?, url = ?, site = ?, site_name = ?,
                     actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?), origin = ?, visibility = ?,
                     picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = COALESCE(?, starts_at),
-                    price_amount = COALESCE(?, price_amount), price_currency = COALESCE(?, price_currency),
-                    was_price = COALESCE(?, was_price), store_name = COALESCE(?, store_name),
+                    price_amount = CASE WHEN ? THEN ? ELSE price_amount END, price_currency = CASE WHEN ? THEN ? ELSE price_currency END,
+                    was_price = CASE WHEN ? THEN ? WHEN ? AND price_currency IS DISTINCT FROM ? THEN NULL ELSE was_price END,
+                    store_name = COALESCE(?, store_name),
                     occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, ${VIA_KEPT}, updated_at = now()
                 WHERE source_service = ? AND source_type = ? AND source_id = ?`)
-                .run(...values.slice(0, 19), ...values.slice(20), moving ? true : false, at, via, ...key);
+                .run(...values.slice(0, 19),
+                    !!price, price ? price.amount : null, !!price, price ? price.currency : null,
+                    was != null, was, !!price, price ? price.currency : null,
+                    storeName, moving ? true : false, at, via, ...key);
             return { item: await find.get(...key), created: false };
         }
         await db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name,
                 actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
                 price_amount, price_currency, was_price, store_name, via)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .run(...key, ...values, via);
+            .run(...key, ...values, price ? price.amount : null, price ? price.currency : null, was, storeName, via);
         return { item: await find.get(...key), created: true };
     });
 }
@@ -483,4 +500,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeOwned, removeMissing, confirmMissing, clearMisses, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeOwned, removeMissing, confirmMissing, statedAmount, statedPrice, clearMisses, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };

@@ -559,15 +559,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
      *  and the card's own picture). A half-stated price is no price at all. */
     function dealFacts(o) {
         const feed = (o && o.feed) || {};
-        const price = (feed.price && typeof feed.price === 'object') ? feed.price : {};
-        const amount = Number(price.amount);
-        const currency = String(price.currency || '').trim().toUpperCase();
-        const stated = Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency);
-        const was = Number(feed.was);
+        const p = (feed.price && typeof feed.price === 'object' && !Array.isArray(feed.price)) ? feed.price : {};
+        // Both halves or no price; an amount of null, '', false or [] is unknown, never $0 (store.statedPrice), and the
+        // price before is only read beside a price.
+        const price = store.statedPrice(p.amount, p.currency);
         return {
-            price_amount: stated ? amount : null,
-            price_currency: stated ? currency : null,
-            was_price: Number.isFinite(was) && was >= 0 ? was : null,
+            price_amount: price ? price.amount : null,
+            price_currency: price ? price.currency : null,
+            was_price: price ? store.statedAmount(feed.was) : null,
             store_name: clean(feed.store, 60) || null,
             picture_url: https(feed.media && feed.media.thumb),
         };

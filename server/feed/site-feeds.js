@@ -26,12 +26,13 @@
  *                 (store.confirmMissing), written in the read's transaction; while one waits, the ETag is not kept,
  *                 so the second read is a whole new answer, never a 304 of the first. A row named in `items` or
  *                 `restored` loses its receipt. A read with `withdrawn`, one marked partial (`partial: true`,
- *                 `complete: false`, `truncated: true`, a `sources` part not 'ok') or one dating an item impossibly
- *                 (unparsable, not ISO, a day its month lacks, before 2000, over a year ahead) removes nothing by
- *                 silence and clears every receipt.
+ *                 `complete: false`, `truncated: true`, a `sources` part not 'ok'), one that says it goes on (next,
+ *                 cursor, more, has_more), one naming an item twice, or one dating an item impossibly (unparsable,
+ *                 not ISO, a day its month lacks, before 2000, over a year ahead) removes nothing by silence and
+ *                 clears every receipt.
  *     complete    `complete: true` with `total` (12-21): the list is everything the site has public. Believed only when
- *                 it is validated as the whole list: `total` is a whole number equal to the items served, fewer than
- *                 the limit asked, no continuation (next, cursor, more, has_more, partial, truncated), no `restored`
+ *                 it is validated as the whole list: `total` is a whole number equal to the distinct items served
+ *                 (no item named twice), fewer than the limit asked, nothing marked partial, no continuation (next, cursor, more, has_more, partial, truncated), no `restored`
  *                 (nothing lies outside a whole list), and every item one this reader takes. A list the site cut
  *                 (49 of 50 after dropping a bad row), continued, partial or unknown removes nothing beyond the rules
  *                 above. A believed list removes every row this reader alone stored for the site (feed_items.via
@@ -154,12 +155,12 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             const label = /^Starts (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC\b/.exec(String(it.text || ''));
             if (label) startsMs = Date.parse(`${label[1]}T${label[2]}:00Z`);
         }
-        // What an offer costs, as feed.item@1 states it (price { amount, currency }, was, store); a half-stated price is none.
-        const price = it.price && typeof it.price === 'object' ? it.price : {};
-        const amount = price.amount == null || price.amount === '' ? NaN : Number(price.amount);
-        const currency = String(price.currency || '').trim().toUpperCase();
-        const priced = Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency);
-        const was = it.was == null || it.was === '' ? NaN : Number(it.was);
+        // What an offer costs, as feed.item@1 states it (price { amount, currency }, was, store): both halves or none, and
+        // an amount that is not a number (blank, false, [], {}) is unknown, never 0 (store.statedPrice). The price before
+        // is only read beside a price.
+        const p = it.price && typeof it.price === 'object' && !Array.isArray(it.price) ? it.price : {};
+        const priced = store.statedPrice(p.amount, p.currency);
+        const was = priced ? store.statedAmount(it.was) : null;
         return {
             source_service: site.id, source_type: String(it.type), source_id: String(it.id),
             kind: KINDS.has(it.kind) ? it.kind : 'update', title: String(it.title).slice(0, 300), text: it.text ? String(it.text).slice(0, 300) : null,
@@ -169,8 +170,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             origin: actor.subject || actor.name ? 'user' : 'system', visibility: 'public',
             picture_url: https(it.picture), counts: it.counts && typeof it.counts === 'object' ? it.counts : {},
             starts_at: Number.isFinite(startsMs) ? new Date(startsMs).toISOString() : null,
-            price_amount: priced ? amount : null, price_currency: priced ? currency : null,
-            was_price: priced && Number.isFinite(was) && was >= 0 ? was : null,
+            price_amount: priced ? priced.amount : null, price_currency: priced ? priced.currency : null, was_price: was,
             store_name: typeof it.store === 'string' && it.store.trim() ? it.store.trim().slice(0, 60) : null,
             occurred_at: new Date(at).toISOString(), via: VIA,
         };
@@ -226,14 +226,18 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         // `complete`: the list is all the site has public, only when the response proves it is the whole list (see
         // the header): a stated total equal to what was served, under the limit, nothing continued or restored, and
         // every item one this reader takes. Anything less (a cut, a next page, an outage's partial answer) is unknown.
+        // Coverage is counted in distinct items: a list that names one item twice (a producer's join or paging bug) has
+        // served fewer things than it says, so neither it nor its time window is evidence that anything else is gone.
         const restoredList = Array.isArray(d.restored) ? d.restored : [];
         const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
         const keyOf = (it) => `${String(it.type)}:${String(it.id)}`;
         const listedItems = d.items.filter(named);
         const sighted = [...listedItems, ...restoredList.filter(named)];
+        const duplicated = new Set(listedItems.map(keyOf)).size !== listedItems.length;
         const continued = CONTINUED.some((k) => d[k] !== undefined && d[k] !== null && d[k] !== false);
+        const unsure = duplicated || continued || markedPartial(d);
         const complete = d.complete === true && Number.isSafeInteger(d.total) && d.total === d.items.length && d.items.length < LIMIT
-            && !continued && restoredList.length === 0
+            && !unsure && restoredList.length === 0
             && d.items.every((it) => feedRow(site, bases, siteName, it) !== null);
         // What the response names, as stored: the row each item actually became (a URL twin is the older row it updated).
         const stored = new Set();
@@ -301,9 +305,10 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // still-public history. Silence is only believed twice: a first miss leaves a receipt, the next one removes.
             // Every row the read names, in `items` or `restored`, is a sighting and loses its receipt, and so is the row
             // an item updated (a URL twin under another id). A read that owns its removals (`withdrawn`), says it is
-            // partial, or dates an item impossibly infers nothing and breaks every chain of misses: only two whole, believable reads in a row remove a row (SRC-01). A validated whole list
+            // partial or continued, names one item twice, or dates an item impossibly infers nothing and breaks every
+            // chain of misses: only two whole, believable reads in a row remove a row (SRC-01). A validated whole list
             // does not need the window: it removes by ownership below, so another collector's row inside it stays.
-            const believable = !explicit && !complete && !markedPartial(d) && listedItems.every((it) => plausibleAt(it.at, now()));
+            const believable = !explicit && !complete && !unsure && listedItems.every((it) => plausibleAt(it.at, now()));
             if (!believable) {
                 await store.clearMisses(db, site.id);
             } else {
