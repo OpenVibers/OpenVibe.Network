@@ -75,7 +75,13 @@ async function file(db, reporter, targetSubject, reason, detail) {
         const row = await db.prepare(`INSERT INTO user_reports (reporter_subject, target_subject, reason, detail)
             VALUES (?, ?, ?, ?) ON CONFLICT (reporter_subject, target_subject) WHERE status = 'open' DO NOTHING RETURNING *`)
             .get(reporter, targetSubject, reason, detail);
-        if (row) return { report: view(row), created: true };
+        if (row) {
+            // The anonymous intake count the public transparency counts read (plan 110): month and reason only,
+            // kept when an account is erased, so a finished month's published counts never move afterwards.
+            await db.prepare(`INSERT INTO user_report_intake (month, reason, n) VALUES (substr(?, 1, 7), ?, 1)
+                ON CONFLICT (month, reason) DO UPDATE SET n = user_report_intake.n + 1`).run(row.created_at, row.reason);
+            return { report: view(row), created: true };
+        }
         const raced = await open();
         return { report: view(raced), created: false };
     });
