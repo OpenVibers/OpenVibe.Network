@@ -164,6 +164,21 @@ const { getDb } = require('../server/db/database');
 
         assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/robotstreamer', { headers: await as(31) })).status, 200);
         assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN } })).status, 403, 'revoked grant is 403');
+        assert.deepStrictEqual((await call('GET', '/api/v1/connections/grants', { headers: await as(31) })).body.grants, [], 'default list hides revoked grants');
+        const revokedGrants = await call('GET', '/api/v1/connections/grants?include=revoked', { headers: await as(31) });
+        assert.strictEqual(revokedGrants.status, 200);
+        assert.strictEqual(revokedGrants.body.grants.length, 1);
+        assert.strictEqual(revokedGrants.body.grants[0].site, 'live');
+        assert.strictEqual(revokedGrants.body.grants[0].revoked, true);
+        assert.strictEqual(revokedGrants.body.grants[0].next_step, 'allow_again');
+        assert.ok(revokedGrants.body.grants[0].revoked_at);
+        assert.strictEqual((await call('GET', '/api/v1/connections/grants?include=all', { headers: await as(31) })).status, 422);
+        const allowedAgain = await call('POST', '/api/v1/connections/grants', { headers: await as(31), body: { site: 'live', platform: 'robotstreamer' } });
+        assert.strictEqual(allowedAgain.status, 201);
+        assert.strictEqual(allowedAgain.body.grant.revoked, false);
+        assert.strictEqual(allowedAgain.body.grant.next_step, 'none');
+        assert.strictEqual(allowedAgain.body.grant.revoked_at, null);
+        assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/robotstreamer', { headers: await as(31) })).status, 200);
         assert.strictEqual((await call('DELETE', `/api/v1/connections/${conn1.id}`, { headers: await as(31) })).status, 200, 'the person deletes their own connection');
 
         // Soft cap 2 per platform and rate-limited adds (5/min here): the 3rd same-platform add is 409; the 6th add
