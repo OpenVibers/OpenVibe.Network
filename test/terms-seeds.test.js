@@ -213,6 +213,26 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         assert.deepStrictEqual(S.parseDocLinks(lines.join('\n'), sites[0]).map(t => t.label), visible, name);
     }
 
+    // Every CommonMark bullet and ordered marker lists a real page; five or more spaces (or tabs) after a marker make
+    // the rest of the line an indented code example, which is never a page.
+    const markerLlms = [
+        '+ [Plus bullet guide](https://openvibe.live/docs/plus-bullet.md): plus',
+        '1. [Numbered dot guide](https://openvibe.live/docs/numbered-dot.md): dot',
+        '2) [Numbered paren guide](https://openvibe.live/docs/numbered-paren.md): paren',
+        '- Section',
+        '  + [Nested plus guide](https://openvibe.live/docs/nested-plus.md)',
+        '  10. [Nested numbered guide](https://openvibe.live/docs/nested-numbered.md)',
+        '-     [Dash code example](https://openvibe.live/docs/code-dash.md)',
+        '+      [Plus code example](https://openvibe.live/docs/code-plus.md)',
+        '1.     [Numbered code example](https://openvibe.live/docs/code-numbered.md)',
+        '-\t\t[Tab code example](https://openvibe.live/docs/code-tab.md)',
+        '- Section two',
+        '  -     [Nested code example](https://openvibe.live/docs/code-nested.md)',
+        real,
+    ].join('\n');
+    assert.deepStrictEqual(S.parseDocLinks(markerLlms, sites[0]).map((t) => t.label), ['Plus bullet guide', 'Numbered dot guide',
+        'Numbered paren guide', 'Nested plus guide', 'Nested numbered guide', 'Production settings'], 'plus and numbered items are pages, indented code is not');
+
 
     // One guarded request per open site, bounded concurrency, failures keep the last good list, huge answers fail.
     const fetched = [];
@@ -299,6 +319,12 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
             if (recoverMode === 'same-line-aside-fragment') {
                 return new Response('<!-- provider maintenance --> <aside role="status">Scheduled maintenance</aside>');
             }
+            if (recoverMode === 'json-type') return new Response('{"status":"maintenance"}', { headers: { 'content-type': 'application/json' } });
+            if (recoverMode === 'problem-json-type') {
+                return new Response('{"title":"Service unavailable"}', { headers: { 'content-type': 'application/problem+json; charset=utf-8' } });
+            }
+            if (recoverMode === 'json-body') return new Response('{"status":"maintenance"}\n', { headers: { 'content-type': 'text/plain' } });
+            if (recoverMode === 'json-array-body') return new Response('[]');
             if (recoverMode === 'xhtml-type') return new Response('<p>Planned maintenance</p>', { headers: { 'content-type': 'application/xhtml+xml' } });
             if (recoverMode === 'table-fragment') return new Response('<!-- provider maintenance --> <table><tr><td>Back soon</td></tr></table>');
             if (recoverMode === 'form-fragment') return new Response('<!-- provider\nmaintenance -->\n<form><p>Back soon</p></form>');
@@ -322,7 +348,7 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     const stableVersion = recoverTerms.get().version;
     assert.ok(recoverTerms.get().terms.some((t) => t.id === validIds[0]), 'docs terms are in the registry');
     for (const mode of ['html-type', 'html-body', 'comment-fragment', 'same-line-comment-fragment', 'aside-fragment',
-        'same-line-aside-fragment', 'xhtml-type']) {
+        'same-line-aside-fragment', 'xhtml-type', 'json-type', 'problem-json-type', 'json-body', 'json-array-body']) {
         recoverMode = mode;
         assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.id), validIds, `${mode}: invalid HTML 200 keeps the last good listing`);
         await recoverTerms.refresh();
