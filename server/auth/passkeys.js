@@ -2,7 +2,6 @@
 const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const rateLimit = require('express-rate-limit');
 const webauthn = require('@simplewebauthn/server');
 const mfa = require('./mfa');
 const RP = 'openvibe.network';
@@ -37,7 +36,8 @@ async function authorize(db, req) {
 function router({ requireAuth, signToken, sanitizeUser }) {
     const r = express.Router();
     // The server-to-server related routes have their own per-client limit (one address for every product).
-    r.use(rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false, skip: req => String(req.path).startsWith('/related/') }));
+    // Ceremonies: 30 attempts a minute; reading your own keys counts apart (./security-limits.js).
+    r.use(...require('./security-limits').securityLimits({ skip: req => String(req.path).startsWith('/related/') }));
     r.use((req, res, next) => {
         res.set('Cache-Control', 'no-store');
         if (req.method !== 'GET' && !req.is('application/json')) return res.status(415).json({ error: 'JSON required' });
