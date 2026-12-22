@@ -60,6 +60,16 @@ reuse `PUT/DELETE /api/v1/me/blocks/:target`. New beside them:
   `spam`, `harassment`, `impersonation`, `explicit`, `scam`, `other`; 201 new, 200 while one is
   still open). Staff holding `staff.moderation.logs` read `GET /api/v1/staff/user-reports`
   (`?status=open&target=usr_…&limit=`).
+- `GET /api/v1/transparency/reports` — public counts only (plan 110): for each of the last 12
+  finished UTC months (each shown from a day after it ends), how many reports came in, by
+  reason. A count from 1 to 4 is `null`; when a reason is hidden, the smallest shown ones are
+  hidden too until two or more are and they add up to 5 or more, and the zeros beside them are
+  `null` as well, so subtraction gives nothing away (the test checks every month of up to 14
+  reports against the rule). The counts come from `user_report_intake`, an anonymous count per
+  month and reason that filing adds to and erasure leaves alone, so a finished month never
+  changes between reads; status is not published, as it changes after the month ends. No id,
+  person, text or day is published. Off unless `NETWORK_REPORT_TRANSPARENCY` is on
+  (server/identity/report-transparency.js).
 
 Mute, friend and report changes carry no relayed event yet: nothing consumes them, so the
 revision only orders the card's state. A service that should honour a mute reads the same

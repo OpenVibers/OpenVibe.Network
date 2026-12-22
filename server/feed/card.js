@@ -10,6 +10,13 @@
  * module after store.listItems() applied the visibility and test-account rules.
  */
 
+const { schema } = require('openvibe-contracts');
+// Until the separately released Contracts pin declares this optional field, keep the old closed wire shape.
+const groupTextField = schema('feed.item@1')?.properties?.group?.properties?.items?.items?.properties?.text;
+const groupTextLimit = groupTextField?.type === 'string' && Number.isSafeInteger(groupTextField.maxLength)
+    ? Math.max(0, Math.min(280, groupTextField.maxLength)) : 0;
+const couponsRun = (kind, site) => kind === 'deal' && site === 'coupons';
+
 const SITE_NAMES = {
     live: 'Live', 'media-hub': 'Video', media: 'Media', pics: 'Pics', video: 'Video', community: 'Community', blog: 'Blog',
     wiki: 'Wiki', quest: 'Quest', chat: 'Chat', tools: 'Tools', news: 'News', report: 'Report', today: 'Today',
@@ -34,10 +41,13 @@ const absolute = (u, site) => {
 const MD_IMAGE = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const MD_LINK = /\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 /** Markdown a source left in a card's text, as plain words, and the first picture it named (11-12: the menu printed it). */
-function plainText(text, site) {
+function plainText(text, site, { images = true } = {}) {
     const raw = String(text == null ? '' : text);
     let image = null;
-    const noImages = raw.replace(MD_IMAGE, (m, alt, src) => { if (!image) image = absolute(src, site); return ' '; });
+    const noImages = raw.replace(MD_IMAGE, (m, alt, src) => {
+        if (images && !image) image = absolute(src, site);
+        return images ? ' ' : ` ${alt || ''} `;
+    });
     const words = noImages.replace(MD_LINK, '$1').replace(/(^|\n)[ \t]*(?:#{1,6}|>)[ \t]*/g, '$1').replace(/\*{1,3}|`+|~~/g, '');
     return { text: words, image };
 }
@@ -102,6 +112,7 @@ function dealFacts(row) {
 /** One group item: what the card says, plus what the offer costs when the source stated it. */
 function groupItem(card) {
     const item = { id: card.id, url: card.url, title: card.title, media: card.media };
+    if (groupTextLimit && couponsRun(card.kind, card.site) && card.text) item.text = clean(card.text, groupTextLimit);
     // feed.item@1 1.3.0 (Contracts 0.435.0; the owner, 11-15: "views … total views"): each item keeps its own views (the
     // one view store counted every row's card before the fold).
     const seen = card.counts && Number(card.counts.views);
@@ -170,11 +181,14 @@ function cardOf(row, actor = null) {
     };
     // The words as words: Markdown out, relative addresses on the source's own site, and no text that only repeats
     // the title (a shared post's body is "[its title](its link)"). A shared post's picture becomes the card's picture.
-    const plain = plainText(row.text, card.site);
+    // A Tips goal's description is plain words, never a markdown picture: keep it as text and never let a URL in it
+    // become the card's image (distinct goals also share the creator's /goals link, so oneCardPerPage keeps them apart).
+    const goalCard = /^f:[^:]+:goal:/.test(String(card.id || ''));
+    const plain = plainText(row.text, card.site, { images: !goalCard });
     card.text = clean(plain.text, 280);
     if (card.text && card.text.toLowerCase() === card.title.toLowerCase()) card.text = '';
     if (!/^https?:/.test(card.url) && card.url) card.url = absolute(card.url, card.site) || card.url;
-    if (!card.media && plain.image) card.media = { thumb: plain.image, ratio: Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9 };
+    if (!card.media && plain.image && !goalCard) card.media = { thumb: plain.image, ratio: Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9 };
     // A Community paste's picture is served by Community (Media keeps it private to the paste): the small copy, never
     // Media's original address, which answers 404 to everyone else (the menu's broken picture, 11-12).
     if (row.source_service === 'community' && row.source_type === 'paste' && card.media && /^https:\/\/openvibe\.media\/o\//.test(card.media.thumb)) {
@@ -222,7 +236,7 @@ const BURST_WORD = { pic: ['photo', 'photos'], clip: ['clip', 'clips'], video: [
 // A poll can deliver forty of the same kind at once with no person behind them (deals, news): one card.
 const BULK_WORD = { deal: ['deal', 'deals'], news: ['story', 'stories'], event: ['event', 'events'] };
 // Where a run of new things opens (plan §AB.46): the site's own list of them, not the first item's page.
-const RUN_PAGE = { deals: 'https://openvibe.deals/new', news: 'https://openvibe.news/', today: 'https://openvibe.today/', work: 'https://openvibe.work/jobs' };
+const RUN_PAGE = { deals: 'https://openvibe.deals/new', coupons: 'https://openvibe.coupons/', news: 'https://openvibe.news/', today: 'https://openvibe.today/', work: 'https://openvibe.work/jobs' };
 // A run of deals shows its first rows: the ones with a picture go first (plan §AB.43), the rest keep their order.
 const withPicturesFirst = (cards) => [...cards.filter((c) => c.media && c.media.thumb), ...cards.filter((c) => !(c.media && c.media.thumb))];
 // An hourly deal run shows a product title once, even when a shop offers each size separately.
@@ -299,16 +313,26 @@ function foldCards(cards, now = Date.now()) {
             // One row stays itself (its own title) unless the API finds more of its hour; a run is one card per hour.
             const [one, many] = BULK_WORD[g.card.kind];
             const bulk = { kind: g.card.kind, site: g.site, hour: g.hour, one, many };
-            if (g.cards.length < 2) return { ...g.card, bulk };
+            const isCoupons = couponsRun(g.card.kind, g.site);
+            // Distinct merchant offers may have exactly the same code and title. The store's canonical
+            // service/type/source ID already identifies the offer; repeat deliveries are one offer.
+            const seen = new Set();
+            const cards = isCoupons ? g.cards.filter((c) => {
+                if (seen.has(c.id)) return false;
+                seen.add(c.id);
+                return true;
+            }) : g.cards;
+            if (cards.length < 2) return { ...g.card, bulk };
             return {
                 ...g.card,
+                ...(isCoupons ? { text: '' } : {}),
                 id: bulkId(g.card.kind, g.site, g.hour),
                 bulk,
                 ...(RUN_PAGE[g.site] ? { url: RUN_PAGE[g.site] } : {}),
-                title: `${g.cards.length} new ${many} this hour`,
+                title: `${cards.length} new ${many} this hour`,
                 media: null,   // each row shows its own picture
-                group: { count: g.cards.length, items: (g.card.kind === 'deal' ? distinctDealRows(g.cards) : g.cards).slice(0, 20).map(groupItem), ...withViews(g.cards) },
-                counts: { ...g.card.counts, people: g.cards.length },
+                group: { count: cards.length, items: (g.card.kind === 'deal' && !isCoupons ? distinctDealRows(cards) : cards).slice(0, 20).map(groupItem), ...withViews(cards) },
+                counts: { ...g.card.counts, people: cards.length },
             };
         }
         if (g.cards.length < 2) return g.card;
@@ -445,7 +469,8 @@ function oneCardPerPage(cards) {
     const GENERIC = /^(New post on (the |an )|News: a new story$)/i;
     const score = (c) => (GENERIC.test(String(c.title || '')) ? 0 : 1000) + String(c.text || '').length + (c.media ? 50 : 0);
     // Only where an address is one article (a blog post, a news story, a wiki page): Report's numbers share one address.
-    const keyOf = (c) => (c && c.url && c.site && ['update', 'news', 'wiki'].includes(String(c.kind)) ? `${c.site}|${c.kind}|${c.url}` : null);
+    // A Tips creator's distinct goals share one /u/<subject>/goals address, so each goal id stays its own card.
+    const keyOf = (c) => (c && c.url && c.site && !/^f:[^:]+:goal:/.test(String(c.id || '')) && ['update', 'news', 'wiki'].includes(String(c.kind)) ? `${c.site}|${c.kind}|${c.url}` : null);
     const best = new Map();
     for (const c of cards) { const k = keyOf(c); if (k && (!best.has(k) || score(c) > score(best.get(k)))) best.set(k, c); }
     const out = [];
@@ -577,17 +602,18 @@ const ALIASES = {
 };
 
 /** Search words, kind words and dates ("new clips from today") over one card. */
-function searchMatches(card, query) {
+function searchMatches(card, query, { now = Date.now(), terms = true } = {}) {
     const q = clean(query, 80).toLowerCase();
     if (!q) return true;
     const kindWord = (q.match(/\b[a-z]+\b/g) || []).find((word) => ALIASES[word]);
     const kind = kindWord && ALIASES[kindWord];
     if (kind && card.kind !== kind && !(kind === 'stream' && card.kind === 'live')) return false;
     const day = String(card.at || '').slice(0, 10);
-    if (/\btoday\b/.test(q) && day !== new Date().toISOString().slice(0, 10)) return false;
-    if (/\byesterday\b/.test(q) && day !== new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)) return false;
+    if (/\btoday\b/.test(q) && day !== new Date(now).toISOString().slice(0, 10)) return false;
+    if (/\byesterday\b/.test(q) && day !== new Date(now - 86_400_000).toISOString().slice(0, 10)) return false;
     const date = /\b\d{4}-\d{2}-\d{2}\b/.exec(q);
     if (date && day !== date[0]) return false;
+    if (!terms) return true;
     const words = q.replace(/\b(clips?|videos?|recordings?|photos?|pics?|pictures?|posts?|pastes?|streams?|live|games?|updates?|jobs?|deals?|wikis?|quests?|polls?|episodes?|spaces?|from|today|yesterday|new)\b/g, '')
         .replace(/\b\d{4}-\d{2}-\d{2}\b/g, '').trim();
     return !words || [card.title, card.text, card.site, card.site_name, card.kind, card.actor && card.actor.name]
@@ -620,4 +646,4 @@ function wallItem(card) {
     };
 }
 
-module.exports = { bulkId, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };
+module.exports = { bulkId, couponsRun, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };
