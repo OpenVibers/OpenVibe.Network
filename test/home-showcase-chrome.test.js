@@ -57,7 +57,9 @@ const READ = () => {
         // tile is whole inside the strip (its top and bottom, with room for the badge and glow under it)
         cardClips: getComputedStyle(shw).overflow !== 'visible', tileWhole: o.top >= t.top + 4 && o.bottom <= t.bottom - 12,
         slide: slide.id, lit: (document.querySelector('.hw.is-lit') || {}).textContent || '',
-        visibleSlides: [...shw.querySelectorAll('.shw-slide')].filter((x) => getComputedStyle(x).opacity !== '0').length,
+        visibleSlides: [...shw.querySelectorAll('.shw-slide')].filter((x) => {
+            const css = getComputedStyle(x); return css.visibility === 'visible' && Number(css.opacity) > 0;
+        }).length,
         pause: pause.getAttribute('aria-pressed'), label: pause.getAttribute('aria-label'),
         step: shw.style.getPropertyValue('--shw-step'), speed: getComputedStyle(shw).getPropertyValue('--shw-k').trim(),
         names: animated.map((cs) => cs.animationName), states: animated.map((cs) => cs.animationPlayState),
@@ -96,6 +98,66 @@ async function press(p, selector, width) {
     // Carousel hover/focus also holds the timer. Do not let those mask a broken explicit Pause.
     await p.evaluate('document.activeElement.blur()');
 }
+// Expose the real scheduled callback without waiting 5–8 seconds per width, theme and motion cell.
+function controlShowcaseClock() {
+    const set = window.setTimeout, clear = window.clearTimeout, pending = new Map();
+    let serial = 0;
+    window.setTimeout = (fn, ms, ...args) => {
+        if (ms !== 5200 && ms !== 8000) return set(fn, ms, ...args);
+        const id = --serial;
+        pending.set(id, () => fn(...args));
+        return id;
+    };
+    window.clearTimeout = (id) => (id < 0 ? pending.delete(id) : clear(id));
+    window.takeShowcaseTick = () => {
+        const first = pending.keys().next();
+        if (first.done) return false;
+        const fn = pending.get(first.value);
+        pending.delete(first.value);
+        fn();
+        return true;
+    };
+}
+async function oneStage(p, expected, where) {
+    const result = await evalFn(p, () => {
+        const slides = [...document.querySelectorAll('.shw-slide')];
+        const painted = (s) => {
+            const c = getComputedStyle(s);
+            return c.visibility === 'visible' && Number(c.opacity) > 0.01;
+        };
+        const exposed = (s) => !s.inert && s.getAttribute('aria-hidden') === 'false' && getComputedStyle(s.querySelector('.shw-go')).pointerEvents !== 'none';
+        return {
+            painted: slides.filter(painted).map((s) => s.id),
+            exposed: slides.filter(exposed).map((s) => s.id),
+            focus: document.activeElement?.closest('.shw-slide')?.id || null,
+            lit: document.querySelector('.hw.is-lit')?.textContent || '',
+        };
+    });
+    assert.deepEqual(result.painted, [ORDER[expected]], where + ': one painted slide immediately');
+    assert.deepEqual(result.exposed, result.painted, where + ': only the painted slide can be acted on');
+    assert.equal(result.lit, WORD[expected], where + ': the headline moves with the stage');
+    return result;
+}
+async function touchTargets(p, where) {
+    await p.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    const r = await evalFn(p, () => ({
+        touch: matchMedia('(any-pointer: coarse), (hover: none)').matches,
+        links: [...document.querySelectorAll('.hero-words a')].map((a) => {
+            const b = a.getBoundingClientRect(); return { text: a.textContent, w: b.width, h: b.height, display: getComputedStyle(a).display };
+        }),
+        noOverflow: document.documentElement.scrollWidth === document.documentElement.clientWidth,
+    }));
+    assert.ok(r.touch && r.links.length > 1 && r.noOverflow, where + ': touch links fit the viewport');
+    for (const l of r.links) assert.ok(l.w >= 44 && l.h >= 44 && l.display === 'inline-flex', where + ': ' + l.text + ' has a 44×44px link box (' + l.w + '×' + l.h + ')');
+}
+async function flick(p, direction) {
+    const { x, y } = await focusView(p, '.shw-stage');
+    await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    try {
+        for (let i = 1; i <= 6; i++) await p.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + direction * i * 16, y }] });
+    } finally { await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
+}
+
 async function swipe(p, selector, where) {
     const r = await focusView(p, selector);
     assert.ok(r.max > 100, where + ' overflows its own region');
@@ -130,16 +192,23 @@ async function swipe(p, selector, where) {
     try {
         b = await browser.launch({ tmpDir: process.env.TMPDIR });
         const base = 'http://127.0.0.1:' + server.address().port;
-        for (const width of [390, 1280]) for (const mode of modes) {
-            const where = width + 'px ' + mode.setting, off = mode.setting === 'off';
+        for (const width of [390, 1280]) for (const mode of modes) for (const theme of ['paper', 'vibe']) {
+            const where = width + 'px ' + theme + ' ' + mode.setting, off = mode.setting === 'off';
             const ctx = await b.newContext();
             const page = await browser.openPage(b, ctx, { width, height: 900, block: ['https://*'] });
             try {
                 await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.device }] });
                 await page.send('Page.addScriptToEvaluateOnNewDocument', {
-                    source: 'localStorage.setItem("ov_display",' + JSON.stringify(JSON.stringify({ motion: mode.setting })) + ');',
+                    source: 'localStorage.setItem("ov_display",' + JSON.stringify(JSON.stringify({ motion: mode.setting, scheme: 'manual', seasonal: 'off' })) + ');'
+                        + 'localStorage.setItem("ov_theme",' + JSON.stringify(JSON.stringify({ id: theme })) + ');('
+                        + controlShowcaseClock.toString() + ')();',
                 });
                 await page.goto(base + '/', { quietMs: 120, minMs: 80, maxMs: 7000 });
+                await browser.eventually(async () => {
+                    assert.equal(await page.evaluate('document.documentElement.dataset.theme'), theme, where + ': applied the saved theme');
+                });
+                await touchTargets(page, where);
+                if (width > 700) await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
                 await focusView(page, '.shw-pause');
                 const before = await browser.eventually(async () => {
                     const r = await read(page);
@@ -154,6 +223,8 @@ async function swipe(p, selector, where) {
                 });
                 const initial = ORDER.indexOf(before.slide);
                 assert.ok(initial >= 0 && before.lit === WORD[initial], where + ': active slide matches headline');
+                assert.equal(await page.evaluate('window.takeShowcaseTick()'), !off, where + ': only the motion-enabled modes schedule an automatic step');
+                await oneStage(page, off ? initial : (initial + 1) % ORDER.length, where + ' automatic');
                 await press(page, '.shw-pause', width);
                 const paused = await browser.eventually(async () => {
                     const r = await read(page);
@@ -167,6 +238,7 @@ async function swipe(p, selector, where) {
                 const at = ORDER.indexOf(paused.slide);
                 assert.ok(at >= 0, where + ': captured the slide that was actually paused');
                 await press(page, '.shw-next', width);
+                await oneStage(page, (at + 1) % ORDER.length, where + ' Next');
                 await browser.eventually(async () => {
                     const r = await read(page);
                     assert.equal(r.slide, ORDER[(at + 1) % ORDER.length], where + ': manual Next works while paused');
@@ -174,6 +246,20 @@ async function swipe(p, selector, where) {
                     assert.ok(r.offCentre <= 3 && r.visibleSlides === 1, where + ': new slide is the only centered slide');
                     assert.ok(off ? r.names.length === 0 : r.states.length >= 2 && r.states.every((s) => s === 'paused'), where + ': new scene stays frozen');
                 });
+                await press(page, '.shw-prev', width);
+                await oneStage(page, at, where + ' Previous');
+                await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+                await flick(page, -1);
+                await oneStage(page, (at + 1) % ORDER.length, where + ' swipe left');
+                await flick(page, 1);
+                await oneStage(page, at, where + ' swipe right');
+                if (width > 700) await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+                await page.evaluate('document.querySelector(".shw-slide.is-on .shw-go").focus({preventScroll:true})');
+                await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
+                await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 });
+                const focused = await oneStage(page, (at + 1) % ORDER.length, where + ' keyboard');
+                assert.equal(focused.focus, focused.painted[0], where + ': focus travels to the new visible action');
+                await page.evaluate('document.activeElement.blur()');
                 await press(page, '.shw-pause', width);
                 await browser.eventually(async () => {
                     const r = await read(page);
@@ -201,6 +287,8 @@ async function swipe(p, selector, where) {
                 await liveBadge('running');
             } finally { await page.close(); await ctx.dispose(); }
 
+            console.log('home-showcase-chrome: ' + where + ' touch targets, automatic/manual steps, swipes and keyboard');
+            if (theme !== 'vibe') continue;
             const staticCtx = await b.newContext();
             const staticPage = await browser.openPage(b, staticCtx, { width, height: 900, js: false, block: ['https://*'] });
             try {

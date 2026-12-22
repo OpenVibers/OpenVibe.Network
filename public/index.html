@@ -103,11 +103,15 @@ a{color:inherit}
 .hero-eyebrow{display:block;font-size:max(12px,.34em);font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--text-secondary);margin-bottom:.4em}
 .hw{display:inline-block;background-image:linear-gradient(180deg,var(--a),var(--b));-webkit-background-clip:text;background-clip:text;color:transparent;text-decoration:none;white-space:nowrap;border-radius:8px;transition:filter var(--ov-dur-2,.15s),transform var(--ov-dur-2,.15s)}
 .hw:hover,.hw:focus-visible{filter:brightness(1.15) saturate(1.2);transform:translateY(calc(-2px * var(--ov-move,1)))}
-@media (hover: none) { .hw { padding-block: .16em; } }
 .hw:focus-visible,.hw-more:focus-visible,.ap-app:focus-visible,.belt-app:focus-visible{outline:2px solid var(--accent-light);outline-offset:3px}
 html[data-theme-mode="light"] .hw{background-image:linear-gradient(180deg,var(--b),var(--c))}
 .hw-more{display:inline-block;vertical-align:.14em;margin-left:.08em;padding:.16em .55em .2em;border-radius:999px;font-size:.6em;font-weight:800;color:var(--on-accent,#fff);text-decoration:none;white-space:nowrap;background:linear-gradient(135deg,var(--accent),var(--secondary));box-shadow:0 .25em .8em color-mix(in srgb,var(--accent) 40%,transparent);transition:transform var(--ov-dur-2,.15s)}
 .hw-more:hover{transform:translateY(calc(-2px * var(--ov-move,1)))}
+/* Pad the actual link box (including the shortest word), even on touch/mouse hybrids. */
+@media (any-pointer: coarse), (hover: none) {
+    .hw,.hw-more{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-inline-size:44px;min-block-size:44px}
+    .hw{padding-block:.16em}
+}
 /* 12-18 23:4x, the showcase (server/home/showcase.js; the owner: "centers in or zooms on each site … as they go by and
    shows some kind of cool animated visual … engaged and also knowledgeable"). Without the script it is a row you swipe. */
 .hw.is-lit{filter:brightness(1.2) saturate(1.25);text-shadow:none;background-size:100% 100%;transform:translateY(calc(-2px * var(--ov-move,1)));position:relative}
@@ -140,8 +144,10 @@ html[data-theme-mode="light"] .hw{background-image:linear-gradient(180deg,var(--
 .shw-stage::-webkit-scrollbar{display:none}
 .shw-slide{flex:0 0 100%;scroll-snap-align:center;display:grid;gap:14px;min-width:0}
 .shw.is-js .shw-stage{display:grid;overflow:visible;touch-action:pan-y}
-.shw.is-js .shw-slide{grid-area:1/1;opacity:0;transform:scale(.94) translateY(calc(10px * var(--ov-move,1)));transition:opacity .22s ease-out,transform .6s cubic-bezier(.2,.9,.2,1);pointer-events:none}
-.shw.is-js .shw-slide.is-on{opacity:1;transform:none;pointer-events:auto;transition:opacity .45s ease .12s,transform .6s cubic-bezier(.2,.9,.2,1)}
+/* Keep every slide in the grid to reserve its space, but switch the painted and interactive slide together.
+   The tile strip and scene art still animate; text and links must never overlap or start before they are visible. */
+.shw.is-js .shw-slide{grid-area:1/1;visibility:hidden;pointer-events:none}
+.shw.is-js .shw-slide.is-on{visibility:visible;pointer-events:auto}
 .shw-vis{position:relative;height:172px;border-radius:18px;overflow:hidden;border:1px solid hsl(var(--h) 60% 55% / .28);background:radial-gradient(90% 120% at 20% 0%,hsl(var(--h) 80% 55% / .28),transparent 60%),radial-gradient(80% 120% at 100% 100%,hsl(var(--h) 70% 45% / .22),transparent 60%),var(--bg-card)}
 .shw-vis i,.shw-vis b,.shw-vis s,.shw-vis em{position:absolute;display:block;font-style:normal;text-decoration:none}
 .shw-copy{display:grid;gap:8px;min-width:0}

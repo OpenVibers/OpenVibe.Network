@@ -26,11 +26,11 @@ assert.match(rule(home, '.now-n'), /font:\s*700 12px\/1/, 'now counts at least 1
 // Home hero + showcase (public/index.html + server/home/showcase.js), same audit round:
 const shell = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
 const showcase = fs.readFileSync(path.join(__dirname, '..', 'server', 'home', 'showcase.js'), 'utf8');
-assert.match(shell, /@media \(hover: none\) \{\s*\.hw \{ padding-block: \.16em; \}/, 'hero words are at least 44 px tall on touch');
+assert.match(shell, /@media \(any-pointer: coarse\), \(hover: none\) \{\s*\.hw,\.hw-more\{[^}]*min-inline-size:44px;min-block-size:44px/, 'touch hero links reserve both dimensions');
 assert.match(shell, /\.shw-ctl svg\{width:26px;height:26px;/, 'showcase control glyphs fill their 44 px buttons');
 assert.ok(showcase.includes('M16 4L8 12l8 8'), 'prev chevron spans the viewBox');
 assert.ok(showcase.includes('M8 4l8 8-8 8'), 'next chevron spans the viewBox');
-assert.match(shell, /\.shw\.is-js \.shw-slide\{[^}]*transition:opacity \.22s ease-out/, 'outgoing slide fades fast (no ghost text overlap)');
-assert.match(shell, /\.shw\.is-js \.shw-slide\.is-on\{[^}]*transition:opacity \.45s ease \.12s/, 'incoming slide fades in after the outgoing is gone');
+assert.match(rule(shell, '.shw.is-js .shw-slide'), /visibility:hidden;pointer-events:none/, 'offstage text is not painted and its links cannot be hit');
+assert.match(rule(shell, '.shw.is-js .shw-slide.is-on'), /visibility:visible;pointer-events:auto/, 'the painted slide owns the links');
 
 console.log('profile-polish-targets: badges 44 px, no label text under 12 px on profile/home');
