@@ -121,7 +121,10 @@ async function creditOrDebit(db, sign, { user_id, app_id, amount, reason, ref, i
         if (existing) {
             return { balance: await balanceAfterTx(db, existing), deduped: true };
         }
-        if (sign > 0) await require('../levels/coins').lockEarner(db, { user_id: uid, app_id, delta: amount, reason, idempotency_key });
+        // A Quest earn the Levels fence refuses (an erased, banned or guest account) is the contract's 404, not a 500.
+        if (sign > 0 && !await require('../levels/coins').lockEarner(db, { user_id: uid, app_id, delta: amount, reason, idempotency_key })) {
+            throw new WalletError(404, { error: 'user_not_found', user_id: uid });
+        }
         const balance = await applyDelta(db, {
             user_id: uid,
             app_id,

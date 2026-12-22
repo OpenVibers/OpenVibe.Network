@@ -3,11 +3,49 @@ const { levelOf, reasons, reasonName } = require('openvibe-contracts').levels;
 const ACTIVE = 'COALESCE(u.is_anon, 0) = 0 AND COALESCE(u.is_banned, 0) = 0 AND u.deleted_at IS NULL AND u.merged_into IS NULL';
 const PERSON_DAILY = 10000;
 const SERVICE_DAILY = 1000000;
-/** The one owner fence: erasure locks the account rows FOR UPDATE before it deletes Levels rows, so an award, a
- * coin earn, a backfill or a settings write commits first (and is erased with it) or waits and sees the tombstone.
- * Always users before wallets/person_levels, the order erasure takes them. The caller owns the transaction. */
-async function lockOwner(db, userId, where = ACTIVE) {
-    return db.prepare(`SELECT u.id FROM users u WHERE u.id = ? AND ${where} FOR SHARE`).get(userId);
+/** The one owner fence. Erasure locks the account and every account folded into it FOR UPDATE, in id order, before
+ * it deletes Levels rows; a writer locks the same rows FOR SHARE, in the same order, before any Levels or wallet row.
+ * So an award, a coin earn, a backfill or a settings write either commits first (and is erased with the person) or
+ * waits and then sees the tombstone. A folded account is followed to the account it was folded into; the path is
+ * read, locked, then read again under the lock, and read once more if a fold moved it in between.
+ * Returns { state: 'active', id } or { state } of 'missing', 'erased' or 'inactive' (banned, guest or a fold cycle).
+ * `lock: false` is the same answer without locks (a dry run). The caller owns the transaction. */
+async function fence(db, userId, { lock = true } = {}) {
+    const start = Number(userId);
+    if (!Number.isSafeInteger(start) || start <= 0) return { state: 'missing' };
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const path = []; let missing = null;
+        for (let id = start; !path.includes(id);) {
+            const row = await db.prepare('SELECT id, merged_into FROM users WHERE id = ?').get(id);
+            if (!row) { missing = id; break; }
+            path.push(id);
+            if (row.merged_into == null) break;
+            id = Number(row.merged_into);
+        }
+        if (!path.length) return { state: 'missing' };
+        const ids = [...path].sort((a, b) => a - b);
+        const rows = await db.prepare(`SELECT id, merged_into, deleted_at, is_banned, is_anon FROM users
+            WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id${lock ? ' FOR SHARE' : ''}`).all(...ids);
+        const byId = new Map(rows.map(r => [Number(r.id), r]));
+        const chain = [];
+        let at = byId.get(start); let moved = false; let state = null;
+        while (at) {
+            if (chain.includes(at)) { state = 'inactive'; break; }
+            chain.push(at);
+            if (at.merged_into == null) break;
+            const next = Number(at.merged_into);
+            if (next === missing) { state = 'missing'; break; }
+            at = byId.get(next);
+            if (!at) moved = true;
+        }
+        if (moved || !chain.length) continue;
+        if (chain.some(u => u.deleted_at)) return { state: 'erased' };
+        if (state) return { state };
+        const owner = chain[chain.length - 1];
+        if (Number(owner.is_banned) || Number(owner.is_anon)) return { state: 'inactive' };
+        return { state: 'active', id: Number(owner.id) };
+    }
+    fail(409, 'levels.owner_changed');
 }
 function fail(status, code) { const e = new Error(code); e.status = status; e.code = code; throw e; }
 async function total(db, userId) {
@@ -15,11 +53,13 @@ async function total(db, userId) {
     const xp = Number(row?.xp || 0);
     return { xp, ...levelOf(xp) };
 }
-/** Caller owns the transaction. The service quota and person rows serialize concurrent awards. */
+/** Caller owns the transaction. `user_id` may be a folded account: the progress goes to its owner. The service quota and person rows serialize concurrent awards. */
 async function append(db, { user_id, service, reason, amount, idempotency_key, at, backfill = false }) {
     if (!reasons[reason] || !Number.isSafeInteger(amount) || amount < 1 || amount > (backfill ? 1000000000000 : PERSON_DAILY)) fail(400, 'levels.invalid_award');
     if (typeof idempotency_key !== 'string' || !idempotency_key.length || idempotency_key.length > 200) fail(400, 'levels.invalid_key');
-    if (!await lockOwner(db, user_id)) fail(404, 'levels.person_not_found');
+    const owner = await fence(db, user_id);
+    if (owner.state !== 'active') fail(404, 'levels.person_not_found');
+    user_id = owner.id;
     const duplicate = await db.prepare('SELECT 1 FROM experience_events WHERE service = ? AND idempotency_key = ?').get(service, idempotency_key);
     if (duplicate) fail(409, 'levels.duplicate');
     if (!backfill) {
@@ -40,15 +80,16 @@ async function append(db, { user_id, service, reason, amount, idempotency_key, a
         VALUES (?, ?, ?, ?, ?, COALESCE(?::timestamptz, CURRENT_TIMESTAMP)) ON CONFLICT DO NOTHING RETURNING id`).get(user_id, service, reason, amount, idempotency_key, at || null);
     if (!added) fail(409, 'levels.duplicate');
     await db.prepare('UPDATE person_levels SET xp = ?, level = ? WHERE user_id = ?').run(xp, levelOf(xp).level, user_id);
-    return { xp, ...levelOf(xp) };
+    return { user_id, xp, ...levelOf(xp) };
 }
 async function award(db, service, body) {
     if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(body.subject || '')) fail(400, 'levels.invalid_subject');
     if (typeof body.idempotency_key !== 'string' || body.idempotency_key.length > 160) fail(400, 'levels.invalid_key');
     const user = await db.prepare('SELECT id FROM users WHERE subject_id = ?').get(body.subject);
     if (!user) fail(404, 'levels.person_not_found');
-    await db.tx(() => append(db, { user_id: user.id, service, reason: body.reason, amount: body.amount, idempotency_key: body.idempotency_key }));
-    return person(db, user.id);
+    // An alias subject (a folded account) earns for the account it was folded into, as the backfill does.
+    const added = await db.tx(() => append(db, { user_id: user.id, service, reason: body.reason, amount: body.amount, idempotency_key: body.idempotency_key }));
+    return person(db, added.user_id);
 }
 async function person(db, userId) {
     const progress = await total(db, userId);
@@ -85,4 +126,4 @@ async function board(db, userId) {
     }
     return { all_time: await period(false), week: await period(true) };
 }
-module.exports = { lockOwner, fail, total, append, award, person, byUsername, batch, board, ACTIVE, PERSON_DAILY, SERVICE_DAILY };
+module.exports = { fence, fail, total, append, award, person, byUsername, batch, board, ACTIVE, PERSON_DAILY, SERVICE_DAILY };
