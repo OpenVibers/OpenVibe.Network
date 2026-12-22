@@ -5,11 +5,13 @@
  * visitor key); set-but-off with approved hosts fails; a cold collector is skipped until a batch settles. Outcomes come
  * from the SDK collector's own settled counters, never from the transport: a reply that arrives after the SDK gave
  * up is not a delivery, and a batch the SDK refused (an unusable token) is a failure. Each host is judged on its own,
- * so a healthy sibling never hides another host's failure. A failure is optional (never 503) and no URL leaks.
+ * so a healthy sibling never hides another host's failure. A failure is optional (never 503) and no URL leaks. A
+ * batch is labelled once, when it settles, with its own cause and time: reading /api/ready early or late never turns
+ * a token failure into an ingest one, and a failure no batch was seen to start reads as unknown, with no time.
  */
 const test = require('node:test');
 const assert = require('node:assert');
-const { createAnalyticsCollector, collectorReadinessCheck, SITE } = require('../server/analytics/collector');
+const { createAnalyticsCollector, collectorReadinessCheck, createHostOutcomes, SITE } = require('../server/analytics/collector');
 const { createNetworkReadiness } = require('../server/observability');
 
 const INGEST_URL = 'https://ingest.example.test/hidden-receiver/api/v1/analytics/ingest';
@@ -160,6 +162,95 @@ test('a healthy sibling host never hides another host\'s unresolved failure', as
         assert.strictEqual(after.detail.hosts[LINK].last_failure, 'ingest');
         assert.strictEqual(after.detail.hosts[LINK].last_delivered_at, null);
     } finally {
+        await collector.stop();
+    }
+});
+
+test('a settled token failure reads as token, at its settle time, whether /api/ready reads it early or late (inert SDK)', async () => {
+    for (const readEarly of [true, false]) {
+        let clock = 1000;
+        const counters = { captured: 1, delivered: 0, dropped: 0, failedBatches: 0, buffered: 1 };
+        let settle;
+        const inFlight = new Promise((r) => { settle = r; });
+        const sdk = { stats: () => ({ ...counters }), flush: () => inFlight };
+        const outcome = createHostOutcomes(() => clock);
+        const getToken = outcome.token(async () => { throw new Error('no grant'); }, () => sdk);
+        await assert.rejects(getToken());
+        // The SDK has counted the batch failed; its settle callbacks have not run yet. No ingest occurred.
+        Object.assign(counters, { failedBatches: 1, dropped: 1, buffered: 0 });
+        clock = 2000;
+        if (readEarly) {
+            const early = outcome.read(sdk);
+            assert.notStrictEqual(early.failure, 'ingest', 'a read before the batch settles never guesses its cause');
+            assert.strictEqual(early.last, null);
+        }
+        settle(); await turn();
+        clock = 9000;
+        const after = outcome.read(sdk);
+        assert.deepStrictEqual(after, { okAt: null, failAt: 2000, failure: 'token', last: 'fail' }, `read early: ${readEarly}`);
+    }
+});
+
+test('a failure no batch was seen to start reads as unknown, with no time, however often it is read', async () => {
+    let clock = 1000;
+    const counters = { captured: 2, delivered: 0, dropped: 1, failedBatches: 1, buffered: 1 };
+    const sdk = { stats: () => ({ ...counters }), flush: () => Promise.resolve() };
+    const outcome = createHostOutcomes(() => clock);
+    const first = outcome.read(sdk);
+    clock = 5000;
+    assert.deepStrictEqual(outcome.read(sdk), first);
+    assert.deepStrictEqual(first, { okAt: null, failAt: null, failure: 'unknown', last: 'fail' });
+    const collector = Object.assign(() => {}, { hosts: [SITE], stats: sdk.stats, outcomes: () => ({ [SITE]: { stats: sdk.stats(), outcome: outcome.read(sdk) } }) });
+    assert.match(collectorReadinessCheck({ collector, config })().error, /openvibe\.network since an unknown time \(unknown\)/);
+    // The next seen batch delivers: ok again, the unknown failure still shown.
+    let settle;
+    const inFlight = new Promise((r) => { settle = r; });
+    sdk.flush = () => inFlight;
+    assert.strictEqual(await outcome.token(async () => 't', () => sdk)(), 't');
+    Object.assign(counters, { delivered: 1, buffered: 0 });
+    clock = 7000;
+    settle(); await turn();
+    assert.deepStrictEqual(outcome.read(sdk), { okAt: 7000, failAt: null, failure: 'unknown', last: 'ok' });
+});
+
+test('a token lookup that outlives its batches labels each one token at its settle time, whenever it is read', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+    let answer;
+    let asked = 0;
+    let called;
+    const calling = new Promise((r) => { called = r; });
+    const getServiceToken = () => { asked++; called(); return new Promise((r) => { answer = r; }); };
+    const collector = createAnalyticsCollector({ config, getServiceToken, fetchImpl: async () => new Response(null, { status: 202 }), log: silent });
+    const check = collectorReadinessCheck({ collector, config });
+    try {
+        hit(collector);
+        const first = collector.flush();
+        await calling;
+        t.mock.timers.tick(3000); await first;         // the SDK's deadline: the batch settles while the lookup is pending
+        hit(collector);
+        const second = collector.flush();
+        await turn();
+        t.mock.timers.tick(3000); await second;        // the next batch waits on the same lookup and settles at 6000
+        t.mock.timers.tick(5000);                      // nobody reads /api/ready until well after both settled
+        answer('t'); await turn(); await turn();       // the lookup finally answers, after both batches gave up
+        const after = check();
+        assert.strictEqual(asked, 1, 'the second batch shared the pending lookup instead of being refused unseen');
+        assert.strictEqual(after.detail.failed_batches, 2);
+        assert.strictEqual(after.detail.delivered, 0);
+        assert.strictEqual(after.detail.hosts[SITE].last_failure, 'token', 'no ingest occurred');
+        assert.strictEqual(after.detail.hosts[SITE].last_failure_at, new Date(6000).toISOString());
+        assert.match(after.error, /since 1970-01-01T00:00:06\.000Z \(token\)/);
+
+        hit(collector);
+        const third = collector.flush();
+        await turn();
+        answer('t'); await third;                      // a fresh lookup answers in time: delivered
+        const recovered = check();
+        assert.strictEqual(asked, 2);
+        assert.strictEqual(recovered.ok, undefined);
+        assert.strictEqual(recovered.detail.hosts[SITE].last_failure, 'token', 'the last failure stays visible');
+    } finally {
+        t.mock.timers.reset();
         await collector.stop();
     }
 });

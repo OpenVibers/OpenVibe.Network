@@ -163,48 +163,75 @@ function emptyStats() { return { captured: 0, delivered: 0, dropped: 0, failedBa
 /**
  * One approved host's settled send outcomes, read from the SDK collector's own counters (never from the transport,
  * so the reviewed outbound scope stays the SDK's and a late reply after the SDK gave up cannot read as delivered).
- * A batch is observed from its token lookup to the moment the SDK settles it: `delivered` advancing is a delivered
- * batch, `failedBatches` advancing is a failure. Failure kinds are a fixed vocabulary — `token` (no usable service
- * token) or `ingest` (the receiver did not acknowledge: HTTP error, network error or timeout); no URL, token or
- * error message is kept. A failed batch nobody saw start (the SDK refused it before asking for a token) is still
- * counted when the counters are next read, and counts as the latest outcome unless a later batch is seen delivered.
+ * A batch is observed from its token lookup to the moment the SDK settles it, and is labelled then, once: `delivered`
+ * advancing is a delivered batch, `failedBatches` advancing is a failure, stamped with the settle time. Failure kinds
+ * are a fixed vocabulary — `token` (the lookup failed, gave an unusable token or was still pending when the batch
+ * settled) or `ingest` (a usable token, and the receiver did not acknowledge: HTTP error, network error or timeout);
+ * no URL, token or error message is kept. Reading never labels or stamps anything, so the same settled batch reads
+ * the same whenever /api/ready is asked: while a batch is in flight a read shows the state before it, and a failure
+ * no batch was seen to start (nothing to attribute it to) reads as `unknown` with no time.
+ *
+ * A lookup that outlives its batch releases the SDK's token slot as soon as that batch settles and is shared by the
+ * next batch, so the SDK never refuses a batch unseen for a still-pending lookup.
  */
-function createHostOutcomes(now = Date.now) {
+function createHostOutcomes(now = () => Date.now()) {
     const state = { okAt: null, failAt: null, failure: null, last: null };
     const seen = { delivered: 0, failedBatches: 0 };
-    let tokensPending = 0;
-    const fail = (kind) => { state.failAt = now(); state.failure = kind; state.last = 'fail'; };
-    const ok = () => { state.okAt = now(); state.last = 'ok'; };
-    /** Fold the counters up to `s` into the state; an unordered window with any failure ends failed. */
-    const absorb = (s, kind) => {
-        const delivered = Math.max(0, s.delivered - seen.delivered);
-        const failed = Math.max(0, s.failedBatches - seen.failedBatches);
+    let batch = null;          // the batch whose token lookup was seen, until the SDK settles it
+    let lookup = null;         // the pending service-token lookup, shared until it settles
+    const take = (s) => {
+        const delta = { delivered: Math.max(0, s.delivered - seen.delivered), failed: Math.max(0, s.failedBatches - seen.failedBatches) };
         seen.delivered = Math.max(seen.delivered, s.delivered);
         seen.failedBatches = Math.max(seen.failedBatches, s.failedBatches);
-        if (failed) fail(kind || (tokensPending ? 'token' : 'ingest'));
-        else if (delivered) ok();
+        return delta;
     };
+    /** Counters no seen batch owns: an unattributable failure (cause and time unknown) wins over a delivery. */
+    const unseen = (target, delta) => {
+        if (delta.failed) Object.assign(target, { failAt: null, failure: 'unknown', last: 'fail' });
+        else if (delta.delivered) target.last = 'ok';
+        return target;
+    };
+    const usable = (token) => typeof token === 'string' && token.length > 0 && !/\s/.test(token);
     return {
         /** Wrap the token source for one SDK collector; `sdk()` is that collector, read lazily. */
         token: (getServiceToken, sdk) => async () => {
             const collector = sdk();
-            const before = collector.stats();
+            unseen(state, take(collector.stats()));                // earlier batches nobody saw start
+            const current = { token: 'pending' };
+            batch = current;
             // The batch asking for this token is the SDK's in-flight send: flush() returns it without starting another.
-            const settled = collector.flush();
-            let tokenOk = false;
-            tokensPending++;
+            const settled = Promise.resolve(collector.flush());
             const done = () => {
-                absorb(before);                                     // earlier batches nobody saw start
-                absorb(collector.stats(), tokenOk ? 'ingest' : 'token');   // this batch, settled last
+                const delta = take(collector.stats());
+                if (batch === current) batch = null;
+                if (delta.failed) Object.assign(state, { failAt: now(), failure: current.token === 'ok' ? 'ingest' : 'token', last: 'fail' });
+                else if (delta.delivered) Object.assign(state, { okAt: now(), last: 'ok' });
             };
-            Promise.resolve(settled).then(done, done);
+            settled.then(done, done);
+            if (!lookup) {
+                const pending = Promise.resolve().then(() => getServiceToken());
+                const clear = () => { if (lookup === pending) lookup = null; };
+                pending.then(clear, clear);
+                lookup = pending;
+            }
+            const gaveUp = settled.then(() => { throw new Error('Network analytics service token: the batch settled before the lookup'); });
             try {
-                const token = await getServiceToken();
-                tokenOk = typeof token === 'string' && token.length > 0 && !/\s/.test(token);
+                const token = await Promise.race([lookup, gaveUp]);
+                if (current.token === 'pending') current.token = usable(token) ? 'ok' : 'unusable';
                 return token;
-            } finally { tokensPending--; }
+            } catch (e) {
+                if (current.token === 'pending') current.token = 'failed';
+                throw e;
+            }
         },
-        read: (collector) => { absorb(collector.stats()); return { ...state, tokensPending }; },
+        /** The host's outcome as of now; never changes it. */
+        read: (collector) => {
+            if (batch) return { ...state };                        // the in-flight batch labels its own counters
+            const s = collector.stats();
+            return unseen({ ...state }, {
+                delivered: Math.max(0, s.delivered - seen.delivered), failed: Math.max(0, s.failedBatches - seen.failedBatches),
+            });
+        },
     };
 }
 
@@ -242,7 +269,7 @@ function collectorReadinessCheck({ collector, config, env = process.env } = {}) 
                 delivered: hs.delivered, dropped: hs.dropped, failed_batches: hs.failedBatches, buffered: hs.buffered,
                 last_delivered_at: iso(t.okAt), last_failure_at: iso(t.failAt), last_failure: t.failure,
             };
-            if (t.last === 'fail') failing.push(`${host} since ${iso(t.failAt)} (${t.failure}); ${hs.dropped} events dropped`);
+            if (t.last === 'fail') failing.push(`${host} since ${iso(t.failAt) || 'an unknown time'} (${t.failure}); ${hs.dropped} events dropped`);
             else if (t.last === 'ok') anyOk = true;
         }
         if (failing.length) return { ok: false, error: `ingest failing for ${failing.join('; ')}`, detail };
@@ -321,4 +348,4 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
     }
 }
 
-module.exports = { createAnalyticsCollector, createNetworkTokenSource, collectorReadinessCheck, SITE, INGEST_SCOPE, CLIENT_ID, LOCAL_INGEST_PATH, approvedHosts, describeRequest };
+module.exports = { createAnalyticsCollector, createNetworkTokenSource, collectorReadinessCheck, SITE, INGEST_SCOPE, CLIENT_ID, LOCAL_INGEST_PATH, approvedHosts, describeRequest, createHostOutcomes };
