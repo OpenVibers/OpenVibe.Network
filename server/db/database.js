@@ -80,8 +80,8 @@ function getDb() {
     return database;
 }
 
-/** Tests: use this handle as the process-wide database. */
-async function setDb(db) { database = db; await attachHelpers(db); }
+/** Tests: use this handle as the process-wide database. `alreadySeeded`: seedDb() has run on it (a seeded snapshot). */
+async function setDb(db, { alreadySeeded = false } = {}) { database = db; if (alreadySeeded) seeded = true; await attachHelpers(db); }
 
 // ── Boot data (the schema is the migration; this is what is not) ─────────────
 
