@@ -173,7 +173,8 @@ async function listFor(db, subject) {
 /**
  * The whole picture for one person (11-14, friends across every site: the menu's Chat, profiles, cards, Link): mutual
  * friends (both added), the requests waiting on them (they added, I did not), and the ones I asked (I added, they did
- * not), each with a name, a picture and whether they are on an OpenVibe site now (the Frame's 30-minute window).
+ * not), each with a name, a picture and whether they are on an OpenVibe site now (the Frame's 30-minute window), unless
+ * they chose Invisible or turned "Show my status" off.
  */
 async function circleOf(db, me) {
     const rows = await db.prepare(`SELECT o.friend_subject AS subject, 'out' AS dir, o.updated_at FROM user_friends o WHERE o.user_subject = ? AND o.active = 1
@@ -185,8 +186,17 @@ async function circleOf(db, me) {
     const users = await db.prepare(`SELECT subject_id, username, display_name, avatar_url, profile_public FROM users WHERE subject_id IN (${subs.map(() => '?').join(',')})`).all(...subs);
     const by = new Map(users.map((u) => [u.subject_id, u]));
     let seen = new Map(); try { seen = require('../frame/seen').snapshot().members; } catch { /* no presence here */ }
+    // The heartbeat behind that window arrives whatever the person chose, so their own presence choice decides
+    // whether a friend may see it: Invisible, or "Show my status" off, reads as not online and on no site (the
+    // footer strip and GET /api/v1/presence keep the same rule).
+    const hidden = new Set();
+    const onNow = subs.filter((s) => seen.has(s));
+    if (onNow.length) {
+        for (const r of await db.prepare(`SELECT subject_id FROM person_presence WHERE subject_id IN (${onNow.map(() => '?').join(',')})
+            AND (state = 'invisible' OR show_status = 0)`).all(...onNow)) hidden.add(r.subject_id);
+    }
     const person = (e) => {
-        const u = by.get(e.subject) || {}; const on = seen.get(e.subject);
+        const u = by.get(e.subject) || {}; const on = hidden.has(e.subject) ? null : seen.get(e.subject);
         return { subject: e.subject, username: u.username || null, display_name: u.display_name || u.username || null,
             // The subject picture route answers a generic image for private profiles, so
             // it is only linked for public ones; otherwise the row shows initials (14:06).
