@@ -242,8 +242,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             timer = setTimeout(() => { try { controller.abort(); } catch { /* already aborted */ } resolve({ kind: 'unavailable' }); }, ms);
         });
         try {
+            // Today answers the status-only receipt only to Network's own today.feed.reconcile token; without one
+            // (no signing key configured, or minting failed) a receipt-shaped body is not Today's verified answer.
+            const auth = todayHeaders();
+            const authenticated = typeof auth.Authorization === 'string' && auth.Authorization.length > 'Bearer '.length;
             const request = Promise.resolve().then(() => fetchImpl(`${urls.today}/api/v1/events/${encodeURIComponent(id)}?feed_status=1`, {
-                headers: { accept: 'application/json', ...todayHeaders() }, signal: controller.signal,
+                headers: { accept: 'application/json', ...auth }, signal: controller.signal,
             }));
             request.catch(() => {});
             const res = await Promise.race([request, timedOut]);
@@ -259,6 +263,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             if (typeof body.id !== 'string' || body.id !== id) return { kind: 'unavailable' };
             // Today's authenticated feed_status receipt: { id, status: 'removed'|'hidden', at } — only these keys.
             if (body.status === 'removed' || body.status === 'hidden') {
+                if (!authenticated) return { kind: 'unavailable' };
                 const keys = Object.keys(body);
                 if (!keys.every((k) => k === 'id' || k === 'status' || k === 'at')) return { kind: 'unavailable' };
                 if (typeof body.at !== 'string' || !Number.isFinite(Date.parse(body.at))) return { kind: 'unavailable' };
@@ -355,18 +360,19 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                         }
                         last = id;
                         if (result.kind === 'removed') {
-                            // Matching, verified terminal removal: purge the active card and any already-hidden receipt.
-                            await store.removeItem(db, 'today', 'event', id, { permanent: true });
+                            // Matching removal Today verified to Network's service token: purge the active card and
+                            // any already-hidden receipt. This is the only path that erases a saved position.
+                            await store.purgeTodayEvent(db, id);
                             tombstoneIds.delete(id);
                         } else if (result.kind === 'hidden') {
                             // Verified reversible hide: remove the active card and keep one recoverable position receipt.
-                            await store.removeItem(db, 'today', 'event', id, { permanent: false });
+                            await store.removeItem(db, 'today', 'event', id);
                         } else if (result.kind === 'public') {
                             const starts = Date.parse(String(result.event.starts_at || ''));
                             if (Number.isFinite(starts) && starts > at + 60 * DAY) {
                                 // A public event moved beyond Today's 60-day upcoming window retires its stale
                                 // legacy card reversibly and keeps the position receipt for when it returns.
-                                await store.removeItem(db, 'today', 'event', id, { permanent: false });
+                                await store.removeItem(db, 'today', 'event', id);
                             } else if (tombstoneIds.has(id)) {
                                 const payload = todayCardPayload(result.event, null, at);
                                 if (payload) {

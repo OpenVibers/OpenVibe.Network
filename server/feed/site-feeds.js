@@ -14,11 +14,12 @@
  *                 site without one (404) an hour later; six at a time, five seconds each
  *     each item   a row of feed_items: source_service the site, source_type and source_id the item's, the site's name,
  *                 public; a list that names another site, or a row that is not a thing of the site, is not taken
- *     withdrawn   optional [{ type, id, permanent? }]: explicit withdrawals for rows the site no longer lists
- *                 (last/oldest item, empty feed, unlisted/hidden/cancelled work). A permanent withdrawal (terminal
- *                 removal such as Today cancel/erasure) purges any saved position receipt. Processed in bounded
- *                 batches until every entry is handled before the ETag is accepted; withdrawal wins over any
- *                 same-key item/restored entry.
+ *     withdrawn   optional [{ type, id }]: explicit withdrawals for rows the site no longer lists (last/oldest item,
+ *                 empty feed, unlisted/hidden/cancelled work). A withdrawal is always reversible: any other field
+ *                 (e.g. a `permanent` flag) is ignored, so a public feed response can never erase a saved Today
+ *                 position; only Today's authenticated feed_status read (sources.js) purges one. Processed in
+ *                 bounded batches until every entry is handled before the ETag is accepted; withdrawal wins over
+ *                 any same-key item/restored entry.
  *     restored    optional [item]: full items for republished rows that are outside the site's page limit; ingested
  *                 at their original timestamp even though they are not in the current page.
  *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
@@ -140,7 +141,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
                         const type = String(w.type);
                         const id = String(w.id);
-                        removed += await store.removeItem(db, site.id, type, id, { permanent: w.permanent === true });
+                        removed += await store.removeItem(db, site.id, type, id);
                     }
                 }
             }

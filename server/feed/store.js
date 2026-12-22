@@ -167,22 +167,24 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
     });
 }
 
-async function removeItem(db, service, type, id, { permanent = false } = {}) {
+async function removeItem(db, service, type, id) {
     const sid = String(id);
     if (service === 'today' && type === 'event') {
-        // Site-first Today withdrawals (site-feeds / the old reader) must leave a position receipt so a later public
-        // event can return at the same spot, including when its original timestamp ties another card. Verified
-        // terminal removals (permanent cancellation, or an erased owner account) purge the receipt instead;
-        // reversible hides and the indistinguishable public 404 keep it.
+        // Every Today withdrawal reaching this generic path (site-feeds, the old reader, a hidden/out-of-window
+        // reconciliation) is reversible: it leaves a position receipt so a later public event returns at the same
+        // spot, including when its original timestamp ties another card. Today's public feed withdraws by
+        // { type, id } only, so nothing a feed response says can erase a saved position here; the one exception
+        // is Network's own record that the card's owner account was erased. A removal Today verified to Network's
+        // service token goes through purgeTodayEvent instead.
         return await db.tx(async () => {
             const row = await db.prepare(`SELECT f.id, f.occurred_at,
                     CASE WHEN u.deleted_at IS NOT NULL THEN 1 ELSE 0 END AS owner_erased
                 FROM feed_items f
                 LEFT JOIN users u ON u.subject_id = f.actor_subject
                 WHERE f.source_service = 'today' AND f.source_type = 'event' AND f.source_id = ?`).get(sid);
-            const terminal = permanent === true || Boolean(row && Number(row.owner_erased) === 1);
+            const erased = Boolean(row && Number(row.owner_erased) === 1);
             const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, sid);
-            if (terminal) {
+            if (erased) {
                 await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(sid);
             } else if (row) {
                 await db.prepare(`INSERT INTO feed_today_tombstones (source_id, feed_id, occurred_at, removed_at) VALUES (?, ?, ?, now())
@@ -193,6 +195,20 @@ async function removeItem(db, service, type, id, { permanent = false } = {}) {
     }
     const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, sid);
     return Number(r.changes || 0);
+}
+
+/**
+ * A Today event removal Today verified (cancelled, or deleted after it was publicly served), read with Network's
+ * own today.feed.reconcile service token: the active card and any saved position receipt both go. Only the
+ * authenticated feed_status reconciliation in sources.js may call this; feed responses never reach it.
+ */
+async function purgeTodayEvent(db, id) {
+    const sid = String(id);
+    return await db.tx(async () => {
+        const r = await db.prepare("DELETE FROM feed_items WHERE source_service = 'today' AND source_type = 'event' AND source_id = ?").run(sid);
+        await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(sid);
+        return Number(r.changes || 0);
+    });
 }
 
 /** Remove every item a source no longer lists (a gallery page, a recordings feed): the kept ids survive. */
@@ -350,4 +366,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, upsertLiveItem, removeItem, removeMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, upsertLiveItem, removeItem, purgeTodayEvent, removeMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };

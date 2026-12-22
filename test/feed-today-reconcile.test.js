@@ -8,6 +8,7 @@
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
 const { createFeedSources } = require('../server/feed/sources');
+const { createSiteFeeds } = require('../server/feed/site-feeds');
 const store = require('../server/feed/store');
 
 const TODAY = 'https://today.test';
@@ -50,8 +51,11 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         if (calls) calls.push(id);
         return await byId(id, opts);
     };
-    const makeSource = (fetchImpl, now = NOW) => createFeedSources({
-        db, fetchImpl, now: () => now, log: { warn() {} },
+    // Network's own short-lived today.feed.reconcile token (production mints it from its signing key); a source
+    // built with selfToken: null models a Network without one, whose status-only receipts are not verified.
+    const SVC_TOKEN = () => 'today-svc-token';
+    const makeSource = (fetchImpl, now = NOW, { selfToken = SVC_TOKEN } = {}) => createFeedSources({
+        db, fetchImpl, now: () => now, log: { warn() {} }, selfToken,
         config: { networkUrl: 'https://openvibe.network', feed: { todayUrl: TODAY } },
     });
     const strip = (list) => list.map((r) => r.source_id).sort();
@@ -317,12 +321,12 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         // Restore one active card so the explicit site-feed withdrawal tests below keep their existing receipt subject.
         await seed('tev_ACTIVE_SITE', 'Active site-first', startsAt2);
         await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE');
-        // A verified permanent removal purges an existing receipt even when the card row is already gone (the
-        // site-feed explicit withdrawal path for an already-hidden event); a reversible withdrawal keeps it.
-        await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE', { permanent: false });
-        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_SITE'], 'reversible withdrawal keeps the existing receipt');
+        // A repeated generic withdrawal of an already-hidden event keeps its receipt (an extra option is ignored);
+        // only the verified purge erases it.
         await store.removeItem(db, 'today', 'event', 'tev_ACTIVE_SITE', { permanent: true });
-        assert.deepStrictEqual(await tombstones(), [], 'permanent removal deletes an existing receipt');
+        assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), ['tev_ACTIVE_SITE'], 'a generic withdrawal never erases a saved position');
+        await store.purgeTodayEvent(db, 'tev_ACTIVE_SITE');
+        assert.deepStrictEqual(await tombstones(), [], 'the verified purge deletes an existing receipt');
 
         // (5) Today's 429 rate limit stops the sweep at the first limited id; the cursor resumes there without
         // dropping cards or blocking later cards once the limit clears.
@@ -404,7 +408,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             return json({}, 404);
         };
         const coolSource = createFeedSources({
-            db, fetchImpl: coolFetch, now: () => coolClock, log: { warn() {} },
+            db, fetchImpl: coolFetch, now: () => coolClock, log: { warn() {} }, selfToken: SVC_TOKEN,
             config: { networkUrl: 'https://openvibe.network', feed: { todayUrl: TODAY } },
         });
         await coolSource.todayEvents();
@@ -485,7 +489,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             return json({ code: 'today.not_found' }, 404);
         };
         const delayedListSource = createFeedSources({
-            db, fetchImpl: delayedListFetch, now: () => delayClock, log: { warn() {} },
+            db, fetchImpl: delayedListFetch, now: () => delayClock, log: { warn() {} }, selfToken: SVC_TOKEN,
             config: { networkUrl: 'https://openvibe.network', feed: { todayUrl: TODAY } },
         });
         await delayedListSource.todayEvents();
@@ -521,7 +525,7 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
             return json({ code: 'today.not_found' }, 404);
         };
         const delayedDetailSource = createFeedSources({
-            db, fetchImpl: delayedDetailFetch, now: () => detailClock, log: { warn() {} },
+            db, fetchImpl: delayedDetailFetch, now: () => detailClock, log: { warn() {} }, selfToken: SVC_TOKEN,
             config: { networkUrl: 'https://openvibe.network', feed: { todayUrl: TODAY } },
         });
         await delayedDetailSource.todayEvents();
@@ -558,6 +562,115 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         assert.ok(authCalls.every((c) => c.path === '/api/v1/events/tev_AUTH_READ' && c.query === '?feed_status=1'), 'Network requests Today\'s authenticated feed_status receipt');
         assert.deepStrictEqual(await rows(), [], 'service-only removed receipt is a terminal removal');
         assert.deepStrictEqual((await tombstones()).map((r) => r.source_id), [], 'service-confirmed removal purges the receipt');
+
+        // (11) Today's public feed withdraws by { type, id } only: a bare `permanent` flag on the generic site-feed
+        // path, or a receipt-shaped body read without Network's service token, never erases a saved position. Active
+        // and already-hidden rows keep their receipts in both reader orders and across a 304 replay; hidden, 404,
+        // malformed, unavailable and 429 authenticated reads keep them too; only an authenticated removed receipt (or
+        // Network's own record of an erased owner account) purges.
+        await reset();
+        const permAt = '2026-12-04T00:00:00.000Z';
+        for (const id of ['tev_PF_ACTIVE', 'tev_PF_HIDDEN', 'tev_PF_LEGACY', 'tev_PF_NEIGHBOR']) {
+            await seed(id, `Legacy ${id}`, startsAt2, permAt);
+        }
+        const feedId = async (id) => Number((await db.prepare("SELECT id FROM feed_items WHERE source_service = 'today' AND source_id = ?").get(id)).id);
+        const permIds = {};
+        for (const id of ['tev_PF_ACTIVE', 'tev_PF_HIDDEN', 'tev_PF_LEGACY', 'tev_PF_NEIGHBOR']) permIds[id] = await feedId(id);
+        const receipts = async () => (await db.prepare('SELECT source_id, feed_id, occurred_at FROM feed_today_tombstones ORDER BY source_id').all())
+            .map((r) => [r.source_id, Number(r.feed_id), new Date(r.occurred_at).toISOString()]);
+        const permReceipt = (id) => [id, permIds[id], permAt];
+        // Already hidden before the site feed speaks: a reversible withdrawal left only the position receipt.
+        await store.removeItem(db, 'today', 'event', 'tev_PF_HIDDEN');
+        // Legacy-first: the authenticated reader hides one card before the site feed withdraws it.
+        await makeSource(makeFetch({
+            byId: async (id) => json(['tev_PF_HIDDEN', 'tev_PF_LEGACY'].includes(id) ? receipt(id, 'hidden') : event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' })),
+        })).todayEvents();
+        assert.deepStrictEqual(await receipts(), [permReceipt('tev_PF_HIDDEN'), permReceipt('tev_PF_LEGACY')]);
+
+        let siteAnswer = null;
+        const siteCalls = [];
+        const siteFeeds = createSiteFeeds({
+            db, now: () => NOW, log: null,
+            sites: [{ id: 'today', name: 'Today', url: TODAY }],
+            fetchImpl: async (_url, opts = {}) => {
+                const sent = (opts.headers || {})['If-None-Match'] || null;
+                siteCalls.push(sent);
+                if (sent && sent === siteAnswer.etag) return new Response(null, { status: 304, headers: { etag: siteAnswer.etag } });
+                return new Response(JSON.stringify({ site: 'today', site_name: 'Today', items: [], restored: [], ...siteAnswer.body }), {
+                    status: 200, headers: { 'content-type': 'application/json', etag: siteAnswer.etag },
+                });
+            },
+        });
+        // Site-first for the active card and a repeat for both hidden rows, each carrying a bare permanent flag.
+        siteAnswer = { etag: '"perm-1"', body: { withdrawn: ['tev_PF_ACTIVE', 'tev_PF_HIDDEN', 'tev_PF_LEGACY'].map((id) => ({ type: 'event', id, permanent: true })) } };
+        await siteFeeds.run();
+        assert.deepStrictEqual(strip(await rows()), ['tev_PF_NEIGHBOR'], 'the site feed withdrawal still removes the active card');
+        assert.deepStrictEqual(await receipts(), [permReceipt('tev_PF_ACTIVE'), permReceipt('tev_PF_HIDDEN'), permReceipt('tev_PF_LEGACY')],
+            'a bare permanent flag keeps active, already-hidden and legacy-first positions reversible');
+        // 304 replay of the same withdrawal: nothing is re-applied and every receipt stays.
+        await siteFeeds.run();
+        assert.deepStrictEqual(siteCalls, [null, '"perm-1"'], 'the replay sends the stored validator');
+        assert.deepStrictEqual(await receipts(), [permReceipt('tev_PF_ACTIVE'), permReceipt('tev_PF_HIDDEN'), permReceipt('tev_PF_LEGACY')], '304 replay keeps receipts');
+
+        // Without Network's service token a receipt-shaped removed/hidden body is not Today's verified answer:
+        // active cards and already-hidden receipts both stay.
+        await seed('tev_PF_UNAUTH', 'Legacy unauthenticated', startsAt2, permAt);
+        const unauthHeaders = [];
+        await makeSource(makeFetch({
+            byId: async (id, opts) => {
+                unauthHeaders.push((opts.headers || {}).Authorization || null);
+                return json(receipt(id, id === 'tev_PF_NEIGHBOR' ? 'hidden' : 'removed'));
+            },
+        }), NOW, { selfToken: null }).todayEvents();
+        assert.ok(unauthHeaders.length > 0 && unauthHeaders.every((h) => h === null), 'no token is sent when Network has none');
+        assert.deepStrictEqual(strip(await rows()), ['tev_PF_NEIGHBOR', 'tev_PF_UNAUTH'], 'unauthenticated receipts retain active cards');
+        assert.deepStrictEqual(await receipts(), [permReceipt('tev_PF_ACTIVE'), permReceipt('tev_PF_HIDDEN'), permReceipt('tev_PF_LEGACY')],
+            'unauthenticated removed receipts never erase a saved position');
+        await db.prepare("DELETE FROM feed_items WHERE source_service = 'today' AND source_id = 'tev_PF_UNAUTH'").run();
+
+        // Authenticated reads that are not a verified removal keep every receipt and position.
+        const keepAnswers = {
+            hidden: (id) => json(receipt(id, 'hidden')),
+            not_found: () => json({ code: 'today.not_found', message: 'No such event.' }, 404),
+            malformed: (id) => json({ id, status: 'removed', at: '2026-12-21T11:00:00.000Z', title: 'extra' }),
+            unavailable: () => json({ code: 'today.unavailable' }, 503),
+            rate_limited: () => new Response(JSON.stringify({ code: 'rate_limited' }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '1' } }),
+        };
+        for (const [kind, answer] of Object.entries(keepAnswers)) {
+            await db.prepare("DELETE FROM feed_state WHERE key = 'today-reconcile'").run();
+            await makeSource(makeFetch({ byId: async (id) => (id === 'tev_PF_NEIGHBOR' ? json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' })) : answer(id)) })).todayEvents();
+            assert.deepStrictEqual(await receipts(), [permReceipt('tev_PF_ACTIVE'), permReceipt('tev_PF_HIDDEN'), permReceipt('tev_PF_LEGACY')], `${kind} keeps receipts`);
+            assert.deepStrictEqual(strip(await rows()), ['tev_PF_NEIGHBOR'], `${kind} keeps the neighbouring card`);
+        }
+        await db.prepare("DELETE FROM feed_state WHERE key = 'today-reconcile'").run();
+
+        // Both reader orders restore at the original id and time: the site feed restores the site-first card, the
+        // authenticated by-ID read restores the legacy-first one; a replayed restore keeps the position.
+        const restoredItem = (id) => ({ id, type: 'event', kind: 'event', title: `Coming up: ${id}`, text: 'Starts 2026-12-22 12:00 UTC', url: `${TODAY}/e/${id}`, at: '2026-12-20T00:00:00.000Z' });
+        siteAnswer = { etag: '"perm-2"', body: { withdrawn: [], restored: [restoredItem('tev_PF_ACTIVE')] } };
+        await siteFeeds.run();
+        await siteFeeds.run();
+        await makeSource(makeFetch({ byId: async (id) => json(event(id, { created_at: '2026-12-20T00:00:00.000Z' })) })).todayEvents();
+        for (const id of ['tev_PF_ACTIVE', 'tev_PF_HIDDEN', 'tev_PF_LEGACY']) {
+            const back = await db.prepare("SELECT id, occurred_at FROM feed_items WHERE source_service = 'today' AND source_id = ?").get(id);
+            assert.ok(back, `${id} returns`);
+            assert.deepStrictEqual([Number(back.id), new Date(back.occurred_at).toISOString()], [permIds[id], permAt], `${id} keeps its original position`);
+        }
+        assert.deepStrictEqual(await receipts(), [], 'restoration consumes every receipt');
+
+        // Authenticated removal purges an active card and an already-hidden receipt.
+        await store.removeItem(db, 'today', 'event', 'tev_PF_HIDDEN');
+        await makeSource(makeFetch({
+            byId: async (id) => (['tev_PF_ACTIVE', 'tev_PF_HIDDEN'].includes(id) ? json(receipt(id, 'removed')) : json(event(id, { status: 'done', starts_at: '2026-12-10T00:00:00.000Z' }))),
+        })).todayEvents();
+        assert.deepStrictEqual(strip(await rows()), ['tev_PF_LEGACY', 'tev_PF_NEIGHBOR'], 'an authenticated removed receipt removes the active card');
+        assert.deepStrictEqual(await receipts(), [], 'an authenticated removed receipt purges the active and already-hidden positions');
+        // Erasure: Network's own record of an erased owner account purges on the site-feed path, flag or not.
+        await db.prepare("UPDATE feed_items SET actor_subject = ? WHERE source_service = 'today' AND source_id = 'tev_PF_LEGACY'").run(erasedSubject);
+        siteAnswer = { etag: '"perm-3"', body: { withdrawn: [{ type: 'event', id: 'tev_PF_LEGACY' }, { type: 'event', id: 'tev_PF_NEIGHBOR' }] } };
+        await siteFeeds.run();
+        assert.deepStrictEqual(strip(await rows()), [], 'both withdrawn cards leave the feed');
+        assert.deepStrictEqual(await receipts(), [permReceipt('tev_PF_NEIGHBOR')], 'an erased owner leaves no receipt; an active one stays reversible');
 
         console.log('feed-today-reconcile: explicit Today results, cursor/budget advancement, tombstones and original-position restoration');
         process.exit(0);
