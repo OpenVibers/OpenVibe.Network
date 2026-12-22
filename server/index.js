@@ -793,7 +793,7 @@ if (require('./identity/report-transparency').isEnabled()) {
     require('./identity/follows').setNotifier(require('./notifications/follow-notify').followNotifier(notificationService));
 }
 // Presence (plan 2026-10-22 track X item 9; Contracts 0.318.0): the person's chosen online status, the
-// heartbeat from any open tab and the public view their followers and DM peers may read. Chat and the
+// heartbeat from any open tab and the public view read by the people they follow, DM or are friends with. Chat and the
 // navbar read /api/v1/presence; Chat may read /internal/presence with network.presence.read.
 {
     const presence = require('./presence').createPresence({

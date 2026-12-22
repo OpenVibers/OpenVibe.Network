@@ -7,7 +7,8 @@
  *
  *   POST /api/v1/me/presence/heartbeat  { idle?: true }   any signed-in person, at most once a minute
  *   PUT  /api/v1/me/presence            network.presence-update-request@1
- *   GET  /api/v1/presence?subjects=…    the people the caller follows or has a DM with, and themselves
+ *   GET  /api/v1/presence?subjects=…    the people who follow the caller, share a DM with them or are their
+ *                                       mutual friends, and themselves (never someone the caller only follows)
  *   GET  /internal/presence?for=usr_…&subjects=…   the same for a first-party service
  *                                                  (network.presence.read)
  *
@@ -26,9 +27,11 @@
  * after a change still announces it. The payload is always the public view: invisible is offline with no
  * text or emoji.
  *
- * The DM part of the visibility rule is read from OpenVibe.Chat (POST /internal/chat/dm/peers,
- * chat.dm.peers.read), cached here for 30 s; when Chat does not answer, only follows count. The follow
- * part is Network's own user_follows ('channel' targets are the owner's subject).
+ * Visibility is the seen person's choice of people: those they follow, share a DM with, or are mutual
+ * friends with. Following someone never shows you their status. The DM part is read from OpenVibe.Chat
+ * (POST /internal/chat/dm/peers, chat.dm.peers.read), cached here for 30 s; when Chat does not answer, only
+ * follows and friendships count. The follow part is Network's own user_follows ('channel' targets are the
+ * owner's subject), the friend part user_friends (both directions active).
  *
  * Tests: test/presence.test.js.
  */
@@ -221,7 +224,30 @@ async function update(db, subject, body, { nowMs = Date.now(), streaming = false
     return view;
 }
 
-/** The public view of `subjects` for `viewer`: themselves, people they follow, and DM peers only. */
+/**
+ * Who may see a person's status: the people that person follows, shares a DM with, or is mutual friends
+ * with. The rule reads from the person seen, never from the viewer: following someone does not let you see
+ * them, so a stranger cannot follow their way into anyone's status.
+ */
+async function allowedFor(db, viewer, others, dmPeers) {
+    const allowed = new Set();
+    // They follow the viewer ('channel' targets are the owner's subject).
+    const followers = await db.prepare(`SELECT follower_subject FROM user_follows WHERE target_type = 'channel' AND target_id = ? AND active = 1 AND follower_subject = ANY(?)`)
+        .all(viewer, others);
+    for (const r of followers) allowed.add(r.follower_subject);
+    // Mutual friends: both directions active. A friend request one way is not enough.
+    const friends = await db.prepare(`SELECT a.friend_subject FROM user_friends a
+        JOIN user_friends b ON b.user_subject = a.friend_subject AND b.friend_subject = a.user_subject AND b.active = 1
+        WHERE a.user_subject = ? AND a.active = 1 AND a.friend_subject = ANY(?)`).all(viewer, others);
+    for (const r of friends) allowed.add(r.friend_subject);
+    // Only the people the graph does not already cover need Chat's DM answer.
+    const dmCandidates = others.filter((s) => !allowed.has(s));
+    const peers = dmPeers && dmCandidates.length ? await dmPeers(viewer, dmCandidates) : new Set();
+    for (const s of peers) if (dmCandidates.includes(s)) allowed.add(s);
+    return others.filter((s) => allowed.has(s));
+}
+
+/** The public view of `subjects` for `viewer`: themselves, and the people allowedFor() lets them see. */
 async function visiblePresence(db, viewer, subjects, { nowMs = Date.now(), streaming = new Set(), dmPeers } = {}) {
     const self = subjects.includes(viewer);
     const others = subjects.filter((s) => s !== viewer);
@@ -229,14 +255,7 @@ async function visiblePresence(db, viewer, subjects, { nowMs = Date.now(), strea
         const own = await viewOf(db, viewer, { nowMs, streaming: streaming.has(viewer), self: true });
         return own.view ? [own.view] : [];
     }
-    const followed = new Set();
-    const rows = await db.prepare(`SELECT target_id FROM user_follows WHERE follower_subject = ? AND target_type = 'channel' AND active = 1 AND target_id = ANY(?)`)
-        .all(viewer, others);
-    for (const r of rows) followed.add(r.target_id);
-    // Only the people a follow does not already cover need Chat's DM answer.
-    const dmCandidates = others.filter((s) => !followed.has(s));
-    const peers = dmPeers && dmCandidates.length ? await dmPeers(viewer, dmCandidates) : new Set();
-    const allowed = others.filter((s) => followed.has(s) || peers.has(s));
+    const allowed = await allowedFor(db, viewer, others, dmPeers);
     const out = [];
     if (self) {
         const own = await viewOf(db, viewer, { nowMs, streaming: streaming.has(viewer), self: true });
@@ -309,7 +328,7 @@ function createDmPeers({ selfToken, config, fetchImpl, now }) {
                     for (const p of Array.isArray(body.peers) ? body.peers : []) if (candidates.includes(p)) value.add(p);
                 }
             }
-        } catch { /* Chat down: follows only, never a stranger */ }
+        } catch { /* Chat down: follows and friends only, never a stranger */ }
         if (cache.size > 1000) cache.clear();
         cache.set(key, { at: now(), value });
         return value;

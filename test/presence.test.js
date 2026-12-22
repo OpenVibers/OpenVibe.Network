@@ -1,6 +1,7 @@
 'use strict';
 // Presence (plan 2026-10-22 track X item 9; Contracts 0.318.0): Network owns a person's chosen online status.
-//   - who may see: themselves, people they follow, people they share a DM with; never a stranger;
+//   - who may see: themselves, and the people the seen person follows, shares a DM with or is mutual
+//     friends with; never a stranger, and following someone does not let you see them;
 //   - invisible and the "Show my status" switch are never disclosed to anyone else;
 //   - online under 2 minutes after a heartbeat, away after 10 minutes without input, offline after 3
 //     minutes without a heartbeat (a fake clock, and an idle heartbeat leaves last_active_at alone);
@@ -30,8 +31,11 @@ console.log = log;
 await require('../server/identity/principals').ensureSchema(db);
 await db.prepare(`INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES
     (1, 'ann', 'Ann', 'x', ?, 'user'), (2, 'bob', 'Bob', 'x', ?, 'streamer'), (3, 'cat', 'Cat', 'x', ?, 'user'), (4, 'dan', 'Dan', 'x', ?, 'user')`).run(ANN, BOB, CAT, DAN);
-// Ann follows Bob (the follow rule is Network's own graph; Chat supplies the DM rule below).
-await db.prepare(`INSERT INTO user_follows (follower_subject, target_type, target_id, active) VALUES (?, 'channel', ?, 1)`).run(ANN, BOB);
+// Bob follows Ann, so Ann may see Bob (the follow rule is Network's own graph; Chat supplies the DM rule below).
+// Dan follows Bob, and Bob does not follow him back: a stranger who follows sees nothing.
+const follow = (from, to) => db.prepare(`INSERT INTO user_follows (follower_subject, target_type, target_id, active) VALUES (?, 'channel', ?, 1)`).run(from, to);
+await follow(BOB, ANN);
+await follow(DAN, BOB);
 // Live user 2 is Bob (identity_legacy_map is what Network uses to map Live's stream rows to subjects).
 await db.prepare(`INSERT INTO identity_legacy_map (source_system, source_type, source_id, subject_id, verified_at)
     VALUES ('live', 'user', '2', ?, ov_now_iso())`).run(BOB);
@@ -139,7 +143,25 @@ const serviceToken = (cap = 'network.presence.read') => {
     assert.strictEqual(dmCalls.at(-1).subject, ANN, 'the DM half is read as Ann');
     assert.ok(dmCalls.at(-1).candidates.includes(CAT), 'Chat is asked about the DM candidate');
     r = await get(4, [ANN, BOB, CAT]);
-    assert.deepStrictEqual(r.body.presence, [], 'Dan follows and DMs nobody');
+    assert.deepStrictEqual(r.body.presence, [], 'Dan follows Bob, who does not follow him: he sees no status');
+    r = await call('GET', `/internal/presence?for=${DAN}&subjects=${BOB}`, { headers: { authorization: `Bearer ${serviceToken()}` } });
+    assert.deepStrictEqual(r.body.presence, [], 'Chat gets nothing for a follower either');
+    seen = bySubject((await get(2, [ANN])).body);
+    assert.deepStrictEqual(Object.keys(seen), [], 'Bob follows Ann; that does not show Bob her status');
+    seen = bySubject((await get(2, [DAN])).body);
+    assert.strictEqual(seen[DAN].state, 'online', 'Dan follows Bob, so Dan shares his status with Bob');
+
+    // ── Mutual friends see each other; a friend request one way does not ──
+    const friend = (a, b, active = 1) => db.prepare(`INSERT INTO user_friends (user_subject, friend_subject, active) VALUES (?, ?, ?)
+        ON CONFLICT (user_subject, friend_subject) DO UPDATE SET active = excluded.active`).run(a, b, active);
+    await friend(DAN, CAT);
+    assert.deepStrictEqual((await get(4, [CAT])).body.presence, [], 'Dan asked Cat; a request is not a friendship');
+    assert.deepStrictEqual((await get(3, [DAN])).body.presence, [], 'nor the other way');
+    await friend(CAT, DAN);
+    assert.strictEqual(bySubject((await get(4, [CAT])).body)[CAT].state, 'online', 'mutual friends see each other');
+    assert.strictEqual(bySubject((await get(3, [DAN])).body)[DAN].state, 'online');
+    await friend(CAT, DAN, 0);
+    assert.deepStrictEqual((await get(4, [CAT])).body.presence, [], 'unfriending ends it');
 
     // ── Away after 10 minutes without input, offline after 3 minutes without a heartbeat ──
     NOW = T0 + 10 * MIN + 1000;
