@@ -38,7 +38,7 @@ const ADMIN_SETTING_COPY = {
     ],
     "sub_price_usd": [
         "Subscription price (US dollars)",
-        "The fallback subscription price is US $5 when Billing supplies no price. Higher charges more and lower charges less; restore the old price for future checkouts, with refunds handled in Billing."
+        "The fallback subscription price is US $4.99 when Billing supplies no price. Higher charges more and lower charges less; restore the old price for future checkouts, with refunds handled in Billing."
     ],
     "sub_streamer_share_pct": [
         "Creator share (percent)",
@@ -268,7 +268,7 @@ const ADMIN_LIVE_DEFAULTS = {
     "site_name": "OpenVibe.Live",
     "stripe_enabled": "false",
     "stripe_publishable_key": "",
-    "sub_price_usd": "5",
+    "sub_price_usd": "4.99",
     "sub_site_route_fee_pct": "10",
     "sub_streamer_share_pct": "70",
     "tts_aws_region": "us-east-1",
