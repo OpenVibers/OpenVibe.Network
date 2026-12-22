@@ -16,7 +16,7 @@
  *   - OpenVibe.Live: /api/streams (live now), /api/content/feed (recordings and clips),
  *     /api/rundown/streams (rundown episodes); creator watch summaries from Network's own analytics.
  *   - OpenVibe.Space: /api/v1/apps/gallery → public spaces.
- *   - OpenVibe.Work: /api/v1/jobs → new jobs (one grouped card per hour at read time).
+ *   - OpenVibe.Work: its own list at /api/v1/feed/public (site-feeds.js); the old hand-written /api/v1/jobs reader is retired.
  *   - OpenVibe.Deals: /api/v1/offers → new deals.
  *   - OpenVibe.News: /api/v1/stories → published stories.
  *   - OpenVibe.Report: /api/v1/stats → one report card per day, with Network's own online peak.
@@ -45,18 +45,50 @@ const sqlFrom = (v) => {
 };
 const siteName = (id) => ({ live: 'Live', today: 'Today', network: 'Network', quest: 'Quest', play: 'Games', games: 'Games', meme: 'Meme', pics: 'Pics', space: 'Space', work: 'Work', deals: 'Deals', news: 'News', report: 'Report', community: 'Community' })[id] || id;
 
-/** The open sites, each read at its own address (server/frame/sites.js): what site-feeds.js asks for a feed. */
+/**
+ * The open sites, each read at its own address (server/frame/sites.js): what site-feeds.js asks for a feed.
+ * Inventory's public pages live at openvibe.my/inventory while its API/feed stays on the service host; keep the hub
+ * path for canonical links and the standalone service host as the fallback transport so both configurations ingest.
+ */
 function openSites() {
     try {
-        return require('../frame/sites').SITES.filter((x) => x.status === 'open' && x.host)
-            .map((x) => ({ id: x.id, name: x.name, url: x.url && /^https:\/\//.test(x.url) ? new URL(x.url).origin : `https://${x.host}` }));
+        return require('../frame/sites').SITES.filter((x) => x.status === 'open' && x.host).map((x) => {
+            const canonical = x.url && /^https:\/\//.test(x.url) ? String(x.url).replace(/\/+$/, '') : `https://${x.host}`;
+            if (x.id === 'inventory') {
+                const standalone = `https://${x.host}`;
+                const hasHubPath = canonical !== standalone && new URL(canonical).pathname !== '/';
+                return { id: x.id, name: x.name, url: hasHubPath ? canonical : standalone, linkUrl: canonical,
+                    ...(hasHubPath ? { altUrl: standalone } : {}) };
+            }
+            return { id: x.id, name: x.name, url: x.url && /^https:\/\//.test(x.url) ? new URL(x.url).origin : `https://${x.host}` };
+        });
     } catch { return []; }
 }
 
 function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, notifications = null } = {}) {
     const feed = config.feed || {};
     // Every open site's own feed (12-11, site-feeds.js): a site joins the feed by publishing openvibe-shared/feed-source.
-    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, notifications, sites: Array.isArray(feed.sites) ? feed.sites : openSites() });
+    // Work's configured transport (OV_WORK_URL, often loopback) stays separate from the canonical public link base,
+    // while Inventory keeps its hub path for canonical links and the standalone host as fallback transport.
+    const configuredSites = Array.isArray(feed.sites) ? feed.sites : openSites();
+    const workTransport = String(feed.workUrl || '').replace(/\/+$/, '');
+    const sites = configuredSites.map((site) => {
+        if (!site || typeof site !== 'object') return site;
+        if (site.id === 'work') {
+            const canonical = /^https:\/\//.test(String(site.url || '')) ? String(site.url).replace(/\/+$/, '') : 'https://openvibe.work';
+            const transport = String(workTransport || site.fetchUrl || canonical).replace(/\/+$/, '');
+            return transport === canonical ? { ...site, url: canonical } : { ...site, url: canonical, fetchUrl: transport };
+        }
+        if (site.id !== 'inventory') return site;
+        const given = /^https?:\/\//.test(String(site.url || '')) ? String(site.url).replace(/\/+$/, '') : '';
+        const poll = given || 'https://openvibe.my/inventory';
+        const link = /^https:\/\//.test(String(site.linkUrl || '')) ? String(site.linkUrl).replace(/\/+$/, '')
+            : (new URL(poll).hostname === 'openvibe.my' ? poll : 'https://openvibe.my/inventory');
+        const alt = site.altUrl ? String(site.altUrl).replace(/\/+$/, '')
+            : (new URL(poll).hostname === 'openvibe.my' ? 'https://inventory.openvibe.network' : '');
+        return { ...site, url: poll, linkUrl: link, ...(alt && alt !== poll ? { altUrl: alt } : {}) };
+    });
+    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, notifications, sites });
     const urls = {
         community: String(feed.communityUrl || (config.services && config.services.community && config.services.community.internalUrl) || 'https://openvibe.community').replace(/\/+$/, ''),
         today: String(feed.todayUrl || 'https://openvibe.today').replace(/\/+$/, ''),
@@ -66,7 +98,6 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         pics: String(feed.picsUrl || 'https://openvibe.pics').replace(/\/+$/, ''),
         live: String(feed.liveUrl || (config.services && config.services.live && config.services.live.internalUrl) || 'https://openvibe.live').replace(/\/+$/, ''),
         space: String(feed.spaceUrl || 'https://openvibe.space').replace(/\/+$/, ''),
-        work: String(feed.workUrl || 'https://openvibe.work').replace(/\/+$/, ''),
         deals: String(feed.dealsUrl || 'https://openvibe.deals').replace(/\/+$/, ''),
         news: String(feed.newsUrl || 'https://openvibe.news').replace(/\/+$/, ''),
         blog: String(feed.blogUrl || 'https://openvibe.blog').replace(/\/+$/, ''),
@@ -523,25 +554,6 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return created;
     }
 
-    // ── Work ──────────────────────────────────────────────────
-    async function workJobs() {
-        const out = await getJson(`${urls.work}/api/v1/jobs?limit=60`);
-        let created = 0;
-        for (const j of (Array.isArray(out.jobs) ? out.jobs : [])) {
-            const id = clean(j && j.id, 100);
-            const url = https(j && j.url);
-            const title = clean(j && j.title, 180);
-            if (!/^job_[A-Za-z0-9]{8,80}$/.test(id) || !url || !title) continue;
-            const where = [clean(j.company, 80), clean(j.location, 60), j.remote ? 'Remote' : ''].filter(Boolean).join(' · ');
-            const r = await upsert({ source_service: 'work', source_type: 'job', source_id: id, kind: 'work',
-                title, text: clean([where, clean(j.excerpt, 200)].filter(Boolean).join(' — '), 280), url: `${pub('work', 'https://openvibe.work')}/jobs/${encodeURIComponent(id)}`,
-                site: 'work', site_name: 'Work', actor_subject: null, origin: 'system', label: 'Work',
-                occurred_at: sqlFrom(j.first_seen_at || j.posted_at) || new Date(now()).toISOString() });
-            if (r.created) created++;
-        }
-        return created;
-    }
-
     /** What an offer costs, as the source's own feed export states it: the price now, the price it
      *  was, the shop that sells it and its picture (feed.item@1 1.1.0: group.items[].price / was / store,
      *  and the card's own picture). A half-stated price is no price at all. */
@@ -855,7 +867,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         { name: 'public-content', every: 3 * MINUTE, run: publicContent },
         { name: 'watched-together', every: 10 * MINUTE, run: watchedTogether },
         { name: 'public-spaces', every: 10 * MINUTE, run: publicSpaces },
-        { name: 'work-jobs', every: 10 * MINUTE, run: workJobs },
+        // work-jobs (Work's /api/v1/jobs?limit=60, a different clock and without salary, restoring rows the site
+        // feed dropped) is gone: Work publishes its own list at /api/v1/feed/public, read by site-feeds (Work #490).
         { name: 'deal-offers', every: 10 * MINUTE, run: dealOffers },
         { name: 'deal-pictures', every: 5 * MINUTE, run: dealPictures },
         { name: 'news-stories', every: 10 * MINUTE, run: newsStories },
@@ -914,7 +927,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return { sources: SOURCES.map((s) => s.name), runs: await db.prepare('SELECT * FROM feed_source_runs ORDER BY name').all() };
     }
 
-    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, workJobs, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, samplePeak, reportCard };
+    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, samplePeak, reportCard };
 }
 
 module.exports = { createFeedSources };

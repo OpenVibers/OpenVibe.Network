@@ -381,9 +381,17 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             const q = clean(req.query.q, 80);
             if (!q) return problem(res, 400, 'feed.search_required', 'Enter a search term');
             const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
+            // 12-21 (the review of Shared #936: search widened a site's own feed): search keeps a site's Feed page to its
+            // kinds and sites, by the feed's own rules: known values only, eight at most, and a filter that was given but
+            // names nothing valid answers nothing, never the wider search.
+            const list = (v, ok) => [...new Set(String(v || '').split(',').map((x) => x.trim()).filter(ok))].slice(0, 8);
+            const kinds = list(req.query.kinds, (x) => KINDS.includes(x));
+            const sites = list(req.query.sites, (x) => SITE_RE.test(x));
+            const given = (k) => Object.prototype.hasOwnProperty.call(req.query, k);
+            if ((given('kinds') && !kinds.length) || (given('sites') && !sites.length)) return res.json({ items: [], next_cursor: null });
             const viewer = await viewerOf(req, { db, publicKey, config });
             const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
-            const read = await store.listItems(db, { q, followed, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
+            const read = await store.listItems(db, { q, kinds, sites, followed, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
             const actors = await actorsFor(db, read.rows);
             const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => searchMatches(c, q)), now()).map(({ bulk, ...c }) => c);
             res.json({ items: spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want).map(pictures.card), next_cursor: null });
