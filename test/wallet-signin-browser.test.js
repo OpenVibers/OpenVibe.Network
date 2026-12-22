@@ -102,6 +102,63 @@ async function runBounded(items, limit, fn) {
                 assert.strictEqual(got.divider, guest, `${pathname}${query} the guest divider follows the button`);
             } finally { await ctx.close().catch(() => {}); }
         });
+
+        // panel-transitions (review of 1a85668e): every panel change goes through setActivePanel, which showed the
+        // extras again. On a return into a page that needs an account, Continue as a guest and its divider must stay
+        // hidden on sign in, create account, the chooser and back from recovery; on any other return they come back as
+        // before. At phone and desktop width, in a light (Paper) and a dark (Vibe) theme.
+        const STEPS = [
+            ['create account', `switchTab('register')`, true],
+            ['back to sign in', `switchTab('login')`, true],
+            ['the chooser', `hasAccounts = true; showChooser()`, true],
+            ['use another account', `showAuthForm('login')`, true],
+            ['recovery', `showForgotForm()`, false],
+            ['back from recovery to the chooser', `returnFromRecovery()`, true],
+            ['recovery again', `hasAccounts = false; showForgotForm()`, false],
+            ['back from recovery to sign in', `returnFromRecovery()`, true],
+        ];
+        const cases = [];
+        for (const width of [390, 1280]) {
+            for (const theme of ['paper', 'vibe']) {
+                for (const [query, accountOnly] of [
+                    ['?return=%2Fwallet', true],
+                    [`?next=${encodeURIComponent(PAY_LINK)}`, true],
+                    ['?return=%2Fmy', false],
+                    ['', false],
+                ]) cases.push([width, theme, query, accountOnly]);
+            }
+        }
+        await runBounded(cases, 3, async ([width, theme, query, accountOnly]) => {
+            const ctx = await h.openPage(browser, await browser.newContext(), { width, height: 900 });
+            try {
+                await ctx.send('Network.setCookie', { name: 'ov_theme_id', value: theme, url: srv.base });
+                await ctx.goto(`${srv.base}/login${query}`, { maxMs: 30000 });
+                await ctx.evaluate(`new Promise((resolve, reject) => {
+                const started = Date.now();
+                const wait = () => {
+                    if (typeof window.setActivePanel === 'function' && document.readyState === 'complete') return resolve();
+                    if (Date.now() - started > 15000) return reject(new Error('the served login.js did not load'));
+                    setTimeout(wait, 25);
+                };
+                wait();
+            })`);
+                const seen = JSON.parse(await ctx.evaluate(`(() => {
+                const shown = (n) => !!n && getComputedStyle(n).display !== 'none' && n.getClientRects().length > 0;
+                const look = () => { const anon = document.getElementById('anon-btn');
+                    return { guest: shown(anon), divider: shown(anon && anon.previousElementSibling) }; };
+                const out = [look()];
+                for (const step of ${JSON.stringify(STEPS.map((x) => x[1]))}) { (0, eval)(step); out.push(look()); }
+                return JSON.stringify(out);
+            })()`));
+                const label = `${width}px ${theme} /login${query}`;
+                assert.strictEqual(seen[0].guest, !accountOnly, `${label} first open: guest offered ${!accountOnly}`);
+                STEPS.forEach(([name, , extras], i) => {
+                    const want = extras && !accountOnly;
+                    assert.strictEqual(seen[i + 1].guest, want, `${label} ${name}: Continue as a guest offered ${want}`);
+                    assert.strictEqual(seen[i + 1].divider, want, `${label} ${name}: its divider follows the button`);
+                });
+            } finally { await ctx.close().catch(() => {}); }
+        });
     } finally {
         await browser.close().catch(() => {});   // drained by now; a close error must not mask a case failure
         await srv.stop();

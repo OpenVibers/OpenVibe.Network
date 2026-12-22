@@ -274,6 +274,22 @@ function setPrimaryExtrasVisible(visible) {
     // By id: the passkey button wears .anon-btn too and comes first, so a class lookup hid it instead.
     const anonBtn = document.getElementById('anon-btn');
     if (anonBtn) anonBtn.style.display = display;
+    // Every panel (sign in, create account, the chooser, back from recovery) comes through here: on a return into a
+    // page that needs an account, showing the extras must not bring Continue as a guest back.
+    if (visible) hideGuestOnAccountReturn();
+}
+/**
+ * A return into a page that only makes sense signed in (the machines hub, the Wallet, a Vibes Pay link, Saved):
+ * anonymous mode would only land on a sign-in wall, so Continue as a guest and the divider above it stay hidden.
+ * Read from the validated target (safeReturnUrl), the place the sign-in will really go back to.
+ */
+function hideGuestOnAccountReturn() {
+    if (!isSignedInOnlyReturn(safeReturnUrl(requestedReturn()))) return;
+    const anon = document.getElementById('anon-btn');
+    if (!anon) return;
+    anon.style.display = 'none';
+    const prev = anon.previousElementSibling;
+    if (prev && prev.classList && prev.classList.contains('divider')) prev.style.display = 'none';
 }
 
 function setActivePanel(panelId, { showTabs = true, activeTab = null, showExtras = true } = {}) {
@@ -1233,17 +1249,8 @@ function loadSignInProviders() {
     hasAccounts = accounts.length > 0;
     const resetToken = params.get('token');
 
-    // A return into a page that only makes sense signed in (the machines hub, the Wallet, a Vibes Pay link, Saved):
-    // anonymous mode would only land on a sign-in wall, so Continue as a guest — and the divider above it — stays hidden.
-    // Read from the validated target (safeReturnUrl), the place the sign-in will really go back to.
-    if (isSignedInOnlyReturn(safeReturnUrl(requestedReturn()))) {
-        const anon = document.getElementById('anon-btn');
-        if (anon) {
-            anon.style.display = 'none';
-            const prev = anon.previousElementSibling;
-            if (prev && prev.classList && prev.classList.contains('divider')) prev.style.display = 'none';
-        }
-    }
+    // Before any panel is chosen (first paint); setPrimaryExtrasVisible keeps it so on every later panel.
+    hideGuestOnAccountReturn();
 
     if (window.location.pathname === '/forgot-password') {
         showForgotForm();

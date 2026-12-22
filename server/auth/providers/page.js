@@ -65,13 +65,13 @@ function inner(providers, hrefFor = (p) => `/api/auth/connect/${encodeURICompone
         + `<p class="providers-note">${NOTE}</p>`;
 }
 
-function section(providers) {
+function section(providers, hrefFor) {
     if (!providers.length) return '';
-    return `<section class="providers" id="signin-providers" aria-labelledby="providers-head">${inner(providers)}</section>`;
+    return `<section class="providers" id="signin-providers" aria-labelledby="providers-head">${inner(providers, hrefFor)}</section>`;
 }
 
 /** Replace the head's description and the card's provider marker; leave everything else exactly as the file wrote it. */
-function render(src, providers) {
+function render(src, providers, hrefFor) {
     const names = providers.map((p) => p.name);
     const description = names.length
         ? `Sign in to OpenVibe with ${listNames(names)} — one account across OpenVibe.Live, OpenVibe.Tools, OpenVibe.Games and OpenVibe.Media.`
@@ -83,11 +83,11 @@ function render(src, providers) {
             .replace(/(<meta property="og:description" content=")[^"]*(">)/, `$1${esc(description)}$2`);
     }
     if (!html.includes(MARK)) return html;      // an older page: the server-side buttons are simply not there
-    return html.replace(MARK, () => section(providers));
+    return html.replace(MARK, () => section(providers, hrefFor));
 }
 
 /** The page as it goes out, with the providers this Network offers today. */
-async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true, returnTo = '', path = '' } = {}) {
+async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true, returnTo = '', path = '', url = '' } = {}) {
     let providers = [];
     if (wanted) {
         try {
@@ -96,7 +96,10 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
             providers = (all && all.signin_switch === false) ? [] : configNs.enabledProviders(store);
         } catch { /* a fresh database without the namespace: no buttons, the page still works */ }
     }
-    let html = render(source(file), providers);
+    // On /login each link already carries what login.js providerStartUrl() adds, so the first paint (and a page
+    // whose refresh of the list fails) sends the sign-in back to the same place as the refreshed buttons.
+    const query = path === '/login' ? loginQuery(url) : '';
+    let html = render(source(file), providers, query ? (p) => providerHref(p.id, query) : undefined);
     const purpose = path === '/login' ? loginPurpose(returnTo) : '';
     if (purpose) {
         html = html.replace('<p class="login-purpose" id="login-purpose" hidden></p>', () => `<p class="login-purpose" id="login-purpose">${esc(purpose)}</p>`);
@@ -110,10 +113,33 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
  * The purpose line is chosen from this one value, so it never names a page the sign-in does not return to.
  */
 function loginReturnTarget(url) {
+    const query = new URLSearchParams(loginQuery(url));
+    return query.get('return') || query.get('next') || '';
+}
+
+/** The request URL's query string without '?' or a fragment, as location.search reads it in the browser. */
+function loginQuery(url) {
     const s = String(url || '');
     const at = s.indexOf('?');
-    const query = new URLSearchParams(at < 0 ? '' : s.slice(at + 1).split('#')[0]);
-    return query.get('return') || query.get('next') || '';
+    return at < 0 ? '' : s.slice(at + 1).split('#')[0];
+}
+
+/**
+ * One provider's start link from /login?<query>, built as public/js/login.js providerStartUrl() builds it: an app's
+ * authorize query (client_id and redirect_uri) rides as ?app=; otherwise the one target (loginReturnTarget) rides as
+ * ?return=, validated by the same rule the start route applies (routes.js safeReturn), plus everywhere=1.
+ */
+function providerHref(id, query) {
+    const q = new URLSearchParams(query);
+    const out = new URLSearchParams();
+    if (q.has('client_id') && q.has('redirect_uri')) out.set('app', query);
+    else {
+        const back = q.get('return') || q.get('next') || '';
+        if (back) out.set('return', require('./routes').safeReturn(back));
+        if (q.get('everywhere') === '1') out.set('everywhere', '1');
+    }
+    const tail = out.toString();
+    return `/api/auth/connect/${encodeURIComponent(id)}${tail ? `?${tail}` : ''}`;
 }
 
 /**
@@ -129,4 +155,4 @@ function loginPurpose(returnTo) {
     return '';
 }
 
-module.exports = { signInPage, loginReturnTarget, loginPurpose, render, section, inner, button, listNames, MARK };
+module.exports = { signInPage, loginReturnTarget, loginPurpose, providerHref, render, section, inner, button, listNames, MARK };

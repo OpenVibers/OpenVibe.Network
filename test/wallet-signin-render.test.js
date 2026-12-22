@@ -34,4 +34,35 @@ const { signInPage, loginReturnTarget, loginPurpose } = require('../server/auth/
         ['/login', ''],
     ]) assert.strictEqual(loginReturnTarget(url), want, `${url} returns to ${want}`);
     for (const to of ['/pay/vch_1\\x', '/pay/vch_1\u0000', '/wallet\u007f']) assert.strictEqual(loginPurpose(to), '', `${JSON.stringify(to)} is not named`);
+
+    // first-paint-return (review of 1a85668e): the provider links the server draws are what a person can press before
+    // login.js refreshes the list, and all they have when that refresh fails. Each carries the same validated target as
+    // login.js providerStartUrl(): the one return (?return=, else ?next=) checked by the start route's safeReturn, an
+    // app's authorize query as ?app=, and everywhere=1. /reset-password draws no provider links at all.
+    const config = require('../server/auth/providers/config');
+    config.forDb = async () => ({ get: async () => ({}) });
+    config.enabledProviders = () => [
+        { id: 'google', name: 'Google', icon: { brand: 'google' } },
+        { id: 'discord', name: 'Discord', icon: { brand: 'discord' } },
+    ];
+    const hrefs = (html) => [...html.matchAll(/<a class="provider-btn" href="([^"]*)"/g)].map((m) => m[1].replace(/&amp;/g, '&'));
+    for (const [url, want] of [
+        ['/login?next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', '?return=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0'],
+        ['/login?return=&next=%2Fpay%2Fvch_1', '?return=%2Fpay%2Fvch_1'],
+        ['/login?return=%2Fpay%2Fvch_1', '?return=%2Fpay%2Fvch_1'],
+        ['/login?return=%2Fmy&next=%2Fpay%2Fvch_1', '?return=%2Fmy'],
+        ['/login?return=%2Fwallet&everywhere=1', '?return=%2Fwallet&everywhere=1'],
+        ['/login?next=%2F%2Fevil.example%2Fpay%2Fvch_1', '?return=%2Fmy'],
+        ['/login?next=https%3A%2F%2Fevil.example%2Fpay%2Fvch_1', '?return=%2Fmy'],
+        ['/login?return=javascript%3Aalert(1)', '?return=%2Fmy'],
+        ['/login?return=%2Fpay%2Fvch_1%5Cx', '?return=%2Fmy'],
+        ['/login?client_id=live&redirect_uri=https%3A%2F%2Fopenvibe.live%2Fcb&state=s1', `?app=${encodeURIComponent('client_id=live&redirect_uri=https%3A%2F%2Fopenvibe.live%2Fcb&state=s1')}`],
+        ['/login', ''],
+    ]) {
+        const page = await signInPage({ path: '/login', returnTo: loginReturnTarget(url), url });
+        assert.deepStrictEqual(hrefs(page.html), [`/api/auth/connect/google${want}`, `/api/auth/connect/discord${want}`], `first paint of ${url} signs in back to ${want || 'the default'}`);
+        assert.ok(!page.html.includes('evil.example'), `${url} never draws another host`);
+    }
+    const resetPage = await signInPage({ providers: false, path: '/reset-password', returnTo: '', url: '/reset-password?return=%2Fpay%2Fvch_1' });
+    assert.deepStrictEqual(hrefs(resetPage.html), [], 'the reset page draws no provider links');
 })().catch((e) => { console.error(e); process.exit(1); });
