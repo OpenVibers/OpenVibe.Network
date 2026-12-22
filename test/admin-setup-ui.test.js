@@ -53,6 +53,10 @@ assert.strictEqual(S.glossaryLink('nope'), '', 'no link for a word the glossary 
 const core = read('core.js');
 assert.match(core.match(/const OWNER_ONLY_TABS = new Set\(\[[^\]]*\]\)/)[0], /'setup'/);
 assert.ok(!/OWNER_ONLY_TABS = new Set\(\[[^\]]*'glossary'/.test(core), 'the glossary is for every admin');
+// Provider balances are shown in three labeled groups: verified, estimated and unread.
+assert.match(setup, /groups = \[\['verified', 'Verified'\], \['estimated', 'Estimated'\], \['unread', 'Unread'\]\]/);
+assert.match(setup, /group\.setAttribute\('data-basis', basis\)/);
+assert.match(setup, /title\.textContent = label \+ ': '/);
 // A key's input is built as a DOM node, never in an HTML string, and is cleared after a save.
 const setup = read('setup.js');
 assert.ok(!/<input[^>]*type="password"/.test(setup), 'no password input in an HTML string');
