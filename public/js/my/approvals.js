@@ -7,7 +7,7 @@
    resources come from agents, so nothing here is parsed as HTML.
    Classic script, global scope; relies on my/core.js (apiFetch, toast).
    ═══════════════════════════════════════════════════════════════ */
-let approvalsState = { loading: false, items: [], agents: {} };
+let approvalsState = { loading: false, items: [], agents: {}, review: '' };
 
 function approvalsEl(tag, attrs, ...kids) {
     const n = document.createElement(tag);
@@ -60,6 +60,29 @@ function renderApprovals(error) {
         return;
     }
     for (const c of items) list.append(approvalRow(c));
+    if (approvalsState.review) markReviewedApproval(list);
+}
+
+// Review from Needs you on the Today page (plan 378): open Approvals on that one request. Once the list is drawn the
+// request is marked and brought into view; Approve once and Deny stay on its own row, so nothing is decided by the tap.
+function reviewApproval(id) {
+    approvalsState.review = String(id || '');
+    if (typeof showSection === 'function') showSection('approvals');
+    else loadApprovals();
+    document.getElementById('sec-approvals')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+}
+
+// A request decided elsewhere or lapsed meanwhile is not in the pending list: say so, never mark another one.
+function markReviewedApproval(list) {
+    const id = approvalsState.review;
+    approvalsState.review = '';
+    const row = [...list.querySelectorAll('.approval')].find((r) => r.getAttribute('data-id') === id);
+    for (const r of list.querySelectorAll('.approval.is-review')) r.classList.remove('is-review');
+    if (!row) { if (typeof toast === 'function') toast('That request is no longer waiting', 'info'); return; }
+    row.classList.add('is-review');
+    row.setAttribute('tabindex', '-1');
+    row.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    row.focus?.({ preventScroll: true });
 }
 
 function approvalRow(c) {
@@ -81,8 +104,15 @@ function approvalRow(c) {
         approvalsEl('i', { class: 'fa-solid fa-check', 'aria-hidden': 'true' }), ' Approve once');
     const deny = approvalsEl('button', { class: 'btn', type: 'button', onclick: () => decideApproval(c.id, 'deny', row) },
         approvalsEl('i', { class: 'fa-solid fa-xmark', 'aria-hidden': 'true' }), ' Deny');
-    row.append(approvalsEl('p', { class: 'approval-summary', text: c.summary || c.capability }), meta, resources,
-        approvalsEl('div', { class: 'btn-row' }, approve, deny));
+    // The exact pending action, as the agent sent it: the command and its reason, plain text, cut to a readable length.
+    const details = c.details && typeof c.details === 'object' ? c.details : {};
+    const command = typeof details.command === 'string' && details.command
+        ? approvalsEl('code', { class: 'approval-command', 'aria-label': 'Command', text: details.command.slice(0, 500) }) : null;
+    const reason = typeof details.reason === 'string' && details.reason
+        ? approvalsEl('p', { class: 'approval-reason', text: details.reason.slice(0, 300) }) : null;
+    // A part that is not there stays out: Element.append(null) would write the word "null".
+    row.append(...[approvalsEl('p', { class: 'approval-summary', text: c.summary || c.capability }), command, reason, meta, resources,
+        approvalsEl('div', { class: 'btn-row' }, approve, deny)].filter(Boolean));
     return row;
 }
 
