@@ -57,8 +57,10 @@ function principalDenied({ req, code }) {
  *               key verifies — the thing every service's offline verification depends on
  *   registry_poll (optional) the ecosystem health poll has run recently (status page freshness)
  *   discord_bot (optional) the bot is connected; skipped (never ok) while no bot token is configured
+ *   analytics_collector (optional) Network's own request analytics reach the P1 receiver; skipped while off
+ *               (server/analytics/collector.js collectorReadinessCheck)
  */
-function createNetworkReadiness({ db, getKeys, release, ecosystem = null, discordService = null, production = process.env.NODE_ENV === 'production', pollMs = 60000 }) {
+function createNetworkReadiness({ db, getKeys, release, ecosystem = null, discordService = null, analyticsCheck = null, production = process.env.NODE_ENV === 'production', pollMs = 60000 }) {
     const checks = [
         { name: 'db', required: true, check: async () => { const r = await db.prepare('SELECT COUNT(*) AS n FROM oauth_clients').get(); return { detail: { oauth_clients: r.n } }; } },
         {
@@ -95,6 +97,7 @@ function createNetworkReadiness({ db, getKeys, release, ecosystem = null, discor
             },
         });
     }
+    if (typeof analyticsCheck === 'function') checks.push({ name: 'analytics_collector', required: false, check: analyticsCheck });
     return createReadiness({ service: 'network', release, checks });
 }
 

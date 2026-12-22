@@ -27,6 +27,7 @@
 const { collect } = require('openvibe-sdk/analytics');
 const { routeLabel } = require('openvibe-shared/metrics');
 const contracts = require('openvibe-contracts');
+const { skip } = require('openvibe-shared/ready');
 const { parseSourceSites, MOUNT: P1_MOUNT } = require('./p1-routes');
 
 const SITE = 'openvibe.network';
@@ -160,6 +161,61 @@ function createNetworkTokenSource({ getDb, getSelfToken, clientId = CLIENT_ID, a
 function emptyStats() { return { captured: 0, delivered: 0, dropped: 0, failedBatches: 0, buffered: 0 }; }
 
 /**
+ * The outbound transport's last outcome, so a lost receiver is visible instead of silently dropped. Failure kinds are
+ * a fixed vocabulary (`token`, `timeout`, `network`, `http_<status>`); no URL, token or error message is kept.
+ */
+function createTransportState(now = Date.now) {
+    const state = { okAt: null, failAt: null, failure: null };
+    const fail = (kind) => { state.failAt = now(); state.failure = kind; };
+    return {
+        fetch: (fetchImpl) => async (url, init) => {
+            let response;
+            try { response = await fetchImpl(url, init); } catch (e) {
+                fail(e && (e.name === 'AbortError' || e.name === 'TimeoutError') ? 'timeout' : 'network');
+                throw e;
+            }
+            const status = Number(response && response.status);
+            if (status === 202) state.okAt = now();
+            else fail(Number.isInteger(status) && status >= 100 && status <= 599 ? `http_${status}` : 'network');
+            return response;
+        },
+        token: (getServiceToken) => async () => {
+            try { return await getServiceToken(); } catch (e) { fail('token'); throw e; }
+        },
+        snapshot: () => ({ ...state }),
+    };
+}
+
+const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
+
+/**
+ * The /api/ready check for the producer side (optional: a lost receiver degrades, never 503s). Unset or explicitly
+ * empty ANALYTICS_INGEST_URL and no approved hosts are `skipped`; set-but-off is a failure, as is a last send that
+ * failed after the last delivered batch. Recovery (a 202 after the failure) is ok again, with the failure still shown.
+ * Wire success here proves the receiver answered, not that a deploy or a rollup is live.
+ */
+function collectorReadinessCheck({ collector, config } = {}) {
+    const ingestUrl = String(((config && config.analytics) || {}).ingestUrl || '').trim();
+    return () => {
+        if (!ingestUrl) return skip('not configured');
+        if (!collector) return 'ANALYTICS_INGEST_URL is set but the collector is off (see the boot warning)';
+        if (!collector.hosts || !collector.hosts.length) return skip('no approved Network site hosts');
+        const s = collector.stats();
+        const t = typeof collector.transport === 'function' ? collector.transport() : { okAt: null, failAt: null, failure: null };
+        const detail = {
+            hosts: collector.hosts.slice(), captured: s.captured, delivered: s.delivered, dropped: s.dropped,
+            failed_batches: s.failedBatches, buffered: s.buffered,
+            last_delivered_at: iso(t.okAt), last_failure_at: iso(t.failAt), last_failure: t.failure,
+        };
+        if (t.failAt != null && (t.okAt == null || t.failAt >= t.okAt)) {
+            return { ok: false, error: `ingest failing since ${iso(t.failAt)} (${t.failure}); ${s.dropped} events dropped`, detail };
+        }
+        if (t.okAt == null) return skip('no batch sent yet', detail);
+        return { detail };
+    };
+}
+
+/**
  * @returns {null | Function} the SDK collector middleware (with .stats/.flush/.stop), or null when off.
  */
 function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalThis.fetch, log = console, hosts, env = process.env } = {}) {
@@ -181,10 +237,13 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
         log.warn('[Analytics] collector off: no approved Network site hosts (NETWORK_ANALYTICS_P1_SOURCES has no valid svc:network sites)');
     }
     try {
+        const transport = createTransportState();
+        const trackedFetch = transport.fetch(fetchImpl);
+        const trackedToken = transport.token(getServiceToken);
         const collectors = new Map();
         for (const site of sites) {
             collectors.set(site, collect({
-                site, ingestUrl, fetch: fetchImpl, visitorKey, getServiceToken,
+                site, ingestUrl, fetch: trackedFetch, visitorKey, getServiceToken: trackedToken,
                 clientIp, describeRequest,
             }));
         }
@@ -213,6 +272,7 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
             return collector ? collector.recordUpgrade(req, result) : false;
         };
         middleware.hosts = sites.slice();
+        middleware.transport = transport.snapshot;
         return middleware;
     } catch (e) {
         log.warn(`[Analytics] collector off: ${e.message} (set ANALYTICS_INGEST_URL and a 32-byte ANALYTICS_VISITOR_KEY to turn it on)`);
@@ -220,4 +280,4 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
     }
 }
 
-module.exports = { createAnalyticsCollector, createNetworkTokenSource, SITE, INGEST_SCOPE, CLIENT_ID, LOCAL_INGEST_PATH, approvedHosts, describeRequest };
+module.exports = { createAnalyticsCollector, createNetworkTokenSource, collectorReadinessCheck, SITE, INGEST_SCOPE, CLIENT_ID, LOCAL_INGEST_PATH, approvedHosts, describeRequest };

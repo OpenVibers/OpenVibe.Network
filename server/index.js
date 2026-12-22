@@ -33,7 +33,7 @@ const createNotificationRoutes = require('./notifications/routes');
 const createAdminRoutes = require('./admin/routes');
 const createSetupRoutes = require('./setup/routes');
 const networkAnalytics = require('./analytics/network'); // ADR-021: no IP/user id, route templates, 30-day raw retention
-const { createAnalyticsCollector, createNetworkTokenSource } = require('./analytics/collector');
+const { createAnalyticsCollector, createNetworkTokenSource, collectorReadinessCheck } = require('./analytics/collector');
 const { DiscordService } = require('./discord/discord-service');
 const createDiscordRoutes = require('./discord/routes');
 const createCoinsRoutes = require('./coins/routes');
@@ -944,6 +944,7 @@ app.get('/api/health', (_req, res) => {
 {
     const ready = observability.createNetworkReadiness({
         db, release: release.release, ecosystem, discordService,
+        analyticsCheck: collectorReadinessCheck({ collector: analyticsCollector, config }),
         getKeys: () => ({ privateKey: app.locals.privateKey, publicKey: app.locals.publicKey }),
     });
     app.get('/api/ready', ready.handler);
