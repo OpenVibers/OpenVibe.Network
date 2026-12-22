@@ -182,7 +182,7 @@ class EmailService {
                 text: textBody,
             });
             const providerId = accepted && accepted.id ? String(accepted.id).slice(0, 100) : null;
-            await this._recordDelivery({
+            await this._recordAccepted({
                 emailType,
                 recipient: to,
                 subject,
@@ -192,10 +192,6 @@ class EmailService {
                 metadata,
                 providerId,
             });
-            // A report Resend sent before this row existed waits for it: apply it now, once.
-            if (providerId) {
-                try { await reconcileReport(this.db, providerId); } catch (err) { console.warn('[Email] Failed to apply an early delivery report:', err.message); }
-            }
             return true;
         } catch (err) {
             await this._recordDelivery({
@@ -572,19 +568,39 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
         return true;
     }
 
+    /**
+     * The accepted send's row and the merge of any report Resend sent before it are one transaction: the email is
+     * one row, or (rolled back) none yet, never the send beside its stand-in failure row. If that transaction fails,
+     * the row is still written on its own (the send is never lost from the log) and the merge is tried once more;
+     * whatever is left, reconcilePending() on the email timer and after each report finishes.
+     */
+    async _recordAccepted(fields) {
+        if (!fields.providerId) return this._recordDelivery(fields);
+        try {
+            await this.db.tx(async () => {
+                await this._logDelivery.run(...this._deliveryArgs(fields));
+                await reconcileReport(this.db, fields.providerId);
+            });
+            return;
+        } catch (err) {
+            console.warn('[Email] Failed to record the send with its early delivery report; recording it alone:', err.message);
+        }
+        try {
+            const kept = await this.db.prepare("SELECT 1 FROM email_delivery_log WHERE provider_id = ? AND email_type NOT LIKE 'webhook:%' LIMIT 1").get(fields.providerId);
+            if (!kept) await this._recordDelivery(fields);
+            await reconcileReport(this.db, fields.providerId);
+        } catch (err) {
+            console.warn('[Email] Early delivery report not applied yet (the sweep retries it):', err.message);
+        }
+    }
+
+    _deliveryArgs({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null }) {
+        return [emailType, recipient, subject || null, status, errorMessage, userId, notificationId, metadata ? JSON.stringify(metadata) : null, providerId];
+    }
+
     async _recordDelivery({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null }) {
         try {
-            await this._logDelivery.run(
-                emailType,
-                recipient,
-                subject || null,
-                status,
-                errorMessage,
-                userId,
-                notificationId,
-                metadata ? JSON.stringify(metadata) : null,
-                providerId,
-            );
+            await this._logDelivery.run(...this._deliveryArgs({ emailType, recipient, subject, status, errorMessage, userId, notificationId, metadata, providerId }));
         } catch (err) {
             console.warn('[Email] Failed to record email delivery log:', err.message);
         }

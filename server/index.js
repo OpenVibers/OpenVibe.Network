@@ -1558,6 +1558,10 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
 
     // Process email queue every 2 minutes
     timers.push(setInterval(() => emailService.processQueue(notificationService).catch((e) => console.warn('[Email] queue failed:', e.message)), 2 * 60 * 1000));
+    // Finish any delivery-report merge a crash or a failed statement left undone (a send's row beside its waiting
+    // report or stand-in row), so each email counts once without waiting for another report.
+    const sweepEmailReports = () => require('./notifications/resend-webhook').reconcilePending(db).catch((e) => console.warn('[Email] report sweep failed:', e.message));
+    timers.push(setTimeout(sweepEmailReports, 60 * 1000), setInterval(sweepEmailReports, 10 * 60 * 1000));
 
     // Send due notification digests every 15 minutes (hourly/daily/weekly, never during quiet hours)
     timers.push(setInterval(() => runDigests(Date.now(), { db, notificationService, emailService }).catch((e) => console.warn('[Digest] run failed:', e.message)), 15 * 60 * 1000));

@@ -5,6 +5,8 @@
 // Review of ff3fc637: (1) a report that lands before the send's row is applied once, never lost or doubled;
 // (2) failed/suppressed are outcomes, a later report never undoes a failure, and every failure counts once
 // (admin summary, breakdown, open stats); (3) outcome times keep UTC and the admin shows their true age.
+// Review of 4a29a93f: (1) an interrupted merge never counts one email twice (one transaction, a retry, then the
+// sweep); (2) the summary's UTC times read their true age, and a late failure is dated by its receipt.
 // The admin page renders in a zone far from UTC, where a time read as local is hours off.
 process.env.TZ = 'America/Los_Angeles';
 process.env.RESEND_API_KEY = 'synthetic';
@@ -186,6 +188,58 @@ function sign(body) {
     const stats = await createOpenStats({ db, fetchImpl: async () => { throw new Error('offline'); }, toolsOf: () => ({ tools: [] }) }).collect(7);
     assert.deepEqual([stats.email.sent, stats.email.failed], [3, 5], 'the open stats count each email once, failures as failed');
 
+    // Review of 4a29a93f (1): an interrupted merge never leaves one email counted twice. An early bounce makes a
+    // stand-in row; the send's row then lands while the merge breaks off (a lost connection, synthetic) before the
+    // stand-in is removed. The send's row and its merge are one transaction, retried once; what is still left, the
+    // sweep (after each report and on the email timer) finishes.
+    const getMetrics = async () => {
+        const s2 = adminApp.listen(0);
+        try { return (await (await fetch(`http://127.0.0.1:${s2.address().port}/api/admin/email`)).json()).metrics.summary; } finally { s2.close(); }
+    };
+    const realPrepare = db.prepare.bind(db);
+    let cuts = 0;
+    db.prepare = (sql) => {
+        if (cuts > 0 && /DELETE FROM email_delivery_log w/.test(sql)) { cuts--; throw new Error('connection lost (synthetic)'); }
+        return realPrepare(sql);
+    };
+    const quietly = async (fn) => { const w = console.warn; console.warn = () => {}; try { return await fn(); } finally { console.warn = w; } };
+    const s0 = await getMetrics();
+    await report('email.bounced', 'syn-cut', { to: ['ops05-i@example.test'], bounce: { message: 'No such user' } });
+    cuts = 1;
+    replies.push([200, { id: 'syn-cut' }]);
+    assert.equal(await quietly(() => email._sendEmail({ to: 'ops05-i@example.test', subject: 'I', textBody: 'i', emailType: 'test' })), true);
+    assert.equal(cuts, 0, 'the merge was interrupted once');
+    assert.equal(await rowsFor('syn-cut'), 1, 'an interrupted merge does not leave the send beside its stand-in');
+    assert.deepEqual(Object.values(await db.prepare('SELECT email_type, outcome FROM email_delivery_log WHERE provider_id = ?').get('syn-cut')), ['test', 'bounced']);
+    assert.equal(await waiting('syn-cut'), 0);
+    // Interrupted twice: the send's row is kept on its own; the next sweep merges it.
+    await report('email.bounced', 'syn-cut-twice', { to: ['ops05-j@example.test'], bounce: { message: 'No such user' } });
+    cuts = 2;
+    replies.push([200, { id: 'syn-cut-twice' }]);
+    assert.equal(await quietly(() => email._sendEmail({ to: 'ops05-j@example.test', subject: 'J', textBody: 'j', emailType: 'test' })), true);
+    assert.equal(await count("SELECT COUNT(*) AS n FROM email_delivery_log WHERE provider_id = ? AND email_type = 'test'", 'syn-cut-twice'), 1, 'the send is never lost from the log');
+    assert.equal(await resendWebhook.reconcilePending(db), 1, 'the sweep finishes the one merge left');
+    assert.equal(await rowsFor('syn-cut-twice'), 1);
+    assert.equal((await db.prepare('SELECT outcome FROM email_delivery_log WHERE provider_id = ?').get('syn-cut-twice')).outcome, 'bounced');
+    assert.equal(await waiting('syn-cut-twice'), 0);
+    assert.equal(await resendWebhook.reconcilePending(db), 0, 'nothing is left to merge');
+    db.prepare = realPrepare;
+    const s1 = await getMetrics();
+    assert.deepEqual([s1.total - s0.total, s1.failed - s0.failed, s1.sent - s0.sent], [2, 2, 0], 'two bounced emails count twice in all, once each: ' + JSON.stringify([s0, s1]));
+
+    // Review of 4a29a93f (2): a failure reported days after the send is dated by its receipt. Every row is three days
+    // old; Resend now reports a bounce for the still-accepted send "a".
+    await db.prepare("UPDATE email_delivery_log SET created_at = datetime('now', '-3 day'), outcome_received_at = CASE WHEN outcome_received_at IS NULL THEN NULL ELSE datetime('now', '-3 day') END").run();
+    const old = await getMetrics();
+    assert.deepEqual([Number(old.failed_24h), Number(old.sent_24h)], [0, 0], 'nothing failed in the last day yet');
+    await report('email.bounced', 'syn-accepted', { to: ['ops05-a@example.test'], bounce: { message: 'Mailbox full' } });
+    const late = await getMetrics();
+    assert.equal(Number(late.failed_24h), 1, 'the late bounce failed in the last 24 hours');
+    assert.equal(Number(late.failed), Number(old.failed) + 1);
+    const lastFailedAge = Date.now() - Date.parse(String(late.last_failed_at).replace(' ', 'T') + 'Z');
+    assert.ok(lastFailedAge >= -5000 && lastFailedAge < 5 * 60000, 'the last failure is the bounce just received, not its 3-day-old send: ' + late.last_failed_at);
+    assert.ok(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(late.last_failed_at), 'the same UTC text as created_at');
+
     // (3) The admin Email tab, rendered: each state's chip, and true ages from UTC times in a zone far from UTC.
     const core = fs.readFileSync(path.join(__dirname, '../public/js/admin/core.js'), 'utf8');
     const content = fs.readFileSync(path.join(__dirname, '../public/js/admin/content.js'), 'utf8');
@@ -197,7 +251,7 @@ function sign(body) {
         console, Date, Number, String, Array, Object, JSON, Math, RegExp,
         document: { getElementById: () => el, addEventListener: () => {} },
         adminTableCards: () => {},
-        api: async () => ({ ok: true, can_edit: true, email: { enabled: true }, metrics: { summary: {}, by_type: [{ email_type: 'test', status: 'suppressed', count: 1 }], recent: [
+        api: async () => ({ ok: true, can_edit: true, email: { enabled: true }, metrics: { summary: { last_sent_at: zoneless(5 * 60000), last_failed_at: zoneless(10 * 60000) }, by_type: [{ email_type: 'test', status: 'suppressed', count: 1 }], recent: [
             { email_type: 'test', recipient: 'r1@example.test', status: 'sent', outcome: 'bounced', outcome_at: iso(30 * 60000), outcome_reason: 'No such user', created_at: zoneless(2 * 3600000) },
             { email_type: 'test', recipient: 'r2@example.test', status: 'sent', outcome: null, outcome_at: null, created_at: zoneless(5 * 60000) },
             { email_type: 'test', recipient: 'r3@example.test', status: 'sent', outcome: 'failed', outcome_at: zoneless(10 * 60000), created_at: zoneless(15 * 60000) },
@@ -212,6 +266,9 @@ function sign(body) {
     assert.ok(tr('r2@example.test').includes('>Accepted<') && tr('r2@example.test').includes('5m ago'), 'an unreported send reads Accepted, 5 minutes old');
     assert.ok(tr('r3@example.test').includes('>Failed<') && tr('r3@example.test').includes('10m ago'), 'a failure report reads Failed; an older zoneless time still reads as UTC');
     assert.ok(/>Suppressed</.test(html), 'the breakdown names suppressed');
+    // Review of 4a29a93f (2): the summary's UTC times read their true age too, not "just now".
+    assert.ok(html.includes('<strong>Last email sent:</strong> 5m ago'), 'the last send, 5 minutes ago in UTC, reads 5m ago');
+    assert.ok(html.includes('<strong>Last failure:</strong> 10m ago'), 'the last failure, 10 minutes ago in UTC, reads 10m ago');
 
     server.close();
     console.log('email delivery outcome: accepted, delayed, delivered and bounced stay distinct');

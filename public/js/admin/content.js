@@ -466,8 +466,8 @@ async function loadEmail() {
                 <div class="muted" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
                     <div><strong>Total recorded:</strong> ${Number(summary.total || 0).toLocaleString()}</div>
                     <div><strong>Failed in the last 24 hours:</strong> ${Number(summary.failed_24h || 0).toLocaleString()}</div>
-                    <div><strong>Last email sent:</strong> ${summary.last_sent_at ? esc(timeAgo(summary.last_sent_at)) : 'Never'}</div>
-                    <div><strong>Last failure:</strong> ${summary.last_failed_at ? esc(timeAgo(summary.last_failed_at)) : 'Never'}</div>
+                    <div><strong>Last email sent:</strong> ${summary.last_sent_at ? esc(timeAgo(emailUtc(summary.last_sent_at))) : 'Never'}</div>
+                    <div><strong>Last failure:</strong> ${summary.last_failed_at ? esc(timeAgo(emailUtc(summary.last_failed_at))) : 'Never'}</div>
                 </div>
             </div>
 

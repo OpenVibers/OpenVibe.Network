@@ -508,8 +508,11 @@ A `sent` row in `email_delivery_log` only means Resend accepted the email; the a
 provider's reason, never message content. A report never steps back: a late `delayed` never replaces `delivered`,
 and only a complaint replaces a failure. A report that arrives before the send's row waits in
 `email_provider_reports` and is applied once when the row lands (a failure meanwhile counts as one stand-in
-`webhook:` row, which the send's row then replaces); unmatched reports are pruned after a day. Bounced,
-complained, failed and suppressed count as failed, once, in the admin panel and the open stats. Without the
+`webhook:` row, which the send's row then replaces); unmatched reports are pruned after a day. The send's row and
+that merge are one transaction; a merge a crash or a failed statement left undone is finished by a sweep (after each
+report and every 10 minutes), so an email is never counted twice. Bounced, complained, failed and suppressed count as
+failed, once, in the admin panel and the open stats; in the admin summary a failure reported after the send is dated
+by when Network received the report (`outcome_received_at`), and every time there is read as UTC. Without the
 webhook secret, rows stay **Accepted**: delivery is unknown, and nothing is sent again.
 
 ## Provider secrets

@@ -53,36 +53,70 @@ function reportReason(evt, outcome) {
  * Put the waiting report for one Resend message on its rows, once. Both sides call it after their own write (the
  * send after inserting its row, the webhook after keeping its report), so whichever runs second sees both and an
  * early, late or replayed report lands exactly once. When the send's row exists: its outcome takes the report if
- * stronger, a stand-in webhook row for it is removed, and the report is removed once the row holds it.
+ * stronger (with the report's receipt time), a stand-in webhook row for it is removed, and the report is removed
+ * once the row holds it. The three writes are one transaction (a savepoint inside the caller's): an interrupted
+ * merge leaves the report and the stand-in as they were, never a send that is counted twice, and reconcilePending()
+ * finishes it later.
  */
 async function reconcileReport(db, providerId) {
     const id = String(providerId || '').slice(0, 100);
     if (!id) return;
-    await db.prepare(`UPDATE email_delivery_log l SET outcome = r.outcome, outcome_at = r.outcome_at, outcome_reason = r.outcome_reason
-        FROM email_provider_reports r WHERE r.provider_id = ? AND l.provider_id = r.provider_id AND ${rankSql('l.outcome')} < ${rankSql('r.outcome')}`).run(id);
-    await db.prepare(`DELETE FROM email_delivery_log w WHERE w.provider_id = ? AND w.email_type LIKE 'webhook:%'
-        AND EXISTS (SELECT 1 FROM email_delivery_log s WHERE s.provider_id = w.provider_id AND s.email_type NOT LIKE 'webhook:%')`).run(id);
-    await db.prepare(`DELETE FROM email_provider_reports r WHERE r.provider_id = ?
-        AND EXISTS (SELECT 1 FROM email_delivery_log s WHERE ${SEND_ROW} AND ${rankSql('s.outcome')} >= ${rankSql('r.outcome')})`).run(id);
+    await db.tx(async () => {
+        await db.prepare(`UPDATE email_delivery_log l SET outcome = r.outcome, outcome_at = r.outcome_at, outcome_reason = r.outcome_reason,
+                outcome_received_at = r.received_at
+            FROM email_provider_reports r WHERE r.provider_id = ? AND l.provider_id = r.provider_id AND ${rankSql('l.outcome')} < ${rankSql('r.outcome')}`).run(id);
+        await db.prepare(`DELETE FROM email_delivery_log w WHERE w.provider_id = ? AND w.email_type LIKE 'webhook:%'
+            AND EXISTS (SELECT 1 FROM email_delivery_log s WHERE s.provider_id = w.provider_id AND s.email_type NOT LIKE 'webhook:%')`).run(id);
+        await db.prepare(`DELETE FROM email_provider_reports r WHERE r.provider_id = ?
+            AND EXISTS (SELECT 1 FROM email_delivery_log s WHERE ${SEND_ROW} AND ${rankSql('s.outcome')} >= ${rankSql('r.outcome')})`).run(id);
+    });
 }
 
-/** Keep the strongest report for its message id, then reconcile it with the send's row. */
+/**
+ * The durable retry: finish every merge that did not complete (the send's row exists, yet its report still waits or
+ * its stand-in row is still there), oldest first, a bounded batch per run. Runs after each webhook report and on the
+ * email timer, so a crash or a failed statement between the send's row and its merge heals without a resend.
+ * Returns how many message ids it reconciled.
+ */
+async function reconcilePending(db, { limit = 200 } = {}) {
+    const ids = await db.prepare(`SELECT provider_id FROM (
+            SELECT r.provider_id FROM email_provider_reports r
+            WHERE EXISTS (SELECT 1 FROM email_delivery_log s WHERE ${SEND_ROW})
+            UNION
+            SELECT w.provider_id FROM email_delivery_log w
+            WHERE w.provider_id IS NOT NULL AND w.email_type LIKE 'webhook:%'
+              AND EXISTS (SELECT 1 FROM email_delivery_log s WHERE s.provider_id = w.provider_id AND s.email_type NOT LIKE 'webhook:%')
+        ) p ORDER BY provider_id LIMIT ?`).all(limit);
+    let n = 0;
+    for (const { provider_id: id } of ids) {
+        try { await reconcileReport(db, id); n++; } catch (err) { console.warn('[Resend webhook] reconcile failed, retried on the next sweep:', err.message); }
+    }
+    return n;
+}
+
+/** Keep the strongest report for its message id, then reconcile it with the send's row, in one transaction. */
 async function recordReport(db, evt, outcome, to, type) {
     const id = String(evt?.data?.email_id || '').slice(0, 100);
     if (!id) return false;
     const reason = reportReason(evt, outcome);
-    await db.prepare(`INSERT INTO email_provider_reports AS r (provider_id, outcome, outcome_at, outcome_reason) VALUES (?, ?, ?, ?)
-        ON CONFLICT (provider_id) DO UPDATE SET outcome = excluded.outcome, outcome_at = excluded.outcome_at, outcome_reason = excluded.outcome_reason
-        WHERE ${rankSql('r.outcome')} < ${rankSql('excluded.outcome')}`).run(id, outcome, reportTime(evt?.created_at), reason);
-    // A failure for a send this log has no row for (yet: an early report, or an older send) still counts, as one
-    // stand-in row; the send's row replaces it when it lands.
-    if (FAILED_OUTCOMES.includes(outcome) && to.length
-        && !(await db.prepare("SELECT 1 FROM email_delivery_log WHERE provider_id = ? AND email_type NOT LIKE 'webhook:%' LIMIT 1").get(id))) {
-        await db.prepare(`INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata, provider_id)
-            VALUES (?, ?, NULL, 'failed', ?, ?, ?) ON CONFLICT DO NOTHING`).run(`webhook:${type}`, to[0], reason || outcome, JSON.stringify({ event: type }), id);
-    }
-    await reconcileReport(db, id);
-    await db.prepare("DELETE FROM email_provider_reports WHERE received_at < datetime('now', '-1 day')").run();
+    await db.tx(async () => {
+        await db.prepare(`INSERT INTO email_provider_reports AS r (provider_id, outcome, outcome_at, outcome_reason) VALUES (?, ?, ?, ?)
+            ON CONFLICT (provider_id) DO UPDATE SET outcome = excluded.outcome, outcome_at = excluded.outcome_at, outcome_reason = excluded.outcome_reason,
+                received_at = excluded.received_at
+            WHERE ${rankSql('r.outcome')} < ${rankSql('excluded.outcome')}`).run(id, outcome, reportTime(evt?.created_at), reason);
+        // A failure for a send this log has no row for (yet: an early report, or an older send) still counts, as one
+        // stand-in row; the send's row replaces it when it lands.
+        if (FAILED_OUTCOMES.includes(outcome) && to.length
+            && !(await db.prepare("SELECT 1 FROM email_delivery_log WHERE provider_id = ? AND email_type NOT LIKE 'webhook:%' LIMIT 1").get(id))) {
+            await db.prepare(`INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata, provider_id)
+                VALUES (?, ?, NULL, 'failed', ?, ?, ?) ON CONFLICT DO NOTHING`).run(`webhook:${type}`, to[0], reason || outcome, JSON.stringify({ event: type }), id);
+        }
+        await reconcileReport(db, id);
+    });
+    await reconcilePending(db);
+    // Only a report no send's row ever claimed is pruned; a matched one is applied above first.
+    await db.prepare(`DELETE FROM email_provider_reports r WHERE r.received_at < datetime('now', '-1 day')
+        AND NOT EXISTS (SELECT 1 FROM email_delivery_log s WHERE ${SEND_ROW})`).run();
     return true;
 }
 
@@ -113,4 +147,5 @@ module.exports = function resendWebhook() {
     return router;
 };
 module.exports.reconcileReport = reconcileReport;
+module.exports.reconcilePending = reconcilePending;
 module.exports.FAILED_OUTCOMES = FAILED_OUTCOMES;
