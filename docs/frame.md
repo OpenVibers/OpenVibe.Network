@@ -95,13 +95,25 @@ POST /api/frame/ask/guest             { text, context?, site?, guest?, proof: { 
   question: `403 guest.check_failed` otherwise.
 - **Limits:** three questions a day per guest (`guest`, an id the browser keeps) and ten per address: `429
   guest.limit` ("Sign in (free) to ask up to 100 a day"). A daily budget across all guests (`NETWORK_GUEST_AI_DAILY_ASKS`,
-  3000; `NETWORK_GUEST_AI_DAILY_USD`, $5): `503 guest.ai_paused` ("resting today"). An answer that failed does
-  not count.
+  3000; `NETWORK_GUEST_AI_DAILY_USD`, $5): `503 guest.ai_paused` ("resting today").
 - **The receipt:** after the human check every reply says whether the question `counted` and how many are `left`
-  today, the smaller of the guest's and the address's. A question is counted first and checked after, one atomic
-  step per counter, so two at once cannot both take the last one. A question OpenVibe.AI's floor refuses
-  (`policy.floor_refused`) is `422 guest.answer_refused` and counts; an empty answer is `502 guest.answer_empty` and
-  a failed one `502 guest.answer_failed`, and neither counts.
+  today, the smaller of the guest's and the address's, read when the reply is written (an answer can take 40 s, and
+  others behind the same address may ask meanwhile); `503 guest.ai_paused` carries it too. The reply's `error`
+  sentence says the same ("That did not count: 2 guest questions left today."), for readers that show only the
+  sentence.
+- **The settlement:** a question is reserved in one transaction, the three counters (all guests, the guest, the
+  address) and a hold on the day's spend (`NETWORK_GUEST_AI_HOLD_USD`, $0.01, what one answer may cost at most), and
+  checked inside it: two at once cannot both take the last question or the last of the budget, and a write that
+  breaks off counts nothing. After OpenVibe.AI answers, one transaction settles it once: the hold becomes the run's
+  confirmed cost, and a question that got nothing is given back. A cost that cannot be known (a timeout, a run still
+  going) keeps the hold spent; a settlement that cannot be written leaves the reservation standing, and the reply
+  says the question counted.
+- **The outcomes:** an answer is `200` and counts. A question OpenVibe.AI's floor refuses (`policy.floor_refused`) is
+  `422 guest.answer_refused` and counts, so the floor cannot be probed for free. None of these count: an empty answer
+  (every offer answered with nothing, `provider.empty` attempts behind OpenVibe.AI's `provider.unavailable`) is `502
+  guest.answer_empty`; OpenVibe.AI out (unreachable, `ai.resting`, no provider could answer) is `502
+  guest.ai_unavailable`, with `Retry-After` when OpenVibe.AI gave one (502, not 503: readers take 503 for the day's
+  budget and offer only the sign-in); anything else (a timeout, a malformed reply) is `502 guest.answer_failed`.
 - Counted by day in `guest_asks` under keyed hashes; no address or id is kept in the clear. The run is attributed to
   `network:guest:<hash>` on OpenVibe.AI.
 
