@@ -7,6 +7,12 @@
 //   - a failed save puts back the value the server still has and says so; an older failure never undoes a
 //     newer tap;
 //   - the help text says what Push off does without claiming email stops too.
+// and after the review of acf0b9b2 (lost response, read-back, remount and order):
+//   - a save whose answer is lost or refused is read back: the switch shows what the server holds now, "Not
+//     saved" only when the server truly kept the other value, and "not confirmed" (marked) when it can't be read;
+//   - the outcome lands on the switch on the page now, after a fresh render replaced the one tapped;
+//   - a fresh render while a save is on its way shows the tap, marked as saving, never the older value;
+//   - an older read never paints over a newer render or over a save that settled after it began.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -23,28 +29,44 @@ const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) =
 
 function makeContext() {
     const calls = [];
+    const gets = [];
     const toasts = [];
     let gridHtml = '';
-    const grid = { querySelectorAll: () => [], insertAdjacentHTML: (_where, h) => { gridHtml += h; } };
+    let rows = [];   // the switches on the page now, parsed from what was rendered
+    const grid = {
+        querySelectorAll: (sel) => (sel === '.pref-row' ? rows.map((r) => ({ remove: () => { rows = rows.filter((x) => x !== r); } })) : []),
+        querySelector: (sel) => {
+            const m = sel.match(/\[data-cat="([^"]+)"\]\[data-field="([^"]+)"\]/);
+            return (m && rows.find((r) => r.dataset.cat === m[1] && r.dataset.field === m[2])) || null;
+        },
+        insertAdjacentHTML: (_where, h) => { gridHtml += h; for (const tag of h.match(/<button[^>]*>/g) || []) rows.push(buttonFromHtml(tag)); },
+    };
     const ctx = {
         console, Promise, JSON, Map, Number, setTimeout,
         isAnonSession: () => false,
         toast: (msg, kind) => toasts.push({ msg, kind }),
         document: { getElementById: (id) => (id === 'notif-prefs' ? grid : null) },
         apiFetch: (url, opts) => new Promise((resolve, reject) => {
-            if (!opts) { resolve(ctx.prefsAnswer); return; }
+            if (!opts) {
+                if (ctx.holdGets) { gets.push({ url, resolve, reject }); return; }
+                if (ctx.prefsAnswer instanceof Error) reject(ctx.prefsAnswer);
+                else resolve(JSON.parse(JSON.stringify(ctx.prefsAnswer)));
+                return;
+            }
             calls.push({ url, body: JSON.parse(opts.body), resolve, reject });
         }),
         prefsAnswer: { preferences: [] },
+        holdGets: false,
     };
     vm.createContext(ctx);
     vm.runInContext(src.slice(start, end), ctx);
-    return { ctx, calls, toasts, html: () => gridHtml };
+    const live = (cat, field) => grid.querySelector(`.toggle[data-cat="${cat}"][data-field="${field}"]`);
+    return { ctx, calls, gets, toasts, html: () => gridHtml, live };
 }
 
-function fakeButton(cat, field, on) {
+function fakeButton(cat, field, on, extra = {}) {
     const classes = new Set(['toggle', 'pref-row', on ? 'on' : 'off']);
-    const attrs = { 'aria-checked': on ? 'true' : 'false' };
+    const attrs = { 'aria-checked': on ? 'true' : 'false', ...extra };
     return {
         dataset: { cat, field },
         classList: {
@@ -53,8 +75,17 @@ function fakeButton(cat, field, on) {
         },
         setAttribute: (k, v) => { attrs[k] = String(v); },
         getAttribute: (k) => attrs[k],
+        removeAttribute: (k) => { delete attrs[k]; },
         shows: () => ({ on: classes.has('on'), off: classes.has('off'), checked: attrs['aria-checked'] }),
+        state: () => attrs['data-state'] || '',
     };
+}
+
+function buttonFromHtml(tag) {
+    const attr = (n) => (tag.match(new RegExp(`${n}="([^"]*)"`)) || [])[1];
+    const extra = {};
+    if (attr('data-state')) extra['data-state'] = attr('data-state');
+    return fakeButton(attr('data-cat'), attr('data-field'), /class="[^"]* on"/.test(tag), extra);
 }
 
 (async () => {
@@ -130,6 +161,102 @@ function fakeButton(cat, field, on) {
         t.calls[2].resolve({ ok: true });
         await flush();
         assert.deepStrictEqual(b2.shows(), { on: true, off: false, checked: 'true' });
+    }
+
+    // ── 5. Lost answer, read-back, remount and order (review of acf0b9b2) ───────────────────────────
+    // 5a. The answer is lost but the server kept the tap; meanwhile the section is opened again.
+    {
+        const t = makeContext();
+        await t.ctx.loadNotifPrefs();
+        const tapped = t.live('social', 'push');
+        assert.deepStrictEqual(tapped.shows(), { on: true, off: false, checked: 'true' }, 'no choice: push on');
+        t.ctx.togglePref(tapped);                         // off
+        assert.strictEqual(tapped.state(), 'pending', 'the tap is marked as saving until the server answers');
+        await t.ctx.loadNotifPrefs();                     // fresh render: the server has not written it yet
+        const now = t.live('social', 'push');
+        assert.notStrictEqual(now, tapped, 'the render replaced the switch');
+        assert.deepStrictEqual(now.shows(), { on: false, off: true, checked: 'false' }, 'a fresh render shows the tap still on its way, not the older value');
+        assert.strictEqual(now.state(), 'pending');
+        await flush();
+        t.ctx.prefsAnswer = { preferences: [{ category: 'social', enabled: 1, sound: 1, toasts: 1, email: null, push: 0, digest: null }] };
+        t.calls[0].reject(Object.assign(new Error('Network error — check your connection'), { network: true }));
+        await flush();
+        assert.deepStrictEqual(now.shows(), { on: false, off: true, checked: 'false' }, 'read back: the server kept off, and the switch on the page says so');
+        assert.strictEqual(now.state(), '', 'confirmed, no longer marked');
+        assert.strictEqual(t.toasts.length, 0, 'never "Not saved" for a save the server kept');
+    }
+
+    // 5b. Refused after another tab changed it and the section was opened again: the current value comes back.
+    {
+        const t = makeContext();
+        t.ctx.prefsAnswer = { preferences: [{ category: 'game', enabled: 1, sound: 1, toasts: 1, email: null, push: null, digest: null }] };
+        await t.ctx.loadNotifPrefs();
+        t.ctx.togglePref(t.live('game', 'sound'));          // off, saved
+        await flush();
+        t.calls[0].resolve({ ok: true });
+        await flush();
+        assert.deepStrictEqual(t.live('game', 'sound').shows(), { on: false, off: true, checked: 'false' });
+        // Another tab turned it back on (the server holds sound 1 again), then the section is opened again.
+        await t.ctx.loadNotifPrefs();
+        const now = t.live('game', 'sound');
+        assert.deepStrictEqual(now.shows(), { on: true, off: false, checked: 'true' }, 'the fresh render shows the current value');
+        t.ctx.togglePref(now);                               // off again
+        await flush();
+        const refusal = new Error('Too many changes, try again in a minute'); refusal.status = 429;
+        t.calls[1].reject(refusal);
+        await flush();
+        assert.deepStrictEqual(now.shows(), { on: true, off: false, checked: 'true' }, 'refused: back to what the server holds now (on), not the older saved off');
+        assert.strictEqual(now.state(), '');
+        assert.strictEqual(t.toasts.length, 1);
+        assert.strictEqual(t.toasts[0].msg, 'Not saved: Too many changes, try again in a minute');
+    }
+
+    // 5c. The answer is lost and the read-back fails too: not known, and said so, never "Not saved".
+    {
+        const t = makeContext();
+        await t.ctx.loadNotifPrefs();
+        t.ctx.togglePref(t.live('chat', 'email'));          // on
+        await flush();
+        t.ctx.prefsAnswer = new Error('Network error — check your connection');
+        t.calls[0].reject(new Error('Request timed out — check your connection'));
+        await flush();
+        const now = t.live('chat', 'email');
+        assert.deepStrictEqual(now.shows(), { on: true, off: false, checked: 'true' }, 'still shows the tap');
+        assert.strictEqual(now.state(), 'unknown', 'marked as not confirmed');
+        assert.strictEqual(t.toasts.length, 1);
+        assert.ok(/^Not confirmed/.test(t.toasts[0].msg), `says it is not known: ${t.toasts[0].msg}`);
+        assert.ok(!/Not saved/.test(t.toasts[0].msg));
+        // A later render that began before it settled keeps the mark; one after reads the server and clears it.
+        t.ctx.prefsAnswer = { preferences: [{ category: 'chat', enabled: 1, sound: 1, toasts: 1, email: 1, push: null, digest: null }] };
+        await t.ctx.loadNotifPrefs();
+        assert.deepStrictEqual(t.live('chat', 'email').shows(), { on: true, off: false, checked: 'true' });
+        assert.strictEqual(t.live('chat', 'email').state(), '', 'a fresh read is the server word');
+    }
+
+    // 5d. Order: an older read answering last never paints over a newer render, nor over a save that settled after it began.
+    {
+        const t = makeContext();
+        t.ctx.holdGets = true;
+        const pushOn = { preferences: [{ category: 'social', enabled: 1, sound: 1, toasts: 1, email: null, push: 1, digest: null }] };
+        const pushOff = { preferences: [{ category: 'social', enabled: 1, sound: 1, toasts: 1, email: null, push: 0, digest: null }] };
+        const older = t.ctx.loadNotifPrefs();
+        const newer = t.ctx.loadNotifPrefs();
+        t.gets[1].resolve(pushOff);
+        await newer;
+        t.gets[0].resolve(pushOn);
+        await older;
+        assert.deepStrictEqual(t.live('social', 'push').shows(), { on: false, off: true, checked: 'false' }, 'the newer render stands');
+
+        t.ctx.togglePref(t.live('social', 'push'));          // on
+        await flush();
+        const during = t.ctx.loadNotifPrefs();                // reads before the server writes it
+        t.calls[0].resolve({ ok: true });
+        await flush();
+        t.gets[2].resolve(pushOff);                           // that read answers after the save was confirmed
+        await during;
+        assert.deepStrictEqual(t.live('social', 'push').shows(), { on: true, off: false, checked: 'true' }, 'the confirmed save stands over the older read');
+        assert.strictEqual(t.live('social', 'push').state(), '');
+        assert.strictEqual(t.toasts.length, 0);
     }
 
     // ── 4. The help text says what each switch does ────────────────────────────────────────────────
