@@ -110,7 +110,7 @@ const url = (srv, path) => `http://127.0.0.1:${srv.address().port}${path}`;
 
     // ── Pulse's live channels ────────────────────────────────────────────────────────────────────────────────────
     const streams = [];
-    for (let i = 0; i < 9; i++) streams.push({ id: i + 1, username: `star${i}`, display_name: `Star ${i}`, viewer_count: i, total_viewer_count: i + 1, avatar_url: i === 0 ? 'https://openvibe.media/a.png' : null });
+    for (let i = 0; i < 9; i++) streams.push({ id: i + 1, username: `star${i}`, display_name: `Star ${i}`, viewer_count: i, total_viewer_count: i + 1, viewer_count_complete: true, avatar_url: i === 0 ? 'https://openvibe.media/a.png' : null });
     streams.push({ id: 20, username: 'hidden', total_viewer_count: 99, visibility: 'unlisted' });
     streams.push({ id: 21, username: 'private', total_viewer_count: 99, is_unlisted: true });
     const liveList = http.createServer((req, res) => {
@@ -124,10 +124,48 @@ const url = (srv, path) => `http://127.0.0.1:${srv.address().port}${path}`;
     const pulse = await (await fetch(url(srv3, '/api/frame/pulse'))).json();
     assert.strictEqual(pulse.live_now, 9, 'public streams only (unlisted and private are left out)');
     assert.strictEqual(pulse.live.length, 8, 'up to eight channels');
-    assert.deepStrictEqual(pulse.live[0], { name: 'Star 0', url: 'https://openvibe.live/@star0', viewers: 1, avatar: 'https://openvibe.media/a.png' });
+    assert.deepStrictEqual(pulse.live[0], { name: 'Star 0', url: 'https://openvibe.live/@star0', viewers: 1, viewers_complete: true, avatar: 'https://openvibe.media/a.png' });
     assert.ok(!pulse.live.some((c) => c.url.endsWith('/@hidden') || c.url.endsWith('/@private')), 'never unlisted or private');
     assert.ok(pulse.live.every((c) => /^https:\/\/openvibe\.live\/@/.test(c.url) && Number.isInteger(c.viewers)), 'every channel has its Live URL and viewer count');
+    assert.deepStrictEqual([pulse.watching, pulse.watching_complete], [45, true], 'count includes the channel beyond the eight display rows');
     srv3.close(); liveList.close();
+
+    const pulseFor = async (payload) => {
+        const upstream = http.createServer((_req, res) => {
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify(payload));
+        });
+        await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+        const svc = await createFrameService(db, { services: { live: { internalUrl: url(upstream, '') } } }, null);
+        const app = express();
+        app.use('/api/frame', svc.router);
+        const server = await listen(app);
+        try {
+            const response = await fetch(url(server, '/api/frame/pulse'));
+            assert.strictEqual(response.status, 200);
+            return await response.json();
+        } finally {
+            server.close();
+            upstream.close();
+        }
+    };
+    const zero = { username: 'zero', total_viewer_count: 0, viewer_count_complete: true };
+    const verifiedZero = await pulseFor({ streams: [zero] });
+    assert.deepStrictEqual([verifiedZero.watching, verifiedZero.watching_complete], [0, true]);
+    const mixed = await pulseFor({ streams: [
+        zero,
+        { username: 'partial', total_viewer_count: 12, viewer_count_complete: false },
+        { username: 'legacy', total_viewer_count: 0 },
+        { username: 'malformed', total_viewer_count: '0', viewer_count_complete: true },
+    ] });
+    assert.deepStrictEqual([mixed.live_now, mixed.watching, mixed.watching_complete], [4, null, false]);
+    assert.deepStrictEqual(mixed.live.map(({ viewers, viewers_complete }) => [viewers, viewers_complete]),
+        [[0, true], [null, false], [null, false], [null, false]]);
+    const empty = await pulseFor({ streams: [] });
+    assert.deepStrictEqual([empty.live_now, empty.watching, empty.watching_complete, empty.live], [0, 0, true, []]);
+    const unavailable = await pulseFor({});
+    assert.deepStrictEqual([unavailable.live_now, unavailable.watching, unavailable.watching_complete, unavailable.live],
+        [null, null, false, null]);
 
     assert.equal(siteForHost('openvibe.video').id, 'media-hub');
     console.log('frame menu: all checks passed');
