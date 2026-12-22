@@ -66,13 +66,21 @@ function inner(providers, hrefFor = (p) => `/api/auth/connect/${encodeURICompone
         + `<p class="providers-note">${NOTE}</p>`;
 }
 
+// The place the providers go when none is offered as the page leaves the server: empty and hidden, so it reads as before,
+// but there for login.js to fill. The page is cached (a minute, and longer in a browser's back-forward cache): without
+// it, a page drawn while the only provider was unavailable could never show that provider again once it is back.
+const MOUNT = '<section class="providers" id="signin-providers" hidden></section>';
+
 function section(providers) {
     if (!providers.length) return '';
     return `<section class="providers" id="signin-providers" aria-labelledby="providers-head">${inner(providers)}</section>`;
 }
 
-/** Replace the head's description and the card's provider marker; leave everything else exactly as the file wrote it. */
-function render(src, providers) {
+/**
+ * Replace the head's description and the card's provider marker; leave everything else exactly as the file wrote it.
+ * `mount`: the sign-in view, which keeps an empty place for providers when none is offered now (MOUNT).
+ */
+function render(src, providers, { mount = false } = {}) {
     const names = providers.map((p) => p.name);
     const description = names.length
         ? `Sign in to OpenVibe with ${listNames(names)} — one account across OpenVibe.Live, OpenVibe.Tools, OpenVibe.Games and OpenVibe.Media.`
@@ -84,7 +92,7 @@ function render(src, providers) {
             .replace(/(<meta property="og:description" content=")[^"]*(">)/, `$1${esc(description)}$2`);
     }
     if (!html.includes(MARK)) return html;      // an older page: the server-side buttons are simply not there
-    return html.replace(MARK, () => section(providers));
+    return html.replace(MARK, () => (providers.length || !mount ? section(providers) : MOUNT));
 }
 
 /** The page as it goes out, with the providers this Network offers today. */
@@ -98,7 +106,7 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
             providers = (all && all.signin_switch === false) ? [] : configNs.enabledProviders(store).filter((p) => !off.has(p.id));
         } catch { /* a fresh database without the namespace: no buttons, the page still works */ }
     }
-    let html = render(source(file), providers);
+    let html = render(source(file), providers, { mount: !!wanted });
     const walletPath = /^\/wallet(?:[/?#]|$)/.test(String(returnTo));
     if (path === '/login' && walletPath) {
         html = html.replace('<p class="login-purpose" id="login-purpose" hidden></p>', '<p class="login-purpose" id="login-purpose">Sign in to open your Wallet and see your balance.</p>');
@@ -106,4 +114,4 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
     return { html, providers };
 }
 
-module.exports = { signInPage, render, section, inner, button, listNames, MARK };
+module.exports = { signInPage, render, section, inner, button, listNames, MARK, MOUNT };

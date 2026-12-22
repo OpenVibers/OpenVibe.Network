@@ -171,8 +171,13 @@ async function loadSignInMethods() {
             apiFetch('/api/auth/connect'),
             apiFetch('/api/auth/connect/apps/status').catch(() => ({ apps: {} })),
         ]);
-        const providers = listed.providers || [];
         const apps = statuses.apps || {};
+        // The offered apps, then any the person has linked that are not offered today (switched off at the provider or
+        // by the owner): still theirs, shown as not working, so they know it is not a way in right now.
+        const providers = (listed.providers || []).slice();
+        for (const [id, st] of Object.entries(apps)) {
+            if (st && st.linked && !providers.some((p) => p.id === id)) providers.push({ id, name: st.name || id });
+        }
         if (!providers.length) {
             el.innerHTML = '<p class="muted" style="font-size:13px">No sign-in apps are set up on this network yet. Your password and passkeys still work.</p>';
             return;
@@ -187,12 +192,15 @@ async function loadSignInMethods() {
                     <button class="btn" type="button" onclick="linkSignInApp('${esc(p.id)}')">Link ${name}</button></div>`;
             }
             const who = st.linked.service_username ? '@' + esc(st.linked.service_username) : 'linked';
+            const down = st.usable === false ? ' · not working right now' : '';
+            // Removing it needs another way in that works today; while there is none, the row says what to add.
             const remove = st.can_unlink
                 ? `<button class="btn" type="button" onclick="unlinkSignInApp('${esc(p.id)}')">Remove</button>`
-                : '<span class="svc-status" title="Set a password or link another app first">Your only way in</span>';
+                : down ? '<span class="svc-status">Set a password or link another app</span>'
+                    : '<span class="svc-status" title="Set a password or link another app that works first">Your only working way in</span>';
             return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
                 <span class="svc-icon">${signInGlyph(p.id)}</span>
-                <div><div class="svc-name">${name}</div><div class="svc-user">${who}</div></div>
+                <div><div class="svc-name">${name}</div><div class="svc-user">${who}${down}</div></div>
                 ${remove}</div>`;
         }).join('');
         el.innerHTML = rows;

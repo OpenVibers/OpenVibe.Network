@@ -100,16 +100,42 @@ async function checkClient(fetchImpl, p, tokenEndpoint, values, baseUrl) {
 }
 
 /**
+ * The provider's settings as this Test reads them, as a digest kept in memory only (never stored or shown): a Test whose
+ * settings changed while it ran answered for keys that are no longer the ones in use.
+ */
+async function settingsDigest(db, baseUrl, providerId) {
+    const store = await configNs.forDb(db, baseUrl);
+    const all = store.get() || {};
+    const seen = JSON.stringify([all.signin_switch === false, configNs.isEnabled(store, providerId), configNs.valuesOf(store, providerId)]);
+    return require('crypto').createHash('sha256').update(seen).digest('hex');
+}
+
+/**
  * One line for the owner's Setup row: what the provider's own site answers with the stored keys. A registration the
- * provider calls switched off or deleted marks the provider unavailable (health.js); a key check that passes clears it.
+ * provider calls switched off or deleted marks the provider unavailable (health.js); a key check that passes marks it
+ * usable again. The answer is recorded only when it is about the settings in use now and no newer Test is recorded;
+ * otherwise, or when the record cannot be saved, the row says the page's state is unknown, never that it changed.
  */
 async function testProvider(opts) {
+    const startedAt = (typeof opts.now === 'function' ? opts.now : Date.now)();
+    const p = presets.BY_ID.get(opts.providerId);
+    let before = null;
+    try { before = p ? await settingsDigest(opts.db, opts.baseUrl, opts.providerId) : null; } catch { /* runTest says why */ }
     const out = await runTest(opts);
     if (!out || !out.checked) return out ? { ok: out.ok, message: out.message } : out;
+    // Wrong keys (or an answer that confirms nothing) say nothing about the registration: nothing to record.
+    if (!out.unavailable && !out.ok) return { ok: out.ok, message: out.message };
+    const unknown = (why) => ({ ok: false, message: `Unknown: ${why} This answer did not change whether ${p.name} is offered on the sign-in page. Press Test again.` });
     try {
-        if (out.unavailable) await health.mark(opts.db, opts.providerId, out.unavailable);
-        else if (out.ok) await health.clear(opts.db, opts.providerId);
-    } catch { /* the answer still stands; the page keeps what it had */ }
+        if (!before || before !== await settingsDigest(opts.db, opts.baseUrl, opts.providerId)) {
+            return unknown(`${p.name}'s settings changed while this Test ran, so its answer is about keys no longer in use.`);
+        }
+        if (!(await health.record(opts.db, opts.providerId, out.unavailable || null, startedAt))) {
+            return unknown('a newer Test of these settings is already recorded, so this older answer was not.');
+        }
+    } catch {
+        return unknown(`${p.name} answered, but the answer could not be saved.`);
+    }
     return { ok: out.ok, message: out.message };
 }
 

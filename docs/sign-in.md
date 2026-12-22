@@ -128,15 +128,21 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
   link <provider>" (ADR-029).
 - **Linking** from the account page (`/my`, **Ways to sign in**) uses `GET /api/auth/connect/<id>?mode=link`, and
-  `DELETE /api/auth/connect/<id>/link` removes one — unless it is the last way in (no password, no passkey, no second
-  app), which answers `409 last_way_in`. `GET /api/auth/connect/apps/status` lists each app's link state for the page.
+  `DELETE /api/auth/connect/<id>/link` removes one — unless no other way in that works today would stay (no password,
+  no passkey, no second linked app that is usable now), which answers `409 last_way_in`. A linked app that is switched
+  off (by the owner or at the provider) is not a way back. `GET /api/auth/connect/apps/status` lists each app's link
+  state for the page, with `usable`; an app the person has linked stays on that list while it is not offered, shown as
+  not working right now.
 - Every start, sign-in, link, unlink and refusal is an audit row (`signin_*`), with no token, code or secret in it.
 - **A switched-off app is unavailable.** When the owner's Setup **Test** finds that the provider itself turned the
   OpenVibe app off or deleted it (Google's `disabled_client` / `deleted_client`), it says so in plain words and records it
   in `signin_provider_health` (migration 0123). Until a later Test passes, `/login` and `GET /api/auth/connect` leave
   that provider out, a start from an old button comes back to `/login?error=provider_unavailable` (an app's sign-in keeps
   its query), and a link start answers `503 provider_unavailable`. Wrong keys are not this: they keep the button, and the
-  owner's own switches and keys are never changed.
+  owner's own switches and keys are never changed. A Test's answer is recorded only when the provider's settings did
+  not change while it ran, and in the order Tests started (an older one that finishes later is not recorded); when it
+  is not recorded, or the record cannot be saved, the Test answers "Unknown: …", never a pass. A `/login` drawn with no
+  provider keeps an empty, hidden place for them, so a cached copy shows a provider that is back.
 
 The old Discord link-only flow keeps its paths: `/api/auth/discord/link` and `/api/auth/discord/callback` are an alias
 of the same flow, so an existing Discord app registration keeps working.

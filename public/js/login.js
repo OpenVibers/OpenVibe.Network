@@ -266,9 +266,9 @@ function setActivePanel(panelId, { showTabs = true, activeTab = null, showExtras
     document.getElementById(panelId).classList.add('active');
     setPrimaryExtrasVisible(showExtras);
     // The provider buttons belong to signing in and making an account, not to a reset, an app's permissions or the
-    // saved-accounts chooser (which has its own "Use another account").
+    // saved-accounts chooser (which has its own "Use another account"); an empty block (none offered) stays hidden.
     const providers = document.getElementById('signin-providers');
-    if (providers) providers.hidden = !(panelId === 'panel-login' || panelId === 'panel-register');
+    if (providers) providers.hidden = !(panelId === 'panel-login' || panelId === 'panel-register') || !providers.firstElementChild;
     if (activeTab) {
         const buttons = document.querySelectorAll('.tab-bar button');
         const idx = activeTab === 'register' ? 1 : 0;
@@ -1152,10 +1152,18 @@ function providerStartUrl(id) {
     }
     return u.toString();
 }
+// The provider buttons belong to signing in and making an account, not to a reset, an app's permissions or the
+// saved-accounts chooser (which has its own "Use another account"); an empty block is never shown.
+function providersBelongHere() {
+    const active = document.querySelector('.form-panel.active');
+    return !!active && (active.id === 'panel-login' || active.id === 'panel-register');
+}
 function renderProviderButtons(list) {
+    // The server leaves an empty, hidden block when it offered none (page.js MOUNT): a provider back since this page
+    // was drawn (or cached) is filled in here. With none offered now the block empties and hides, and stays to be filled.
     const el = document.getElementById('signin-providers');
     if (!el) return;
-    if (!list.length) { el.remove(); return; }
+    if (!list.length) { el.innerHTML = ''; el.hidden = true; return; }
     const names = list.map(p => p.name);
     const sentence = names.length === 1 ? names[0] : names.length === 2 ? `${names[0]} and ${names[1]}`
         : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
@@ -1168,6 +1176,8 @@ function renderProviderButtons(list) {
         <h2 class="providers-head${many ? ' sr-only' : ''}" id="providers-head">Sign in to OpenVibe with ${escapeHtml(sentence)}</h2>
         <div class="provider-list${many ? ' is-marks' : ''}">${list.map(button).join('')}</div>
         <p class="providers-note">New here? Your first sign-in with any of these makes your account.</p>`;
+    el.setAttribute('aria-labelledby', 'providers-head');
+    el.hidden = !providersBelongHere();
 }
 const PROVIDER_ERRORS = {
     state_mismatch: 'That sign-in link was not the one this browser started. Please try again.',

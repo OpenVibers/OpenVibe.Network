@@ -2,12 +2,20 @@
 // A provider whose own site switched off the owner's app (plan new 31: Google answered "disabled_client") is
 // unavailable: the owner's Setup Test says so in plain words, the sign-in page and its list leave it out, a start from
 // a stale button comes back to /login with a sentence (an app's sign-in keeps its query), a link start refuses, and a
-// Test that passes again brings it back. Wrong keys are not "switched off". Recorded answers only, no network.
+// Test that passes again brings it back. Wrong keys are not "switched off". The review of 12-22: a linked provider that
+// is unavailable stays on the person's list and never counts as the way back when removing a working one; a Test is
+// recorded only for the settings in use and in the order Tests started, and a save that fails says "unknown"; a cached
+// page drawn with no provider fills the one that is back; the refusal sentence reads at AA in every built-in theme.
+// Recorded answers only, no network.
 //   node --import ./test/helpers/pg-preload.mjs test/signin-provider-unavailable.test.js
 const assert = require('assert');
 const crypto = require('crypto');
+const fs = require('fs');
 const http = require('http');
+const path = require('path');
+const vm = require('vm');
 const express = require('express');
+const themes = require('openvibe-shared/builtin-themes');
 
 const { getDb } = require('../server/db/database');
 const authRoutes = require('../server/auth/routes');
@@ -18,6 +26,68 @@ const page = require('../server/auth/providers/page');
 const { testProvider } = require('../server/auth/providers/internal');
 
 const BASE = 'https://openvibe.network';
+const ROOT = path.join(__dirname, '..');
+const LOGIN_JS = fs.readFileSync(path.join(ROOT, 'public', 'js', 'login.js'), 'utf8');
+const SECURITY_JS = fs.readFileSync(path.join(ROOT, 'public', 'js', 'my', 'security.js'), 'utf8');
+const LOGIN_CSS = fs.readFileSync(path.join(ROOT, 'public', 'css', 'login.css'), 'utf8');
+
+/** One top-level function of a browser script, as written (brace-matched), so the test runs the page's own code. */
+function fnSource(src, name) {
+    const start = src.search(new RegExp(`(async )?function ${name}\\(`));
+    assert.ok(start >= 0, `${name} exists`);
+    let depth = 0;
+    for (let i = src.indexOf('{', start); i < src.length; i++) {
+        if (src[i] === '{') depth++;
+        else if (src[i] === '}' && --depth === 0) return src.slice(start, i + 1);
+    }
+    throw new Error(`${name} never closes`);
+}
+
+// ── The refusal sentence's colours, resolved per theme as a browser does (srgb color-mix, an rgba wash on the card) ──
+const rgbOf = (hex) => themes.hexToRgb(hex);
+function topArgs(inner) {
+    const out = []; let depth = 0, from = 0;
+    for (let i = 0; i < inner.length; i++) {
+        if (inner[i] === '(') depth++;
+        else if (inner[i] === ')') depth--;
+        else if (inner[i] === ',' && depth === 0) { out.push(inner.slice(from, i).trim()); from = i + 1; }
+    }
+    out.push(inner.slice(from).trim());
+    return out;
+}
+function cssColor(expr, vars, under) {
+    expr = expr.trim();
+    if (/^#[0-9a-f]{3,8}$/i.test(expr)) return rgbOf(expr);
+    let m = /^rgba?\((.*)\)$/i.exec(expr);
+    if (m) {
+        const [r, g, b, a = '1'] = m[1].split(',').map((x) => x.trim());
+        return [r, g, b].map((v, i) => Math.round(Number(v) * Number(a) + under[i] * (1 - Number(a))));
+    }
+    m = /^var\((--[\w-]+)(?:,(.*))?\)$/.exec(expr);
+    if (m) return vars[m[1]] ? cssColor(vars[m[1]], vars, under) : cssColor(m[2], vars, under);
+    m = /^color-mix\(in srgb,(.*)\)$/.exec(expr);
+    if (m) {
+        const [a, b] = topArgs(m[1]);
+        const pa = /^(.*) (\d+)%$/.exec(a);
+        const p = Number(pa[2]) / 100;
+        const [x, y] = [cssColor(pa[1], vars, under), cssColor(b, vars, under)];
+        return x.map((v, i) => Math.round(v * p + y[i] * (1 - p)));
+    }
+    throw new Error(`the test cannot read the colour ${expr}`);
+}
+const rule = (LOGIN_CSS.match(/\.message\.error\{([^}]*)\}/) || [])[1];
+assert.ok(rule, 'the refusal style is there');
+const decl = (prop) => topArgs(rule.replace(/;/g, ',')).map((d) => d.split(/:(.*)/s)).find(([k]) => k.trim() === prop)[1];
+let worst = { ratio: Infinity, theme: '' };
+for (const t of themes.BUILTIN_THEMES) {
+    const vars = { ...themes.DEFAULT_VARS, ...t.variables };
+    const card = rgbOf(vars['--bg-card']);
+    if (!card) continue;
+    const bg = cssColor(decl('background'), vars, card);
+    const ratio = themes.contrast(cssColor(decl('color'), vars, bg), bg);
+    if (ratio < worst.ratio) worst = { ratio, theme: t.slug };
+}
+assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" reads at AA in every built-in theme (worst ${worst.ratio.toFixed(2)}:1 in ${worst.theme})`);
 
 (async () => {
     const db = getDb();
@@ -29,13 +99,19 @@ const BASE = 'https://openvibe.network';
 
     // Google's token endpoint answers what the test says it does today.
     let googleToken = { status: 401, body: { error: 'disabled_client', error_description: 'The OAuth client was disabled.' } };
+    // Runs while a Test waits for Google's token answer: the owner saving keys, or a second Test, in the meantime.
+    let duringToken = null;
     const fakeFetch = async (url) => {
         const href = String(url);
         const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
         if (href === 'https://accounts.google.com/.well-known/openid-configuration') {
             return json({ issuer: 'https://accounts.google.com', authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth', token_endpoint: 'https://oauth2.googleapis.com/token', jwks_uri: 'https://www.googleapis.com/oauth2/v3/certs', id_token_signing_alg_values_supported: ['RS256'] });
         }
-        if (href === 'https://oauth2.googleapis.com/token') return json(googleToken.body, googleToken.status);
+        if (href === 'https://oauth2.googleapis.com/token') {
+            const answer = googleToken;
+            if (duringToken) { const d = duringToken; duringToken = null; await d(); }
+            return json(answer.body, answer.status);
+        }
         throw new Error(`the test has no recorded answer for ${href}`);
     };
 
@@ -56,7 +132,19 @@ const BASE = 'https://openvibe.network';
     const base = `http://127.0.0.1:${server.address().port}`;
     const get = (path) => fetch(base + path, { redirect: 'manual' }).then(async (r) => ({ status: r.status, location: r.headers.get('location'), text: await r.text() }));
     const listed = async () => JSON.parse((await get('/api/auth/connect')).text).providers.map((p) => p.id);
-    const test = () => testProvider({ db, baseUrl: BASE, providerId: 'google', fetch: fakeFetch });
+    const test = (extra = {}) => testProvider({ db, baseUrl: BASE, providerId: 'google', fetch: fakeFetch, ...extra });
+    const reasonOf = async () => ((await db.prepare("SELECT reason FROM signin_provider_health WHERE provider = 'google'").get()) || {}).reason ?? null;
+    const PASS = { status: 400, body: { error: 'invalid_grant', error_description: 'Malformed auth code.' } };
+    const OFF = { status: 401, body: { error: 'disabled_client', error_description: 'The OAuth client was disabled.' } };
+
+    // A person with no password whose ways in are Google and GitHub.
+    const NO_PASSWORD = providers.NO_PASSWORD;
+    await db.prepare("INSERT INTO users (id, username, email, password_hash, email_verified) VALUES (9311, 'unavaildana', 'dana@example.test', ?, 1)").run(NO_PASSWORD);
+    await db.prepare("INSERT INTO linked_accounts (user_id, service, service_user_id, service_username) VALUES (9311, 'google', 'g-dana', 'dana'), (9311, 'github', 'gh-dana', 'danagh')").run();
+    const dana = await db.prepare('SELECT * FROM users WHERE id = 9311').get();
+    const danaAuth = { authorization: `Bearer ${authRoutes.signToken(dana, keys.privateKey, config)}` };
+    const mine = async () => { const x = await fetch(`${base}/api/auth/connect/apps/status`, { headers: danaAuth }); assert.strictEqual(x.status, 200); return x.json(); };
+    const unlink = (id) => fetch(`${base}/api/auth/connect/${id}/link`, { method: 'DELETE', headers: danaAuth }).then(async (x) => ({ status: x.status, body: await x.json() }));
 
     try {
         assert.ok((await listed()).includes('google'), 'set up and switched on: Google is offered');
@@ -92,6 +180,52 @@ const BASE = 'https://openvibe.network';
         r = await get('/api/auth/connect/google?mode=link');
         assert.strictEqual(r.status, 503);
         assert.strictEqual(JSON.parse(r.text).code, 'provider_unavailable', 'a link start refuses too');
+        // ── The person's own list: a linked Google that cannot sign anyone in stays visible, and is not a way back ──
+        let st = await mine();
+        assert.ok(st.apps.google, 'her linked Google stays on her list while it is unavailable');
+        assert.deepStrictEqual([st.apps.google.usable, st.apps.google.linked.service_username, st.apps.google.name], [false, 'dana', 'Google'], 'shown as not working, still hers');
+        assert.strictEqual(st.apps.github.usable, true);
+        assert.strictEqual(st.apps.github.can_unlink, false, 'GitHub is her only working way in: Google cannot stand in for it');
+        assert.strictEqual(st.apps.google.can_unlink, true, 'the broken one may go, GitHub stays');
+        assert.deepStrictEqual(st.ways_in.usable_linked, ['github']);
+        let out = await unlink('github');
+        assert.deepStrictEqual([out.status, out.body.code], [409, 'last_way_in'], 'removing the working one is refused');
+        assert.ok(await db.prepare("SELECT 1 FROM linked_accounts WHERE user_id = 9311 AND service = 'github'").get(), 'and GitHub is still linked');
+        // The account page draws it: its own code, run on the two answers it reads.
+        const rows = { innerHTML: '' };
+        await vm.runInNewContext(`${fnSource(SECURITY_JS, 'signInGlyph')}; ${fnSource(SECURITY_JS, 'loadSignInMethods')}; loadSignInMethods();`, {
+            SIGNIN_ICONS: {}, esc: (v) => String(v), isAnonSession: () => false,
+            document: { getElementById: (id) => (id === 'sign-in-methods' ? rows : null) },
+            apiFetch: async (u) => (u === '/api/auth/connect' ? JSON.parse((await get('/api/auth/connect')).text) : st),
+        });
+        const rowOf = (id) => rows.innerHTML.split('<div class="linked-item').find((x) => x.includes(`data-provider="${id}"`)) || '';
+        const googleRow = rowOf('google');
+        assert.match(googleRow, /@dana · not working right now/, 'the account page shows her Google, not working right now');
+        assert.match(googleRow, /unlinkSignInApp\('google'\)/, 'with Remove, since GitHub works');
+        const githubRow = rowOf('github');
+        assert.ok(!/unlinkSignInApp\('github'\)/.test(githubRow) && /Your only working way in/.test(githubRow), 'and GitHub without Remove');
+
+        // ── A cached page drawn with no provider fills the one that comes back ──
+        await store.apply({ 'steam.enabled': false, 'github.enabled': false }, { merge: true, ...actor });
+        const shell = (await page.signInPage({ db, baseUrl: BASE })).html;
+        assert.ok(shell.includes(page.MOUNT), 'with none offered, the page keeps an empty, hidden place for providers');
+        assert.ok(!shell.includes('providers-or') && !shell.includes('/api/auth/connect/google'), 'and reads as before: no "or", no button');
+        const forgot = (await page.signInPage({ db, baseUrl: BASE, providers: false })).html;
+        assert.ok(!forgot.includes('id="signin-providers"'), 'the reset page still has no provider place');
+        const mount = { innerHTML: '', hidden: true, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+        const loginCtx = {
+            escapeHtml: (v) => String(v), providerStartUrl: (id) => `/api/auth/connect/${id}`, providerGlyph: () => '',
+            document: { getElementById: (id) => (id === 'signin-providers' ? mount : null), querySelector: (q) => (q === '.form-panel.active' ? { id: 'panel-login' } : null) },
+        };
+        vm.runInNewContext(`${fnSource(LOGIN_JS, 'providersBelongHere')}; ${fnSource(LOGIN_JS, 'renderProviderButtons')}; this.render = renderProviderButtons;`, loginCtx);
+        loginCtx.render([]);
+        assert.deepStrictEqual([mount.hidden, mount.innerHTML], [true, ''], 'none offered: the place stays, empty and hidden');
+        loginCtx.render([{ id: 'google', name: 'Google' }]);
+        assert.ok(mount.innerHTML.includes('href="/api/auth/connect/google"') && mount.innerHTML.includes('Sign in with Google'), 'Google, back since the page was drawn, is filled in');
+        assert.deepStrictEqual([mount.hidden, mount.attrs['aria-labelledby']], [false, 'providers-head'], 'and shown beside the sign-in form');
+        assert.ok(/providers\.hidden = [^;]*\|\| !providers\.firstElementChild;/.test(LOGIN_JS), 'switching forms never shows an empty block');
+        await store.apply({ 'steam.enabled': true, 'github.enabled': true }, { merge: true, ...actor });
+
         const audited = await db.prepare("SELECT details FROM audit_log WHERE action = 'signin_refused' AND details LIKE '%provider_unavailable%'").all();
         assert.ok(audited.length >= 3 && audited.every((a) => !/sentinel/.test(a.details)), 'each refusal is an audit row, with no key in it');
         const login = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'js', 'login.js'), 'utf8');
@@ -125,7 +259,51 @@ const BASE = 'https://openvibe.network';
         googleToken = { status: 401, body: { error: 'disabled_client' } };
         t = await test();
         assert.match(t.message, /switched off\.$/, 'the owner\'s own switch answers first');
-        assert.strictEqual((await db.prepare("SELECT COUNT(*) AS n FROM signin_provider_health").get()).n * 1, 0, 'and nothing is recorded');
+        assert.strictEqual(await reasonOf(), null, 'and nothing is recorded');
+        await store.apply({ 'google.enabled': true }, { merge: true, ...actor });
+
+        // ── A Test answers for the settings it read, and is recorded in the order Tests started ──
+        googleToken = OFF; await test();
+        assert.strictEqual(await reasonOf(), 'disabled_client');
+        // The owner saves a new client id while a passing Test is still waiting on Google: its answer is about the old keys.
+        googleToken = PASS;
+        duringToken = () => store.apply({ 'google.client_id': 'google-client-2' }, { merge: true, ...actor });
+        t = await test();
+        assert.strictEqual(t.ok, false, 'not reported as passed');
+        assert.match(t.message, /^Unknown: Google's settings changed while this Test ran/, 'it says the answer is unknown for the keys in use');
+        assert.strictEqual(await reasonOf(), 'disabled_client', 'and the page still hides Google');
+        assert.ok(!(await listed()).includes('google'));
+        // A Test started first but answered last never overwrites the newer one.
+        const t0 = Date.now() + 60000;
+        googleToken = PASS;
+        let release = null;
+        const held = new Promise((reached) => { duringToken = () => { reached(); return new Promise((r) => { release = r; }); }; });
+        const olderAnswer = test({ now: () => t0 });
+        await held;
+        googleToken = OFF;
+        const newer = await test({ now: () => t0 + 1 });
+        assert.match(newer.message, /switched off \(disabled_client\)/);
+        release();
+        const older = await olderAnswer;
+        assert.ok(older.ok === false && /^Unknown: a newer Test of these settings is already recorded/.test(older.message), `the older answer says it was not recorded: ${older.message}`);
+        assert.strictEqual(await reasonOf(), 'disabled_client', 'the newer answer stands');
+
+        // A save that fails is "unknown", never "accepted" or "hidden".
+        const prepare = db.prepare;
+        db.prepare = function (sql, ...rest) {
+            if (/INSERT INTO signin_provider_health/.test(sql)) throw new Error('the database is gone');
+            return prepare.call(this, sql, ...rest);
+        };
+        try {
+            googleToken = PASS;
+            t = await test({ now: () => t0 + 2 });
+            assert.deepStrictEqual([t.ok, /^Unknown: Google answered, but the answer could not be saved/.test(t.message)], [false, true], `a passing Test that cannot be saved is unknown: ${t.message}`);
+            assert.ok(!/accepted/.test(t.message));
+            googleToken = OFF;
+            t = await test({ now: () => t0 + 3 });
+            assert.ok(t.ok === false && /^Unknown:/.test(t.message) && !/is hidden from the sign-in page/.test(t.message), 'an off answer that cannot be saved does not claim the button is hidden');
+        } finally { db.prepare = prepare; }
+        assert.strictEqual(await reasonOf(), 'disabled_client', 'nothing changed');
 
         console.log = quiet;
         console.log('sign-in provider unavailable: switched-off app hidden, refused in plain words, back after a passing Test: passed');
