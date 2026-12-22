@@ -33,6 +33,7 @@ const createNotificationRoutes = require('./notifications/routes');
 const createAdminRoutes = require('./admin/routes');
 const createSetupRoutes = require('./setup/routes');
 const networkAnalytics = require('./analytics/network'); // ADR-021: no IP/user id, route templates, 30-day raw retention
+const { createAnalyticsCollector, createNetworkTokenSource } = require('./analytics/collector');
 const { DiscordService } = require('./discord/discord-service');
 const createDiscordRoutes = require('./discord/routes');
 const createCoinsRoutes = require('./coins/routes');
@@ -43,6 +44,22 @@ const { signToken } = require('./auth/routes');
 const ready = (async () => {
 
 const app = express();
+// SDK request analytics collector (plan-analytics-1219 P1, turning it on): mounted before every route (including
+// /openapi.json and the mounted API routers below) so a finished request is seen wherever it is served. It is off
+// unless ANALYTICS_INGEST_URL and a 32-byte ANALYTICS_VISITOR_KEY are set; only the approved site hosts are
+// collected (see server/analytics/collector.js), and the SDK skips the ingest path itself. Network signs its own
+// svc:network token lazily (the keypair and database load below) only while the documented principal grant is active.
+let analyticsCollector = null;
+analyticsCollector = createAnalyticsCollector({
+    config,
+    getServiceToken: createNetworkTokenSource({
+        getDb: () => app.locals.db,
+        getSelfToken: (audience, capabilities) => app.locals.selfToken && app.locals.selfToken(audience, capabilities),
+    }),
+    fetchImpl: globalThis.fetch,
+    log: console,
+});
+if (analyticsCollector) app.use(analyticsCollector);
 // Every HTML page Network sends links openvibe-shared files at their content hash (server/shared-rev.js): bare links
 // were asked again every five minutes, and boost.js swaps pages only when their script sets match, so all pages are
 // stamped the same way, here, whoever rendered them.
@@ -174,11 +191,16 @@ if (analyticsP1) app.use(analyticsP1Routes.MOUNT, analyticsP1);
 // Export parts (ADR-033) carry up to 20 MB and are parsed by their own route.
 const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
+const formBody = express.urlencoded({ extended: true });
+const isConnectionsRequest = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path);
 app.use((req, res, next) => {
+    // Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.
+    // Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).
+    if (isConnectionsRequest(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use(express.urlencoded({ extended: true }));
+app.use((req, res, next) => (isConnectionsRequest(req) ? next() : formBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.
@@ -491,6 +513,10 @@ const jwt = require('jsonwebtoken');
 // Sliding session guard (server/auth/session.js): renewable tokens are accepted and renewed.
 const authCtx = () => ({ db, publicKey, config });
 const requireAuth = require('./auth/session').makeRequireAuth(authCtx, authRoutes.signToken);
+// Linked accounts (plan-restream-accounts-1220 B1): a person's streaming/outside connections, encrypted at rest,
+// with per-site connections.use:<platform> grants. A valid Network service token authenticates the site half and a
+// normal person session manages the owner half inside the router.
+app.use('/api/v1/connections', rateLimit({ windowMs: 60_000, max: 120 }), require('./connections/connections').router({ requireAuth }));
 // The extension's private-issuer Dock token, accepted only on the mounts that name a scope. Every
 // other route keeps `requireAuth`, which refuses the different issuer.
 const requireDock = (scope) => require('./auth/session').makeRequireAuth(authCtx, authRoutes.signToken, { dockScope: scope });
@@ -1062,11 +1088,12 @@ app.use('/api/v1/me/keys', locker.meRouter(requireAuth, { notifications: notific
 
 // The consent registry (L24, 2026-10-31; contracts 0.256.0): every use of a person's content or likeness for AI or
 // data is off until that person turns it on. The person's choices sit behind the session (like the Dock's) and are
-// never cached; services ask the check with a service token holding network.consent.read.
+// never cached; services ask the purpose check with a service token holding network.consent.read, while the
+// current AI activity/lender choices check requires its own dedicated network.ai_activity.read grant.
 const consent = require('./consent').createConsent({ db });
 app.locals.consent = consent;   // /oauth/confirm records an app's sign-in answer through it (C4)
 app.use('/api/v1/me/consent', require('./consent').router({ consent, requireAuth }));
-app.use('/internal/consent', require('./identity/principals').guard('network.consent.read'), require('./consent').internalRouter({ consent }));
+app.use('/internal/consent', require('./consent').internalRouter({ consent }));
 
 // Label preferences (L1, 2026-10-31; contracts 0.257.0 network.label-prefs@1): show, blur or hide for each of
 // the six labels, stored in the person's site prefs so one choice covers every OpenVibe site. Session only.
@@ -1571,6 +1598,7 @@ gracefulStop({
         () => require('./identity/profile-events').stop(),
         () => require('./identity/grants-admin').stop(),
         () => require('./developer/confirmations').stop(),
+        () => (analyticsCollector ? analyticsCollector.stop() : undefined),
         () => svc.telemetry.stop(),
     ],
     close: [
