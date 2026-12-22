@@ -263,15 +263,21 @@ const NEXT_STEPS = {
     authorized: 'none', needs_sign_in: 'sign_in_again', error: 'sign_in_again', disabled: 'turn_on',
     unconfigured: 'wait_for_operator', unknown: 'sign_in_again',
 };
-function statusOf(row, secretState, config) {
+function linkStatusOf(row, secretState, config) {
     const state = String((row && row.state) || 'linked');
     if (!STATES.includes(state)) return 'unknown';
     if (state !== 'linked') return state;
     if (secretState === 'cleared') return 'needs_sign_in';
     // Unverified (no config to check against) is not proof of a usable credential.
     if (secretState === 'present') return config == null ? 'unknown' : 'authorized';
-    // Unreadable: with no key on this Network nobody can fix it but the operator; with a key, the person signs in again.
-    return keyring(config) ? 'needs_sign_in' : 'unconfigured';
+    return 'needs_sign_in';
+}
+function statusOf(row, secretState, config) {
+    const status = linkStatusOf(row, secretState, config);
+    // Signing in again saves a new credential, and that is refused (503 connections.unavailable) while this Network
+    // holds no usable key: never send the owner to a sign-in that cannot be saved; the operator has to repair it.
+    if (NEXT_STEPS[status] === 'sign_in_again' && !keyring(config)) return 'unconfigured';
+    return status;
 }
 function connectionView(row, config = null) {
     // "has_secret" means a credential can actually be opened with the configured keyring: after a key rotation (or a

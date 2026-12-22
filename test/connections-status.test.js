@@ -46,8 +46,30 @@ try {
     // A state this Network does not know (newer writer, bad row) is bounded to unknown, never authorized.
     assert.deepStrictEqual(statusOf(row({ state: 'expired' })), ['unknown', 'sign_in_again', true]);
     assert.deepStrictEqual(statusOf(row({ state: 'LINKED' })), ['unknown', 'sign_in_again', true]);
-    // Without a config to check against, a present credential is not proof: unknown.
-    assert.strictEqual(connections.connectionView(row(), null).status, 'unknown');
+    // Without a config to check against, a present credential is not proof: unknown (where a key exists to save a
+    // new sign-in).
+    process.env.NETWORK_SECRETS_KEY = config.secrets.key;
+    try {
+        assert.deepStrictEqual([connections.connectionView(row(), null).status, connections.connectionView(row(), null).next_step], ['unknown', 'sign_in_again']);
+    } finally { delete process.env.NETWORK_SECRETS_KEY; }
+    // Signing in again saves a new credential, which this Network refuses (503) without a usable key: every status
+    // that would send the owner to sign in again recommends operator repair instead.
+    const cleared = row({ secret_enc: null });
+    assert.deepStrictEqual(statusOf(cleared, noKey), ['unconfigured', 'wait_for_operator', false]);
+    assert.deepStrictEqual(statusOf(row({ state: 'needs_sign_in' }), noKey), ['unconfigured', 'wait_for_operator', false]);
+    assert.deepStrictEqual(statusOf(row({ state: 'error' }), noKey), ['unconfigured', 'wait_for_operator', false]);
+    assert.deepStrictEqual(statusOf(row({ state: 'expired' }), noKey), ['unconfigured', 'wait_for_operator', false]);
+    assert.deepStrictEqual(statusOf(row({ state: 'needs_sign_in', secret_enc: null }), noKey), ['unconfigured', 'wait_for_operator', false]);
+    // A key of the wrong length is no key either: the save is refused just the same.
+    const badKey = { secrets: { key: crypto.randomBytes(16).toString('base64') } };
+    assert.strictEqual(connections.keyring(badKey), null);
+    assert.deepStrictEqual(statusOf(cleared, badKey), ['unconfigured', 'wait_for_operator', false]);
+    // No config and no key in the environment: still not a sign-in the owner can complete.
+    assert.deepStrictEqual([connections.connectionView(row(), null).status, connections.connectionView(cleared, null).status], ['unconfigured', 'unconfigured']);
+    // Turning a disabled connection on is a state change that saves without the key, so that step stays.
+    assert.deepStrictEqual(statusOf(row({ state: 'disabled' }), noKey), ['disabled', 'turn_on', false]);
+    // With the key the same rows still ask the person to sign in again.
+    assert.deepStrictEqual(statusOf(cleared), ['needs_sign_in', 'sign_in_again', false]);
     // A missing state reads as linked, as before.
     assert.deepStrictEqual(statusOf(row({ state: null })), ['authorized', 'none', true]);
     console.log('connections status: ok');

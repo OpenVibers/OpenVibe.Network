@@ -323,10 +323,17 @@ const { getDb } = require('../server/db/database');
             r = await call('PUT', `/api/v1/connections/${bobRow.id}`, { headers: bob, body: { secret: null } });
             assert.strictEqual(r.status, 200, r.text);
             assert.deepStrictEqual([r.body.connection.has_secret, r.body.connection.secret_state, r.body.connection.secret_unreadable], [false, 'cleared', false]);
-            assert.deepStrictEqual([r.body.connection.status, r.body.connection.next_step], ['needs_sign_in', 'sign_in_again'], 'a cleared credential asks to sign in again');
+            assert.deepStrictEqual([r.body.connection.status, r.body.connection.next_step], ['unconfigured', 'wait_for_operator'], 'a cleared credential on a Network without a key points to the operator, not to a sign-in it cannot save');
             assert.strictEqual((await db.prepare('SELECT secret_enc FROM connections WHERE id = ?').get(bobRow.id)).secret_enc, null, 'clearing removes the unreadable credential without the key');
             r = await call('PATCH', `/api/v1/connections/${bobRow.id}`, { headers: bob, body: { secret: 'new-secret-without-key' } });
             assert.strictEqual(r.status, 503, 'setting a new secret still requires the key');
+            r = await call('PATCH', `/api/v1/connections/${bobRow.id}`, { headers: bob, body: { state: 'error' } });
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual([r.body.connection.status, r.body.connection.next_step], ['unconfigured', 'wait_for_operator'], 'a stored error state without a key cannot be fixed by signing in again');
+            r = await call('GET', '/api/v1/connections?platform=' + encodeURIComponent(bobRow.platform), { headers: bob });
+            assert.strictEqual(r.status, 200, r.text);
+            const listed = r.body.connections.find((c) => c.id === bobRow.id);
+            assert.deepStrictEqual([listed.status, listed.next_step], ['unconfigured', 'wait_for_operator'], 'the list says the same');
         } finally {
             config.secrets.key = SECRETS_KEY;
             if (savedEnvKey !== undefined) process.env.NETWORK_SECRETS_KEY = savedEnvKey;
