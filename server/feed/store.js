@@ -311,7 +311,11 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
     // video etc"): several kinds or sites at once, e.g. kinds=live,video,clip,stream for a video site.
     if (Array.isArray(kinds) && kinds.length) { where.push(`i.kind IN (${kinds.map(() => '?').join(', ')})`); args.push(...kinds); }
     if (Array.isArray(sites) && sites.length) { where.push(`i.site IN (${sites.map(() => '?').join(', ')})`); args.push(...sites); }
-    if (q) { where.push('(i.title ILIKE ? OR i.text ILIKE ?)'); args.push(`%${q}%`, `%${q}%`); }
+    if (q) {
+        // Coupons' literal offer match also serves its hour continuation; other searches are unchanged.
+        where.push(`(CASE WHEN ${COUPON_OFFER} THEN ${COUPON_TERMS} ELSE (i.title ILIKE ? OR i.text ILIKE ?) END)`);
+        args.push(q, q, `%${q}%`, `%${q}%`);
+    }
     if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
     if (runsApart) {
         // People's things only (listRuns reads the runs); and a Report line only while it is the newest of its kind (a
@@ -372,6 +376,40 @@ async function runRows(db, { kind, site, hour, limit = 20 }) {
         AND i.occurred_at >= ? AND i.occurred_at < ? ORDER BY i.occurred_at DESC, i.id DESC LIMIT ?`).all(kind, site, from.toISOString(), new Date(from.getTime() + 3600_000).toISOString(), limit);
 }
 
+// The continuation is the current public Coupons part of this UTC run, not a sampled homepage.
+const COUPON_OFFER = "i.site = 'coupons' AND i.kind = 'deal' AND i.source_service = 'coupons' AND i.source_type = 'coupon' AND i.actor_subject IS NULL";
+const COUPON_TERMS = "(strpos(lower(COALESCE(i.title, '')), lower(?)) > 0 OR strpos(lower(COALESCE(i.text, '')), lower(?)) > 0)";
+function couponOfferScope(hour, q) {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(hour || '')) return null;
+    const from = new Date(`${hour}:00:00.000Z`);
+    if (Number.isNaN(from.getTime()) || from.toISOString().slice(0, 13) !== hour) return null;
+    const where = [COUPON_OFFER, "i.visibility = 'public'", "i.url = 'https://openvibe.coupons/c/' || i.source_id", 'i.occurred_at >= ?', 'i.occurred_at < ?'];
+    const args = [from.toISOString(), new Date(from.getTime() + 3600_000).toISOString()];
+    if (q) { where.push(COUPON_TERMS); args.push(q, q); }
+    return { where, args };
+}
+
+async function countCouponOffers(db, { hour, q = '' }) {
+    const scope = couponOfferScope(hour, q);
+    if (!scope) return 0;
+    const { where, args } = scope;
+    const row = await db.prepare(`SELECT COUNT(*) AS n FROM feed_items i WHERE ${where.join(' AND ')}`).get(...args);
+    return Number(row && row.n) || 0;
+}
+
+async function listCouponOffers(db, { hour, q = '', before = null } = {}) {
+    const scope = couponOfferScope(hour, q);
+    if (!scope) return { rows: [], hasMore: false };
+    const { where, args } = scope;
+    if (before) { where.push('(i.occurred_at < ? OR (i.occurred_at = ? AND i.id < ?))'); args.push(before[0], before[0], before[1]); }
+    const pageSize = 20;
+    const rows = await db.prepare(`SELECT ${COLUMNS} FROM feed_items i WHERE ${where.join(' AND ')}
+        ORDER BY i.occurred_at DESC, i.id DESC LIMIT ?`).all(...args, pageSize + 1);
+    const hasMore = rows.length > pageSize;
+    if (hasMore) rows.pop();
+    return { rows, hasMore };
+}
+
 /** How many public rows a burst holds: one site's rows of one kind with no person, in one UTC hour ('2026-11-12T17'). */
 async function countBulk(db, { kind, site, hour }) {
     if (!/^\d{4}-\d\d-\d\dT\d\d$/.test(String(hour || ''))) return 0;
@@ -399,4 +437,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeMissing, confirmMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeMissing, confirmMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
