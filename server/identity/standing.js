@@ -19,18 +19,28 @@
  *   createStanding({ db, holdings, now, ttlMs })
  *     levelFor(user)        the level now, without waiting: the cached one, else the one the account's own fields give
  *                           (and a fresh look is started); for the token
- *     view(user)            → { level, name, factor, reasons[], why[], steps, next, holdings? } (computed now), for
+ *     refresh(user, { prior })   a fresh look, kept for the token; prior: the claims of the person's verified session
+ *     view(user, { prior }) → { level, name, factor, reasons[], why[], steps, next, holdings? } (computed now), for
  *                           GET /api/v1/me/standing: steps is the way to the next level from POLICY for this account
  *                           (guide), next the same in words; holdings: 'unavailable' when what is held could not be read
  *   inForce(claims, user)   → { level, name, factor } the level a session token carries, read as every site reads it
  *                           (openvibe-sdk/standing): what is enforced, which a fresh look may not be yet
  *   meStandingRoute({ db, standing })   the GET /api/v1/me/standing handler: view(user) plus in_force for the session
+ *   readyForToken(user, claims)   awaited before a session is renewed: a fresh look, so the renewed token carries the
+ *                           evidence read now (a sanction included), not the account's own fields alone (review of #1591)
  *   LEVELS, WHY             the names and factors; the words for each reason code
  *
  * Reasons never carry an amount held or a role: `why` is a list of codes ({ code, n? }, n only for counts of days,
  * go-lives and sanctions), `reasons` the same in words. `steps` never carries one either: only days to wait, go-lives
  * and the thresholds of POLICY (Vibes in the units the person's own wallet shows). What could not be read is never
  * counted as none held: the level is not lowered for it.
+ *
+ * What is held is kept per source (review of #1591): each of OpenCoins and Vibes is read now, else its last reading
+ * stands for a week, else it is unknown. A confirmed zero of one source lowers the level even while the other cannot be
+ * read; a source that cannot be read keeps its own last value, not the whole last level. Only when a source has no
+ * reading at all (a restart forgets them) may the level the person's verified session carries stand in for it, as far
+ * as that source could explain it, for a week from when it was last read (`stn_at`), and never against a definite
+ * demotion (a ban, a sanction, an unverified email, a changed role).
  *
  * The hard limits stay outside it: a site's disk guard, concurrency, and every limit on people who are not signed in.
  */
@@ -72,6 +82,7 @@ const WHY = Object.freeze({
     passkey: () => 'signs in with a passkey',
     vibes: () => 'holds Vibes',
     opencoins: () => 'holds OpenCoins',
+    kept: () => 'kept from your last check, while what you hold cannot be checked',
 });
 const days = (n) => (n === 1 ? '1 day' : `${n} days`);
 // The words for each step toward the next level (`steps`, codes { code, n? }; public/js/my/standing.js says them in its
@@ -202,7 +213,8 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
         } catch { opencoins = null; }
         const v = vibesSeen.get(String(user.subject_id));
         const fresh = v && Date.now() - v.at < WEEK;
-        return { opencoins, vibesValue: fresh ? v.value : null, vibesShown: fresh ? v.shown : null, vibesUnit: v ? { perPar: v.perPar, scale: v.scale } : null };
+        return { opencoins, vibesValue: fresh ? v.value : null, vibesShown: fresh ? v.shown : null, vibesAt: fresh ? v.at : null,
+            vibesUnit: v ? { perPar: v.perPar, scale: v.scale } : null };
     });
 
     /** What the account's own fields say, with no query. */
@@ -220,8 +232,12 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
         return said(level, why);
     }
 
-    /** → { level, why, facts, holdings? } (holdings: 'unavailable' when something held could not be read). */
-    async function compute(user) {
+    /**
+     * → { level, why, facts, held?, holdings? }: held (when what is held was looked at) { known, unknown, evidenceAt },
+     * the readings per source to keep, the sources with none, and when the level's evidence was read; holdings:
+     * 'unavailable' when something held could not be read now.
+     */
+    async function compute(user, prevKnown) {
         const b = base(user);
         const facts = { now: now(), signedIn: !!user, banned: !!(user && Number(user.is_banned)), verified: !!(user && Number(user.email_verified)),
             age: user ? now() - Date.parse(user.created_at || 0) : null, hasPasskey: null, goLives: null, lastSanction: null, vibesUnit: null };
@@ -253,43 +269,89 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
             facts.hasPasskey = Number(pk && pk.n) > 0;
             if (facts.hasPasskey && facts.age >= POLICY.passkeyDays * DAY) { level = Math.max(level, 3); why.push({ code: 'passkey' }); }
         } catch { /* no passkeys here */ }
-        let unavailable = false;
-        if (level < 4) {
-            try {
-                // What is held raises the level; the amount is never said. Unknown is not none.
-                const h = (await held(user)) || {};
-                facts.vibesUnit = h.vibesUnit || null;
-                const vibes = h.vibesValue == null ? null : Number(h.vibesValue);
-                const coins = h.opencoins == null ? null : Number(h.opencoins);
-                if (!Number.isFinite(vibes) || !Number.isFinite(coins)) unavailable = true;
-                if (Number.isFinite(vibes) && vibes >= POLICY.trustedVibesAtPar) { level = 4; why.push({ code: 'vibes' }); }
-                else if (Number.isFinite(vibes) && vibes > 0) { level = Math.max(level, 3); why.push({ code: 'vibes' }); }
-                if (Number.isFinite(coins) && coins >= POLICY.regularOpenCoins) { level = Math.max(level, 3); why.push({ code: 'opencoins' }); }
-            } catch { unavailable = true; }
+        if (level >= 4) return { level, why, facts };
+        // What is held raises the level; the amount is never said. Each source on its own: read now, else its last
+        // reading (a week), else unknown. Unknown is not none, and a confirmed zero is.
+        const t = now();
+        const known = { ...(prevKnown || {}) };
+        let h = null;
+        try { h = (await held(user)) || {}; } catch { h = null; }
+        const reading = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? null : Number(x));
+        const cur = { vibes: h ? reading(h.vibesValue) : null, opencoins: h ? reading(h.opencoins) : null };
+        const eff = {};
+        const unknown = { vibes: false, opencoins: false };
+        let unread = false;
+        for (const k of ['vibes', 'opencoins']) {
+            if (cur[k] != null) {
+                const at = k === 'vibes' && h && Number.isFinite(h.vibesAt) ? Math.min(h.vibesAt, t) : t;
+                known[k] = { value: cur[k], at, ...(k === 'vibes' && h.vibesUnit ? { unit: h.vibesUnit } : {}) };
+                eff[k] = known[k];
+                continue;
+            }
+            unread = true;
+            const last = known[k];
+            if (last && last.at <= t && t - last.at < WEEK) eff[k] = last;
+            else { delete known[k]; unknown[k] = true; }
         }
-        // At the top by what is known, what could not be read changes nothing.
-        return { level, why, facts, ...(unavailable && level < 4 ? { holdings: 'unavailable' } : {}) };
+        facts.vibesUnit = (h && h.vibesUnit) || (eff.vibes && eff.vibes.unit) || null;
+        const fromVibes = (e) => (!e ? 0 : e.value >= POLICY.trustedVibesAtPar ? 4 : e.value > 0 ? 3 : 0);
+        const fromCoins = (e) => (e && e.value >= POLICY.regularOpenCoins ? 3 : 0);
+        const lv = fromVibes(eff.vibes);
+        const lc = fromCoins(eff.opencoins);
+        const before = level;
+        if (lv) { level = Math.max(level, lv); why.push({ code: 'vibes' }); }
+        if (lc) { level = Math.max(level, lc); why.push({ code: 'opencoins' }); }
+        // When the level rests on what is held, its evidence is as old as the reading that gives it.
+        let evidenceAt = t;
+        if (level > before) evidenceAt = Math.max(...[lv === level ? eff.vibes.at : -Infinity, lc === level ? eff.opencoins.at : -Infinity]);
+        // At the top by what is read now, what could not be read changes nothing.
+        const levelNow = Math.max(before, cur.vibes == null ? 0 : fromVibes({ value: cur.vibes }), cur.opencoins == null ? 0 : fromCoins({ value: cur.opencoins }));
+        return { level, why, facts, held: { known, unknown, evidenceAt }, ...(unread && levelNow < 4 ? { holdings: 'unavailable' } : {}) };
     }
 
     /**
-     * A fresh look, kept for the token. When what is held could not be read, the level is never lowered for it: the
-     * last level confirmed with everything read (in the last week) stands, and the answer says holdings are unavailable.
+     * The level a verified session carried, as evidence for a source that has no reading here: { level, at } or null.
+     * Only the person's own session (same id) with the same role; at is when its level was last read (stn_at), else
+     * when it was signed.
      */
-    async function refresh(user) {
-        const c = await compute(user);
-        let { level, why } = c;
+    function priorOf(claims, user) {
+        if (!claims || typeof claims !== 'object' || !user) return null;
+        if (String(claims.sub != null ? claims.sub : claims.id) !== String(user.id)) return null;
+        if (claims.role !== undefined && String(claims.role) !== String(user.role)) return null;
+        const level = claims.stn;
+        if (!Number.isInteger(level) || !LEVELS[level]) return null;
+        const at = Number.isFinite(claims.stn_at) ? claims.stn_at * 1000 : Number.isFinite(claims.iat) ? claims.iat * 1000 : NaN;
+        return Number.isFinite(at) ? { level, at } : null;
+    }
+
+    /**
+     * A fresh look, kept for the token. Each source of what is held keeps its own last reading (compute). A source with
+     * no reading at all is never counted as none: the level the person's verified session carried (prior), or one kept
+     * from it before, stands as far as that source could raise it (Vibes to Trusted, OpenCoins to Regular), for a week
+     * from when it was read. A definite demotion (compute returning before what is held) is never masked.
+     */
+    async function refresh(user, { prior = null } = {}) {
         const key = user && user.subject_id;
         const prev = key ? cache.get(key) : null;
-        let confirmed = null;
-        if (c.holdings !== 'unavailable') confirmed = { level, why, at: now() };
-        else if (prev && prev.confirmed && now() - prev.confirmed.at < WEEK) {
-            confirmed = prev.confirmed;
-            if (confirmed.level > level) ({ level, why } = confirmed);
+        const c = await compute(user, prev && prev.known);
+        let { level, why } = c;
+        let evidenceAt = c.held ? c.held.evidenceAt : now();
+        let kept = null;
+        if (c.held && (c.held.unknown.vibes || c.held.unknown.opencoins)) {
+            const cap = c.held.unknown.vibes ? 4 : 3;
+            const t = now();
+            const before = prev && prev.kept && prev.kept.role === String(user.role) ? prev.kept : null;
+            for (const k of [before, priorOf(prior, user)]) {
+                if (!k || k.at > t + 60000 || t - k.at >= WEEK) continue;
+                const l = Math.min(k.level, cap);
+                if (l > level || (kept && l === kept.level && k.at > kept.at)) { kept = { level: l, at: k.at, role: String(user.role) }; level = l; }
+            }
+            if (kept) { why = [...why, { code: 'kept' }]; evidenceAt = kept.at; }
         }
         const s = { ...said(level, why), steps: guide(level, c.facts), ...(c.holdings ? { holdings: c.holdings } : {}) };
         if (key) {
             cache.delete(key);
-            cache.set(key, { ...s, at: now(), confirmed });
+            cache.set(key, { ...s, at: now(), evidenceAt, known: c.held ? c.held.known : (prev && prev.known) || null, kept });
             if (cache.size > 50000) cache.delete(cache.keys().next().value);
         }
         return s;
@@ -308,14 +370,22 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
         return c ? c.level : b.level;
     }
 
-    async function view(user) {
-        const s = await refresh(user);
+    /** When the evidence for the level levelFor gives was read (ms): the cached look's, else now (the account's fields). */
+    function evidenceAtFor(user) {
+        const c = user && user.subject_id ? cache.get(user.subject_id) : null;
+        const b = base(user);
+        if (!c || b.level === 0 || b.level === 4) return now();
+        return Number.isFinite(c.evidenceAt) ? c.evidenceAt : c.at;
+    }
+
+    async function view(user, { prior = null } = {}) {
+        const s = await refresh(user, { prior });
         const L = LEVELS[s.level];
         return { level: s.level, name: L.name, factor: L.factor, reasons: s.reasons, why: s.why, steps: s.steps, next: guideWords(s.steps),
             ...(s.holdings ? { holdings: s.holdings } : {}) };
     }
 
-    return { levelFor, view, refresh, base };
+    return { levelFor, evidenceAtFor, view, refresh, base };
 }
 
 // The one the token signer reads (server/auth/routes.js), set when the app starts; levels from the account alone before.
@@ -324,6 +394,20 @@ function setShared(s) { shared = s; }
 function levelForToken(user) {
     if (shared) return shared.levelFor(user);
     return createStanding({ db: null }).base(user).level;
+}
+/** stn_at, when the evidence for the token's stn was read (epoch seconds). */
+function evidenceAtForToken(user) {
+    const at = shared && user ? shared.evidenceAtFor(user) : Date.now();
+    return Math.floor((Number.isFinite(at) ? at : Date.now()) / 1000);
+}
+/**
+ * Awaited before a session is renewed (server/auth/session.js and every renewal): a fresh look with the renewed
+ * session's verified claims as prior evidence, so the renewed token carries what is read now, never the account's own
+ * fields alone after a restart (review of #1591), and a sanction found now is carried, not masked. Best-effort.
+ */
+async function readyForToken(user, claims) {
+    if (!shared || !user || !user.subject_id) return;
+    try { await shared.refresh(user, { prior: claims }); } catch (err) { console.warn(`[standing] ${err.message}`); }
 }
 
 /**
@@ -355,7 +439,7 @@ function meStandingRoute({ db, standing, readVibesImpl = readVibes }) {
             // Their Vibes with their own verified session token (Billing shows a person's credits to nobody else).
             const token = req.tokenClaims && typeof req.token === 'string' && req.token ? req.token : null;
             if (token && user.subject_id) await readVibesImpl(user.subject_id, `Bearer ${token}`);
-            const view = await standing.view(user);
+            const view = await standing.view(user, { prior: req.tokenClaims || null });
             let claims = null;
             try { claims = req.token ? jwt.decode(req.token) : null; } catch { claims = null; }
             res.set('Cache-Control', 'private, no-store').json({ ...view, in_force: inForce(claims || req.tokenClaims, user) });
@@ -363,4 +447,4 @@ function meStandingRoute({ db, standing, readVibesImpl = readVibes }) {
     };
 }
 
-module.exports = { createStanding, setShared, levelForToken, noteVibes, readVibes, inForce, meStandingRoute, guide, LEVELS, WHY, STEP, POLICY };
+module.exports = { createStanding, setShared, levelForToken, evidenceAtForToken, readyForToken, noteVibes, readVibes, inForce, meStandingRoute, guide, LEVELS, WHY, STEP, POLICY };

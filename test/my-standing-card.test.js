@@ -71,9 +71,9 @@ const lines = (body) => body.children.map((c) => c.textContent);
     const requireAuth = makeRequireAuth(async () => ({ db, publicKey: KEY, config }), signToken);
     const route = meStandingRoute({ db, standing: s, readVibesImpl: async () => {} });
     // A session token as an older sign-in left it: its own stn (or none), its own age.
-    const session = ({ stn, ageS = 60 } = {}) => {
+    const session = ({ stn, ageS = 60, claims = {} } = {}) => {
         const iat = Math.floor(now / 1000) - ageS;
-        return jwt.sign({ sub: row.id, id: row.id, subject_id: row.subject_id, username: row.username, role: row.role, ...(stn === undefined ? {} : { stn }), iat, exp: iat + 3600 },
+        return jwt.sign({ sub: row.id, id: row.id, subject_id: row.subject_id, username: row.username, role: row.role, ...(stn === undefined ? {} : { stn }), iat, exp: iat + 3600, ...claims },
             KEY, { algorithm: 'HS256', issuer: config.jwt.issuer });
     };
     // GET /api/v1/me/standing through requireAuth, as /my's apiFetch sends it.
@@ -215,6 +215,116 @@ const lines = (body) => body.children.map((c) => c.textContent);
     billingUp = true;
     p = await shown({ ...a.body, holdings: undefined });
     assert.ok(!/could not be checked/.test(p.body.textContent), 'said only when it is so');
+    standingMod.setShared(null);
+
+    // (Review of #1591, 3) cold-renewal-and-per-source-zero-outage-both-orders.
+    // A cold start (a restart: no look cached, no Vibes reading kept) and a session renewal: the renewed token carries
+    // the standing read now, not the account's own fields alone; a sanction found now is carried, not masked.
+    async function through(st, token, dbx = db) {
+        const req = { headers: { authorization: `Bearer ${token}` }, cookies: {}, app: { locals: { privateKey: KEY } } };
+        const res = { statusCode: 200, headers: {}, set(k, v) { if (typeof k === 'object') Object.assign(this.headers, k); else this.headers[k.toLowerCase()] = v; return this; },
+            cookie() { return this; }, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
+        let passed = false;
+        await makeRequireAuth(async () => ({ db: dbx, publicKey: KEY, config }), signToken)(req, res, () => { passed = true; });
+        assert.ok(passed, JSON.stringify(res.body));
+        const renewed = res.headers['x-ov-token'] || null;
+        const claims = renewed ? jwt.decode(renewed) : null;
+        await meStandingRoute({ db: dbx, standing: st, readVibesImpl: async () => false })(req, res);
+        assert.strictEqual(res.statusCode, 200, JSON.stringify(res.body));
+        return { body: JSON.parse(JSON.stringify(res.body)), renewed, claims };
+    }
+    const DAY = 86400000;
+    const wentLive = { prepare: (sql) => (/feed_items/.test(sql) ? { get: async () => ({ rec: 1, st: 1 }) } : db.prepare(sql)) };
+    let heldC = { opencoins: 0, vibesValue: 0, vibesShown: 0 };
+    const cold = (dbx = db) => { const st = createStanding({ db: dbx, now: () => now, holdings: async () => heldC, log: null }); standingMod.setShared(st); return st; };
+    // Unchanged, verified by what is read now (went live once): still a Regular after the renewal.
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8S01' });
+    let st = cold(wentLive);
+    a = await through(st, session({ stn: 3, ageS: 4000 }), wentLive);
+    assert.ok(a.renewed, 'renewed');
+    assert.strictEqual(a.claims.stn, 3, 'a cold renewal keeps the level what is read now gives');
+    assert.deepStrictEqual([a.body.level, a.body.in_force.level], [3, 3]);
+    // A sanction since: the cold renewal carries Limited, not the session's Regular.
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8S02' });
+    st = cold(wentLive);
+    sanctions = 1;
+    a = await through(st, session({ stn: 3, ageS: 4000 }), wentLive);
+    sanctions = 0;
+    assert.strictEqual(a.claims.stn, 0, 'a demotion is carried, not masked');
+    assert.deepStrictEqual([a.body.level, a.body.in_force.level], [0, 0]);
+    // Vibes not read since the restart: the session's level stands for them, a week from when it was read, and says so.
+    heldC = { opencoins: 0, vibesValue: null, vibesShown: null };
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8S03' });
+    st = cold();
+    const readAt = Math.floor((now - 6 * DAY) / 1000);
+    a = await through(st, session({ stn: 4, ageS: 4000, claims: { stn_at: readAt } }));
+    assert.strictEqual(a.claims.stn, 4, 'what cannot be read is not none: the verified session\'s level stands');
+    assert.strictEqual(a.claims.stn_at, readAt, 'kept from when it was read, not from the renewal');
+    assert.deepStrictEqual([a.body.level, a.body.holdings, a.body.in_force.level], [4, 'unavailable', 4]);
+    p = await shown(a.body);
+    assert.ok(p.body.children[1].children.map((c) => c.textContent).includes('kept from your last check, while what you hold cannot be checked'), p.body.textContent);
+    assert.ok(/could not be checked right now/.test(p.body.textContent));
+    // Read more than a week ago: not kept.
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8S04' });
+    st = cold();
+    a = await through(st, session({ stn: 4, ageS: 4000, claims: { stn_at: Math.floor((now - 8 * DAY) / 1000) } }));
+    assert.deepStrictEqual([a.claims.stn, a.body.level], [2, 2], 'a week after it was read, it lapses');
+    // OpenCoins unknown can explain Regular, never Trusted; a confirmed zero of both explains nothing.
+    heldC = { opencoins: null, vibesValue: 0, vibesShown: 0 };
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8S05' });
+    st = cold();
+    a = await through(st, session({ stn: 4, ageS: 4000 }));
+    assert.deepStrictEqual([a.claims.stn, a.body.level], [3, 3]);
+    heldC = { opencoins: 0, vibesValue: 0, vibesShown: 0 };
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8S06' });
+    st = cold();
+    a = await through(st, session({ stn: 4, ageS: 4000 }));
+    assert.deepStrictEqual([a.claims.stn, a.body.level, a.body.holdings], [2, 2, undefined], 'everything read: a demotion is not masked');
+    // A role changed since the session was signed: its level is no evidence.
+    heldC = { opencoins: 0, vibesValue: null, vibesShown: null };
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8S07' });
+    st = cold();
+    a = await through(st, session({ stn: 3, ageS: 4000, claims: { role: 'streamer' } }));
+    assert.deepStrictEqual([a.claims.stn, a.body.level], [2, 2]);
+
+    // Each source of what is held on its own: an outage of one keeps that source's last reading, never the last level;
+    // a confirmed zero of the other lowers it; reading again recovers. Both orders, through the route and the token.
+    let heldP = null;
+    const ps = createStanding({ db, now: () => now, holdings: async () => heldP, log: null });
+    standingMod.setShared(ps);
+    const step = async (sub, h, want, label) => {
+        heldP = h;
+        row = person({ subject_id: sub });
+        const r = await through(ps, session({ stn: 2 }));
+        assert.deepStrictEqual([r.body.level, r.body.holdings], want, `${label}: ${JSON.stringify(r.body)}`);
+        assert.strictEqual(ps.levelFor(row), want[0], `${label}: the token's level`);
+        return r;
+    };
+    const C = (n) => n;   // OpenCoins held
+    // OpenCoins first: their reading stands while the ledger is away; Vibes confirmed zero meanwhile lowers nothing more.
+    let sub = 'usr_01KKT9AC60KM7CRTB3WN1Z8S10';
+    await step(sub, { opencoins: C(1500), vibesValue: null }, [3, 'unavailable'], 'OpenCoins read, Vibes never');
+    await step(sub, { opencoins: null, vibesValue: 0 }, [3, 'unavailable'], 'ledger away: its last reading stands');
+    await step(sub, { opencoins: C(0), vibesValue: null }, [2, 'unavailable'], 'OpenCoins confirmed zero while Vibes are away');
+    await step(sub, { opencoins: C(1500), vibesValue: 0 }, [3, undefined], 'recovered');
+    sub = 'usr_01KKT9AC60KM7CRTB3WN1Z8S11';
+    await step(sub, { opencoins: C(1500), vibesValue: 0 }, [3, undefined], 'both read');
+    await step(sub, { opencoins: C(0), vibesValue: null }, [2, 'unavailable'], 'a confirmed zero is not masked by the other source being away');
+    await step(sub, { opencoins: C(1500), vibesValue: null }, [3, 'unavailable'], 'recovered while Vibes are away');
+    // Vibes first, the other order.
+    sub = 'usr_01KKT9AC60KM7CRTB3WN1Z8S12';
+    await step(sub, { opencoins: null, vibesValue: 12 }, [4, undefined], 'Vibes read, ledger never');
+    await step(sub, { opencoins: C(0), vibesValue: null }, [4, 'unavailable'], 'Vibes away: their last reading stands');
+    await step(sub, { opencoins: null, vibesValue: 0 }, [2, 'unavailable'], 'Vibes confirmed zero while the ledger is away');
+    await step(sub, { opencoins: C(0), vibesValue: 12 }, [4, undefined], 'recovered');
+    sub = 'usr_01KKT9AC60KM7CRTB3WN1Z8S13';
+    await step(sub, { opencoins: C(0), vibesValue: 12 }, [4, undefined], 'both read');
+    await step(sub, { opencoins: null, vibesValue: 0 }, [2, 'unavailable'], 'a confirmed zero of Vibes is not masked by the ledger being away');
+    await step(sub, { opencoins: null, vibesValue: 12 }, [4, undefined], 'recovered while the ledger is away (at the top by what is read now)');
+    // The renewed token carries the per-source level too.
+    heldP = { opencoins: null, vibesValue: 0 };
+    a = await through(ps, session({ stn: 4, ageS: 4000 }));
+    assert.deepStrictEqual([a.claims.stn, a.body.level], [2, 2], 'a renewal after a confirmed zero carries the lower level');
     standingMod.setShared(null);
 
     // (3) Unknown answers and errors: no level, no factor and no name guessed, the limits left as they are.

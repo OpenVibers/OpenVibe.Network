@@ -171,6 +171,7 @@ router.get('/authorize', async (req, res) => {
             const have = isExtensionOrigin(req.headers.origin) ? null : (req.cookies?.ov_token || req.cookies?.ov_sso);
             const out = await verifySession(have, { db, publicKey: req.app.locals.publicKey, config: getConfig(req) });
             if (!out.error) {
+                if (out.renew) await require('../identity/standing').readyForToken(out.user, out.decoded);
                 const token = out.renew ? require('./routes').signToken(out.user, req.app.locals.privateKey, getConfig(req), { renew: out.decoded }) : have;
                 if (!isExtensionOrigin(req.headers.origin)) setSessionCookies(res, token);
                 const code = await issueCode(db, { clientId: client_id, userId: out.user.id, redirectUri: redirect_uri, scope: requestScope, pkce, nonce });

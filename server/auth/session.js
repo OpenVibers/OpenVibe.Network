@@ -123,6 +123,9 @@ function makeRequireAuth(getCtx, signToken, { dockScope = null } = {}) {
         req.tokenClaims = out.decoded;   // auth_time: sensitive account settings need a recent real sign-in
         req.dockScope = dock ? (out.scopes || []) : null;
         if (out.renew && !dock && typeof signToken === 'function') {
+            // The renewed token carries the standing read now (a sanction included), with this verified session's own
+            // level as evidence for what cannot be read here: never the account's own fields alone after a restart.
+            await require('../identity/standing').readyForToken(out.user, out.decoded);
             try {
                 const fresh = signToken(out.user, req.app.locals.privateKey, ctx.config, { renew: out.decoded });
                 req.token = fresh;

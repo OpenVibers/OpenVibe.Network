@@ -33,6 +33,7 @@ const ST_WHY = {
     passkey: { say: () => 'signs in with a passkey' },
     vibes: { say: () => 'holds Vibes' },
     opencoins: { say: () => 'holds OpenCoins' },
+    kept: { say: () => 'kept from your last check, while what you hold cannot be checked' },
 };
 
 /** A level exactly as this page knows it ({ level, name, factor } all agreeing), else null. */

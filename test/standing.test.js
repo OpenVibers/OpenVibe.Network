@@ -154,8 +154,9 @@ const { createStanding, LEVELS } = require('../server/identity/standing');
     assert.ok(!/999/.test(JSON.stringify([v.steps, v.next])), JSON.stringify(v));
     assert.strictEqual((await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q0A', role: 'admin' }))).steps, null, 'the top');
 
-    // (Review of #1591, 2) What could not be read is not none: a level confirmed with everything read stands (for the
-    // token too), and the answer says holdings are unavailable; a confirmed zero lowers it.
+    // (Review of #1591, 2) What could not be read is not none: each source keeps its own last reading (for the token
+    // too), and the answer says holdings are unavailable; a confirmed zero of either source lowers it (review of #1591,
+    // 3: the whole last level used to stand while one source was unread, even after the other was confirmed zero).
     const u2 = user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q0B', created_at: ago(5) });
     hold = { opencoins: 0, vibesValue: 12, vibesShown: 12 };
     v = await g.view(u2);
@@ -164,8 +165,12 @@ const { createStanding, LEVELS } = require('../server/identity/standing');
     v = await g.view(u2);
     assert.deepStrictEqual([v.level, v.holdings], [4, 'unavailable'], 'Vibes unread: not lowered');
     assert.strictEqual(g.levelFor(u2), 4, 'nor in the token');
+    hold = { opencoins: null, vibesValue: 12, vibesShown: 12 };
+    assert.deepStrictEqual([(await g.view(u2)).level, (await g.view(u2)).holdings], [4, undefined], 'OpenCoins unread: Trusted by the Vibes read now, nothing to flag');
     hold = { opencoins: null, vibesValue: 0, vibesShown: 0 };
-    assert.deepStrictEqual([(await g.view(u2)).level, (await g.view(u2)).holdings], [4, 'unavailable'], 'OpenCoins unread: not lowered');
+    v = await g.view(u2);
+    assert.deepStrictEqual([v.level, v.holdings], [2, 'unavailable'], 'Vibes confirmed zero while OpenCoins are unread: lowered, their last reading was none');
+    assert.strictEqual(g.levelFor(u2), 2, 'nor kept in the token');
     hold = zero;
     v = await g.view(u2);
     assert.deepStrictEqual([v.level, v.holdings], [2, undefined], 'a confirmed zero lowers it');
@@ -192,6 +197,7 @@ const { createStanding, LEVELS } = require('../server/identity/standing');
     // Every session token carries it.
     const routes = require('../server/auth/routes');
     assert.ok(/stn: require\('\.\.\/identity\/standing'\)\.levelForToken\(user\)/.test(require('fs').readFileSync(require.resolve('../server/auth/routes'), 'utf8')));
+    assert.ok(/stn_at: require\('\.\.\/identity\/standing'\)\.evidenceAtForToken\(user\)/.test(require('fs').readFileSync(require.resolve('../server/auth/routes'), 'utf8')));
     void routes;
     console.log('standing: one level from what the network knows, in every session token');
     process.exit(0);
