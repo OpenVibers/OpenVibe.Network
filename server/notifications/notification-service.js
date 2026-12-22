@@ -793,6 +793,12 @@ class NotificationService {
         if (expired + old > 0) {
             console.log(`[Notifications] Cleaned ${expired} expired + ${old} old notifications`);
         }
+        // Topic alerts' once-per-item claims, done topics and retries (topic-alerts.js sweep): kept only while they can
+        // still decide a notice, so the ledgers do not grow without bound.
+        const swept = await require('./topic-alerts').sweep(this.db);
+        if (swept.claims + swept.done + swept.retries > 0) {
+            console.log(`[Notifications] Topic alerts: forgot ${swept.claims} claim(s), ${swept.done} done topic(s), ${swept.retries} retry(ies)`);
+        }
     }
 }
 

@@ -108,6 +108,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             occurred_at: new Date(at).toISOString(),
             // For topic alerts (R1220-0931-3): topics, tags or a single topic slug; not a feed_items column, never stored.
             topics: topicAlerts.topicsOf(it),
+            // The address many items share (a channel page per stream, a room per hour): keyed by source, exactly as the
+            // events pull marks the same item, so one stream is one alert whichever collector saw it (review round 3).
+            url_shared: topicAlerts.sharedUrl(site.id, String(it.type)),
         };
     }
 

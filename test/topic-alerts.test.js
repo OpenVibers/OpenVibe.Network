@@ -12,6 +12,14 @@
 //       blog.post.created — self-skip and blocks apply — and is held while no author is known;
 //   (4) export carries the topic follows and claims, erasure sweeps them for the person and the
 //       accounts folded into it, and an erased account gets no new notice.
+// Third review round on #1555:
+//   (5) a shared address (a channel page per stream) is one source key in every collector: the
+//       same stream via a site list and the events pull alerts once, two streams on one channel
+//       alert twice;
+//   (6) the hand-written readers (News's list, Live's streams and content) alert like the rest;
+//   (7) tracking parameters do not split an address, a failed pass is retried past the item's
+//       freshness within its own window, an undated item never alerts, and the claims, done
+//       topics and retries are swept (from the hourly notification maintenance).
 //   node test/topic-alerts.test.js
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -226,6 +234,90 @@ const { getDb } = require('../server/db/database');
     await alerts.alertTopicItem({ db, notifications, now: NOW, item: { source: { service: 'tools', type: 'guide', id: 'r2' }, url: 'https://openvibe.tools/r2', topics: ['robots'], title: 'More robots', visibility: 'public', at: iso(NOW) } });
     assert.deepStrictEqual([await count(gus.id), await count(gusOld.id)], [0, 0], 'an erased account gets no new notice');
 
-    console.log('topic-alerts: News topic and site tags alert; one identity per address across collectors in both orders; replay retries failures; suppression holds; scheduled Blog uses its verified author (held without one); export and erasure cover follows and claims for folded accounts: passed');
+    // ── (5) Shared addresses: one source key in every collector ──────────────────────────────
+    await alerts.followTopic(db, 4, 'speedruns');
+    const stream = (id, at = NOW - 60000) => ({ id: String(id), type: 'stream', kind: 'live', title: 'Ann went live', url: 'https://openvibe.live/@ann', at: iso(at), tags: ['speedruns'] });
+    const started = (id) => envelope('live.stream.started', { stream_id: id, title: 'Any%', started_at: iso(NOW - 60000), tags: ['speedruns'],
+        channel: { username: 'ann', url: 'https://openvibe.live/@ann' } }, { subject: { type: 'stream', id: String(id) } });
+    const liveList = siteReader({ id: 'live', name: 'Live', url: 'https://openvibe.live' }, [stream(501)]);
+    await liveList.run();
+    assert.strictEqual(await count(4, 'speedruns'), 1, 'a stream on the site list alerts');
+    await applyEvent(started(501));
+    assert.strictEqual(await count(4, 'speedruns'), 1, 'the same stream from the events pull is the same item');
+    liveList.set([stream(501), stream(502)]);
+    await liveList.run();
+    assert.strictEqual(await count(4, 'speedruns'), 2, 'a second stream on the same channel page is a new item on the site path');
+    await applyEvent(started(503));
+    assert.strictEqual(await count(4, 'speedruns'), 3, 'events first');
+    liveList.set([stream(501), stream(502), stream(503)]);
+    await liveList.run();
+    assert.strictEqual(await count(4, 'speedruns'), 3, 'then the site list: still one alert for that stream');
+
+    // ── (6) The hand-written readers alert like every other collector ────────────────────────
+    const { createFeedSources } = require('../server/feed/sources');
+    const hand = (routes) => createFeedSources({ db, now: () => NOW, log: quiet, notifications,
+        config: { feed: { sites: [], newsUrl: 'https://openvibe.news', liveUrl: 'https://openvibe.live' } },
+        fetchImpl: async (url) => {
+            const hit = Object.keys(routes).find((k) => String(url).includes(k));
+            return hit ? new Response(JSON.stringify(routes[hit]), { status: 200, headers: { 'content-type': 'application/json' } }) : new Response('{}', { status: 404 });
+        } });
+    await alerts.followTopic(db, 2, 'rivers');
+    await hand({ '/api/v1/stories': { stories: [{ id: 'sty_9', title: 'The dam opens', url: 'https://openvibe.news/s/sty_9', status: 'published', published_at: iso(NOW - 60000), topic: 'rivers' }] } }).newsStories();
+    assert.strictEqual(await count(2, 'rivers'), 1, 'a story seen only on News\'s list alerts its topic');
+    await applyEvent(envelope('news.story.published', { canonical_url: 'https://openvibe.news/s/sty_9', publication_state: 'published',
+        indexability: { decision: 'index', reasons: [] }, topic: 'rivers' }, { subject: { type: 'story', id: 'sty_9' } }));
+    assert.strictEqual(await count(2, 'rivers'), 1, 'and its publish event is the same item');
+    for (const id of [2, 3]) await alerts.followTopic(db, id, 'cooking');
+    const live = hand({
+        '/api/streams': { streams: [{ id: 601, username: 'cat', display_name: 'Cat', creator_subject_id: CAT, title: 'Pasta', started_at: iso(NOW - 120000), tags: ['cooking'] }] },
+        '/api/content/feed': { items: [{ kind: 'clip', id: 'clp_9', href: 'https://openvibe.live/clip/clp_9', title: 'The fold', created_at: iso(NOW - 60000),
+            channel: { username: 'cat', display_name: 'Cat' }, channel_subject_id: CAT, tags: ['cooking'] }], next: null },
+    });
+    await live.publicContent();
+    assert.deepStrictEqual([await count(2, 'cooking'), await count(3, 'cooking')], [2, 0], 'Live\'s stream and clip alert bob; cat is their author');
+    await applyEvent(envelope('live.stream.started', { stream_id: 601, title: 'Pasta', started_at: iso(NOW - 120000), tags: ['cooking'],
+        channel: { username: 'cat', url: 'https://openvibe.live/@cat', subject: { type: 'user', id: CAT } } }, { actor: { type: 'user', id: CAT }, subject: { type: 'stream', id: '601' } }));
+    await live.publicContent();
+    assert.strictEqual(await count(2, 'cooking'), 2, 'the stream from the events pull and a re-read are the same items');
+
+    // ── (7) Tracking parameters, retries past freshness, undated items, the sweep ────────────
+    assert.strictEqual(alerts.canonicalUrl('https://openvibe.video/watch/v9/?utm_source=feed&b=2&fbclid=x&a=1#t'), '//openvibe.video/watch/v9?a=1&b=2', 'tracking dropped, the rest ordered');
+    assert.notStrictEqual(alerts.identityOf({ url: 'https://openvibe.video/watch?v=1' }), alerts.identityOf({ url: 'https://openvibe.video/watch?v=2' }), 'a meaningful query still tells items apart');
+    await alerts.followTopic(db, 4, 'harbours');
+    video.set([{ id: 'clip-v9', type: 'clip', kind: 'clip', title: 'Harbour', url: 'https://openvibe.video/watch/v9?utm_source=feed&utm_medium=card', at: iso(NOW - 60000), tags: ['harbours'] }]);
+    await video.run();
+    await applyEvent(envelope('mediahub.video.published', { video_id: 'v9', title: 'Harbour', canonical_url: 'https://openvibe.video/watch/v9', tags: ['harbours'] }));
+    assert.strictEqual(await count(4, 'harbours'), 1, 'a tracking-param site link and the event\'s canonical_url are one item');
+
+    for (const id of [2, 3]) await alerts.followTopic(db, id, 'lighthouses');
+    const HOUR = 3600000;
+    const lit = (id, at) => ({ source: { service: 'tools', type: 'guide', id }, url: `https://openvibe.tools/${id}`, topics: ['lighthouses'], title: 'Lighthouses', visibility: 'public', at: iso(at) });
+    await alerts.alertTopicItem({ db, notifications: flaky, item: lit('lh1', NOW - 47 * HOUR), now: NOW });
+    assert.deepStrictEqual([await count(2, 'lighthouses'), await count(3, 'lighthouses')], [0, 1], 'bob failed near the end of the freshness window');
+    const late = await alerts.alertTopicItem({ db, notifications, item: lit('lh1', NOW - 47 * HOUR), now: NOW + 3 * HOUR });
+    assert.strictEqual(late.alerted, 1, `the retry runs although the item is now 50 hours old (${JSON.stringify(late)})`);
+    assert.deepStrictEqual([await count(2, 'lighthouses'), await count(3, 'lighthouses')], [1, 1], 'bob recovered, cat not duplicated');
+    assert.strictEqual((await alerts.alertTopicItem({ db, notifications, item: lit('lh2', NOW - 50 * HOUR), now: NOW })).reason, 'stale', 'never failed: history stays history');
+    await alerts.alertTopicItem({ db, notifications: flaky, item: lit('lh3', NOW - 47 * HOUR), now: NOW });
+    assert.strictEqual((await alerts.alertTopicItem({ db, notifications, item: lit('lh3', NOW - 47 * HOUR), now: NOW + alerts.RETRY_MS + HOUR })).reason, 'stale', 'the retry has its own bound');
+    assert.strictEqual((await alerts.alertTopicItem({ db, notifications, item: { ...lit('lh4', NOW), at: undefined }, now: NOW })).reason, 'undated', 'no time, no alert');
+    assert.strictEqual((await alerts.alertTopicItem({ db, notifications, item: lit('lh5', NOW + 3 * 86400000), now: NOW })).reason, 'undated', 'a far-future time is not news either');
+
+    const rowsOf = async (t) => (await db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()).n;
+    assert.ok(await rowsOf('topic_alert_sent') > 0 && await rowsOf('topic_alert_done') > 0 && await rowsOf('topic_alert_retry') > 0, 'there is something to sweep');
+    assert.deepStrictEqual(await alerts.sweep(db, { now: NOW + 3 * HOUR }), { claims: 0, done: 0, retries: 0 }, 'nothing within its retention is forgotten');
+    const sweptOut = await alerts.sweep(db, { now: NOW + alerts.RETAIN_MS + 86400000 });
+    assert.ok(sweptOut.claims > 0 && sweptOut.done > 0 && sweptOut.retries > 0, `old claims, done topics and retries are forgotten (${JSON.stringify(sweptOut)})`);
+    assert.deepStrictEqual([await rowsOf('topic_alert_sent'), await rowsOf('topic_alert_done'), await rowsOf('topic_alert_retry')], [0, 0, 0]);
+    assert.ok(alerts.RETAIN_MS > 2 * alerts.FRESH_MS + alerts.RETRY_MS, 'a claim outlives every window in which its item can alert');
+    await alerts.alertTopicItem({ db, notifications, item: lit('lh6', Date.now()), now: Date.now() });
+    await db.prepare("UPDATE topic_alert_sent SET created_at = now() - interval '15 days'").run();
+    await db.prepare("UPDATE topic_alert_done SET done_at = now() - interval '15 days'").run();
+    console.log = () => {};
+    await notifications.maintenance();
+    console.log = log;
+    assert.deepStrictEqual([await rowsOf('topic_alert_sent'), await rowsOf('topic_alert_done')], [0, 0], 'the hourly notification maintenance runs the sweep');
+
+    console.log('topic-alerts: News topic and site tags alert; one identity per address across collectors in both orders; replay retries failures; suppression holds; scheduled Blog uses its verified author (held without one); export and erasure cover follows and claims for folded accounts; shared addresses key by source in every collector; hand-written readers alert; tracking params, late retries, undated items and the sweep: passed');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -63,9 +63,6 @@ const countsOf = (payload, extra = {}) => {
     return out;
 };
 
-/** Items whose url is a place many items share, not the item itself (topic alerts' identity, topic-alerts.js). */
-const SHARED_URL = new Set(['live:stream', 'chat:hour', 'games:level']);
-
 const SITE = { live: 'Live', 'media-hub': 'Video', media: 'Media', games: 'Games', blog: 'Blog', wiki: 'Wiki', news: 'News', chat: 'Chat', deals: 'Deals', space: 'Space', rundown: 'Live', today: 'Today' };
 
 /** One public envelope → { items, remove } (never anything for an internal or subject event). */
@@ -109,7 +106,7 @@ function eventToItems(event) {
         starts_at: over.starts_at || null, occurred_at: over.at || at, touch: over.touch === true,
         // The address many items share (a channel page per stream, a room per hour, the games home per level): topic
         // alerts key these by source, never by address.
-        url_shared: SHARED_URL.has(`${over.service || source}:${over.type}`),
+        url_shared: topicAlerts.sharedUrl(over.service || source, over.type),
         // For topic alerts (apply): not a feed_items column, never stored. topics, tags or News's one topic slug.
         topics: over.topics || topicAlerts.topicsOf(p),
     });
@@ -264,9 +261,17 @@ async function alertRecorded(db, notifications, it, row, { log = console, now = 
     const src = row && row.source_service ? row : it;
     const subjects = [it.actor_subject, row && row.actor_subject].filter(Boolean);
     try {
+        // The stored row's source is the identity a shared address keys by (a reconnect folded into its broadcast is that
+        // broadcast); the caller's own source, when it differs, may still have a recorded author.
+        if (Array.isArray(it.topics) && it.topics.length && src !== it && (src.source_service !== it.source_service || src.source_type !== it.source_type || String(src.source_id) !== String(it.source_id))) {
+            const own = await topicAlerts.recordedAuthor(db, { service: it.source_service, type: it.source_type, id: String(it.source_id) });
+            if (own) subjects.push(own);
+        }
         const out = await topicAlerts.alertTopicItem({ db, notifications, now, item: {
-            source: { service: it.source_service, type: it.source_type, id: String(it.source_id) },
-            url: (row && row.url) || it.url, urlShared: it.url_shared === true,
+            source: { service: src.source_service, type: src.source_type, id: String(src.source_id) },
+            url: (row && row.url) || it.url,
+            // Every collector's shared address keys by source, whether or not it marked the row (review round 3 on #1555).
+            urlShared: it.url_shared === true || topicAlerts.sharedUrl(src.source_service, src.source_type),
             topics: it.topics, title: it.title, service: src.source_service, visibility: it.visibility,
             at: (row && row.occurred_at) || it.occurred_at, authorSubjects: [...new Set(subjects)],
         } });

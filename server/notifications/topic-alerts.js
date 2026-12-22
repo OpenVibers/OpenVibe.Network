@@ -23,7 +23,18 @@
  *     with a second collector still alert; a pass where a creation threw records nothing, so the
  *     next sighting retries it (topic_alert_sent claims keep everyone else at one notice).
  *   - An item older than FRESH_MS never alerts (a first read of a site's history or a restored
- *     row is not news).
+ *     row is not news), and neither does one with no time or dated more than FRESH_MS ahead
+ *     (third review round): every alertable item has a bounded window, which is what lets the
+ *     sweep forget its claims. A pass with a failed recipient opens a retry in topic_alert_retry
+ *     (migrations/0132; an item key and a time, no person): for RETRY_MS after that first
+ *     failure, a later sighting retries the pass even once the item itself is past FRESH_MS.
+ *   - sweep() (run by the notification service's hourly maintenance) forgets claims and done
+ *     topics after RETAIN_MS and retries after RETRY_MS. RETAIN_MS is longer than any item can
+ *     still alert after its first claim (2 * FRESH_MS + RETRY_MS), so a sweep never reopens one.
+ *   - Shared addresses: SHARED_URL names the source types whose url is a place many items share
+ *     (a channel page per stream, a room per hour, the games home per level). Every collector
+ *     marks them through sharedUrl(), so the same stream from the events pull, a site's list or
+ *     Live's own read is one source key, and two streams on one channel are two.
  *   - Verified authors: item.authorSubjects are the signed envelope's user actor, the subject a
  *     site's own list states, and the author recorded from blog.post.created (feed_item_authors)
  *     for posts their service publishes later (a scheduled Blog post's actor is service:blog).
@@ -31,7 +42,7 @@
  *     the notice. An item whose author must be known (item.authorRequired: Blog) and is not stays
  *     held — nothing is sent or recorded, so a later sighting that names the author can alert.
  *
- * Schema is migrations/0129-0131 (plan T2); nothing is created at runtime — request-time DDL
+ * Schema is migrations/0129-0132 (plan T2); nothing is created at runtime — request-time DDL
  * fails for the non-owner app role once migrations have run as owner.
  */
 const crypto = require('crypto');
@@ -43,6 +54,13 @@ const MAX_TOPICS = 16;
 const FRESH_MS = 48 * 60 * 60 * 1000;
 /** Services whose items are a person's own writing: no verified author, no alert (held). */
 const AUTHOR_REQUIRED = new Set(['blog']);
+/** How long after a pass's first failed recipient a later sighting still retries it, whatever the item's age. */
+const RETRY_MS = 48 * 60 * 60 * 1000;
+/** How long claims and done topics are kept: longer than any item can still alert after its first claim. */
+const RETAIN_MS = 14 * 24 * 60 * 60 * 1000;
+/** `service:type` whose url is shared by many items: their identity is the source key, never the address. */
+const SHARED_URL = new Set(['live:stream', 'chat:hour', 'games:level']);
+const sharedUrl = (service, type) => SHARED_URL.has(`${service}:${type}`);
 
 /** The canonical topic slug, or null when the value can never be a topic. */
 function normalizeTopic(topic) {
@@ -67,13 +85,22 @@ function topicsOf(src) {
     return [...new Set(out)].slice(0, MAX_TOPICS);
 }
 
-/** An address in one form: host lower-case, no fragment, no trailing slash, scheme-free (http = https). */
+/** Query parameters that only say where a click came from, never which thing it is. */
+const TRACKING = /^(?:utm_[a-z0-9_]*|fbclid|gclid|gclsrc|gbraid|wbraid|dclid|msclkid|yclid|twclid|ttclid|igshid|li_fat_id|mc_cid|mc_eid|_ga|_gl|_hsenc|_hsmi|mkt_tok|vero_id|oly_anon_id|oly_enc_id)$/i;
+
+/**
+ * An address in one form: host lower-case, no fragment, no trailing slash, scheme-free (http = https), tracking
+ * parameters dropped and the rest in a stable order (a site link with ?utm_source is the event's canonical_url).
+ */
 function canonicalUrl(v) {
     try {
         const u = new URL(String(v || ''));
         if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
         const p = u.pathname.replace(/\/+$/, '') || '/';
-        return `//${u.host.toLowerCase()}${p}${u.search}`;
+        const kept = [...u.searchParams].filter(([k]) => !TRACKING.test(k))
+            .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+        const search = kept.length ? `?${new URLSearchParams(kept).toString()}` : '';
+        return `//${u.host.toLowerCase()}${p}${search}`;
     } catch { return null; }
 }
 
@@ -89,11 +116,12 @@ function identityOf(item) {
     return null;
 }
 
-function ensureSchema(db) { /* the schema is migrations/0129-0131 (plan T2); nothing is created at runtime */ }
+function ensureSchema(db) { /* the schema is migrations/0129-0132 (plan T2); nothing is created at runtime */ }
 
 /** Claim (recipient, item) for one alert; false when it was already claimed (replay/concurrency). */
-async function claimAlert(db, userId, key) {
-    const r = await db.prepare('INSERT INTO topic_alert_sent (user_id, item_key) VALUES (?, ?) ON CONFLICT (user_id, item_key) DO NOTHING').run(userId, key);
+async function claimAlert(db, userId, key, now = Date.now()) {
+    const r = await db.prepare('INSERT INTO topic_alert_sent (user_id, item_key, created_at) VALUES (?, ?, ?) ON CONFLICT (user_id, item_key) DO NOTHING')
+        .run(userId, key, new Date(now).toISOString());
     return !!r && Number(r.changes) > 0;
 }
 
@@ -162,7 +190,13 @@ async function alertTopicItem({ db, notifications, item, now = Date.now() }) {
     const key = identityOf(item);
     if (!key) return { alerted: 0, topics, reason: 'no-item-key' };
     const at = item.at != null ? Date.parse(String(item.at)) : NaN;
-    if (Number.isFinite(at) && now - at > FRESH_MS) return { alerted: 0, topics, reason: 'stale' };
+    if (!Number.isFinite(at) || at - now > FRESH_MS) return { alerted: 0, topics, reason: 'undated' };
+    if (now - at > FRESH_MS) {
+        // History, unless a pass on it failed a recipient recently: that retry is bounded by its own window.
+        const retry = await db.prepare('SELECT first_failed_at FROM topic_alert_retry WHERE item_key = ?').get(key);
+        const failedAt = retry ? Date.parse(String(retry.first_failed_at instanceof Date ? retry.first_failed_at.toISOString() : retry.first_failed_at)) : NaN;
+        if (!Number.isFinite(failedAt) || now - failedAt > RETRY_MS) return { alerted: 0, topics, reason: 'stale' };
+    }
 
     // Verified authors: the caller's, plus the one recorded for this source item (scheduled publishes).
     const authorSubjects = new Set((Array.isArray(item.authorSubjects) ? item.authorSubjects : [item.authorSubject])
@@ -193,7 +227,7 @@ async function alertTopicItem({ db, notifications, item, now = Date.now() }) {
     let alerted = 0;
     let failed = 0;
     for (const [userId, topic] of byUser) {
-        if (!await claimAlert(db, userId, key)) continue; // already alerted: replay, another topic, another collector
+        if (!await claimAlert(db, userId, key, now)) continue; // already alerted: replay, another topic, another collector
         let created;
         try {
             // A second verified author (creator and publisher differ): the recipient's block of either suppresses.
@@ -221,15 +255,32 @@ async function alertTopicItem({ db, notifications, item, now = Date.now() }) {
         // created == null (preference off / author blocked): deliberately suppressed — the
         // claim stays, so a replay cannot re-decide it into a notice later.
     }
+    const stamp = new Date(now).toISOString();
     if (!failed) {
         for (const t of pending) {
-            await db.prepare('INSERT INTO topic_alert_done (item_key, topic) VALUES (?, ?) ON CONFLICT (item_key, topic) DO NOTHING').run(key, t);
+            await db.prepare('INSERT INTO topic_alert_done (item_key, topic, done_at) VALUES (?, ?, ?) ON CONFLICT (item_key, topic) DO NOTHING').run(key, t, stamp);
         }
+        await db.prepare('DELETE FROM topic_alert_retry WHERE item_key = ?').run(key);
+    } else {
+        // The first failure opens the retry window; later failures do not extend it.
+        await db.prepare('INSERT INTO topic_alert_retry (item_key, first_failed_at) VALUES (?, ?) ON CONFLICT (item_key) DO NOTHING').run(key, stamp);
     }
     return { alerted, topics, ...(failed ? { failed } : {}) };
 }
 
+/**
+ * Forget what can no longer matter (hourly, from NotificationService.maintenance): claims and done topics older than
+ * RETAIN_MS, retries older than RETRY_MS. → { claims, done, retries } rows deleted.
+ */
+async function sweep(db, { now = Date.now() } = {}) {
+    const keep = new Date(now - RETAIN_MS).toISOString();
+    const claims = await db.prepare('DELETE FROM topic_alert_sent WHERE created_at < ?').run(keep);
+    const done = await db.prepare('DELETE FROM topic_alert_done WHERE done_at < ?').run(keep);
+    const retries = await db.prepare('DELETE FROM topic_alert_retry WHERE first_failed_at < ?').run(new Date(now - RETRY_MS).toISOString());
+    return { claims: Number(claims && claims.changes) || 0, done: Number(done && done.changes) || 0, retries: Number(retries && retries.changes) || 0 };
+}
+
 module.exports = {
-    ensureSchema, normalizeTopic, topicsOf, canonicalUrl, identityOf, followTopic, unfollowTopic, listTopics, followersOf,
-    recordAuthor, recordedAuthor, alertTopicItem, claimAlert, FRESH_MS,
+    ensureSchema, normalizeTopic, topicsOf, canonicalUrl, identityOf, sharedUrl, followTopic, unfollowTopic, listTopics, followersOf,
+    recordAuthor, recordedAuthor, alertTopicItem, claimAlert, sweep, FRESH_MS, RETRY_MS, RETAIN_MS,
 };

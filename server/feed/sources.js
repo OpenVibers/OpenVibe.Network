@@ -25,6 +25,8 @@
  * both fetch one. A minute timer only checks those rows.
  */
 const { createSiteFeeds } = require('./site-feeds');
+const { alertRecorded } = require('./events');
+const topicAlerts = require('../notifications/topic-alerts');
 const store = require('./store');
 
 const MINUTE = 60_000;
@@ -123,7 +125,16 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // Only stable subjects supplied by the publisher or an already-bound stream id are evidence
     // of creation. Never reconstruct historical authors from a handle or feed_channel_people.
-    async function upsert(it) { return await store.upsertItem(db, it); }
+    async function upsert(it) { return await alerted(it, await store.upsertItem(db, it)); }
+    // Topic alerts for what these hand-written readers record (review round 3 on #1555): the same path the events pull
+    // and site lists take, so an item seen only here still reaches its topic's followers, once per canonical item. Only
+    // a row stored public alerts; an item whose source states no topics asks nothing.
+    async function alerted(it, r) {
+        if (notifications && r && r.item && r.item.visibility === 'public') {
+            await alertRecorded(db, notifications, { ...it, visibility: 'public' }, r.item, { log, now: now() });
+        }
+        return r;
+    }
 
     // ── Community ─────────────────────────────────────────────
     /** Community's public activity, read directly from its tables: no Pulse store, no second pipeline. */
@@ -414,10 +425,11 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             const slot = clean(s.managed_stream_slug, 64) || (Number.isSafeInteger(Number(s.managed_stream_id)) && Number(s.managed_stream_id) > 0 ? String(Number(s.managed_stream_id)) : '');
             const several = onAir.get(channel.toLowerCase()).length > 1;
             const url = `${liveBase}/@${encodeURIComponent(channel)}${several && /^[A-Za-z0-9_.-]{1,64}$/.test(slot) ? `/${encodeURIComponent(slot)}` : ''}`;
-            const r = await store.upsertLiveItem(db, { source_service: 'live', source_type: 'stream', source_id: String(id), kind: 'live',
+            const stream = { source_service: 'live', source_type: 'stream', source_id: String(id), kind: 'live',
                 title: `${name} went live: ${clean(s.title, 160) || 'a stream'}`, url,
                 site: 'live', site_name: 'Live', actor_name: name, actor_subject: who, origin: 'user',
-                occurred_at: started, live_now: true }, { onAir: liveIds });
+                occurred_at: started, live_now: true };
+            const r = await alerted({ ...stream, topics: topicAlerts.topicsOf(s) }, await store.upsertLiveItem(db, stream, { onAir: liveIds }));
             if (r.created) created++;
             // A reconnect kept the broadcast's first item: that item is the one on air now.
             liveIds.add(String(r.item.source_id));
@@ -482,7 +494,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     actor_subject: who, actor_name: clean(v.channel && v.channel.display_name, 80),
                     origin: 'user', occurred_at: at, text: clean(v.excerpt, 280),
                     media_length: Number(v.duration_seconds) > 0 ? Number(v.duration_seconds) : null,
-                    counts: Number(v.view_count) > 0 ? { views: Number(v.view_count) } : {} });
+                    counts: Number(v.view_count) > 0 ? { views: Number(v.view_count) } : {}, topics: topicAlerts.topicsOf(v) });
                 if (r.created) created++;
                 if (prior) await store.removeItem(db, 'live', 'stream', prior.source_id);
             }
@@ -659,7 +671,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             if (!id || !url || !title || (s.status && s.status !== 'published')) continue;
             const r = await upsert({ source_service: 'news', source_type: 'story', source_id: id, kind: 'news', title,
                 text: clean(s.summary || s.excerpt, 280), url, site: 'news', site_name: 'News', actor_subject: null,
-                origin: 'system', label: 'News', occurred_at: sqlFrom(s.published_at || s.created_at) || new Date(now()).toISOString() });
+                origin: 'system', label: 'News', occurred_at: sqlFrom(s.published_at || s.created_at) || new Date(now()).toISOString(),
+                topics: topicAlerts.topicsOf(s) });
             if (r.created) created++;
         }
         return created;
