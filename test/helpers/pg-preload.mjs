@@ -22,7 +22,8 @@ const startIdsHigh = async (db) => {
     }
 };
 // The boot seed (OAuth clients, grants, settings, themes) took 4 to 5 s of every test file, more than most tests. On
-// PGlite it is part of the snapshot: the first test process seeds, the others load the seeded database.
+// PGlite it is part of the snapshot: the first test process seeds, the others load the seeded database. The snapshot is
+// named by seedKey() (test/helpers/seed-key.js): this file and the seed's own files, and the profile after `.env` loads.
 const seed = async (db) => {
     await startIdsHigh(db);
     const { attachHelpers, seedDb } = require('../../server/db/database.js');
