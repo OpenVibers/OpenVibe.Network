@@ -373,7 +373,7 @@ their per-category email choice.
 | `trade.alert.triggered` | Trade (`source: trade`) | `subject.id` (`subject.type: user`) | `TRADE_ALERT`, `service`, high |
 | `live.stream.started` | Live (`source: live`) | every follower of `payload.channel.subject`, plus everyone with `stream_live_all` on | `STREAM_LIVE`, `stream`, high; the Discord live alert after commit |
 | `today.event.scheduled` | Today (`source: today`) | every follower of `subject.id`, for a public or followers-only stream 15 min to 14 days ahead; at most 3 announced schedules per streamer a day | `STREAM_SCHEDULED`, `stream`, low (the bell, no toast); the time in the stream's own zone |
-| `today.event.updated` | Today | everyone told by the matching `today.event.scheduled` (no one new) | those notices take the new title and time in place: read state stays, nothing is pushed, an older or repeated `seq` changes nothing |
+| `today.event.updated` | Today | everyone told by the matching `today.event.scheduled` who still follows, has streams on and has no block with the streamer either way (no one new) | those notices take the new title and time in place: read state and order stay, a dismissed notice is left alone, nothing is pushed, an older or repeated `seq` changes nothing |
 | `today.event.cancelled` | Today | everyone told by the matching `today.event.scheduled` | those notices are dismissed |
 
 **Go-lives.** The followers are Network's own follow graph (see "Follow graph"): the active
@@ -386,6 +386,13 @@ announcement an hour, eight a day; `stream_live_cooldown_min`, `stream_live_dail
 `server/notifications/stream-live.js`. This consumer is the only go-live path (compatibility register C-85): Live
 publishes `live.stream.started` and makes no direct call. Follows have been Network's since 2026-09-26, and the
 cutover flag that held the consumer back is gone.
+
+**Scheduled streams.** Network keeps each Today stream's latest version (`today_event_states`: the highest `seq`,
+and a cancellation for good), so the order Events delivers in does not matter: a schedule that arrives after an
+edit announces the stream as edited (under the same window and visibility rules), and one that arrives, or is
+retried, after the cancellation announces nothing. A follower with a block with the streamer either way is not
+told. The kept rows are in the streamer's export, go with their account, and are pruned 30 days after their last
+change once the stream is past.
 
 **Project usage.** `tools.usage.recorded` and `events.usage.recorded` (hourly rollups of a developer
 project's use, `common.usage-recorded@1`) are kept per project and day (`server/developer/usage.js`,
@@ -846,6 +853,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `locker_key_backups` | The wrapped private keys, one row per person and kind (`passphrase`, `recovery`, `passkey`); opaque to Network |
 | `locker_key_history` | Every Locker key change, append-only: the fingerprint before and after |
 | `user_follows` | The follow graph by subject (follower, target type and id, active, notify flags, per-pair revision, source) |
+| `today_event_states` | The latest version of each OpenVibe.Today stream the events consumer heard about (seq, status, title, time, visibility) |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
 
 ---

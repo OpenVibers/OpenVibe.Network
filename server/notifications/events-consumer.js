@@ -28,10 +28,15 @@
  *                           starting 15 minutes to 14 days ahead, at most SCHEDULED_PER_DAY announced events
  *                           per streamer in 24 hours.
  *   today.event.updated     the stream's title or time changed (payload.seq went up): the notices people already
- *                           have show the new title and time in place. Read state and order stay, nobody new is
- *                           told, nothing is pushed; a repeated or late older seq changes nothing.
+ *                           have show the new title and time in place, for those who may still have them (an
+ *                           active account that still follows, streams not turned off, no block either way).
+ *                           Dismissed notices stay as they were; read state and order stay, nobody new is told,
+ *                           nothing is pushed; a repeated or late older seq changes nothing.
  *   today.event.cancelled   the stream was cancelled: those notices are cleared (dismissed), so the bell never
  *                           points at a stream that is not happening.
+ *                           Network keeps each stream's latest version (today_event_states), so delivery order does
+ *                           not matter: a schedule that arrives after an edit announces the edited stream under its
+ *                           rules, and one that arrives (or is retried) after the cancellation announces nothing.
  *   views.milestone         a creator's item passed 10, 100, 1,000 or 10,000 real people (OpenVibe.Media
  *                           server/views/unified.js, views.milestone@1); payload.ref.creator is the creator. One
  *                           VIEW_MILESTONE notice to them — "Your clip 'Title' passed 100 people", the title from the
@@ -82,6 +87,8 @@ const LIVE_STARTED_MAX_AGE_MS = 30 * 60 * 1000;
 const SCHEDULED_PER_DAY = 3;
 const SCHEDULE_AHEAD_MIN_MS = 15 * 60 * 1000;
 const SCHEDULE_AHEAD_MAX_MS = 14 * 24 * 60 * 60 * 1000;
+// A Today stream's kept version (today_event_states) goes 30 days after its last change, once the stream is past.
+const TODAY_STATE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const TODAY_EVENT_RE = /^tev_[0-9A-Za-z]{10,40}$/;
 const EVENT_ID_RE = /^evt_[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -245,9 +252,55 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         WHERE type = 'STREAM_SCHEDULED' AND sender_id = ? AND created_at > ?`);
     const clearScheduled = db.prepare(`UPDATE notifications SET is_dismissed = 1
         WHERE type = 'STREAM_SCHEDULED' AND is_dismissed = 0 AND rich_content::jsonb -> 'context' ->> 'today_event_id' = ?`);
+    // A streamer and a follower with a block between them, either way: no schedule notice, and no edit of one.
+    const blockedEitherWay = db.prepare(`SELECT 1 AS blocked FROM user_blocks WHERE active = 1
+        AND ((blocker_subject = ? AND blocked_subject = ?) OR (blocker_subject = ? AND blocked_subject = ?)) LIMIT 1`);
 
-    /** today.event.scheduled inside the inbox transaction: the daily window, then one notice per follower. */
+    // The latest version of each Today stream (migrations/0122): Events may deliver a stream's schedule after its edit or
+    // its cancellation, and a failed delivery comes back later. The row keeps the highest seq and a cancellation for
+    // good, and the three handlers take the stream's lock first, so a schedule and a cancellation in flight together
+    // cannot both commit as if the other had not happened.
+    const lockTodayEvent = db.prepare('SELECT pg_advisory_xact_lock(hashtext(?::text)) AS locked');
+    const todayStateOf = db.prepare('SELECT * FROM today_event_states WHERE today_event_id = ?');
+    const keepTodayState = db.prepare(`INSERT INTO today_event_states (today_event_id, owner_subject, seq, status, title, channel, starts_at, tz, visibility, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (today_event_id) DO UPDATE SET seq = excluded.seq, status = excluded.status, title = excluded.title, channel = excluded.channel,
+            starts_at = excluded.starts_at, tz = excluded.tz, visibility = excluded.visibility, updated_at = excluded.updated_at
+        WHERE today_event_states.owner_subject = excluded.owner_subject AND today_event_states.status <> 'cancelled'
+            AND (excluded.seq > today_event_states.seq OR excluded.status = 'cancelled')`);
+    const pruneTodayStates = db.prepare('DELETE FROM today_event_states WHERE updated_at < ? AND (starts_at IS NULL OR starts_at < ?)');
+
+    const todayOwner = (event) => (event.subject && event.subject.type === 'user' && ids.isSubjectId('user', event.subject.id) ? event.subject.id : null);
+    const lockToday = async (id) => { await lockTodayEvent.get(`network.today-event:${id}`); };
+
+    /** Keep a stream's version when it is newer than the one kept (a cancellation always wins). → whether it was kept. */
+    async function keepToday(event, p, status) {
+        const owner = todayOwner(event);
+        if (!owner || (p.kind != null && p.kind !== 'stream')) return false;
+        const starts = Date.parse(p.starts_at || '');
+        const at = now();
+        const r = await keepTodayState.run(String(p.event_id), owner, Number.isSafeInteger(p.seq) && p.seq >= 0 ? p.seq : 0, status,
+            clean(p.title, 120) || null, clean(p.channel, 40) || null, Number.isFinite(starts) ? new Date(starts).toISOString() : null,
+            clean(p.tz, 64) || null, clean(p.visibility, 20) || null, new Date(at).toISOString());
+        await pruneTodayStates.run(new Date(at - TODAY_STATE_KEEP_MS).toISOString(), new Date(at - 86400000).toISOString());
+        return (r.changes || 0) > 0;
+    }
+
+    /** today.event.scheduled inside the inbox transaction: the latest version, the daily window, then one notice per follower. */
     async function todayEventScheduled(event) {
+        const p0 = event.payload && typeof event.payload === 'object' ? event.payload : {};
+        if (event.source === 'today' && TODAY_EVENT_RE.test(String(p0.event_id || ''))) {
+            await lockToday(String(p0.event_id));
+            const st = await todayStateOf.get(String(p0.event_id));
+            if (st && st.owner_subject === todayOwner(event)) {
+                if (st.status === 'cancelled') return 'ignored:cancelled';
+                // An edit got here first: announce the stream as it is now, under that version's own rules.
+                const seq0 = Number.isSafeInteger(p0.seq) && p0.seq >= 0 ? p0.seq : 0;
+                if (Number(st.seq) > seq0) {
+                    event = { ...event, payload: { ...p0, seq: Number(st.seq), status: st.status, title: st.title, channel: st.channel, starts_at: st.starts_at, tz: st.tz, visibility: st.visibility } };
+                }
+            }
+        }
         const v = todayScheduled(event, { now: now() });
         if (typeof v === 'string') return v;
         const streamer = await streamerBySubject.get(v.subject);
@@ -260,7 +313,8 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         let unresolved = 0;
         for (const f of followers) {
             const u = await userBySubject.get(f.follower_subject);
-            if (u) targets.add(u.id); else unresolved++;
+            if (!u) { unresolved++; continue; }
+            if (!await blockedEitherWay.get(f.follower_subject, v.subject, v.subject, f.follower_subject)) targets.add(u.id);
         }
         targets.delete(streamer.id);
         const name = streamer.display_name || streamer.username;
@@ -273,47 +327,67 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         return { outcome: created.length ? 'notified' : targets.size ? 'suppressed:preference' : 'no-recipients', detail: { followers: followers.length, unresolved, targets: targets.size, notified: created.length } };
     }
 
-    // One stream's schedule notices still in bells, and the in-place edit: the seq guard sits in the UPDATE itself, so of
-    // two deliveries racing, an older seq can never overwrite a newer one (a notice from before seq was kept counts as 0).
-    const scheduledNoticesOf = db.prepare(`SELECT id, rich_content FROM notifications
+    // One stream's schedule notices still in bells, and the in-place edit. Every condition sits in the UPDATE itself, so
+    // it holds at the moment of writing: the row is still undismissed, its seq is older (a notice from before seq was
+    // kept counts as 0), it came from this streamer, and its person is still eligible now — an active account that
+    // still follows the channel, has not turned streams off, and has no block with the streamer either way. Only the
+    // message and rich_content change: never is_read, is_dismissed, created_at, and nothing is pushed.
+    const scheduledNoticeCount = db.prepare(`SELECT COUNT(*) AS n FROM notifications
         WHERE type = 'STREAM_SCHEDULED' AND is_dismissed = 0 AND rich_content::jsonb -> 'context' ->> 'today_event_id' = ?`);
-    const editScheduled = db.prepare(`UPDATE notifications SET message = ?, rich_content = ?
-        WHERE id = ? AND COALESCE((rich_content::jsonb -> 'context' ->> 'seq')::bigint, 0) < ?`);
+    const editScheduled = db.prepare(`UPDATE notifications n SET message = ?,
+            rich_content = jsonb_set(jsonb_set(jsonb_set(n.rich_content::jsonb, '{chips}', ?::jsonb), '{context,starts_at}', to_jsonb(?::text)), '{context,seq}', to_jsonb(?::bigint))::text
+        WHERE n.type = 'STREAM_SCHEDULED' AND n.is_dismissed = 0 AND n.sender_id = ?
+            AND n.rich_content::jsonb -> 'context' ->> 'today_event_id' = ?
+            AND COALESCE((n.rich_content::jsonb -> 'context' ->> 'seq')::bigint, 0) < ?
+            AND EXISTS (SELECT 1 FROM users r JOIN user_follows f ON f.follower_subject = r.subject_id
+                WHERE r.id = n.user_id AND r.deleted_at IS NULL AND r.merged_into IS NULL AND COALESCE(r.is_anon, 0) = 0
+                    AND f.target_type = 'channel' AND f.target_id = ? AND f.active = 1
+                    AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.active = 1
+                        AND ((b.blocker_subject = r.subject_id AND b.blocked_subject = ?) OR (b.blocker_subject = ? AND b.blocked_subject = r.subject_id))))
+            AND NOT EXISTS (SELECT 1 FROM notification_preferences p WHERE p.user_id = n.user_id AND p.category = 'stream' AND COALESCE(p.enabled, 0) = 0)`);
 
     /**
-     * today.event.updated (plan 09 ID-05): one stream is one notice per person. A new title or time rewrites the notices
-     * already in bells; read state, dismissals, order and the daily window stay, and nobody without a notice gets one
-     * (no create, no push). A repeat or a late older seq is 'stale'. Only a still-scheduled stream is edited.
+     * today.event.updated (plan 09 ID-05): one stream is one notice per person. The new version is kept first (so a
+     * schedule still on its way announces it), then a new title or time rewrites the notices already in bells of the
+     * people who may still have them; read state, dismissals, order and the daily window stay, and nobody without a
+     * notice gets one (no create, no push). A repeat or a late older seq is 'stale'; an edit after the cancellation
+     * changes nothing. Only a still-scheduled public or followers-only stream is edited.
      */
     async function todayEventUpdated(event) {
         if (event.source !== 'today') return 'ignored:source';
         const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
         if (!TODAY_EVENT_RE.test(String(p.event_id || '')) || !Number.isSafeInteger(p.seq) || p.seq < 1) return 'ignored:payload';
+        const owner = todayOwner(event);
+        if (!owner) return 'ignored:subject';
+        const id = String(p.event_id);
+        await lockToday(id);
+        const st = await todayStateOf.get(id);
+        if (st && st.owner_subject === owner && st.status === 'cancelled') return 'ignored:cancelled';
+        if (st && st.owner_subject === owner && Number(st.seq) >= p.seq) return { outcome: 'stale', detail: { notices: Number((await scheduledNoticeCount.get(id))?.n) || 0, updated: 0 } };
+        await keepToday(event, p, clean(p.status, 20) || 'scheduled');
         if (p.status !== 'scheduled') return 'ignored:status';
+        if (!['public', 'followers'].includes(p.visibility)) return 'ignored:visibility';
         const starts = Date.parse(p.starts_at || '');
         if (!Number.isFinite(starts)) return 'ignored:payload';
-        const notices = await scheduledNoticesOf.all(String(p.event_id));
-        if (!notices.length) return { outcome: 'no-notices', detail: { notices: 0, updated: 0 } };
+        const notices = Number((await scheduledNoticeCount.get(id))?.n) || 0;
+        if (!notices) return { outcome: 'no-notices', detail: { notices: 0, updated: 0 } };
+        const streamer = await streamerBySubject.get(owner);
+        if (!streamer) return 'ignored:channel';
         const when = whenText(starts, clean(p.tz, 64));
         const message = `${clean(p.title, 120) || 'A stream'} · ${when}`;
-        let updated = 0;
-        for (const n of notices) {
-            let rc;
-            try { rc = JSON.parse(n.rich_content || '{}'); } catch { continue; }
-            if (!rc || typeof rc !== 'object') continue;
-            const context = { ...(rc.context || {}), starts_at: new Date(starts).toISOString(), seq: p.seq };
-            const r = await editScheduled.run(message, JSON.stringify({ ...rc, chips: [when], context }), n.id, p.seq);
-            updated += r.changes || 0;
-        }
-        return { outcome: updated ? 'updated' : 'stale', detail: { notices: notices.length, updated } };
+        const r = await editScheduled.run(message, JSON.stringify([when]), new Date(starts).toISOString(), p.seq, streamer.id, id, p.seq, owner, owner, owner);
+        const updated = r.changes || 0;
+        return { outcome: updated ? 'updated' : 'unchanged', detail: { notices, updated } };
     }
 
-    /** today.event.cancelled: the stream's schedule notices leave every bell. */
+    /** today.event.cancelled: the cancellation is kept for good, and the stream's schedule notices leave every bell. */
     async function todayEventCancelled(event) {
         if (event.source !== 'today') return 'ignored:source';
-        const id = event.payload && event.payload.event_id;
-        if (!TODAY_EVENT_RE.test(String(id || ''))) return 'ignored:payload';
-        const r = await clearScheduled.run(String(id));
+        const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
+        if (!TODAY_EVENT_RE.test(String(p.event_id || ''))) return 'ignored:payload';
+        await lockToday(String(p.event_id));
+        await keepToday(event, p, 'cancelled');
+        const r = await clearScheduled.run(String(p.event_id));
         return { outcome: 'cleared', detail: { notices: r.changes || 0 } };
     }
 
