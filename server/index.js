@@ -1261,15 +1261,15 @@ app.use('/api/admin/operator-checklist', requireAuth, requireAdmin, require('./a
 app.use('/api/admin/storage', requireAuth, requireAdmin, require('./admin/storage').router({ selfToken, services: config.services }));
 // The account merge endpoint is gone. Hide its former staff path before the broad admin guard so callers get 404.
 app.use('/api/admin/account-merges', (_req, res) => res.status(404).json({ error: 'Not found' }));
+// ── Admin panel proxies to the services that own each job (server/admin/service-proxies.js) ──
+// Mounted before createAdminRoutes's admin-only guard: the streamer-mod proxy also serves global moderators for the
+// staff moderation queues; each proxy still checks its own role and Live/Chat check it again.
+app.use('/api/admin', require('./admin/service-proxies').createServiceProxies({ requireAuth, signToken, services: config.services }));
 app.use('/api/admin', createAdminRoutes(db, notificationService, emailService, requireAuth));
 
 // Analytics admin API
 const createAnalyticsRoutes = require('./admin/analytics-routes');
 app.use('/api/admin/analytics', createAnalyticsRoutes(analytics, requireAuth, config, { selfToken }));
-
-// ── Admin panel proxies to the services that own each job (server/admin/service-proxies.js) ──
-// /api/admin/streamer(-mod|-pastes)/* → Live, /api/admin/streamer-tts/* → Chat, /api/admin/streamer-funds/* 410 (Billing).
-app.use('/api/admin', require('./admin/service-proxies').createServiceProxies({ requireAuth, signToken, services: config.services }));
 
 // Internal API (server-to-server, capability-scoped service tokens only)
 app.use('/internal', require('./internal/routes'));
