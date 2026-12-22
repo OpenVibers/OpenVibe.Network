@@ -138,6 +138,18 @@ async function testProjections(db) {
     return rows.map(userProjection);
 }
 
+/** Coupons needs QA membership and deletion only, not profile or legacy identity fields. */
+async function qaProjections(db, subjectIds = null) {
+    const select = 'SELECT subject_id, is_test, deleted_at, merged_into, is_anon FROM users';
+    const rows = subjectIds
+        ? await db.prepare(`${select} WHERE subject_id = ANY(?) ORDER BY id`).all(subjectIds)
+        : await db.prepare(`${select} WHERE COALESCE(is_test, 0) = 1 AND subject_id IS NOT NULL ORDER BY id`).all();
+    return rows.map((u) => ({
+        subject: { type: 'user', id: u.subject_id }, is_test: Boolean(u.is_test),
+        ...(u.deleted_at || u.merged_into || u.is_anon ? { deleted: true } : {}),
+    }));
+}
+
 /** Resolve by subject id or by (system, type, id). Returns the projection plus the matching legacy ids. */
 async function resolve(db, { subject_id, source_system, source_type, source_id }) {
     let sid = subject_id;
@@ -256,4 +268,4 @@ async function upsertLegacy(db, entries) {
     return out;
 }
 
-module.exports = { ensureSchema, backfill, seedLegacyMap, ensureUserSubject, newUserSubjectId, newGuestSubjectId, projection, testProjections, resolve, resolveBatch, upsertLegacy, createdMs, resolveUsername, TEST_USERNAME_PREFIX, isTestUsername };
+module.exports = { ensureSchema, backfill, seedLegacyMap, ensureUserSubject, newUserSubjectId, newGuestSubjectId, projection, testProjections, qaProjections, resolve, resolveBatch, upsertLegacy, createdMs, resolveUsername, TEST_USERNAME_PREFIX, isTestUsername };
