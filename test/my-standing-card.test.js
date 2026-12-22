@@ -106,7 +106,7 @@ const lines = (body) => body.children.map((c) => c.textContent);
     let p = await shown(a.body);
     assert.strictEqual(lines(p.body)[0], 'In force now: Member. Your limits that grow with standing are up to 2 times what a new account gets.');
     assert.deepStrictEqual(p.body.children[1].children.map((c) => c.textContent), ['a verified member'], 'why');
-    assert.match(lines(p.body)[2], /to become a Regular/, 'what raises it');
+    assert.strictEqual(lines(p.body)[2], 'To become a Regular: go live once, add a passkey (it counts once the account is a week old, in 2 days), hold any Vibes, hold 1,000 OpenCoins or stay 25 more days, until the account is 30 days old.', 'what raises it, from the steps');
     assert.strictEqual(lines(p.body).length, 3);
 
     // (1) What is held and a role are never drawn: not the amount, not "staff" or "streamer".
@@ -165,22 +165,77 @@ const lines = (body) => body.children.map((c) => c.textContent);
     assert.match(lines(p.body)[1], /^Your standing is now Member/);
     standingMod.setShared(null);
 
+    // (Review of #1591, 2) Vibes are read with the verified session this request ends with: after a renewal the request's
+    // header still carries the expired token Billing refuses, and a page-cookie session has no header at all. What
+    // could not be read is said, and never lowers the level.
+    let billingUp = true;
+    const billingAsked = [];
+    const billing = async (url, o) => {
+        const bearer = String(o.headers.authorization || '').replace(/^Bearer\s+/i, '');
+        billingAsked.push(bearer);
+        if (!billingUp) throw new Error('billing away');
+        try { jwt.verify(bearer, KEY, { algorithms: ['HS256'], issuer: config.jwt.issuer }); } catch { return { ok: false, status: 401, json: async () => ({}) }; }
+        return { ok: true, json: async () => ({ credit: 1500, bits_per_usd: 100, scale: 2 }) };
+    };
+    const sv = createStanding({ db, now: () => now, log: null });   // the real holdings: the ledger and the Vibes read
+    standingMod.setShared(sv);
+    const routeV = meStandingRoute({ db, standing: sv, readVibesImpl: (sub, auth) => standingMod.readVibes(sub, auth, { billingUrl: 'http://billing.test', fetchImpl: billing }) });
+    async function askV(req) {
+        Object.assign(req, { cookies: req.cookies || {}, app: { locals: { privateKey: KEY } } });
+        const res = { statusCode: 200, headers: {}, set(k, v) { if (typeof k === 'object') Object.assign(this.headers, k); else this.headers[k.toLowerCase()] = v; return this; },
+            cookie() { return this; }, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
+        let passed = false;
+        await requireAuth(req, res, () => { passed = true; });
+        assert.ok(passed, JSON.stringify(res.body));
+        await routeV(req, res);
+        assert.strictEqual(res.statusCode, 200, JSON.stringify(res.body));
+        return { body: JSON.parse(JSON.stringify(res.body)), renewed: res.headers['x-ov-token'] || null };
+    }
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P5G' });
+    const expired = session({ stn: 2, ageS: 4000 });   // past its exp, within the renewal grace
+    a = await askV({ headers: { authorization: `Bearer ${expired}` } });
+    assert.ok(a.renewed, 'renewed');
+    assert.strictEqual(billingAsked.at(-1), a.renewed, 'Billing is asked with the renewed session, not the expired header');
+    assert.deepStrictEqual([a.body.level, a.body.name, a.body.holdings], [4, 'Trusted', undefined], JSON.stringify(a.body));
+    // A page-cookie session (no Authorization header) reads them too.
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P5H' });
+    const cookieSession = session({ stn: 2 });
+    a = await askV({ headers: {}, cookies: { ov_token: cookieSession } });
+    assert.strictEqual(billingAsked.at(-1), cookieSession);
+    assert.deepStrictEqual([a.body.level, a.body.holdings], [4, undefined], JSON.stringify(a.body));
+    // Billing away: the level confirmed before stands, and the card says what could not be checked.
+    billingUp = false;
+    a = await askV({ headers: { authorization: `Bearer ${session({ stn: 4 })}` } });
+    assert.deepStrictEqual([a.body.level, a.body.holdings], [4, undefined], 'this week\'s reading stands');
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P5J' });
+    a = await askV({ headers: { authorization: `Bearer ${session({ stn: 2 })}` } });
+    assert.deepStrictEqual([a.body.level, a.body.holdings], [2, 'unavailable'], 'never read: unavailable, not a confirmed none');
+    p = await shown(a.body);
+    assert.ok(lines(p.body).includes('What you hold could not be checked right now. It is not counted as none: your standing is never lowered for it, and it may rise once it can be checked.'), lines(p.body).join('\n'));
+    billingUp = true;
+    p = await shown({ ...a.body, holdings: undefined });
+    assert.ok(!/could not be checked/.test(p.body.textContent), 'said only when it is so');
+    standingMod.setShared(null);
+
     // (3) Unknown answers and errors: no level, no factor and no name guessed, the limits left as they are.
     const unavailable = 'Your standing is not available right now. Your limits stay as they are.';
-    const member = { level: 2, name: 'Member', factor: 2, why: [{ code: 'member' }], next: 'Stay 30 days to become a Regular.', in_force: { level: 2, name: 'Member', factor: 2 } };
+    const member = { level: 2, name: 'Member', factor: 2, why: [{ code: 'member' }], in_force: { level: 2, name: 'Member', factor: 2 },
+        steps: { to: 3, mode: 'any', steps: [{ code: 'go_live', n: 1 }, { code: 'regular_wait', n: 25 }] } };
     for (const answer of [{}, null, { level: 7, name: 'Gold', factor: 16 }, { ...member, factor: 16 }, { ...member, level: '2' },
         { ...member, name: '' }, { ...member, name: 'Trusted' }, { ...member, factor: '2' }, { ...member, factor: [2] }, { ...member, level: 2.0001 },
         new Error('503')]) {
         p = await shown(answer);
         assert.deepStrictEqual(lines(p.body), [unavailable], JSON.stringify(answer && answer.message || answer));
     }
-    // Missing guidance below the top level is not the top level.
-    for (const next of [undefined, null, '', '  ', 7]) {
-        p = await shown({ ...member, next });
-        assert.ok(!/top level/.test(p.body.textContent), p.body.textContent);
-        assert.strictEqual(lines(p.body).at(-1), 'What raises your standing is not available right now.');
+    // Missing or malformed guidance below the top level is not the top level, and the server's free words are never drawn.
+    for (const steps of [undefined, null, '', 7, [], {}, { to: 3, mode: 'any', steps: [] }, { to: 2, mode: 'any', steps: member.steps.steps },
+        { to: 5, mode: 'any', steps: member.steps.steps }, { to: '3', mode: 'any', steps: member.steps.steps }, { to: null, mode: 'any', steps: member.steps.steps },
+        { to: 3, mode: 'some', steps: member.steps.steps }, { to: 3, mode: 'any', steps: [{ code: 'buy_more' }, { code: 'go_live', n: 0 }] }]) {
+        p = await shown({ ...member, steps, next: 'Add a passkey now to become a Regular.' });
+        assert.ok(!/top level|Add a passkey now/.test(p.body.textContent), p.body.textContent);
+        assert.strictEqual(lines(p.body).at(-1), 'What raises your standing is not available right now.', JSON.stringify(steps));
     }
-    p = await shown({ ...member, level: 4, name: 'Trusted', factor: 8, next: null, in_force: { level: 4, name: 'Trusted', factor: 8 } });
+    p = await shown({ ...member, level: 4, name: 'Trusted', factor: 8, steps: null, in_force: { level: 4, name: 'Trusted', factor: 8 } });
     assert.strictEqual(lines(p.body).at(-1), 'This is the top level.');
     // A missing or malformed level in force is said, never assumed to be the fresh one.
     for (const in_force of [undefined, null, {}, { level: 3, name: 'Member', factor: 2 }, { level: 2, name: 'Member', factor: '2' }]) {
@@ -197,10 +252,32 @@ const lines = (body) => body.children.map((c) => c.textContent);
     assert.ok(lines(p.body).includes('Some of why is not available right now.'));
     assert.ok(!/1500|-1/.test(p.body.textContent));
 
-    // Text stays text, long guidance is cut, and a stray field (a balance, someone else) is never drawn.
-    p = await shown({ ...member, next: '<b>x</b>' + 'y'.repeat(300), balance: 999, subject_id: 'usr_other', email: 'x@example.test' });
-    assert.strictEqual(lines(p.body).at(-1), '<b>x</b>' + 'y'.repeat(232));
-    assert.ok(!/999|usr_other|example/.test(p.body.textContent), 'only the level, why and next');
+    // Free words and a stray field (a balance, someone else) are never drawn; malformed steps are dropped and said.
+    p = await shown({ ...member, next: '<b>x</b> hold 999 Vibes', balance: 999, subject_id: 'usr_other', email: 'x@example.test' });
+    assert.strictEqual(lines(p.body).at(-1), 'To become a Regular: go live once or stay 25 more days, until the account is 30 days old.');
+    assert.ok(!/999|usr_other|example|<b>/.test(p.body.textContent), 'only the level, why and the steps');
+    p = await shown({ ...member, steps: { to: 3, mode: 'any', steps: [{ code: 'go_live', n: 1 }, { code: 'holds_1500' }, { code: 'regular_wait', n: -1 }, { code: 'vibes_worth', n: 'lots' }] } });
+    assert.deepStrictEqual(lines(p.body).slice(-2), ['To become a Regular: go live once.', 'Some of what raises your standing is not available right now.']);
+    assert.ok(!/1500|-1|lots/.test(p.body.textContent));
+    // (Review of #1591, 1) Each step from the policy, in this page's words: time-bound ones say how long, Vibes in the
+    // wallet's units.
+    p = await shown({ ...member, level: 3, name: 'Regular', factor: 4, in_force: { level: 3, name: 'Regular', factor: 4 },
+        steps: { to: 4, mode: 'any', steps: [{ code: 'go_live_more', n: 17 }, { code: 'vibes_worth', n: 13.3 }] } });
+    assert.strictEqual(lines(p.body).at(-1), 'To become Trusted: go live 17 more times or hold 13.3 Vibes.');
+    p = await shown({ ...member, level: 3, name: 'Regular', factor: 4, in_force: { level: 3, name: 'Regular', factor: 4 },
+        steps: { to: 4, mode: 'any', steps: [{ code: 'go_live', n: 20 }, { code: 'vibes_worth' }] } });
+    assert.strictEqual(lines(p.body).at(-1), 'To become Trusted: go live 20 times in all or hold enough Vibes (how many is not available right now).');
+    p = await shown({ ...member, level: 1, name: 'New', factor: 1, in_force: { level: 1, name: 'New', factor: 1 },
+        steps: { to: 2, mode: 'all', steps: [{ code: 'verify_email' }, { code: 'member_wait', n: 1 }] } });
+    assert.strictEqual(lines(p.body).at(-1), 'To become a Member: verify your email and wait 1 more day, until the account is three days old.');
+    p = await shown({ ...member, steps: { to: 3, mode: 'any', steps: [{ code: 'passkey_wait', n: 2 }, { code: 'passkey_add_wait', n: 3 }, { code: 'passkey_add' }] } });
+    assert.strictEqual(lines(p.body).at(-1), 'To become a Regular: wait 2 days for your passkey to count, once the account is a week old, add a passkey (it counts once the account is a week old, in 3 days) or add a passkey.');
+    p = await shown({ level: 0, name: 'Limited', factor: 0.5, why: [{ code: 'banned' }], in_force: { level: 0, name: 'Limited', factor: 0.5 },
+        steps: { to: null, mode: 'all', steps: [{ code: 'ban_lifted' }] } });
+    assert.strictEqual(lines(p.body).at(-1), 'A ban limits the account until OpenVibe lifts it.');
+    p = await shown({ level: 0, name: 'Limited', factor: 0.5, why: [{ code: 'sanctions', n: 1 }], in_force: { level: 0, name: 'Limited', factor: 0.5 },
+        steps: { to: 3, mode: 'all', steps: [{ code: 'ban_lifted' }] } });
+    assert.strictEqual(lines(p.body).at(-1), 'What raises your standing is not available right now.', 'a Limited account has no level to become');
     assert.ok(!/\$(?!\{)|dollar|money|cash|admin|role/i.test(JS.replace(/\/\*[\s\S]*?\*\//, '') + fixed.replace(/<[^>]*>/g, ' ')), 'no money or role words');
 
     // An anonymous session asks nothing and shows nothing.

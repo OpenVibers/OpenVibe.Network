@@ -99,6 +99,96 @@ const { createStanding, LEVELS } = require('../server/identity/standing');
     assert.deepStrictEqual(inForce({ sub: 1 }, u), { level: 1, name: 'New', factor: 1 }, 'an older token: New');
     assert.strictEqual(inForce(null, u), null);
 
+    // (Review of #1591, 1) The way up comes from the policy, for this account: a step that needs time says how long,
+    // and Vibes are asked by value at par, said in the units the person's own wallet shows. Never an amount or a role.
+    const zero = { opencoins: 0, vibesValue: 0, vibesShown: 0 };
+    let hold = zero;
+    const withPasskey = (n) => ({ prepare: (sql) => (/user_passkeys/.test(sql) ? { get: async () => ({ n }) } : db.prepare(sql)) });
+    const g = createStanding({ db: withPasskey(0), now: () => now, holdings: async () => hold, log: null });
+    v = await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q01', created_at: ago(5) }));
+    assert.strictEqual(v.level, 2);
+    assert.deepStrictEqual(v.steps, { to: 3, mode: 'any', steps: [{ code: 'go_live', n: 1 }, { code: 'passkey_add_wait', n: 2 },
+        { code: 'vibes_any' }, { code: 'opencoins', n: 1000 }, { code: 'regular_wait', n: 25 }] }, JSON.stringify(v.steps));
+    assert.strictEqual(v.next, 'To become a Regular: go live once, add a passkey (it counts once the account is a week old, in 2 days), hold any Vibes, hold 1,000 OpenCoins or stay 25 more days, until the account is 30 days old.');
+    assert.ok(!/add a passkey(?! \(it counts once)|stay 30 days to/.test(v.next), 'no step promised now that needs time');
+    v = await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q02', created_at: ago(10) }));
+    assert.deepStrictEqual(v.steps.steps[1], { code: 'passkey_add' }, 'a week-old account: a passkey counts at once');
+    const g2 = createStanding({ db: withPasskey(1), now: () => now, holdings: async () => hold, log: null });
+    v = await g2.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q03', created_at: ago(5) }));
+    assert.deepStrictEqual([v.level, v.steps.steps[1]], [2, { code: 'passkey_wait', n: 2 }], 'a passkey on a young account counts later');
+    v = await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q04', created_at: ago(1) }));
+    assert.deepStrictEqual(v.steps, { to: 2, mode: 'all', steps: [{ code: 'member_wait', n: 2 }] });
+    assert.strictEqual(v.next, 'To become a Member: wait 2 more days, until the account is three days old.');
+    v = await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q05', email_verified: 0, created_at: ago(40) }));
+    assert.deepStrictEqual(v.steps, { to: 3, mode: 'all', steps: [{ code: 'verify_email' }] }, 'verified, a 40-day account is a Regular');
+    // A ban does not lift by itself; a sanction does, 90 days after the last one.
+    v = await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q06', is_banned: 1 }));
+    assert.deepStrictEqual(v.steps, { to: null, mode: 'all', steps: [{ code: 'ban_lifted' }] });
+    assert.ok(!/by itself/.test(v.next), v.next);
+    v = await s.view(user({ subject_id: sub, created_at: ago(5) }));
+    assert.deepStrictEqual(v.steps, { to: null, mode: 'all', steps: [{ code: 'sanctions_lift', n: 80 }] });
+    // Vibes for Trusted: worth 10 at par, said in the wallet's units, and the level counts the same threshold.
+    const { STEP } = require('../server/identity/standing');
+    const vsub = (k) => `usr_01KKT9AC60KM7CRTB3WN1Z8R0${k}`;
+    for (const [k, credit, perPar, scale, shownAt, level] of [[1, 999, 100, 0, 1000, 3], [2, 1000, 100, 0, null, 4], [3, 1329, 133, 2, 13.3, 3],
+        [4, 1330, 133, 2, null, 4], [5, 1499, 150, 2, 15, 3], [6, 999, 100, 2, 10, 3]]) {
+        noteVibes(vsub(k), { credit, bits_per_usd: perPar, scale });
+        v = await dflt.view(user({ id: 999990 + k, subject_id: vsub(k), created_at: ago(5) }));
+        assert.strictEqual(v.level, level, `${credit}/${perPar}/${scale}: ${JSON.stringify(v)}`);
+        if (shownAt != null) {
+            assert.deepStrictEqual(v.steps.steps[1], { code: 'vibes_worth', n: shownAt }, JSON.stringify(v.steps));
+            assert.ok(v.next.includes(`hold ${STEP.vibes_worth(shownAt).slice(5)}`), v.next);
+            assert.ok(!new RegExp(`\\b${String(credit)}\\b|${String(credit / (scale === 2 ? 100 : 1)).replace('.', '\\.')}\\b`).test(JSON.stringify(v.steps)), 'no amount held');
+        }
+    }
+    hold = { opencoins: 0, vibesValue: 2, vibesShown: 2 };
+    v = await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q07', created_at: ago(5) }));
+    assert.deepStrictEqual([v.level, v.steps.steps[1]], [3, { code: 'vibes_worth' }], 'no rate known: no number guessed');
+    assert.match(v.next, /hold enough Vibes \(how many is not available right now\)/);
+    assert.strictEqual(v.next, 'To become Trusted: go live 20 times in all or hold enough Vibes (how many is not available right now).');
+    // A streamer's and an OpenCoins holder's way up name neither the role nor the amount.
+    hold = { opencoins: 999, vibesValue: 0, vibesShown: 0 };
+    v = await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q08', created_at: ago(5), role: 'streamer' }));
+    assert.ok(!/999|streamer|staff|admin|role/i.test(JSON.stringify([v.steps, v.next])), JSON.stringify(v));
+    v = await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q09', created_at: ago(5) }));
+    assert.ok(!/999/.test(JSON.stringify([v.steps, v.next])), JSON.stringify(v));
+    assert.strictEqual((await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q0A', role: 'admin' }))).steps, null, 'the top');
+
+    // (Review of #1591, 2) What could not be read is not none: a level confirmed with everything read stands (for the
+    // token too), and the answer says holdings are unavailable; a confirmed zero lowers it.
+    const u2 = user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q0B', created_at: ago(5) });
+    hold = { opencoins: 0, vibesValue: 12, vibesShown: 12 };
+    v = await g.view(u2);
+    assert.deepStrictEqual([v.level, v.holdings], [4, undefined]);
+    hold = { opencoins: 0, vibesValue: null, vibesShown: null };
+    v = await g.view(u2);
+    assert.deepStrictEqual([v.level, v.holdings], [4, 'unavailable'], 'Vibes unread: not lowered');
+    assert.strictEqual(g.levelFor(u2), 4, 'nor in the token');
+    hold = { opencoins: null, vibesValue: 0, vibesShown: 0 };
+    assert.deepStrictEqual([(await g.view(u2)).level, (await g.view(u2)).holdings], [4, 'unavailable'], 'OpenCoins unread: not lowered');
+    hold = zero;
+    v = await g.view(u2);
+    assert.deepStrictEqual([v.level, v.holdings], [2, undefined], 'a confirmed zero lowers it');
+    assert.strictEqual(g.levelFor(u2), 2);
+    // No level confirmed before: nothing held is counted, and the answer says it could not be read.
+    hold = { opencoins: 0, vibesValue: null, vibesShown: null };
+    v = await g.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q0C', created_at: ago(5) }));
+    assert.deepStrictEqual([v.level, v.holdings], [2, 'unavailable']);
+    // The default holdings: no reading of the person's Vibes, or a ledger error, is unavailable; no wallet row is none.
+    const broken = { prepare: (sql) => (/FROM wallets/.test(sql) ? { get: async () => { throw new Error('down'); } } : db.prepare(sql)) };
+    const d2 = createStanding({ db: broken, now: () => now, log: null });
+    noteVibes('usr_01KKT9AC60KM7CRTB3WN1Z8Q0D', { credit: 0, bits_per_usd: 100, scale: 2 });
+    v = await d2.view(user({ id: 999980, subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q0D', created_at: ago(5) }));
+    assert.deepStrictEqual([v.level, v.holdings], [2, 'unavailable'], 'a ledger error is not none');
+    v = await dflt.view(user({ id: 999981, subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q0D', created_at: ago(5) }));
+    assert.deepStrictEqual([v.level, v.holdings], [2, undefined], 'read: none held, and no wallet');
+    v = await dflt.view(user({ id: 999982, subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8Q0E', created_at: ago(5) }));
+    assert.deepStrictEqual([v.level, v.holdings], [2, 'unavailable'], 'never read: unavailable, not none');
+    // readVibes says whether it read: a refusal or an answer without credit is not a reading.
+    assert.strictEqual(await readVibes('usr_01KKT9AC60KM7CRTB3WN1Z8Q0F', 'Bearer t', { billingUrl: 'http://b.test', fetchImpl: async () => ({ ok: false, json: async () => ({}) }) }), false);
+    assert.strictEqual(await readVibes('usr_01KKT9AC60KM7CRTB3WN1Z8Q0F', 'Bearer t', { billingUrl: 'http://b.test', fetchImpl: async () => ({ ok: true, json: async () => ({ credit: null }) }) }), false);
+    assert.strictEqual(await readVibes('usr_01KKT9AC60KM7CRTB3WN1Z8Q0F', 'Bearer t', { billingUrl: 'http://b.test', fetchImpl: async () => ({ ok: true, json: async () => ({ credit: 0 }) }) }), true);
+
     // Every session token carries it.
     const routes = require('../server/auth/routes');
     assert.ok(/stn: require\('\.\.\/identity\/standing'\)\.levelForToken\(user\)/.test(require('fs').readFileSync(require.resolve('../server/auth/routes'), 'utf8')));

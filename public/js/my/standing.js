@@ -4,8 +4,11 @@
    answer, with their own token. Sites enforce the level signed into a session (in_force), not a fresh look: when the
    two differ (a promotion or a sanction not yet in the session), both are said, and the new one is said to apply once
    the session refreshes. Limits that grow with standing are "up to" the factor, since a site may cap one or keep it
-   fixed. Why is drawn from reason codes in this page's own words: never an amount held, never a role. Anything this
-   page does not know (a level, a factor, a name, a reason, what raises it) is said to be not available, never guessed.
+   fixed. Why is drawn from reason codes in this page's own words: never an amount held, never a role. What raises it
+   is drawn the same way from `steps`, the server's way to the next level from its policy (days still to wait, go-lives,
+   thresholds; Vibes in the units the person's wallet shows), never from free text. When what the person holds could not
+   be read (holdings: 'unavailable'), that is said: it was not counted as none. Anything this page does not know (a
+   level, a factor, a name, a reason, a step) is said to be not available, never guessed.
    Classic script: my/core.js's apiFetch.
    ═══════════════════════════════════════════════════════════════ */
 const ST_LEVELS = [
@@ -64,17 +67,66 @@ function stWhy(why) {
     return { said, incomplete };
 }
 
-/** The answer, checked: { now, inForce, why, next } or null when its level is not one this page knows. */
+// The steps toward the next level this page knows, in its own words (server/identity/standing.js STEP). n: 'days' a whole
+// number of days still to wait, 'count' a whole count, 'vibes' a Vibes threshold in the wallet's units (optional).
+const stDays = (n) => (n === 1 ? '1 day' : `${n} days`);
+const ST_STEP = {
+    ban_lifted: { n: false, say: () => 'a ban limits the account until OpenVibe lifts it' },
+    sanctions_lift: { n: 'days?', say: (n) => (n ? `a sanction limits the account for 90 days; this one lifts by itself in ${stDays(n)}` : 'a sanction limits the account for 90 days; it lifts by itself 90 days after the last one') },
+    verify_email: { n: false, say: () => 'verify your email' },
+    member_wait: { n: 'days', say: (n) => `wait ${n === 1 ? '1 more day' : `${n} more days`}, until the account is three days old` },
+    go_live: { n: 'count', say: (n) => (n === 1 ? 'go live once' : `go live ${n} times in all`) },
+    go_live_more: { n: 'count', say: (n) => (n === 1 ? 'go live once more' : `go live ${n} more times`) },
+    passkey_add: { n: false, say: () => 'add a passkey' },
+    passkey_add_wait: { n: 'days', say: (n) => `add a passkey (it counts once the account is a week old, in ${stDays(n)})` },
+    passkey_wait: { n: 'days', say: (n) => `wait ${stDays(n)} for your passkey to count, once the account is a week old` },
+    vibes_any: { n: false, say: () => 'hold any Vibes' },
+    opencoins: { n: 'count', say: (n) => `hold ${n.toLocaleString('en-US')} OpenCoins` },
+    regular_wait: { n: 'days', say: (n) => `stay ${n === 1 ? '1 more day' : `${n} more days`}, until the account is 30 days old` },
+    vibes_worth: { n: 'vibes?', say: (n) => (n ? `hold ${n.toLocaleString('en-US', { maximumFractionDigits: 2 })} Vibes` : 'hold enough Vibes (how many is not available right now)') },
+};
+
+/** One step's n as its code wants it, else undefined (missing where optional) or NaN (malformed). */
+function stStepN(kind, n) {
+    if (!kind) return n === undefined ? undefined : NaN;
+    const optional = kind.endsWith('?');
+    if (n === undefined && optional) return undefined;
+    const k = kind.replace('?', '');
+    if (k === 'vibes') return typeof n === 'number' && Number.isFinite(n) && n > 0 && n < 1e12 && Math.abs(Math.round(n * 100) - n * 100) < 1e-6 ? n : NaN;
+    return Number.isInteger(n) && n > 0 && n < 1e6 ? n : NaN;
+}
+
+/** The way to the next level from its codes: { text, incomplete } or null when none of it is known. */
+function stNext(steps, now) {
+    if (!steps || typeof steps !== 'object' || !Array.isArray(steps.steps)) return null;
+    const { to, mode } = steps;
+    const target = to === null ? null : stLevel(Number.isInteger(to) && to >= 0 && to <= ST_TOP ? { level: to, ...ST_LEVELS[to] } : null);
+    if (now.level === 0 ? to !== null : !(target && target.level > now.level)) return null;
+    if (mode !== 'all' && mode !== 'any') return null;
+    const said = [];
+    let incomplete = steps.steps.length > 8;
+    for (const st of steps.steps.slice(0, 8)) {
+        const k = st && typeof st === 'object' && typeof st.code === 'string' && Object.prototype.hasOwnProperty.call(ST_STEP, st.code) ? ST_STEP[st.code] : null;
+        const n = k ? stStepN(k.n, st.n) : NaN;
+        if (!k || Number.isNaN(n)) { incomplete = true; continue; }
+        const text = k.say(n);
+        if (!said.includes(text)) said.push(text);
+    }
+    if (!said.length) return null;
+    const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+    if (!target) return { text: `${cap(said.join('; '))}.`, incomplete };
+    const joined = said.length === 1 ? said[0] : `${said.slice(0, -1).join(', ')} ${mode === 'all' ? 'and' : 'or'} ${said[said.length - 1]}`;
+    return { text: `To become ${target.name === 'Trusted' ? target.name : `a ${target.name}`}: ${joined}.`, incomplete };
+}
+
+/** The answer, checked: { now, inForce, why, next, unread } or null when its level is not one this page knows. */
 function stView(doc) {
     const now = stLevel(doc);
     if (!now) return null;
     const inForce = stLevel(doc.in_force);
     const why = stWhy(doc.why);
-    let next;
-    if (now.level === ST_TOP) next = { top: true };
-    else if (typeof doc.next === 'string' && doc.next.trim()) next = { text: doc.next.trim().slice(0, 240) };
-    else next = null;
-    return { now, inForce, why, next };
+    const next = now.level === ST_TOP ? { top: true } : stNext(doc.steps, now);
+    return { now, inForce, why, next, unread: doc.holdings === 'unavailable' };
 }
 
 function renderStanding(doc) {
@@ -114,8 +166,13 @@ function renderStanding(doc) {
         body.append(list);
     }
     if (v.why.incomplete) body.append(p(v.why.said.length ? 'Some of why is not available right now.' : 'Why is not available right now.', 'muted'));
+    // Unknown is not none: what could not be read was not counted against them.
+    if (v.unread) body.append(p('What you hold could not be checked right now. It is not counted as none: your standing is never lowered for it, and it may rise once it can be checked.', 'muted'));
     if (!v.next) body.append(p('What raises your standing is not available right now.', 'muted'));
-    else body.append(p(v.next.top ? 'This is the top level.' : v.next.text));
+    else {
+        body.append(p(v.next.top ? 'This is the top level.' : v.next.text));
+        if (v.next.incomplete) body.append(p('Some of what raises your standing is not available right now.', 'muted'));
+    }
 }
 
 async function loadStanding() {
