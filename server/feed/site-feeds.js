@@ -27,7 +27,8 @@
  *                 so the second read is a whole new answer, never a 304 of the first. A row named in `items` or
  *                 `restored` loses its receipt. A read with `withdrawn`, one marked partial (`partial: true`,
  *                 `complete: false`, `truncated: true`, a `sources` part not 'ok') or one dating an item impossibly
- *                 (unparsable, before 2000, over a year ahead) removes nothing by silence and clears every receipt.
+ *                 (unparsable, not ISO, a day its month lacks, before 2000, over a year ahead) removes nothing by
+ *                 silence and clears every receipt.
  */
 const store = require('./store');
 
@@ -51,13 +52,24 @@ function markedPartial(d) {
     if (d.partial === true || d.complete === false || d.truncated === true) return true;
     return !!(d.sources && typeof d.sources === 'object' && Object.values(d.sources).some((v) => v !== 'ok'));
 }
-// An item's time a list can be believed about: a real date, not before 2000 and not more than a year ahead. One that is
-// not (unparsable, 1970, 9999) would leave its own row out of the list's time or stretch that time over all history.
+// An item's time a list can be believed about: an ISO date of a real calendar day, not before 2000 and not more than a
+// year ahead. One that is not (unparsable, 1970, 9999) would leave its own row out of the list's time or stretch that
+// time over all history. Date.parse rolls an impossible day over (2026-02-30 is March 2, 2026-04-31 is May 1) and reads
+// other shapes loosely ('Feb 30 2026'), so the day is checked against its month and only the ISO shape feed-source
+// writes is believed; such an item is still stored, but its read infers no removal (review of #1628).
 const EARLIEST_AT = Date.parse('2000-01-01T00:00:00Z');
 const AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+function realDay(s) {
+    const m = ISO_DAY.exec(s);
+    if (!m) return false;
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate();
+}
 function plausibleAt(v, nowMs) {
-    const t = Date.parse(String(v == null ? '' : v));
-    return Number.isFinite(t) && t >= EARLIEST_AT && t <= nowMs + AHEAD_MS;
+    const s = String(v == null ? '' : v);
+    const t = Date.parse(s);
+    return Number.isFinite(t) && realDay(s) && t >= EARLIEST_AT && t <= nowMs + AHEAD_MS;
 }
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 

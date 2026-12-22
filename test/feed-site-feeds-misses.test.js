@@ -150,14 +150,29 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
             ['an unparsable date on a listed row', { items: [K1, { ...V, at: '2026-13-01T00:00:00Z' }, K2] }],
             ['a 1970 date', { items: [K1, { ...K2, at: '1970-01-01T00:00:00.000Z' }] }],
             ['a 9999 date', { items: [{ ...K1, at: '9999-12-31T00:00:00.000Z' }, K2] }],
+            // Impossible calendar days Date.parse rolls over into a real one (review of #1628): each would stretch the
+            // list's time back to March or May and, believed, remove cv_v and the history row cv_hist.
+            ['an impossible calendar day (Feb 30)', { items: [K1, { ...K2, at: '2026-02-30T09:00:00.000Z' }] }],
+            ['an impossible calendar day (Apr 31)', { items: [K1, { ...K2, at: '2026-04-31T09:00:00.000Z' }] }],
+            ['Feb 29 of a common year', { items: [K1, { ...K2, at: '2026-02-29T09:00:00.000Z' }] }],
+            ['an impossible day written loosely', { items: [K1, { ...K2, at: 'Feb 30 2026 09:00 UTC' }] }],
         ]) {
             await read(p);
             await read(p);
             const left = await coverIds();
             for (const id of all) assert.ok(left.includes(id), `matrix: two reads with ${label} keep ${id}`);
             assert.strictEqual(await coverMisses('cv_v'), 0, `matrix: ${label} leaves no receipt`);
+            assert.strictEqual(await coverMisses('cv_hist'), 0, `matrix: ${label} leaves no receipt on history`);
             await read({ items: [K1, V, K2] });
         }
+        assert.deepStrictEqual(await coverIds(), all);
+        // Control: a real leap day is a believable date, so its read counts a miss (then a partial page clears it).
+        await read({ items: [K1, { ...K2, at: '2024-02-29T09:00:00.000Z' }] });
+        assert.strictEqual(await coverMisses('cv_v'), 1, 'matrix: a real leap day is believed');
+        await read({ items: [K1, V, K2], partial: true });
+        assert.strictEqual(await coverMisses('cv_v'), 0);
+        assert.strictEqual(await coverMisses('cv_hist'), 0);
+        await read({ items: [K1, V, K2] });
         assert.deepStrictEqual(await coverIds(), all);
 
         // Miss → a sighting on a read with `withdrawn` → miss: the receipt is cleared and nothing is removed.
