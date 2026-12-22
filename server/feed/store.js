@@ -166,6 +166,34 @@ async function removeMissing(db, service, type, keepIds, { since = null } = {}) 
     return removed;
 }
 
+/**
+ * Remove what a site's list stopped naming only after `reads` reads in a row missed it (plan card 31, SRC-01: one bad
+ * read, a cut or half-written page, must not remove a row). The first miss leaves a receipt in feed_item_misses, in
+ * the read's own transaction, so a read that rolls back leaves none and a restart forgets none. A row the list names
+ * again loses its receipt; the next miss removes the row, and its receipt with it. `since` is removeMissing's: only
+ * rows newer than it were asked about. → { removed, pending } (pending: rows that have a receipt and are still here)
+ */
+async function confirmMissing(db, service, type, keepIds, { since = null, reads = 2 } = {}) {
+    const keep = new Set([...keepIds].map(String));
+    const need = Math.max(1, Math.floor(Number(reads)) || 1);
+    const held = await db.prepare(`SELECT m.item_id, i.source_id FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id
+        WHERE i.source_service = ? AND i.source_type = ?`).all(service, type);
+    for (const h of held) if (keep.has(String(h.source_id))) await db.prepare('DELETE FROM feed_item_misses WHERE item_id = ?').run(h.item_id);
+    const rows = since
+        ? await db.prepare('SELECT id, source_id FROM feed_items WHERE source_service = ? AND source_type = ? AND occurred_at > ?').all(service, type, since)
+        : await db.prepare('SELECT id, source_id FROM feed_items WHERE source_service = ? AND source_type = ?').all(service, type);
+    let removed = 0;
+    let pending = 0;
+    for (const row of rows) {
+        if (keep.has(String(row.source_id))) continue;
+        const miss = await db.prepare(`INSERT INTO feed_item_misses (item_id) VALUES (?)
+            ON CONFLICT (item_id) DO UPDATE SET misses = feed_item_misses.misses + 1, last_missed_at = now() RETURNING misses`).get(row.id);
+        if (Number(miss && miss.misses) >= need) removed += await removeItem(db, service, type, row.source_id);
+        else pending++;
+    }
+    return { removed, pending };
+}
+
 /** What a person follows: their active targets (the channel targets Network's follow graph keeps). */
 async function followedSubjects(db, subject) {
     if (!subject) return [];
@@ -309,4 +337,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, upsertLiveItem, removeItem, removeMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, upsertLiveItem, removeItem, removeMissing, confirmMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };

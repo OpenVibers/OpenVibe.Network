@@ -21,6 +21,10 @@
  *                 at their original timestamp even though they are not in the current page.
  *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
  *                 so the old generic per-type time-window removal is skipped and still-public history cannot be cut.
+ *     two reads   without `withdrawn`, a row the list stops naming leaves only when the next read misses it too
+ *                 (SRC-01: one bad read must not remove a row). The first miss is a receipt in feed_item_misses
+ *                 (store.confirmMissing), written in the read's transaction; while one waits, the ETag is not kept,
+ *                 so the second read is a whole new answer, never a 304 of the first. A named row loses its receipt.
  */
 const store = require('./store');
 
@@ -129,6 +133,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const applied = await db.tx(async () => {
             let removed = 0;
             let created = 0;
+            let pending = 0;
             // Explicit withdrawals run first, in bounded batches, until every entry is handled. A key named here
             // never gets ingested below: withdrawal wins over items and restored.
             if (explicit) {
@@ -166,7 +171,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first
             // list had 43 releases, its next one twelve): per type, only rows newer than the list's oldest item; older
             // ones are history. A source with explicit withdrawals owns its removals, so the cutoff never touches its
-            // still-public history.
+            // still-public history. Silence is only believed twice: a first miss leaves a receipt, the next one removes.
             if (!explicit) {
                 const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
                 const byType = new Map();
@@ -175,12 +180,17 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
                     byType.set(it.type, e);
                 }
-                for (const [type, e] of byType) removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString() });
+                for (const [type, e] of byType) {
+                    const gone = await store.confirmMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString(), reads: 2 });
+                    removed += gone.removed;
+                    pending += gone.pending;
+                }
             }
-            return { created, removed };
+            return { created, removed, pending };
         });
-        state.set(site.id, { etag: r.headers.get('etag') || null });
-        return { changed: true, created: applied.created, removed: applied.removed };
+        // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.
+        state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null) });
+        return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
     }
 
     async function run() {
