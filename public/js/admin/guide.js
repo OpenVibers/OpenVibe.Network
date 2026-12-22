@@ -54,7 +54,7 @@ async function loadGuide() {
  * A key step's rows, drawn by the Setup tab (js/admin/setup.js): each with its field, Save, Test and "Where to get it"
  * (11-14, the owner: the steps were lists of links that "don't bring you to where you need to configure this"). The
  * fields of one provider (Polly's id, secret and region) sit together under its name; the optional ones fold under
- * Later, what is set under Set.
+ * Later, what is set under Set; a saved key not tested yet stays open, with its Test button (plan 332).
  */
 function guideRows(s) {
     const box = gEl('div', 'guide-setup');
@@ -74,9 +74,12 @@ function guideRows(s) {
         return wrap;
     };
     const waiting = rows.filter((r) => r.state === 'needed' || r.state === 'not_working');
+    const untested = rows.filter((r) => r.state === 'untested');
     const later = rows.filter((r) => r.state === 'optional');
-    const set = rows.filter((r) => r.state === 'untested' || r.state === 'connected');
+    const set = rows.filter((r) => r.state === 'connected');
     if (waiting.length) box.append(part(waiting));
+    // Saved, not tested yet (plan 332): in sight with their Test button, never folded away under Set.
+    if (untested.length) box.append(gEl('section', 'guide-untested', [gEl('h4', '', [`Saved, not tested yet · ${untested.length}: press Test to check ${untested.length === 1 ? 'it works' : 'each works'}`]), part(untested)]));
     if (later.length) {
         const d = gEl('details', 'guide-later', [gEl('summary', '', [`Later · ${later.length}: add them when you want what they unlock`]), part(later)]);
         if (!waiting.length) d.open = true;

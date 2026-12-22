@@ -14,6 +14,11 @@
  *                                                                  not_stopped }: the agent's task is stopped too
  *                                                                  (11-14 review); spent only once the key is written,
  *                                                                  task_stopped only once Actor says it ended (11-15)
+ *   GET    /api/admin/setup/grants/:ref                owner  → { state: live | expired | revoked | saving | spent |
+ *                                                                save_failed }:
+ *                                                                read only; the Setup row says "Saved by your agent"
+ *                                                                only once it is spent (plan 332), never because the
+ *                                                                row was already set (a key being replaced)
  *   GET    /api/admin/setup/grants/agent/:task         owner  → the agent's work for the Setup row's overlay: { state,
  *                                                                ended, error, needs_you: { what }, desk, page }
  *   GET    /api/admin/setup/grants/agent/:task/still   owner  → its desk's latest picture (image, no-store)
@@ -156,6 +161,15 @@ function createSetupGrants({ db, proxy, isFresh, now = () => Date.now(), log = c
      * "save_failed" (11-15: used_at alone only means the agent claimed it); a live one is revoked; and with its task the
      * agent's task is stopped too, so nothing keeps working on the owner's behalf. → { state, task_stopped, task_state }
      */
+    /** The receipt of a grant, read only: spent only once the agent's save is written. → { state } */
+    async function status(req, ref) {
+        if (!REF_RE.test(ref)) throw new GrantError(404, 'setup_grant.not_found', 'no such grant');
+        const row = await db.prepare('SELECT used_at, revoked_at, saved_at, save_failed_at, expires_at FROM setup_grants WHERE owner_user_id = ? AND substr(id_hash, 1, 12) = ?').get(req.user.id, ref);
+        if (!row) throw new GrantError(404, 'setup_grant.not_found', 'no such grant');
+        const expired = new Date(row.expires_at).getTime() <= now();
+        return { state: row.saved_at ? 'spent' : row.save_failed_at ? 'save_failed' : row.used_at ? 'saving' : row.revoked_at ? 'revoked' : expired ? 'expired' : 'live' };
+    }
+
     async function revoke(req, ref, task = null) {
         if (!REF_RE.test(ref)) throw new GrantError(404, 'setup_grant.not_found', 'no such grant');
         await db.prepare(`UPDATE setup_grants SET revoked_at = ? WHERE owner_user_id = ? AND substr(id_hash, 1, 12) = ?
@@ -269,6 +283,7 @@ function createSetupGrants({ db, proxy, isFresh, now = () => Date.now(), log = c
         r.use(express.json({ limit: '8kb' }));
         r.post('/', async (req, res) => { try { res.status(201).json({ ok: true, grant: await create(req, req.body) }); } catch (err) { send(res, err); } });
         r.get('/', async (req, res) => { try { res.set('Cache-Control', 'no-store').json({ ok: true, grants: await list(req) }); } catch (err) { send(res, err); } });
+        r.get('/:ref', async (req, res) => { try { res.set('Cache-Control', 'no-store').json({ ok: true, ...(await status(req, String(req.params.ref))) }); } catch (err) { send(res, err); } });
         r.delete('/:ref', async (req, res) => {
             try { res.set('Cache-Control', 'no-store').json({ ok: true, ...(await revoke(req, String(req.params.ref), req.query.task ? String(req.query.task) : null)) }); } catch (err) { send(res, err); }
         });
@@ -290,7 +305,7 @@ function createSetupGrants({ db, proxy, isFresh, now = () => Date.now(), log = c
             try { res.json(await save(req, String(req.params.id), req.body)); } catch (err) { send(res, err); }
         }];
     }
-    return { create, list, revoke, save, agentView, agentStill, ownerRouter, internalHandler, TTL_MS };
+    return { create, list, status, revoke, save, agentView, agentStill, ownerRouter, internalHandler, TTL_MS };
 }
 
 module.exports = { createSetupGrants, GrantError, TTL_MS, hashOf, AGENT_PROVIDERS };

@@ -49,7 +49,11 @@ const staged = ns('mail.sending', { postmark_token: { redacted: true, fingerprin
 const stagedRows = settleAlternatives(rowsOf('mail', staged));
 assert.strictEqual(stagedRows[0].state, 'untested', 'saved, never tested: Not tested, not Connected');
 assert.strictEqual(stagedRows[1].state, 'optional', 'it still covers the group');
-const passed = new Map([['mail|mail.sending|postmark_token', { passed: true, message: 'ok', at: null, tried: null }]]);
-assert.strictEqual(keyRow('mail', staged, 'postmark_token', staged.schema.properties.postmark_token, passed).state, 'connected', 'Connected once a test passed');
+const { triedDigest } = require('../server/admin/ai-config-proxy');
+const stagedDigest = triedDigest('mail', 'mail.sending', 'postmark_token', staged.values.postmark_token, null);
+const passed = new Map([['mail|mail.sending|postmark_token', [{ passed: true, outcome: 'passed', message: 'ok', at: null, tried: stagedDigest }]]]);
+assert.strictEqual(keyRow('mail', staged, 'postmark_token', staged.schema.properties.postmark_token, passed).state, 'connected', 'Connected once a test of this value passed');
+const unproven = new Map([['mail|mail.sending|postmark_token', [{ passed: true, outcome: 'passed', message: 'ok', at: null, tried: null }]]]);
+assert.strictEqual(keyRow('mail', staged, 'postmark_token', staged.schema.properties.postmark_token, unproven).state, 'untested', 'a pass with no digest of what it tried proves nothing');
 assert.strictEqual(rows.find((r) => r.title === 'Amazon SES access key ID').state, 'connected', 'a value the service cannot test is unchanged');
 console.log('setup alternatives: one connected option makes the others optional; half-set and unrelated rows stay: passed');

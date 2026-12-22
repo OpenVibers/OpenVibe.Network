@@ -14,7 +14,9 @@
  *   Needed       unset, and x-required-for names what waits on it
  *   Not working  set, and its last test (an ai_config_test audit row for the value set now) failed
  *   Not tested   set, and the service can test it, but no test has passed for the value set now: saved is not
- *                proof it works (plan 332), so it is not counted as connected until its first test passes
+ *                proof it works (plan 332), so it is not counted as connected until its first test passes. Only a
+ *                test that ran against the value set now counts (its digest matches); one that could not tell
+ *                (unverified) decides nothing, and a slow older test never replaces a newer one
  *   Connected    set, and not failing (tested and passed, or a value the service cannot test); a to-do marked done
  *   Optional     unset, and nothing waits on it
  * The to-dos are Network's own namespace, network.setup (openvibe-shared/config), so marking one done is a revision
@@ -114,7 +116,13 @@ const text = (v, max = 500) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').t
 const httpsUrl = (v) => { try { const u = new URL(String(v)); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 const day = (iso) => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : null; };
 
-/** The latest test of each key (an ai_config_test audit row), newest first wins. */
+const OUTCOMES = new Set(['passed', 'failed', 'unverified']);
+const when = (iso) => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? t : -Infinity; };
+
+/**
+ * The tests of each key (ai_config_test audit rows), newest first by when each test began (plan 332): a slow test that
+ * finishes after a newer one does not replace it. keyRow keeps only those that tried the value set now.
+ */
 async function latestTests(db) {
     const out = new Map();
     let rows = [];
@@ -126,13 +134,34 @@ async function latestTests(db) {
         try { d = JSON.parse(r.details); } catch { continue; }
         if (!d || typeof d !== 'object') continue;
         const id = `${d.service}|${d.namespace}|${d.key}`;
-        if (out.has(id)) continue;
-        out.set(id, {
-            passed: d.passed === true, message: text(d.message, 300), at: text(d.tested_at, 40) || (r.created_at ? new Date(r.created_at).toISOString() : null),
+        const at = text(d.tested_at, 40) || (r.created_at ? new Date(r.created_at).toISOString() : null);
+        if (!out.has(id)) out.set(id, []);
+        out.get(id).push({
+            passed: d.passed === true,
+            // A row from before outcomes were kept: its passed flag was the service's ok.
+            outcome: OUTCOMES.has(d.outcome) ? d.outcome : d.passed === true ? 'passed' : 'failed',
+            message: text(d.message, 300), at, started: text(d.started_at, 40) || at,
             tried: typeof d.tried === 'string' ? d.tried : null,
         });
     }
+    // Stable: rows that began at the same moment keep the audit order (the last written first).
+    for (const list of out.values()) list.sort((a, b) => { const d = when(b.started) - when(a.started); return Number.isNaN(d) ? 0 : d; });
     return out;
+}
+
+/**
+ * The result that decides a key's state (plan 332): the newest test that ran against the value set now (its digest
+ * matches; a test with no digest proves nothing) and that said passed or failed. A newer unverified one (the tester ran
+ * out of time) is shown but decides nothing, so it never hides the last real answer.
+ */
+function testOf(tests, service, ns, key, value, marker) {
+    const found = tests.get(`${service}|${ns.namespace}|${key}`);
+    const list = Array.isArray(found) ? found : found ? [found] : [];
+    const digest = triedDigest(service, ns.namespace, key, value, marker);
+    const mine = list.filter((t) => t && typeof t.tried === 'string' && t.tried === digest);
+    const decided = mine.find((t) => t.outcome === 'passed' || t.outcome === 'failed') || null;
+    const unsure = mine[0] && mine[0].outcome === 'unverified' ? mine[0] : null;
+    return { decided, unsure };
 }
 
 /**
@@ -205,10 +234,8 @@ function keyRow(service, ns, key, prop, tests) {
     const set = isSet(value, secret);
     const types = [].concat(prop.type || 'string');
     const type = types.find((t) => t !== 'null') || 'string';
-    let test = tests.get(`${service}|${ns.namespace}|${key}`) || null;
     // A test is about the value it tried: once that key holds another value, its old answer no longer counts.
-    if (test && set && test.tried && test.tried !== triedDigest(service, ns.namespace, key, value, marker)) test = null;
-    if (!set) test = null;
+    const { decided: test, unsure } = set ? testOf(tests, service, ns, key, value, marker) : { decided: null, unsure: null };
     const requiredFor = text(prop['x-required-for'], 200) || null;
     // A switch with a default is On or Off already: it never "needs" the owner (Chat's channel switches default to On and
     // were listed as waiting, 11-14).
@@ -216,7 +243,7 @@ function keyRow(service, ns, key, prop, tests) {
     let state;
     if (byDefault) state = 'connected';
     else if (!set) state = requiredFor ? 'needed' : 'optional';
-    else if (test && !test.passed) state = 'not_working';
+    else if (test && test.outcome === 'failed') state = 'not_working';
     else if (owner.test === true && !test) state = 'untested';
     else state = 'connected';
     return {
@@ -229,7 +256,9 @@ function keyRow(service, ns, key, prop, tests) {
         set, hint: marker && marker.hint ? marker.hint : null, set_at: day(marker && marker.set_at),
         value: byDefault ? prop.default : !secret && set && ['string', 'number', 'boolean'].includes(typeof value) ? value : null,
         by_default: byDefault,
-        state, last_test: test ? { passed: test.passed, message: test.message, at: test.at } : null,
+        state,
+        last_test: test ? { passed: test.outcome === 'passed', message: test.message, at: test.at }
+            : unsure ? { passed: false, unverified: true, message: unsure.message, at: unsure.at } : null,
     };
 }
 
@@ -369,4 +398,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, testOf, settleAlternatives, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };

@@ -82,15 +82,24 @@ const { createSetupGrants, TTL_MS, hashOf } = require('../server/admin/setup-gra
         const took = await call('DELETE', `/api/admin/setup/grants/${gone.ref}`);
         assert.deepStrictEqual([took.status, took.body.state, took.body.task_stopped], [200, 'revoked', null], 'revoked');
         assert.strictEqual((await call('DELETE', `/api/admin/setup/grants/${g.ref}`)).body.state, 'spent', 'a grant the agent spent says so (11-14 review)');
+        // Plan 332: the receipt Setup's row waits for, read only. A key being replaced is set already, so only this says saved.
+        const receipt = async (ref) => (await call('GET', `/api/admin/setup/grants/${ref}`)).body.state;
+        assert.strictEqual(await receipt(g.ref), 'spent', 'the receipt of a written save');
+        assert.strictEqual(await receipt(gone.ref), 'revoked');
+        assert.strictEqual(await receipt(late.ref), 'expired', 'an unused grant past its half hour');
+        assert.strictEqual((await call('GET', '/api/admin/setup/grants/000000000000')).status, 404, 'no such grant');
 
         // 11-15: "spent" only once the key is written. While the write runs Stop says "saving"; a failed write says
         // "save_failed", is recorded, and is never called saved.
         r = await call('POST', '/api/admin/setup/grants', { service: 'ai', namespace: 'ai.providers', keys: ['openai.api_key'] });
         const slow = r.body.grant;
+        assert.strictEqual(await receipt(slow.ref), 'live', 'nothing saved yet');
+        assert.strictEqual(await receipt(slow.ref), 'live', 'and reading it takes nothing back');
         let release;
         gate = new Promise((ok) => { release = ok; });
         const pending = call('POST', `/internal/setup/grants/${slow.id}/save`, { values: { 'openai.api_key': VALUE } });
         await new Promise((ok) => setTimeout(ok, 50));
+        assert.strictEqual(await receipt(slow.ref), 'saving', 'a save still being written has no receipt yet');
         assert.strictEqual((await call('DELETE', `/api/admin/setup/grants/${slow.ref}`)).body.state, 'saving', 'a save still being written is not "saved"');
         release(); gate = null;
         assert.strictEqual((await pending).status, 200);
@@ -101,6 +110,7 @@ const { createSetupGrants, TTL_MS, hashOf } = require('../server/admin/setup-gra
         const failedSave = await call('POST', `/internal/setup/grants/${broken.id}/save`, { values: { 'openai.api_key': VALUE } });
         failSave = false;
         assert.ok(failedSave.status >= 400, `a failed write is an error (${failedSave.status})`);
+        assert.strictEqual(await receipt(broken.ref), 'save_failed', 'a failed save is no receipt');
         assert.strictEqual((await call('DELETE', `/api/admin/setup/grants/${broken.ref}`)).body.state, 'save_failed', 'a failed save says so');
         const rec = await db.prepare('SELECT saved_at, save_failed_at, save_error FROM setup_grants WHERE id_hash = ?').get(hashOf(broken.id));
         assert.ok(!rec.saved_at && rec.save_failed_at && rec.save_error === 'settings.unavailable', JSON.stringify(rec));

@@ -224,6 +224,58 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed }, { state: 'connected', passed: true }, 'Connected once a test of this value passed');
         assert.strictEqual(r.body.counts.untested, 0);
 
+        // ── revision-and-result-lifecycle (plan 332): only a test of the value set now counts, the newest real result
+        //    stays across a slow older test that finishes last, and a test that could not tell is not a refusal ──
+        const { triedDigest } = require('../server/admin/ai-config-proxy');
+        const tgDigest = (v) => triedDigest('chat', 'chat.apps', 'telegram_bot_token', undefined, { fingerprint: fp(v) });
+        const tgRow = async () => (await ownerCall('GET', '/api/admin/setup')).body.rows.find((x) => x.id === 'chat/chat.apps/telegram_bot_token');
+        const testRow = async (d) => w.db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+            .run(owner.id, 'ai_config_test', JSON.stringify({ service: 'chat', namespace: 'chat.apps', key: 'telegram_bot_token', ...d }));
+        const passedAt = tg.last_test.at;
+        const ago = (ms) => new Date(Date.parse(passedAt) - ms).toISOString();
+        const later = (ms) => new Date(Date.parse(passedAt) + ms).toISOString();
+        // A test of this same value that began an hour before the pass and failed, finishing only now: it is older evidence.
+        await testRow({ passed: false, outcome: 'failed', message: 'slow and old', tried: tgDigest(SECRET2), started_at: ago(3600e3), tested_at: later(1000) });
+        // A test of the earlier key finishing now says nothing about this one.
+        await testRow({ passed: false, outcome: 'failed', message: 'the old key', tried: tgDigest(SECRET), started_at: later(500), tested_at: later(2000) });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed, at: tg.last_test.at }, { state: 'connected', passed: true, at: passedAt },
+            'the latest valid result stays when an older or another value\'s test completes later');
+        // A test that ran out of time could not tell: it shows nothing as failing and keeps the last real answer.
+        chatTest = { ok: false, message: 'The test did not finish in 15 seconds.' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.deepStrictEqual({ passed: r.body.passed, outcome: r.body.outcome, current: r.body.current }, { passed: false, outcome: 'unverified', current: true }, 'unverified, not refused');
+        chatTest = { message: 'no verdict' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.strictEqual(r.body.outcome, 'unverified', 'an answer that says neither ok nor not ok is unverified too');
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed, at: tg.last_test.at }, { state: 'connected', passed: true, at: passedAt }, 'an unverified test never makes a key Not working');
+        // The key is replaced while it is being tested: the answer carries no evidence about the key set now.
+        const SECRET3 = 'setup-sentinel-third-token-5e1a0c';
+        chat.routes['POST /internal/config/chat.apps/test/telegram_bot_token'] = () => { chatState.token = SECRET3; chatState.revision += 1; return { ok: true, message: 'fine' }; };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.deepStrictEqual({ passed: r.body.passed, current: r.body.current }, { passed: true, current: false }, 'a test the key changed under is not current');
+        const rotated = JSON.parse((await w.db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT 1").get()).details);
+        assert.deepStrictEqual({ tried: rotated.tried, revision: rotated.revision }, { tried: null, revision: null }, 'and its row proves nothing');
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, last_test: tg.last_test }, { state: 'untested', last_test: null }, 'the new key waits for its own test');
+        // A pass with no digest of what it tried (the service could not be read before the test) is no evidence.
+        await testRow({ passed: true, outcome: 'passed', message: 'ok', tried: null, started_at: later(5000), tested_at: later(5000) });
+        tg = await tgRow();
+        assert.strictEqual(tg.state, 'untested', 'a result without matching evidence never makes a key Connected');
+        // An unverified answer on a key with no result yet: still Not tested, saying the test could not tell.
+        chat.routes['POST /internal/config/chat.apps/test/telegram_bot_token'] = () => chatTest;
+        chatTest = { ok: false, message: 'The test did not finish in 15 seconds.' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.deepStrictEqual({ outcome: r.body.outcome, current: r.body.current }, { outcome: 'unverified', current: true });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, unverified: tg.last_test.unverified, passed: tg.last_test.passed }, { state: 'untested', unverified: true, passed: false });
+        chatTest = { ok: true, message: 'Telegram knows the bot @openvibe_bot.' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.deepStrictEqual({ outcome: r.body.outcome, current: r.body.current }, { outcome: 'passed', current: true });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, at: tg.last_test.at }, { state: 'connected', at: r.body.tested_at }, 'Connected by its own current test');
+
         // ── Network's own to-dos: Mark done, kept in network.setup, and undone ──
         r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: true });
         assert.strictEqual(r.status, 200, r.text);
@@ -248,7 +300,7 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         else for (const [k, p] of Object.entries(TASKS_SCHEMA.properties)) assert.ok(p.title && p.description.length >= 30, `${k} reads clearly`);
 
         // ── No secret in a Network table or log line ──
-        await checkSecretsStored(w, () => ({ 'setup secret': SECRET, 'setup second secret': SECRET2 }));
+        await checkSecretsStored(w, () => ({ 'setup secret': SECRET, 'setup second secret': SECRET2, 'setup third secret': 'setup-sentinel-third-token-5e1a0c' }));
 
         out('setup: all checks passed');
     } finally {

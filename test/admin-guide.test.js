@@ -7,6 +7,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const jwt = require('jsonwebtoken');
 const { buildWorld } = require('./security-world');
 const rules = require('../public/js/admin/guide-rules.js');
@@ -85,6 +86,44 @@ const ROOT = path.join(__dirname, '..');
     // Nothing paired: the machines step asks for a computer.
     assert.strictEqual(rules.build({ machines: [] }).steps.find((s) => s.id === 'machines').state, 'needs_you');
     out('guide rules: computers from what they can do, caps from spend, keys by reach, ordered steps, skipped and unknown');
+}
+
+// ── staged-readiness (plan 332): a saved key not tested yet is not "All connected"; it stays in sight with its Test ──
+{
+    const staged = { services: [], groups: [{ id: 'email', label: 'Email', rows: [
+        { id: 'mail/mail.sending/ses_key', state: 'connected', title: 'SES key', service_name: 'OpenVibe.Mail' },
+        { id: 'mail/mail.sending/postmark_token', state: 'untested', title: 'Postmark token', service_name: 'OpenVibe.Mail', testable: true, set: true },
+        { id: 'mail/mail.sending/brevo_key', state: 'optional', title: 'Brevo key', service_name: 'OpenVibe.Mail' },
+    ] }] };
+    const g = rules.build({ setup: staged, progress: { seen: ['welcome'], skipped: [] } });
+    const email = g.steps.find((s) => s.id === 'keys-email');
+    assert.notStrictEqual(email.plain, 'All connected.', 'a saved, untested key is not All connected');
+    assert.strictEqual(email.plain, '1 saved key is not tested yet: press Test on it below.', 'the step asks for the test');
+    assert.strictEqual(email.state, 'todo', 'not done until a test passes');
+    assert.deepStrictEqual(email.rows, ['mail/mail.sending/postmark_token', 'mail/mail.sending/brevo_key', 'mail/mail.sending/ses_key'], 'the one to test first, then optional, then connected');
+    assert.strictEqual(g.steps.find((s) => s.id === 'finish').items.find((i) => i.step === 'keys-email').text, 'Email · 1 to test');
+    const tested = rules.build({ setup: { services: [], groups: [{ id: 'email', label: 'Email', rows: [staged.groups[0].rows[0]] }] }, progress: { seen: ['welcome'] } });
+    assert.deepStrictEqual([tested.steps.find((s) => s.id === 'keys-email').state, tested.steps.find((s) => s.id === 'keys-email').plain], ['done', 'All connected.'], 'connected only is done');
+
+    // The page: guide.js draws the untested rows open (not folded under Set), each through setup.js with its Test.
+    const el = (tag) => ({ tag, className: '', kids: [], attrs: {}, open: false, setAttribute(k, v) { this.attrs[k] = v; }, append(...c) { this.kids.push(...c); }, querySelectorAll: () => [] });
+    const drawn = [];
+    const ctx = {
+        document: { createElement: el, addEventListener() {} }, window: {}, location: { hash: '' }, console,
+        setupRowsInto: (ol, rs) => { drawn.push(rs.map((r) => r.id)); ol.rows = rs.map((r) => r.id); }, setupAttachControls() {}, setupClick() {},
+    };
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'public', 'js', 'admin', 'guide.js'), 'utf8') + '\n;globalThis.__g = { guideRows, set: (d) => { guideData = d; } };', ctx);
+    ctx.__g.set({ setup: { rows: staged.groups[0].rows } });
+    const box = ctx.__g.guideRows(email);
+    const text = (n) => (typeof n === 'string' ? n : (n.kids || []).map(text).join(''));
+    const holds = (n, id) => (n.rows || []).includes(id) || (n.kids || []).some((k) => typeof k === 'object' && holds(k, id));
+    const untestedPart = box.kids.find((k) => holds(k, 'mail/mail.sending/postmark_token'));
+    assert.ok(untestedPart && untestedPart.tag !== 'details', 'the key to test is not folded away');
+    assert.match(text(untestedPart), /Saved, not tested yet · 1: press Test/);
+    const setPart = box.kids.find((k) => holds(k, 'mail/mail.sending/ses_key'));
+    assert.ok(setPart && setPart.tag === 'details' && !holds(setPart, 'mail/mail.sending/postmark_token'), 'Set holds only the connected ones');
+    out('guide staged readiness: a saved, untested key asks for its test and stays in sight');
 }
 
 // ── The page is wired ──

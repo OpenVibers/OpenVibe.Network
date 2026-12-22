@@ -208,16 +208,22 @@
             if (SKIP_GROUPS.has(g.id)) continue;
             const rows = arr(g.rows);
             const needed = rows.filter((r) => r.state === 'needed' || r.state === 'not_working');
+            // Saved but not tested (plan 332): not done and not "All connected" until a test of each passes.
+            const untested = rows.filter((r) => r.state === 'untested');
             const optional = rows.filter((r) => r.state === 'optional');
+            const toTest = untested.length ? ` ${untested.length} saved key${untested.length === 1 ? ' is' : 's are'} not tested yet: press Test on ${untested.length === 1 ? 'it' : 'each'} below.` : '';
             steps.push(step(`keys-${g.id}`, 'Keys and accounts', g.label,
-                needed.length ? `${needed.length} thing${needed.length === 1 ? '' : 's'} here wait${needed.length === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
+                needed.length ? `${needed.length} thing${needed.length === 1 ? '' : 's'} here wait${needed.length === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.${toTest}`
+                    : untested.length ? toTest.trim()
+                        : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
                 {
-                    state: needed.length ? 'needs_you' : optional.length ? 'optional' : 'done',
+                    state: needed.length ? 'needs_you' : untested.length ? 'todo' : optional.length ? 'optional' : 'done',
                     // The rows themselves (11-14, the owner: "bring you to a place to actually configure it while also having a
                     // link to where to actually obtain it"): the guide draws them with the Setup tab's field, Save, Test and
-                    // "Where to get it". Waiting first, then the optional ones, then what is set.
-                    rows: [...needed, ...optional, ...rows.filter((r) => r.state === 'untested' || r.state === 'connected')].map((r) => r.id),
+                    // "Where to get it". Waiting first, then the ones to test, then the optional ones, then what is set.
+                    rows: [...needed, ...untested, ...optional, ...rows.filter((r) => r.state === 'connected')].map((r) => r.id),
                     count: needed.length,
+                    untested: untested.length,
                     open: { label: 'Open in Setup', href: `/admin/setup#${g.id}` },
                 }));
         }
@@ -228,7 +234,7 @@
         const open = counted.filter((s) => s.state === 'todo' || s.state === 'needs_you');
         steps.push(step('finish', 'Finish', open.length ? 'What is left' : 'All set',
             open.length ? `${done} of ${counted.length} steps are done. These still want you:` : 'Everything the guide covers is set up. Come back any time: it rereads the live state each time.',
-            { state: open.length ? 'todo' : 'done', items: open.map((s) => ({ text: s.count ? `${s.title} · ${s.count} waiting` : s.items && s.items.length ? `${s.title} · ${s.items.length} to do` : s.title, step: s.id, state: s.state })) }));
+            { state: open.length ? 'todo' : 'done', items: open.map((s) => ({ text: s.count ? `${s.title} · ${s.count} waiting` : s.untested ? `${s.title} · ${s.untested} to test` : s.items && s.items.length ? `${s.title} · ${s.items.length} to do` : s.title, step: s.id, state: s.state })) }));
         const next = steps.find((s) => s.id !== 'welcome' && (s.state === 'todo' || s.state === 'needs_you')) || null;
         return { steps, done, total: counted.length, next: next ? next.id : 'finish' };
     }

@@ -18,7 +18,8 @@ const ctx = {
 vm.createContext(ctx);
 // glossary.js, ai.js (paiUsd) and setup.js in their load order, as admin.html loads them.
 vm.runInContext(read('glossary.js') + '\n' + read('ai.js') + '\n' + read('setup.js')
-    + '\n;globalThis.__s = { setupSummary, setupStateLine, setupFor, glossaryLink, GLOSSARY, setupAgentProvider, SETUP_STATE };', ctx);
+    + '\n;globalThis.__s = { setupSummary, setupStateLine, setupFor, glossaryLink, GLOSSARY, setupAgentProvider, SETUP_STATE,'
+    + ' setupTestVerdict: typeof setupTestVerdict === \'function\' ? setupTestVerdict : null, setupAgentOutcome: typeof setupAgentOutcome === \'function\' ? setupAgentOutcome : null };', ctx);
 const S = ctx.__s;
 
 // ── The counted summary, in the design's words ──
@@ -78,4 +79,29 @@ assert.match(setup, /'\/api\/admin\/setup\/grants\/agent\/' \+ encodeURIComponen
 assert.match(setup, /'\/still'/, 'and its desk picture');
 assert.match(setup, /textContent = 'Take over on its page'/, 'taking over on the agent\'s page');
 assert.match(setup, /e\.key === 'Escape'\) setupDeskClose\(\)/, 'Escape closes it');
+// ── result-and-rotation (plan 332): a Test says it works only for the current committed result; the agent's save is
+//    "saved" only on the grant's receipt, never because a key being replaced was set already ──
+assert.strictEqual(typeof S.setupTestVerdict, 'function', 'the Test answer is judged against the row read after it');
+const AT = '2026-12-22T10:00:00.000Z';
+const ran = { ok: true, passed: true, outcome: 'passed', current: true, message: 'Telegram knows the bot.', tested_at: AT };
+const connectedNow = { state: 'connected', last_test: { passed: true, at: AT } };
+assert.deepStrictEqual({ ...S.setupTestVerdict(ran, connectedNow) }, { text: 'It works: Telegram knows the bot.', tone: 'ok' }, 'its own current pass');
+assert.strictEqual(S.setupTestVerdict({ ...ran, current: false }, connectedNow).tone, 'muted', 'the key changed during the test: no success');
+assert.match(S.setupTestVerdict({ ...ran, current: false }, connectedNow).text, /changed while it was being tested/);
+assert.strictEqual(S.setupTestVerdict(ran, { state: 'connected', last_test: { passed: true, at: '2026-12-22T10:05:00.000Z' } }).tone, 'muted', 'a result a newer test retired is not this success');
+assert.strictEqual(S.setupTestVerdict(ran, { state: 'untested', last_test: null }).tone, 'muted', 'a row still Not tested shows no success');
+assert.strictEqual(S.setupTestVerdict(ran, null).tone, 'muted', 'a checklist that could not be read shows no success');
+assert.strictEqual(S.setupTestVerdict({ ...ran, passed: false, outcome: 'unverified', message: 'The test did not finish in 15 seconds.' }, { state: 'connected', last_test: { passed: true, at: 'x' } }).tone, 'muted', 'could not tell is neither');
+assert.deepStrictEqual({ ...S.setupTestVerdict({ ...ran, passed: false, outcome: 'failed', message: '401' }, { state: 'not_working', last_test: { passed: false, at: AT } }) }, { text: 'It did not work: 401', tone: 'bad' });
+assert.strictEqual(S.setupStateLine({ ...key, state: 'untested', set: true, hint: 'a1b2', last_test: { passed: false, unverified: true, message: 'The test did not finish in 15 seconds.', at: 'x' } }),
+    '••••a1b2 · the test 5m ago could not tell: The test did not finish in 15 seconds. · press Test again');
+assert.strictEqual(typeof S.setupAgentOutcome, 'function', 'the agent notice reads the grant receipt');
+const rotating = { set: true, state: 'connected', last_test: { passed: true, at: 'x' } };   // the old key, still in place
+for (const pending of ['live', 'saving', undefined]) assert.strictEqual(S.setupAgentOutcome(pending, rotating), null, `a ${pending} grant is not saved yet, even with the row set`);
+assert.deepStrictEqual({ ...S.setupAgentOutcome('spent', { set: true, state: 'untested', last_test: null }) }, { text: 'Saved by your agent. It is not tested yet: press Test to check it works.', tone: 'muted' });
+assert.strictEqual(S.setupAgentOutcome('spent', rotating).tone, 'ok', 'saved and tested');
+assert.strictEqual(S.setupAgentOutcome('save_failed', rotating).tone, 'bad');
+assert.strictEqual(S.setupAgentOutcome('expired', rotating).tone, 'muted');
+assert.match(setup, /api\('\/api\/admin\/setup\/grants\/' \+ encodeURIComponent\(grant\.ref\)\)/, 'it polls the grant\'s receipt');
+assert.ok(!/now\.set && \(now\.state === 'connected' \|\| now\.state === 'untested'\)/.test(setup), 'never the row state alone');
 console.log('admin-setup-ui: the summary, the states, the glossary and the owner-only tab read as designed');
