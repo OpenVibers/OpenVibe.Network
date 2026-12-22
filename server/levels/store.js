@@ -111,8 +111,11 @@ async function award(db, service, body) {
 }
 async function person(db, userId) {
     const progress = await total(db, userId);
+    // The board's own all-time rank: the same people (live, with a subject, on the board, test accounts left out
+    // except the person themself), so the rank here is the one the board shows.
     const rank = await db.prepare(`WITH ranked AS (SELECT u.id, ROW_NUMBER() OVER (ORDER BY COALESCE(l.xp, 0) DESC, u.id) AS rank
-        FROM users u LEFT JOIN person_levels l ON l.user_id = u.id WHERE ${ACTIVE} AND COALESCE(l.leaderboard, true)) SELECT rank FROM ranked WHERE id = ?`).get(userId);
+        FROM users u LEFT JOIN person_levels l ON l.user_id = u.id WHERE ${ACTIVE} AND u.subject_id IS NOT NULL AND COALESCE(l.leaderboard, true)
+          AND (COALESCE(u.is_test, 0) = 0 OR u.id = ?)) SELECT rank FROM ranked WHERE id = ?`).get(userId, userId);
     const recent = await db.prepare('SELECT reason, amount, earned_at FROM experience_events WHERE user_id = ? ORDER BY earned_at DESC, id DESC LIMIT 5').all(userId);
     return { ...progress, rank: rank ? Number(rank.rank) : null, recent: recent.map(e => ({ name: reasonName(e.reason), amount: Number(e.amount), at: new Date(e.earned_at).toISOString() })) };
 }

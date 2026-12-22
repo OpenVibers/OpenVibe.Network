@@ -17,6 +17,11 @@
  *   Optional     unset, and nothing waits on it
  * The to-dos are Network's own namespace, network.setup (openvibe-shared/config), so marking one done is a revision
  * with its actor, history and rollback like any other setting.
+ * Dependent steps are one owner action (plan new 381): the needed keys of one sign-up (the same service, namespace,
+ * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
+ * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
+ * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
+ * working row, counted in counts.not_working only.
  *
  * test/setup.test.js
  */
@@ -40,6 +45,8 @@ const GROUPS = config.OWNER_INPUT_GROUPS || Object.freeze({
 });
 const GROUP_IDS = Object.keys(GROUPS);
 const KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
+// A to-do that can only be done after another one: CSAM scanning is turned on with the email NCMEC gives at registration.
+const TASK_AFTER = Object.freeze({ csam_scanning: 'ncmec_registration' });
 
 const DONE = Object.freeze({
     type: ['object', 'null'],
@@ -154,11 +161,13 @@ const ALTERNATIVES = new Set(['mail.sending', 'billing.payments', 'connect.signi
     'host.data_sources', 'chat.apps', 'chat.voices']);
 function settleAlternatives(rows) {
     const started = new Set();   // "ns|feature" with a key set
-    const covered = new Set();   // ns with a connected feature
+    // ns with an option chosen: a feature with a key set, connected or not. A set key whose test failed is the owner's
+    // chosen option with a provider error, not a reason to ask for every other option (plan new 381 review: one failing
+    // sign-in app made the other five "needed").
+    const covered = new Set();
     for (const r of rows) {
         if (r.kind !== 'key' || !ALTERNATIVES.has(r.namespace) || !r.required_for) continue;
-        if (r.set) started.add(`${r.namespace}|${r.required_for}`);
-        if (r.set && r.state === 'connected') covered.add(r.namespace);
+        if (r.set) { started.add(`${r.namespace}|${r.required_for}`); covered.add(r.namespace); }
     }
     for (const r of rows) {
         if (r.kind !== 'key' || r.state !== 'needed' || !ALTERNATIVES.has(r.namespace)) continue;
@@ -168,27 +177,72 @@ function settleAlternatives(rows) {
     }
     // Nothing in the group connected or started yet: ONE option is what the job needs, not every one (12-06: with no
     // GPU provider yet, all 15 GPU keys and 10 server clouds said "needed", 25 of the 31 things that "needed" the owner).
-    // The first provider key stays needed and names how many others would do; the rest wait as optional alternatives,
-    // and a limit or setting of the group (a monthly cap) only matters once a provider is there.
+    // An option is one account: the keys of one feature (x-required-for) and account (x-group) are made together, so a
+    // sign-in app's client ID and secret or a registrar's key pair stay needed together and count as one option (plan
+    // new 381 review). Only when every key of the group names the same feature are the provider keys themselves the
+    // options. The first option stays needed and its first row names how many others would do; the rest wait as
+    // optional alternatives, and a limit or setting of the group (a monthly cap) only matters once a provider is there.
     const providerKey = (r) => r.secret || /(^|_)(api_)?(key|token|secret)$/.test(String(r.key || ''));
+    const bundleOf = (r) => `${r.required_for}|${r.account || ''}`;
     const open = new Map();
     for (const r of rows) {
         if (r.kind !== 'key' || r.state !== 'needed' || !ALTERNATIVES.has(r.namespace)) continue;
-        if (covered.has(r.namespace) || [...started].some((x) => x.startsWith(`${r.namespace}|`))) continue;
+        if (covered.has(r.namespace)) continue;
         if (!open.has(r.namespace)) open.set(r.namespace, []);
         open.get(r.namespace).push(r);
     }
     for (const group of open.values()) {
         const keys = group.filter(providerKey);
-        const lead = keys[0];
-        if (!lead || keys.length < 2) continue;
-        lead.alternatives = keys.length - 1;
+        const bundles = [...new Set(keys.map(bundleOf))];
+        let members;
+        let others;
+        if (bundles.length > 1) {
+            members = group.filter((r) => bundleOf(r) === bundles[0]);
+            others = bundles.length - 1;
+        } else {
+            if (keys.length < 2) continue;
+            members = [keys[0]];
+            others = keys.length - 1;
+        }
+        members[0].alternatives = others;
         for (const r of group) {
-            if (r === lead) continue;
+            if (members.includes(r)) continue;
             r.state = 'optional';
             r.alternative = true;
         }
     }
+    return rows;
+}
+
+/**
+ * Dependent steps as one owner action (plan new 381; owner-audit-1208: "only one owner action should represent dependent
+ * signup and OAuth/setup rows"). Two rows are one action when
+ *   - both are needed keys of one sign-up: the same service, namespace, account (the field's x-group), Setup group and
+ *     feature (x-required-for); the OAuth app's client ID, secret and refresh token are made together;
+ *   - a to-do can only follow another that is not done yet (TASK_AFTER).
+ * The first row leads and counts; each other gets after: { id, title, why } (why 'same_setup' or 'first'). Only Needed
+ * rows fold: a set key whose test failed is a provider or key error, never an owner step, so it stays its own row.
+ * Nothing here retries, tests or saves anything: it only says which row to do first.
+ */
+function settleDependents(rows) {
+    const leads = new Map();
+    const steps = new Map();
+    for (const r of rows) {
+        if (r.kind !== 'key' || r.state !== 'needed' || !r.required_for) continue;
+        const k = `${r.service}|${r.namespace}|${r.account || ''}|${r.group}|${r.required_for}`;
+        const lead = leads.get(k);
+        if (!lead) { leads.set(k, r); continue; }
+        r.after = { id: lead.id, title: lead.title, why: 'same_setup' };
+        steps.set(lead.id, (steps.get(lead.id) || 1) + 1);
+    }
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const r of rows) {
+        const first = r.kind === 'task' && r.state === 'needed' && TASK_AFTER[r.key] ? byId.get(`network/${NAMESPACE}/${TASK_AFTER[r.key]}`) : null;
+        if (!first || first.state !== 'needed' || first.after) continue;
+        r.after = { id: first.id, title: first.title, why: 'first' };
+        first.unblocks = (first.unblocks || []).concat({ id: r.id, title: r.title });
+    }
+    for (const [id, n] of steps) byId.get(id).steps = n;
     return rows;
 }
 
@@ -218,7 +272,7 @@ function keyRow(service, ns, key, prop, tests) {
     else state = 'connected';
     return {
         id: `${service}/${ns.namespace}/${key}`, kind: 'key', service, service_name: label(service), namespace: ns.namespace, key,
-        group: groupOf(owner.group), title: text(prop.title, 120) || key, description: text(prop.description, 600),
+        group: groupOf(owner.group), account: text(prop['x-group'], 80) || null, title: text(prop.title, 120) || key, description: text(prop.description, 600),
         unlocks: text(owner.unlocks, 300), get_it_at: httpsUrl(owner.get_it_at), get_it_how: text(owner.get_it_how, 300) || null,
         required_for: requiredFor, testable: owner.test === true, secret, type, unit: text(prop['x-unit'], 20) || null,
         example: secret ? null : (['string', 'number', 'boolean'].includes(typeof prop['x-example']) ? prop['x-example'] : null),
@@ -267,15 +321,25 @@ const byState = (a, b) => STATE_RANK[a.state] - STATE_RANK[b.state]
  * (so the page opens on what needs the owner), then by the design's order. The counts add up to the rows.
  */
 function checklist(rows) {
-    const sorted = [...rows].sort(byState);
-    const counts = { needed: 0, not_working: 0, connected: 0, optional: 0, total: rows.length };
-    for (const r of rows) counts[r.state] += 1;
+    // A row that follows another sits right under it (a dependent step is drawn with the action it belongs to).
+    const ranked = [...rows].sort(byState);
+    const ids = new Set(rows.map((r) => r.id));
+    const follows = (r) => r.after && ids.has(r.after.id);
+    const sorted = [];
+    const place = (r) => { sorted.push(r); for (const f of ranked) if (follows(f) && f.after.id === r.id) place(f); };
+    for (const r of ranked) if (!follows(r)) place(r);
+    // actions: what really waits on the owner's input: Needed rows, a dependent step counted once with its lead. A Not
+    // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it).
+    const acts = (r) => r.state === 'needed' && !follows(r);
+    const counts = { needed: 0, not_working: 0, connected: 0, optional: 0, total: rows.length, actions: 0 };
+    for (const r of rows) { counts[r.state] += 1; if (acts(r)) counts.actions += 1; }
     const groups = new Map();
     for (const r of sorted) {
-        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, not_working: 0, connected: 0, optional: 0 } });
+        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, not_working: 0, connected: 0, optional: 0, actions: 0 } });
         const g = groups.get(r.group);
         g.rows.push(r);
         g.counts[r.state] += 1;
+        if (acts(r)) g.counts.actions += 1;
     }
     const rank = (g) => Math.min(...g.rows.map((r) => STATE_RANK[r.state]));
     const order = (id) => (GROUP_IDS.indexOf(id) + 1) || 99;
@@ -331,6 +395,7 @@ function createSetupRoutes(opts = {}) {
             settleAlternatives(rows);
             const values = store.get();
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key]));
+            settleDependents(rows);
             send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
@@ -366,4 +431,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
