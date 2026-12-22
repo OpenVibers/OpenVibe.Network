@@ -340,6 +340,8 @@ app.use(corsGuard.denied);
 // spend this budget: at 120 the fifth account page within 20 s got 429s and "Couldn't load your account" (2026-10-17).
 // Sign-in, account actions, pairing and the other sensitive routes keep their own, stricter limits below.
 app.use('/api/', rateLimit({ windowMs: 60_000, max: 1200 }));
+// Anonymous, read-only AI-at-work aggregates. No producer or rollup reader is installed yet.
+require('./ai-activity').mount(app);
 // Failed sign-in attempts, 30 per 15 minutes. Asking who you are (GET /api/auth/me) or renewing a token is not a
 // sign-in attempt: every open tab whose token ran out answers 401 there, and counting those locked the owner's phone
 // out of loading their own account (2026-12-05).
@@ -764,6 +766,11 @@ app.use('/api/v1/me/friends', rateLimit({ windowMs: 60_000, max: 60 }), require(
 // staff.moderation.logs read the queue. The capability check lives in the staff router.
 app.use('/api/v1/me/reports', rateLimit({ windowMs: 60_000, max: 30 }), require('./identity/user-reports').userRouter(requireAuth));
 app.use('/api/v1/staff/user-reports', rateLimit({ windowMs: 60_000, max: 60 }), requireAuth, require('./identity/user-reports').staffRouter());
+// Their public transparency counts (plan 110): per finished month, small counts hidden, no case details.
+// Off unless NETWORK_REPORT_TRANSPARENCY is on; off means the route is not mounted.
+if (require('./identity/report-transparency').isEnabled()) {
+    app.use('/api/v1/transparency/reports', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/report-transparency').router());
+}
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
 {
@@ -1062,6 +1069,12 @@ let feedApi = null;
     const terms = require('./terms').createTerms({ db, sites: () => require('./frame/sites').LISTED_SITES, catalog: require('./domains/catalog') });
     terms.refresh().catch(() => {});
     app.use('/api/v1/terms', require('./terms').router({ terms, requireAuth }));
+    // /glossary (plan-link-graph-1218 piece 7): the registry as an indexable page, from the same in-memory
+    // list the API serves (terms.get()), grouped by kind with DefinedTermSet JSON-LD.
+    app.get('/glossary', (_req, res) => {
+        res.set('Content-Type', 'text/html; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }));
+        res.send(require('./terms/glossary').render({ terms: terms.get().terms, releaseId: release.release }));
+    });
     const homeScreen = require('./home-screen').createHomeScreen({ db });
     app.use('/api/v1/me/home-screen', require('./home-screen').router({ homeScreen, requireAuth }));
     // People's own controls (design 2026-11-11, piece 4): the active arrangement per surface and device,
