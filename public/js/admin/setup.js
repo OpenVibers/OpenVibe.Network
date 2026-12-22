@@ -30,10 +30,14 @@ if (location.hash === '#reauth-done' && window.opener && window.opener !== windo
 
 function setupPlural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
+/** How many things wait on the owner: a dependent step counts once, with the row it follows (plan new 381). */
+function setupActions(c) { return typeof c.actions === 'number' ? Math.max(0, c.actions - (c.not_working || 0)) : c.needed; }
+
 /** "6 things need you · 2 not working · 31 connected · 4 optional" */
 function setupSummary(c) {
+    const n = setupActions(c);
     const parts = [
-        c.needed === 1 ? '1 thing needs you' : c.needed + ' things need you',
+        (n === 1 ? '1 thing needs you' : n + ' things need you') + (n < c.needed ? ' (' + c.needed + ' steps)' : ''),
         c.not_working + ' not working',
         c.connected + ' connected',
     ];
@@ -62,14 +66,21 @@ function setupDay(d) {
 
 /** The state line in words: what waits, what failed, what is set. */
 function setupStateLine(row) {
+    if (row.after && row.state === 'needed') {
+        // a dependent step (plan new 381): it is done with, or after, the row above, never as an action of its own
+        return row.after.why === 'first' ? 'Waits on "' + row.after.title + '" above: do that first.'
+            : 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
+    }
     if (row.kind === 'task') {
         if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.';
-        return row.required_for ? 'Needed for ' + setupFor(row.required_for) + '.' : 'Nothing waits on it; do it when you can.';
+        const then = row.unblocks && row.unblocks.length ? ' Then: ' + row.unblocks.map((u) => u.title).join(', ') + '.' : '';
+        return (row.required_for ? 'Needed for ' + setupFor(row.required_for) + '.' : 'Nothing waits on it; do it when you can.') + then;
     }
     if (row.state === 'needed') {
         // one option of a group stands for all of them (12-06): any one of the others does the same job
         const or = row.alternatives ? ' Or any one of the ' + (row.alternatives === 1 ? 'other option' : row.alternatives + ' other options') + ' in this group.' : '';
-        return 'Needed for ' + setupFor(row.required_for) + '.' + or;
+        const one = row.steps > 1 ? ' One sign-up: ' + row.steps + ' keys, listed together.' : '';
+        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one;
     }
     if (row.state === 'optional') return '';   // the Optional chip says it (12-05: "Not set. Nothing waits on it." on 120 rows)
     const parts = [];
@@ -150,10 +161,12 @@ function setupHead(summary) {
 function setupRender(root) {
     const d = SETUP.data;
     const c = d.counts;
-    const summary = '<strong>' + esc(c.needed === 1 ? '1 thing needs you' : c.needed + ' things need you') + '</strong> · ' + esc(setupSummary(c).split(' · ').slice(1).join(' · '));
+    const head = setupSummary(c).split(' · ');
+    const summary = '<strong>' + esc(head[0]) + '</strong> · ' + esc(head.slice(1).join(' · '));
     const groups = d.groups.map((g) => {
         const counts = [];
-        if (g.counts.needed) counts.push('<span class="setup-count is-bad">' + setupPlural(g.counts.needed, 'needs you', 'need you') + '</span>');
+        const acts = setupActions(g.counts);
+        if (acts) counts.push('<span class="setup-count is-bad">' + setupPlural(acts, 'needs you', 'need you') + '</span>');
         if (g.counts.not_working) counts.push('<span class="setup-count is-warn">' + g.counts.not_working + ' not working</span>');
         return '<section class="setup-group" id="setup-group-' + esc(g.id) + '" aria-labelledby="setup-group-h-' + esc(g.id) + '">'
             + '<h3 id="setup-group-h-' + esc(g.id) + '">' + esc(g.label) + ' ' + counts.join(' ') + '</h3>'
@@ -185,7 +198,9 @@ function setupRowHtml(row) {
     const st = SETUP_STATE[row.state] || SETUP_STATE.optional;
     // A task is Done; a key or account is Connected; a plain setting (a switch, a cap, an id) is only Set: a switch
     // that is Off is not "connected" to anything.
-    const stateLabel = row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
+    const step = row.after && row.state === 'needed';
+    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : 'Same step') : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
+    const tone = step ? 'muted' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
     const unset = row.state === 'needed' || row.state === 'optional' || (row.kind === 'task' && !row.done);
@@ -205,12 +220,12 @@ function setupRowHtml(row) {
             + (!unset && (getIt || how) ? '<p class="setup-where">' + getIt + how + '</p>' : '')
             + '<p class="setup-from">' + ids + '</p></details>'
         : '';
-    return '<li class="setup-row is-' + esc(row.state) + '" data-setup-row data-id="' + esc(row.id) + '">'
+    return '<li class="setup-row is-' + esc(row.state) + (step ? ' is-step' : '') + '" data-setup-row data-id="' + esc(row.id) + '">'
         + '<div class="setup-row-main">'
-        + '<div class="setup-row-title"><strong>' + esc(row.title) + '</strong> <span class="setup-state is-' + st.tone + '">' + esc(stateLabel) + '</span>'
+        + '<div class="setup-row-title"><strong>' + esc(row.title) + '</strong> <span class="setup-state is-' + tone + '">' + esc(stateLabel) + '</span>'
         + (row.danger ? ' <span class="pai-chip-danger">Money</span>' : '') + '</div>'
         + (purpose ? '<p class="setup-purpose">' + esc(purpose) + '</p>' : '')
-        + (line ? '<p class="setup-state-line is-' + st.tone + '">' + esc(line) + '</p>' : '')
+        + (line ? '<p class="setup-state-line is-' + tone + '">' + esc(line) + '</p>' : '')
         + (unset && (getIt || how) ? '<p class="setup-where">' + getIt + how + '</p>' : '')
         + more
         + '</div>'

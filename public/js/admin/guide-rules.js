@@ -209,15 +209,17 @@
             const rows = arr(g.rows);
             const needed = rows.filter((r) => r.state === 'needed' || r.state === 'not_working');
             const optional = rows.filter((r) => r.state === 'optional');
+            // A dependent step (one sign-up's other keys, a to-do that follows another) is not one more thing (plan new 381).
+            const acts = needed.filter((r) => !r.after).length;
             steps.push(step(`keys-${g.id}`, 'Keys and accounts', g.label,
-                needed.length ? `${needed.length} thing${needed.length === 1 ? '' : 's'} here wait${needed.length === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
+                needed.length ? `${acts} thing${acts === 1 ? '' : 's'} here wait${acts === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
                 {
                     state: needed.length ? 'needs_you' : optional.length ? 'optional' : 'done',
                     // The rows themselves (11-14, the owner: "bring you to a place to actually configure it while also having a
                     // link to where to actually obtain it"): the guide draws them with the Setup tab's field, Save, Test and
                     // "Where to get it". Waiting first, then the optional ones, then what is set.
                     rows: [...needed, ...optional, ...rows.filter((r) => r.state === 'connected')].map((r) => r.id),
-                    count: needed.length,
+                    count: acts,
                     open: { label: 'Open in Setup', href: `/admin/setup#${g.id}` },
                 }));
         }
