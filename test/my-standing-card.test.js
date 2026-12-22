@@ -1,13 +1,20 @@
 'use strict';
 // "Your standing" on /my (plan card 07 ID-03): the person's own level from /api/v1/me/standing, how it scales their
 // limits, why and what raises it; the limits that never scale said plainly; an unknown answer or an error draws only
-// "not available"; an anonymous session asks nothing. No money words, no role or access, no other person.
+// "not available"; an anonymous session asks nothing. No money words, no amount held, no role or access, no other person.
+// The answers come from the real route (server/identity/standing.js meStandingRoute) behind the real requireAuth
+// (server/auth/session.js), so the level in force is the one the session's signed token carries: a promotion or a
+// sanction not yet in the session is said as pending, and a renewal brings it in.
 //   node test/my-standing-card.test.js
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { createStanding } = require('../server/identity/standing');
+const jwt = require('jsonwebtoken');
+const standingMod = require('../server/identity/standing');
+const { createStanding, meStandingRoute } = standingMod;
+const { makeRequireAuth } = require('../server/auth/session');
+const { signToken } = require('../server/auth/routes');
 
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'public', 'my.html'), 'utf8');
 const JS = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'standing.js'), 'utf8');
@@ -21,6 +28,8 @@ assert.match(PROFILE, /startUsernameEditor\(data\.user\);\s*loadStanding\(\);/, 
 const fixed = HTML.slice(HTML.indexOf('id="standing-card"'), HTML.indexOf('id="avatar-card"'));
 assert.match(fixed, /file size, disk space, how many things run at once, and limits for apps, services and people who are not signed in/, 'what never scales');
 assert.match(fixed, /not what you may do/, 'a level is not access');
+assert.match(fixed, /scales your limits by the level your session carries/, 'the session\'s level is the one in force');
+assert.match(fixed, /A site may also cap a limit that grows/, 'a capped limit is not the full multiple');
 
 class Node {
     constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attrs = {}; this.className = ''; this.hidden = false; this._text = ''; }
@@ -46,60 +55,160 @@ function page({ anon = false, answer } = {}) {
 const lines = (body) => body.children.map((c) => c.textContent);
 
 (async () => {
-    // The answers the route gives (server/identity/standing.js view): normal progress, a sanction, the top level.
-    const now = Date.parse('2026-12-21T12:00:00Z');
+    // A person, the standing that computes their level, and the session guard that signs it into their token.
+    const now = Date.now();
+    const KEY = 'standing-card-test-key';
+    const config = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
     let sanctions = 0;
-    const db = { prepare: (sql) => ({ get: async () => (/moderation_audit/.test(sql) ? { n: sanctions } : { n: 0, balance: 0 }) }) };
-    const s = createStanding({ db, now: () => now, holdings: async () => ({ opencoins: 0, vibesValue: 0, vibesShown: 0 }), log: null });
-    const user = (o) => ({ id: 1, subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P56', role: 'user', is_banned: 0, email_verified: 1,
-        created_at: new Date(now - 5 * 86400000).toISOString(), ...o });
+    let held = { opencoins: 0, vibesValue: 0, vibesShown: 0 };
+    let row = null;
+    const db = { prepare: (sql) => ({ get: async () => (/FROM users/.test(sql) ? row
+        : /moderation_audit/.test(sql) ? { n: sanctions } : { n: 0, balance: 0 }) }) };
+    const s = createStanding({ db, now: () => now, holdings: async () => held, log: null });
+    standingMod.setShared(s);   // the token signer's standing (server/index.js)
+    const person = (o) => ({ id: 1, username: 'standing', subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P56', role: 'user', is_banned: 0,
+        email_verified: 1, created_at: new Date(now - 5 * 86400000).toISOString(), token_valid_after: null, ...o });
+    const requireAuth = makeRequireAuth(async () => ({ db, publicKey: KEY, config }), signToken);
+    const route = meStandingRoute({ db, standing: s, readVibesImpl: async () => {} });
+    // A session token as an older sign-in left it: its own stn (or none), its own age.
+    const session = ({ stn, ageS = 60 } = {}) => {
+        const iat = Math.floor(now / 1000) - ageS;
+        return jwt.sign({ sub: row.id, id: row.id, subject_id: row.subject_id, username: row.username, role: row.role, ...(stn === undefined ? {} : { stn }), iat, exp: iat + 3600 },
+            KEY, { algorithm: 'HS256', issuer: config.jwt.issuer });
+    };
+    // GET /api/v1/me/standing through requireAuth, as /my's apiFetch sends it.
+    async function ask(token) {
+        const req = { headers: { authorization: `Bearer ${token}` }, cookies: {}, app: { locals: { privateKey: KEY } } };
+        const res = { statusCode: 200, headers: {}, body: undefined,
+            set(k, v) { if (typeof k === 'object') Object.assign(this.headers, k); else this.headers[k.toLowerCase()] = v; return this; },
+            cookie() { return this; }, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
+        let passed = false;
+        await requireAuth(req, res, () => { passed = true; });
+        assert.ok(passed, JSON.stringify(res.body));
+        await route(req, res);
+        assert.strictEqual(res.statusCode, 200, JSON.stringify(res.body));
+        assert.strictEqual(res.headers['cache-control'], 'private, no-store');
+        return { body: JSON.parse(JSON.stringify(res.body)), renewed: res.headers['x-ov-token'] || null };
+    }
+    async function shown(answer) {
+        const p = page({ answer });
+        await p.sandbox.loadStanding();
+        assert.deepStrictEqual(p.asked.map((a) => a[0]), ['/api/v1/me/standing'], 'only their own standing, nothing else asked');
+        assert.strictEqual(p.asked[0][1], undefined, 'a plain read');
+        assert.strictEqual(p.card.hidden, false);
+        return p;
+    }
 
-    let p = page({ answer: await s.view(user()) });
-    await p.sandbox.loadStanding();
-    assert.deepStrictEqual(p.asked.map((a) => a[0]), ['/api/v1/me/standing'], 'only their own standing, nothing else asked');
-    assert.strictEqual(p.asked[0][1], undefined, 'a plain read');
-    assert.strictEqual(p.card.hidden, false);
-    assert.strictEqual(lines(p.body)[0], 'Member: your limits are 2 times what a new account gets.');
+    // In force and fresh agree: one line, the level the session carries.
+    row = person();
+    let a = await ask(session({ stn: 2 }));
+    assert.deepStrictEqual([a.body.level, a.body.in_force], [2, { level: 2, name: 'Member', factor: 2 }]);
+    let p = await shown(a.body);
+    assert.strictEqual(lines(p.body)[0], 'In force now: Member. Your limits that grow with standing are up to 2 times what a new account gets.');
     assert.deepStrictEqual(p.body.children[1].children.map((c) => c.textContent), ['a verified member'], 'why');
     assert.match(lines(p.body)[2], /to become a Regular/, 'what raises it');
+    assert.strictEqual(lines(p.body).length, 3);
 
+    // (1) What is held and a role are never drawn: not the amount, not "staff" or "streamer".
+    held = { opencoins: 1500, vibesValue: 12, vibesShown: 12 };
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P5A', role: 'streamer' });
+    a = await ask(session({ stn: 4 }));
+    p = await shown(a.body);
+    assert.deepStrictEqual(p.body.children[1].children.map((c) => c.textContent),
+        ['a verified member', 'raised by OpenVibe for this account', 'holds Vibes', 'holds OpenCoins']);
+    assert.ok(!/\d,?\d\d\d|\b12\b|staff|streamer|admin|moderator/i.test(p.body.textContent), p.body.textContent);
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P5B', role: 'admin' });
+    a = await ask(session({ stn: 4 }));
+    p = await shown(a.body);
+    assert.deepStrictEqual(p.body.children[1].children.map((c) => c.textContent), ['raised by OpenVibe for this account']);
+    assert.ok(!/staff|admin/i.test(p.body.textContent), p.body.textContent);
+    assert.strictEqual(lines(p.body).at(-1), 'This is the top level.');
+    // An answer that still carries amounts or a role in its free words draws only from the codes.
+    p = await shown({ ...a.body, reasons: ['OpenVibe staff', 'holds 1,500 OpenCoins'] });
+    assert.ok(!/staff|1,500/.test(p.body.textContent), p.body.textContent);
+    held = { opencoins: 0, vibesValue: 0, vibesShown: 0 };
+
+    // (2) A promotion not yet in the session: Member is in force, Regular is pending until the session refreshes.
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P5E', created_at: new Date(now - 40 * 86400000).toISOString() });
+    a = await ask(session({ stn: 2 }));
+    assert.strictEqual(a.renewed, null, 'a young session is not renewed');
+    assert.deepStrictEqual([a.body.level, a.body.in_force.level], [3, 2]);
+    p = await shown(a.body);
+    assert.strictEqual(lines(p.body)[0], 'In force now: Member. Your limits that grow with standing are up to 2 times what a new account gets.');
+    assert.strictEqual(lines(p.body)[1], 'Your standing is now Regular (limits that grow with standing are up to 4 times what a new account gets). It applies on each site once your session there refreshes; until then the level above is the one in force.');
+    // The session refresh (requireAuth's renewal past half its life) signs the new level in; the card then says one level.
+    a = await ask(session({ stn: 2, ageS: 2400 }));
+    assert.ok(a.renewed, 'renewed');
+    assert.strictEqual(jwt.decode(a.renewed).stn, 3, 'the renewed session carries the fresh level');
+    assert.deepStrictEqual([a.body.level, a.body.in_force.level], [3, 3], 'in force is the renewed session\'s');
+    p = await shown(a.body);
+    assert.strictEqual(lines(p.body)[0], 'In force now: Regular. Your limits that grow with standing are up to 4 times what a new account gets.');
+    assert.ok(!/Your standing is now/.test(p.body.textContent));
+
+    // A sanction not yet in the session: Regular is still in force, Limited is pending; neither is passed off as the other.
     sanctions = 1;
-    p = page({ answer: await s.view(user({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P57' })) });
-    await p.sandbox.loadStanding();
-    assert.strictEqual(lines(p.body)[0], 'Limited: your limits are half of what a new account gets.', 'a sanction shrinks them');
+    a = await ask(session({ stn: 3 }));
+    assert.deepStrictEqual([a.body.level, a.body.in_force.level], [0, 3]);
+    p = await shown(a.body);
+    assert.strictEqual(lines(p.body)[0], 'In force now: Regular. Your limits that grow with standing are up to 4 times what a new account gets.');
+    assert.match(lines(p.body)[1], /^Your standing is now Limited \(limits that grow with standing are half of what a new account gets\)\. It applies on each site once your session there refreshes/);
     assert.match(p.body.textContent, /1 sanction in the last 90 days/);
     assert.match(p.body.textContent, /lifts by itself 90 days after the last one/);
     sanctions = 0;
 
-    p = page({ answer: await s.view(user({ role: 'admin' })) });
-    await p.sandbox.loadStanding();
-    assert.strictEqual(lines(p.body)[0], 'Trusted: your limits are 8 times what a new account gets.');
-    assert.strictEqual(lines(p.body).at(-1), 'This is the top level.');
+    // An older session with no stn is New wherever the sites read it, so New is in force.
+    row = person({ subject_id: 'usr_01KKT9AC60KM7CRTB3WN1Z8P5F' });
+    a = await ask(session({}));
+    assert.deepStrictEqual(a.body.in_force, { level: 1, name: 'New', factor: 1 });
+    p = await shown(a.body);
+    assert.strictEqual(lines(p.body)[0], 'In force now: New. Your limits that grow with standing are the same as a new account gets.');
+    assert.match(lines(p.body)[1], /^Your standing is now Member/);
+    standingMod.setShared(null);
 
-    // Unknown answers and errors: no level, no factor guessed, the limits left as they are.
+    // (3) Unknown answers and errors: no level, no factor and no name guessed, the limits left as they are.
     const unavailable = 'Your standing is not available right now. Your limits stay as they are.';
-    for (const answer of [{}, null, { level: 7, name: 'Gold', factor: 16 }, { level: 2, name: 'Member', factor: 16 },
-        { level: '2', name: 'Member', factor: 2 }, { level: 2, name: '', factor: 2 }, new Error('503')]) {
-        p = page({ answer });
-        await p.sandbox.loadStanding();
-        assert.strictEqual(p.card.hidden, false);
+    const member = { level: 2, name: 'Member', factor: 2, why: [{ code: 'member' }], next: 'Stay 30 days to become a Regular.', in_force: { level: 2, name: 'Member', factor: 2 } };
+    for (const answer of [{}, null, { level: 7, name: 'Gold', factor: 16 }, { ...member, factor: 16 }, { ...member, level: '2' },
+        { ...member, name: '' }, { ...member, name: 'Trusted' }, { ...member, factor: '2' }, { ...member, factor: [2] }, { ...member, level: 2.0001 },
+        new Error('503')]) {
+        p = await shown(answer);
         assert.deepStrictEqual(lines(p.body), [unavailable], JSON.stringify(answer && answer.message || answer));
     }
+    // Missing guidance below the top level is not the top level.
+    for (const next of [undefined, null, '', '  ', 7]) {
+        p = await shown({ ...member, next });
+        assert.ok(!/top level/.test(p.body.textContent), p.body.textContent);
+        assert.strictEqual(lines(p.body).at(-1), 'What raises your standing is not available right now.');
+    }
+    p = await shown({ ...member, level: 4, name: 'Trusted', factor: 8, next: null, in_force: { level: 4, name: 'Trusted', factor: 8 } });
+    assert.strictEqual(lines(p.body).at(-1), 'This is the top level.');
+    // A missing or malformed level in force is said, never assumed to be the fresh one.
+    for (const in_force of [undefined, null, {}, { level: 3, name: 'Member', factor: 2 }, { level: 2, name: 'Member', factor: '2' }]) {
+        p = await shown({ ...member, in_force });
+        assert.strictEqual(lines(p.body)[0], 'Your standing is now Member (limits that grow with standing are up to 2 times what a new account gets).');
+        assert.strictEqual(lines(p.body)[1], 'Which level your current session carries is not available right now, so the limits in force may differ.');
+        assert.ok(!/In force now/.test(p.body.textContent));
+    }
+    // Missing, unknown or malformed reasons: what is known is drawn, the rest said to be not available.
+    p = await shown({ ...member, why: undefined });
+    assert.ok(lines(p.body).includes('Why is not available right now.'));
+    p = await shown({ ...member, why: [{ code: 'member' }, { code: 'holds_1500' }, { code: 'went_live', n: -1 }, 'x', null] });
+    assert.deepStrictEqual(p.body.children[1].children.map((c) => c.textContent), ['a verified member']);
+    assert.ok(lines(p.body).includes('Some of why is not available right now.'));
+    assert.ok(!/1500|-1/.test(p.body.textContent));
 
-    // Text stays text, long reasons are cut, and a stray field (a balance, someone else) is never drawn.
-    p = page({ answer: { level: 3, name: 'Regular', factor: 4, reasons: ['<b>x</b>', 7, 'y'.repeat(300)], next: null,
-        balance: 999, subject_id: 'usr_other', email: 'x@example.test' } });
-    await p.sandbox.loadStanding();
-    const why = p.body.children[1].children.map((c) => c.textContent);
-    assert.deepStrictEqual(why, ['<b>x</b>', 'y'.repeat(120)]);
+    // Text stays text, long guidance is cut, and a stray field (a balance, someone else) is never drawn.
+    p = await shown({ ...member, next: '<b>x</b>' + 'y'.repeat(300), balance: 999, subject_id: 'usr_other', email: 'x@example.test' });
+    assert.strictEqual(lines(p.body).at(-1), '<b>x</b>' + 'y'.repeat(232));
     assert.ok(!/999|usr_other|example/.test(p.body.textContent), 'only the level, why and next');
     assert.ok(!/\$(?!\{)|dollar|money|cash|admin|role/i.test(JS.replace(/\/\*[\s\S]*?\*\//, '') + fixed.replace(/<[^>]*>/g, ' ')), 'no money or role words');
 
     // An anonymous session asks nothing and shows nothing.
-    p = page({ anon: true, answer: await s.view(user()) });
+    p = page({ anon: true, answer: member });
     await p.sandbox.loadStanding();
     assert.strictEqual(p.asked.length, 0);
     assert.strictEqual(p.card.hidden, true);
 
     console.log('my-standing-card: all passed');
+    process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });

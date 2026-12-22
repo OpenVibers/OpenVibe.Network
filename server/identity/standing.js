@@ -19,8 +19,14 @@
  *   createStanding({ db, holdings, now, ttlMs })
  *     levelFor(user)        the level now, without waiting: the cached one, else the one the account's own fields give
  *                           (and a fresh look is started); for the token
- *     view(user)            → { level, name, factor, reasons[], next } (computed now), for GET /api/v1/me/standing
- *   LEVELS                  the names and factors
+ *     view(user)            → { level, name, factor, reasons[], why[], next } (computed now), for GET /api/v1/me/standing
+ *   inForce(claims, user)   → { level, name, factor } the level a session token carries, read as every site reads it
+ *                           (openvibe-sdk/standing): what is enforced, which a fresh look may not be yet
+ *   meStandingRoute({ db, standing })   the GET /api/v1/me/standing handler: view(user) plus in_force for the session
+ *   LEVELS, WHY             the names and factors; the words for each reason code
+ *
+ * Reasons never carry an amount held or a role: `why` is a list of codes ({ code, n? }, n only for counts of days,
+ * go-lives and sanctions), `reasons` the same in words.
  *
  * The hard limits stay outside it: a site's disk guard, concurrency, and every limit on people who are not signed in.
  */
@@ -33,6 +39,26 @@ const LEVELS = Object.freeze([
     Object.freeze({ level: 4, name: 'Trusted', factor: 8 }),
 ]);
 const SANCTIONS = ['global_ban', 'site_ban', 'stream_ban', 'stream_ban_anon', 'ip_ban_all', 'timeout', 'mute', 'channel_ban'];
+// The words for each reason code. No balance, no role: holding Vibes or OpenCoins is said without the amount, and a
+// level OpenVibe gave an account (staff, streamers) without naming the role.
+const WHY = Object.freeze({
+    not_signed_in: () => 'not signed in',
+    banned: () => 'the account is banned',
+    set_by_openvibe: () => 'raised by OpenVibe for this account',
+    unverified: () => 'the email is not verified',
+    young: () => 'the account is under three days old',
+    member: () => 'a verified member',
+    member_days: (n) => `a member for ${n} days`,
+    sanctions: (n) => `${n} sanction${n === 1 ? '' : 's'} in the last 90 days`,
+    went_live: (n) => `went live ${n === 1 ? 'once' : `${n} times`}`,
+    passkey: () => 'signs in with a passkey',
+    vibes: () => 'holds Vibes',
+    opencoins: () => 'holds OpenCoins',
+});
+/** { level, why } → { level, why, reasons } with the words. */
+function said(level, why) {
+    return { level, why, reasons: why.map((w) => WHY[w.code](w.n)) };
+}
 const NEXT = {
     0: 'A sanction in the last 90 days limits an account; it lifts by itself 90 days after the last one.',
     1: 'Verify your email; three days after you join you are a Member.',
@@ -81,54 +107,54 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
 
     /** What the account's own fields say, with no query. */
     function base(user) {
-        if (!user) return { level: 1, reasons: ['not signed in'] };
-        if (Number(user.is_banned)) return { level: 0, reasons: ['the account is banned'] };
-        if (String(user.role) === 'admin') return { level: 4, reasons: ['OpenVibe staff'] };
+        if (!user) return said(1, [{ code: 'not_signed_in' }]);
+        if (Number(user.is_banned)) return said(0, [{ code: 'banned' }]);
+        if (String(user.role) === 'admin') return said(4, [{ code: 'set_by_openvibe' }]);
         const age = now() - Date.parse(user.created_at || 0);
-        if (!Number(user.email_verified)) return { level: 1, reasons: ['the email is not verified'] };
-        if (!(age >= 3 * DAY)) return { level: 1, reasons: ['the account is under three days old'] };
-        const reasons = ['a verified member'];
+        if (!Number(user.email_verified)) return said(1, [{ code: 'unverified' }]);
+        if (!(age >= 3 * DAY)) return said(1, [{ code: 'young' }]);
+        const why = [{ code: 'member' }];
         let level = 2;
-        if (age >= 30 * DAY) { level = 3; reasons.push(`a member for ${Math.floor(age / DAY)} days`); }
-        if (String(user.role) === 'streamer') { level = Math.max(level, 3); reasons.push('a streamer'); }
-        return { level, reasons };
+        if (age >= 30 * DAY) { level = 3; why.push({ code: 'member_days', n: Math.floor(age / DAY) }); }
+        if (String(user.role) === 'streamer') { level = Math.max(level, 3); why.push({ code: 'set_by_openvibe' }); }
+        return said(level, why);
     }
 
     async function compute(user) {
         const b = base(user);
         if (b.level === 0 || b.level === 4 || !user || !user.subject_id) return b;
         let { level } = b;
-        const reasons = [...b.reasons];
+        const why = [...b.why];
         const since = new Date(now() - 90 * DAY).toISOString();
         try {
             const s = await db.prepare(`SELECT COUNT(*) AS n FROM moderation_audit WHERE target_subject = ? AND occurred_at > ?
                 AND action IN (${SANCTIONS.map(() => '?').join(',')})`).get(user.subject_id, since, ...SANCTIONS);
-            if (Number(s && s.n) > 0) return { level: 0, reasons: [`${Number(s.n)} sanction${Number(s.n) === 1 ? '' : 's'} in the last 90 days`] };
+            if (Number(s && s.n) > 0) return said(0, [{ code: 'sanctions', n: Number(s.n) }]);
         } catch { /* no moderation log here: nothing against them */ }
-        if (level < 2) return { level, reasons };
+        if (level < 2) return said(level, why);
         try {
             // Each broadcast leaves a recording in the feed (and a stream item while on air): the larger count is the go-lives.
             const lives = await db.prepare(`SELECT SUM(CASE WHEN source_type = 'recording' THEN 1 ELSE 0 END) AS rec,
                 SUM(CASE WHEN source_type = 'stream' THEN 1 ELSE 0 END) AS st
                 FROM feed_items WHERE source_service = 'live' AND source_type IN ('recording', 'stream') AND actor_subject = ?`).get(user.subject_id);
             const n = Math.max(Number(lives && lives.rec) || 0, Number(lives && lives.st) || 0);
-            if (n >= 20) { level = Math.max(level, 4); reasons.push(`went live ${n} times`); }
-            else if (n >= 1) { level = Math.max(level, 3); reasons.push(`went live ${n === 1 ? 'once' : `${n} times`}`); }
+            if (n >= 20) { level = Math.max(level, 4); why.push({ code: 'went_live', n }); }
+            else if (n >= 1) { level = Math.max(level, 3); why.push({ code: 'went_live', n }); }
         } catch { /* no feed here */ }
         try {
             const pk = await db.prepare('SELECT COUNT(*) AS n FROM user_passkeys WHERE user_id = ?').get(user.id);
-            if (Number(pk && pk.n) > 0 && now() - Date.parse(user.created_at || 0) >= 7 * DAY) { level = Math.max(level, 3); reasons.push('signs in with a passkey'); }
+            if (Number(pk && pk.n) > 0 && now() - Date.parse(user.created_at || 0) >= 7 * DAY) { level = Math.max(level, 3); why.push({ code: 'passkey' }); }
         } catch { /* no passkeys here */ }
         if (level < 4) {
             try {
-                const h = await held(user);   // { opencoins, vibesValue, vibesShown }
-                const shown = h ? Math.floor(Number(h.vibesShown) || 0).toLocaleString('en-US') : '0';
-                if (h && Number(h.vibesValue) >= 10) { level = 4; reasons.push(`holds ${shown} Vibes`); }
-                else if (h && Number(h.vibesValue) > 0) { level = Math.max(level, 3); reasons.push('holds Vibes'); }
-                if (h && Number(h.opencoins) >= 1000) { level = Math.max(level, 3); reasons.push(`holds ${Math.floor(Number(h.opencoins)).toLocaleString('en-US')} OpenCoins`); }
+                // What is held raises the level; the amount is never said.
+                const h = await held(user);   // { opencoins, vibesValue }
+                if (h && Number(h.vibesValue) >= 10) { level = 4; why.push({ code: 'vibes' }); }
+                else if (h && Number(h.vibesValue) > 0) { level = Math.max(level, 3); why.push({ code: 'vibes' }); }
+                if (h && Number(h.opencoins) >= 1000) { level = Math.max(level, 3); why.push({ code: 'opencoins' }); }
             } catch { /* the rest stands */ }
         }
-        return { level, reasons };
+        return said(level, why);
     }
 
     async function refresh(user) {
@@ -156,7 +182,7 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
     async function view(user) {
         const s = await refresh(user);
         const L = LEVELS[s.level];
-        return { level: s.level, name: L.name, factor: L.factor, reasons: s.reasons, next: NEXT[s.level] };
+        return { level: s.level, name: L.name, factor: L.factor, reasons: s.reasons, why: s.why, next: NEXT[s.level] };
     }
 
     return { levelFor, view, refresh, base };
@@ -170,4 +196,38 @@ function levelForToken(user) {
     return createStanding({ db: null }).base(user).level;
 }
 
-module.exports = { createStanding, setShared, levelForToken, noteVibes, readVibes, LEVELS };
+/**
+ * The level a session token carries (`stn`), read exactly as every site reads it (openvibe-sdk/standing): a token
+ * without it is New. This is the level in force; a fresh look (view) reaches a session only when it is next signed
+ * (a sign-in or requireAuth's renewal). null when there are no claims to read.
+ */
+function inForce(claims, user) {
+    if (!claims || typeof claims !== 'object' || !user) return null;
+    const l = require('openvibe-sdk/standing').levelOf({ user: { id: user.id }, tokenClaims: claims });
+    if (l == null || !LEVELS[l]) return null;
+    return { level: l, name: LEVELS[l].name, factor: LEVELS[l].factor };
+}
+
+/**
+ * GET /api/v1/me/standing (after requireAuth): the person's own fresh standing, and in_force, the level the session
+ * this request ends with carries. When requireAuth renewed the session, req.token is the new token, so in_force is
+ * what the page's session holds from now on.
+ */
+function meStandingRoute({ db, standing, readVibesImpl = readVibes }) {
+    const jwt = require('jsonwebtoken');
+    return async function meStanding(req, res) {
+        if (!req.user || req.user.is_anon) return res.status(403).json({ error: 'Sign in to see your standing', code: 'auth.required' });
+        try {
+            const user = await db.prepare('SELECT id, subject_id, role, is_banned, email_verified, created_at FROM users WHERE id = ?').get(req.user.id);
+            // Their Vibes with their own token (Billing shows a person's credits to nobody else).
+            const auth = String(req.headers.authorization || '');
+            if (/^Bearer\s+\S/i.test(auth)) await readVibesImpl(user.subject_id, auth);
+            const view = await standing.view(user);
+            let claims = null;
+            try { claims = req.token ? jwt.decode(req.token) : null; } catch { claims = null; }
+            res.set('Cache-Control', 'private, no-store').json({ ...view, in_force: inForce(claims || req.tokenClaims, user) });
+        } catch { res.status(503).json({ error: 'Standing is unavailable right now', code: 'standing.unavailable' }); }
+    };
+}
+
+module.exports = { createStanding, setShared, levelForToken, noteVibes, readVibes, inForce, meStandingRoute, LEVELS, WHY };
