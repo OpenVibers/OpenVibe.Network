@@ -6,7 +6,8 @@
  * One row per source item, keyed by (service, type, id). Re-recording the same source refreshes its
  * words, link and picture (but not a title or text the source left out: `keep`, below); provenance (when it happened,
  * who it is about) is what the first record said unless the source says `touch` (a wiki page edited again, a busy chat
- * hour still filling). A write older than the row's words (`content_at`: an event delivered late) changes nothing.
+ * hour still filling). Each field keeps its own clock (title_at, text_at, content_at for the rest): a write older than a
+ * field's clock (an event delivered late, a stale read) leaves that field as it is, whatever order writes arrive in.
  *
  * Live is the exception: a dropped connection starts a new Live session (a new stream id) but it is
  * the same broadcast. upsertLiveItem keeps one item for the same immutable creator and title
@@ -68,24 +69,37 @@ const contentAt = (v) => {
     return new Date(Number.isFinite(t) && t < nowMs ? t : nowMs).toISOString();
 };
 
+// One thing, one row, whichever producer writes it first (review of #1595): a Wiki page's Events topics and the Wiki search
+// read both write wiki/page/<page id>. A row an earlier release wrote as wiki/post/<page id> is folded into it on the next
+// write (migrations/0131_feed_wiki_one_row.sql folds the rows already there).
+const LEGACY_TYPES = { 'wiki:page': ['post'] };
+
+async function foldLegacy(db, key) {
+    for (const type of LEGACY_TYPES[`${key[0]}:${key[1]}`] || []) {
+        // The lock on the old row orders every writer of this page: the first moves or folds it, the next finds it gone.
+        const old = await db.prepare('SELECT id, text, text_at FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? FOR UPDATE')
+            .get(key[0], type, key[2]);
+        if (!old) continue;
+        const moved = await db.prepare(`UPDATE feed_items SET source_type = ?, updated_at = now() WHERE id = ?
+            AND NOT EXISTS (SELECT 1 FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?)`).run(key[1], old.id, ...key);
+        if (Number(moved.changes || 0)) continue;
+        // Both rows are there: the page's row keeps its words and takes the old row's where it has none.
+        if (old.text) {
+            await db.prepare(`UPDATE feed_items SET text = ?, text_at = ? WHERE source_service = ? AND source_type = ? AND source_id = ?
+                AND COALESCE(text, '') = ''`).run(old.text, old.text_at || null, ...key);
+        }
+        await db.prepare('DELETE FROM feed_items WHERE id = ?').run(old.id);
+    }
+}
+
 async function upsertItem(db, it) {
     it = { ...it, title: readableTitle(it) };
     const at = iso(it.occurred_at) || new Date().toISOString();
     const key = [it.source_service, it.source_type, String(it.source_id)];
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
-        let rowKey = key;
-        let had = await find.get(...key);
-        // The same thing under another type of the same source (a Wiki page: its Events topics write wiki/post/<page id>,
-        // the Wiki search read wiki/page/<page id>): one row, the one already there.
-        if (!had && Array.isArray(it.aliases)) {
-            for (const a of it.aliases) {
-                const k = [it.source_service, String(a && a.source_type || ''), String(it.source_id)];
-                if (!k[1] || k[1] === key[1]) continue;
-                const row = await find.get(...k);
-                if (row) { had = row; rowKey = k; break; }
-            }
-        }
+        await foldLegacy(db, key);
+        const had = await find.get(...key);
         // `keep` (plan W3-FEED-02): the fields an update left out. A stored title or text stays rather than becoming a
         // stand-in ("A deal") or nothing; a field the source sent empty is a real change; a new row takes the fallback.
         const keep = new Set(Array.isArray(it.keep) ? it.keep : []);
@@ -109,10 +123,58 @@ async function upsertItem(db, it) {
             priceAmount(it.price_amount), priceCurrency(it.price_currency), wasPrice(it.was_price),
             it.store_name ? String(it.store_name).slice(0, 60) : null,
         ];
-        // A write that is older than what the row already says (an event delivered late, the loser of two overlapping
-        // writes) changes nothing: not the words, not the card's time. The check is in the UPDATE itself, so of two writers
-        // the newer wins whichever commits last; kept fields are read from the row being written, never from an earlier read.
-        const FRESH = '(content_at IS NULL OR content_at <= ?)';
+        // Each field by its own clock (review of #1595): the title by title_at, the text by text_at, everything else by
+        // content_at (migrations/0130_feed_field_clocks.sql). A write older than a field's clock leaves that field as it is
+        // and still sets the fields it is newer for, so the order writes arrive in never decides the card: a newer update
+        // that left the text out does not shut out an older one that cleared it. A field a write left out (`keep`) moves
+        // neither the field nor its clock. The row is locked and read in the write itself, so of two overlapping writers
+        // each field ends with the newer one's, whichever commits last.
+        const update = async (k, { twin = false } = {}) => {
+            const row = await db.prepare(`SELECT title, text, origin, (content_at IS NULL OR content_at <= ?) AS fresh,
+                    (title_at IS NULL OR title_at <= ?) AS title_fresh, (text_at IS NULL OR text_at <= ?) AS text_fresh
+                FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? FOR UPDATE`).get(sourceAt, sourceAt, sourceAt, ...k);
+            if (!row) return { item: await find.get(...k), created: false };
+            const sets = [];
+            const args = [];
+            const set = (sql, ...a) => { sets.push(sql); args.push(...a); };
+            if (keepTitle) {
+                // Left out: a row with no title at all still takes the fallback, without claiming a time for it.
+                if (!String(row.title || '')) set('title = ?', values[1]);
+            } else if (row.title_fresh && !(twin && GENERIC_TITLE.test(values[1]) && row.title && !GENERIC_TITLE.test(row.title))) {
+                // On a same-address row a stand-in ("New post on the … blog") never replaces the post's own title.
+                set('title = ?, title_at = ?', values[1], sourceAt);
+            }
+            if (keepText) {
+                if (row.text == null) set('text = ?', values[2]);
+            } else if (row.text_fresh) {
+                set('text = ?, text_at = ?', values[2], sourceAt);
+            }
+            if (row.fresh) {
+                if (twin) set('picture_url = COALESCE(?, picture_url)', values[10]);
+                else {
+                    set(`kind = ?, url = ?, site = ?, site_name = ?,
+                        actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?), origin = ?, visibility = ?,
+                        picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = COALESCE(?, starts_at),
+                        price_amount = COALESCE(?, price_amount), price_currency = COALESCE(?, price_currency),
+                        was_price = COALESCE(?, was_price), store_name = COALESCE(?, store_name)`,
+                    values[0], ...values.slice(3, 8),
+                    row.origin && incomingOrigin === 'system' && row.origin !== 'system' ? row.origin : values[8],
+                    ...values.slice(9, 19), ...values.slice(20));
+                    if (it.touch === true) set('occurred_at = ?', at);
+                }
+                set('content_at = ?', sourceAt);
+            }
+            if (sets.length) {
+                await db.prepare(`UPDATE feed_items SET ${sets.join(', ')}, updated_at = now() WHERE source_service = ? AND source_type = ? AND source_id = ?`)
+                    .run(...args, ...k);
+            }
+            if (!row.fresh && !twin) {
+                // Older than the rest of the row: only a person the row does not name yet may be filled in.
+                await db.prepare(`UPDATE feed_items SET actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?)
+                    WHERE source_service = ? AND source_type = ? AND source_id = ?`).run(values[6], values[7], ...k);
+            }
+            return { item: await find.get(...k), created: false };
+        };
         // One row per page (12-11, the owner: "no need for this duplicate"): a blog post came twice, from its publish event
         // (keyed by the post's id) and from the public-content read (keyed by its address). A post, story or page whose
         // address is already a row of the same source and type updates that row, keeping the better title and words.
@@ -129,48 +191,20 @@ async function upsertItem(db, it) {
                         WHERE source_service = ? AND source_type = ? AND source_id = ?`).run(key[2], twin.source_service, twin.source_type, twin.source_id);
                     if (Number(moved.changes || 0)) id = key[2];
                 }
-                // The better title (a stand-in never replaces the post's own), and the words unless this write left them out:
-                // a description sent empty clears them here as on any row.
-                await db.prepare(`UPDATE feed_items SET
-                        title = CASE WHEN ? AND title <> '' THEN title WHEN ? AND title !~* ? THEN title ELSE ? END,
-                        text = CASE WHEN ? THEN text ELSE ? END,
-                        picture_url = COALESCE(?, picture_url), content_at = ?, updated_at = now()
-                    WHERE source_service = ? AND source_type = ? AND source_id = ? AND ${FRESH}`)
-                    .run(keepTitle, GENERIC_TITLE.test(values[1]), GENERIC_TITLE.source, values[1], keepText, values[2], values[10],
-                        sourceAt, twin.source_service, twin.source_type, id, sourceAt);
-                return { item: await find.get(twin.source_service, twin.source_type, id), created: false };
+                // The better title and the words unless this write left them out, each by its own clock; the picture when
+                // this write has one.
+                return await update([twin.source_service, twin.source_type, id], { twin: true });
             }
         }
-        const update = async (k, row) => {
-            const moving = it.touch === true;
-            const r = await db.prepare(`UPDATE feed_items SET kind = ?,
-                    title = CASE WHEN ? AND title <> '' THEN title ELSE ? END, text = CASE WHEN ? AND text IS NOT NULL THEN text ELSE ? END,
-                    url = ?, site = ?, site_name = ?,
-                    actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?), origin = ?, visibility = ?,
-                    picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = COALESCE(?, starts_at),
-                    price_amount = COALESCE(?, price_amount), price_currency = COALESCE(?, price_currency),
-                    was_price = COALESCE(?, was_price), store_name = COALESCE(?, store_name),
-                    occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, content_at = ?, updated_at = now()
-                WHERE source_service = ? AND source_type = ? AND source_id = ? AND ${FRESH}`)
-                .run(values[0], keepTitle, values[1], keepText, values[2], ...values.slice(3, 8),
-                    row && row.origin && incomingOrigin === 'system' && row.origin !== 'system' ? row.origin : values[8],
-                    ...values.slice(9, 19), ...values.slice(20), moving ? true : false, at, sourceAt, ...k, sourceAt);
-            if (!Number(r.changes || 0)) {
-                // Older than the row: only a person the row does not name yet may be filled in.
-                await db.prepare(`UPDATE feed_items SET actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?)
-                    WHERE source_service = ? AND source_type = ? AND source_id = ?`).run(values[6], values[7], ...k);
-            }
-            return { item: await find.get(...k), created: false };
-        };
-        if (had) return await update(rowKey, had);
+        if (had) return await update(key);
         // Two writers may both find no row: the second one's insert becomes an update of the first one's row.
         const ins = await db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name,
                 actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
-                price_amount, price_currency, was_price, store_name, content_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                price_amount, price_currency, was_price, store_name, content_at, title_at, text_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (source_service, source_type, source_id) DO NOTHING`)
-            .run(...key, ...values, sourceAt);
-        if (!Number(ins.changes || 0)) return await update(key, await find.get(...key));
+            .run(...key, ...values, sourceAt, keepTitle ? null : sourceAt, keepText ? null : sourceAt);
+        if (!Number(ins.changes || 0)) return await update(key);
         return { item: await find.get(...key), created: true };
     });
 }

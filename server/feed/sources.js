@@ -705,9 +705,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const since = now() - 30 * DAY;
         for (const p of (Array.isArray(out.results) ? out.results : [])) {
             if (!p) continue;
-            // The page's id is the one Wiki's events name it by (the envelope subject, pg_…): its card is one row whichever
-            // wrote it first (wiki/post from Events, wiki/page from here), and a page the search shows as no longer
-            // published, public or indexable leaves the feed under both.
+            // The page's id is the one Wiki's events name it by (the envelope subject, pg_…): its card is one row,
+            // wiki/page/<id>, whichever wrote it first, and a page the search shows as no longer published, public or
+            // indexable leaves the feed (with a wiki/post row an earlier release wrote).
             const id = clean(p.id, 100);
             if (p.state !== 'published' || p.visibility !== 'public' || p.noindex) {
                 if (/^[A-Za-z0-9_.:-]{1,100}$/.test(id)) {
@@ -723,7 +723,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             if (!url || !title) continue;
             // This read never sets a card's words (it leaves them to the page's own events): the card keeps what it has.
             const r = await upsert({ source_service: 'wiki', source_type: 'page', source_id: id, kind: 'wiki',
-                title, text: '', keep: ['text'], aliases: [{ source_type: 'post' }], url, site: 'wiki', site_name: 'Wiki',
+                title, text: '', keep: ['text'], url, site: 'wiki', site_name: 'Wiki',
                 actor_subject: null, origin: 'system', label: 'Wiki', occurred_at: at, touch: true });
             if (r.created) created++;
         }

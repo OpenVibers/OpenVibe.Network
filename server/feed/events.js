@@ -80,8 +80,8 @@ const textOf = (p, keys) => {
 // A Blog post or Wiki page that is no longer listed (contracts blog.post.*, wiki.page.*): deleted or unpublished (an internal
 // tombstone, often with no URL), or published/updated with an internal envelope (no longer public, or held by the gate).
 // It only takes a card out, by the id the producer names it with (the envelope's subject), so an internal event is read
-// for it as for Live's tombstones. A Wiki page's card may be the Events row (wiki/post) or the Wiki search read's
-// (wiki/page); a Blog post's may still be keyed by the address its RSS read gave it.
+// for it as for Live's tombstones. A Wiki page's card is wiki/page (a row an earlier release wrote as wiki/post goes too);
+// a Blog post's may still be keyed by the address its RSS read gave it.
 const PUBLICATION = /^(blog\.post|wiki\.page)\.(published|updated|unpublished|deleted)$/;
 function withdrawalOf(event) {
     const m = PUBLICATION.exec(String(event.event_type || ''));
@@ -135,7 +135,6 @@ function eventToItems(event) {
         // The words are as of the event's own time: a later write that is older never brings them back (store.upsertItem).
         content_at: at,
         ...(Array.isArray(over.keep) && over.keep.length ? { keep: over.keep } : {}),
-        ...(Array.isArray(over.aliases) ? { aliases: over.aliases } : {}),
     });
 
     if (type === 'live.stream.started') {
@@ -207,10 +206,10 @@ function eventToItems(event) {
         const id = service === 'news' ? idOf(event, p, 'news_id', 'page_id', 'post_id') : idOf(event, p, service === 'wiki' ? 'page_id' : 'post_id');
         // A Blog edit (blog.post.updated: a new revision, visibility or address) refreshes the card where it stands; a Wiki
         // or News update moves it (touch), as before.
-        return { items: [item({ service, type: service === 'news' ? 'story' : 'post', id, kind,
+        // A Wiki page is wiki/page/<page id>, the row the Wiki search read writes too: one card whichever comes first.
+        return { items: [item({ service, type: service === 'news' ? 'story' : service === 'wiki' ? 'page' : 'post', id, kind,
             title, text: textOf(p, ['description', 'excerpt', 'summary']), url, media: mediaOf(p), counts: countsOf(p),
             keep: keepOf(p, service === 'news' ? ['topic', 'title'] : ['title'], ['description', 'excerpt', 'summary']),
-            ...(service === 'wiki' ? { aliases: [{ source_type: 'page' }] } : {}),
             ...(type.endsWith('.updated') && service !== 'blog' ? { touch: true } : {}) })], remove: [] };
     }
     if (type === 'news.story.unpublished' || type === 'news.story.retracted') {

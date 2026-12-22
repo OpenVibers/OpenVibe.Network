@@ -7,11 +7,18 @@
 //      words, not the card's time; a collector's read is the source as it is now;
 //   3. a Blog post's and a Wiki page's edits and withdrawals reach the card by the id the producer names it with
 //      (internal tombstones with no URL, a Blog row its RSS read keyed by address, a Wiki row its search read wrote);
-//   4. pictures come from the Pics gallery read (mediahub.picture.uploaded is internal and carries no link or title).
+//   4. pictures come from the Pics gallery read (mediahub.picture.uploaded is internal and carries no link or title);
+//   5. both-orders-and-wiki-identity (review of #1595): each field by its own clock, so every order of the same writes
+//      ends on the same card (a newer update that left the text out before an older one that cleared it; a site's list
+//      cached from before a clear or a move); one Wiki page is one row, whoever writes it and whatever an earlier release
+//      left behind.
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
 const { eventToItems, apply } = require('../server/feed/events');
 const { createFeedSources } = require('../server/feed/sources');
+const { createSiteFeeds } = require('../server/feed/site-feeds');
+const fs = require('fs');
+const path = require('path');
 
 const A = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7W';
 const NOW = Date.now();
@@ -97,7 +104,8 @@ const respond = (body) => ({ ok: true, status: 200, async json() { return body; 
         { at: ago(25), subject: { type: 'page', id: 'pg_rye', revision: 1 } });
     routes = { '/api/v1/search': { results: [page('pg_rye', { title: 'Rye bread' })] } };
     await sources.wikiPages();
-    assert.deepStrictEqual((await rowsAt('wiki', 'https://openvibe.wiki/food/pg_rye')).map((x) => [x.source_type, x.title]), [['post', 'Rye bread']]);
+    assert.deepStrictEqual((await rowsAt('wiki', 'https://openvibe.wiki/food/pg_rye')).map((x) => [x.source_type, x.title]), [['page', 'Rye bread']],
+        'the same key as when the read came first');
 
     // ── 3. Edits and withdrawals by the producer's id ────────────────────────────────────────────────────────────────
     const blogEvent = (type, url, visibility = 'public') => send(type, { canonical_url: url, publication_state: type.endsWith('deleted') ? 'deleted' : type.endsWith('unpublished') ? 'unpublished' : 'published',
@@ -155,8 +163,83 @@ const respond = (body) => ({ ok: true, status: 200, async json() { return body; 
     await sources.publicPictures();
     assert.strictEqual((await pic()).title, 'Picture on OpenVibe.Pics', 'an emptied title is the picture untitled now');
 
+    // ── 5. both-orders-and-wiki-identity ─────────────────────────────────────────────────────────────────────────────
+    // The same five Deals events in six arrival orders: every order ends on the newest title (the retitle, 40 min ago),
+    // the newest words (the reword, 45), and the rest of the newest write (the retitle's counts and time). The clear (60)
+    // is older than the reword, so it loses in every order; before the reword it clears whatever came first.
+    const offer = (id, over) => ({ offer_id: id, url: `https://openvibe.deals/o/${id}`, ...over });
+    const writes = {
+        create: ['deals.offer.created', { title: 'Oak table', description: 'Solid oak, seats six' }, 100],
+        clear: ['deals.offer.updated', { title: 'Oak table', description: '' }, 60],
+        partial: ['deals.offer.updated', { counts: { likes: 7 } }, 50],
+        reword: ['deals.offer.updated', { title: 'Oak table', description: 'With two chairs' }, 45],
+        retitle: ['deals.offer.updated', { title: 'Oak table, sold', counts: { likes: 9 } }, 40],
+    };
+    const orders = [
+        ['create', 'clear', 'partial', 'reword', 'retitle'], ['retitle', 'reword', 'partial', 'clear', 'create'],
+        ['create', 'partial', 'clear', 'retitle', 'reword'], ['create', 'retitle', 'clear', 'partial', 'reword'],
+        ['partial', 'create', 'reword', 'clear', 'retitle'], ['create', 'reword', 'retitle', 'partial', 'clear'],
+    ];
+    const card = (id) => db.prepare("SELECT title, text, counts, occurred_at FROM feed_items WHERE source_service = 'deals' AND source_type = 'offer' AND source_id = ?").get(id);
+    for (const [n, order] of orders.entries()) {
+        const id = `off_order_${n}`;
+        for (const w of order) await send(writes[w][0], offer(id, writes[w][1]), { at: ago(writes[w][2]) });
+        const c = await card(id);
+        assert.deepStrictEqual([c.title, c.text, c.counts, new Date(c.occurred_at).toISOString()], ['Oak table, sold', 'With two chairs', { likes: 9 }, ago(40)],
+            `every field by its own clock, in the order ${order.join(', ')}`);
+    }
+    // The reviewer's case on its own: a newer update that left the words out arrives before an older one that cleared them.
+    await send('deals.offer.created', offer('off_clear', { title: 'Green chair', description: 'Velvet' }), { at: ago(100) });
+    await send('deals.offer.updated', offer('off_clear', { counts: { likes: 3 } }), { at: ago(50) });
+    await send('deals.offer.updated', offer('off_clear', { title: 'Green chair', description: '' }), { at: ago(60) });
+    r = await card('off_clear');
+    assert.deepStrictEqual([r.title, r.text, r.counts], ['Green chair', '', { likes: 3 }], 'the older clear still clears; the newer counts stay');
+
+    // A site's list is the site when the list was made (generated_at): a copy made before a clear and a move (Deals'
+    // event, 20 min ago) neither brings the words back nor moves the card back to its old address; a newer list does.
+    let list = null;
+    const siteFeeds = createSiteFeeds({ db, log: null, sites: [{ id: 'deals', name: 'Deals', url: 'https://openvibe.deals' }],
+        fetchImpl: async () => new Response(JSON.stringify(list), { status: 200, headers: { 'content-type': 'application/json' } }) });
+    const listed = (made, over = {}) => ({ site: 'deals', site_name: 'Deals', generated_at: ago(made), items: [{ id: 'off_lamp', type: 'offer', kind: 'deal',
+        title: 'Brass lamp', text: 'Warm light, brass base', url: 'https://openvibe.deals/o/off_lamp', at: ago(120), ...over }] });
+    list = listed(30);
+    await siteFeeds.run();
+    await send('deals.offer.updated', { offer_id: 'off_lamp', title: 'Brass lamp', description: '', url: 'https://openvibe.deals/o/off_lamp-moved' }, { at: ago(20) });
+    await siteFeeds.run();
+    r = await row('deals', 'offer', 'off_lamp');
+    assert.deepStrictEqual([r.title, r.text, r.url], ['Brass lamp', '', 'https://openvibe.deals/o/off_lamp-moved'], 'a stale list undoes neither the clear nor the move');
+    list = listed(10, { text: 'Now dimmable', url: 'https://openvibe.deals/o/off_lamp-moved' });
+    await siteFeeds.run();
+    r = await row('deals', 'offer', 'off_lamp');
+    assert.deepStrictEqual([r.text, r.url], ['Now dimmable', 'https://openvibe.deals/o/off_lamp-moved'], 'a list made after the event sets the words');
+
+    // One Wiki page, one row: an event and the search read at once, and the rows an earlier release left (wiki/post from
+    // Events, often beside the search read's wiki/page) fold into wiki/page on the next write and in the migration.
+    const wikiEvent = (id, title, at) => send('wiki.page.updated', { canonical_url: `https://openvibe.wiki/food/${id}`, publication_state: 'published',
+        indexability: { decision: 'index', reasons: [] }, space: 'food', slug: id, title, visibility: 'public' }, { at, subject: { type: 'page', id, revision: 3 } });
+    const wikiRows = (id) => db.prepare("SELECT source_type, title, text FROM feed_items WHERE source_service = 'wiki' AND source_id = ? ORDER BY source_type").all(id);
+    routes = { '/api/v1/search': { results: [page('pg_both', { title: 'Both at once' })] } };
+    await Promise.all([wikiEvent('pg_both', 'Both at once', ago(30)), sources.wikiPages()]);
+    assert.deepStrictEqual((await wikiRows('pg_both')).map((x) => x.source_type), ['page'], 'concurrent writers: one row');
+    const legacy = (type, id, title, text) => db.exec(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name, occurred_at)
+        VALUES ('wiki', '${type}', '${id}', 'wiki', '${title}', '${text}', 'https://openvibe.wiki/food/${id}', 'wiki', 'Wiki', now() - interval '2 hours')`);
+    await legacy('post', 'pg_old', 'Old', 'Old words');
+    await legacy('page', 'pg_old', 'Old', '');
+    await wikiEvent('pg_old', 'Old page', ago(5));
+    assert.deepStrictEqual(await wikiRows('pg_old'), [{ source_type: 'page', title: 'Old page', text: 'Old words' }], 'both old rows: folded into one, keeping the words');
+    await legacy('post', 'pg_lone', 'Lone', 'Lone words');
+    routes = { '/api/v1/search': { results: [page('pg_lone', { title: 'Lone page' })] } };
+    await sources.wikiPages();
+    assert.deepStrictEqual(await wikiRows('pg_lone'), [{ source_type: 'page', title: 'Lone page', text: 'Lone words' }], 'an old wiki/post row moves to wiki/page');
+    await legacy('post', 'pg_mig', 'Mig', 'Mig words');
+    await legacy('page', 'pg_mig', 'Mig', '');
+    await legacy('post', 'pg_mig2', 'Mig two', '');
+    await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0131_feed_wiki_one_row.sql'), 'utf8'));
+    assert.deepStrictEqual([...await wikiRows('pg_mig'), ...await wikiRows('pg_mig2')].map((x) => [x.source_type, x.title, x.text]),
+        [['page', 'Mig', 'Mig words'], ['page', 'Mig two', '']], 'the migration folds the rows already there');
+
     // An event that states everything says nothing to keep.
     assert.strictEqual(eventToItems(envelope('deals.offer.created', { offer_id: 'off_3', title: 'T', description: 'D', url: 'https://openvibe.deals/o/3' })).items[0].keep, undefined);
-    console.log('feed-partial-updates: kept, cleared and replaced as sent; late writes change nothing; Blog/Wiki withdrawals by producer id; real Pics');
+    console.log('feed-partial-updates: kept, cleared and replaced as sent; late writes change nothing; Blog/Wiki withdrawals by producer id; real Pics; every order ends the same; one Wiki row');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
