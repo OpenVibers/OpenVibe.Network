@@ -48,15 +48,16 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     assert.strictEqual(asked[asked.length - 1].inm, '"p2"');
     assert.strictEqual((await ids()).length, 59, 'a 304 changes nothing');
 
-    // Inside the page's time, silence still means gone: n04 (newer than the edge) leaves; at a type's own oldest time
-    // that is newer than the edge the list was whole, so g2 (tied with g1, not listed) leaves too.
+    // Inside the page's time, silence still means gone: n04 (newer than the edge) leaves. A type's own oldest time is an
+    // edge too (a site may cap a type before the page limit: Design's twelve releases), so g2, tied with g1 at the
+    // guides' oldest listed time and not listed, stays.
     page = { tag: '"p3"', items: [guides[0], ...news.filter((x) => x.id !== 'n04'), ...ties(1, 40)] };
     t += 5 * 60 * 1000;
     await feeds.run();
     const after = await ids();
     assert.ok(!after.includes('n04'), 'a row inside the page that is no longer listed leaves');
     assert.ok(['t41', 't50', 'old_1', 'n03', 'n05'].every((id) => after.includes(id)), 'the edge and history stay');
-    assert.deepStrictEqual(await ids('guide'), ['g1'], 'a tie above the page edge was listed whole: the missing one leaves');
+    assert.deepStrictEqual(await ids('guide'), ['g1', 'g2'], 'a tie at a type\'s own oldest time may be past its cap: it stays');
 
     console.log('feed-site-feeds-edge: rows past the page edge stay; rows inside it that are gone leave');
     process.exit(0);

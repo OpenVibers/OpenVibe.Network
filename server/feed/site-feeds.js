@@ -21,8 +21,9 @@
  *                 at their original timestamp even though they are not in the current page.
  *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
  *                 so the old generic per-type time-window removal is skipped and still-public history cannot be cut.
- *     page edge   without `withdrawn`, rows at exactly the page's oldest time are removed only if listed: a cut list
- *                 can stop between rows sharing that time, and silence past the cut is not a deletion.
+ *     page edge   without `withdrawn`, rows at exactly a type's oldest listed time are never removed by silence: the
+ *                 page limit or the site's own per-type cap can stop between rows sharing that time, and silence
+ *                 past a cut is not a deletion. Only rows strictly newer than a type's oldest listed row leave.
  */
 const store = require('./store');
 
@@ -177,14 +178,14 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
                     byType.set(it.type, e);
                 }
-                // The page edge (SRC-01): a list cut at its limit can stop in the middle of rows that share its oldest
-                // time (a bulk import, a date-only `at`), so a row at exactly that time it did not list may simply be
-                // past the cut. Silence there is not a deletion: at the page's oldest time only listed rows are known.
-                // A type whose oldest is newer than the page's edge was listed whole at that time, so it keeps it.
-                const edge = Math.min(...[...byType.values()].map((e) => e.oldest));
+                // The page edge (SRC-01): a list can be cut twice, at the limit Network asks for (the page) and by the
+                // site's own cap per type (Design: the 12 newest releases, then the rules). Either cut can stop in the
+                // middle of rows that share a type's oldest listed time (a bulk import, a date-only `at`), and neither
+                // is visible here, so a row at exactly that time the list did not name may simply be past a cut.
+                // Silence there is not a deletion: per type, only rows strictly newer than its oldest listed row leave.
+                // A confirmed withdrawal (the `withdrawn` array above) still removes a row at any time.
                 for (const [type, e] of byType) {
-                    const since = e.oldest === edge ? e.oldest : e.oldest - 1;
-                    removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(since).toISOString() });
+                    removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest).toISOString() });
                 }
             }
             return { created, removed };
