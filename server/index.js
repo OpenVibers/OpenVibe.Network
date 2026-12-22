@@ -194,13 +194,16 @@ const linkSendJson = express.json({ limit: '40mb' });
 const formBody = express.urlencoded({ extended: true });
 const isConnectionsRequest = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path);
 app.use((req, res, next) => {
+    // QUERY bodies belong to the search facade, which reads plain text or JSON itself as raw UTF-8. Leaving them
+    // to the generic parsers replaces a text/plain body with {} before the facade can read it.
+    if (req.method === 'QUERY') return next();
     // Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.
     // Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).
     if (isConnectionsRequest(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use((req, res, next) => (isConnectionsRequest(req) ? next() : formBody(req, res, next)));
+app.use((req, res, next) => (req.method === 'QUERY' || isConnectionsRequest(req) ? next() : formBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.
@@ -878,6 +881,9 @@ app.get('/.well-known/mcp.md', (_req, res) => res.type('text/markdown').set('Cac
 // /auth.md is its own document, not a page twin: registered before the agent layer, whose
 // Markdown middleware would otherwise intercept it and 404 (review round on #1556).
 require('./auth/oidc').mountAuthMd(app);
+// Search for agents (plan-agent-web item 04): Network's cross-site GET|QUERY /.well-known/search, answering
+// Markdown passages from OpenVibe.Search's fabric (network,web by default; site= narrows; public only anonymously).
+app.use(require('./search-facade').searchFacade({ config, log: console }));
 // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the public pages as Markdown twins. It
 // answers their HTML as well, with the discovery tags in the head, so it mounts before the routes for those pages.
 require('openvibe-shared/agent-layer').mount(app, {
