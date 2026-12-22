@@ -393,6 +393,41 @@ async function loadOperatorChecklist() {
     }
 }
 
+// Brand profiles, read back (plan new 373): every field as the public sees it now, never a change.
+const BRAND_STATE = { complete: 'Complete', partial: 'Not complete', missing: 'Not found', ok: 'OK' };
+async function loadBrandProfiles() {
+    const c = document.getElementById('brand-profiles-content');
+    if (!c) return;
+    let out;
+    try { out = await api('/api/admin/brand-profiles'); } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
+    c.replaceChildren();
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    if (!out.enabled) { c.appendChild(el('p', 'muted', 'No brand accounts are listed. The host setting NETWORK_BRAND_PROFILES lists them (handle=name).')); return; }
+    for (const p of out.profiles || []) {
+        const card = el('div', 'brand-card is-' + p.state);
+        const head = el('div', 'brand-head');
+        const link = el('a', null, '@' + p.handle); link.href = p.profile_url; link.target = '_blank'; link.rel = 'noopener';
+        head.append(link, el('span', 'brand-state', BRAND_STATE[p.state] || p.state), el('span', 'muted', 'Should show ' + p.expected_name));
+        card.appendChild(head);
+        if (p.say) card.appendChild(el('p', 'brand-say', p.say));
+        for (const f of p.fields || []) {
+            const row = el('div', 'brand-row is-' + f.state);
+            row.append(el('strong', null, f.field), el('span', 'brand-state', f.state === 'ok' ? 'OK' : f.state === 'partial' ? 'Not complete' : 'Missing'), el('span', 'brand-say', f.say));
+            if (f.field === 'picture' && Array.isArray(f.shown)) {
+                const pics = el('div', 'brand-pics');
+                for (const s of f.shown) {
+                    const img = document.createElement('img'); img.src = s.url; img.width = s.px; img.height = s.px; img.alt = s.slot + ' size, ' + s.px + ' px';
+                    const fig = el('figure'); fig.append(img, el('figcaption', 'muted', s.slot + ' · ' + s.px + ' px')); pics.appendChild(fig);
+                }
+                row.appendChild(pics);
+            } else if (typeof f.shown === 'string' || Array.isArray(f.shown)) row.appendChild(el('span', 'brand-shown', [].concat(f.shown).join(' · ')));
+            card.appendChild(row);
+        }
+        c.appendChild(card);
+    }
+    c.appendChild(el('p', 'muted', 'Read ' + new Date(out.checked_at).toLocaleString() + '.'));
+}
+
 async function loadThemeReview() {
     const c = document.getElementById('themes-review-content');
     let list = [];
