@@ -4,7 +4,7 @@
  * The feed store — pure SQL over feed_items (migrations/0080_feed.sql).
  *
  * One row per source item, keyed by (service, type, id). Re-recording the same source refreshes its
- * words, link and picture; provenance (when it happened, who it is about) is what the first record
+ * words, link and picture (but not a title or text the source left out: `keep`, below); provenance (when it happened, who it is about) is what the first record
  * said unless the source says `touch` (a wiki page edited again, a busy chat hour still filling).
  *
  * Live is the exception: a dropped connection starts a new Live session (a new stream id) but it is
@@ -66,6 +66,9 @@ async function upsertItem(db, it) {
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
         const had = await find.get(...key);
+        // `keep` (plan W3-FEED-02): the fields an update left out. A stored title or text stays rather than becoming a
+        // stand-in ("A deal") or nothing; a new row still takes the source's fallback.
+        const keep = new Set(Array.isArray(it.keep) ? it.keep : []);
         const incomingOrigin = it.origin || 'user';
         // A later read that only knows a system/default author never downgrades an existing user/ai attribution.
         const origin = had && incomingOrigin === 'system' && had.origin && had.origin !== 'system' ? had.origin : incomingOrigin;
@@ -90,7 +93,7 @@ async function upsertItem(db, it) {
             const twin = await db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND url = ? LIMIT 1`)
                 .get(it.source_service, it.source_type, String(it.url));
             if (twin) {
-                const title = GENERIC_TITLE.test(values[1]) && !GENERIC_TITLE.test(String(twin.title || '')) ? twin.title : values[1];
+                const title = keep.has('title') && twin.title ? twin.title : GENERIC_TITLE.test(values[1]) && !GENERIC_TITLE.test(String(twin.title || '')) ? twin.title : values[1];
                 const text = values[2] || twin.text || null;
                 await db.prepare(`UPDATE feed_items SET title = ?, text = ?, picture_url = COALESCE(?, picture_url), updated_at = now()
                     WHERE source_service = ? AND source_type = ? AND source_id = ?`)
@@ -100,6 +103,8 @@ async function upsertItem(db, it) {
         }
         if (had) {
             const moving = it.touch === true;
+            if (keep.has('title') && had.title) values[1] = had.title;
+            if (keep.has('text') && had.text != null) values[2] = had.text;
             await db.prepare(`UPDATE feed_items SET kind = ?, title = ?, text = ?, url = ?, site = ?, site_name = ?,
                     actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?), origin = ?, visibility = ?,
                     picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = COALESCE(?, starts_at),

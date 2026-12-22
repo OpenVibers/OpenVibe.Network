@@ -62,6 +62,14 @@ const countsOf = (payload, extra = {}) => {
     return out;
 };
 
+// What an update left out (plan W3-FEED-02, "preserve title/text on partial updates"): a payload with no title of its own
+// keeps the card's stored title instead of a stand-in ("A deal", "News: a new story"); one with no text field at all keeps
+// the stored text. A text field sent empty is a real change and clears it.
+const keepOf = (p, titleKeys, textKeys = []) => [
+    ...(titleKeys.some((k) => clean(p[k], 300)) ? [] : ['title']),
+    ...(textKeys.some((k) => Object.prototype.hasOwnProperty.call(p, k)) ? [] : ['text']),
+];
+
 const SITE = { live: 'Live', 'media-hub': 'Video', media: 'Media', games: 'Games', blog: 'Blog', wiki: 'Wiki', news: 'News', chat: 'Chat', deals: 'Deals', space: 'Space', rundown: 'Live', today: 'Today' };
 
 /** One public envelope → { items, remove } (never anything for an internal or subject event). */
@@ -95,6 +103,7 @@ function eventToItems(event) {
         media_ratio: over.media && over.media.ratio, media_length: over.media && over.media.length,
         counts: over.counts || {}, live_now: over.live_now === true, label: over.label || null,
         starts_at: over.starts_at || null, occurred_at: over.at || at, touch: over.touch === true,
+        ...(Array.isArray(over.keep) && over.keep.length ? { keep: over.keep } : {}),
     });
 
     if (type === 'live.stream.started') {
@@ -123,13 +132,13 @@ function eventToItems(event) {
         const url = urlOf(p);
         if (!url) return { items: [], remove: [] };
         return { items: [item({ service: 'media-hub', type: 'picture', id: idOf(event, p, 'picture_id'), kind: 'pic',
-            title: clean(p.title || p.caption, 160) || 'A picture', url, media: mediaOf(p), counts: countsOf(p) })], remove: [] };
+            title: clean(p.title || p.caption, 160) || 'A picture', url, media: mediaOf(p), counts: countsOf(p), keep: keepOf(p, ['title', 'caption']) })], remove: [] };
     }
     if (type === 'games.world.published') {
         const url = urlOf(p);
         if (!url) return { items: [], remove: [] };
         return { items: [item({ service: 'games', type: 'world', id: idOf(event, p, 'world_id'), kind: 'game',
-            title: clean(p.title, 160) || 'A new world', text: p.description, url, media: mediaOf(p) })], remove: [] };
+            title: clean(p.title, 160) || 'A new world', text: p.description, url, media: mediaOf(p), keep: keepOf(p, ['title'], ['description']) })], remove: [] };
     }
     if (type === 'network.module.updated') {
         // The game-progress module (games.progress.summary): a public level becomes one game card per level.
@@ -160,6 +169,7 @@ function eventToItems(event) {
                 : `News: ${clean(p.topic, 60) || clean(p.title, 120) || 'a new story'}`;
         return { items: [item({ service, type: service === 'news' ? 'story' : 'post', id: idOf(event, p, `${service}_id`, 'page_id', 'post_id'), kind,
             title, text: p.description || p.excerpt || p.summary, url, media: mediaOf(p), counts: countsOf(p),
+            keep: keepOf(p, service === 'news' ? ['topic', 'title'] : ['title'], ['description', 'excerpt', 'summary']),
             ...(type.endsWith('.updated') ? { touch: true } : {}) })], remove: [] };
     }
     if (type === 'wiki.page.deleted' || type === 'wiki.page.unpublished') {
@@ -183,6 +193,7 @@ function eventToItems(event) {
         if (!url) return { items: [], remove: [] };
         return { items: [item({ service: 'deals', type: 'offer', id: idOf(event, p, 'offer_id'), kind: 'deal',
             title: clean(p.title, 160) || 'A deal', text: p.description || p.excerpt, url, media: mediaOf(p), counts: countsOf(p),
+            keep: keepOf(p, ['title'], ['description', 'excerpt']),
             ...(type.endsWith('.updated') ? { touch: true } : {}) })], remove: [] };
     }
     if (type === 'deals.offer.expired') return { items: [], remove: [{ service: 'deals', type: 'offer', id: idOf(event, p, 'offer_id') }] };
@@ -195,7 +206,8 @@ function eventToItems(event) {
         const url = urlOf(p) || (site ? `https://${site}.${SPACE_SITES_DOMAIN}/` : null);
         if (!url) return { items: [], remove: [] };
         return { items: [item({ service: 'space', type: 'space', id: p.site_id || idOf(event, p, 'deploy_id'), kind: 'space',
-            title: clean(p.name || p.title, 160) || (site ? `${site}.${SPACE_SITES_DOMAIN}` : 'A new site'), text: p.description, url })], remove: [] };
+            title: clean(p.name || p.title, 160) || (site ? `${site}.${SPACE_SITES_DOMAIN}` : 'A new site'), text: p.description, url,
+            keep: keepOf(p, ['name', 'title'], ['description']) })], remove: [] };
     }
     return { items: [], remove: [] };
 }
