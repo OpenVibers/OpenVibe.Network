@@ -293,8 +293,8 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
             verifyResume: async ({ lastBroadcast }) => streamLive.verifyPublicContinuity({
                 liveUrl, fetchImpl: liveFetch, username: v.username, streamId: v.streamId, lastBroadcastId: lastBroadcast,
             }),
-            verifyStream: async () => streamLive.verifyPublicStream({
-                liveUrl, fetchImpl: liveFetch, username: v.username, streamId: v.streamId,
+            verifyStream: async ({ streamId = v.streamId } = {}) => streamLive.verifyPublicStream({
+                liveUrl, fetchImpl: liveFetch, username: v.username, streamId,
             }),
         });
         if (claim.skipped) {
@@ -316,10 +316,10 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
                     // naming the verified resumed stream, and never revive it live.
                     for (const r of rows) {
                         const f = streamLive.endedNotice(r, {
-                            name: claim.ended.name || name, streamId: v.streamId,
-                            endedAt: claim.ended.ended_at, durationSeconds: claim.ended.duration_seconds,
+                            name: claim.ended.name || name, title: claim.ended.title || claim.verified.title || null,
+                            streamId: v.streamId, endedAt: claim.ended.ended_at, durationSeconds: claim.ended.duration_seconds,
                         });
-                        await endNotice.run(f.title, f.url, f.icon, f.rich_content, r.id);
+                        await endNotice.run(f.title, f.message || null, f.url, f.icon, f.rich_content, r.id);
                         refreshed++;
                     }
                 } else {
@@ -367,8 +367,8 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     // A stream's go-live notices once it ended (the owner's register #331): the streamer's STREAM_LIVE rows of the last
     // three days that name this stream. A few hundred rows at most (one per follower), each rewritten from its own
     // rich_content.
-    const liveNoticesOf = db.prepare(`SELECT id, rich_content FROM notifications WHERE type = 'STREAM_LIVE' AND sender_id = ? AND created_at > ?`);
-    const endNotice = db.prepare('UPDATE notifications SET title = ?, url = ?, icon = ?, rich_content = ? WHERE id = ?');
+    const liveNoticesOf = db.prepare(`SELECT id, message, rich_content FROM notifications WHERE type = 'STREAM_LIVE' AND sender_id = ? AND created_at > ?`);
+    const endNotice = db.prepare('UPDATE notifications SET title = ?, message = ?, url = ?, icon = ?, rich_content = ? WHERE id = ?');
     const resumeNotice = db.prepare('UPDATE notifications SET title = ?, message = ?, url = ?, icon = ?, rich_content = ? WHERE id = ?');
 
     /** live.stream.ended inside the inbox transaction: "X was live", opening Live's /replay/<id>. → how many changed, or why none. */
@@ -390,10 +390,11 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         const started = Date.parse(p.started_at || ''); const ended = Date.parse(p.ended_at || event.occurred_at || '');
         const seconds = Number(p.duration_seconds) > 0 ? Number(p.duration_seconds) : (Number.isFinite(started) && Number.isFinite(ended) && ended > started ? (ended - started) / 1000 : 0);
         const endedAt = Number.isFinite(ended) ? new Date(ended).toISOString() : null;
-        await streamLive.noteStreamEnded(db, { streamId, streamerKey: streamer.id, name, endedAt, durationSeconds: seconds });
+        const title = clean(p.title, 200) || null;
+        await streamLive.noteStreamEnded(db, { streamId, streamerKey: streamer.id, name, title, endedAt, durationSeconds: seconds });
         for (const r of rows) {
-            const f = streamLive.endedNotice(r, { name, streamId, endedAt, durationSeconds: seconds });
-            await endNotice.run(f.title, f.url, f.icon, f.rich_content, r.id);
+            const f = streamLive.endedNotice(r, { name, title, streamId, endedAt, durationSeconds: seconds });
+            await endNotice.run(f.title, f.message || null, f.url, f.icon, f.rich_content, r.id);
         }
         return rows.length;
     }

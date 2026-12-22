@@ -54,23 +54,24 @@ async function lockStreamer(db, streamerKey) {
 async function endedStream(db, streamId) {
     if (streamId == null) return null;
     try {
-        return (await db.prepare('SELECT stream_id, name, ended_at, duration_seconds FROM stream_live_ends WHERE stream_id = ?').get(String(streamId))) || null;
+        return (await db.prepare('SELECT stream_id, name, title, ended_at, duration_seconds FROM stream_live_ends WHERE stream_id = ?').get(String(streamId))) || null;
     } catch { return null; }
 }
 
 /** Remember a stream's end even when no notice exists yet, so out-of-order Starts cannot revive it or replace a replay. */
-async function noteStreamEnded(db, { streamId, streamerKey, name, endedAt, durationSeconds }) {
+async function noteStreamEnded(db, { streamId, streamerKey, name, title = null, endedAt, durationSeconds }) {
     if (streamId == null) return false;
     const id = String(streamId);
     const key = String(streamerKey == null ? '' : streamerKey).toLowerCase();
     const dur = Number.isFinite(Number(durationSeconds)) && Number(durationSeconds) > 0 ? Math.round(Number(durationSeconds)) : null;
-    await db.prepare(`INSERT INTO stream_live_ends (stream_id, streamer_key, name, ended_at, duration_seconds)
-        VALUES (?, ?, ?, ?, ?)
+    await db.prepare(`INSERT INTO stream_live_ends (stream_id, streamer_key, name, title, ended_at, duration_seconds)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(stream_id) DO UPDATE SET
             name = COALESCE(excluded.name, stream_live_ends.name),
+            title = COALESCE(excluded.title, stream_live_ends.title),
             ended_at = COALESCE(excluded.ended_at, stream_live_ends.ended_at),
             duration_seconds = COALESCE(excluded.duration_seconds, stream_live_ends.duration_seconds)`)
-        .run(id, key, name || null, endedAt || null, dur);
+        .run(id, key, name || null, cleanPublicTitle(title) || null, endedAt || null, dur);
     // Out-of-order Ends are only useful until the corresponding Start's delivery window closes; keep a week of
     // proofs (matching the announcement retention) and drop older rows so the table stays bounded.
     await db.prepare("DELETE FROM stream_live_ends WHERE created_at < datetime('now','-7 days')").run();
@@ -174,6 +175,7 @@ async function claimAnnouncement(db, { streamerKey, streamId, force = false, now
     const last = await db.prepare('SELECT id, sent_at, stream_id, broadcast_id FROM stream_live_announcements WHERE streamer_key = ? ORDER BY sent_at DESC, id DESC LIMIT 1').get(key);
     const lastStream = last && last.stream_id != null ? String(last.stream_id) : null;
     const lastBroadcast = last ? String(last.broadcast_id || last.stream_id || '') : null;
+    const lastUnconfirmed = Boolean(last && (!last.broadcast_id || String(last.broadcast_id) === String(last.stream_id)));
     const newStream = streamId != null ? String(streamId) : null;
     const lastMs = last ? new Date(String(last.sent_at).replace(' ', 'T') + 'Z').getTime() : 0;
     const sinceMin = last ? (now - lastMs) / 60000 : Infinity;
@@ -182,20 +184,59 @@ async function claimAnnouncement(db, { streamerKey, streamId, force = false, now
     }
     if (last && newStream && newStream !== lastStream && typeof verifyResume === 'function' && sinceMin < cooldownMin) {
         let verified = null;
+        let resumeBroadcast = lastBroadcast;
         try {
-            verified = await verifyResume({ last, lastStream, lastBroadcast, newStream, sinceMin, cooldownMin });
+            verified = await verifyResume({ last, lastStream, lastBroadcast: resumeBroadcast, newStream, sinceMin, cooldownMin });
         } catch { verified = null; }
+        // A first announcement that had no public proof stored its own row id. When a later public proof
+        // confirms the durable root, recover that root and verify the continuation against it instead of
+        // treating the same broadcast as an unrelated new show.
+        if (!verified && lastUnconfirmed && typeof verifyStream === 'function') {
+            let priorRoot = null;
+            try {
+                const prior = await verifyStream({ newStream: lastStream, streamId: lastStream });
+                const root = Number(prior && prior.broadcast_id);
+                if (Number.isSafeInteger(root) && root > 0) priorRoot = String(root);
+            } catch { priorRoot = null; }
+            if (!priorRoot) {
+                try {
+                    const current = await verifyStream({ newStream, streamId: newStream });
+                    const root = Number(current && current.broadcast_id);
+                    // A middle/continuation part's root is earlier than its own stream id and no newer than the
+                    // last announcement; a brand-new show's root is its own id.
+                    if (Number.isSafeInteger(root) && root > 0 && String(root) !== newStream
+                        && Number.isFinite(Number(lastStream)) && root <= Number(lastStream)) {
+                        priorRoot = String(root);
+                        verified = current;
+                    }
+                } catch { /* no proof */ }
+            }
+            if (priorRoot) {
+                resumeBroadcast = priorRoot;
+                if (resumeBroadcast !== lastBroadcast) {
+                    try { await db.prepare('UPDATE stream_live_announcements SET broadcast_id = ? WHERE id = ?').run(resumeBroadcast, last.id); } catch { /* best effort */ }
+                }
+                if (!verified) {
+                    try {
+                        verified = await verifyResume({ last, lastStream, lastBroadcast: resumeBroadcast, newStream, sinceMin, cooldownMin });
+                    } catch { verified = null; }
+                }
+            }
+        }
         if (verified) {
             const storedEnd = await endedStream(db, newStream);
             const verifiedEnd = verified.is_live === false && !storedEnd
-                ? { stream_id: newStream, name: verified.name || null, ended_at: verified.ended_at || null, duration_seconds: verified.duration_seconds || null }
+                ? { stream_id: newStream, name: verified.name || null, title: verified.title || null, ended_at: verified.ended_at || null, duration_seconds: verified.duration_seconds || null }
                 : null;
-            return { skipped: true, reason: 'resume', last_id: last.id, last_stream_id: lastStream, last_broadcast_id: lastBroadcast,
-                stream_id: newStream, verified, ended: storedEnd || verifiedEnd };
+            const ended = storedEnd || verifiedEnd;
+            if (ended && !ended.title && verified.title) ended.title = verified.title;
+            return { skipped: true, reason: 'resume', last_id: last.id, last_stream_id: lastStream, last_broadcast_id: resumeBroadcast,
+                stream_id: newStream, verified, ended };
         }
     }
-    if (newStream && await endedStream(db, newStream)) {
-        return { skipped: true, reason: 'ended', stream_id: newStream };
+    if (newStream) {
+        const storedEnd = await endedStream(db, newStream);
+        if (storedEnd) return { skipped: true, reason: 'ended', stream_id: newStream, ended: storedEnd };
     }
     const today = (await db.prepare("SELECT COUNT(*) AS c FROM stream_live_announcements WHERE streamer_key = ? AND sent_at > datetime('now','-1 day')").get(key))?.c || 0;
     if (today >= dailyCap) return { skipped: true, reason: 'daily-cap', announced_today: today, cap: dailyCap };
@@ -205,13 +246,28 @@ async function claimAnnouncement(db, { streamerKey, streamId, force = false, now
     }
     // Remember the durable broadcast root, not the row id: Network may first hear of a middle part. Live's public
     // stream proof supplies the root when available; an unproved first announcement falls back to its own id.
-    let durableBroadcast = newStream;
+    // A stream whose public proof is already terminal (an End that reached Network first) is never alerted live.
+    let proof = null;
     if (newStream && typeof verifyStream === 'function') {
-        try {
-            const proof = await verifyStream({ newStream });
-            const root = Number(proof && proof.broadcast_id);
-            if (Number.isSafeInteger(root) && root > 0) durableBroadcast = String(root);
-        } catch { /* unavailable proof keeps the row id */ }
+        try { proof = await verifyStream({ newStream, streamId: newStream }); } catch { proof = null; }
+    }
+    if (proof && proof.is_live === false) {
+        const ended = { stream_id: newStream, name: proof.name || null, title: proof.title || null,
+            ended_at: proof.ended_at || null, duration_seconds: proof.duration_seconds || null };
+        await noteStreamEnded(db, { streamId: newStream, streamerKey: key, name: ended.name, title: ended.title,
+            endedAt: ended.ended_at, durationSeconds: ended.duration_seconds });
+        const root = Number(proof.broadcast_id);
+        if (last && newStream !== lastStream && Number.isSafeInteger(root) && root > 0
+            && (String(root) === String(lastBroadcast) || lastUnconfirmed && root <= Number(lastStream))) {
+            return { skipped: true, reason: 'resume', last_id: last.id, last_stream_id: lastStream, last_broadcast_id: String(root),
+                stream_id: newStream, verified: proof, ended };
+        }
+        return { skipped: true, reason: 'ended', stream_id: newStream, verified: proof, ended };
+    }
+    let durableBroadcast = newStream;
+    if (proof) {
+        const root = Number(proof.broadcast_id);
+        if (Number.isSafeInteger(root) && root > 0) durableBroadcast = String(root);
     }
     await db.prepare('INSERT INTO stream_live_announcements (streamer_key, stream_id, broadcast_id) VALUES (?, ?, ?)').run(key, newStream, durableBroadcast);
     await db.prepare("DELETE FROM stream_live_announcements WHERE sent_at < datetime('now','-7 days')").run();
@@ -269,20 +325,24 @@ function durationText(seconds) {
  * the VOD once the streamer goes offline"): "X was live", opening the replay, the stream's length as a chip. The row's
  * other fields (read, dismissed, its message) stay as they were. → the fields to write, from the row's rich_content.
  */
-function endedNotice(row, { name, streamId, endedAt, durationSeconds }) {
+function endedNotice(row, { name, title = null, streamId, endedAt, durationSeconds }) {
     let rich = {};
     try { rich = row && row.rich_content ? JSON.parse(row.rich_content) : {}; } catch { rich = {}; }
     if (!rich || typeof rich !== 'object' || Array.isArray(rich)) rich = {};
     const context = rich.context && typeof rich.context === 'object' ? rich.context : {};
     const length = durationSeconds > 0 ? durationText(durationSeconds) : null;
+    const currentTitle = cleanPublicTitle(title) || (typeof row?.message === 'string' && row.message.trim() ? row.message : null)
+        || (typeof context.title === 'string' && context.title.trim() ? context.title : null);
     return {
         title: `${name} was live`,
+        message: currentTitle || row?.message || null,
         url: replayUrl(streamId),
         icon: '\u25B6\uFE0F',
         rich_content: JSON.stringify({
             ...rich,
             ...(length ? { chips: [length] } : {}),
-            context: { ...context, stream_id: streamId, ended_at: endedAt || null, duration_seconds: durationSeconds > 0 ? Math.round(durationSeconds) : null, replay: true },
+            context: { ...context, ...(currentTitle ? { title: currentTitle } : {}), stream_id: streamId, ended_at: endedAt || null,
+                duration_seconds: durationSeconds > 0 ? Math.round(durationSeconds) : null, replay: true },
         }),
     };
 }

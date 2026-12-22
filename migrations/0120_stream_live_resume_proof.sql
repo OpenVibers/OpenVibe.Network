@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS stream_live_ends (
     stream_id TEXT COLLATE "C" PRIMARY KEY,
     streamer_key TEXT COLLATE "C" NOT NULL,
     name TEXT,
+    title TEXT COLLATE "C",
     ended_at TEXT COLLATE "C",
     duration_seconds INTEGER,
     created_at TEXT COLLATE "C" DEFAULT ov_now()
