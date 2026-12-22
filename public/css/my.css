@@ -77,6 +77,10 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 .approval-resources li{font-size: 12px;padding:2px 8px;border-radius:6px;background:var(--bg-input);color:var(--text-secondary);overflow-wrap:anywhere}
 .approval .btn-row{display:flex;gap:8px;flex-wrap:wrap}
 .approvals-empty{color:var(--text-secondary);font-size:13px}
+.approval.is-review{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);outline:none}
+.approval-command{display:block;width:fit-content;max-width:100%;max-height:40vh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;margin:0 0 6px;padding:7px 10px;border-radius:8px;background:var(--bg-input);border:1px solid var(--border);color:var(--text);font-size:12px}
+.approval-reason{font-size:13px;color:var(--text-secondary);margin-bottom:6px;overflow-wrap:anywhere}
+@media (pointer:coarse){.approval .btn-row .btn{min-height:44px}}
 
 /* Section */
 .section{display:none;animation:sec-in var(--ov-dur-2, .2s) var(--ov-ease-out, ease)}
@@ -109,6 +113,11 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 .form-field .ovk-set-row input{width:auto;min-height:0}
 .form-field .ovk-set-row .ovk-set-text{order:1}
 .form-field .ovk-set-row .ovk-switch{order:2}
+/* The Levels switch before the server confirmed its side (first read, a failed read, a save of unknown outcome): no
+   side at all, so it never claims on or off. The thumb rests in the middle over a dashed track; profile.js sets it. */
+.form-field .ovk-switch[data-state="unknown"]{background:transparent;box-shadow:inset 0 0 0 1.5px color-mix(in srgb,CanvasText 35%,transparent);outline:1.5px dashed color-mix(in srgb,CanvasText 35%,transparent);outline-offset:-1.5px;cursor:default;animation:none}
+.form-field .ovk-switch[data-state="unknown"]::after{transform:translateX(10px);opacity:.55}
+#levels-setting-status .load-again{min-height:44px;margin-left:8px}
 .form-field textarea{resize:vertical;min-height:60px}
 .form-field .hint{font-size:12px;color:var(--text-muted);margin-top:3px}
 .theme-submit{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:12px;align-items:start;margin-top:16px}
@@ -183,6 +192,7 @@ a.linked-item:hover{background:var(--bg-hover,var(--bg-card));transform:translat
 .hist-chips button.active,.hist-chips button:hover{border-color:var(--accent);color:var(--accent-light);background:rgba(var(--accent-rgb,139,92,246),.08)}
 .hist-search{flex:1;min-width:160px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text);font-size:13px}
 .hist-pause{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer}
+.hist-agents-note{margin:0 0 12px;font-size:12px;color:var(--text-muted);overflow-wrap:anywhere}
 .btn-small{padding:6px 10px;font-size:12px}
 .hist-day{font-size: 12px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--text-muted);margin:14px 0 6px}
 .hist-item{display:flex;align-items:center;gap:12px;padding:9px 10px;border-radius:8px;text-decoration:none;color:inherit;transition:background var(--ov-dur-1, .12s);animation:sec-in var(--ov-dur-2, .25s) var(--ov-ease-out, ease) both}
@@ -973,3 +983,8 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 #username-held{font-size:13px;color:var(--text-secondary)}
 #username-held summary{cursor:pointer;line-height:1.5;padding:12px 0;color:var(--text)}
 #username-held ul{padding-left:18px;line-height:1.6}
+
+/* A Security card whose read failed (my/core.js showLoadFailed): the reason, then Try again on its own line when it
+   wraps. Theme tokens only; a 44 px target everywhere, since the Security section is mostly opened on phones. */
+.load-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.load-failed .load-again { min-height: 44px; }

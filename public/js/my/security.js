@@ -270,11 +270,28 @@ async function loadLinked() {
 
 // ── History across the network ──
 let _histOffset = 0, _histService = '', _histTimer = null, _histLoaded = false;
+// The settings in view follow the newest answer only (review of #1621): a read started before a newer read, or before a
+// settings change still out, never puts older settings back, and a read that fails says the settings are unknown instead
+// of leaving the last ones in view. _histReadSeq numbers the reads, _histSettingsGen the settings changes sent,
+// _histPutsOut the changes not answered yet.
+let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null;
+const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature]];
+function histShowToggles(data) {
+    for (const [id, on] of HIST_TOGGLES) { const cb = document.getElementById(id); cb.checked = on(data); cb.indeterminate = false; }
+}
+function histSettingsUnknown() {
+    for (const [id] of HIST_TOGGLES) document.getElementById(id).indeterminate = true;
+    const note = document.getElementById('hist-agents-note');
+    note.textContent = 'Could not check your history settings, so whether your agents may read your history is unknown. Reload the page to check.';
+    note.dataset.state = 'unknown';
+    note.hidden = false;
+}
 function histDebounce() { clearTimeout(_histTimer); _histTimer = setTimeout(() => loadHistory(false), 250); }
 function histFilter(svc, btn) { _histService = svc; document.querySelectorAll('#hist-chips button').forEach(b => b.classList.toggle('active', b === btn)); loadHistory(false); }
 async function loadHistory(more) {
     if (isAnonSession()) { document.getElementById('hist-list').innerHTML = '<div class="hist-empty">History is only kept for signed-in accounts.</div>'; return; }
     if (!more) _histOffset = 0;
+    const seq = ++_histReadSeq, gen = _histPutsOut ? -1 : _histSettingsGen;
     const listEl = document.getElementById('hist-list');
     if (!more) listEl.innerHTML = '<div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div>';
     try {
@@ -282,10 +299,9 @@ async function loadHistory(more) {
         if (_histService) q.set('service', _histService);
         const term = document.getElementById('hist-q').value.trim(); if (term) q.set('q', term);
         const data = await apiFetch('/api/history?' + q);
-        document.getElementById('hist-pause').checked = !data.paused;
-        document.getElementById('hist-agents').checked = !!data.agents_allowed;
-        document.getElementById('hist-private').checked = !!data.keep_private;
-        document.getElementById('hist-mature').checked = !!data.keep_mature;
+        if (seq !== _histReadSeq) return; // a newer read owns the list and the settings
+        // A settings change out when this read started or sent since: its answer, and the read after it, are newer.
+        if (gen === _histSettingsGen) { histShowToggles(data); _histLastRead = data.agents_last_read || null; histAgentsNote(data); }
         if (!_histLoaded || !more) {
             const chips = document.getElementById('hist-chips');
             chips.innerHTML = `<button class="${_histService ? '' : 'active'}" onclick="histFilter('', this)">All</button>` + (data.services || []).map(s => `<button class="${_histService === s.service ? 'active' : ''}" onclick="histFilter('${esc(s.service)}', this)">${esc(s.label || s.service)} <span style="opacity:.6">${s.count}</span></button>`).join('');
@@ -309,19 +325,49 @@ async function loadHistory(more) {
         if (more) listEl.insertAdjacentHTML('beforeend', html); else listEl.innerHTML = html;
         _histOffset += items.length;
         document.getElementById('hist-more-row').style.display = _histOffset < (data.total || 0) ? '' : 'none';
-    } catch (err) { listEl.innerHTML = `<div class="hist-empty">Could not load history: ${esc(err.message)}</div>`; }
+    } catch (err) {
+        if (seq !== _histReadSeq) return;
+        listEl.innerHTML = `<div class="hist-empty">Could not load history: ${esc(err.message)}</div>`;
+        if (gen === _histSettingsGen) histSettingsUnknown();
+    }
 }
-async function toggleHistoryPause(cb) {
-    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ keep_history: cb.checked }) }); toast(cb.checked ? 'History recording resumed.' : 'History paused — nothing new is recorded.'); }
-    catch (e) { cb.checked = !cb.checked; toast(e.message, 'error'); }
+// One settings change: its answer (the stored settings) is shown only when no other change was sent after it or is still
+// out, then the list is read again; a refused change is undone on screen and read again too, so what shows is stored.
+async function histPutSettings(cb, body, done) {
+    const gen = ++_histSettingsGen;
+    _histPutsOut++;
+    try {
+        const settings = await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify(body) });
+        _histPutsOut--;
+        if (gen === _histSettingsGen && !_histPutsOut) { histShowToggles(settings); histAgentsNote({ ...settings, agents_last_read: _histLastRead }); }
+        if (done) done();
+    } catch (e) { _histPutsOut--; if (gen === _histSettingsGen) cb.checked = !cb.checked; toast(e.message, 'error'); }
+    loadHistory(false);
 }
-async function toggleHistoryAgents(cb) {
-    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ agents_allowed: cb.checked }) }); }
-    catch (e) { cb.checked = !cb.checked; toast(e.message, 'error'); }
+function toggleHistoryPause(cb) {
+    return histPutSettings(cb, { keep_history: cb.checked }, () => toast(cb.checked ? 'History recording resumed.' : 'History paused — nothing new is recorded.'));
 }
-async function toggleHistoryPrivacy(cb, key) {
-    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ [key]: cb.checked }) }); }
-    catch (e) { cb.checked = !cb.checked; toast(e.message, 'error'); }
+// What agents did with the history (plan 372): paused means they read nothing; the last read stays in view to review.
+function histAgentsNote(data) {
+    const note = document.getElementById('hist-agents-note');
+    const last = data.agents_last_read;
+    let text = '';
+    if (data.agents_allowed && data.paused) text = 'History is paused, so your agents can\'t read it.';
+    else if (data.agents_allowed && !last) text = 'No agent has read your history yet.';
+    if (last) {
+        const when = new Date(last.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const read = `An agent last read ${last.items} ${last.items === 1 ? 'item' : 'items'} on ${when} (${last.reads} ${last.reads === 1 ? 'read' : 'reads'} in all).`;
+        text = text ? `${text} ${read}` : (data.agents_allowed ? read : `Agents are off. ${read}`);
+    }
+    note.textContent = text;
+    delete note.dataset.state;
+    note.hidden = !text;
+}
+function toggleHistoryAgents(cb) {
+    return histPutSettings(cb, { agents_allowed: cb.checked });
+}
+function toggleHistoryPrivacy(cb, key) {
+    return histPutSettings(cb, { [key]: cb.checked });
 }
 async function historySummary() {
     const box = document.getElementById('hist-summary');
@@ -365,7 +411,7 @@ async function loadSessions() {
                 </div>
             `).join('');
         }
-    } catch (err) { document.getElementById('sessions-list').innerHTML = '<p style="color:var(--text-muted)">Unable to load sessions.</p>'; }
+    } catch (err) { showLoadFailed(document.getElementById('sessions-list'), 'your sessions', err, loadSessions); }
 }
 
 // Blocked people (platform blocks: /api/v1/me/blocks), built from DOM nodes.
@@ -397,7 +443,7 @@ async function loadBlocks() {
             row.append(main, btn);
             box.appendChild(row);
         }
-    } catch { box.textContent = 'Could not load the people you blocked. Try again later.'; }
+    } catch (err) { showLoadFailed(box, 'the people you blocked', err, loadBlocks); }
 }
 async function blockPerson(e) {
     e.preventDefault();
@@ -486,8 +532,8 @@ async function loadApps() {
             row.append(icon, main, btn);
             list.appendChild(row);
         }
-    } catch {
-        list.textContent = 'Unable to load signed-in apps.';
+    } catch (err) {
+        showLoadFailed(list, 'your signed-in apps', err, loadApps);
     }
 }
 

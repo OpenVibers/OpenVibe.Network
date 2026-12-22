@@ -39,7 +39,7 @@ const { getDb } = require('../server/db/database');
     const alerts = require('../server/notifications/topic-alerts');
     const events = require('../server/feed/events');
     const { createSiteFeeds } = require('../server/feed/site-feeds');
-    // No ensureSchema call: the tables are migrations/0118-0120, applied by getDb (request-time
+    // No ensureSchema call: the tables are migrations/0129-0131, applied by getDb (request-time
     // DDL fails for the non-owner app role).
 
     const NOW = Date.now();

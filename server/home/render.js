@@ -645,7 +645,7 @@ function render({ releaseId = '' } = {}) {
     const ld = seo.jsonLdTag(seo.jsonLd.website({
         name: 'OpenVibe.Network',
         url: 'https://openvibe.network/',
-        description: `The front door to OpenVibe: AI, agents, bots, code, community, compare, games, live, video, services, exchange and more, ${SITE_COUNT} open sites with one free account.`,
+        description: 'One free account for 50+ open apps: free live streaming without OBS, free chat rooms, video hosting and tools. Open source and free to use.',
         searchUrl: 'https://search.openvibe.network/?q={q}',
     })) + seo.jsonLdTag(seo.jsonLd.itemList(sitesHeading(), OPEN.map((site) => ({ name: siteName(site), url: `https://${site.host}/`, description: site.what })))) + seo.jsonLdTag(seo.jsonLd.faq(faqPairs()));
     const card = social.url('network', 'https://openvibe.network/shared') || 'https://openvibe.network/assets/logo-512.png';
@@ -755,6 +755,7 @@ const LLMS_PAGE_TEXT = {
     '/updates': () => "Every change deployed to the OpenVibe network, newest first: each site's commits as they ship, and the Patch notes posts that gather them.",
     '/stats': () => "Open stats: page views, people, streams, OpenCoins and how fast each service answers, for every OpenVibe site, public and reusable as JSON (https://openvibe.network/api/v1/stats) or CSV. Counts only, never about a person.",
     '/sites': () => require('../sites/page').llmsText(),
+    '/glossary': () => 'The OpenVibe glossary: every site, feature, page, tool and wiki concept the network links to, each with its one-line purpose and its OpenVibe page.',
     '/agents': () => 'OpenVibe for AI agents: every open site grouped, what each is for and whether it answered, its MCP server where it has one, the network\'s MCP tools, and five tested recipes with the exact calls (live streams and chat summaries, Tools search and run, wiki Markdown twins, a labelled Community post, following a streamer).',
     '/how-it-works': () => 'What OpenVibe is, what a page does on your device, where it runs, and what can be shared, only if you choose to.',
     '/bot': () => 'OpenVibeBot, OpenVibe\'s crawler: its user agent, what it reads (sitemaps, feeds, schema.org JSON-LD), what it obeys (robots.txt for OpenVibeBot or OpenVibeSources, Crawl-delay, noindex, Retry-After), and how to block it, slow it or offer a feed instead. As JSON: https://openvibe.network/bot.json',
@@ -762,7 +763,7 @@ const LLMS_PAGE_TEXT = {
     '/privacy': () => 'What OpenVibe.Network collects, why, and the choices you have.',
     '/dmca': () => 'How to report copyright infringement on OpenVibe.Network, and how to respond to a report.',
 };
-const LLMS_PAGE_TITLE = { '/': 'OpenVibe.Network', '/updates': 'Updates', '/stats': 'Open stats', '/sites': 'All the sites', '/agents': 'For AI agents', '/how-it-works': 'How OpenVibe works', '/bot': 'OpenVibeBot', '/terms': 'Terms of Service', '/privacy': 'Privacy Policy', '/dmca': 'DMCA' };
+const LLMS_PAGE_TITLE = { '/': 'OpenVibe.Network', '/updates': 'Updates', '/stats': 'Open stats', '/sites': 'All the sites', '/agents': 'For AI agents', '/glossary': 'Glossary', '/how-it-works': 'How OpenVibe works', '/bot': 'OpenVibeBot', '/terms': 'Terms of Service', '/privacy': 'Privacy Policy', '/dmca': 'DMCA' };
 const LLMS_FULL_MAX_BYTES = 512 * 1024;
 
 function llmsFullTxt({ baseUrl = 'https://openvibe.network', pageText = LLMS_PAGE_TEXT, maxBytes = LLMS_FULL_MAX_BYTES } = {}) {
