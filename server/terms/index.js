@@ -213,13 +213,17 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
     const clickPerDay = new Map();
+    let clickDay = '';
     r.post('/:id/click', async (req, res) => {
         cors(res);
         const id = String(req.params.id);
+        if (!terms.get().terms.some((t) => t.id === id)) return res.status(404).json({ error: 'no such term' });
         const addr = req.ip || (req.socket && req.socket.remoteAddress) || '';
-        const k = `${new Date().toISOString().slice(0, 10)}:${addr}:${id}`;
+        const day = new Date().toISOString().slice(0, 10);
+        if (clickDay !== day) { clickDay = day; clickPerDay.clear(); }
+        const k = `${addr}:${id}`;
+        if (!clickPerDay.has(k) && clickPerDay.size >= 50_000) return res.status(429).json({ error: 'click limit for today' });
         const n = (clickPerDay.get(k) || 0) + 1;
-        if (clickPerDay.size > 50_000) clickPerDay.clear();
         clickPerDay.set(k, n);
         if (n > 30) return res.status(429).json({ error: 'click limit for today' });
         try {
