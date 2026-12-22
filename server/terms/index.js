@@ -40,6 +40,18 @@ const CURATED = [
     { id: 'how-it-works', label: 'How OpenVibe works', aliases: ['How it works page'], url: 'https://openvibe.network/how-it-works', summary: 'Where OpenVibe runs and what a page does on your device', site: 'network', kind: 'page' },
     { id: 'machine-list', label: 'public machine list', aliases: ['official nodes', 'official machines', 'community machines', 'community computers'], url: 'https://openvibe.network/how-it-works#where-openvibe-runs', summary: 'Every machine that does work for other people', site: 'network', kind: 'page' },
     { id: 'all-sites', label: 'every OpenVibe site', aliases: ['all OpenVibe sites'], url: 'https://openvibe.network/sites', summary: 'Every site, grouped by what you came to do', site: 'network', kind: 'page' },
+    // External concepts: authoritative documentation pages, never OpenVibe property; they only need a link and one sourced line.
+    { id: 'oauth2', label: 'OAuth 2.0', aliases: ['OAuth'], url: 'https://www.rfc-editor.org/rfc/rfc6749', summary: 'An open standard for letting a person sign in to a site without giving it their password', site: 'external', kind: 'concept' },
+    { id: 'webauthn', label: 'WebAuthn', aliases: ['passkeys', 'passkey'], url: 'https://www.w3.org/TR/webauthn-2/', summary: 'The web standard for signing in with a passkey or a security key', site: 'external', kind: 'concept' },
+    { id: 'webrtc', label: 'WebRTC', aliases: [], url: 'https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API', summary: 'The browser standard for live audio, video and data between people', site: 'external', kind: 'concept' },
+    { id: 'hls', label: 'HLS', aliases: ['HTTP Live Streaming'], url: 'https://www.rfc-editor.org/rfc/rfc8216', summary: 'The segmented HTTP video format a player follows through a playlist', site: 'external', kind: 'concept' },
+    { id: 'json-ld', label: 'JSON-LD', aliases: [], url: 'https://www.w3.org/TR/json-ld11/', summary: 'A way to write linked data as JSON so a page is readable as structured facts', site: 'external', kind: 'concept' },
+    { id: 'llms-txt', label: 'llms.txt', aliases: [], url: 'https://llmstxt.org/', summary: 'A plain-text index a site publishes for AI agents at /llms.txt', site: 'external', kind: 'concept' },
+    { id: 'activitypub', label: 'ActivityPub', aliases: [], url: 'https://www.w3.org/TR/activitypub/', summary: 'The open protocol for sharing posts between independently run social servers', site: 'external', kind: 'concept' },
+    { id: 'rss', label: 'RSS', aliases: ['RSS feed'], url: 'https://www.rssboard.org/rss-specification', summary: 'An XML feed format for subscribing to a site\'s new items', site: 'external', kind: 'concept' },
+    { id: 'webp', label: 'WebP', aliases: [], url: 'https://developers.google.com/speed/webp', summary: 'An image format for photos and screenshots on the web', site: 'external', kind: 'concept' },
+    { id: 'avif', label: 'AVIF', aliases: [], url: 'https://aomediacodec.github.io/av1-avif/', summary: 'An image format built on AV1 video compression', site: 'external', kind: 'concept' },
+    { id: 'json-schema', label: 'JSON Schema', aliases: [], url: 'https://json-schema.org/', summary: 'A shared vocabulary for describing and validating JSON documents', site: 'external', kind: 'concept' },
 ];
 
 const ONE_WORD_OK = (s) => /\s/.test(s);
@@ -110,7 +122,8 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         }
         const all = [...base, ...docTerms, ...answered];
         const seen = new Set();
-        const terms = all.filter((t) => t && https(t.url) && !seen.has(t.id) && seen.add(t.id));
+        const externalOk = (t) => t.site !== 'external' || !/(^|\.)openvibe\.[a-z]+$/i.test(new URL(t.url).hostname);
+        const terms = all.filter((t) => t && https(t.url) && externalOk(t) && !seen.has(t.id) && seen.add(t.id));
         const version = crypto.createHash('sha256').update(JSON.stringify(terms)).digest('base64url').slice(0, 16);
         return { version, terms, at: now() };
     }

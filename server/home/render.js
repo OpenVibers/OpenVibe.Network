@@ -645,7 +645,7 @@ function render({ releaseId = '' } = {}) {
     const ld = seo.jsonLdTag(seo.jsonLd.website({
         name: 'OpenVibe.Network',
         url: 'https://openvibe.network/',
-        description: `The front door to OpenVibe: AI, agents, bots, code, community, compare, games, live, video, services, exchange and more, ${SITE_COUNT} open sites with one free account.`,
+        description: 'One free account for 50+ open apps: free live streaming without OBS, free chat rooms, video hosting and tools. Open source and free to use.',
         searchUrl: 'https://search.openvibe.network/?q={q}',
     })) + seo.jsonLdTag(seo.jsonLd.itemList(sitesHeading(), OPEN.map((site) => ({ name: siteName(site), url: `https://${site.host}/`, description: site.what })))) + seo.jsonLdTag(seo.jsonLd.faq(faqPairs()));
     const card = social.url('network', 'https://openvibe.network/shared') || 'https://openvibe.network/assets/logo-512.png';
