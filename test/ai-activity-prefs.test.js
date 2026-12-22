@@ -47,6 +47,33 @@ const { getDb } = require('../server/db/database');
     r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { feed_previews: 'sometimes' } });
     assert.strictEqual(r.status, 400, 'feed_previews validation stays');
     assert.strictEqual((await call('PUT', '/api/auth/me/preferences', { body: { ai_activity: { show_ai_activity: true } } })).status, 401, 'a signed-out write is refused');
+    // Concurrent/related saves update only their own fields; every order keeps earlier revocations.
+    for (const order of ['ai-first', 'feed-first']) {
+        await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true }, feed_previews: 'on' } });
+        if (order === 'ai-first') {
+            await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: false } } });
+            await call('PUT', '/api/auth/me/preferences', { as: 73, body: { feed_previews: 'off' } });
+        } else {
+            await call('PUT', '/api/auth/me/preferences', { as: 73, body: { feed_previews: 'off' } });
+            await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: false } } });
+        }
+        r = await call('GET', '/api/auth/me', { as: 73 });
+        assert.strictEqual(r.body.preferences.feed_previews, 'off', `feed_previews kept (${order})`);
+        assert.strictEqual(r.body.preferences.ai_activity.show_ai_activity, false, `revocation kept (${order})`);
+    }
+    for (let i = 0; i < 4; i++) {
+        await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true, show_me_as_lender: true }, feed_previews: 'on' } });
+        const [a, b] = await Promise.all([
+            call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: false } } }),
+            call('PUT', '/api/auth/me/preferences', { as: 73, body: { feed_previews: 'off' } }),
+        ]);
+        assert.strictEqual(a.status, 200);
+        assert.strictEqual(b.status, 200);
+        r = await call('GET', '/api/auth/me', { as: 73 });
+        assert.strictEqual(r.body.preferences.feed_previews, 'off', `concurrent feed save kept (${i})`);
+        assert.strictEqual(r.body.preferences.ai_activity.show_ai_activity, false, `concurrent revocation kept (${i})`);
+        assert.strictEqual(r.body.preferences.ai_activity.show_me_as_lender, true, `other consent choice kept (${i})`);
+    }
     await db.prepare('DELETE FROM user_preferences WHERE user_id IN (73, 74)').run();
     server.close();
     console.log('ai activity account switches: ok');

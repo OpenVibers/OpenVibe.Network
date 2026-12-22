@@ -45,12 +45,21 @@ async function read(db, userId) {
 
 async function write(db, userId, patch) {
     const next = normalizePatch(patch);
-    const prefs = await rawPrefs(db, userId);
-    const merged = { ...storedChoices(prefs), ...next };
+    const insertPrefs = JSON.stringify({ ai_activity: next });
     await db.prepare(`INSERT INTO user_preferences (user_id, site_prefs, updated_at) VALUES (?, ?, ov_now())
-            ON CONFLICT(user_id) DO UPDATE SET site_prefs = excluded.site_prefs, updated_at = ov_now()`)
-        .run(userId, JSON.stringify({ ...prefs, ai_activity: merged }));
-    return merged;
+            ON CONFLICT(user_id) DO UPDATE SET site_prefs = jsonb_set(
+                COALESCE(NULLIF(user_preferences.site_prefs, ''), '{}')::jsonb,
+                '{ai_activity}',
+                COALESCE(
+                    CASE WHEN jsonb_typeof((COALESCE(NULLIF(user_preferences.site_prefs, ''), '{}')::jsonb)->'ai_activity') = 'object'
+                        THEN (COALESCE(NULLIF(user_preferences.site_prefs, ''), '{}')::jsonb)->'ai_activity'
+                        ELSE '{}'::jsonb END,
+                    '{}'::jsonb
+                ) || (excluded.site_prefs::jsonb->'ai_activity'),
+                true
+            )::text, updated_at = ov_now()`)
+        .run(userId, insertPrefs);
+    return await read(db, userId);
 }
 
 module.exports = { read, write, normalizePatch, KEYS, DEFAULTS };
