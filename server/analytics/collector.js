@@ -161,28 +161,50 @@ function createNetworkTokenSource({ getDb, getSelfToken, clientId = CLIENT_ID, a
 function emptyStats() { return { captured: 0, delivered: 0, dropped: 0, failedBatches: 0, buffered: 0 }; }
 
 /**
- * The outbound transport's last outcome, so a lost receiver is visible instead of silently dropped. Failure kinds are
- * a fixed vocabulary (`token`, `timeout`, `network`, `http_<status>`); no URL, token or error message is kept.
+ * One approved host's settled send outcomes, read from the SDK collector's own counters (never from the transport,
+ * so the reviewed outbound scope stays the SDK's and a late reply after the SDK gave up cannot read as delivered).
+ * A batch is observed from its token lookup to the moment the SDK settles it: `delivered` advancing is a delivered
+ * batch, `failedBatches` advancing is a failure. Failure kinds are a fixed vocabulary — `token` (no usable service
+ * token) or `ingest` (the receiver did not acknowledge: HTTP error, network error or timeout); no URL, token or
+ * error message is kept. A failed batch nobody saw start (the SDK refused it before asking for a token) is still
+ * counted when the counters are next read, and counts as the latest outcome unless a later batch is seen delivered.
  */
-function createTransportState(now = Date.now) {
-    const state = { okAt: null, failAt: null, failure: null };
-    const fail = (kind) => { state.failAt = now(); state.failure = kind; };
+function createHostOutcomes(now = Date.now) {
+    const state = { okAt: null, failAt: null, failure: null, last: null };
+    const seen = { delivered: 0, failedBatches: 0 };
+    let tokensPending = 0;
+    const fail = (kind) => { state.failAt = now(); state.failure = kind; state.last = 'fail'; };
+    const ok = () => { state.okAt = now(); state.last = 'ok'; };
+    /** Fold the counters up to `s` into the state; an unordered window with any failure ends failed. */
+    const absorb = (s, kind) => {
+        const delivered = Math.max(0, s.delivered - seen.delivered);
+        const failed = Math.max(0, s.failedBatches - seen.failedBatches);
+        seen.delivered = Math.max(seen.delivered, s.delivered);
+        seen.failedBatches = Math.max(seen.failedBatches, s.failedBatches);
+        if (failed) fail(kind || (tokensPending ? 'token' : 'ingest'));
+        else if (delivered) ok();
+    };
     return {
-        fetch: (fetchImpl) => async (url, init) => {
-            let response;
-            try { response = await fetchImpl(url, init); } catch (e) {
-                fail(e && (e.name === 'AbortError' || e.name === 'TimeoutError') ? 'timeout' : 'network');
-                throw e;
-            }
-            const status = Number(response && response.status);
-            if (status === 202) state.okAt = now();
-            else fail(Number.isInteger(status) && status >= 100 && status <= 599 ? `http_${status}` : 'network');
-            return response;
+        /** Wrap the token source for one SDK collector; `sdk()` is that collector, read lazily. */
+        token: (getServiceToken, sdk) => async () => {
+            const collector = sdk();
+            const before = collector.stats();
+            // The batch asking for this token is the SDK's in-flight send: flush() returns it without starting another.
+            const settled = collector.flush();
+            let tokenOk = false;
+            tokensPending++;
+            const done = () => {
+                absorb(before);                                     // earlier batches nobody saw start
+                absorb(collector.stats(), tokenOk ? 'ingest' : 'token');   // this batch, settled last
+            };
+            Promise.resolve(settled).then(done, done);
+            try {
+                const token = await getServiceToken();
+                tokenOk = typeof token === 'string' && token.length > 0 && !/\s/.test(token);
+                return token;
+            } finally { tokensPending--; }
         },
-        token: (getServiceToken) => async () => {
-            try { return await getServiceToken(); } catch (e) { fail('token'); throw e; }
-        },
-        snapshot: () => ({ ...state }),
+        read: (collector) => { absorb(collector.stats()); return { ...state, tokensPending }; },
     };
 }
 
@@ -190,27 +212,41 @@ const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
 
 /**
  * The /api/ready check for the producer side (optional: a lost receiver degrades, never 503s). Unset or explicitly
- * empty ANALYTICS_INGEST_URL and no approved hosts are `skipped`; set-but-off is a failure, as is a last send that
- * failed after the last delivered batch. Recovery (a 202 after the failure) is ok again, with the failure still shown.
- * Wire success here proves the receiver answered, not that a deploy or a rollup is live.
+ * empty ANALYTICS_INGEST_URL and no approved hosts (an intentional disablement, whatever else is set) are `skipped`;
+ * set-but-off with approved hosts is a failure. Each approved host is judged on its own: any host whose latest
+ * settled batch failed makes the check fail, even while a sibling host delivers. A host's delivered batch after its
+ * failure is ok again, with the failure still shown. Wire success proves the receiver answered, not that a deploy or
+ * a rollup is live.
  */
-function collectorReadinessCheck({ collector, config } = {}) {
-    const ingestUrl = String(((config && config.analytics) || {}).ingestUrl || '').trim();
+function collectorReadinessCheck({ collector, config, env = process.env } = {}) {
+    const analytics = (config && config.analytics) || {};
+    const ingestUrl = String(analytics.ingestUrl || '').trim();
     return () => {
         if (!ingestUrl) return skip('not configured');
+        const hosts = collector ? (collector.hosts || []) : approvedHosts({ analytics, env });
+        if (!hosts.length) return skip('no approved Network site hosts');
         if (!collector) return 'ANALYTICS_INGEST_URL is set but the collector is off (see the boot warning)';
-        if (!collector.hosts || !collector.hosts.length) return skip('no approved Network site hosts');
         const s = collector.stats();
-        const t = typeof collector.transport === 'function' ? collector.transport() : { okAt: null, failAt: null, failure: null };
+        const perHost = typeof collector.outcomes === 'function' ? collector.outcomes() : {};
         const detail = {
-            hosts: collector.hosts.slice(), captured: s.captured, delivered: s.delivered, dropped: s.dropped,
-            failed_batches: s.failedBatches, buffered: s.buffered,
-            last_delivered_at: iso(t.okAt), last_failure_at: iso(t.failAt), last_failure: t.failure,
+            captured: s.captured, delivered: s.delivered, dropped: s.dropped, failed_batches: s.failedBatches, buffered: s.buffered,
+            hosts: {},
         };
-        if (t.failAt != null && (t.okAt == null || t.failAt >= t.okAt)) {
-            return { ok: false, error: `ingest failing since ${iso(t.failAt)} (${t.failure}); ${s.dropped} events dropped`, detail };
+        const failing = [];
+        let anyOk = false;
+        for (const host of hosts) {
+            const h = perHost[host] || {};
+            const t = h.outcome || { okAt: null, failAt: null, failure: null, last: null };
+            const hs = h.stats || emptyStats();
+            detail.hosts[host] = {
+                delivered: hs.delivered, dropped: hs.dropped, failed_batches: hs.failedBatches, buffered: hs.buffered,
+                last_delivered_at: iso(t.okAt), last_failure_at: iso(t.failAt), last_failure: t.failure,
+            };
+            if (t.last === 'fail') failing.push(`${host} since ${iso(t.failAt)} (${t.failure}); ${hs.dropped} events dropped`);
+            else if (t.last === 'ok') anyOk = true;
         }
-        if (t.okAt == null) return skip('no batch sent yet', detail);
+        if (failing.length) return { ok: false, error: `ingest failing for ${failing.join('; ')}`, detail };
+        if (!anyOk) return skip('no batch sent yet', detail);
         return { detail };
     };
 }
@@ -237,15 +273,16 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
         log.warn('[Analytics] collector off: no approved Network site hosts (NETWORK_ANALYTICS_P1_SOURCES has no valid svc:network sites)');
     }
     try {
-        const transport = createTransportState();
-        const trackedFetch = transport.fetch(fetchImpl);
-        const trackedToken = transport.token(getServiceToken);
         const collectors = new Map();
+        const outcomes = new Map();
         for (const site of sites) {
-            collectors.set(site, collect({
-                site, ingestUrl, fetch: trackedFetch, visitorKey, getServiceToken: trackedToken,
+            const outcome = createHostOutcomes();
+            const sdk = collect({
+                site, ingestUrl, fetch: fetchImpl, visitorKey, getServiceToken: outcome.token(getServiceToken, () => sdk),
                 clientIp, describeRequest,
-            }));
+            });
+            collectors.set(site, sdk);
+            outcomes.set(site, outcome);
         }
         const all = () => [...collectors.values()];
         const collectorFor = (req) => {
@@ -272,7 +309,11 @@ function createAnalyticsCollector({ config, getServiceToken, fetchImpl = globalT
             return collector ? collector.recordUpgrade(req, result) : false;
         };
         middleware.hosts = sites.slice();
-        middleware.transport = transport.snapshot;
+        middleware.outcomes = () => {
+            const out = {};
+            for (const [site, sdk] of collectors) out[site] = { stats: sdk.stats(), outcome: outcomes.get(site).read(sdk) };
+            return out;
+        };
         return middleware;
     } catch (e) {
         log.warn(`[Analytics] collector off: ${e.message} (set ANALYTICS_INGEST_URL and a 32-byte ANALYTICS_VISITOR_KEY to turn it on)`);
