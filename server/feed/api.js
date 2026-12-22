@@ -63,7 +63,12 @@ const burstsOf = (keys) => keys.map((k) => { const [kind, site, hour] = k.split(
  * known values only, eight at most; a valid singular wins over its list, and a blank singular is the All chip. A
  * filter that was given but names nothing valid closes the answer (`closed`), never the wider feed, whatever the
  * other filter says (12-21: kind=nonsense or site=Not.A.Site beside a valid list answered the whole feed).
+ *
+ * Following keeps its three states apart: absent (`following: null`, the whole feed), an explicit off (`false`: a blank,
+ * 0, false, no or off) and on (`true`: 1, true, yes or on). Anything else (following=maybe, a repeated following=1&
+ * following=1) is not a choice of All: it closes the answer like an invalid chip (the review of #1596).
  */
+const FOLLOWING_ON = /^(1|true|yes|on)$/i, FOLLOWING_OFF = /^(|0|false|no|off)$/i;
 function scopeOf(query) {
     const given = (k) => Object.prototype.hasOwnProperty.call(query, k);
     // A repeated parameter (kind=a&kind=b) is not one value: it closes the answer rather than picking one.
@@ -74,9 +79,14 @@ function scopeOf(query) {
     const site = siteAsked && SITE_RE.test(siteAsked) ? siteAsked : '';
     const kinds = kind ? [] : list(query.kinds, (x) => KINDS.includes(x));
     const sites = site ? [] : list(query.sites, (x) => SITE_RE.test(x));
+    const followingAsked = one('following');
+    const following = !given('following') ? null
+        : followingAsked !== null && FOLLOWING_ON.test(followingAsked) ? true
+            : followingAsked !== null && FOLLOWING_OFF.test(followingAsked) ? false : undefined;
     const closed = kindAsked === null || siteAsked === null || (!!kindAsked && !kind) || (!!siteAsked && !site)
-        || (!kind && given('kinds') && !kinds.length) || (!site && given('sites') && !sites.length);
-    return { kind, site, kinds, sites, closed };
+        || (!kind && given('kinds') && !kinds.length) || (!site && given('sites') && !sites.length)
+        || following === undefined;
+    return { kind, site, kinds, sites, following: following === undefined ? false : following, closed };
 }
 const problem = (res, status, code, detail) => res.status(status).json({ type: `https://openvibe.network/problems/${code}`, title: status === 401 ? 'Unauthorized' : 'Bad request', status, code, detail });
 
@@ -124,25 +134,31 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     const pictures = createPictures({ privateKey, baseUrl: config.baseUrl || issuer || 'https://openvibe.network', now });
     let started = false;
 
+    // An answer that can be the person's own (their follows, a follower-only item, their likes, their 401) is never kept
+    // by a shared cache: a Bearer, the page's session cookie (viewerOf reads both) or any Following selector makes it
+    // private, no-store (the review of #1596: a cookie-signed search or feed went out public, max-age=30).
+    const personal = (req) => !!req.get('authorization')
+        || !!(req.cookies && req.cookies.ov_token) || /(?:^|;\s*)ov_token=/.test(String(req.get('cookie') || ''))
+        || Object.prototype.hasOwnProperty.call(req.query || {}, 'following');
     const headers = (req, res) => {
         res.set({
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Allow-Headers': 'Authorization',
-            Vary: 'Authorization',
+            Vary: 'Authorization, Cookie',
             'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': req.get('authorization') ? 'private, no-store' : 'public, max-age=30',
+            'Cache-Control': personal(req) ? 'private, no-store' : 'public, max-age=30',
         });
     };
 
     async function page(req, { wall = false } = {}) {
-        const { kind, site, kinds, sites, closed } = scopeOf(req.query);
+        const { kind, site, kinds, sites, following: followingAsked, closed } = scopeOf(req.query);
+        const following = followingAsked === true;
         const q = clean(req.query.q, 80);
-        const following = /^(1|true|yes|on)$/i.test(String(req.query.following || ''));
         const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
         const viewer = await viewerOf(req, { db, publicKey, config });
         if (following && !viewer) return { error: 'sign_in' };
-        // A filter that was given but names nothing valid answers nothing, never the wider feed (scopeOf). After the
-        // sign-in check, so a signed-out Following stays 401.
+        // A filter that was given but names nothing valid answers nothing, never the wider feed (scopeOf), and so does a
+        // malformed Following selector. After the sign-in check, so a signed-out Following stays 401.
         if (closed) return { items: [], next_cursor: null };
         const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
         const before = decodeCursor(String(req.query.cursor || ''));
@@ -391,8 +407,8 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             // 12-21 (the review of Shared #936: search widened a site's own feed): search keeps the feed's scope by the
             // feed's own rules (scopeOf): the chip's kind or site, a site's Feed page's kinds and sites, and Following
             // (people the person follows, a session needed), so searching a tab never answers from the wider feed.
-            const { kind, site, kinds, sites, closed } = scopeOf(req.query);
-            const following = /^(1|true|yes|on)$/i.test(String(req.query.following || ''));
+            const { kind, site, kinds, sites, following: followingAsked, closed } = scopeOf(req.query);
+            const following = followingAsked === true;
             const viewer = await viewerOf(req, { db, publicKey, config });
             if (following && !viewer) return problem(res, 401, 'feed.sign_in_required', 'Sign in to see the people you follow');
             if (closed) return res.json({ items: [], next_cursor: null });

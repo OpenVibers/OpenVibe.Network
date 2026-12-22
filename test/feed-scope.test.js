@@ -4,6 +4,7 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const express = require('express');
+const cookieParser = require('cookie-parser');
 const jwt = require('jsonwebtoken');
 const { getDb } = require('../server/db/database');
 const store = require('../server/feed/store');
@@ -12,8 +13,14 @@ const { createFrameService } = require('../server/frame/service');
 
 (async () => {
     // ── scopeOf, by itself ──────────────────────────────────
-    assert.deepStrictEqual(scopeOf({}), { kind: '', site: '', kinds: [], sites: [], closed: false }, 'no scope: the whole feed');
-    assert.deepStrictEqual(scopeOf({ kind: '', site: ' ' }), { kind: '', site: '', kinds: [], sites: [], closed: false }, 'a blank chip is All');
+    assert.deepStrictEqual(scopeOf({}), { kind: '', site: '', kinds: [], sites: [], following: null, closed: false }, 'no scope: the whole feed');
+    assert.deepStrictEqual(scopeOf({ kind: '', site: ' ' }), { kind: '', site: '', kinds: [], sites: [], following: null, closed: false }, 'a blank chip is All');
+    // Following keeps absent, an explicit off and on apart; anything else closes the answer, never All (the review of #1596).
+    for (const v of ['1', 'true', 'YES', 'on', ' 1 ']) assert.deepStrictEqual([scopeOf({ following: v }).following, scopeOf({ following: v }).closed], [true, false], `following=${v} is on`);
+    for (const v of ['', '0', 'false', 'No', 'off']) assert.deepStrictEqual([scopeOf({ following: v }).following, scopeOf({ following: v }).closed], [false, false], `following=${v} is an explicit off`);
+    for (const v of ['maybe', '2', 'truthy', ['1', '1'], ['1', '0'], { a: '1' }]) {
+        assert.deepStrictEqual([scopeOf({ following: v }).following, scopeOf({ following: v }).closed], [false, true], `following=${JSON.stringify(v)} closes the answer`);
+    }
     assert.strictEqual(scopeOf({ kind: 'clip', kinds: 'video' }).kind, 'clip', 'a valid singular kind wins over its list');
     for (const q of [{ kind: 'nonsense' }, { site: 'Not.A.Site' }, { kind: 'nonsense', kinds: 'video' }, { site: 'Not.A.Site', sites: 'live' },
         { kind: 'video', site: 'Not.A.Site' }, { kinds: 'video', site: 'Not.A.Site' }, { sites: 'live', kind: 'nonsense' }, { kind: ['video', 'clip'] }]) {
@@ -36,14 +43,16 @@ const { createFrameService } = require('../server/frame/service');
     const token = jwt.sign({ sub: String(me) }, key, { issuer: config.jwt.issuer, expiresIn: '1h' });
     const feed = createFeedApi({ db, config, publicKey: key, startCollectors: false });
     const app = express();
+    app.use(cookieParser());   // as server/index.js: the page's session cookie signs a feed request in too
     app.use('/api/v1/feed', feed.router);
     app.use('/api/frame', (await createFrameService(db, { services: {} }, null, { feed })).router);
     const server = app.listen(0, '127.0.0.1');
     await new Promise((r) => server.once('listening', r));
     const base = `http://127.0.0.1:${server.address().port}`;
     const get = async (p, signed = false) => {
-        const r = await fetch(`${base}${p}`, { headers: signed ? { Authorization: `Bearer ${token}` } : {} });
-        return { status: r.status, titles: ((await r.json()).items || []).map((x) => x.title).sort() };
+        const headers = signed === 'cookie' ? { Cookie: `ov_token=${token}` } : signed ? { Authorization: `Bearer ${token}` } : {};
+        const r = await fetch(`${base}${p}`, { headers });
+        return { status: r.status, cache: r.headers.get('cache-control'), vary: r.headers.get('vary') || '', titles: ((await r.json()).items || []).map((x) => x.title).sort() };
     };
     try {
         const all = await get('/api/v1/feed?limit=20');
@@ -69,6 +78,33 @@ const { createFrameService } = require('../server/frame/service');
         assert.deepStrictEqual((await get('/api/v1/feed/search?q=scope&following=1&limit=20', true)).titles, ['Scope v1'], 'search in Following: only people followed');
         assert.deepStrictEqual((await get('/api/v1/feed/search?q=scope&limit=20', true)).titles, all.titles, 'signed in, For you search is everyone');
         assert.deepStrictEqual((await get('/api/v1/feed?following=1&limit=20', true)).titles, ['Scope v1'], 'the Following feed agrees');
+
+        // A malformed Following selector never becomes All, signed in or out, on the feed, the wall, the menu and search;
+        // an explicit off and an absent one stay All (the review of #1596).
+        for (const path of ['/api/v1/feed?', '/api/v1/feed/wall?', '/api/frame/feed?', '/api/v1/feed/search?q=scope&', '/api/frame/feed/search?q=scope&']) {
+            for (const q of ['following=maybe', 'following=2', 'following=1&following=1', 'following=0&following=1', 'following[a]=1']) {
+                for (const signed of [false, true]) {
+                    const r = await get(`${path}${q}&limit=20`, signed);
+                    assert.deepStrictEqual([r.status, r.titles], [200, []], `${path}${q} (${signed ? 'signed in' : 'signed out'}): nothing, not All`);
+                }
+            }
+            for (const q of ['following=0', 'following=false', 'following=off', 'following=', 'limit=20']) {
+                assert.deepStrictEqual((await get(`${path}${q}&limit=20`, true)).titles, all.titles, `${path}${q}: an explicit off or an absent Following is All`);
+            }
+            assert.deepStrictEqual((await get(`${path}following=true&limit=20`, true)).titles, ['Scope v1'], `${path}following=true is Following`);
+        }
+
+        // A personal answer is never kept by a shared cache: signed in by the page's cookie as much as by a Bearer.
+        for (const path of ['/api/v1/feed?', '/api/v1/feed/wall?', '/api/frame/feed?', '/api/v1/feed/search?q=scope&', '/api/frame/feed/search?q=scope&']) {
+            const own = await get(`${path}following=1&limit=20`, 'cookie');
+            assert.deepStrictEqual(own.titles, ['Scope v1'], `${path}: the cookie signs the person in`);
+            assert.strictEqual(own.cache, 'private, no-store', `${path}following=1 by cookie is private, no-store`);
+            assert.strictEqual((await get(`${path}limit=20`, 'cookie')).cache, 'private, no-store', `${path} by cookie is private, no-store`);
+            assert.ok(/\bCookie\b/.test(own.vary) && /\bAuthorization\b/.test(own.vary), `${path} varies on the cookie and the Bearer`);
+            assert.strictEqual((await get(`${path}limit=20`, true)).cache, 'private, no-store', `${path} by Bearer is private, no-store`);
+            assert.strictEqual((await get(`${path}following=maybe&limit=20`)).cache, 'private, no-store', `${path} with a Following selector is never shared`);
+            assert.strictEqual((await get(`${path}limit=20`)).cache, 'public, max-age=30', `${path} signed out stays public`);
+        }
     } finally {
         server.close();
     }
