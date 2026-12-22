@@ -189,6 +189,29 @@ try {
     assert.strictEqual(cors.status, 403, 'a cross-origin write never runs the route');
     assert.deepStrictEqual(asJson((await db.prepare('SELECT state FROM dock_states WHERE subject = ?').get(ana.subject_id)).state), asJson(anaAgain.state), "the refused write changed nothing");
 
+    // Cross-site restoration (item 35): settings written on one OpenVibe site root read back whole on another,
+    // activity counts included — the Dock follows the person because localStorage cannot.
+    const siteA = 'https://openvibe.network';
+    const siteB = 'https://openvibe.blog';
+    const xTimer = { kind: 'focus', label: 'Write', started_at: '2026-11-01T09:00:00.000Z', ends_at: '2026-11-01T09:25:00.000Z', round: 1, rounds: 4, focus_min: 25, break_min: 5 };
+    let x = await call('PUT', { open: true, tab: 'chats', pinned: true, chat: 'cnv_xsite', agent: { service: 'actor', id: 'tsk_xsite' }, agent_filter: 'running', vibe: { slug: 'focus', at: '2026-11-01T09:00:00.000Z' }, timer: xTimer, place: { phone: { corner: 'top-left' } } }, { origin: siteA });
+    assert.strictEqual(x.status, 200, JSON.stringify(x.body));
+    let back = await call('GET', undefined, { origin: siteB });
+    assert.strictEqual(back.status, 200);
+    for (const [k, v] of Object.entries({ open: true, tab: 'chats', pinned: true, chat: 'cnv_xsite', agent_filter: 'running' })) assert.deepStrictEqual(back.body.state[k], v, `${k} restored cross-site`);
+    assert.deepStrictEqual(back.body.state.agent, { service: 'actor', id: 'tsk_xsite' });
+    assert.deepStrictEqual(back.body.state.vibe, { slug: 'focus', at: '2026-11-01T09:00:00.000Z' });
+    assert.deepStrictEqual(back.body.state.timer, xTimer, 'the timer restored cross-site');
+    assert.deepStrictEqual(back.body.state.place.phone, { corner: 'top-left' });
+    assert.deepStrictEqual(back.body.counts, { running: 2, waiting: 1, unread: 4 }, 'activity counts ride along on the other site');
+    assert.strictEqual(back.body.sources_partial, false);
+    x = await call('PUT', { tab: 'activity', pinned: false }, { origin: siteB });
+    assert.strictEqual(x.status, 200);
+    back = await call('GET', undefined, { origin: siteA });
+    assert.deepStrictEqual([back.body.state.tab, back.body.state.pinned, back.body.state.chat], ['activity', false, 'cnv_xsite'], "site B's merge is site A's next state, other fields kept");
+    // Restore the tab the export asserts below expect.
+    assert.strictEqual((await call('PUT', { tab: 'chats' }, { origin: siteA })).status, 200);
+
     // 60 writes a minute, per person.
     const limiter = dockMod.createDock({ db, actions: aggregator, notifications });
     const limitApp = express();

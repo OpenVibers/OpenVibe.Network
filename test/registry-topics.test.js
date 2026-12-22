@@ -42,7 +42,10 @@ const rel = (contractsVersion, packages) => [200, { service: 'x', release: 'abcd
     for (const t of produced) assert.ok(by[t], `${t} is listed`);
     for (const c of contracts.catalog.filter(c => c.schema.startsWith('events/payloads/'))) assert.strictEqual(by[c.id].payload_contract.id, `${c.id}@1`);
     for (const id of ['live', 'media']) for (const t of contracts.services.get(id).eventsProduced) {
-        assert.deepStrictEqual(by[t].producers, [{ service: id, declared: 'manifest' }]);
+        const declared = contracts.services.manifests.filter(m => (m.eventsProduced || []).includes(t)).map(m => m.id);
+        assert.deepStrictEqual(by[t].producers.map(p => p.service), declared, `${t} producers are its declaring manifests`);
+        assert.ok(by[t].producers.every(p => p.declared === 'manifest'), `${t} producers are declared`);
+        assert.ok(by[t].producers.some(p => p.service === id), `${t} includes ${id}`);
     }
     for (const [id, o] of Object.entries(OBSERVED)) for (const t of o.produced) {
         assert.ok(!(contracts.services.get(id).eventsProduced || []).includes(t), `${id}'s manifest lists ${t}: delete it from OBSERVED`);

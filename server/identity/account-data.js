@@ -159,6 +159,24 @@ async function rowsOf(db, table, where, params, { omit = [] } = {}) {
     return { rows: rows.slice(0, ROW_LIMIT), truncated: rows.length > ROW_LIMIT };
 }
 
+/** The root account and every account folded into it, directly or through another folded account, in id order. */
+async function foldedAccountIds(db, userId) {
+    return await db.prepare(`WITH RECURSIVE tree(id) AS (
+        SELECT id FROM users WHERE id = ?
+        UNION
+        SELECT u.id FROM users u JOIN tree t ON u.merged_into = t.id
+    ) SELECT id FROM tree ORDER BY id`).pluck().all(userId);
+}
+/** Every subject of the root account and its direct/nested folded accounts (one export or erasure covers them all). */
+async function foldedSubjects(db, userId) {
+    const rows = await db.prepare(`WITH RECURSIVE tree(id, subject_id) AS (
+        SELECT id, subject_id FROM users WHERE id = ?
+        UNION
+        SELECT u.id, u.subject_id FROM users u JOIN tree t ON u.merged_into = t.id
+    ) SELECT id, subject_id FROM tree ORDER BY id`).all(userId);
+    return [...new Set(rows.map((r) => r.subject_id).filter(Boolean))];
+}
+
 /** Network's own part: { files: [{ name, content }], truncated: [] }. */
 async function networkPart(db, userId) {
     const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
@@ -173,6 +191,16 @@ async function networkPart(db, userId) {
     const byUser = async (name, table, opts) => { const r = await rowsOf(db, table, 'user_id = ?', [u.id], opts); add(name, r.rows, r.truncated); };
     await byUser('sign_in_providers.json', 'linked_accounts');
     await byUser('sessions.json', 'user_sessions');
+    const subjects = await foldedSubjects(db, u.id);
+    if (subjects.length) {
+        // Linked streaming/outside accounts (plan-restream B1): metadata only, never the encrypted credential, for
+        // the person and every account folded into it directly or through another folded account.
+        const inS = `(${subjects.map(() => '?').join(',')})`;
+        const connections = await rowsOf(db, 'connections', `subject_id IN ${inS}`, subjects, { omit: ['secret_enc'] });
+        add('connections.json', connections.rows, connections.truncated);
+        const grants = await rowsOf(db, 'connection_grants', `subject_id IN ${inS}`, subjects);
+        add('connection_grants.json', grants.rows, grants.truncated);
+    }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
     }
@@ -404,11 +432,22 @@ async function cancelDeletion(db, userId, { now, requestId, operator, reason } =
 /** Erase a due account once and queue network.account.deleted. Null means the work item is obsolete or not due. */
 async function erase(db, candidate, { now = Date.now() } = {}) {
     const at = iso(now);
+    // A merge that changes the account set while this waits for the locks rolls the transaction back (dropping every
+    // lock) and it starts again here, so it never locks a second, different set on top of the first (the order the
+    // Levels owner fence also keeps). Inside a caller's transaction it cannot release those locks: the error goes up.
+    for (let attempt = 1; ; attempt++) {
+        try { return await eraseOnce(db, candidate, at, now); }
+        catch (e) { if (e?.code !== 'deletion.accounts_changed' || attempt >= 3 || db.inTransaction?.()) throw e; }
+    }
+}
+async function eraseOnce(db, candidate, at, now) {
     const committed = await db.tx(async () => {
         const erased = {};
         const count = (k, n) => { if (n) erased[k] = (erased[k] || 0) + n; };
-        const locked = await db.prepare('SELECT * FROM users WHERE id = ? OR merged_into = ? ORDER BY id FOR UPDATE')
-            .all(candidate.user_id, candidate.user_id);
+        const memberIds = await foldedAccountIds(db, candidate.user_id);
+        if (!memberIds.length) return null;
+        const locked = await db.prepare(`SELECT * FROM users WHERE id IN (${memberIds.map(() => '?').join(',')}) ORDER BY id FOR UPDATE`)
+            .all(...memberIds);
         const user = locked.find(u => u.id === candidate.user_id);
         if (!user || user.deleted_at || user.merged_into) return null;
         const subject = user.subject_id;
@@ -417,14 +456,13 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
             WHERE id = ? AND user_id = ? AND subject = ? AND status = 'scheduled' AND delete_after <= ? FOR UPDATE`)
             .get(candidate.id, user.id, subject, at);
         if (!deletion) return null;
-        // Re-read membership after the lock wait. If a merge changed the set,
+        // Re-read membership after the lock wait. If a merge changed the set (including a nested fold),
         // let the next sweep lock it in order rather than appending a lower ID.
-        const members = await db.prepare('SELECT id FROM users WHERE id = ? OR merged_into = ? ORDER BY id')
-            .pluck().all(user.id, user.id);
+        const members = await foldedAccountIds(db, user.id);
         if (members.length !== locked.length || members.some((id, i) => id !== locked[i].id)) {
             throw new AccountDataError(409, 'deletion.accounts_changed', 'Account membership changed during erasure. Try again.');
         }
-        const folded = locked.filter(u => u.merged_into === user.id);
+        const folded = locked.filter(u => u.id !== user.id);
         // A pin may have changed since scheduling. Never erase a protected account, including an alias.
         if (protectedOwner(user) || folded.some((u) => protectedOwner(u))) {
             throw new AccountDataError(403, 'deletion.owner', "the owner's account cannot be deleted here");
@@ -450,6 +488,10 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
         await del('analytics_p1_events', `account IN ${inS}`, subjects);
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
         await del('person_presence', `subject_id IN ${inS}`, subjects, 'presence');
+        // Linked accounts and their per-site grants (plan-restream B1): credentials are gone with the person and
+        // every folded account, never left active for a tombstoned subject.
+        await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
+        await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
