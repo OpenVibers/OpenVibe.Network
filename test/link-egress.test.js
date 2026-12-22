@@ -213,11 +213,19 @@ const egress = require('../server/link/egress');
             .run(extra.egress_via_link ?? true, JSON.stringify(site_routes), JSON.stringify(extra.excluded_sites || []), owner3);
         await db.prepare("INSERT INTO link_egress_settings(owner_subject, egress_via_link, monthly_bytes) VALUES (?, true, 20000000000)").run(owner3);
         const cfg = { jwt: { issuer: 'https://openvibe.network' }, services: { bot: { internalUrl: 'http://bot.invalid' } }, secrets: { key: crypto.randomBytes(32).toString('base64') } };
-        // Statement interception: a test can run another connection's write just before a route-session insert.
-        let beforeRouteInsert = null;
-        const wrapStmt = (st, text) => /INSERT INTO link_egress_route_sessions/.test(text) ? {
-            run: async (...a) => { const h = beforeRouteInsert; beforeRouteInsert = null; if (h) await h(); return st.run(...a); },
-            get: (...a) => st.get(...a), all: (...a) => st.all(...a) } : st;
+        // Statement interception: a test can run another connection's write just before a route-session insert, or
+        // just before a desk session's first registration insert.
+        let beforeRouteInsert = null, beforeSessionInsert = null;
+        const hooked = (st, take) => {
+            const before = async () => { const h = take(); if (h) await h(); };
+            return { run: async (...a) => { await before(); return st.run(...a); }, get: async (...a) => { await before(); return st.get(...a); },
+                all: async (...a) => { await before(); return st.all(...a); } };
+        };
+        const wrapStmt = (st, text) => {
+            if (/INSERT INTO link_egress_route_sessions/.test(text)) return hooked(st, () => { const h = beforeRouteInsert; beforeRouteInsert = null; return h; });
+            if (/INSERT INTO link_egress_sessions/.test(text)) return hooked(st, () => { const h = beforeSessionInsert; beforeSessionInsert = null; return h; });
+            return st;
+        };
         const wrapDb = (d) => new Proxy(d, { get(o, k) {
             if (k === 'prepare') return (text) => wrapStmt(o.prepare(text), text);
             if (k === 'tx') return (fn, opts) => o.tx((t) => fn(wrapDb(t)), opts);
@@ -268,6 +276,36 @@ const egress = require('../server/link/egress');
             assert.equal(beforeRouteInsert, null, 'the other connection wrote between this refresh\'s read and its insert');
             assert.deepEqual([via(late, 'b.example').session_id, via(late, 'b.example').credential], [sidLate, routeCred(sesLate)], 'the late insert settles to the other refresh\'s route, not a 503');
             assert.equal((await refresh('desk-late')).credential, late.credential, 'and stays settled');
+
+            // (1b) Network#1572 review, duplicate-initial-registration: Run's same first registration arrives twice and
+            // the other copy commits between this one's read (no row yet) and its insert. The duplicate settles as a
+            // retry (200, the first copy's row kept, no unique-key 503); a copy for another person is still refused.
+            const regBody = (desk, owner = owner3) => ({ owner, machine: machine3, desk, credential: crypto.randomBytes(32).toString('base64url'), expires_at: clock + 120_000 });
+            const hashOf = (c) => crypto.createHash('sha256').update(c).digest('hex');
+            const duplicate = (ses, b) => globalThis.__ovNetworkAsOwner((other) => other.prepare(`INSERT INTO link_egress_sessions(session_id, owner_subject, machine, desk, node_id, credential_hash, expires_at, assign_gen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0)`).run(ses, b.owner, b.machine, b.desk, nA.id, hashOf(b.credential), b.expires_at));
+            const sesDup = `ses_${ids.ulid()}`, dupBody = regBody('desk-dup');
+            beforeSessionInsert = () => duplicate(sesDup, dupBody);
+            const dupPlan = await call('PUT', `/internal/egress/sessions/${sesDup}`, dupBody, 200);
+            assert.equal(beforeSessionInsert, null, 'the duplicate registration committed between this one\'s read and its insert');
+            assert.equal(dupPlan.device, nA.id, 'the duplicate registration answers the route like the first');
+            const dupRow = await db.prepare('SELECT owner_subject, machine, desk, credential_hash, assign_gen, ended FROM link_egress_sessions WHERE session_id = ?').get(sesDup);
+            assert.deepEqual([dupRow.owner_subject, dupRow.machine, dupRow.desk, dupRow.credential_hash, Number(dupRow.assign_gen), dupRow.ended],
+                [owner3, machine3, 'desk-dup', hashOf(dupBody.credential), 0, false], 'one row, the first copy\'s, settled as a retry');
+            const dupFirst = await refresh('desk-dup');
+            assert.equal((await refresh('desk-dup')).credential, dupFirst.credential, 'the desk then settles once and stays settled');
+            await call('PUT', `/internal/egress/sessions/${sesDup}`, dupBody, 200);
+            assert.equal((await refresh('desk-dup')).credential, dupFirst.credential, 'a later identical retry changes nothing');
+            const sesForeign = `ses_${ids.ulid()}`, foreignBody = regBody('desk-dup-foreign', owner);
+            beforeSessionInsert = () => duplicate(sesForeign, foreignBody);
+            const mine = regBody('desk-dup-mine');
+            const refused = await call('PUT', `/internal/egress/sessions/${sesForeign}`, mine, 403);
+            assert.equal(refused.code, 'egress.owner_mismatch', 'a concurrent first registration of the same session for another person is refused');
+            // On PostgreSQL the other copy committed on its own connection and stays; PGlite has one session, so the
+            // refused transaction rolls the other copy back with it. Either way nothing of this request was written.
+            const kept = await db.prepare('SELECT owner_subject, desk, credential_hash FROM link_egress_sessions WHERE session_id = ?').get(sesForeign);
+            if (kept) assert.deepEqual([kept.owner_subject, kept.desk, kept.credential_hash], [owner, 'desk-dup-foreign', hashOf(foreignBody.credential)], 'and the other person\'s row is untouched');
+            assert.equal(await db.prepare("SELECT session_id FROM link_egress_sessions WHERE desk = 'desk-dup-mine'").get(), undefined, 'the refused copy wrote nothing');
 
             // (2a) main assignment changes and a registration retry: A -> B -> A, then Run retries; nothing is reissued.
             const s1 = `ses_${ids.ulid()}`;

@@ -319,13 +319,22 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
             // a reopen after a stop or expiry, or a move to another desk, stores Run's credential so the next settle
             // advances the generation, and ends the route sessions so they advance too.
             await db.tx(async (tx) => {
-                const old = await tx.prepare('SELECT owner_subject, machine, desk, ended, expires_at FROM link_egress_sessions WHERE session_id = ? FOR NO KEY UPDATE')
+                const lockOld = () => tx.prepare('SELECT owner_subject, machine, desk, ended, expires_at FROM link_egress_sessions WHERE session_id = ? FOR NO KEY UPDATE')
                     .get(req.params.session);
-                if (old && old.owner_subject !== b.owner) throw fail(403, 'owner_mismatch');
+                let old = await lockOld();
                 if (!old) {
-                    await tx.prepare(`INSERT INTO link_egress_sessions(session_id, owner_subject, machine, desk, node_id, credential_hash, expires_at, assign_gen)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, 0)`).run(req.params.session, b.owner, b.machine, b.desk, route.device || null, sha(b.credential), b.expires_at);
-                } else if (!old.ended && Number(old.expires_at) > t && old.machine === b.machine && old.desk === b.desk) {
+                    // A duplicate of this first registration (Run's retry) can commit between the read above and this
+                    // insert: the insert does nothing then, and the row it wrote is read back under its lock and
+                    // settled like any retry below, instead of failing on the session's key (Network#1572 review).
+                    const inserted = await tx.prepare(`INSERT INTO link_egress_sessions(session_id, owner_subject, machine, desk, node_id, credential_hash, expires_at, assign_gen)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT(session_id) DO NOTHING RETURNING session_id`)
+                        .get(req.params.session, b.owner, b.machine, b.desk, route.device || null, sha(b.credential), b.expires_at);
+                    if (inserted) return;
+                    old = await lockOld();
+                    if (!old) throw fail(503, 'unavailable');
+                }
+                if (old.owner_subject !== b.owner) throw fail(403, 'owner_mismatch');
+                if (!old.ended && Number(old.expires_at) > t && old.machine === b.machine && old.desk === b.desk) {
                     await tx.prepare('UPDATE link_egress_sessions SET expires_at = ? WHERE session_id = ?').run(b.expires_at, req.params.session);
                     await tx.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE parent_session = ? AND ended = false').run(b.expires_at, req.params.session);
                 } else {
