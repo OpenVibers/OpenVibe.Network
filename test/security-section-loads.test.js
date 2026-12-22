@@ -5,6 +5,8 @@
 //   1. Server: reading your own authenticator or passkey state (GET) no longer spends the 30-a-minute attempt budget,
 //      and attempts do not spend the reads'. Both stay bounded.
 //   2. Page: a card whose read failed says so and offers Try again; it is never a silent hide or a fake "nothing here".
+//   3. Page: the one-time recovery codes shown after the first passkey survive a refresh of the card that fails, is
+//      tried again, succeeds or hides the card; they leave only on "I saved my codes".
 //   node test/security-section-loads.test.js (or npm test -- security-section-loads)
 const assert = require('assert');
 const crypto = require('crypto');
@@ -145,9 +147,79 @@ async function pagePart() {
     assert.strictEqual(again(els['passkey-settings']), null);
 }
 
+// After saving the first passkey the card refreshes; that read can fail (429), be tried again, succeed, or come back
+// off. None of it may put the codes beside Try again or take them away before the person says they saved them.
+async function recoveryNoticePart() {
+    const { parseHTML } = require('linkedom');
+    const { document, window } = parseHTML(read('public/my.html'));
+    // linkedom has no HTMLFormElement.elements; the card reads its inputs by name.
+    Object.defineProperty(Object.getPrototypeOf(document.createElement('form')), 'elements', { configurable: true,
+        get() { return Object.fromEntries([...this.querySelectorAll('[name]')].map((el) => [el.getAttribute('name'), el])); } });
+    window.PublicKeyCredential = function PublicKeyCredential() {};
+    const reads = [];   // the answers to GET /api/auth/passkeys, in order: an Error to throw, or a body
+    const CODES = ['AAAA-1111', 'BBBB-2222', 'CCCC-3333'];
+    const ctx = {
+        document, window, navigator: { onLine: true }, console, Date, Number, Object, JSON,
+        isAnonSession: () => false,
+        apiFetch: async (p) => { assert.strictEqual(p, '/api/auth/passkeys'); const a = reads.shift(); if (a instanceof Error) throw a; return a; },
+        networkPasskeys: { register: async () => ({ recovery_codes: CODES }), explain: (e) => e.message, authenticate: async () => ({}) },
+    };
+    vm.createContext(ctx);
+    const core = read('public/js/my/core.js');
+    vm.runInContext([fnSource(core, 'isRetryableLoadError'), fnSource(core, 'showLoadFailed'), read('public/js/my/passkeys.js')].join('\n')
+        + '\nthis.loadPasskeySettings = loadPasskeySettings;', ctx);
+    const fail = (status) => Object.assign(new Error('Too many requests'), { status });
+    const tick = () => new Promise((r) => setImmediate(r));
+    const card = document.getElementById('passkey-settings');
+    const shown = (el) => { for (let n = el; n && n.nodeType === 1; n = n.parentElement) if (n.hidden) return false; return true; };
+    const codesOnScreen = () => [...document.querySelectorAll('pre')].filter((pre) => CODES.every((c) => pre.textContent.includes(c)) && shown(pre));
+    const tryAgain = () => card.querySelector('.load-again');
+
+    reads.push({ available: true, keys: [] });
+    await ctx.loadPasskeySettings();
+    assert.strictEqual(card.hidden, false);
+    const form = card.querySelector('form');
+    form.elements.password.value = 'test-only-password'; form.elements.name.value = 'Phone';
+
+    // The save works, the refresh after it is refused (429): the card says so and offers Try again...
+    reads.push(fail(429));
+    await form.onsubmit({ preventDefault() {} });
+    assert.ok(tryAgain(), 'the failed refresh offers Try again');
+    // ...and the codes are on screen, outside the card, not appended beside Try again.
+    assert.strictEqual(codesOnScreen().length, 1, 'the recovery codes are shown once after a failed refresh');
+    const notice = codesOnScreen()[0].parentElement;
+    assert.strictEqual(card.contains(notice), false, 'the codes are not inside the refreshed card');
+    assert.strictEqual(card.querySelector('pre'), null, 'nothing of the codes sits next to Try again');
+
+    // Try again fails once more: still there.
+    reads.push(fail(503)); tryAgain().click(); await tick(); await tick();
+    assert.ok(tryAgain(), 'still offers Try again');
+    assert.strictEqual(codesOnScreen().length, 1, 'a second failed read keeps the codes');
+    // Try again succeeds: the card is rebuilt, the codes stay.
+    reads.push({ available: true, keys: [{ id: 'k1', name: 'Phone', backed_up: true, last_used_at: null }] });
+    tryAgain().click(); await tick(); await tick();
+    assert.match(card.textContent, /Phone — Synced/, 'the refreshed card lists the new key');
+    assert.strictEqual(codesOnScreen().length, 1, 'a successful refresh keeps the codes');
+    // A refresh that hides the card (an answer, not a failure) does not hide the codes with it.
+    reads.push(fail(403)); await ctx.loadPasskeySettings();
+    assert.strictEqual(card.hidden, true, 'the card is hidden');
+    assert.strictEqual(codesOnScreen().length, 1, 'hiding the card keeps the codes on screen');
+    reads.push({ available: false, keys: [] }); await ctx.loadPasskeySettings();
+    assert.strictEqual(codesOnScreen().length, 1, 'an off state keeps the codes on screen');
+
+    // Only the acknowledgement removes them.
+    const saved = [...notice.querySelectorAll('button')].find((b) => b.textContent === 'I saved my codes');
+    assert.ok(saved, 'the notice asks to confirm the codes are saved');
+    assert.strictEqual(saved.getAttribute('type'), 'button');
+    saved.click();
+    assert.strictEqual(codesOnScreen().length, 0, 'acknowledged codes are gone');
+    assert.ok(![...document.querySelectorAll('pre')].some((p) => p.textContent.includes(CODES[0])), 'and not left in the page');
+}
+
 (async () => {
     await serverPart();
     await pagePart();
+    await recoveryNoticePart();
     // 44 px target, theme tokens only.
     const css = read('public/css/my.css');
     const rule = css.slice(css.indexOf('.load-failed {'));

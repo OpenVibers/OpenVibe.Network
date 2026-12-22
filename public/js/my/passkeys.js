@@ -26,12 +26,9 @@ async function loadPasskeySettings() {
             e.preventDefault(); const done = busy(form.querySelector('[type="submit"]'), 'Waiting for your passkey…');
             try {
                 const result = await networkPasskeys.register(call, credentials(), form.elements.name.value);
+                // The codes first, beside the card: the refresh below may fail, be tried again or hide the card.
+                if (result.recovery_codes && result.recovery_codes.length) showPasskeyRecoveryCodes(root, result.recovery_codes);
                 await loadPasskeySettings();
-                if (result.recovery_codes.length) {
-                    const codes = document.createElement('pre'); codes.textContent = result.recovery_codes.join('\n');
-                    const note = document.createElement('p'); note.textContent = 'Save these recovery codes now. Each works once; they will not be shown again.';
-                    root.append(note, codes);
-                }
             } catch (err) { say(err, 'register'); }
             finally { clear(); done(); }
         };
@@ -56,4 +53,21 @@ async function loadPasskeySettings() {
         root.replaceChildren(title, box);
         showLoadFailed(box, 'your passkeys', err, loadPasskeySettings);
     }
+}
+
+// One-time recovery codes after the first passkey. They sit in their own box beside #passkey-settings, never inside it:
+// every refresh of the card (after the save, Try again, a removal) replaces its contents or hides it, and a failed
+// refresh would otherwise leave the codes next to Try again, then lose them. They stay until "I saved my codes".
+function showPasskeyRecoveryCodes(root, recoveryCodes) {
+    let box = document.getElementById('passkey-recovery');
+    if (!box) { box = document.createElement('div'); box.id = 'passkey-recovery'; root.after(box); }
+    const note = document.createElement('p');
+    note.setAttribute('role', 'status');
+    note.textContent = 'Save these recovery codes now. Each works once; they will not be shown again.';
+    const codes = document.createElement('pre'); codes.textContent = recoveryCodes.join('\n');
+    const saved = document.createElement('button');
+    saved.type = 'button'; saved.className = 'ovk-btn ovk-btn--quiet'; saved.textContent = 'I saved my codes';
+    saved.addEventListener('click', () => { box.replaceChildren(); box.hidden = true; });
+    box.replaceChildren(note, codes, saved);
+    box.hidden = false;
 }
