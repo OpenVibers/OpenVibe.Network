@@ -24,7 +24,8 @@ const KNOWN = {
     'openvibe.news': [/^\/$/],
     'openvibe.live': [/^\/$/, /^\/@[A-Za-z0-9_.%-]{1,80}$/, /^\/rundown\/e\/\d{1,12}$/, /^\/api\/thumbnails\/[A-Za-z0-9._-]{1,120}$/],
     'openvibe.report': [/^\/$/, /^\/stats$/],
-    'openvibe.network': [/^\/stats$/],
+    'openvibe.coupons': [/^\/$/],
+    'openvibe.network': [/^\/stats$/, /^\/feed\/coupons$/],
     'openvibe.video': [/^\/$/], 'openvibe.pics': [/^\/$/], 'openvibe.meme': [/^\/$/], 'openvibe.blog': [/^\/$/],
     'openvibe.community': [/^\/pulse$/], 'openvibe.wiki': [/^\/recent$/],
 };
