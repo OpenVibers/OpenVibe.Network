@@ -172,9 +172,32 @@ async function loadMenu() {
     </div>`;
 }
 
+// ── Go-live alerts after a Follow: of the people who followed, how many added a device for alerts within a day (a time
+// proxy: Network is not told which switch turned a device on), never notices sent; a day still running is pending ──
+async function loadFollowAlerts() {
+    const el = document.getElementById('analytics-follow-alerts'); if (!el) return;
+    el.innerHTML = '<div class="loading">Loading alerts after a follow…</div>';
+    let fa;
+    try { fa = (await api('/api/admin/analytics/follow-alerts')).follow_alerts; } catch (e) { el.innerHTML = `<p class="muted">The alert counts could not be loaded: ${esc(e.message)}</p>`; return; }
+    const pct = (w) => w.uptake_pct == null ? '–' : `${w.uptake_pct}%`;
+    const h = fa.uptake_hours;
+    const rows = [
+        ['People who followed', 'followers'], ['Follows still on', 'follows'], ['Already had alerts on a device', 'already_on'],
+        [`Added a device within ${h} h of a follow`, 'turned_on'], ['… of them, a further device', 'another_device'],
+        [`Still inside the ${h} h (pending)`, 'pending'], ['Counted in the share', 'decided'], ['Devices added (any reason)', 'devices_added'],
+    ];
+    el.innerHTML = `<div class="card" style="margin-bottom:16px">
+        <h3><i class="fa-solid fa-bell"></i> Alerts after a follow <small class="muted">${esc(fa.this_week.from)} to today · previous seven days</small></h3>
+        <p class="admin-intro">After a follow, the channel offers go-live alerts on that device. This counts devices people added within ${h} hours of a follow, not notices sent. It is a time proxy: a device turned on in that time from any switch counts, because Network is not told it came from the offer. People whose ${h} hours are still running are pending and left out of the share. Counts only, never a person.</p>
+        <p class="muted" style="margin:4px 0 10px">Now: ${fmtNum(fa.now.people_with_push)} people have alerts on ${fmtNum(fa.now.devices)} devices · share who added a device this week: ${pct(fa.this_week)} · previous week: ${pct(fa.last_week)}.</p>
+        <table class="data-table" style="width:100%;font-size:13px"><tr><th style="text-align:left">Count</th><th style="text-align:right">Last 7 days</th><th style="text-align:right">Previous 7 days</th></tr>${rows.map(([label, k]) => `<tr><td>${esc(label)}</td><td style="text-align:right">${fmtNum(fa.this_week[k])}</td><td style="text-align:right">${fmtNum(fa.last_week[k])}</td></tr>`).join('')}</table>
+    </div>`;
+}
+
 async function loadAnalyticsOverview() {
     loadInsights();
     loadMenu();
+    loadFollowAlerts();
     const period = getAnalyticsPeriod();
     const statsEl = document.getElementById('analytics-stats');
     statsEl.innerHTML = '<div class="loading">Loading analytics...</div>';
