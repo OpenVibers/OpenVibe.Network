@@ -172,9 +172,29 @@ async function loadMenu() {
     </div>`;
 }
 
+// ── Go-live alerts after a Follow: of the people who followed, how many turned alerts on for a device (not notices sent) ──
+async function loadFollowAlerts() {
+    const el = document.getElementById('analytics-follow-alerts'); if (!el) return;
+    el.innerHTML = '<div class="loading">Loading alerts after a follow…</div>';
+    let fa;
+    try { fa = (await api('/api/admin/analytics/follow-alerts')).follow_alerts; } catch (e) { el.innerHTML = `<p class="muted">The alert counts could not be loaded: ${esc(e.message)}</p>`; return; }
+    const pct = (w) => w.uptake_pct == null ? '–' : `${w.uptake_pct}%`;
+    const rows = [
+        ['People who followed', 'followers'], ['Follows still on', 'follows'], ['Already had alerts on', 'already_on'],
+        ['Could turn alerts on', 'could_turn_on'], [`Turned alerts on within ${fa.uptake_hours} h`, 'turned_on'], ['Devices added (any reason)', 'devices_added'],
+    ];
+    el.innerHTML = `<div class="card" style="margin-bottom:16px">
+        <h3><i class="fa-solid fa-bell"></i> Alerts after a follow <small class="muted">${esc(fa.this_week.from)} to today · previous seven days</small></h3>
+        <p class="admin-intro">After a follow, the channel offers go-live alerts on that device. This counts devices people actually turned on, not notices sent. Counts only, never a person.</p>
+        <p class="muted" style="margin:4px 0 10px">Now: ${fmtNum(fa.now.people_with_push)} people have alerts on ${fmtNum(fa.now.devices)} devices · uptake this week: ${pct(fa.this_week)} · previous week: ${pct(fa.last_week)}.</p>
+        <table class="data-table" style="width:100%;font-size:13px"><tr><th style="text-align:left">Count</th><th style="text-align:right">Last 7 days</th><th style="text-align:right">Previous 7 days</th></tr>${rows.map(([label, k]) => `<tr><td>${esc(label)}</td><td style="text-align:right">${fmtNum(fa.this_week[k])}</td><td style="text-align:right">${fmtNum(fa.last_week[k])}</td></tr>`).join('')}</table>
+    </div>`;
+}
+
 async function loadAnalyticsOverview() {
     loadInsights();
     loadMenu();
+    loadFollowAlerts();
     const period = getAnalyticsPeriod();
     const statsEl = document.getElementById('analytics-stats');
     statsEl.innerHTML = '<div class="loading">Loading analytics...</div>';

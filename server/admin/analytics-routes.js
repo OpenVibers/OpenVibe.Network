@@ -143,6 +143,18 @@ module.exports = function createAnalyticsRoutes(analytics, requireAuth, config, 
         }
     });
 
+    // Go-live alerts after a Follow: device subscriptions people actually turned on, not notices sent
+    // (server/push/follow-uptake.js says what each count means).
+    router.get('/follow-alerts', async (req, res) => {
+        try {
+            const uptake = await require('../push/follow-uptake').followAlertUptake(analytics.db);
+            res.set('Cache-Control', 'private, no-store').json({ ok: true, follow_alerts: uptake });
+        } catch (err) {
+            console.error('[Analytics] Follow alerts error:', err.message);
+            res.status(500).json({ ok: false, error: 'The alert counts could not be read' });
+        }
+    });
+
     // ═══════════════════════════════════════════════════════════
     // Overview — Cross-Service Summary
     // ═══════════════════════════════════════════════════════════
