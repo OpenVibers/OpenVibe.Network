@@ -29,6 +29,11 @@ const terms = T.createTerms({ db, sites: [], catalog: { peek: () => ({ catalog: 
         assert.ok(t.label && t.summary && /^https:\/\//.test(t.url));
     }
     assert.deepStrictEqual(byId.get('oauth2').aliases, ['OAuth']);
+    terms.CURATED.push({ id: 'external-openvibe', label: 'OpenVibe Docs', aliases: [], url: 'https://openvibe.network/docs', summary: 'not external', site: 'external', kind: 'concept' });
+    try {
+        await terms.refresh();
+        assert.ok(!terms.get().terms.some((t) => t.id === 'external-openvibe'), 'external concepts never point at OpenVibe property');
+    } finally { terms.CURATED.pop(); await terms.refresh(); }
     assert.ok(terms.get().terms.every((t) => /^https:\/\//.test(t.url)));
     console.log('terms external: 11 curated external concepts passed');
 })().catch((e) => { console.error(e); process.exit(1); });

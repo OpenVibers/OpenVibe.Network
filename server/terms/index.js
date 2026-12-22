@@ -101,7 +101,8 @@ function createTerms({ db, sites, catalog, now = () => Date.now(), log = console
         const cat = catalog && typeof catalog.peek === 'function' ? catalog.peek().catalog || catalog.peek() : catalog;
         const all = [...CURATED, ...siteTerms(listed), ...toolTerms(cat), ...answered];
         const seen = new Set();
-        const terms = all.filter((t) => t && https(t.url) && !seen.has(t.id) && seen.add(t.id));
+        const externalOk = (t) => t.site !== 'external' || !/(^|\.)openvibe\.[a-z]+$/i.test(new URL(t.url).hostname);
+        const terms = all.filter((t) => t && https(t.url) && externalOk(t) && !seen.has(t.id) && seen.add(t.id));
         const version = crypto.createHash('sha256').update(JSON.stringify(terms)).digest('base64url').slice(0, 16);
         return { version, terms, at: now() };
     }
