@@ -24,7 +24,10 @@
  *     two reads   without `withdrawn`, a row the list stops naming leaves only when the next read misses it too
  *                 (SRC-01: one bad read must not remove a row). The first miss is a receipt in feed_item_misses
  *                 (store.confirmMissing), written in the read's transaction; while one waits, the ETag is not kept,
- *                 so the second read is a whole new answer, never a 304 of the first. A named row loses its receipt.
+ *                 so the second read is a whole new answer, never a 304 of the first. A row named in `items` or
+ *                 `restored` loses its receipt. A read with `withdrawn`, one marked partial (`partial: true`,
+ *                 `complete: false`, `truncated: true`, a `sources` part not 'ok') or one dating an item impossibly
+ *                 (unparsable, before 2000, over a year ahead) removes nothing by silence and clears every receipt.
  */
 const store = require('./store');
 
@@ -41,6 +44,20 @@ function onSite(url, base) {
         const host = new URL(base).hostname;
         return u.protocol === 'https:' && (u.hostname === host || u.hostname.endsWith(`.${host}`)) ? u.href : null;
     } catch { return null; }
+}
+// A list that says it is incomplete (`partial: true`, `complete: false`, `truncated: true`, or a part of it that is not
+// 'ok') is no evidence that anything it does not name is gone.
+function markedPartial(d) {
+    if (d.partial === true || d.complete === false || d.truncated === true) return true;
+    return !!(d.sources && typeof d.sources === 'object' && Object.values(d.sources).some((v) => v !== 'ok'));
+}
+// An item's time a list can be believed about: a real date, not before 2000 and not more than a year ahead. One that is
+// not (unparsable, 1970, 9999) would leave its own row out of the list's time or stretch that time over all history.
+const EARLIEST_AT = Date.parse('2000-01-01T00:00:00Z');
+const AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
+function plausibleAt(v, nowMs) {
+    const t = Date.parse(String(v == null ? '' : v));
+    return Number.isFinite(t) && t >= EARLIEST_AT && t <= nowMs + AHEAD_MS;
 }
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
@@ -182,13 +199,26 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // list had 43 releases, its next one twelve): per type, only rows newer than the list's oldest item; older
             // ones are history. A source with explicit withdrawals owns its removals, so the cutoff never touches its
             // still-public history. Silence is only believed twice: a first miss leaves a receipt, the next one removes.
-            if (!explicit) {
-                const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
+            // Every row the read names, in `items` or `restored`, is a sighting and loses its receipt. A read that owns
+            // its removals (`withdrawn`), says it is partial, or dates an item impossibly infers nothing and breaks
+            // every chain of misses: only two whole, believable reads in a row remove a row (SRC-01).
+            const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
+            const listed = d.items.filter(named);
+            const sighted = [...listed, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
+            const believable = !explicit && !markedPartial(d) && listed.every((it) => plausibleAt(it.at, now()));
+            if (!believable) {
+                await store.clearMisses(db, site.id);
+            } else {
+                await store.clearMisses(db, site.id, sighted.map((it) => `${String(it.type)}:${String(it.id)}`));
                 const byType = new Map();
-                for (const it of taken) {
+                for (const it of listed) {
                     const e = byType.get(it.type) || { ids: [], oldest: Infinity };
                     e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
                     byType.set(it.type, e);
+                }
+                for (const it of sighted) {
+                    const e = byType.get(it.type);
+                    if (e) e.ids.push(String(it.id));
                 }
                 for (const [type, e] of byType) {
                     const gone = await store.confirmMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString(), reads: 2 });

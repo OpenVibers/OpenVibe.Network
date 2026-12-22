@@ -98,6 +98,95 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     body = { items: [] }; tag = '"n8"';
     await poll();
     assert.deepStrictEqual(await ids(), ['note_a', 'note_c', 'note_d', 'note_old'], 'an empty list without withdrawals removes nothing');
+    // coverage-sighting-matrix (review of #1628): only two whole, believable reads in a row that miss a row remove it.
+    // A page marked partial or one dating an item impossibly infers no removal; a sighting in `items` (also on a read
+    // with `withdrawn`) or in `restored` clears the receipt, so miss → sighting → miss removes nothing.
+    {
+        const K1 = { ...item('cv_k1', '2026-12-22T11:00:00.000Z'), url: 'https://openvibe.cover/n/cv_k1' };
+        const V = { ...item('cv_v', '2026-12-22T10:00:00.000Z'), url: 'https://openvibe.cover/n/cv_v' };
+        const K2 = { ...item('cv_k2', '2026-12-22T09:00:00.000Z'), url: 'https://openvibe.cover/n/cv_k2' };
+        let page = { items: [K1, V, K2] };
+        let n = 0;
+        const coverInm = [];
+        const coverFetch = async (url, opts) => {
+            coverInm.push(opts.headers['If-None-Match'] || null);
+            n++;
+            return new Response(JSON.stringify({ site: 'cover', site_name: 'Cover', ...page }), { status: 200, headers: { 'content-type': 'application/json', etag: `"c${n}"` } });
+        };
+        const cover = createSiteFeeds({ db, fetchImpl: coverFetch, now: () => t, log: null, sites: [{ id: 'cover', name: 'Cover', url: 'https://openvibe.cover' }] });
+        const read = async (p) => { page = p; t += 60_000; return await cover.run(); };
+        const coverIds = async () => (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'cover' ORDER BY source_id").all()).map((x) => x.source_id);
+        const coverMisses = async (id) => {
+            const row = await db.prepare(`SELECT m.misses FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id
+                WHERE i.source_service = 'cover' AND i.source_id = ?`).get(id);
+            return row ? Number(row.misses) : 0;
+        };
+        await db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, url, site, site_name, occurred_at)
+            VALUES ('cover', 'note', 'cv_hist', 'post', 'History', 'https://openvibe.cover/n/cv_hist', 'cover', 'Cover', '2026-12-01T00:00:00Z')`).run();
+        const all = ['cv_hist', 'cv_k1', 'cv_k2', 'cv_v'];
+        await read({ items: [K1, V, K2] });
+        assert.deepStrictEqual(await coverIds(), all, 'matrix: the first list is stored');
+
+        // Two pages that say they are partial, in each way a list can say it, infer nothing.
+        for (const mark of [{ partial: true }, { complete: false }, { truncated: true }, { sources: { notes: 'ok', posts: 'error' } }]) {
+            await read({ items: [K1, K2], ...mark });
+            await read({ items: [K1, K2], ...mark });
+            assert.deepStrictEqual(await coverIds(), all, `matrix: two pages marked ${JSON.stringify(mark)} remove nothing`);
+            assert.strictEqual(await coverMisses('cv_v'), 0, `matrix: a page marked ${JSON.stringify(mark)} leaves no receipt`);
+        }
+        // A miss, then a partial page, then a miss: the partial page breaks the chain, so the row stays.
+        await read({ items: [K1, K2] });
+        assert.strictEqual(await coverMisses('cv_v'), 1);
+        await read({ items: [K1, K2], partial: true });
+        assert.strictEqual(await coverMisses('cv_v'), 0, 'matrix: a partial page clears the receipts');
+        await read({ items: [K1, K2] });
+        assert.deepStrictEqual(await coverIds(), all, 'matrix: miss, partial, miss is not two whole misses in a row');
+        await read({ items: [K1, V, K2] });
+        assert.strictEqual(await coverMisses('cv_v'), 0);
+
+        // An impossible date: the listed row itself unparsable (it is named, never missed), and a date that would stretch
+        // the list's time over all history (1970) or one far ahead (9999). Two such reads infer no removal.
+        for (const [label, p] of [
+            ['an unparsable date on a listed row', { items: [K1, { ...V, at: '2026-13-01T00:00:00Z' }, K2] }],
+            ['a 1970 date', { items: [K1, { ...K2, at: '1970-01-01T00:00:00.000Z' }] }],
+            ['a 9999 date', { items: [{ ...K1, at: '9999-12-31T00:00:00.000Z' }, K2] }],
+        ]) {
+            await read(p);
+            await read(p);
+            const left = await coverIds();
+            for (const id of all) assert.ok(left.includes(id), `matrix: two reads with ${label} keep ${id}`);
+            assert.strictEqual(await coverMisses('cv_v'), 0, `matrix: ${label} leaves no receipt`);
+            await read({ items: [K1, V, K2] });
+        }
+        assert.deepStrictEqual(await coverIds(), all);
+
+        // Miss → a sighting on a read with `withdrawn` → miss: the receipt is cleared and nothing is removed.
+        await read({ items: [K1, K2] });
+        assert.strictEqual(await coverMisses('cv_v'), 1);
+        await read({ items: [K1, V, K2], withdrawn: [] });
+        assert.strictEqual(await coverMisses('cv_v'), 0, 'matrix: an explicit read that names the row clears its receipt');
+        await read({ items: [K1, K2] });
+        assert.deepStrictEqual(await coverIds(), all, 'matrix: miss, explicit sighting, miss removes nothing');
+        assert.strictEqual(await coverMisses('cv_v'), 1);
+        await read({ items: [K1, V, K2] });
+
+        // Miss → a sighting in `restored` (no `withdrawn`) → miss: the restored row is named, so it is never missed.
+        await read({ items: [K1, K2] });
+        assert.strictEqual(await coverMisses('cv_v'), 1);
+        await read({ items: [K1, K2], restored: [V] });
+        assert.deepStrictEqual(await coverIds(), all, 'matrix: a read that restores the row does not remove it');
+        assert.strictEqual(await coverMisses('cv_v'), 0, 'matrix: a restored sighting clears the receipt');
+        await read({ items: [K1, K2] });
+        assert.deepStrictEqual(await coverIds(), all, 'matrix: miss, restored sighting, miss removes nothing');
+        assert.strictEqual(await coverMisses('cv_v'), 1);
+
+        // Controls: the next whole miss is the second in a row and removes it (unconditionally asked); history stays.
+        coverInm.length = 0;
+        await read({ items: [K1, K2] });
+        assert.deepStrictEqual(coverInm, [null], 'matrix: a waiting receipt makes the next read unconditional');
+        assert.deepStrictEqual(await coverIds(), ['cv_hist', 'cv_k1', 'cv_k2'], 'matrix: two genuine misses in a row still remove the row');
+    }
+
     console.log('feed-site-feeds-misses: ok');
     process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });
