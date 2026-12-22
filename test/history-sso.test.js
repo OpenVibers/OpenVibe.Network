@@ -78,11 +78,19 @@ const server = http.createServer(app);
     assert.strictEqual(r.body.total, 0, 'other accounts see nothing');
     r = await call('GET', '/api/v1/history/agents/recent', 'a');
     assert.strictEqual(r.status, 403, 'agents are denied until the person opts in');
+    r = await call('GET', '/api/v1/history', 'a');
+    assert.strictEqual(r.body.agents_last_read, null, 'a refused read leaves no mark: nothing was read');
     r = await call('PUT', '/api/v1/history/settings', 'a', { agents_allowed: true });
     assert.strictEqual(r.body.agents_allowed, true);
     assert.strictEqual(r.body.keep_history, true, 'changing agent access leaves personal history on');
     r = await call('GET', '/api/v1/history/agents/recent', 'a');
     assert.strictEqual(r.body.items.length, 2, 'the opt-in agent read returns only the owner history');
+    r = await call('GET', '/api/v1/history', 'a');
+    assert.strictEqual(r.body.agents_last_read.items, 2, 'the person can review how many items the agent read');
+    assert.strictEqual(r.body.agents_last_read.reads, 1, 'and how many reads in all');
+    assert.match(r.body.agents_last_read.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, 'and when, as UTC');
+    r = await call('GET', '/api/v1/history', 'b');
+    assert.strictEqual(r.body.agents_last_read, null, 'another account sees no agent read of its own');
     r = await call('GET', '/api/v1/history?q=formatter', 'a');
     assert.strictEqual(r.body.items.length, 1, 'search matches titles');
     assert.ok(r.body.next_cursor === null || typeof r.body.next_cursor === 'string');
@@ -106,6 +114,13 @@ const server = http.createServer(app);
     r = await call('GET', '/api/history', 'a'); assert.strictEqual(r.body.total, 2); assert.strictEqual(r.body.paused, true);
     const id = r.body.items[0].id;
     r = await call('GET', '/api/v1/history/agents/recent', 'b'); assert.strictEqual(r.status, 403, 'a different person without opt-in receives no rows');
+    // Plan 372: paused history never reaches an agent, even with the opt-in still on.
+    r = await call('GET', '/api/v1/history/agents/recent', 'a');
+    assert.strictEqual(r.status, 403, 'a paused history is not read by agents');
+    assert.strictEqual(r.body.error, 'paused');
+    assert.ok(!r.body.items, 'no rows ride along with the refusal');
+    r = await call('GET', '/api/v1/history', 'a');
+    assert.strictEqual(r.body.agents_last_read.reads, 1, 'a refused read is not counted as a read');
     await call('PUT', '/api/history/settings', 'a', { paused: false });
 
     // delete one / all, ownership enforced

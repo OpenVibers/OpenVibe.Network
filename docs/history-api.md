@@ -16,7 +16,11 @@ and private/mature flags. It never sends page contents.
 | `PUT /api/v1/history/settings` | Set `{ keep_history, agents_allowed, keep_private, keep_mature }`; personal history is on by default, other choices are off. |
 | `GET /api/v1/history/find?q=...` | Find rows by natural language terms using title full text. |
 | `GET /api/v1/history/summary?period=day\|week` | A title-and-kind-only recent activity paragraph; no model call or page content. |
-| `GET /api/v1/history/agents/recent` | Recent rows for the person's agent; returns `403 not_allowed` until the person opts in. |
+| `GET /api/v1/history/agents/recent` | Recent rows (one year) for the person's agent; `403 not_allowed` until the person opts in, `403 paused` while history is paused. Each read is recorded for review. |
+
+`GET /api/v1/history` also returns `agents_last_read: { at, items, reads }` (or `null`): when an agent last read the
+history, how many items it got and how many reads in all. /my shows it under the history controls. Only those three
+values are kept on the account; they are in the export and go with the account.
 
 The service retains up to one year and 20,000 rows per account, merging visits to the same URL for 60 minutes. The
 account export includes the history and settings; account deletion erases the rows.

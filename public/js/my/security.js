@@ -286,6 +286,7 @@ async function loadHistory(more) {
         document.getElementById('hist-agents').checked = !!data.agents_allowed;
         document.getElementById('hist-private').checked = !!data.keep_private;
         document.getElementById('hist-mature').checked = !!data.keep_mature;
+        histAgentsNote(data);
         if (!_histLoaded || !more) {
             const chips = document.getElementById('hist-chips');
             chips.innerHTML = `<button class="${_histService ? '' : 'active'}" onclick="histFilter('', this)">All</button>` + (data.services || []).map(s => `<button class="${_histService === s.service ? 'active' : ''}" onclick="histFilter('${esc(s.service)}', this)">${esc(s.label || s.service)} <span style="opacity:.6">${s.count}</span></button>`).join('');
@@ -312,11 +313,26 @@ async function loadHistory(more) {
     } catch (err) { listEl.innerHTML = `<div class="hist-empty">Could not load history: ${esc(err.message)}</div>`; }
 }
 async function toggleHistoryPause(cb) {
-    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ keep_history: cb.checked }) }); toast(cb.checked ? 'History recording resumed.' : 'History paused — nothing new is recorded.'); }
+    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ keep_history: cb.checked }) }); toast(cb.checked ? 'History recording resumed.' : 'History paused — nothing new is recorded.'); loadHistory(false); }
     catch (e) { cb.checked = !cb.checked; toast(e.message, 'error'); }
 }
+// What agents did with the history (plan 372): paused means they read nothing; the last read stays in view to review.
+function histAgentsNote(data) {
+    const note = document.getElementById('hist-agents-note');
+    const last = data.agents_last_read;
+    let text = '';
+    if (data.agents_allowed && data.paused) text = 'History is paused, so your agents can\'t read it.';
+    else if (data.agents_allowed && !last) text = 'No agent has read your history yet.';
+    if (last) {
+        const when = new Date(last.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const read = `An agent last read ${last.items} ${last.items === 1 ? 'item' : 'items'} on ${when} (${last.reads} ${last.reads === 1 ? 'read' : 'reads'} in all).`;
+        text = text ? `${text} ${read}` : (data.agents_allowed ? read : `Agents are off. ${read}`);
+    }
+    note.textContent = text;
+    note.hidden = !text;
+}
 async function toggleHistoryAgents(cb) {
-    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ agents_allowed: cb.checked }) }); }
+    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ agents_allowed: cb.checked }) }); loadHistory(false); }
     catch (e) { cb.checked = !cb.checked; toast(e.message, 'error'); }
 }
 async function toggleHistoryPrivacy(cb, key) {
