@@ -806,7 +806,8 @@ function _archiveReqRestoreFocus(snapshot, c, bar) {
     if (!snapshot) return;
     const docEl = typeof document !== 'undefined' ? document.activeElement : null;
     const body = typeof document !== 'undefined' ? document.body : null;
-    if (docEl && docEl !== body && docEl.isConnected !== false && ((c && _archiveReqInside(c, docEl)) || (bar && _archiveReqInside(bar, docEl)))) return;
+    // Focus moved somewhere else while the refresh ran: never pull it back to the queue.
+    if (docEl && docEl !== body && docEl.isConnected !== false) return;
     const q = (parent, sel) => (parent && typeof parent.querySelector === 'function' ? parent.querySelector(sel) : null);
     let target = snapshot.id && typeof document.getElementById === 'function' ? document.getElementById(snapshot.id) : null;
     if (!target && snapshot.action && snapshot.requestId) {
@@ -824,9 +825,9 @@ async function loadArchiveRemovalRequests(status, options = {}) {
     const nextStatus = typeof status === 'string' && status ? status : archiveRequestStatus;
     const sameQueue = nextStatus === archiveRequestStatus;
     const hasCursor = Object.prototype.hasOwnProperty.call(options, 'cursor');
-    if (nextStatus !== archiveRequestStatus || hasCursor || (typeof status === 'string' && status)) {
-        archiveRequestCursor = hasCursor ? options.cursor : null;
-    }
+    // A cursor comes only from Show more; every other load (filter change, decision or 409 refresh) reads the
+    // first page of the current status scope again instead of carrying a previous page's cursor.
+    archiveRequestCursor = hasCursor ? options.cursor : null;
     archiveRequestStatus = nextStatus;
     const seq = ++archiveRequestSeq;
     const wanted = archiveRequestStatus;
@@ -837,7 +838,7 @@ async function loadArchiveRemovalRequests(status, options = {}) {
     if (!c) return;
     _archiveReqRenderFilters(bar);
     const focus = _archiveReqFocusSnapshot(c);
-    if (!focus) c.innerHTML = '<div class="loading">Loading...</div>';
+    if (!appending && !focus) c.innerHTML = '<div class="loading">Loading...</div>';
     try {
         const q = `status=${encodeURIComponent(wanted)}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
         const data = await api(`/api/admin/streamer-mod/archive-removal-requests?${q}`);
@@ -878,7 +879,12 @@ async function loadArchiveRemovalRequests(status, options = {}) {
         _archiveReqRestoreFocus(focus, c, bar);
     } catch (e) {
         if (seq !== archiveRequestSeq) return;
-        c.innerHTML = `<p class="muted">${e && e.status === 403 ? 'Moderators and admins only.' : 'Live did not answer: ' + esc(e.message || 'error')}</p>`;
+        if (appending && archiveRequestItems.length) {
+            // Keep the page already shown and its retry cursor/button: a failed next page must not erase it.
+            archiveRequestNextCursor = archiveRequestNextCursor || cursor;
+        } else {
+            c.innerHTML = `<p class="muted">${e && e.status === 403 ? 'Moderators and admins only.' : 'Live did not answer: ' + esc(e.message || 'error')}</p>`;
+        }
         _archiveReqRestoreFocus(focus, c, bar);
     }
 }
