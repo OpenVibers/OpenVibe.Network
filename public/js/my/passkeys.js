@@ -3,7 +3,7 @@ async function loadPasskeySettings() {
     if (!root || isAnonSession() || !window.PublicKeyCredential) return;
     try {
         const state = await apiFetch('/api/auth/passkeys');
-        if (!state.available && !state.keys.length) return;
+        if (!state.available && !state.keys.length) { root.hidden = true; return; }
         root.hidden = false;
         root.innerHTML = '<h3>Passkeys</h3><p role="status"></p><form><label>Current password <input name="password" type="password" autocomplete="current-password" required></label><label>Authenticator or recovery code <input name="code" autocomplete="one-time-code"></label><button type="button" data-verify class="ovk-btn ovk-btn--quiet">Verify with a passkey</button><label>Passkey name <input name="name" maxlength="80"></label><button type="submit" class="ovk-btn ovk-btn--primary">Add passkey</button></form><div data-keys></div>';
         const status = root.querySelector('[role="status"]');
@@ -47,5 +47,13 @@ async function loadPasskeySettings() {
             };
             row.append(remove); root.querySelector('[data-keys]').append(row);
         }
-    } catch { /* An unavailable pilot never interrupts the account hub. */ }
+    } catch (err) {
+        // An unavailable pilot (or another origin) stays hidden; a busy or dropped read says so and can be tried again.
+        if (!isRetryableLoadError(err)) { root.hidden = true; return; }
+        root.hidden = false;
+        const title = document.createElement('h3'); title.textContent = 'Passkeys';
+        const box = document.createElement('div');
+        root.replaceChildren(title, box);
+        showLoadFailed(box, 'your passkeys', err, loadPasskeySettings);
+    }
 }
