@@ -58,15 +58,40 @@ function refuse(code, detail) {
     return err;
 }
 
-const encodeCursor = (offset) => Buffer.from(JSON.stringify({ o: offset }), 'utf8').toString('base64url');
+/** How many characters a text has: the contract counts characters, not UTF-16 code units. */
+const chars = (text) => Array.from(text).length;
+
+/** Where a row stands in the answer's order: its period, then its site. */
+const positionOf = (bucket) => ({ period: bucket.key.day || bucket.key.hour || '', site: bucket.key.site || '' });
+
+/**
+ * The cursor is the last row of the page before this one - where that row stood in the order, never a count - so a
+ * row that arrives or leaves in the part already read cannot push a row behind it out of the pages or into two of
+ * them. A row that arrives behind it is simply read; one that arrives before it is not, as if it had not been
+ * there when the first page was asked for.
+ */
+const encodeCursor = (position) => Buffer.from(JSON.stringify({ p: position.period, s: position.site }), 'utf8').toString('base64url');
 function decodeCursor(cursor) {
     try {
-        const o = Number(JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'))?.o);
-        if (!Number.isInteger(o) || o < 0) throw new Error('bad cursor');
-        return o;
+        const o = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
+        if (!o || typeof o !== 'object' || Array.isArray(o) || Object.keys(o).length !== 2
+            || typeof o.p !== 'string' || !o.p || typeof o.s !== 'string') throw new Error('bad cursor');
+        return { period: o.p, site: o.s };
     } catch {
         throw refuse('analytics.invalid_cursor', 'the cursor is not one of ours');
     }
+}
+
+/** A cursor's period one window earlier: the row of the previous period that the compared page continues after. */
+function shiftPeriod(period, shift, granularity) {
+    const ms = Date.parse(granularity === 'hour' ? period : `${period}T00:00:00.000Z`) - shift;
+    return granularity === 'hour' ? `${new Date(ms).toISOString().slice(0, 13)}:00:00Z` : new Date(ms).toISOString().slice(0, 10);
+}
+
+/** Whether a row stands after the row a cursor names, in the order the rows are sorted in. */
+function after(position, last) {
+    const byPeriod = position.period.localeCompare(last.period);
+    return byPeriod !== 0 ? byPeriod > 0 : position.site.localeCompare(last.site) > 0;
 }
 
 /** Whether the text is a day that exists: the day that parses has to be the day that was written. */
@@ -168,7 +193,7 @@ function parseRequest(request) {
             throw refuse('analytics.invalid_filter', `"${op}" compares with a list of one to ${MAX_FILTER_VALUES} values`);
         }
         const values = (list ? f.value : [f.value]).map((v) => {
-            if (typeof v !== 'string' || !v || v.length > MAX_FILTER_CHARS) throw refuse('analytics.invalid_filter', 'a filter needs a value');
+            if (typeof v !== 'string' || !v || chars(v) > MAX_FILTER_CHARS) throw refuse('analytics.invalid_filter', 'a filter needs a value');
             if (field === 'day' && !isDay(v)) throw refuse('analytics.invalid_filter', `"${v}" is not a day to compare with`);
             if (field === 'hour' && !(HOUR_KEY.test(v) && isMoment(v))) throw refuse('analytics.invalid_filter', `"${v}" is not an hour to compare with`);
             return v;
@@ -182,14 +207,19 @@ function parseRequest(request) {
     if (req.limit !== undefined && (!Number.isInteger(req.limit) || req.limit < 1 || req.limit > 1000)) {
         throw refuse('analytics.invalid_limit', 'the limit is between 1 and 1000');
     }
-    let offset = 0;
+    let cursor = null;
     if (req.cursor !== undefined) {
-        if (typeof req.cursor !== 'string' || !req.cursor.length || req.cursor.length > MAX_CURSOR_CHARS) {
+        if (typeof req.cursor !== 'string' || !req.cursor.length || chars(req.cursor) > MAX_CURSOR_CHARS) {
             throw refuse('analytics.invalid_cursor', 'the cursor is not one of ours');
         }
-        offset = decodeCursor(req.cursor);
+        cursor = decodeCursor(req.cursor);
+        // A cursor names a row of an answer of this size: a day cursor belongs to a day answer and an hour cursor
+        // to an hour answer, and a cursor of anything else is not one of ours.
+        if (!(granularity === 'day' ? DAY.test(cursor.period) : HOUR_KEY.test(cursor.period))) {
+            throw refuse('analytics.invalid_cursor', 'the cursor is not one of ours');
+        }
     }
-    return { metrics, dimensions, granularity, from, to, fromMs, toMs, days, limit: req.limit ?? 1000, filters, compare, offset };
+    return { metrics, dimensions, granularity, from, to, fromMs, toMs, days, limit: req.limit ?? 1000, filters, compare, cursor };
 }
 
 /** Whether the row answers the query's filters. */
@@ -268,26 +298,38 @@ function createQueryEngine({ db, now = () => Date.now() }) {
         return { list, totals };
     }
 
+    /** Where a page starts: the first row after the cursor's row, or the first row when there is no cursor. */
+    function startOf(list, cursor) {
+        if (!cursor) return 0;
+        const at = list.findIndex((bucket) => after(positionOf(bucket), cursor));
+        return at === -1 ? list.length : at;
+    }
+
     /** The answer to one query. */
     async function run(request) {
         const q = parseRequest(request);
         const at = now();
         const current = publish(q, group(q, await rows(q, at, q.fromMs, q.toMs)));
-        const page = current.list.slice(q.offset, q.offset + q.limit);
+        const from = startOf(current.list, q.cursor);
+        const page = current.list.slice(from, from + q.limit);
         const answer = { buckets: page, totals: current.totals, generated_at: new Date(at).toISOString() };
         if (running(q.granularity, at, q.fromMs, q.toMs)) answer.in_progress = q.granularity;
-        if (q.offset + page.length < current.list.length) {
+        if (from + page.length < current.list.length) {
             answer.truncated = true;
-            answer.next_cursor = encodeCursor(q.offset + page.length);
+            answer.next_cursor = encodeCursor(positionOf(page[page.length - 1]));
         }
         if (q.compare === 'previous_period') {
             const shift = q.days * DAY_MS;
             const previous = publish(q, group(q, await rows(q, at, q.fromMs - shift, q.toMs - shift)));
             // The compared rows have no cursor of their own, so a page that cannot carry them all is refused, never cut.
-            if (previous.list.length > q.offset + q.limit) {
+            // The compared page is the previous window after the same position: the cursor's row, one window earlier.
+            const previousFrom = startOf(previous.list, q.cursor && {
+                period: shiftPeriod(q.cursor.period, shift, q.granularity), site: q.cursor.site,
+            });
+            if (previous.list.length > previousFrom + q.limit) {
                 throw refuse('analytics.compare_not_pageable', 'the compared period has more rows than the page carries');
             }
-            answer.compare = { totals: previous.totals, buckets: previous.list.slice(q.offset, q.offset + q.limit) };
+            answer.compare = { totals: previous.totals, buckets: previous.list.slice(previousFrom, previousFrom + q.limit) };
             if (running(q.granularity, at, q.fromMs - shift, q.toMs - shift)) answer.in_progress = q.granularity;
         }
         return answer;

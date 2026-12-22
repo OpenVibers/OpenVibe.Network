@@ -10,6 +10,7 @@ const { createQueryEngine } = require('../server/analytics/query');
 
 const NOW = Date.parse('2026-12-19T12:00:00Z');
 const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10);
+const EMOJI = String.fromCodePoint(0x1F600);   // one character that is two UTF-16 code units
 
 (async () => {
     const db = await getDb();
@@ -119,6 +120,44 @@ const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10)
     assert.equal(last.truncated, undefined, 'the last page is not short');
     assert.equal(last.buckets.length, 3, 'and it has what is left');
 
+    // The cursor is the last row of the page before, not a count: a row that arrives or leaves in the part already
+    // read cannot push a row behind it out of the pages or into two of them.
+    const keyOf = (b) => `${b.key.day} ${b.key.site}`;
+    const page = (cursor) => engine.run({ metrics: ['views'], dimensions: ['site'], range, limit: 2, ...(cursor ? { cursor } : {}) });
+    const ins = db.prepare(`INSERT INTO analytics_p1_rollups
+        (day, site, hour, bot, requests, anonymous_requests, page_views, visitors) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    const del = db.prepare('DELETE FROM analytics_p1_rollups WHERE day = ? AND site = ? AND hour = ? AND bot = false');
+    const firstPage = await page();
+    assert.deepStrictEqual(firstPage.buckets.map(keyOf), [`${day(2)} blog`, `${day(2)} chat`], 'the first page is the first two rows');
+    await ins.run(day(2), 'openvibe.actor', -1, false, 10, 1, 10, 5);        // a row in the part already read
+    const withNewRow = await engine.run({ metrics: ['views'], dimensions: ['site'], range, limit: 10 });
+    assert.ok(withNewRow.buckets.some((b) => keyOf(b) === `${day(2)} actor`), 'the row that arrived is in the answer');
+    const afterInsert = await page(firstPage.next_cursor);
+    assert.deepStrictEqual(afterInsert.buckets.map(keyOf), [`${day(2)} tools`, `${day(1)} blog`],
+        'a row that arrives before the cursor is not read twice and pushes no row out');
+    const lastAfterInsert = await page(afterInsert.next_cursor);
+    assert.deepStrictEqual(lastAfterInsert.buckets.map(keyOf), [`${day(1)} chat`], 'and the last page is what is left');
+    assert.equal(lastAfterInsert.truncated, undefined, 'which is not short');
+    await del.run(day(2), 'openvibe.actor', -1);
+    const again = await page();
+    await del.run(day(2), 'openvibe.chat', -1);                               // the cursor's own row leaves
+    const afterRemoval = await page(again.next_cursor);
+    assert.deepStrictEqual(afterRemoval.buckets.map(keyOf), [`${day(2)} tools`, `${day(1)} blog`],
+        'a row that leaves before the cursor skips nothing behind it');
+    await ins.run(day(2), 'openvibe.chat', -1, false, 22, 2, 20, 6);
+
+    // The compared page is the previous window after the same position, so a row that sits before it over there
+    // is not read again on the second page.
+    await ins.run(day(4), 'openvibe.actor', -1, false, 10, 1, 10, 5);        // the previous window: a row before the position...
+    await ins.run(day(3), 'openvibe.blog', -1, false, 12, 1, 11, 6);         // ...and one after it
+    const secondCompared = await engine.run({ metrics: ['views'], dimensions: ['site'], range, limit: 2,
+        compare: 'previous_period', cursor: firstPage.next_cursor });
+    assert.deepStrictEqual(secondCompared.buckets.map(keyOf), [`${day(2)} tools`, `${day(1)} blog`], 'the second page is the rows after the cursor');
+    assert.deepStrictEqual(secondCompared.compare.buckets.map(keyOf), [`${day(3)} blog`],
+        'and the compared page is the previous window after the same position');
+    await del.run(day(4), 'openvibe.actor', -1);
+    await del.run(day(3), 'openvibe.blog', -1);
+
     // What the store does not carry is refused, never made up.
     const refuses = async (request, code) => {
         let thrown = null;
@@ -144,6 +183,13 @@ const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10)
         'analytics.unsupported_filter');
     await refuses({ metrics: ['views'], dimensions: [], range, compare: 'previous_year' }, 'analytics.unsupported_compare');
     await refuses({ metrics: ['views'], dimensions: [], range, cursor: 'not-a-cursor' }, 'analytics.invalid_cursor');
+    await refuses({ metrics: ['views'], dimensions: [], range, cursor: 'eyJvIjoxfQ' }, 'analytics.invalid_cursor');   // a count is not a row
+    await ins.run(day(1), 'openvibe.blog', 10, false, 8, 0, 8, 3);            // a second hour row, so an hour answer has a next page
+    const hourCursor = (await engine.run({ metrics: ['views'], dimensions: ['site'],
+        range: { from: day(1), to: day(1), granularity: 'hour' }, limit: 1 })).next_cursor;
+    await del.run(day(1), 'openvibe.blog', 10);
+    assert.ok(hourCursor, 'an hour answer has a next page');
+    await refuses({ metrics: ['views'], dimensions: [], range, cursor: hourCursor }, 'analytics.invalid_cursor');      // an hour cursor in a day answer
     await refuses({ metrics: ['views'], dimensions: [], range: { from: day(1), to: day(2), granularity: 'day' } },
         'analytics.invalid_range');
 
@@ -162,7 +208,7 @@ const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10)
     const isMoment = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(v)
         && Number.isFinite(Date.parse(v)) && new Date(Date.parse(v)).toISOString().slice(0, 19) === v.slice(0, 19);
     const inKeys = (o, names) => Object.keys(o).every((k) => names.has(k));
-    const isText = (v, max) => typeof v === 'string' && v.length <= max;
+    const isText = (v, max) => typeof v === 'string' && Array.from(v).length <= max;   // the contract counts characters
     function filterFits(f) {
         if (!f || typeof f !== 'object' || Array.isArray(f)) return false;
         if (!inKeys(f, new Set(['field', 'op', 'value'])) || !ALL_DIMENSIONS.has(f.field)) return false;
@@ -185,7 +231,7 @@ const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10)
         if (r.compare !== undefined && !['none', 'previous_period', 'previous_year'].includes(r.compare)) return false;
         if (r.timezone !== undefined && !(typeof r.timezone === 'string' && ZONE.test(r.timezone))) return false;
         if (r.limit !== undefined && !(Number.isInteger(r.limit) && r.limit >= 1 && r.limit <= 1000)) return false;
-        if (r.cursor !== undefined && !(typeof r.cursor === 'string' && r.cursor.length >= 1 && r.cursor.length <= 300)) return false;
+        if (r.cursor !== undefined && !(isText(r.cursor, 300) && r.cursor.length >= 1)) return false;
         return true;
     }
     const count = (v) => v === null || (Number.isInteger(v) && v >= 5);
@@ -207,7 +253,7 @@ const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10)
         if (a.compare !== undefined && (!a.compare || typeof a.compare !== 'object' || Array.isArray(a.compare)
             || !inKeys(a.compare, new Set(['totals', 'buckets'])) || !measures(a.compare.totals) || !rows(a.compare.buckets))) return 'the compared period';
         if (a.in_progress !== undefined && !['day', 'hour'].includes(a.in_progress)) return 'the running period';
-        if (a.next_cursor !== undefined && !(typeof a.next_cursor === 'string' && a.next_cursor.length <= 300)) return 'the cursor';
+        if (a.next_cursor !== undefined && !isText(a.next_cursor, 300)) return 'the cursor';
         if (a.truncated !== undefined && typeof a.truncated !== 'boolean') return 'truncated';
         if (a.generated_at !== undefined && !isMoment(a.generated_at)) return 'generated_at';
         return null;
@@ -242,6 +288,8 @@ const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10)
         ['an empty cursor', { ...base, cursor: '' }, false, 'refuse'],
         ['a cursor that is not text', { ...base, cursor: 5 }, false, 'refuse'],
         ['a cursor that is too long', { ...base, cursor: 'x'.repeat(301) }, false, 'refuse'],
+        ['a filter value of 301 emoji', { ...base, filters: [{ field: 'site', op: 'eq', value: EMOJI.repeat(301) }] }, false, 'refuse'],
+        ['a cursor of 301 emoji', { ...base, cursor: EMOJI.repeat(301) }, false, 'refuse'],
         ['a comparison that is not one', { ...base, compare: '' }, false, 'refuse'],
         // the contract takes these; the service does not, and says why
         ['a range that is backwards', { ...base, range: { from: day(1), to: day(2), granularity: 'day' } }, true, 'refuse'],
@@ -257,12 +305,14 @@ const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10)
         ['an empty value', { ...base, filters: [{ field: 'site', op: 'eq', value: '' }] }, true, 'refuse'],
         ['a day that is not a day', { ...base, filters: [{ field: 'day', op: 'eq', value: '2026-12-1' }] }, true, 'refuse'],
         ['more filters than the service reads', { ...base, filters: Array.from({ length: 21 }, () => ({ field: 'site', op: 'eq', value: 'chat' })) }, true, 'refuse'],
+        ['a cursor of 300 emoji', { ...base, cursor: EMOJI.repeat(300) }, true, 'refuse'],
         // the contract takes these and so does the service
         ['UTC', { ...base, timezone: 'UTC' }, true, 'answer'],
         ['a limit', { ...base, limit: 2 }, true, 'answer'],
         ['a list of values', { ...base, filters: [{ field: 'site', op: 'in', value: ['chat', 'blog'] }] }, true, 'answer'],
         ['moments for the range', { ...base, range: { from: `${day(2)}T00:00:00Z`, to: `${day(1)}T23:59:59.999Z`, granularity: 'day' } }, true, 'answer'],
         ['a comparison', { ...base, compare: 'previous_period' }, true, 'answer'],
+        ['a filter value of 300 emoji', { ...base, filters: [{ field: 'site', op: 'eq', value: EMOJI.repeat(300) }] }, true, 'answer'],
     ];
     for (const [name, request, contract, expected] of probes) {
         assert.equal(contractAccepts(request), contract, `${name}: the contract's own verdict`);
@@ -310,8 +360,10 @@ const day = (back) => new Date(NOW - back * 86400000).toISOString().slice(0, 10)
     const JUNK = [null, 5, 'x', '', [], {}, true, ['views'], { from: day(1) }];
     const BAD_DAYS = ['2026-02-30', '2026-13-01', `${day(1)}T24:00:00Z`, `${day(1)}T10:00:00+01:00`, `${day(1)} 00:00:00`,
         'yesterday', '', day(1).slice(0, 9)];
+    const seedCursor = (await engine.run({ metrics: ['views'], dimensions: ['site'],
+        range: { from: day(2), to: day(1), granularity: 'day' }, limit: 1 })).next_cursor;
     const good = () => ({ metrics: ['views'], dimensions: ['site'], range: { from: day(2), to: day(1), granularity: 'day' },
-        filters: [{ field: 'site', op: 'in', value: ['chat'] }], compare: 'none', timezone: 'UTC', limit: 10, cursor: 'eyJvIjoxfQ' });
+        filters: [{ field: 'site', op: 'in', value: ['chat'] }], compare: 'none', timezone: 'UTC', limit: 10, cursor: seedCursor });
     let refused = 0, answered = 0;
     for (let i = 0; i < 1000; i++) {
         const r = good();
