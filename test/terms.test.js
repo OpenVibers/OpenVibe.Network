@@ -99,7 +99,37 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await post('/requests/done', { name: 'Cloudflare Tunnel', url: 'https://openvibe.wiki/x' }, 'Bearer ok')).status, 403, 'only staff answer');
         assert.deepStrictEqual((await fetch(`${base}/requests`).then((x) => x.json())).requests.map((x) => x.name), ['Cloudflare Tunnel']);
     } finally { server.close(); }
+    // The request limit (plan 330): a name is checked before it is counted, each caller has their own 30 a day, and the
+    // counters are bounded by forgetting the oldest caller, never by emptying everyone's count at once.
+    let clock = Date.parse('2026-12-22T10:00:00Z');
+    const limited = express();
+    limited.use((req, _res, next) => { const m = /^Bearer (usr_\w+)$/.exec(req.headers.authorization || ''); if (m) req.user = { subject_id: m[1], role: 'user' }; next(); });
+    limited.use('/api/v1/terms', T.router({ terms, requireAuth: (req, res, next) => (req.user ? next() : res.status(401).end()), limits: { maxActors: 3, now: () => clock } }));
+    const server2 = http.createServer(limited).listen(0);
+    const ask = (who, name) => fetch(`http://127.0.0.1:${server2.address().port}/api/v1/terms/request`, { method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${who}` }, body: JSON.stringify({ name }) });
+    try {
+        for (let i = 0; i < 35; i++) assert.strictEqual((await ask('usr_typo', '@someone')).status, 400, 'a name that is not a concept is refused');
+        assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200, 'refused names never spent the day');
+        for (let i = 0; i < T.REQUESTS_PER_DAY - 1; i++) assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200);
+        const over = await ask('usr_typo', 'OpenVibe Connect');
+        assert.strictEqual(over.status, 429, 'the 31st request of the day is refused');
+        assert.strictEqual((await over.json()).error, 'rate_limited');
+        assert.ok(Number(over.headers.get('retry-after')) > 0, 'and says when to try again');
+        assert.strictEqual((await ask('usr_other', 'OpenVibe Connect')).status, 200, 'one caller spending their day leaves the others theirs');
+        assert.strictEqual((await ask('usr_third', 'OpenVibe Connect')).status, 200);
+        assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 429);
+        for (const who of ['usr_new1', 'usr_new2', 'usr_new3']) assert.strictEqual((await ask(who, 'OpenVibe Connect')).status, 200);
+        assert.strictEqual((await ask('usr_new4', 'OpenVibe Connect')).status, 200);
+        assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200, 'past the cap the oldest counter is forgotten');
+        for (let i = 0; i < T.REQUESTS_PER_DAY - 1; i++) await ask('usr_typo', 'OpenVibe Connect');
+        assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 429);
+        for (const who of ['usr_x1', 'usr_x2']) { assert.strictEqual((await ask(who, 'OpenVibe Connect')).status, 200); await ask('usr_typo', 'OpenVibe Connect'); }
+        assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 429, 'new callers at the cap do not reset a caller who keeps asking');
+        clock += 24 * 3600_000;
+        assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200, 'a new UTC day is a new 30');
+    } finally { server2.close(); }
     // Mounted on the network.
     assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8'), /app\.use\('\/api\/v1\/terms', require\('\.\/terms'\)\.router\(\{ terms, requireAuth \}\)\)/);
-    console.log('terms: sites, tools and curated features are terms; requests are concepts, counted, answered by an OpenVibe page; public read with an ETag');
+    console.log('terms: sites, tools and curated features are terms; requests are concepts, counted, answered by an OpenVibe page; public read with an ETag; 30 requests a day for each caller, counted after the name is checked');
 })().catch((e) => { console.error(e); process.exit(1); });

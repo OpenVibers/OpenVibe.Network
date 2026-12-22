@@ -120,10 +120,23 @@ function createTerms({ db, sites, catalog, now = () => Date.now(), log = console
     return { get, refresh, request, open, done, CURATED };
 }
 
-function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {
+/**
+ * The request limit: 30 a day for each signed-in caller, counted by openvibe-sdk/limits (fixed UTC-day windows, one
+ * counter per caller, at most `maxActors` counters with the least recently seen forgotten first). A name that is not a
+ * concept is refused before it is counted, so a typo never spends the day, and a flood of new callers can only push out
+ * the oldest counters one at a time: nothing empties every caller's count at once.
+ */
+const REQUESTS_PER_DAY = 30;
+function requestLimiter({ maxActors = 50_000, now } = {}) {
+    const { createActorLimiter, defaultActor } = require('openvibe-sdk/limits');
+    return createActorLimiter({ limits: { day: REQUESTS_PER_DAY }, maxActors, standing: false, actor: defaultActor, ...(now ? { now } : {}) })('terms.request');
+}
+
+function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), limits = {} }) {
     const r = express.Router();
     const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', Vary: 'Origin' });
-    const perDay = new Map();
+    const perDay = requestLimiter(limits);
+    const conceptFirst = (req, res, next) => (conceptName(req.body && req.body.name) ? next() : res.status(400).json({ ok: false, error: 'not a concept name' }));
     r.get('/', (req, res) => {
         const g = terms.get();
         cors(res).set({ ETag: `"${g.version}"`, 'Cache-Control': 'public, max-age=300' });
@@ -134,14 +147,7 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
         cors(res).set('Cache-Control', 'public, max-age=60');
         try { res.json({ requests: await terms.open(Number(req.query.limit) || 100) }); } catch { res.status(503).json({ error: 'unavailable' }); }
     });
-    r.post('/request', requireAuth, express.json({ limit: '4kb' }), async (req, res) => {
-        const who = req.user && (req.user.subject_id || req.user.id);
-        const day = new Date().toISOString().slice(0, 10);
-        const k = `${day}:${who}`;
-        const n = (perDay.get(k) || 0) + 1;
-        if (perDay.size > 50_000) perDay.clear();
-        perDay.set(k, n);
-        if (n > 30) return res.status(429).json({ error: '30 requests a day' });
+    r.post('/request', requireAuth, express.json({ limit: '4kb' }), conceptFirst, perDay, async (req, res) => {
         try {
             const out = await terms.request(req.body && req.body.name, req.body && req.body.context_url);
             res.status(out.ok ? 200 : 400).json(out);
@@ -162,4 +168,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, CURATED, conceptName, siteTerms, toolTerms };
+module.exports = { createTerms, router, requestLimiter, REQUESTS_PER_DAY, CURATED, conceptName, siteTerms, toolTerms };
