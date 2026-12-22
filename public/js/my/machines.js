@@ -281,8 +281,10 @@ const mcTick = () => ++mcClock;
 /** The machine's saver; `t`, when the card was drawn from a read, is that read's time (see mcTake). */
 function mcSaver(m, t) {
     let s = mcSavers.get(m.id);
-    if (!s) mcSavers.set(m.id, s = { want: new Map(), busy: new Set(), again: new Set(), why: new Map(), unsure: new Map(), at: new Map(), rows: [], draw: {}, m: { ...m, access: m.access || null } });
-    else if (t !== undefined) mcTake(s, m, t);
+    if (!s) {
+        mcSavers.set(m.id, s = { want: new Map(), busy: new Set(), again: new Set(), why: new Map(), unsure: new Map(), at: new Map(), read: new Map(), flying: new Map(), rows: [], draw: {}, m: { ...m, access: m.access || null } });
+        if (t !== undefined) mcTake(s, m, t);
+    } else if (t !== undefined) mcTake(s, m, t);
     return s;
 }
 const mcPartId = (part) => part.slice(part.indexOf(':') + 1);
@@ -303,26 +305,35 @@ function mcSet(s, part, on) {
 /**
  * A read that started at `t` (a machine from the list, or { access } from its access switches) into the card. A part
  * whose save ended after `t` keeps what that save said; a part that was not sure becomes sure when the read started after.
+ * A read that started before one already shown changes nothing it says: two reads can answer in either order (a card
+ * drawn again and the page coming back), and the older one would paint switches back as they were (review of #1609).
  */
 function mcTake(s, snap, t) {
     const old = s.m;
     const newer = (p) => (s.at.get(p) || 0) > t;
-    const m = { ...old, ...snap };
-    if (Array.isArray(snap.roles)) {
-        m.roles = snap.roles.slice();
+    const fresh = (what) => {
+        if ((s.read.get(what) || 0) > t) return false;
+        s.read.set(what, t);
+        return true;
+    };
+    const { roles, controls, access, ...rest } = snap;
+    const m = { ...old };
+    if (Object.keys(rest).length && fresh('machine')) Object.assign(m, rest);
+    if (Array.isArray(roles) && fresh('roles')) {
+        m.roles = roles.slice();
         for (const p of s.at.keys()) {
             if (!p.startsWith('role:') || !newer(p)) continue;
             const id = mcPartId(p);
             m.roles = m.roles.filter((r) => r !== id).concat((old.roles || []).includes(id) ? [id] : []);
         }
     }
-    if (snap.controls) {
-        m.controls = { ...snap.controls };
+    if (controls && fresh('controls')) {
+        m.controls = { ...controls };
         for (const [route, field] of Object.entries(MC_FIELD)) if (newer(`sw:${route}`)) m.controls[field] = (old.controls || {})[field];
     }
-    if (snap.access) {
-        m.access = { ...old.access, ...snap.access };
-        for (const k of Object.keys(snap.access)) if (newer(`acc:${k}`)) m.access[k] = (old.access || {})[k];
+    if (access) {
+        m.access = { ...old.access };
+        for (const k of Object.keys(access)) if (fresh(`acc:${k}`) && !newer(`acc:${k}`)) m.access[k] = access[k];
     }
     s.m = m;
     const said = (p) => (p.startsWith('role:') ? Array.isArray(snap.roles) : p.startsWith('acc:') ? !!snap.access && mcPartId(p) in snap.access : !!snap.controls);
@@ -405,7 +416,8 @@ async function mcSavePart(s, part) {
     let tries = 0;
     for (let intent = s.want.get(part); intent; intent = s.want.get(part)) {
         try {
-            const on = await mcSend(s, part, intent);
+            s.flying.set(part, intent);
+            const on = await mcSend(s, part, intent).finally(() => s.flying.delete(part));
             s.at.set(part, mcTick());
             mcSet(s, part, on);
             s.unsure.delete(part);
@@ -470,9 +482,13 @@ function mcReadAccess(s) {
     });
 }
 
-/* The page left with taps still waiting their turn: each goes now, numbered, so it lands after the one on its way. */
+/* The page left with taps still waiting their turn: each goes now, numbered, so it lands after the one on its way. The
+   one on its way is not sent again (it is keepalive, and arrives without the page): a second copy arriving after another
+   tab's newer tap would undo it. */
 function mcLeave() {
-    for (const s of mcSavers.values()) for (const [part, intent] of s.want) mcSend(s, part, intent).catch(() => {});
+    for (const s of mcSavers.values()) {
+        for (const [part, intent] of s.want) if (s.flying.get(part) !== intent) mcSend(s, part, intent).catch(() => {});
+    }
 }
 /* Back on the page: another tab or your phone may have changed a switch since, the access switches too. A switch saved
    after the read started keeps what its save said. */

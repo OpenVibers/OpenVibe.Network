@@ -5,13 +5,16 @@
 //   - two roles turned on at the same moment, from two pages, both stay (Bot keeps the roles as one list);
 //   - a switch's older tap arriving after a newer one changes nothing, whether it arrives later or while the newer waits;
 //   - the same tap again counts, another page's tap counts, a malformed intent is refused;
-//   - the four access switches keep the same order.
+//   - the four access switches keep the same order;
+//   - (review of #1609 on 30479fa1) a page's tap sent again as it leaves never undoes another page's newer Off, for a
+//     role, a switch and an access switch alike; a change Bot is slow to make is waited for, so the newer tap reaches
+//     Bot after it and stays (the old hub cut the call off at 8 s and let the newer one go first).
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const express = require('express');
 const { ids } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
-const { routers } = require('../server/registry/machines');
+const { routers, createBotClient } = require('../server/registry/machines');
 const access = require('../server/link/access');
 const { createSwitchIntents } = require('../server/registry/switch-intents');
 
@@ -101,6 +104,39 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
         await letOne();
         assert.equal((await other).body.machine.controls.watch_probe, true, 'a tap on another page or device counts');
 
+        // ── Review (1): the page that turned Codes on leaves and sends that tap again; another tab's Off came in between ──
+        const go = async (path, body) => { const r = call('POST', path, body); await letOne(); return r; };
+        // A tap that must change nothing; were Bot asked after all, the change is let through so the test fails on what
+        // it finds instead of waiting.
+        const once = async (path, body) => {
+            const r = call('POST', path, body);
+            const out = await Promise.race([r, asked().then(() => { held.shift().go(); return r; })]);
+            heard = null;
+            return out;
+        };
+        assert.deepEqual((await go('/roles/codes.worker', { on: false, intent: tap('tabEEEEE', 1) })).body.machine.roles, []);
+        assert.deepEqual((await go('/roles/codes.worker', { on: true, intent: tap('tabDDDDD', 1) })).body.machine.roles, ['codes.worker']);
+        // The same tap twice before anything else came: the second counts, and asks Bot for nothing (Codes is on).
+        const twice = await call('POST', '/roles/codes.worker', { on: true, intent: tap('tabDDDDD', 1) });
+        assert.deepEqual([twice.body.stale, twice.body.machine.roles], [undefined, ['codes.worker']]);
+        const offAck = await go('/roles/codes.worker', { on: false, intent: tap('tabEEEEE', 2) });
+        assert.deepEqual([offAck.status, offAck.body.machine.roles], [200, []], 'the other tab\'s Off is saved and answered');
+        const asks = calls.length;
+        const leaving = await once('/roles/codes.worker', { on: true, intent: tap('tabDDDDD', 1) });
+        assert.deepEqual([leaving.status, leaving.body.stale, leaving.body.machine.roles, calls.length], [200, true, [], asks], 'the repeated On changes nothing');
+        assert.deepEqual(state.roles, [], 'Codes stays off');
+        // The same with a switch, and after the whole set (the admin guide) replaced the roles.
+        await go('/watch-probe', { on: true, intent: tap('tabDDDDD', 2) });
+        await go('/watch-probe', { on: false, intent: tap('tabEEEEE', 3) });
+        const watchAgain = await once('/watch-probe', { on: true, intent: tap('tabDDDDD', 2) });
+        assert.deepEqual([watchAgain.body.stale, state.watch_probe], [true, false], 'the repeated Watch On changes nothing');
+        await go('/roles/ai.host', { on: true, intent: tap('tabDDDDD', 3) });
+        const whole2 = call('PUT', '/roles', { roles: [] });
+        await letOne();
+        assert.deepEqual((await whole2).body.machine.roles, []);
+        assert.equal((await once('/roles/ai.host', { on: true, intent: tap('tabDDDDD', 3) })).body.stale, true, 'the whole set came after that tap');
+        assert.deepEqual(state.roles, []);
+
         // ── Refused before anything is asked of Bot ──
         for (const intent of [{ view: 'x', seq: 1 }, { view: 'pageAAAA', seq: 0 }, { view: 'pageAAAA', seq: 1.5 }, 'pageAAAA']) {
             const r = await call('POST', '/ai-models', { on: true, intent });
@@ -128,5 +164,89 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
     // Saved at the same moment, each counts.
     await Promise.all([put({ auto_agent_send: true }, tap('pageAAAA', 3)), put({ anyone_may_ask: true }, tap('pageBBBB', 1))]);
     assert.deepEqual(await access.settings(db, principal), { others_may_ask: false, anyone_may_ask: true, auto_agent_send: true, agents_talk: true });
+    // Review (1): this page's Off, then the other page's On, then this page's Off sent again as it leaves: the On stays.
+    await put({ anyone_may_ask: false }, tap('pageAAAA', 4));
+    assert.equal((await put({ anyone_may_ask: true }, tap('pageBBBB', 2))).anyone_may_ask, true);
+    assert.equal((await put({ anyone_may_ask: false }, tap('pageAAAA', 4))).anyone_may_ask, true, 'the repeat does not undo the newer tap');
+
+    // ── Review (2): Bot is slow with Watch On; Network stops waiting (8 s), the page sends Off. The On, made by Bot late,
+    // must not land after the Off that was answered as saved. Time passes when the test says (`late`). ──
+    {
+        const realTimeout = AbortSignal.timeout;
+        const cut = [];
+        AbortSignal.timeout = () => { const c = new AbortController(); cut.push(c); return c.signal; };
+        const timers = new Set();
+        const slowIntents = createSwitchIntents({ after: (_ms, fn) => { timers.add(fn); return fn; }, cancel: (fn) => timers.delete(fn) });
+        const late = () => {
+            for (const c of cut.splice(0)) c.abort(new Error('timed out'));
+            for (const fn of [...timers]) { timers.delete(fn); fn(); }
+        };
+        const bot2 = { watch_probe: false, writes: 0 };
+        const atBot = [];   // the writes Bot is still making: each lands when released, whether Network still waits or not
+        let holdWrites = 1;
+        const fetchImpl = async (_url, opts) => {
+            const answer = () => ({ ok: true, status: 200, json: async () => ({ machine: { id, kind: 'onboard', online: true, roles: [], running: [], watch_probe: bot2.watch_probe } }) });
+            if (opts.method === 'GET') return answer();
+            bot2.writes++;
+            const body = JSON.parse(opts.body);
+            const make = () => { bot2.watch_probe = body.on; return answer(); };
+            if (holdWrites <= 0) return make();
+            holdWrites--;
+            return new Promise((resolve, reject) => {
+                atBot.push(() => resolve(make()));
+                if (opts.signal) opts.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+            });
+        };
+        const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+        const slowBot = createBotClient({ baseUrl: 'http://bot.test', privateKey: keys.privateKey, issuer: 'https://openvibe.network', fetchImpl });
+        let queued = 0;
+        const counted = { ...slowIntents, serial: (...a) => { queued++; return slowIntents.serial(...a); } };
+        const app2 = express();
+        app2.locals.db = db;
+        app2.use('/api/v1/machines', routers({ bot: slowBot, requireAuth: (req, _res, next) => { req.user = { subject_id: owner }; next(); }, publicKey: '', issuer: '', intents: counted }).hub);
+        const server2 = app2.listen(0, '127.0.0.1');
+        await new Promise((go) => server2.once('listening', go));
+        const base2 = `http://127.0.0.1:${server2.address().port}/api/v1/machines/${id}`;
+        const post = async (path, body) => {
+            const r = await fetch(base2 + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+            return { status: r.status, body: await r.json() };
+        };
+        const settle = async (until) => { for (let i = 0; i < 500 && !until(); i++) await new Promise((go) => setImmediate(go)); assert.ok(until(), 'the hub got there'); };
+        try {
+            const first = post('/watch-probe', { on: true, intent: tap('slowAAAA', 1) });
+            await settle(() => atBot.length === 1);
+            late();
+            const r1 = await first;
+            assert.deepEqual([r1.status, r1.body.code], [503, 'registry.bot_unavailable'], 'the page is answered in time: not sure');
+            const second = post('/watch-probe', { on: false, intent: tap('slowAAAA', 2) });
+            await settle(() => queued === 2);
+            for (let i = 0; i < 20; i++) await new Promise((go) => setImmediate(go));
+            atBot.shift()();   // Bot makes the On at last
+            const r2 = await second;
+            assert.deepEqual([r2.status, r2.body.machine.controls.watch_probe], [200, false], 'the Off is answered as saved');
+            assert.equal(bot2.watch_probe, false, 'and the late On did not land after it');
+
+            // A change whose turn has not come when its time is up is dropped: Bot never gets it.
+            holdWrites = 1;
+            const slow = post('/watch-probe', { on: true, intent: tap('slowAAAA', 3) });
+            await settle(() => atBot.length === 1);
+            const waiting = post('/watch-probe', { on: false, intent: tap('slowAAAA', 4) });
+            await settle(() => queued === 4);
+            late();
+            const [rs, rw] = await Promise.all([slow, waiting]);
+            assert.deepEqual([rs.status, rw.status, rw.body.code], [503, 503, 'registry.bot_unavailable']);
+            const writes = bot2.writes;
+            atBot.shift()();
+            await settle(() => bot2.watch_probe === true);
+            for (let i = 0; i < 20; i++) await new Promise((go) => setImmediate(go));
+            assert.equal(bot2.writes, writes, 'the dropped Off was never sent');
+            // The page tries the Off again (its 503 is passing): it is the newest tap, and lands.
+            assert.equal((await post('/watch-probe', { on: false, intent: tap('slowAAAA', 4) })).body.machine.controls.watch_probe, false);
+            assert.equal(bot2.watch_probe, false);
+        } finally {
+            AbortSignal.timeout = realTimeout;
+            server2.close();
+        }
+    }
     console.log('machine switch fence: roles one at a time, the newest tap wins in any order, access switches too');
 })().catch((e) => { console.error(e); process.exit(1); });

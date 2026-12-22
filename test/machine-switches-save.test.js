@@ -337,5 +337,63 @@ const ALL = ['codes', 'desks', 'agent', 'ai', 'watch', 'robot', 'lend', 'lend-de
         assert.deepStrictEqual([c.box('ai').checked, c.box('ai').indeterminate], [true, false], 'the read says it is on');
         assert.doesNotMatch(c.row('ai').textContent, /Not sure/);
     }
+    // ── Review of 30479fa1 (1): this tab turns Codes on and closes with that save still on its way; another tab's Off is
+    // saved meanwhile. The closing tab does not send its On a second time, and Codes stays off. ──
+    {
+        const h = hub();
+        const leaving = await card(h), other = await card(h);
+        h.hold = (m) => (m === 'GET' ? false : 'answer');
+        leaving.tap('codes');
+        await flush();
+        assert.deepStrictEqual(h.saved.roles, ['codes.worker'], 'the On reached the hub; its answer is on its way');
+        h.hold = () => false;
+        await other.back();
+        assert.strictEqual(other.box('codes').checked, true, 'the other tab sees Codes on');
+        other.tap('codes');
+        await flush();
+        assert.deepStrictEqual([h.saved.roles, other.state('codes')], [[], 'saved'], 'the other tab\'s Off is saved');
+        const sent = () => leaving.p.calls.filter(([m, url]) => m === 'POST' && /\/roles\/codes\.worker$/.test(url)).length;
+        assert.strictEqual(sent(), 1);
+        leaving.leave();
+        await flush();
+        assert.strictEqual(sent(), 1, 'the tap already on its way is not sent again as the tab closes');
+        await h.deliver();
+        assert.deepStrictEqual(h.saved.roles, [], 'Codes stays off');
+    }
+
+    // ── Review of 30479fa1 (3): two reads of the list answer out of order; the older never paints switches back ──
+    {
+        const h = hub({ roles: ['codes.worker'] });
+        const c = await card(h);
+        // The card is drawn again (a rename, say): this read sees Codes on, and its answer is slow.
+        h.hold = (m, url) => (m === 'GET' && url === '/api/v1/machines' ? 'answer' : false);
+        const slow = c.p.sandbox.loadMachines();
+        await flush();
+        h.hold = () => false;
+        // Codes is turned off on the phone, and Watch on; back on this page, a newer read says so.
+        h.saved.roles = []; h.saved.controls.watch_probe = true;
+        await c.back();
+        assert.deepStrictEqual([c.box('codes').checked, c.box('watch').checked], [false, true]);
+        await h.deliver();
+        await slow; await flush();
+        const now = c.p.ids['mc-list'].children[0];
+        const box = (end) => now.querySelectorAll('input').find((n) => (n.getAttribute('id') || '') === `mc-dev_1-${end}`);
+        assert.strictEqual(box('codes').checked, false, 'the older read does not turn Codes back on');
+        assert.strictEqual(box('watch').checked, true, 'nor Watch back off');
+        assert.doesNotMatch(now.textContent, /Runs my coding tasks/, 'the words at the top follow the newer read');
+        // The access switches the same: a newer read already shown, the older answer comes.
+        h.hold = (m, url) => (m === 'GET' && /access-settings$/.test(url) ? 'answer' : false);
+        const vm = require('vm');
+        const olderAccess = vm.runInContext('mcReadAccess(mcSavers.get("dev_1"))', c.p.sandbox);
+        await flush();
+        h.hold = () => false;
+        h.saved.access.agents_talk = true;
+        await vm.runInContext('mcReadAccess(mcSavers.get("dev_1"))', c.p.sandbox);
+        await flush();
+        assert.strictEqual(box('agents_talk').checked, true);
+        await h.deliver();
+        await olderAccess; await flush();
+        assert.strictEqual(box('agents_talk').checked, true, 'the older access read does not turn it back off');
+    }
     console.log('machine switches save: a dozen at once, two pages, a closed page, refusals among newer taps, late reads, partly on and not sure');
 })().catch((e) => { console.error(e); process.exit(1); });

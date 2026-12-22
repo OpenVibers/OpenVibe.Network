@@ -56,6 +56,9 @@ const MACHINE = /^dev_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PRINCIPAL = /^lnk_[0-9A-HJKMNP-TV-Z]{26}$/;
 const KINDS = new Set(['onboard', 'bridge', 'server']);
 const TOKEN_TTL_S = 300;
+// How long a call to Bot may take, and how long the person waits for a switch's change (which itself is never cut off).
+const BOT_WAIT_MS = 8000;
+const SETTLE = { settle: true };
 
 /**
  * The catalogue of machine roles, for a pin that does not carry the products' manifests. This checkout pins
@@ -207,8 +210,12 @@ function createBotClient({ baseUrl, privateKey, issuer, fetchImpl = globalThis.f
     /**
      * One call to Bot, as the person. Bot's own refusals are passed through (404 for a machine that is not the
      * person's, 422 for a role it does not know, 403 for a missing capability); anything else is an outage.
+     *
+     * An owner's switch (`settle`) is not cut off after 8 seconds: Bot would still apply a change Network had stopped
+     * waiting for, after the next one, and the older tap would land over a newer saved one (review of #1609, 12-22).
+     * The route answers the person in time itself (registry/switch-intents.js), while the change ends at Bot.
      */
-    async function call(method, path, body, subject) {
+    async function call(method, path, body, subject, { settle = false } = {}) {
         let res;
         try {
             res = await fetchImpl(`${baseUrl}${path}`, {
@@ -218,7 +225,7 @@ function createBotClient({ baseUrl, privateKey, issuer, fetchImpl = globalThis.f
                     'X-OV-Subject': subject, ...(body ? { 'Content-Type': 'application/json' } : {}),
                 },
                 ...(body ? { body: JSON.stringify(body) } : {}),
-                signal: AbortSignal.timeout(8000),
+                ...(settle ? {} : { signal: AbortSignal.timeout(BOT_WAIT_MS) }),
             });
         } catch (e) {
             throw Object.assign(new Error(`Bot did not answer for the machine: ${e.message}`), { status: 503, code: 'registry.bot_unavailable' });
@@ -235,17 +242,17 @@ function createBotClient({ baseUrl, privateKey, issuer, fetchImpl = globalThis.f
         list: (subject) => call('GET', '/api/v1/machines', null, subject),
         get: (subject, id) => call('GET', `/api/v1/machines/${encodeURIComponent(id)}`, null, subject),
         rename: (subject, id, name) => call('PATCH', `/api/v1/machines/${encodeURIComponent(id)}`, { name }, subject),
-        roles: (subject, id, roles) => call('PUT', `/api/v1/machines/${encodeURIComponent(id)}/roles`, { roles }, subject),
+        roles: (subject, id, roles) => call('PUT', `/api/v1/machines/${encodeURIComponent(id)}/roles`, { roles }, subject, SETTLE),
         revoke: (subject, id) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/revoke`, {}, subject),
         pairing: (subject) => call('POST', '/api/v1/machines/pairings', {}, subject),
         // The owner's switches and the live screen (the Link hub's machine card). Bot still owns every check:
         // a machine that is not the person's is 404 before any of these do anything.
-        agentComputer: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/agent-computer`, { on: !!on }, subject),
-        watchProbe: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/watch-probe`, { on: !!on }, subject),
-        aiModels: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/ai-models`, { on: !!on }, subject),
-        sharedDesks: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desks`, { on: !!on }, subject),
-        sharedDesktops: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desktops`, { on: !!on }, subject),
-        sharedJobs: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-jobs`, { on: !!on }, subject),
+        agentComputer: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/agent-computer`, { on: !!on }, subject, SETTLE),
+        watchProbe: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/watch-probe`, { on: !!on }, subject, SETTLE),
+        aiModels: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/ai-models`, { on: !!on }, subject, SETTLE),
+        sharedDesks: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desks`, { on: !!on }, subject, SETTLE),
+        sharedDesktops: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desktops`, { on: !!on }, subject, SETTLE),
+        sharedJobs: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-jobs`, { on: !!on }, subject, SETTLE),
         screenStart: (subject, id, body) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/screen`, body || {}, subject),
         screenState: (subject, id) => call('GET', `/api/v1/machines/${encodeURIComponent(id)}/screen`, null, subject),
         screenStop: (subject, id) => call('DELETE', `/api/v1/machines/${encodeURIComponent(id)}/screen`, null, subject),
@@ -515,7 +522,12 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const roles = normaliseRoles((req.body || {}).roles);
         if (!roles) throw new MachineError(422, 'registry.unknown_role', 'that is not a machine role');
         const id = machineId(req);
-        res.json({ machine: await intents.serial(rolesKey(subject, id), () => setRoles(req, subject, id, roles)) });
+        const key = rolesKey(subject, id);
+        // Every role is set by it: a page's tap sent again after this changes nothing (switch-intents.js).
+        res.json({ machine: await intents.serial(key, () => {
+            for (const r of roleIds()) intents.stale(key, `role:${r}`, null);
+            return setRoles(req, subject, id, roles);
+        }, { wait: BOT_WAIT_MS }) });
     }));
     // One role on or off, onto the list as it is right then (the card's switches). Nothing else in the list moves.
     hub.post('/:id/roles/:role', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
@@ -533,7 +545,7 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
             if (stale || current.roles.includes(role) === on) return { machine: current, stale };
             const roles = on ? [...current.roles, role] : current.roles.filter((r) => r !== role);
             return { machine: await setRoles(req, subject, id, roles), stale: false };
-        });
+        }, { wait: BOT_WAIT_MS });
         res.json({ machine: out.machine, ...(out.stale ? { stale: true } : {}) });
     }));
 
@@ -574,7 +586,7 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const key = `${subject}|${id}|${route}`;
         const out = await intents.serial(key, async () => (intents.stale(key, route, intent)
             ? { ...((await bot.get(subject, id)) || {}), stale: true }
-            : change(subject, id, on)));
+            : change(subject, id, on)), { wait: BOT_WAIT_MS });
         res.json({ machine: machineOf((out && out.machine) || {}), ...(out && out.stale ? { stale: true } : {}) });
     }));
     switchRoute('agent-computer', (...a) => bot.agentComputer(...a));
