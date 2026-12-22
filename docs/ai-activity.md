@@ -1,0 +1,7 @@
+# AI at work: public read boundary
+
+`GET /api/v1/ai/activity` returns one anonymous snapshot of the latest 24 **closed** UTC hours: `as_of`, `window_hours`, `timezone`, and `buckets`. Each bucket has only `site`, `kind`, UTC `hour`, and `count`; a count of 1 or 2 becomes the literal “a few”. An absent bucket is not a precise count. There are no client-side filters or separate exact subtotals.
+
+`GET /api/v1/ai/activity/stream` sends the **same** snapshot as an SSE `activity` message. It samples the same projection on a fixed cadence, emits only changed snapshots, and uses comments for keepalives. It never sends or replays individual events; reconnects take a new snapshot. Both surfaces use `no-store`.
+
+The production routes stay empty until a separate changeset installs an authoritative reader of closed-hour rollups. The reader must exclude private channels/posts, unlisted media, DMs, and any unknown or withdrawn permission **before** those activities contribute to counts. It passes only current public, positively verified, finalized and immutable aggregates to this boundary; the public projection has no actor or free text. Enforcing immutability across instances/restarts belongs to that later reader. Never republish a revised number for a published site/kind/hour, even following withdrawal: suppress the entire affected bucket. A public snapshot already delivered cannot be recalled. Missing/unavailable input is empty. No consumer, prompt/output capture, per-person view, switches, retention job, highlights, or `/ai` page is included here.

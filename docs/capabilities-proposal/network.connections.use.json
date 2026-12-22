@@ -1,0 +1,23 @@
+{
+  "id": "network.connections.use",
+  "version": "1.0",
+  "owner": "network",
+  "status": "active",
+  "visibility": "first-party",
+  "description": "Use a person's linked outside accounts (plan-restream-accounts-1220 B1): a first-party service presents a service token for openvibe.network carrying network.connections.use, names the person in X-OV-Subject, and may only read or change the platforms that person granted it with a live connections.use:<platform> grant. Another service, a deleted or folded-away subject, a missing grant and a revoked grant are refused before any connection row is looked up or changed. Credentials are write-only and never returned by the API, list or audit.",
+  "permissions": [
+    "connections:use"
+  ],
+  "resourceConstraints": [
+    "owner"
+  ],
+  "quotaClass": "standard",
+  "events": [],
+  "implementedBy": [
+    "GET /api/v1/connections",
+    "POST /api/v1/connections",
+    "PATCH /api/v1/connections/:id",
+    "PUT /api/v1/connections/:id",
+    "DELETE /api/v1/connections/:id"
+  ]
+}
