@@ -54,45 +54,66 @@ async function egressKey(db, config) {
     const row = await db.prepare("SELECT v FROM link_egress_meta WHERE k = 'egress_key'").get();
     return Buffer.from(row.v, 'hex');
 }
-// Settle the main assignment for a desk session: under the row lock, keep the
-// credential iff the node is unchanged and it still derives from the current
-// key at the stored generation; otherwise advance the generation once.
-async function settleMain(db, sessionId, desiredNode, keyBytes, nowTs) {
-    return db.tx(async (tx) => {
-        const cur = await tx.prepare('SELECT node_id, credential_hash, assign_gen, ended, expires_at FROM link_egress_sessions WHERE session_id = ? FOR UPDATE').get(sessionId);
-        if (!cur || cur.ended || Number(cur.expires_at) <= nowTs) throw fail(404, 'desk_unknown');
-        const gen = Number(cur.assign_gen || 0);
-        const settled = deriveCredential(keyBytes, 'main', sessionId, desiredNode, gen);
-        if ((cur.node_id || '') === (desiredNode || '') && cur.credential_hash === sha(settled)) return settled;
-        const next = deriveCredential(keyBytes, 'main', sessionId, desiredNode, gen + 1);
-        await tx.prepare('UPDATE link_egress_sessions SET node_id = ?, credential_hash = ?, assign_gen = ? WHERE session_id = ?')
-            .run(desiredNode || null, sha(next), gen + 1, sessionId);
-        return next;
-    });
+// A hash no credential matches: a revived or reopened session waits for its next settle, which then advances the
+// generation instead of handing back a credential that was already issued.
+const revokedHash = () => sha('egress-revoked:' + crypto.randomBytes(32).toString('hex'));
+// Settle the main assignment of a locked desk row: keep the credential iff the node is unchanged and it still derives
+// from the current key at the stored generation; otherwise advance the generation once.
+async function settleMain(tx, cur, desiredNode, keyBytes) {
+    const gen = Number(cur.assign_gen || 0);
+    const settled = deriveCredential(keyBytes, 'main', cur.session_id, desiredNode, gen);
+    if ((cur.node_id || '') === (desiredNode || '') && cur.credential_hash === sha(settled)) return settled;
+    const next = deriveCredential(keyBytes, 'main', cur.session_id, desiredNode, gen + 1);
+    await tx.prepare('UPDATE link_egress_sessions SET node_id = ?, credential_hash = ?, assign_gen = ? WHERE session_id = ?')
+        .run(desiredNode || null, sha(next), gen + 1, cur.session_id);
+    return next;
 }
-// Settle one per-site route assignment (parent session + node), minting its
-// session id inside the same transaction so overlapping refreshes agree.
-async function settleRoute(db, parentSession, nodeId, expiresAt, keyBytes) {
+// Settle one per-site route assignment (parent session + node). The insert is ON CONFLICT DO NOTHING and the row is
+// read back under its lock, so a route another connection inserted first (Network#1572 review: two first refreshes on
+// PostgreSQL returned 200 and 503) is adopted instead of failing on the unique key. A route that was ended (removed
+// from the plan, its desk stopped) or that expired is never handed back: its generation advances.
+async function settleRoute(tx, parentSession, nodeId, expiresAt, keyBytes, nowTs) {
+    await tx.prepare(`INSERT INTO link_egress_route_sessions(session_id, parent_session, node_id, credential_hash, expires_at, assign_gen)
+        VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(parent_session, node_id) DO NOTHING`)
+        .run(newSession(), parentSession, nodeId, sha(deriveCredential(keyBytes, 'route', parentSession, nodeId, 0)), expiresAt);
+    const cur = await tx.prepare('SELECT session_id, credential_hash, assign_gen, ended, expires_at FROM link_egress_route_sessions WHERE parent_session = ? AND node_id = ? FOR UPDATE')
+        .get(parentSession, nodeId);
+    const gen = Number(cur.assign_gen || 0);
+    const settled = deriveCredential(keyBytes, 'route', parentSession, nodeId, gen);
+    if (!cur.ended && Number(cur.expires_at) > nowTs && cur.credential_hash === sha(settled)) {
+        await tx.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE session_id = ?').run(expiresAt, cur.session_id);
+        return { session_id: cur.session_id, credential: settled };
+    }
+    const next = deriveCredential(keyBytes, 'route', parentSession, nodeId, gen + 1);
+    await tx.prepare('UPDATE link_egress_route_sessions SET credential_hash = ?, assign_gen = ?, expires_at = ?, ended = false WHERE session_id = ?')
+        .run(sha(next), gen + 1, expiresAt, cur.session_id);
+    return { session_id: cur.session_id, credential: next };
+}
+// Settle a desk's whole plan in one transaction. The desk's own row is the per-desk lock: overlapping refreshes and a
+// settings save take turns on it (NO KEY UPDATE, so route rows' foreign-key checks are not blocked by it), then the
+// main assignment and each route settle, and route sessions the plan no longer uses end, so removing a rule and adding
+// it back issues a new credential rather than the old one.
+async function settleDesk(db, sessionId, keyBytes, nowTs) {
     return db.tx(async (tx) => {
-        const cur = await tx.prepare('SELECT session_id, credential_hash, assign_gen, ended FROM link_egress_route_sessions WHERE parent_session = ? AND node_id = ? FOR UPDATE')
-            .get(parentSession, nodeId);
-        if (!cur) {
-            const sid = newSession();
-            const credential = deriveCredential(keyBytes, 'route', parentSession, nodeId, 0);
-            await tx.prepare('INSERT INTO link_egress_route_sessions(session_id, parent_session, node_id, credential_hash, expires_at, assign_gen) VALUES (?, ?, ?, ?, ?, 0)')
-                .run(sid, parentSession, nodeId, sha(credential), expiresAt);
-            return { session_id: sid, credential };
+        const cur = await tx.prepare('SELECT session_id, owner_subject, node_id, credential_hash, assign_gen, ended, expires_at FROM link_egress_sessions WHERE session_id = ? FOR NO KEY UPDATE')
+            .get(sessionId);
+        if (!cur || cur.ended || Number(cur.expires_at) <= nowTs) throw fail(404, 'desk_unknown');
+        const route = await selectRoute(tx, cur.owner_subject, nowTs);
+        const credential = await settleMain(tx, cur, route.device || null, keyBytes);
+        // 12-19: every site rule that goes through a machine other than the desk's main route gets its own session
+        // (one per machine), with the desk's expiry; the main machine's rules reuse the desk's session.
+        const extra = new Map();
+        const routes = [];
+        for (const r of route.routes || []) {
+            if (r.mode !== 'link') { routes.push(r); continue; }
+            if (route.mode === 'link' && r.device === route.device) { routes.push({ ...r, session_id: sessionId, credential }); continue; }
+            if (!extra.has(r.device)) extra.set(r.device, await settleRoute(tx, sessionId, r.device, Number(cur.expires_at), keyBytes, nowTs));
+            routes.push({ ...r, ...extra.get(r.device) });
         }
-        const gen = Number(cur.assign_gen || 0);
-        const settled = deriveCredential(keyBytes, 'route', parentSession, nodeId, gen);
-        if (!cur.ended && cur.credential_hash === sha(settled)) {
-            await tx.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE session_id = ?').run(expiresAt, cur.session_id);
-            return { session_id: cur.session_id, credential: settled };
+        for (const s of await tx.prepare('SELECT session_id, node_id FROM link_egress_route_sessions WHERE parent_session = ? AND ended = false').all(sessionId)) {
+            if (!extra.has(s.node_id)) await tx.prepare('UPDATE link_egress_route_sessions SET ended = true WHERE session_id = ?').run(s.session_id);
         }
-        const next = deriveCredential(keyBytes, 'route', parentSession, nodeId, gen + 1);
-        await tx.prepare('UPDATE link_egress_route_sessions SET credential_hash = ?, assign_gen = ?, expires_at = ?, ended = false WHERE session_id = ?')
-            .run(sha(next), gen + 1, expiresAt, cur.session_id);
-        return { session_id: cur.session_id, credential: next };
+        return { session_id: sessionId, credential, ...route, routes };
     });
 }
 const fail = (status, code) => Object.assign(new Error(code), { status, code: `egress.${code}` });
@@ -185,8 +206,8 @@ async function open(db, { session_id: session, credential, node_id: nodeId, link
     const isRoute = !row;
     if (!row) {
         // 12-19: a site route to another of the owner's machines has its own session under the desk's (route sessions)
-        row = await db.prepare(`SELECT r.session_id, r.node_id, r.credential_hash, r.expires_at, (r.ended OR p.ended) AS ended, p.owner_subject
-            FROM link_egress_route_sessions r JOIN link_egress_sessions p ON p.session_id = r.parent_session WHERE r.session_id = ?`).get(session);
+        row = await db.prepare(`SELECT r.session_id, r.node_id, r.credential_hash, r.expires_at, (r.ended OR p.ended) AS ended, p.owner_subject,
+            p.node_id AS parent_node FROM link_egress_route_sessions r JOIN link_egress_sessions p ON p.session_id = r.parent_session WHERE r.session_id = ?`).get(session);
     }
     if (!row || row.ended || Number(row.expires_at) <= now || row.node_id !== device ||
         !crypto.timingSafeEqual(Buffer.from(row.credential_hash, 'hex'), Buffer.from(sha(credential), 'hex'))) throw fail(403, 'refused');
@@ -194,10 +215,23 @@ async function open(db, { session_id: session, credential, node_id: nodeId, link
     // Never trust the ownership captured at registration: unpairing, transfers and opt-out take effect here.
     if (target.owner_kind !== 'user' || target.owner_subject !== row.owner_subject) throw fail(403, 'owner_mismatch');
     const prefs = await settings(db, row.owner_subject);
-    // a site rule is the person's explicit choice for that site: its route session opens while the main switch is off
-    const ruled = isRoute && (prefs.site_routes || []).some(r => r.via === 'home' || r.via === device);
-    if ((!prefs.egress_via_link && !ruled) || prefs.monthly_bytes === 0) throw fail(403, 'disabled');
-    return { session_id: session, node_id: device, expires_at: Number(row.expires_at), ...prefs };
+    if (prefs.monthly_bytes === 0) throw fail(403, 'disabled');
+    // The scope is THIS session's, from the current settings (Network#1572 review), because Link re-checks open
+    // tunnels against it: "home" names the exit it resolves to (the desk's settled main exit while the main switch is
+    // on, otherwise whichever machine is online now, or none), and the main switch belongs to the desk's own session
+    // only, so a route session whose rules were removed or moved elsewhere carries nothing and is refused.
+    let home;
+    if (!isRoute) home = device;
+    else if (prefs.egress_via_link && row.parent_node) home = row.parent_node;
+    else home = ((await selectRoute(db, row.owner_subject, now)).routes.find(r => r.via === 'home' && r.mode === 'link') || {}).device;
+    const siteRoutes = (prefs.site_routes || []).map(r => ({ site: r.site, via: r.via === 'home' ? (home || 'none') : r.via }));
+    if (isRoute) {
+        // the desk's main exit serves its own rules on the desk's session; a route session to it is stale
+        const servedByMain = prefs.egress_via_link && row.parent_node === device;
+        if (servedByMain || !siteRoutes.some(r => r.via === device)) throw fail(403, 'disabled');
+    } else if (!prefs.egress_via_link) throw fail(403, 'disabled');
+    return { session_id: session, node_id: device, expires_at: Number(row.expires_at), ...prefs,
+        egress_via_link: !isRoute && prefs.egress_via_link, site_routes: siteRoutes };
 }
 
 function mount({ user, self, internal, pairing, requireAuth, now = () => Date.now() }) {
@@ -221,11 +255,20 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
                 const n = await db.prepare("SELECT 1 FROM platform_node_principals WHERE id = ? AND owner_kind = 'user' AND owner_subject = ? AND status = 'active'").get(via, owner);
                 if (!n) throw fail(422, 'machine_not_yours');
             }
-            await db.prepare(`INSERT INTO link_egress_settings(owner_subject, egress_via_link, offline_choice, monthly_bytes, excluded_sites, site_routes)
-                VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb) ON CONFLICT(owner_subject) DO UPDATE SET
-                egress_via_link = EXCLUDED.egress_via_link, offline_choice = EXCLUDED.offline_choice,
-                monthly_bytes = EXCLUDED.monthly_bytes, excluded_sites = EXCLUDED.excluded_sites, site_routes = EXCLUDED.site_routes`)
-                .run(owner, p.egress_via_link, p.offline_choice, p.monthly_bytes, JSON.stringify(p.excluded_sites), JSON.stringify(p.site_routes));
+            // The owner's running desks settle against the saved rules in the same transaction (Network#1572 review):
+            // a removed rule's route session ends now, so adding the rule back issues a new credential, never the old.
+            const live = await db.prepare('SELECT session_id FROM link_egress_sessions WHERE owner_subject = ? AND ended = false AND expires_at > ?').all(owner, now());
+            const keyBytes = live.length ? await egressKey(db, req.app.locals.config) : null;
+            await db.tx(async (tx) => {
+                await tx.prepare(`INSERT INTO link_egress_settings(owner_subject, egress_via_link, offline_choice, monthly_bytes, excluded_sites, site_routes)
+                    VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb) ON CONFLICT(owner_subject) DO UPDATE SET
+                    egress_via_link = EXCLUDED.egress_via_link, offline_choice = EXCLUDED.offline_choice,
+                    monthly_bytes = EXCLUDED.monthly_bytes, excluded_sites = EXCLUDED.excluded_sites, site_routes = EXCLUDED.site_routes`)
+                    .run(owner, p.egress_via_link, p.offline_choice, p.monthly_bytes, JSON.stringify(p.excluded_sites), JSON.stringify(p.site_routes));
+                for (const s of live) {
+                    await settleDesk(tx, s.session_id, keyBytes, now()).catch((e) => { if (e.code !== 'egress.desk_unknown') throw e; });
+                }
+            });
             res.json(await settings(db, owner));
         }));
     }
@@ -252,28 +295,13 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
             const { config, privateKey } = req.app.locals;
             const bot = require('../registry/machines').createBotClient({ baseUrl: config.services.bot.internalUrl, privateKey, issuer: config.jwt.issuer });
             const machine = await cloudMachine(bot, n);
-            const row = await db.prepare('SELECT * FROM link_egress_sessions WHERE machine = ? AND desk = ? AND ended = false AND expires_at > ?')
+            const row = await db.prepare('SELECT session_id FROM link_egress_sessions WHERE machine = ? AND desk = ? AND ended = false AND expires_at > ?')
                 .get(machine, req.params.desk, now());
             if (!row) throw fail(404, 'desk_unknown');
-            const route = await selectRoute(db, row.owner_subject, now());
-            // Each assignment settles atomically (Network#1572): unchanged
-            // assignments return the settled credential, changed ones advance
-            // the generation once under the row lock.
+            // Each assignment settles atomically (Network#1572): unchanged assignments return the settled credential,
+            // changed ones advance the generation once under the desk's row lock.
             const keyBytes = await egressKey(db, config);
-            const credential = await settleMain(db, row.session_id, route.device || null, keyBytes, now());
-            // 12-19: every site rule that goes through a machine other than the desk's main route gets its own session
-            // (one per machine), with the desk's expiry; the main machine's rules reuse the desk's session.
-            const extra = new Map();
-            const routes = [];
-            for (const r of route.routes || []) {
-                if (r.mode !== 'link') { routes.push(r); continue; }
-                if (route.mode === 'link' && r.device === route.device) { routes.push({ ...r, session_id: row.session_id, credential }); continue; }
-                if (!extra.has(r.device)) {
-                    extra.set(r.device, await settleRoute(db, row.session_id, r.device, Number(row.expires_at), keyBytes));
-                }
-                routes.push({ ...r, ...extra.get(r.device) });
-            }
-            res.json({ session_id: row.session_id, credential, ...route, routes });
+            res.json(await settleDesk(db, row.session_id, keyBytes, now()));
         }));
     }
     if (internal) {
@@ -285,20 +313,44 @@ function mount({ user, self, internal, pairing, requireAuth, now = () => Date.no
                 !DESK.test(b.desk || '') || !TOKEN.test(b.credential || '') || !Number.isSafeInteger(b.expires_at) ||
                 b.expires_at <= now() || b.expires_at > now() + 86_400_000) throw fail(422, 'invalid_session');
             const route = await selectRoute(db, b.owner, now());
-            const old = await db.prepare('SELECT owner_subject FROM link_egress_sessions WHERE session_id = ?').get(req.params.session);
-            if (old && old.owner_subject !== b.owner) throw fail(403, 'owner_mismatch');
-            await db.prepare(`INSERT INTO link_egress_sessions(session_id, owner_subject, machine, desk, node_id, credential_hash, expires_at, assign_gen)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT(session_id) DO UPDATE SET machine = EXCLUDED.machine,
-                desk = EXCLUDED.desk, node_id = EXCLUDED.node_id, credential_hash = EXCLUDED.credential_hash,
-                expires_at = EXCLUDED.expires_at, assign_gen = 0, ended = false`).run(req.params.session, b.owner, b.machine, b.desk,
-                route.device || null, sha(b.credential), b.expires_at);
+            const t = now();
+            // The generation is never reset (Network#1572 review: a reset let the next refresh re-derive a credential
+            // already issued). A retry of a live registration keeps the settled assignment and only moves the expiry;
+            // a reopen after a stop or expiry, or a move to another desk, stores Run's credential so the next settle
+            // advances the generation, and ends the route sessions so they advance too.
+            await db.tx(async (tx) => {
+                const old = await tx.prepare('SELECT owner_subject, machine, desk, ended, expires_at FROM link_egress_sessions WHERE session_id = ? FOR NO KEY UPDATE')
+                    .get(req.params.session);
+                if (old && old.owner_subject !== b.owner) throw fail(403, 'owner_mismatch');
+                if (!old) {
+                    await tx.prepare(`INSERT INTO link_egress_sessions(session_id, owner_subject, machine, desk, node_id, credential_hash, expires_at, assign_gen)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 0)`).run(req.params.session, b.owner, b.machine, b.desk, route.device || null, sha(b.credential), b.expires_at);
+                } else if (!old.ended && Number(old.expires_at) > t && old.machine === b.machine && old.desk === b.desk) {
+                    await tx.prepare('UPDATE link_egress_sessions SET expires_at = ? WHERE session_id = ?').run(b.expires_at, req.params.session);
+                    await tx.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE parent_session = ? AND ended = false').run(b.expires_at, req.params.session);
+                } else {
+                    await tx.prepare(`UPDATE link_egress_sessions SET machine = ?, desk = ?, node_id = ?, credential_hash = ?, expires_at = ?, ended = false
+                        WHERE session_id = ?`).run(b.machine, b.desk, route.device || null, sha(b.credential), b.expires_at, req.params.session);
+                    await tx.prepare('UPDATE link_egress_route_sessions SET ended = true WHERE parent_session = ?').run(req.params.session);
+                }
+            });
             res.json(route);
         }));
         internal.post('/egress/sessions/:session/renew', guard, runOnly, wrap(async (req, res) => {
-            await req.app.locals.db.prepare('UPDATE link_egress_sessions SET expires_at = ? WHERE session_id = ? AND ended = false')
-                .run(now() + 120_000, req.params.session);
-            await req.app.locals.db.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE parent_session = ? AND ended = false')
-                .run(now() + 120_000, req.params.session);
+            // A renewal that arrives after the expiry revives the desk under a new credential, never its expired one
+            // (Network#1572 review): the hash is revoked so the next settle advances, and its route sessions end.
+            const t = now();
+            await req.app.locals.db.tx(async (tx) => {
+                const cur = await tx.prepare('SELECT expires_at FROM link_egress_sessions WHERE session_id = ? AND ended = false FOR NO KEY UPDATE').get(req.params.session);
+                if (!cur) return;
+                if (Number(cur.expires_at) <= t) {
+                    await tx.prepare('UPDATE link_egress_sessions SET expires_at = ?, credential_hash = ? WHERE session_id = ?').run(t + 120_000, revokedHash(), req.params.session);
+                    await tx.prepare('UPDATE link_egress_route_sessions SET ended = true WHERE parent_session = ?').run(req.params.session);
+                    return;
+                }
+                await tx.prepare('UPDATE link_egress_sessions SET expires_at = ? WHERE session_id = ?').run(t + 120_000, req.params.session);
+                await tx.prepare('UPDATE link_egress_route_sessions SET expires_at = ? WHERE parent_session = ? AND ended = false').run(t + 120_000, req.params.session);
+            });
             res.status(204).end();
         }));
         internal.delete('/egress/sessions/:session', guard, runOnly, wrap(async (req, res) => {

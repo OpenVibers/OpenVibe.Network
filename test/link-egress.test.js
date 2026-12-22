@@ -192,5 +192,172 @@ const egress = require('../server/link/egress');
             machines.createBotClient = realCreate;
         }
     }
+
+    // Network#1572 review: (1) concurrent first refreshes, (2) assignment state across retries, removal, expiry, stop
+    // and reopen, (3) the per-session scope open() hands Link. A fresh person with two home machines and a cloud node.
+    {
+        const express = require('express');
+        const http = require('http');
+        const machines = require('../server/registry/machines');
+        const principalsMod = require('../server/identity/principals');
+        const realCreate = machines.createBotClient, realGuard = principalsMod.guard;
+        const owner3 = `usr_${ids.ulid()}`, machine3 = `dev_${ids.ulid()}`;
+        await db.prepare("INSERT INTO users(id, username, password_hash, subject_id) VALUES (9213, 'egressthree', 'x', ?)").run(owner3);
+        const nA = await pair(owner3), nB = await pair(owner3), cloud = await pair(owner3);
+        machines.createBotClient = () => ({ list: async () => ({ machines: [{ id: machine3, node_id: cloud.id }] }) });
+        let clock = Date.now();
+        const beat = (n, at) => db.prepare(`INSERT INTO link_egress_devices(node_id, relay_url, checked_at) VALUES (?, ?, ?)
+            ON CONFLICT(node_id) DO UPDATE SET relay_url = EXCLUDED.relay_url, checked_at = EXCLUDED.checked_at`).run(n.id, `wss://egress--${n.id.slice(-6).toLowerCase()}.openvibe.link/__ov_egress`, at);
+        const mainIs = async (n) => { await beat(n, clock); await beat(n === nA ? nB : nA, clock - 1000); };
+        const rules = (site_routes, extra = {}) => db.prepare(`UPDATE link_egress_settings SET egress_via_link = ?, site_routes = ?::jsonb, excluded_sites = ?::jsonb WHERE owner_subject = ?`)
+            .run(extra.egress_via_link ?? true, JSON.stringify(site_routes), JSON.stringify(extra.excluded_sites || []), owner3);
+        await db.prepare("INSERT INTO link_egress_settings(owner_subject, egress_via_link, monthly_bytes) VALUES (?, true, 20000000000)").run(owner3);
+        const cfg = { jwt: { issuer: 'https://openvibe.network' }, services: { bot: { internalUrl: 'http://bot.invalid' } }, secrets: { key: crypto.randomBytes(32).toString('base64') } };
+        // Statement interception: a test can run another connection's write just before a route-session insert.
+        let beforeRouteInsert = null;
+        const wrapStmt = (st, text) => /INSERT INTO link_egress_route_sessions/.test(text) ? {
+            run: async (...a) => { const h = beforeRouteInsert; beforeRouteInsert = null; if (h) await h(); return st.run(...a); },
+            get: (...a) => st.get(...a), all: (...a) => st.all(...a) } : st;
+        const wrapDb = (d) => new Proxy(d, { get(o, k) {
+            if (k === 'prepare') return (text) => wrapStmt(o.prepare(text), text);
+            if (k === 'tx') return (fn, opts) => o.tx((t) => fn(wrapDb(t)), opts);
+            const v = o[k]; return typeof v === 'function' ? v.bind(o) : v;
+        } });
+        const app = express();
+        app.locals.db = wrapDb(db);
+        app.locals.config = cfg;
+        app.locals.privateKey = 'unused';
+        const selfR = express.Router(), internalR = express.Router(), userR = express.Router();
+        principalsMod.guard = () => (req, res, next) => next();   // the capability check has its own suites
+        try { egress.mount({ self: selfR, internal: internalR, user: userR, requireAuth: (req, res, next) => { req.user = { id: 9213, subject_id: owner3 }; next(); }, now: () => clock }); }
+        finally { principalsMod.guard = realGuard; }
+        app.use('/link', (req, res, next) => { req.principal = { sub: 'link:' + cloud.id }; next(); }, selfR);
+        app.use('/internal', (req, res, next) => { req.principal = { sub: 'svc:run' }; next(); }, internalR);
+        app.use('/api', userR);
+        const server = http.createServer(app);
+        await new Promise((r) => server.listen(0, '127.0.0.1', r));
+        const base = `http://127.0.0.1:${server.address().port}`;
+        const call = async (method, path, body, expect = [200, 204]) => {
+            const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+            assert.ok([].concat(expect).includes(res.status), `${method} ${path} answered ${res.status}`);
+            return res.status === 204 ? null : res.json();
+        };
+        const register = (ses, desk) => call('PUT', `/internal/egress/sessions/${ses}`, { owner: owner3, machine: machine3, desk, credential: crypto.randomBytes(32).toString('base64url'), expires_at: clock + 120_000 });
+        const refresh = (desk) => call('GET', `/link/egress/desks/${desk}`);
+        const save = (site_routes) => call('PUT', '/api/egress', { egress_via_link: true, offline_choice: 'openvibe', monthly_bytes: 20_000_000_000, excluded_sites: [], site_routes });
+        const via = (plan, site) => plan.routes.find(r => r.site === site);
+        const openAs = (s, c, n) => egress.open(db, { session_id: s, credential: c, link_id: n.id }, clock);
+        try {
+            await mainIs(nA);
+            await rules([{ site: 'b.example', via: nB.id }]);
+
+            // (1) Two first refreshes on two connections, both orders: the other refresh's route insert lands before
+            // this one reads, or between this one's read and its insert. Each answers 200 with the one credential.
+            const routeCred = (ses) => egress.egressCredential(cfg, 'route', ses, nB.id, 0);
+            const competitor = (ses, sid) => globalThis.__ovNetworkAsOwner((other) => other.prepare(`INSERT INTO link_egress_route_sessions(session_id, parent_session, node_id, credential_hash, expires_at)
+                VALUES (?, ?, ?, ?, ?)`).run(sid, ses, nB.id, crypto.createHash('sha256').update(routeCred(ses)).digest('hex'), clock + 120_000));
+            const sesEarly = `ses_${ids.ulid()}`, sidEarly = `ses_${ids.ulid()}`;
+            await register(sesEarly, 'desk-early');
+            await competitor(sesEarly, sidEarly);
+            const early = await refresh('desk-early');
+            assert.deepEqual([via(early, 'b.example').session_id, via(early, 'b.example').credential], [sidEarly, routeCred(sesEarly)], 'a route the other refresh inserted first is adopted');
+            const sesLate = `ses_${ids.ulid()}`, sidLate = `ses_${ids.ulid()}`;
+            await register(sesLate, 'desk-late');
+            beforeRouteInsert = () => competitor(sesLate, sidLate);
+            const late = await refresh('desk-late');
+            assert.equal(beforeRouteInsert, null, 'the other connection wrote between this refresh\'s read and its insert');
+            assert.deepEqual([via(late, 'b.example').session_id, via(late, 'b.example').credential], [sidLate, routeCred(sesLate)], 'the late insert settles to the other refresh\'s route, not a 503');
+            assert.equal((await refresh('desk-late')).credential, late.credential, 'and stays settled');
+
+            // (2a) main assignment changes and a registration retry: A -> B -> A, then Run retries; nothing is reissued.
+            const s1 = `ses_${ids.ulid()}`;
+            await register(s1, 'desk-one');
+            const m1 = await refresh('desk-one');
+            const r1 = via(m1, 'b.example');
+            assert.notEqual(r1.session_id, s1, 'b.example goes through its own route session while A is the main exit');
+            await mainIs(nB);
+            const m2 = await refresh('desk-one');
+            assert.equal(via(m2, 'b.example').session_id, s1, 'B as the main exit serves b.example on the desk session');
+            await assert.rejects(openAs(r1.session_id, r1.credential, nB), { code: 'egress.refused' }, 'the route session B no longer needs has ended');
+            await mainIs(nA);
+            const m3 = await refresh('desk-one');
+            assert.ok(![m1.credential, m2.credential].includes(m3.credential), 'A -> B -> A: a new main credential');
+            assert.notEqual(via(m3, 'b.example').credential, r1.credential, 'the route to B comes back under a new credential');
+            await register(s1, 'desk-one');
+            const m4 = await refresh('desk-one');
+            assert.equal(m4.credential, m3.credential, 'a registration retry keeps the settled assignment');
+            assert.equal(via(m4, 'b.example').credential, via(m3, 'b.example').credential, 'and the settled route');
+            assert.equal((await openAs(s1, m4.credential, nA)).session_id, s1);
+
+            // (2b) a per-site change and a removal saved without a refresh in between; adding it back is a new credential.
+            await save([{ site: 'b.example', via: 'home' }]);
+            await assert.rejects(openAs(via(m4, 'b.example').session_id, via(m4, 'b.example').credential, nB), { code: 'egress.refused' }, 'saving the change ends the route session at once');
+            await save([{ site: 'b.example', via: nB.id }]);
+            const m5 = await refresh('desk-one');
+            assert.notEqual(via(m5, 'b.example').credential, via(m4, 'b.example').credential, 'removing a rule and adding it back issues a new credential');
+            assert.equal(m5.credential, m4.credential, 'the main assignment did not change');
+            await save([]);
+            await save([{ site: 'b.example', via: nB.id }]);
+            const m6 = await refresh('desk-one');
+            assert.ok(![via(m4, 'b.example').credential, via(m5, 'b.example').credential].includes(via(m6, 'b.example').credential), 'removed and re-added again: never an old one');
+
+            // (2c) expiry: a renewal after the expiry revives the desk under new credentials.
+            clock += 200_000;
+            await mainIs(nA);
+            await call('GET', '/link/egress/desks/desk-one', null, 404);
+            await call('POST', `/internal/egress/sessions/${s1}/renew`);
+            const m7 = await refresh('desk-one');
+            assert.notEqual(m7.credential, m6.credential, 'an expired desk revived by a renewal gets a new main credential');
+            assert.notEqual(via(m7, 'b.example').credential, via(m6, 'b.example').credential, 'and a new route credential');
+            await assert.rejects(openAs(s1, m6.credential, nA), { code: 'egress.refused' }, 'the expired credential stays dead');
+            await call('POST', `/internal/egress/sessions/${s1}/renew`);
+            assert.equal((await refresh('desk-one')).credential, m7.credential, 'a renewal in time changes nothing');
+
+            // (2d) stop and reopen of the same session id.
+            const s2 = `ses_${ids.ulid()}`;
+            await register(s2, 'desk-two');
+            const before = await refresh('desk-two');
+            await call('DELETE', `/internal/egress/sessions/${s2}`);
+            await call('GET', '/link/egress/desks/desk-two', null, 404);
+            await register(s2, 'desk-two');
+            const reopened = await refresh('desk-two');
+            assert.notEqual(reopened.credential, before.credential, 'a stopped desk reopens under a new main credential');
+            assert.notEqual(via(reopened, 'b.example').credential, via(before, 'b.example').credential, 'and a new route credential');
+            await assert.rejects(openAs(s2, before.credential, nA), { code: 'egress.refused' });
+
+            // (3) open() answers with THIS session's current scope.
+            await save([{ site: 'b.example', via: nB.id }, { site: 'h.example', via: 'home' }]);
+            const plan = await refresh('desk-two');
+            const rB = via(plan, 'b.example');
+            const mainGrant = await openAs(s2, plan.credential, nA);
+            assert.equal(mainGrant.egress_via_link, true, 'the main switch belongs to the desk session');
+            assert.deepEqual(mainGrant.site_routes, [{ site: 'b.example', via: nB.id }, { site: 'h.example', via: nA.id }], '"home" names the desk\'s selected exit');
+            const routeGrant = await openAs(rB.session_id, rB.credential, nB);
+            assert.equal(routeGrant.egress_via_link, false, 'a route session never inherits the main switch');
+            assert.deepEqual(routeGrant.site_routes, [{ site: 'b.example', via: nB.id }, { site: 'h.example', via: nA.id }], 'home is not this exit');
+            await rules([{ site: 'b.example', via: nB.id }, { site: 'h.example', via: 'home' }], { excluded_sites: ['x.example'] });
+            assert.deepEqual((await openAs(rB.session_id, rB.credential, nB)).excluded_sites, ['x.example'], 'a new exclusion reaches the open route session');
+            await rules([{ site: 'h.example', via: 'home' }]);
+            await assert.rejects(openAs(rB.session_id, rB.credential, nB), { code: 'egress.disabled' }, 'a removed rule closes its route session even before a refresh; a home rule does not cover it');
+            await rules([{ site: 'b.example', via: nB.id }]);
+            assert.equal((await openAs(rB.session_id, rB.credential, nB)).session_id, rB.session_id);
+            await mainIs(nB);
+            const moved = await refresh('desk-two');
+            assert.equal(via(moved, 'b.example').session_id, s2, 'reassigned: B is the main exit');
+            await assert.rejects(openAs(rB.session_id, rB.credential, nB), { code: 'egress.refused' }, 'the route session to the new main exit is refused');
+            await assert.rejects(openAs(s2, plan.credential, nA), { code: 'egress.refused' }, 'the old main exit is refused');
+            await rules([{ site: 'h.example', via: 'home' }], { egress_via_link: false });
+            const off = await refresh('desk-two');
+            const rH = via(off, 'h.example');
+            assert.equal(rH.device, nB.id, 'with the main switch off, home is the machine online now');
+            const offGrant = await openAs(rH.session_id, rH.credential, nB);
+            assert.deepEqual([offGrant.egress_via_link, offGrant.site_routes], [false, [{ site: 'h.example', via: nB.id }]]);
+            await mainIs(nA);
+            await assert.rejects(openAs(rH.session_id, rH.credential, nB), { code: 'egress.disabled' }, 'home moved to another machine: this route session no longer covers it');
+        } finally {
+            server.close();
+            machines.createBotClient = realCreate;
+        }
+    }
     console.log('link egress: default, offline choices, owner mismatch on every open, opt-out, expiry, stop, settings and site rules passed');
 })().catch(e => { console.error(e); process.exitCode = 1; });
