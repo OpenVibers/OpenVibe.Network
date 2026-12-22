@@ -410,10 +410,6 @@ function nyHref(item) {
 // approval itself (what exactly runs, Approve or Decline). Try again stays one tap: it only repeats what already ran.
 function nyButton(item, action) {
     const label = action === 'approve' ? (item.kind === 'approval' ? 'Approve' : 'Review') : action === 'decline' ? 'Decline' : action === 'retry' ? 'Try again' : 'Open';
-    if (item.kind === 'approval' && item.service === 'network' && ['approve', 'decline'].includes(action)) {
-        const b = document.createElement('button'); b.type = 'button'; b.className = `ny-btn${action === 'decline' ? ' is-quiet' : ''}`; b.textContent = label;
-        b.addEventListener('click', () => nyDo(item, action, b)); return b;
-    }
     if (action !== 'retry') {
         const href = nyHref(item);
         const a = document.createElement('a');
@@ -434,6 +430,21 @@ function nyButton(item, action) {
     b.className = 'ny-btn';
     b.textContent = label;
     b.addEventListener('click', () => nyDo(item, action, b));
+    return b;
+}
+
+// A Network approval is reviewed in Approvals below (plan 378): Review opens that one request, with the exact command,
+// where it runs and the time left, and only there does Approve once or Deny decide it. Nothing here approves.
+function nyReview(item, name) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ny-btn';
+    b.textContent = 'Review';
+    b.setAttribute('aria-label', `Review: ${name}`);
+    b.addEventListener('click', () => {
+        if (typeof reviewApproval === 'function') reviewApproval(item.id);
+        else showSection('approvals');
+    });
     return b;
 }
 
@@ -486,12 +497,15 @@ function renderNeedsYou(doc, confirmationDoc) {
         const details = item.details && typeof item.details === 'object' ? item.details : {};
         const host = details.machine_name || details.machine || details.target || item.resources?.find((r) => r && typeof r === 'object' && /machine|computer|host/i.test(String(r.type || '')) && r.name);
         const hostName = typeof host === 'string' ? host : host && (host.name || host.hostname);
-        const commandText = typeof details.command === 'string' ? details.command.slice(0, 500) : '';
+        // A preview: a cut command or reason says it is cut (…), and hidden characters are written out as in Approvals,
+        // where Review shows the whole request.
+        const shown = (t, n) => { const v = typeof approvalsVisible === 'function' ? approvalsVisible(t) : String(t); return v.length > n ? `${v.slice(0, n - 1)}…` : v; };
+        const commandText = typeof details.command === 'string' && details.command ? shown(details.command, 500) : '';
         const commandRequest = Boolean(commandText || details.action === 'command');
         title.textContent = isApproval ? `${commandRequest ? 'Run a command' : 'Approve a request'}${hostName ? ` on ${hostName}` : ''}` : (item.title || 'Something needs you');
         body.append(title);
         if (isApproval && commandText) body.append(Object.assign(document.createElement('code'), { className: 'ny-command', textContent: commandText }));
-        if (isApproval && typeof details.reason === 'string') { const why = document.createElement('p'); why.className = 'ny-meta'; why.textContent = details.reason.slice(0, 300); body.append(why); }
+        if (isApproval && typeof details.reason === 'string') { const why = document.createElement('p'); why.className = 'ny-meta'; why.textContent = shown(details.reason, 300); body.append(why); }
         if (!isApproval && item.summary) {
             const summary = document.createElement('p');
             summary.textContent = item.summary;
@@ -513,7 +527,7 @@ function renderNeedsYou(doc, confirmationDoc) {
             const agentName = item.agent && !/^(agt|app|svc|usr)[_0-9A-HJKMNP-TV-Z]{20,}$/i.test(String(item.agent)) ? item.agent : '';
             const words = [agentName ? `Asked by ${agentName}` : '', item.summary || ''].filter(Boolean).join(' · ');
             if (words) { const p = document.createElement('p'); p.textContent = words; detailsToggle.append(p); }
-            actionsWrap.append(detailsToggle, nyButton(item, 'approve'), nyButton(item, 'decline'));
+            actionsWrap.append(detailsToggle, nyReview(item, title.textContent));
         } else actionsWrap.append(nyButton(item, primary));
         row.append(icon, body, actionsWrap);
         return row;
