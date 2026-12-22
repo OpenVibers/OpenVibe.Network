@@ -106,9 +106,29 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     let started = false;
     const handleCouponOffers = couponOfferPage({ db });
     async function finishCouponRun(card, { hour }, q) {
-        if (!card.group) return; // a real singleton keeps its own terms and link
-        let count = card.group.count;
+        let count = card.group ? card.group.count : 1;
         try { count = Math.max(count, await store.countCouponOffers(db, { hour, q })); } catch { /* the known count */ }
+        if (count < 2) return; // a real singleton keeps its own terms and link
+        if (!card.group) {
+            // The read met one offer of this hour (newer rows filled the rest of it, or a page ended there), but the hour
+            // holds more: the hour's own group, from its first page of matching offers, in this card's place in time.
+            let run = null;
+            try {
+                const { rows } = await store.listCouponOffers(db, { hour, q });
+                [run] = rows.length > 1 ? foldCards(rows.map((r) => cardOf(r, null)), now()) : [];
+            } catch { /* the one offer read */ }
+            const one = { ...card };
+            for (const key of Object.keys(card)) delete card[key];
+            if (run && run.group) {
+                delete run.bulk;
+                Object.assign(card, run, { at: one.at });
+            } else {
+                Object.assign(card, one, {
+                    id: bulkId('deal', 'coupons', hour), url: RUN_PAGE.coupons, text: '', media: null,
+                    group: { count, items: [{ id: one.id, url: one.url, title: one.title, media: one.media }] },
+                });
+            }
+        }
         card.group.count = count;
         card.counts = { ...card.counts, people: count };
         card.title = `${count.toLocaleString('en-US')} new deals this hour`;

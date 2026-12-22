@@ -144,9 +144,44 @@ const listing = '/feed/coupons';
             'hour=2026-02-31T17', `hour=${HOUR}&hour=${HOUR}`, `hour=${HOUR}&cursor=${'1'.repeat(80)}`,
             `hour=${HOUR}&cursor=${NOW - 3_600_000}:2`, `hour=${HOUR}&q=${'x'.repeat(81)}`,
         ]) assert.equal((await get(`${listing}?${invalid}`)).status, 400);
+
+        // Search reads 400 rows. With 399 matching offers in the newer hour, that read meets one of the older hour's 24:
+        // the older hour is still one counted group with its listing link, not a lone offer link.
+        const store = (o) => upsertItem(db, { source_service: 'coupons', source_type: 'coupon', source_id: o.id, site: 'coupons',
+            kind: 'deal', occurred_at: o.at, visibility: 'public', title: o.title, text: o.text, url: o.url });
+        for (let n = 101; n <= 476; n++) await store(offer(n, term, NOW - 60_000 - (n - 101) * 1000));
+        const OLDER = '2026-12-22T16';
+        const older = Array.from({ length: 24 }, (_, i) => offer(501 + i, term, Date.UTC(2026, 11, 22, 16, 30) - Math.floor(i / 2) * 1000));
+        for (const o of older) await store(o);
+        const searched = await get(`/api/v1/feed/search?q=${encodeURIComponent(term)}&limit=40`);
+        assert.equal(searched.status, 200);
+        const found = (await searched.json()).items.filter(x => x.site === 'coupons');
+        const newer = found.find(x => x.group && x.id.endsWith(HOUR));
+        assert.ok(newer, 'the newer hour is one group');
+        assert.equal(newer.group.count, 399);
+        const strand = found.find(x => String(x.at).slice(0, 13) === OLDER);
+        assert.ok(strand, 'the older hour is on the search page');
+        const valid = validate('feed.item@1', strand);
+        assert.equal(valid.valid, true, JSON.stringify(valid.errors));
+        assert.ok(strand.group, 'an hour with 24 matching offers is a group, not one offer');
+        assert.equal(strand.group.count, 24);
+        assert.equal(strand.counts.people, 24);
+        assert.equal(strand.title, '24 new deals this hour');
+        assert.equal(strand.media, null);
+        const olderOrder = offerOrder(older);
+        assert.deepEqual(strand.group.items.map(x => x.url), olderOrder.slice(0, 20).map(id => `${origin}/c/${id}`));
+        const olderReach = new URL(strand.url);
+        assert.equal(olderReach.pathname, listing);
+        assert.equal(olderReach.searchParams.get('hour'), OLDER);
+        assert.equal(olderReach.searchParams.get('q'), term);
+        const olderFirst = await openPage(strand.url);
+        assert.deepEqual(ids(olderFirst), olderOrder.slice(0, 20));
+        const olderSecond = await openPage(unescape(next(olderFirst)));
+        assert.deepEqual(ids(olderSecond), olderOrder.slice(20));
+        assert.equal(next(olderSecond), undefined);
     } finally {
         await new Promise(resolve => listener.close(resolve));
         await globalThis.__ovNetworkTestDbClose?.();
     }
-    console.log(`coupons continuation: ${matrix} mounted combinations at limit=1; boundary ties, literal terms, scope, withdrawal, no duplicate links, and bounded cursors`);
+    console.log(`coupons continuation: ${matrix} mounted combinations at limit=1; boundary ties, literal terms, scope, withdrawal, no duplicate links, bounded cursors, and a 399+24 two-hour search`);
 })().catch(err => { console.error(err); process.exit(1); });
