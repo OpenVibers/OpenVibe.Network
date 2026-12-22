@@ -376,6 +376,7 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .setup-row.is-not_working{border-left-color:var(--warning)}
 .setup-row.is-connected{border-left-color:var(--success)}
 .setup-row.is-optional{border-left-color:var(--border)}
+.setup-row.is-step{margin-left:18px;border-left-style:dashed}
 .setup-row-main{min-width:0}
 .setup-row-title{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:14px}
 .setup-state{font-size: 12px;font-weight:700;padding:2px 8px;border-radius:999px}
@@ -430,7 +431,7 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .setup-foot a{color:var(--accent-light)}
 .setup-services ul{margin:6px 0 0 18px;font-size:12.5px;line-height:1.7;color:var(--text-secondary)}
 
-@media(max-width:800px){.setup-row{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:800px){.setup-row{grid-template-columns:minmax(0,1fr)}.setup-row.is-step{margin-left:10px}}
 /* Phones: every control at least 44 px, nothing wider than the screen. */
 @media(max-width:640px){
     .section-tabs button,.tabs-scroll-btn{min-height:44px}
