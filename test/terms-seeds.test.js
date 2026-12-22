@@ -181,6 +181,19 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         ['unclosed top-level fence hides the rest', [real, ticks + 'markdown', example, '~~~']],
         ['inline backtick example is not a fence', [ticks + 'example' + ticks, real]],
         ['a leading HTML comment is not a list of pages', ['<!-- editor notes', example, '-->', real]],
+        ['a marker-only bullet ends its open fence before a sibling', ['-', '  ~~~markdown', '  ' + example, real]],
+        ['a marker-only numbered item ends its open fence before a sibling', ['1.', '   ' + ticks, '   ' + example, real]],
+        ['a padded empty item still recognizes a valid indented fence close', ['-   ', '   ' + ticks, '  ' + example, '    ' + ticks, real]],
+        ['a nested empty bullet ends its unclosed fence before the next sibling', ['- Section', '', '  -', '    ' + ticks,
+            '    ' + example, '  ' + real]],
+        ['a nested empty numbered item ends its unclosed fence before the next sibling', ['- Section', '', '  1.', '     ~~~',
+            '     ' + example, '  ' + real]],
+        ['a list-item HTML comment is not an authored list', ['- <!-- editorial notes', '  ' + example, '  -->', real]],
+        ['a nested numbered comment has the same boundary', ['- Section', '', '  1. <!-- editorial notes',
+            '     ' + example, '     -->', '  ' + real]],
+        ['an unclosed list-item HTML comment ends at its sibling', ['- <!-- editorial notes', '  ' + example, real]],
+        ['an HTML pre block contains literal list examples', ['<pre>', example, '</pre>', '', real]],
+        ['a nested HTML pre block ends before the next sibling', ['- <pre>', '  ' + example, real]],
     ];
     for (const [name, lines] of fenceCases) {
         assert.deepStrictEqual(S.parseDocLinks(lines.join('\n'), sites[0]).map(t => t.label), visible, name);
@@ -264,6 +277,14 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
                 });
             }
             if (recoverMode === 'same-line-comment-fragment') return new Response('<!-- hosting maintenance --> <main>Scheduled maintenance</main>');
+            if (recoverMode === 'aside-fragment') {
+                return new Response('<!-- provider\nmaintenance -->\n<aside role="status">Scheduled maintenance</aside>', {
+                    headers: { 'content-type': 'text/plain; charset=utf-8' },
+                });
+            }
+            if (recoverMode === 'same-line-aside-fragment') {
+                return new Response('<!-- provider maintenance --> <aside role="status">Scheduled maintenance</aside>');
+            }
             if (recoverMode === 'xhtml-type') return new Response('<p>Planned maintenance</p>', { headers: { 'content-type': 'application/xhtml+xml' } });
             if (recoverMode === 'with-html-example') {
                 return new Response('# OpenVibe.Live\n\n- ~~~html\n  <!doctype html>\n  <html><body>Example document</body></html>\n  ~~~\n' + real);
@@ -283,7 +304,8 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     await recoverTerms.refresh();
     const stableVersion = recoverTerms.get().version;
     assert.ok(recoverTerms.get().terms.some((t) => t.id === validIds[0]), 'docs terms are in the registry');
-    for (const mode of ['html-type', 'html-body', 'comment-fragment', 'same-line-comment-fragment', 'xhtml-type']) {
+    for (const mode of ['html-type', 'html-body', 'comment-fragment', 'same-line-comment-fragment', 'aside-fragment',
+        'same-line-aside-fragment', 'xhtml-type']) {
         recoverMode = mode;
         assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.id), validIds, `${mode}: invalid HTML 200 keeps the last good listing`);
         await recoverTerms.refresh();

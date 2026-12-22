@@ -79,15 +79,19 @@ function productTerms(products, listed) {
 }
 
 // Only relevant Markdown blocks: the same outside-code lines feed both discovery and the HTML check.
-const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S|$)/;
+// A marker-only item keeps a container with one space of padding, even when the marker ends the line.
+const LIST_ITEM = /^( {0,3})([-+*]|\d{1,9}[.)])(?:( {1,4})(?=\S)| *$)/;
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const COMMENT_OPEN = /^ {0,3}<!--/;
+const RAW_HTML_OPEN = /^ {0,3}<(pre|script|style|textarea)(?=[\s>]|$)/i;
 const HTML_TYPE = /^\s*(?:text\/html|application\/xhtml\+xml)\s*(?:;|$)/i;
+const indentOf = (line) => /^ */.exec(line)[0].length;
 
 function docsMarkdownLines(markdown) {
     const outside = [];
     const lists = [];   // indentation where each enclosing item starts its content
     let fence = null;
-    let comment = false;
+    let html = null;
     for (let line of markdown.replace(/^\uFEFF/, '').split(/\r\n?|\n/, DOCS_LINES_MAX)) {
         let extra = 0;
         line = line.replace(/\t/g, (_, at) => {
@@ -96,7 +100,7 @@ function docsMarkdownLines(markdown) {
             return ' '.repeat(width);
         });
         if (fence) {
-            if (line.trim() && /^ */.exec(line)[0].length < fence.indent) {
+            if (line.trim() && indentOf(line) < fence.indent) {
                 // An unclosed fence ends at the end of its enclosing list item (or at EOF at the top level).
                 fence = null;
             } else {
@@ -105,30 +109,58 @@ function docsMarkdownLines(markdown) {
                 continue;
             }
         }
-        // A heading or maintenance fragment can follow one or more HTML comments, on either line.
-        while (comment || /^ *<!--/.test(line)) {
-            const rest = comment ? line : line.slice(line.indexOf('<!--') + 4);
-            const end = rest.indexOf('-->');
-            comment = end < 0;
-            line = comment ? '' : rest.slice(end + 3);
-            if (comment) break;
+
+        let strippedComment = false;
+        if (html) {
+            if (line.trim() && indentOf(line) < html.indent) {
+                html = null; // Like fences, HTML blocks cannot consume the next sibling.
+            } else {
+                const close = html.end.exec(line);
+                if (!close) continue;
+                const block = html;
+                html = null;
+                if (!block.comment) continue;
+                line = ' '.repeat(block.indent) + line.slice(close.index + close[0].length).trimStart();
+                strippedComment = true;
+            }
         }
         if (!line.trim()) continue;
 
-        const indent = /^ */.exec(line)[0].length;
+        const indent = indentOf(line);
         while (lists.length && indent < lists[lists.length - 1]) lists.pop();
-        let base = lists[lists.length - 1] || 0;
+        let base = strippedComment ? indent : (lists[lists.length - 1] || 0);
         let marker;
-        while ((marker = LIST_ITEM.exec(line.slice(base)))) {
-            base += marker[0].length;
+        while (!strippedComment && (marker = LIST_ITEM.exec(line.slice(base)))) {
+            base += marker[1].length + marker[2].length + (marker[3] ? marker[3].length : 1);
             lists.push(base);
         }
-        const content = line.slice(base);
+        let content = line.slice(base);
+        let opening;
+        while ((opening = COMMENT_OPEN.exec(content))) {
+            const end = content.indexOf('-->', opening[0].length);
+            if (end < 0) {
+                html = { indent: base, end: /-->/, comment: true };
+                content = '';
+                break;
+            }
+            content = content.slice(end + 3).trimStart();
+            strippedComment = true;
+        }
+        // Keep a trailing HTML preamble for maintenance detection, not Markdown links after a comment.
+        if (!content.trim() || (strippedComment && !content.startsWith('<'))) continue;
+        const outsideLine = strippedComment ? content : line;
+        const raw = RAW_HTML_OPEN.exec(content);
+        if (raw) {
+            const end = new RegExp('</' + raw[1] + '[ \\t]*>', 'i');
+            if (!end.test(content)) html = { indent: base, end, comment: false };
+            outside.push(outsideLine);
+            continue;
+        }
         const hit = FENCE_LINE.exec(content);
         if (hit && (hit[1][0] !== '`' || !hit[2].includes('`'))) {
             fence = { indent: base, char: hit[1][0], len: hit[1].length };
         } else if (!/^ {4}/.test(content)) {
-            outside.push(line);
+            outside.push(outsideLine);
         }
     }
     return outside;
@@ -182,7 +214,7 @@ function parseDocLines(lines, site) {
 function validDocsListing(text, lines) {
     if (text.includes('\u0000')) return false;
     const preamble = lines.join('\n').slice(0, 4096).trimStart();
-    if (/^(?:<\?xml[^>]*\?>\s*)?<(?:!doctype\s+html\b|\/?(?:html|head|body|title|meta|h[1-6]|p|div|main|section|article|header|footer|center|script|style)(?=[\s/>]))/i.test(preamble)) return false;
+    if (/^(?:<\?xml[^>]*\?>\s*)?<(?:!doctype\s+html\b|\/?(?:html|head|body|title|meta|h[1-6]|p|div|main|section|article|aside|header|footer|center|script|style)(?=[\s/>]))/i.test(preamble)) return false;
     return !/^\s*<(?:!doctype\s+html\b|\/?(?:html|head|body)(?=[\s/>]))/im.test(preamble);
 }
 
