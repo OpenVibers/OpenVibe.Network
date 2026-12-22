@@ -687,14 +687,19 @@ function signOutAll() { OpenVibeAccountSwitcher.logoutAll(); }
 
 // Network owns this choice. Off hides the person from both boards, their rank, and the level on their card and feed
 // posts; the public page and chat (levels/people, levels/batch) still show it. README: What the leaderboard switch hides.
-// The switch shows only what the server confirmed. Until the first read answers, after a read that failed, and after a
-// save whose outcome is unknown (the connection dropped, it timed out, or a 5xx: the change may have landed), it is
-// "unknown" (no side, not clickable) with Try again, which reads the setting back. A refusal (4xx) is an answer: the
-// switch returns to the confirmed side.
+// The switch shows only a side the server confirmed: an answer that names the setting (a boolean `leaderboard`).
+// Until the first read answers, and after a read that failed, it is "unknown" (no side, not clickable) with Try again,
+// which reads the setting back. A save is settled only by the PUT's own answer naming the side, or by a read back that
+// shows the side asked for (a late copy of the same save can only write that same side). An empty or malformed answer,
+// a dropped connection, a timeout (408) or a 5xx leaves its outcome unknown, so the setting is read back; a read back
+// that still shows the old side is not settled either (the save may still land), so the switch stays unknown and Try
+// again sends the same save once more. A refusal (any other 4xx) of a save that started from a confirmed side is an
+// answer: the switch returns to that side.
 (() => {
     const input = document.getElementById('levels-board');
     if (!input) return;
     const status = document.getElementById('levels-setting-status');
+    const PATH = '/api/v1/me/levels';
     let confirmed = null;
     const say = (text, retry) => {
         const parts = [text];
@@ -715,6 +720,9 @@ function signOutAll() { OpenVibeAccountSwitcher.logoutAll(); }
         input.dataset.state = confirmed === null ? 'unknown' : (confirmed ? 'on' : 'off');
         input.disabled = confirmed === null;
     };
+    const setting = (data) => (data && typeof data.leaderboard === 'boolean' ? data.leaderboard : null);
+    // A refusal: the server answered and did not apply the save. 408 is a timeout, not a refusal.
+    const refused = (err) => !!err && err.status >= 400 && err.status < 500 && err.status !== 408;
     // The boards and the rank are cached for up to 30 seconds (README: What the leaderboard switch hides).
     const savedText = () => 'Saved. The leaderboards and your rank can take up to 30 seconds to catch up.';
     // Read the setting back. wanted: the side a save asked for, when its outcome is not known.
@@ -723,31 +731,33 @@ function signOutAll() { OpenVibeAccountSwitcher.logoutAll(); }
         say(wanted === undefined ? '' : 'Checking whether it saved…');
         let on;
         try {
-            const data = await apiFetch('/api/v1/me/levels');
-            if (typeof data?.leaderboard !== 'boolean') throw new Error('No setting in the answer');
-            on = data.leaderboard;
-        } catch {
-            show(null);
-            return say(wanted === undefined ? 'Could not load this setting.' : 'Could not confirm it saved.', () => check(wanted));
-        }
-        show(on);
-        if (wanted === undefined) say('');
-        else if (on === wanted) say(savedText());
-        else say('Not saved. Try again.');
+            on = setting(await apiFetch(PATH));
+        } catch { on = null; }
+        if (on === null) return say(wanted === undefined ? 'Could not load this setting.' : 'Could not confirm it saved.', () => check(wanted));
+        if (wanted === undefined) { show(on); return say(''); }
+        if (on === wanted) { show(on); return say(savedText()); }
+        // The old side for now, but the save may still land: no side until a save of the same side is confirmed.
+        say('Not saved yet.', () => save(wanted, null));
     };
-    input.addEventListener('change', async () => {
-        if (confirmed === null) return show(null);
-        const before = confirmed, wanted = input.checked;
+    // before: the confirmed side the save started from; null when an earlier save of `wanted` is still unsettled.
+    const save = async (wanted, before) => {
         input.disabled = true;
         say('Saving…');
+        let on;
         try {
-            await apiFetch('/api/v1/me/levels', { method: 'PUT', body: JSON.stringify({ leaderboard: wanted }) });
+            on = setting(await apiFetch(PATH, { method: 'PUT', body: JSON.stringify({ leaderboard: wanted }) }));
         } catch (err) {
-            if (err && err.status >= 400 && err.status < 500) { show(before); return say('Could not save. Try again.'); }
+            if (refused(err) && before !== null) { show(before); return say('Could not save. Try again.'); }
+            if (refused(err)) { show(null); return say('Could not save.', () => save(wanted, null)); }
             return check(wanted);
         }
-        show(wanted);
-        say(savedText());
+        if (on === null) return check(wanted);
+        show(on);
+        say(on === wanted ? savedText() : 'Not saved. Try again.');
+    };
+    input.addEventListener('change', () => {
+        if (confirmed === null) return show(null);
+        save(input.checked, confirmed);
     });
     check();
 })();

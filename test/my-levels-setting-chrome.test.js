@@ -4,6 +4,9 @@
 //   (it was "on" from the HTML's checked attribute, so a failed read claimed the person was on the board); a save whose
 //   outcome is unknown (dropped connection, 5xx) is read back before the switch shows a side (it used to flip back, which
 //   is wrong when the change landed); a refusal (4xx) returns to the confirmed side; Try again reads the setting back.
+//   Review of #1625 on e72f79dd: an empty confirmation (a 2xx without a boolean leaderboard) showed the side asked
+//   for, and a read back of the old side after an uncertain save showed that side as settled; both stay unknown now,
+//   until the PUT's own answer or a read back names the side asked for (Try again sends the same save once more).
 //   The first part runs the real block of public/js/my/profile.js against a fake apiFetch; the second draws the
 //   unknown state in Chrome (no side, not clickable, Try again in reach).
 //   node test/my-levels-setting-chrome.test.js
@@ -103,7 +106,51 @@ const logic = (async () => {
     m.retry(); await flush();
     assert.deepStrictEqual(m.view(), unknown('Checking whether it saved…', false));
     m.next().resolve({ leaderboard: false }); await flush();
-    assert.deepStrictEqual(m.view(), known(false, 'Not saved. Try again.'), 'it had not landed: the side the server has');
+    // The old side for now, but the 502 save may still land: not a settlement (review of #1625 on e72f79dd).
+    assert.deepStrictEqual(m.view(), unknown('Not saved yet.', true), 'a read back of the old side settles nothing');
+    m.toggle(); await flush();
+    assert.strictEqual(m.calls.length, 0, 'still not clickable');
+    m.retry(); await flush();
+    assert.deepStrictEqual(m.view(), unknown('Saving…', false), 'Try again sends the same save once more');
+    c = m.next();
+    assert.deepStrictEqual([c.method, c.body], ['PUT', '{"leaderboard":true}']);
+    c.resolve({ leaderboard: true }); await flush();
+    assert.deepStrictEqual(m.view(), known(true, SAVED), 'settled by the answer to the same save');
+    assert.strictEqual(m.calls.length, 0);
+
+    // An empty confirmation: a 2xx that does not name the setting (a proxy page, {}, a wrong type) is no answer.
+    for (const empty of [{}, { leaderboard: 'false' }, null]) {
+        m.toggle(); await flush();
+        m.next().resolve(empty); await flush();
+        assert.deepStrictEqual(m.view(), unknown('Checking whether it saved…', false), `an empty confirmation (${JSON.stringify(empty)}) claims no side`);
+        c = m.next();
+        assert.deepStrictEqual([c.method, c.path], ['GET', '/api/v1/me/levels']);
+        c.resolve({ leaderboard: true }); await flush();
+        assert.deepStrictEqual(m.view(), unknown('Not saved yet.', true), 'the read back shows the old side: still unknown');
+        m.retry(); await flush();
+        m.next().resolve({ leaderboard: false }); await flush();
+        assert.deepStrictEqual(m.view(), known(false, SAVED));
+        m.toggle(); await flush();
+        m.next().resolve({ leaderboard: true }); await flush();
+        assert.deepStrictEqual(m.view(), known(true, SAVED));
+    }
+    m.toggle(); await flush();
+    m.next().resolve({}); await flush();
+    m.next().resolve({ leaderboard: false }); await flush();
+    assert.deepStrictEqual(m.view(), known(false, SAVED), 'an empty confirmation whose read back shows the side asked for');
+
+    // A 408 is a timeout, not a refusal: read back. A refusal of a repeated save settles nothing either.
+    m.toggle(); await flush();
+    m.fail(m.next(), 408); await flush();
+    assert.deepStrictEqual(m.view(), unknown('Checking whether it saved…', false), 'a 408 save claims no side');
+    m.next().resolve({ leaderboard: false }); await flush();
+    assert.deepStrictEqual(m.view(), unknown('Not saved yet.', true));
+    m.retry(); await flush();
+    m.fail(m.next(), 403); await flush();
+    assert.deepStrictEqual(m.view(), unknown('Could not save.', true), 'the first save may still land: no side');
+    m.retry(); await flush();
+    m.next().resolve({ leaderboard: true }); await flush();
+    assert.deepStrictEqual(m.view(), known(true, SAVED));
     assert.strictEqual(m.calls.length, 0);
 
     // A cold read that answers at once.

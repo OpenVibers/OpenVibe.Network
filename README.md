@@ -667,11 +667,15 @@ person's own browser can. The card (`no-store`) and a signed-in feed (`private, 
 anonymous feed is `public, max-age=30` like the board. After a save, `/my` says "Saved. The leaderboards and your rank
 can take up to 30 seconds to catch up."
 
-In `/my` the switch shows only a side the server confirmed (`GET /api/v1/me/levels`). Before the first read answers,
-after a read that failed, and after a save whose outcome is unknown (the connection dropped, it timed out, or a 5xx,
-when the change may have landed) it shows no side, cannot be toggled, and offers Try again, which reads the setting
-back; a save of unknown outcome is checked that way at once. A refusal (a 4xx) is an answer: the switch returns to
-the confirmed side and says "Could not save. Try again."
+In `/my` the switch shows only a side the server confirmed: an answer that names the setting (a boolean
+`leaderboard`). Before the first read (`GET /api/v1/me/levels`) answers and after a read that failed it shows no side,
+cannot be toggled, and offers Try again, which reads the setting again. A save is settled only by the `PUT`'s own
+answer naming the side, or by a read back that shows the side asked for (a late copy of the same save can only write
+that same side). An empty or malformed answer, a dropped connection, a timeout (408) or a 5xx leaves the outcome
+unknown, so the setting is read back at once; a read back that still shows the old side settles nothing either (the
+save may still land), so the switch keeps no side, says "Not saved yet." and Try again sends the same save once more.
+A refusal (any other 4xx) of a save made from a confirmed side is an answer: the switch returns to that side and says
+"Could not save. Try again."
 
 ## Multi-Account Switching
 
