@@ -146,17 +146,37 @@ const EMOJI = String.fromCodePoint(0x1F600);   // one character that is two UTF-
         'a row that leaves before the cursor skips nothing behind it');
     await ins.run(day(2), 'openvibe.chat', -1, false, 22, 2, 20, 6);
 
-    // The compared page is the previous window after the same position, so a row that sits before it over there
-    // is not read again on the second page.
-    await ins.run(day(4), 'openvibe.actor', -1, false, 10, 1, 10, 5);        // the previous window: a row before the position...
+    // The compared page is the previous window's rows that stand where the page stands: the rows up to the page's
+    // last row, one window earlier, so every compared row is read on one page only.
+    const pageCompared = (cursor) => engine.run({ metrics: ['views'], dimensions: ['site'], range, limit: 2,
+        compare: 'previous_period', ...(cursor ? { cursor } : {}) });
+    const comparedFirst = await pageCompared();
+    assert.deepStrictEqual(comparedFirst.buckets.map(keyOf), [`${day(2)} blog`, `${day(2)} chat`], 'the first page is the first two rows');
+    assert.deepStrictEqual(comparedFirst.compare.buckets.map(keyOf), [`${day(4)} blog`, `${day(4)} chat`],
+        'and its compared page is the rows up to where it ends');
+    const comparedSecond = await pageCompared(comparedFirst.next_cursor);
+    assert.deepStrictEqual(comparedSecond.buckets.map(keyOf), [`${day(2)} tools`, `${day(1)} blog`], 'the second page is the rows after the cursor');
+    assert.deepStrictEqual(comparedSecond.compare.buckets.map(keyOf), [], 'and nothing is left over there');
+    const comparedLast = await pageCompared(comparedSecond.next_cursor);
+    assert.deepStrictEqual(comparedLast.buckets.map(keyOf), [`${day(1)} chat`], 'the last page is what is left');
+    assert.deepStrictEqual(comparedLast.compare.buckets.map(keyOf), [], 'and the compared window ended before it');
+
+    // A sparse compared window - one row on each side of where the first page ends - is read once too: before this,
+    // the row that stands after the first page's last row was on the first page and on the second.
+    await del.run(day(4), 'openvibe.chat', -1);
+    await del.run(day(4), 'openvibe.blog', -1);
+    await ins.run(day(4), 'openvibe.actor', -1, false, 10, 1, 10, 5);        // the previous window: a row before the first page ends...
     await ins.run(day(3), 'openvibe.blog', -1, false, 12, 1, 11, 6);         // ...and one after it
-    const secondCompared = await engine.run({ metrics: ['views'], dimensions: ['site'], range, limit: 2,
-        compare: 'previous_period', cursor: firstPage.next_cursor });
-    assert.deepStrictEqual(secondCompared.buckets.map(keyOf), [`${day(2)} tools`, `${day(1)} blog`], 'the second page is the rows after the cursor');
-    assert.deepStrictEqual(secondCompared.compare.buckets.map(keyOf), [`${day(3)} blog`],
-        'and the compared page is the previous window after the same position');
+    const sparseFirst = await pageCompared();
+    assert.deepStrictEqual(sparseFirst.compare.buckets.map(keyOf), [`${day(4)} actor`], 'the first page carries the row that stands before its last row');
+    const sparseSecond = await pageCompared(sparseFirst.next_cursor);
+    assert.deepStrictEqual(sparseSecond.compare.buckets.map(keyOf), [`${day(3)} blog`], 'the second page the row that stands after it');
+    const sparseLast = await pageCompared(sparseSecond.next_cursor);
+    assert.deepStrictEqual(sparseLast.compare.buckets.map(keyOf), [], 'and the last page nothing twice');
     await del.run(day(4), 'openvibe.actor', -1);
     await del.run(day(3), 'openvibe.blog', -1);
+    await ins.run(day(4), 'openvibe.chat', -1, false, 16, 1, 15, 4);
+    await ins.run(day(4), 'openvibe.blog', -1, false, 27, 2, 25, 8);
 
     // What the store does not carry is refused, never made up.
     const refuses = async (request, code) => {
@@ -192,6 +212,41 @@ const EMOJI = String.fromCodePoint(0x1F600);   // one character that is two UTF-
     await refuses({ metrics: ['views'], dimensions: [], range, cursor: hourCursor }, 'analytics.invalid_cursor');      // an hour cursor in a day answer
     await refuses({ metrics: ['views'], dimensions: [], range: { from: day(1), to: day(2), granularity: 'day' } },
         'analytics.invalid_range');
+
+    // A cursor belongs to one query: it is the last row of a page of that answer, and a cursor asked with another
+    // grouping, range, filter, measure or comparison is refused instead of skipping the rows that stand before it.
+    // A page may be asked with another limit, and the same query written another way is the same query.
+    const boundQuery = { metrics: ['views', 'visitors'], dimensions: ['site'], range, limit: 2 };
+    const boundFirst = await engine.run(boundQuery);
+    const boundCursor = boundFirst.next_cursor;
+    assert.deepStrictEqual(boundFirst.buckets.map(keyOf), [`${day(2)} blog`, `${day(2)} chat`], 'the first page is the first two rows');
+    const follows = async (request) => (await engine.run(request)).buckets.map(keyOf);
+    assert.deepStrictEqual(await follows({ ...boundQuery, cursor: boundCursor, limit: 1 }), [`${day(2)} tools`], 'another limit reads on after the cursor');
+    assert.deepStrictEqual(await follows({ ...boundQuery, cursor: boundCursor, limit: 10 }), [`${day(2)} tools`, `${day(1)} blog`, `${day(1)} chat`],
+        'and a wider one reads the rest');
+    assert.deepStrictEqual(await follows({ ...boundQuery, cursor: boundCursor, limit: 10, metrics: ['visitors', 'views'], timezone: 'UTC',
+        range: { from: `${day(2)}T00:00:00.000Z`, to: `${day(1)}T23:59:59.999Z`, granularity: 'day' } }),
+    [`${day(2)} tools`, `${day(1)} blog`, `${day(1)} chat`], 'the same query written another way is the same query');
+    await refuses({ ...boundQuery, cursor: boundCursor, dimensions: [] }, 'analytics.invalid_cursor');                                  // another grouping
+    await refuses({ ...boundQuery, cursor: boundCursor, range: { ...range, from: day(3) } }, 'analytics.invalid_cursor');                // another range
+    await refuses({ ...boundQuery, cursor: boundCursor, range: { ...range, granularity: 'hour' } }, 'analytics.invalid_cursor');         // another size of bucket
+    await refuses({ ...boundQuery, cursor: boundCursor, filters: [{ field: 'site', op: 'eq', value: 'chat' }] }, 'analytics.invalid_cursor');   // a filter more
+    await refuses({ ...boundQuery, cursor: boundCursor, metrics: ['views', 'visitors', 'events'] }, 'analytics.invalid_cursor');            // another measure
+    await refuses({ ...boundQuery, cursor: boundCursor, compare: 'previous_period' }, 'analytics.invalid_cursor');                       // another comparison
+
+    // A cursor names a row that exists: a forged one with a day or an hour that is not one is refused by name, never
+    // read as a position and never an unnamed error from shifting it.
+    const forge = (o) => Buffer.from(JSON.stringify(o), 'utf8').toString('base64url');
+    const ours = JSON.parse(Buffer.from(boundCursor, 'base64url').toString('utf8'));
+    await refuses({ ...boundQuery, cursor: forge({ ...ours, p: '2026-13-45' }) }, 'analytics.invalid_cursor');                          // a day that does not exist
+    await refuses({ ...boundQuery, cursor: forge({ ...ours, q: `${ours.q.slice(0, -1)}${ours.q.endsWith('A') ? 'B' : 'A'}` }) }, 'analytics.invalid_cursor');   // another query
+    await refuses({ ...boundQuery, cursor: forge({ p: ours.p, s: ours.s }) }, 'analytics.invalid_cursor');                              // a cursor of the old shape
+    await ins.run(day(1), 'openvibe.blog', 10, false, 8, 0, 8, 3);            // a second hour row, so an hour answer has a next page
+    const hourQuery = { metrics: ['views'], dimensions: ['site'], range: { from: day(1), to: day(1), granularity: 'hour' }, limit: 1 };
+    const hourOurs = JSON.parse(Buffer.from((await engine.run(hourQuery)).next_cursor, 'base64url').toString('utf8'));
+    await refuses({ ...hourQuery, cursor: forge({ ...hourOurs, p: `${day(1)}T99:00:00Z` }) }, 'analytics.invalid_cursor');              // an hour that does not exist
+    await refuses({ ...hourQuery, compare: 'previous_period', cursor: forge({ ...hourOurs, p: `${day(1)}T99:00:00Z` }) }, 'analytics.invalid_cursor');
+    await del.run(day(1), 'openvibe.blog', 10);
 
     // ---- The published contract, as this test reads it (network.analytics-query-request@1, Contracts #548
     // c9fbe157; network.analytics-query-result@1, Contracts #550 06728731). The engine is the service behind it. It
@@ -347,10 +402,52 @@ const EMOJI = String.fromCodePoint(0x1F600);   // one character that is two UTF-
         range: { from: `${day(1)}T10:00:00Z`, to: `${day(1)}T23:00:00Z`, granularity: 'hour' } });
     assert.equal(untouched.buckets.length, 0, 'the hour after it is not');
 
-    // The compared period has no cursor of its own: a page that cannot carry its rows is refused, never cut.
+    // The compared window of an hour answer is the hours right before the range: as many as the range touches.
+    const hourRow = (d, h, views) => ins.run(d, 'openvibe.actor', h, false, views, 0, views, 5);
+    for (const [h, views] of [[0, 5], [1, 6], [7, 7], [8, 8], [9, 9], [10, 10], [11, 11], [12, 12]]) await hourRow(day(1), h, views);
+    for (const [h, views] of [[20, 20], [21, 21], [22, 22], [23, 23]]) await hourRow(day(2), h, views);
+    const hourCompared = (range, extra = {}) => engine.run({ metrics: ['views'], dimensions: [],
+        range: { granularity: 'hour', ...range }, compare: 'previous_period', ...extra });
+    const hours = (list) => list.map((b) => b.key.hour.slice(11, 13));
+    const partial = await hourCompared({ from: `${day(1)}T10:00:00Z`, to: `${day(1)}T12:00:00Z` });
+    assert.deepStrictEqual(hours(partial.buckets), ['10', '11', '12'], 'a range of 10:00-12:00 touches three hours, the one it ends on included');
+    assert.deepStrictEqual(hours(partial.compare.buckets), ['07', '08', '09'], 'and is compared with the three hours right before it');
+    assert.deepStrictEqual(partial.compare.buckets.map((b) => b.values.views), [7, 8, 21], 'which carry their own counts');
+    const partOfHours = await hourCompared({ from: `${day(1)}T10:30:00Z`, to: `${day(1)}T11:15:00Z` });
+    assert.deepStrictEqual(hours(partOfHours.buckets), ['10', '11'], 'a range inside two hours touches those two');
+    assert.deepStrictEqual(hours(partOfHours.compare.buckets), ['08', '09'], 'and is compared with the two hours before the first of them');
+    const midnight = await hourCompared({ from: `${day(2)}T23:00:00Z`, to: `${day(1)}T01:00:00Z` });
+    assert.deepStrictEqual(midnight.buckets.map((b) => b.key.hour), [`${day(2)}T23:00:00Z`, `${day(1)}T00:00:00Z`, `${day(1)}T01:00:00Z`],
+        'a range across midnight touches three hours on two days');
+    assert.deepStrictEqual(midnight.compare.buckets.map((b) => b.key.hour), [`${day(2)}T20:00:00Z`, `${day(2)}T21:00:00Z`, `${day(2)}T22:00:00Z`],
+        'and is compared with the three hours before it, on the earlier day');
+    const byHour = await hourCompared({ from: `${day(1)}T10:00:00Z`, to: `${day(1)}T12:00:00Z` },
+        { filters: [{ field: 'hour', op: 'gte', value: `${day(1)}T09:00:00Z` }] });
+    assert.deepStrictEqual(hours(byHour.buckets), ['10', '11', '12'], 'an hour filter reads the range');
+    assert.deepStrictEqual(hours(byHour.compare.buckets), ['09'], 'and the compared window keeps its own hours: only the one the filter names');
+    const byDay = await hourCompared({ from: `${day(1)}T10:00:00Z`, to: `${day(1)}T12:00:00Z` }, { filters: [{ field: 'day', op: 'eq', value: day(1) }] });
+    assert.deepStrictEqual(hours(byDay.compare.buckets), ['07', '08', '09'], 'a day filter that both windows are on changes nothing');
+    assert.equal(answerFits(partial), null, 'the compared hour answer fits the contract');
+    await db.prepare("DELETE FROM analytics_p1_rollups WHERE site = 'openvibe.actor' AND hour >= 0").run();
+
+    // An empty window on one side: the other side is still read whole.
+    const emptyNow = await engine.run({ metrics: ['views'], dimensions: ['site'], range: { from: day(3), to: day(3), granularity: 'day' }, compare: 'previous_period' });
+    assert.deepStrictEqual(emptyNow.buckets, [], 'a day without rows answers with no rows');
+    assert.deepStrictEqual(emptyNow.compare.buckets.map(keyOf), [`${day(4)} blog`, `${day(4)} chat`], 'and the day before it is read whole');
+    assert.equal(emptyNow.truncated, undefined, 'nothing is short');
+    const emptyBefore = await engine.run({ metrics: ['views'], dimensions: ['site'], range: { from: day(5), to: day(4), granularity: 'day' }, compare: 'previous_period' });
+    assert.deepStrictEqual(emptyBefore.buckets.map(keyOf), [`${day(4)} blog`, `${day(4)} chat`], 'a window with rows answers with them');
+    assert.deepStrictEqual(emptyBefore.compare.buckets, [], 'and a compared window without rows answers with none');
+    assert.deepStrictEqual(emptyBefore.compare.totals, { views: null }, 'whose total of nothing published is not a zero');
+
+    // The compared rows have no cursor of their own: a page whose compared rows do not fit is refused, never cut.
+    await ins.run(day(4), 'openvibe.actor', -1, false, 10, 1, 10, 5);        // two compared rows stand where a page of one row ends
     await refuses({ metrics: ['views'], dimensions: ['site'], range, limit: 1, compare: 'previous_period' }, 'analytics.compare_not_pageable');
+    await del.run(day(4), 'openvibe.actor', -1);
     const whole = await engine.run({ metrics: ['views'], dimensions: ['site'], range, limit: 2, compare: 'previous_period' });
-    assert.equal(whole.compare.buckets.length, 2, 'a page that carries the compared rows answers');
+    assert.deepStrictEqual(whole.compare.buckets.map(keyOf), [`${day(4)} blog`, `${day(4)} chat`], 'a page that carries the compared rows answers');
+    const oneRow = await engine.run({ metrics: ['views'], dimensions: ['site'], range, limit: 1, compare: 'previous_period' });
+    assert.deepStrictEqual(oneRow.compare.buckets.map(keyOf), [`${day(4)} blog`], 'and a page of one row carries the one compared row that stands where it ends');
 
     // Not only the cases written by hand: a thousand broken requests, each one a small change to a query the
     // contract takes. Whatever the contract refuses, the engine refuses; whatever the engine answers fits the
@@ -360,10 +457,10 @@ const EMOJI = String.fromCodePoint(0x1F600);   // one character that is two UTF-
     const JUNK = [null, 5, 'x', '', [], {}, true, ['views'], { from: day(1) }];
     const BAD_DAYS = ['2026-02-30', '2026-13-01', `${day(1)}T24:00:00Z`, `${day(1)}T10:00:00+01:00`, `${day(1)} 00:00:00`,
         'yesterday', '', day(1).slice(0, 9)];
-    const seedCursor = (await engine.run({ metrics: ['views'], dimensions: ['site'],
-        range: { from: day(2), to: day(1), granularity: 'day' }, limit: 1 })).next_cursor;
-    const good = () => ({ metrics: ['views'], dimensions: ['site'], range: { from: day(2), to: day(1), granularity: 'day' },
-        filters: [{ field: 'site', op: 'in', value: ['chat'] }], compare: 'none', timezone: 'UTC', limit: 10, cursor: seedCursor });
+    const baseRequest = () => ({ metrics: ['views'], dimensions: ['site'], range: { from: day(2), to: day(1), granularity: 'day' },
+        filters: [{ field: 'site', op: 'in', value: ['chat'] }], compare: 'none', timezone: 'UTC', limit: 10 });
+    const seedCursor = (await engine.run({ ...baseRequest(), limit: 1 })).next_cursor;      // a cursor of that very query
+    const good = () => ({ ...baseRequest(), cursor: seedCursor });
     let refused = 0, answered = 0;
     for (let i = 0; i < 1000; i++) {
         const r = good();

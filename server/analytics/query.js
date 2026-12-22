@@ -17,12 +17,16 @@
  * the answer, and in_progress names the one that is still running (the plan draws it on pace, never as finished);
  * nothing about a person - a row is a site and a period.
  *
+ * The compared period is the same number of buckets right before the range, and its rows are read on the page they
+ * stand in; a cursor belongs to one query (only the limit may change from page to page).
+ *
  * The request is held to the published contract before it is read: what the contract refuses is refused here, so
  * the engine never answers a request the contract does not have. The contract leaves some checks to the service -
  * that the range does not start after it ends, that the platform knows the zone, that a period is compared with a
  * period - and those are made here too. A request the contract allows may still be refused, with a code that says
  * why: the store has no such measure or grouping, it keeps UTC, it makes no such comparison.
  */
+const crypto = require('crypto');
 const { siteForHost } = require('../frame/sites');
 
 const SUPPRESS_BELOW = 5;
@@ -69,14 +73,18 @@ const positionOf = (bucket) => ({ period: bucket.key.day || bucket.key.hour || '
  * row that arrives or leaves in the part already read cannot push a row behind it out of the pages or into two of
  * them. A row that arrives behind it is simply read; one that arrives before it is not, as if it had not been
  * there when the first page was asked for.
+ *
+ * A cursor belongs to one query: it carries a digest of everything the request says but the limit, so a cursor
+ * asked with another grouping, range, filter, measure or comparison is refused instead of silently skipping the
+ * rows that stand before it. A page may be asked with another limit.
  */
-const encodeCursor = (position) => Buffer.from(JSON.stringify({ p: position.period, s: position.site }), 'utf8').toString('base64url');
+const encodeCursor = (position, query) => Buffer.from(JSON.stringify({ p: position.period, s: position.site, q: query }), 'utf8').toString('base64url');
 function decodeCursor(cursor) {
     try {
         const o = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
-        if (!o || typeof o !== 'object' || Array.isArray(o) || Object.keys(o).length !== 2
-            || typeof o.p !== 'string' || !o.p || typeof o.s !== 'string') throw new Error('bad cursor');
-        return { period: o.p, site: o.s };
+        if (!o || typeof o !== 'object' || Array.isArray(o) || Object.keys(o).length !== 3
+            || typeof o.p !== 'string' || !o.p || typeof o.s !== 'string' || typeof o.q !== 'string' || !o.q) throw new Error('bad cursor');
+        return { period: o.p, site: o.s, query: o.q };
     } catch {
         throw refuse('analytics.invalid_cursor', 'the cursor is not one of ours');
     }
@@ -86,6 +94,18 @@ function decodeCursor(cursor) {
 function shiftPeriod(period, shift, granularity) {
     const ms = Date.parse(granularity === 'hour' ? period : `${period}T00:00:00.000Z`) - shift;
     return granularity === 'hour' ? `${new Date(ms).toISOString().slice(0, 13)}:00:00Z` : new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * How far back the compared window lies: as many buckets as the range touches, the ones right before the first of
+ * them. A day answer compares with the same days one window earlier; an hour answer with the hours before its
+ * first hour (a range of 10:00-12:00 with 07:00-09:00, not with 10:00-12:00 the day before).
+ */
+function shiftOf(q) {
+    if (q.granularity === 'day') return q.days * DAY_MS;
+    const first = Math.floor(q.fromMs / HOUR_MS) * HOUR_MS;
+    const last = Math.floor(q.toMs / HOUR_MS) * HOUR_MS;
+    return ((last - first) / HOUR_MS + 1) * HOUR_MS;
 }
 
 /** Whether a row stands after the row a cursor names, in the order the rows are sorted in. */
@@ -133,6 +153,26 @@ function onlyKeys(object, allowed, what) {
     for (const key of Object.keys(object)) {
         if (!allowed.has(key)) throw refuse('analytics.unknown_field', `${what} carries an unknown key "${key}"`);
     }
+}
+
+/**
+ * The query a cursor belongs to, as a short digest: everything the request says but the limit, in one canonical
+ * order, so that the same query written another way (the measures or the filters in another order, a range written
+ * as days or as moments) has the same digest and another query has not.
+ */
+function fingerprintOf(q) {
+    const canonical = JSON.stringify({
+        metrics: [...q.metrics].sort(),
+        dimensions: [...q.dimensions].sort(),
+        filters: q.filters.map((f) => ({ field: f.field, op: f.op, values: LIST_OPS.has(f.op) ? [...f.values].sort() : f.values }))
+            .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+        granularity: q.granularity,
+        from: q.fromMs,
+        to: q.toMs,
+        compare: q.compare,
+        timezone: 'UTC',
+    });
+    return crypto.createHash('sha256').update(canonical).digest('base64url').slice(0, 22);
 }
 
 /** The request as the engine reads it: what it counts, by what, over which range. */
@@ -213,13 +253,18 @@ function parseRequest(request) {
             throw refuse('analytics.invalid_cursor', 'the cursor is not one of ours');
         }
         cursor = decodeCursor(req.cursor);
-        // A cursor names a row of an answer of this size: a day cursor belongs to a day answer and an hour cursor
-        // to an hour answer, and a cursor of anything else is not one of ours.
-        if (!(granularity === 'day' ? DAY.test(cursor.period) : HOUR_KEY.test(cursor.period))) {
+        // A cursor names a row of an answer of this size, and a row that exists: a day cursor belongs to a day
+        // answer and an hour cursor to an hour answer, and a cursor of anything else is not one of ours.
+        if (!(granularity === 'day' ? isDay(cursor.period) : HOUR_KEY.test(cursor.period) && isMoment(cursor.period))) {
             throw refuse('analytics.invalid_cursor', 'the cursor is not one of ours');
         }
     }
-    return { metrics, dimensions, granularity, from, to, fromMs, toMs, days, limit: req.limit ?? 1000, filters, compare, cursor };
+    const q = { metrics, dimensions, granularity, from, to, fromMs, toMs, days, limit: req.limit ?? 1000, filters, compare, cursor };
+    q.fingerprint = fingerprintOf(q);
+    // A cursor is the last row of a page of this query: one asked with another grouping, range, filter, measure or
+    // comparison is refused, because the rows before it are not the rows this answer would have read.
+    if (cursor && cursor.query !== q.fingerprint) throw refuse('analytics.invalid_cursor', 'the cursor belongs to another query');
+    return q;
 }
 
 /** Whether the row answers the query's filters. */
@@ -316,20 +361,24 @@ function createQueryEngine({ db, now = () => Date.now() }) {
         if (running(q.granularity, at, q.fromMs, q.toMs)) answer.in_progress = q.granularity;
         if (from + page.length < current.list.length) {
             answer.truncated = true;
-            answer.next_cursor = encodeCursor(positionOf(page[page.length - 1]));
+            answer.next_cursor = encodeCursor(positionOf(page[page.length - 1]), q.fingerprint);
         }
         if (q.compare === 'previous_period') {
-            const shift = q.days * DAY_MS;
+            const shift = shiftOf(q);
             const previous = publish(q, group(q, await rows(q, at, q.fromMs - shift, q.toMs - shift)));
             // The compared rows have no cursor of their own, so a page that cannot carry them all is refused, never cut.
-            // The compared page is the previous window after the same position: the cursor's row, one window earlier.
-            const previousFrom = startOf(previous.list, q.cursor && {
-                period: shiftPeriod(q.cursor.period, shift, q.granularity), site: q.cursor.site,
-            });
-            if (previous.list.length > previousFrom + q.limit) {
+            // The compared page is the previous window's rows that stand where this page stands: after the cursor's
+            // row, one window earlier, and not after this page's last row, one window earlier. Every compared row is
+            // read on exactly one page then - the page of the row that stands where it stands - and the last page
+            // takes what is left, so a row is never read twice and never dropped, however unequal the two windows are.
+            const earlier = (position) => ({ period: shiftPeriod(position.period, shift, q.granularity), site: position.site });
+            const first = startOf(previous.list, q.cursor && earlier(q.cursor));
+            const last = page[page.length - 1];
+            const end = last && answer.truncated ? startOf(previous.list, earlier(positionOf(last))) : previous.list.length;
+            if (end - first > q.limit) {
                 throw refuse('analytics.compare_not_pageable', 'the compared period has more rows than the page carries');
             }
-            answer.compare = { totals: previous.totals, buckets: previous.list.slice(previousFrom, previousFrom + q.limit) };
+            answer.compare = { totals: previous.totals, buckets: previous.list.slice(first, end) };
             if (running(q.granularity, at, q.fromMs - shift, q.toMs - shift)) answer.in_progress = q.granularity;
         }
         return answer;
