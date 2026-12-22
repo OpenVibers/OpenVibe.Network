@@ -392,7 +392,7 @@ async function loadSessions() {
                 </div>
             `).join('');
         }
-    } catch (err) { document.getElementById('sessions-list').innerHTML = '<p style="color:var(--text-muted)">Unable to load sessions.</p>'; }
+    } catch (err) { showLoadFailed(document.getElementById('sessions-list'), 'your sessions', err, loadSessions); }
 }
 
 // Blocked people (platform blocks: /api/v1/me/blocks), built from DOM nodes.
@@ -424,7 +424,7 @@ async function loadBlocks() {
             row.append(main, btn);
             box.appendChild(row);
         }
-    } catch { box.textContent = 'Could not load the people you blocked. Try again later.'; }
+    } catch (err) { showLoadFailed(box, 'the people you blocked', err, loadBlocks); }
 }
 async function blockPerson(e) {
     e.preventDefault();
@@ -513,8 +513,8 @@ async function loadApps() {
             row.append(icon, main, btn);
             list.appendChild(row);
         }
-    } catch {
-        list.textContent = 'Unable to load signed-in apps.';
+    } catch (err) {
+        showLoadFailed(list, 'your signed-in apps', err, loadApps);
     }
 }
 

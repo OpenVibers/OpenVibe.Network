@@ -647,6 +647,12 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
   refuses a banned account (`403 Account banned`) and a deleted or merged one (`401`), and a banned person is not on
   the board anyway. A ban that lands after the guard gets `403 levels.account_banned`, and an erasure or fold gets
   `404 levels.person_not_found`. No preference row comes back.
+- **Self export** (`network/experience.json`): the experience events and totals of the account and of every account
+  folded into it, directly or through another folded account. These are the same rows erasure deletes. A fold moves
+  no Levels row, so each row appears once, under the account that earned it (`user_id`). Idempotency keys stay out,
+  like every other key column. The account's own rows keep their own 5000-row limit, so a fold never costs the export
+  history it held before; the folded accounts' rows share one more 5000-row limit, and a cut in either is listed in the
+  README as usual. Totals and events are read in one snapshot, so an award landing meanwhile shows in both or neither.
 
 ## Multi-Account Switching
 
@@ -913,16 +919,18 @@ The owning service stays the authority on access; Network keeps the index and th
 ### The events
 
 Every share event arrives over OpenVibe.Events at `POST /internal/events` and is handled in
-`server/sharing/events.js`:
+`server/sharing/events.js`. Network only projects the index; the owning service's share worker sends
+the person's notification through Network's notification API, so silent grants and role edits make no
+second notice here:
 
 | Event | What Network does |
 |-------|-------------------|
-| `share.granted` | the item joins that person's list, and they get the notification `share.added` |
+| `share.granted` | the item joins that person's list (a role/expiry edit updates it silently) |
 | `share.revoked` | the item leaves that person's list |
-| `share.transfer.requested` | the offer waits for the recipient, who gets `share.transfer.requested` |
-| `share.transfer.accepted` | the recipient owns it now; the old owner gets `share.transfer.answered` |
-| `share.transfer.declined` | nothing changed; the old owner gets `share.transfer.answered` |
-| `share.access.requested` | the owner gets `share.access_requested` |
+| `share.transfer.requested` | the offer waits for the recipient |
+| `share.transfer.accepted` | the recipient owns it now; remaining members move to the new owner and the old owner keeps viewer access only when kept |
+| `share.transfer.declined` | nothing changed |
+| `share.access.requested` | nothing is stored here; the owning service notifies the owner |
 
 The payloads carry ids only (a `{ service, kind, id }` ref and a subject), never a title. The name of
 an item and its own link come from the owning service's share API, `GET /api/v1/<kind>/<id>/share`,
@@ -1074,6 +1082,6 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-sdk: v0.234.0
-- openvibe-shared: v4.487.0
+- openvibe-sdk: v0.236.0
+- openvibe-shared: v4.490.0
 <!-- versions:end -->
