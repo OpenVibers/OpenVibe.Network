@@ -37,6 +37,8 @@
  *                           Network keeps each stream's latest version (today_event_states), so delivery order does
  *                           not matter: a schedule that arrives after an edit announces the edited stream under its
  *                           rules, and one that arrives (or is retried) after the cancellation announces nothing.
+ *                           A schedule Today wrote more than 7 days before it arrives (the time in its event_id)
+ *                           announces nothing, so it can never outlast the kept version that would have stopped it.
  *   views.milestone         a creator's item passed 10, 100, 1,000 or 10,000 real people (OpenVibe.Media
  *                           server/views/unified.js, views.milestone@1); payload.ref.creator is the creator. One
  *                           VIEW_MILESTONE notice to them — "Your clip 'Title' passed 100 people", the title from the
@@ -87,10 +89,28 @@ const LIVE_STARTED_MAX_AGE_MS = 30 * 60 * 1000;
 const SCHEDULED_PER_DAY = 3;
 const SCHEDULE_AHEAD_MIN_MS = 15 * 60 * 1000;
 const SCHEDULE_AHEAD_MAX_MS = 14 * 24 * 60 * 60 * 1000;
-// A Today stream's kept version (today_event_states) goes 30 days after its last change, once the stream is past.
+// A today.event.scheduled that Today wrote more than 7 days ago announces nothing, however it got here: Today's outbox
+// retries without end and Events redelivers, so without a bound a schedule could arrive after Network forgot the
+// stream's edit or cancellation. Its age is the time in its event_id (the ULID Today minted when it wrote the change;
+// Events keeps it, and every retry carries the same one), never the envelope's timestamp, which is the send attempt.
+const TODAY_SCHEDULE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+// A Today stream's kept version (today_event_states) goes 30 days after its last change, once the stream is past. It
+// must outlive TODAY_SCHEDULE_MAX_AGE_MS: any schedule older than a kept version was written before it, so by the time
+// the row goes, that schedule is refused by age. The 23 days between them are the margin for clock skew and delivery.
 const TODAY_STATE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+if (TODAY_STATE_KEEP_MS < TODAY_SCHEDULE_MAX_AGE_MS + 7 * 24 * 60 * 60 * 1000) throw new Error('today_event_states must outlive the schedule window');
 const TODAY_EVENT_RE = /^tev_[0-9A-Za-z]{10,40}$/;
 const EVENT_ID_RE = /^evt_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+/** The millisecond time in an evt_<ULID> id (its first 10 characters), or NaN. */
+function eventIdTime(eventId) {
+    const m = /^evt_([0-9A-HJKMNP-TV-Z]{10})[0-9A-HJKMNP-TV-Z]{16}$/.exec(String(eventId || ''));
+    if (!m) return NaN;
+    let t = 0;
+    for (const c of m[1]) t = t * 32 + CROCKFORD.indexOf(c);
+    return t;
+}
 
 /** Plain, single-line, length-capped text: no markup or control characters reach the inbox. */
 function clean(v, n) {
@@ -289,6 +309,9 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     /** today.event.scheduled inside the inbox transaction: the latest version, the daily window, then one notice per follower. */
     async function todayEventScheduled(event) {
         const p0 = event.payload && typeof event.payload === 'object' ? event.payload : {};
+        // Too old for the kept versions to vouch for: the stream may have moved or been cancelled since. Fail closed.
+        const written = eventIdTime(event.event_id);
+        if (event.source === 'today' && !(now() - written <= TODAY_SCHEDULE_MAX_AGE_MS)) return 'ignored:expired';
         if (event.source === 'today' && TODAY_EVENT_RE.test(String(p0.event_id || ''))) {
             await lockToday(String(p0.event_id));
             const st = await todayStateOf.get(String(p0.event_id));
@@ -576,4 +599,4 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     return { router, apply, enabled: keys.length > 0 };
 }
 
-module.exports = { createEventsConsumer, CONSUMER, TOPICS, INBOX_TABLE, LIVE_STARTED_MAX_AGE_MS, secretsFrom };
+module.exports = { createEventsConsumer, CONSUMER, TOPICS, INBOX_TABLE, LIVE_STARTED_MAX_AGE_MS, TODAY_SCHEDULE_MAX_AGE_MS, TODAY_STATE_KEEP_MS, eventIdTime, secretsFrom };

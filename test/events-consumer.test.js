@@ -14,7 +14,7 @@ const { ids } = require('openvibe-contracts');
 const { signDeliveryHeaders } = require('openvibe-sdk/events');
 const { getDb } = require('../server/db/database');
 const { NotificationService } = require('../server/notifications/notification-service');
-const { createEventsConsumer, TOPICS } = require('../server/notifications/events-consumer');
+const { createEventsConsumer, TOPICS, TODAY_SCHEDULE_MAX_AGE_MS, TODAY_STATE_KEEP_MS, eventIdTime } = require('../server/notifications/events-consumer');
 const streamLive = require('../server/notifications/stream-live');
 const { topicsFrom } = require('../scripts/subscribe-events');
 
@@ -549,6 +549,59 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
             const kept = await db.prepare('SELECT today_event_id, seq, status, title FROM today_event_states WHERE owner_subject = ? ORDER BY today_event_id').all(HANK);
             assert.deepStrictEqual(kept.map((k) => [k.today_event_id, Number(k.seq), k.status]), [[tid1, 2, 'scheduled'], [s2.payload.event_id, 1, 'scheduled'], [tid3, 2, 'cancelled'], [tid4, 1, 'cancelled']]);
             assert.strictEqual(kept[0].title, 'New title');
+
+            // A schedule held up longer than its kept versions live (review of c8876697). Today's outbox retries without
+            // end and every retry carries the same event_id, whose ULID holds the time Today wrote it; the envelope's
+            // timestamp is only the send attempt. Day 0: a stream for day 40 (its delivery held up), moved to day 2, then
+            // cancelled; the schedule's retry reaches Network on day 31, when day 40 is inside the 14-day window.
+            const T0 = clock;
+            const DAY = 86400000;
+            const atT = (days) => new Date(T0 + days * DAY).toISOString();
+            const writtenAt = (ms, type, payload) => {
+                const e = hankEvent(type, payload);
+                return { ...e, event_id: ids.newId('event', ms), occurred_at: new Date(ms).toISOString() };
+            };
+            const keptRow = async (tid) => await db.prepare('SELECT status, seq FROM today_event_states WHERE today_event_id = ?').get(tid);
+            const s6 = writtenAt(T0, 'today.event.scheduled', { title: 'Day 40 stream', starts_at: atT(40) });
+            const tid6 = s6.payload.event_id;
+            assert.strictEqual((await post(writtenAt(T0 + 1000, 'today.event.updated', { event_id: tid6, title: 'Day 2 stream', starts_at: atT(2), seq: 1 }), { now: clock })).body.outcome, 'no-notices');
+            assert.strictEqual((await post(writtenAt(T0 + 2000, 'today.event.cancelled', { event_id: tid6, title: 'Day 2 stream', starts_at: atT(2), status: 'cancelled', seq: 2 }), { now: clock })).body.outcome, 'cleared');
+            // The same, but only moved: a schedule for day 35, moved to day 3.
+            const s8 = writtenAt(T0, 'today.event.scheduled', { title: 'Day 35 stream', starts_at: atT(35) });
+            assert.strictEqual((await post(writtenAt(T0 + 1000, 'today.event.updated', { event_id: s8.payload.event_id, title: 'Day 3 stream', starts_at: atT(3), seq: 1 }), { now: clock })).body.outcome, 'no-notices');
+
+            // Before expiry: on day 6 a cancelled stream's schedule (for day 10, so in the window) is still stopped by
+            // the kept cancellation.
+            const s7 = writtenAt(T0, 'today.event.scheduled', { title: 'Day 10 stream', starts_at: atT(10) });
+            assert.strictEqual((await post(writtenAt(T0 + 1000, 'today.event.cancelled', { event_id: s7.payload.event_id, starts_at: atT(10), status: 'cancelled', seq: 1 }), { now: clock })).body.outcome, 'cleared');
+            clock = T0 + 6 * DAY;
+            assert.strictEqual((await post({ ...s7, occurred_at: new Date(clock).toISOString() }, { now: clock })).body.outcome, 'ignored:cancelled');
+            // The kept versions outlive the window a schedule is taken in: a prune on day 29 leaves them.
+            clock = T0 + 29 * DAY;
+            await post(writtenAt(clock, 'today.event.cancelled', { event_id: tev(), status: 'cancelled', seq: 1 }), { now: clock });
+            assert.deepStrictEqual([(await keptRow(tid6))?.status, (await keptRow(s8.payload.event_id))?.status], ['cancelled', 'scheduled']);
+
+            // Day 31: the prune takes them (expiry), and the old schedules announce nothing, through every retry.
+            clock = T0 + 31 * DAY;
+            await post(writtenAt(clock, 'today.event.cancelled', { event_id: tev(), status: 'cancelled', seq: 1 }), { now: clock });
+            assert.deepStrictEqual([await keptRow(tid6), await keptRow(s8.payload.event_id)], [undefined, undefined], 'pruned 30 days after their last change');
+            const retried = { ...s6, occurred_at: new Date(clock).toISOString() };
+            r = await post(retried, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.duplicate, r.body.outcome], [200, false, 'ignored:expired'], JSON.stringify(r.body));
+            assert.strictEqual((await post(retried, { now: clock })).body.duplicate, true, 'a further retry is the inbox\'s');
+            assert.strictEqual((await post({ ...s8, occurred_at: new Date(clock).toISOString() }, { now: clock })).body.outcome, 'ignored:expired');
+            assert.deepStrictEqual([(await ofStream(tid6)).length, (await ofStream(s8.payload.event_id)).length], [0, 0], 'the moved and cancelled streams are announced to nobody');
+
+            // The window itself: a schedule Today wrote just inside 7 days ago is announced; one just outside is not.
+            const young = writtenAt(clock - TODAY_SCHEDULE_MAX_AGE_MS + 60000, 'today.event.scheduled', { title: 'Six days late', starts_at: atT(33) });
+            assert.strictEqual((await post(young, { now: clock })).body.outcome, 'notified');
+            assert.strictEqual((await ofStream(young.payload.event_id)).length, 1);
+            const old = writtenAt(clock - TODAY_SCHEDULE_MAX_AGE_MS - 60000, 'today.event.scheduled', { title: 'Seven days late', starts_at: atT(33) });
+            assert.strictEqual((await post(old, { now: clock })).body.outcome, 'ignored:expired');
+            assert.strictEqual((await ofStream(old.payload.event_id)).length, 0);
+            assert.ok(TODAY_STATE_KEEP_MS > TODAY_SCHEDULE_MAX_AGE_MS, 'kept versions outlive the schedule window');
+            assert.strictEqual(eventIdTime(ids.newId('event', T0)), T0);
+            clock = T0;
         }
     }
 
