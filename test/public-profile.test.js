@@ -59,6 +59,8 @@ const INSTANCES = [
     // A stand-in OpenVibe.Inventory.
     const calls = [];
     let down = false;
+    // More owners for the collection checks (12-21 review): subject → { pages: [[instance…]…], definitions, slots }.
+    const owners = new Map();
     const inv = http.createServer((req, res) => {
         const u = new URL(req.url, 'http://x');
         calls.push({ path: u.pathname, auth: req.headers.authorization || '' });
@@ -84,6 +86,13 @@ const INSTANCES = [
         if (u.pathname === '/api/v1/kinds') return json(200, { kinds: KINDS });
         if (u.pathname === `/api/v1/people/${A}/equipped`) return json(200, { subject: A, slots: { 'live.hat:hat': { instance_id: INSTANCES[0].id, definition_id: INSTANCES[0].definition_id }, 'live.name_effect:name_effect': { instance_id: INSTANCES[1].id, definition_id: INSTANCES[1].definition_id, token: 'name-fx-rainbow' }, 'network.badge:badge': { instance_id: INSTANCES[3].id, definition_id: INSTANCES[3].definition_id, media_id: 'med_01JZ00000000000000000000B1' } } });
         if (u.pathname === `/api/v1/people/${A}/items`) return json(200, { subject: A, instances: INSTANCES, definitions: DEFS, next_cursor: null });
+        const owner = /^\/api\/v1\/people\/(usr_[0-9A-Z]{26})\/(equipped|items)$/.exec(u.pathname);
+        if (owner && owners.has(owner[1])) {
+            const o = owners.get(owner[1]);
+            if (owner[2] === 'equipped') return json(200, { subject: owner[1], slots: o.slots });
+            const at = Number(u.searchParams.get('cursor') || 0);
+            return json(200, { subject: owner[1], instances: o.pages[at] || [], definitions: o.definitions, next_cursor: at + 1 < o.pages.length ? String(at + 1) : null });
+        }
         if (u.pathname === `/api/v1/people/${A}/achievements`) return json(200, { subject: A, total: 3, titles: [{ title: 'salvage-rush', name: 'Salvage <Rush>', achievements: [{ id: 'big-haul', name: 'Big Haul', description: 'Bring back 50 parts', unlocked_at: '2026-10-20T10:00:00Z' }, { id: 'first-haul', name: 'First Haul', description: '', unlocked_at: '2026-10-19T10:00:00Z' }] }, { title: 'vibe-heroes', name: 'Vibe Heroes', achievements: [{ id: 'hello', name: 'Hello', unlocked_at: '2026-10-01T10:00:00Z' }] }] });
         if (u.pathname === `/api/v1/profiles/${A}/badges`) return json(200, { subject: A, badges: [{ id: 'first-follow', name: 'First Follow', awarded_at: '2026-10-02T10:00:00Z', site: 'openvibe.network', icon: 'heart' }, { id: 'thread-starter', name: 'Thread <Starter>', awarded_at: '2026-10-05T10:00:00Z' }] });
         return json(404, { code: 'inventory.unknown_subject' });
@@ -203,6 +212,15 @@ const INSTANCES = [
         assert.strictEqual(p.avatar_url, `https://openvibe.network/avatar/u/${A}?s=160`);
         assert.strictEqual(p.inventory_url, `https://openvibe.my/inventory/u/${A}`);
         assert.strictEqual(p.subject, A, 'a public profile names its subject, so the name wears its effect (§Z.3)');
+        assert.deepStrictEqual(p.collection.map((c) => c.name), ['Royal Crown', 'Rainbow', 'Sparkles <b>', 'OG Viewer'], 'collection carries every owned item, worn or not (12-20)');
+        assert.strictEqual(p.collection.find((c) => c.name.startsWith('Sparkles')).kind, 'live.particle', 'the unequipped decor is in the collection');
+        assert.ok(!p.showcase.some((s) => s.name.startsWith('Sparkles')), 'showcase stays equipped-only');
+        assert.deepStrictEqual(p.collection.map((c) => c.instance_id), INSTANCES.map((i) => i.id), 'each collection entry is its own instance, in Inventory\'s order');
+        assert.deepStrictEqual(p.showcase.map((s) => s.instance_id), [INSTANCES[1].id, INSTANCES[0].id, INSTANCES[3].id], 'each worn entry is the equipped instance');
+        for (const s of p.showcase) {
+            const c = p.collection.find((x) => x.instance_id === s.instance_id);
+            assert.ok(c && c.definition_id === s.definition_id && c.name === s.name, `worn ${s.name} is the same instance in the collection, so readers dedupe exactly`);
+        }
         assert.deepStrictEqual(p.items.by_kind.map((k) => k.kind).sort(), ['live.hat', 'live.name_effect', 'live.particle', 'network.badge']);
         assert.deepStrictEqual(p.badges.map((b) => b.id), ['thread-starter', 'first-follow']);
         assert.deepStrictEqual([p.achievements.total, p.achievements.games.map((g) => [g.title, g.count])], [3, [['salvage-rush', 2], ['vibe-heroes', 1]]], 'achievements in the JSON every site reads');
@@ -276,6 +294,66 @@ const INSTANCES = [
         assert.strictEqual(JSON.parse(r.text).profile.subject, replacement, 'the newly claimed spelling is no longer an alias');
         assert.strictEqual((await get('/u/' + A)).headers.get('location'), '/@ana', 'a durable profile link still targets the original account');
 
+        // The collection other sites merge under the worn showcase (12-21 review): distinct copies of one design stay
+        // distinct and the worn copy keeps its own id; at most the first 24 in Inventory's order; totals stay whole.
+        {
+            const sub = (tag) => `usr_01JZ0000000000000000000${tag}`;
+            const inst = (tag, n, def) => ({ id: `inv_01JZ00000000000000000${tag}${String(n).padStart(3, '0')}`, definition_id: def, state: 'owned', acquired_at: '2026-11-01T00:00:00Z' });
+            const crown = 'itd_01JZ00000000000000000001R1';
+            owners.set(sub('CP1'), {
+                pages: [[inst('CP', 1, crown), inst('CP', 2, crown), inst('CP', 3, crown)]],
+                definitions: { [crown]: DEFS[crown] },
+                slots: { 'live.hat:hat': { instance_id: inst('CP', 2, crown).id, definition_id: crown } },
+            });
+            const rows = [['copies', sub('CP1')], ['owns0', sub('E00')]];
+            const capKinds = ['live.hat', 'live.particle', 'network.badge'];
+            for (const n of [23, 24, 25]) {
+                const definitions = {};
+                const list = [];
+                for (let k = 1; k <= n; k++) {
+                    const id = `itd_01JZ00000000000000000C${n}${String(k).padStart(2, '0')}`;
+                    definitions[id] = { id, kind: capKinds[k % 3], name: `Item ${String(n - k).padStart(2, '0')}`, rarity: 'common', art: { emoji: '🎁' } };
+                    list.push(inst(`C${n}`, k, id));
+                }
+                // Two pages (20 + the rest), names counting down: the order is Inventory's, never re-sorted.
+                owners.set(sub(`C${n}`), { pages: [list.slice(0, 20), list.slice(20)], definitions, slots: { 'live.hat:hat': { instance_id: list[n - 1].id, definition_id: list[n - 1].definition_id } }, list });
+                rows.push([`owns${n}`, sub(`C${n}`)]);
+            }
+            owners.set(sub('E00'), { pages: [[]], definitions: {}, slots: {} });
+            for (const [name, subject] of rows) {
+                await db.prepare("INSERT INTO users (username, password_hash, display_name, created_at, subject_id, profile_public, is_anon) VALUES (?, 'x', ?, '2026-10-01 10:00:00', ?, 1, 0)").run(name, name, subject);
+            }
+
+            let c = JSON.parse((await get('/api/v1/profiles/copies')).text).profile;
+            assert.deepStrictEqual(c.collection.map((x) => [x.instance_id, x.definition_id]), [1, 2, 3].map((k) => [inst('CP', k, crown).id, crown]), 'three copies of one design are three entries, each its own instance');
+            assert.strictEqual(new Set(c.collection.map((x) => x.instance_id)).size, 3, 'no two copies share an id');
+            assert.deepStrictEqual(c.showcase.map((x) => x.instance_id), [inst('CP', 2, crown).id], 'the worn copy is the equipped one, not merely the same design');
+            assert.deepStrictEqual([c.items.count, c.items.more, c.items.by_kind], [3, false, [{ kind: 'live.hat', name: 'Hat', count: 3 }]]);
+
+            for (const n of [23, 24, 25]) {
+                const o = owners.get(sub(`C${n}`));
+                const read = async () => JSON.parse((await get(`/api/v1/profiles/owns${n}`)).text).profile;
+                const q = await read();
+                const want = o.list.slice(0, 24).map((i) => i.id);
+                assert.deepStrictEqual(q.collection.map((x) => x.instance_id), want, `${n} owned: the collection is the first ${Math.min(n, 24)} in Inventory's order`);
+                assert.deepStrictEqual(q.collection.map((x) => x.definition_id), o.list.slice(0, 24).map((i) => i.definition_id));
+                assert.strictEqual(q.collection.length, Math.min(n, 24), `${n} owned: capped at 24`);
+                assert.strictEqual(q.items.count, n, `${n} owned: the total is every item, not the cap`);
+                assert.strictEqual(q.items.more, false);
+                assert.strictEqual(q.items.by_kind.reduce((t, k) => t + k.count, 0), n, `${n} owned: counts by kind cover every item`);
+                assert.deepStrictEqual(Object.fromEntries(q.items.by_kind.map((k) => [k.kind, k.count])), Object.fromEntries(capKinds.map((kind) => [kind, o.list.filter((i) => o.definitions[i.definition_id].kind === kind).length])));
+                const worn = q.showcase[0].instance_id;
+                assert.strictEqual(worn, o.list[n - 1].id, `${n} owned: the last item is worn`);
+                assert.strictEqual(q.collection.some((x) => x.instance_id === worn), n <= 24, `${n} owned: the worn item is in the collection only while it is within the first 24`);
+                clock += 61_000;   // past the item cache: a fresh read keeps the same first 24
+                assert.deepStrictEqual((await read()).collection.map((x) => x.instance_id), want, `${n} owned: the same 24 on the next read`);
+            }
+            assert.ok((await get('/@owns25')).text.includes('<span class="pf-count">25</span>'), 'the page counts every item');
+
+            c = JSON.parse((await get('/api/v1/profiles/owns0')).text).profile;
+            assert.deepStrictEqual([c.collection, c.showcase, c.items.count, c.items.by_kind, c.items.unavailable], [[], [], 0, [], false], 'an empty Inventory: an empty collection');
+        }
+
         // Inventory down (and the cache expired): the profile still answers.
         down = true;
         clock += 61_000;
@@ -284,6 +362,9 @@ const INSTANCES = [
         assert.ok(r.text.includes('The items could not be loaded just now'));
         r = await get('/api/v1/profiles/Ana');
         assert.strictEqual(JSON.parse(r.text).profile.items.unavailable, true);
+        assert.deepStrictEqual([JSON.parse(r.text).profile.collection, JSON.parse(r.text).profile.showcase, JSON.parse(r.text).profile.items.count], [[], [], 0], 'Inventory down: no collection, never a stale or made-up one');
+        r = await get('/api/v1/profiles/owns25');
+        assert.deepStrictEqual([JSON.parse(r.text).profile.collection, JSON.parse(r.text).profile.items.unavailable], [[], true], 'and for a full inventory too');
         assert.strictEqual(JSON.parse(r.text).profile.badges_unavailable, true, 'Quest down too: said, not hidden');
         assert.strictEqual(JSON.parse(r.text).profile.achievements.unavailable, true, 'and Play');
         console.log('public profiles: all checks passed');
