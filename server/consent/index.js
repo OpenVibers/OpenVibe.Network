@@ -391,6 +391,11 @@ function createConsent({ db, emit, now = () => Date.now(), log = console } = {})
         if (purpose.id === 'face.recognize' && !query.feature) fail(422, 'consent.feature_required', 'face.recognize needs the feature about to run (verify, find, cast or library)');
         const kind = query.kind ? String(query.kind) : null;
         if (kind && !KINDS.includes(kind)) fail(422, 'consent.invalid', 'unknown kind');
+        // A scope the purpose does not take is the caller's mistake, never a yes. A likeness check that names content
+        // or a content check that names a recognition was answered as if the extra scope were not there; it is
+        // refused now, so the caller treats everyone as off rather than acting on a choice nobody made for that use.
+        if (kind && !purpose.kinds.includes(kind)) fail(422, 'consent.kind_not_allowed', `${purpose.id} takes no kind of content`);
+        if (query.feature && purpose.id !== 'face.recognize') fail(422, 'consent.feature_not_allowed', 'only face.recognize takes a feature');
         const feature = purpose.id === 'face.recognize' && query.feature ? String(query.feature) : null;
         const client = query.client === undefined || query.client === null || query.client === '' ? null : String(query.client);
         const at = now();
