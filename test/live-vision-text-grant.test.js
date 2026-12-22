@@ -81,8 +81,11 @@ const crypto = require('crypto');
     assert.deepStrictEqual(fullClaims.cap, ['vision.image.review'], 'the default Live Vision token carries no vision.text.read');
     const empty = await mint('live', 'openvibe.vision', '');
     assert.deepStrictEqual([empty.status, empty.body.scope], [200, 'vision.image.review']);
-    assert.deepStrictEqual(EXPLICIT_SCOPE_ONLY_GRANTS, [['live', 'vision.text.read', 'openvibe.vision']],
-        'only Live\'s private OCR capability is explicit-scope-only');
+    assert.deepStrictEqual(EXPLICIT_SCOPE_ONLY_GRANTS, [
+        ['live', 'vision.text.read', 'openvibe.vision'],
+        ['coupons', 'identity.subject.resolve', 'openvibe.network'],
+    ],
+        'Live OCR and Coupons QA stay explicit-scope-only');
     assert.strictEqual(isExplicitScopeOnly('live', 'openvibe.vision', 'vision.text.read'), true);
     assert.strictEqual(isExplicitScopeOnly('live', 'openvibe.vision', 'vision.image.review'), false);
     assert.strictEqual(isExplicitScopeOnly('media', 'openvibe.vision', 'vision.text.read'), false);
