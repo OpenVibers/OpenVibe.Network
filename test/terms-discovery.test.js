@@ -57,18 +57,18 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
     ]) {
         await assert.rejects(() => discovery.discover(bad), (e) => [400, 403].includes(e.status) && /^terms\./.test(e.code), why);
     }
-    await assert.rejects(() => discovery.discover({ service: 'blog', url: 'https://openvibe.blog/p', text: 'WebRTC', ...PUB }), (e) => e.status === 400 && e.code === 'terms.revision_required', 'missing revision');
-    await assert.rejects(() => discovery.discover({ service: 'blog', url: 'https://openvibe.blog/p', text: 'WebRTC', ...PUB, revision: 'bad revision' }), (e) => e.status === 400 && e.code === 'terms.revision_required', 'malformed revision');
+    await assert.rejects(() => discovery.discover({ service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', ...PUB }), (e) => e.status === 400 && e.code === 'terms.revision_required', 'missing revision');
+    await assert.rejects(() => discovery.discover({ service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', ...PUB, revision: 'bad revision' }), (e) => e.status === 400 && e.code === 'terms.revision_required', 'malformed revision');
     await assert.rejects(() => discovery.discover({
-        service: 'blog', url: 'https://openvibe.blog/p', text: 'WebRTC', ...PUB, revision: '1',
+        service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', ...PUB, revision: '1',
         publication: { ...PUB, revision: '1', canonical_url: 'https://openvibe.blog/other' },
     }), (e) => e.status === 400 && e.code === 'terms.invalid_publication', 'canonical_url must bind to the published page');
     await assert.rejects(() => discovery.discover({
-        service: 'blog', url: 'https://openvibe.blog/p', text: 'WebRTC', published: true, visibility: 'public', revision: '1',
+        service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', published: true, visibility: 'public', revision: '1',
         publication: { published: false, visibility: 'public', revision: '1' },
     }), (e) => e.status === 400 && e.code === 'terms.not_public', 'contradictory publication flags are refused');
     await assert.rejects(() => discovery.discover({
-        service: 'blog', url: 'https://openvibe.blog/p', text: 'WebRTC', ...PUB, revision: '1',
+        service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', ...PUB, revision: '1',
         publication: { ...PUB, revision: '2' },
     }), (e) => e.status === 400 && e.code === 'terms.invalid_publication', 'publication revision must agree with the top-level revision');
     assert.strictEqual(calls.length, 0, 'no AI call before publisher/public/revision validation');
@@ -163,12 +163,12 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
     // Invalid content is refused; extractor failure marks the publication failed and a later retry finishes it once.
     await assert.rejects(() => discovery.discover({ service: 'blog', url: 'https://openvibe.blog/x', revision: 'x1', title: '', text: '', ...PUB }), (e) => e.status === 400 && e.code === 'terms.invalid_content');
     const broken = createDiscovery({ db, terms, sites, extract: async () => { throw new Error('AI down'); }, log: { warn() {} } });
-    await assert.rejects(() => broken.discover({ service: 'blog', url: 'https://openvibe.blog/post/retry', revision: 'r1', title: 'Retry', text: 'WebRTC', ...PUB }), (e) => e.status === 503 && e.code === 'terms.discovery_unavailable');
+    await assert.rejects(() => broken.discover({ service: 'blog', url: 'https://openvibe.blog/post/retry', revision: 'r1', title: 'Retry', text: 'WebTransport', ...PUB }), (e) => e.status === 503 && e.code === 'terms.discovery_unavailable');
     assert.strictEqual((await db.prepare("SELECT status FROM term_discovery_publications WHERE url = 'https://openvibe.blog/post/retry'").get()).status, 'failed');
-    nextConcepts = ['WebRTC'];
-    out = await discovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/retry', revision: 'r1', title: 'Retry', text: 'WebRTC', ...PUB });
-    assert.deepStrictEqual(out.concepts, ['WebRTC']);
-    assert.strictEqual((await db.prepare("SELECT count FROM term_discoveries WHERE name_key = 'webrtc'").get()).count, 1);
+    nextConcepts = ['WebTransport'];
+    out = await discovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/retry', revision: 'r1', title: 'Retry', text: 'WebTransport', ...PUB });
+    assert.deepStrictEqual(out.concepts, ['WebTransport']);
+    assert.strictEqual((await db.prepare("SELECT count FROM term_discoveries WHERE name_key = 'webtransport'").get()).count, 1);
 
     // An unseen older revision after a newer one is stale too, and a revision superseded while its extraction is
     // in flight is neither recorded nor promoted.
@@ -196,7 +196,7 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
     // Failed extractions are bounded per revision.
     let boundCalls = 0;
     const boundDiscovery = createDiscovery({ db, terms, sites, extract: async () => { boundCalls++; throw new Error('AI down'); }, log: { warn() {} } });
-    const boundInput = { service: 'blog', url: 'https://openvibe.blog/post/bounded', revision: 'b1', title: 'Bound', text: 'WebRTC', ...PUB };
+    const boundInput = { service: 'blog', url: 'https://openvibe.blog/post/bounded', revision: 'b1', title: 'Bound', text: 'WebTransport', ...PUB };
     for (let i = 1; i <= 4; i++) {
         await assert.rejects(() => boundDiscovery.discover(boundInput), (e) => e.status === 503 && e.code === 'terms.discovery_unavailable');
     }
@@ -207,7 +207,7 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
     const report = await discovery.weeklyReview();
     assert.strictEqual(report.day, '2026-12-20');
     assert.strictEqual(report.pending, 7);
-    assert.deepStrictEqual(report.unknowns.map((u) => u.name).sort(), ['Cloudflare Tunnel', 'Fresh Race Protocol', 'HTTP/2', 'HTTP/3', 'WebAssembly Component Model', 'WebCodecs', 'WebRTC'].sort());
+    assert.deepStrictEqual(report.unknowns.map((u) => u.name).sort(), ['Cloudflare Tunnel', 'Fresh Race Protocol', 'HTTP/2', 'HTTP/3', 'WebAssembly Component Model', 'WebCodecs', 'WebTransport'].sort());
     const stored = await db.prepare("SELECT pending, top_json FROM term_discovery_reviews WHERE day = '2026-12-20'").get();
     assert.strictEqual(stored.pending, 7);
     const notDue = await discovery.reviewIfDue();
@@ -312,12 +312,12 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
             if (String(url) === 'http://ai.example/api/v1/runs/run_1') {
                 polls++;
                 if (polls === 1) return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ run: { id: 'run_1', status: 'running' } }) };
-                return { ok: true, status: 201, headers: { get: () => null }, json: async () => ({ run: { id: 'run_1', status: 'succeeded', output: { concepts: ['HTTP/3', 'WebRTC'] } } }) };
+                return { ok: true, status: 201, headers: { get: () => null }, json: async () => ({ run: { id: 'run_1', status: 'succeeded', output: { concepts: ['HTTP/3', 'WebTransport'] } } }) };
             }
             throw new Error('unexpected fetch ' + url);
         },
     });
-    assert.deepStrictEqual(await extract202({ site: 'blog', url: 'https://openvibe.blog/x', revision: 'rev-1', title: 'T', text: 'Body' }), ['HTTP/3', 'WebRTC']);
+    assert.deepStrictEqual(await extract202({ site: 'blog', url: 'https://openvibe.blog/x', revision: 'rev-1', title: 'T', text: 'Body' }), ['HTTP/3', 'WebTransport']);
     assert.strictEqual(fetchCalls[0].opts.method, 'POST');
     assert.match(fetchCalls[0].url, /^http:\/\/ai\.example\/api\/v1\/runs\?wait=/);
     assert.strictEqual(fetchCalls[0].opts.headers.Authorization, 'Bearer net-token');
@@ -471,7 +471,7 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
         'https://openvibe.blog/post%2fencoded',
         'https://openvibe.blog/post\\slash',
     ]) {
-        await assert.rejects(() => discovery.discover({ service: 'blog', url: badUrl, revision: 'u1', title: 'Bad', text: 'WebRTC', ...PUB }),
+        await assert.rejects(() => discovery.discover({ service: 'blog', url: badUrl, revision: 'u1', title: 'Bad', text: 'WebTransport', ...PUB }),
             (e) => e.status === 400 && e.code === 'terms.invalid_url', badUrl.slice(0, 80));
     }
 

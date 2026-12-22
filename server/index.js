@@ -33,6 +33,7 @@ const createNotificationRoutes = require('./notifications/routes');
 const createAdminRoutes = require('./admin/routes');
 const createSetupRoutes = require('./setup/routes');
 const networkAnalytics = require('./analytics/network'); // ADR-021: no IP/user id, route templates, 30-day raw retention
+const { createAnalyticsCollector, createNetworkTokenSource } = require('./analytics/collector');
 const { DiscordService } = require('./discord/discord-service');
 const createDiscordRoutes = require('./discord/routes');
 const createCoinsRoutes = require('./coins/routes');
@@ -43,6 +44,22 @@ const { signToken } = require('./auth/routes');
 const ready = (async () => {
 
 const app = express();
+// SDK request analytics collector (plan-analytics-1219 P1, turning it on): mounted before every route (including
+// /openapi.json and the mounted API routers below) so a finished request is seen wherever it is served. It is off
+// unless ANALYTICS_INGEST_URL and a 32-byte ANALYTICS_VISITOR_KEY are set; only the approved site hosts are
+// collected (see server/analytics/collector.js), and the SDK skips the ingest path itself. Network signs its own
+// svc:network token lazily (the keypair and database load below) only while the documented principal grant is active.
+let analyticsCollector = null;
+analyticsCollector = createAnalyticsCollector({
+    config,
+    getServiceToken: createNetworkTokenSource({
+        getDb: () => app.locals.db,
+        getSelfToken: (audience, capabilities) => app.locals.selfToken && app.locals.selfToken(audience, capabilities),
+    }),
+    fetchImpl: globalThis.fetch,
+    log: console,
+});
+if (analyticsCollector) app.use(analyticsCollector);
 // Every HTML page Network sends links openvibe-shared files at their content hash (server/shared-rev.js): bare links
 // were asked again every five minutes, and boost.js swaps pages only when their script sets match, so all pages are
 // stamped the same way, here, whoever rendered them.
@@ -174,11 +191,19 @@ if (analyticsP1) app.use(analyticsP1Routes.MOUNT, analyticsP1);
 // Export parts (ADR-033) carry up to 20 MB and are parsed by their own route.
 const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
+const formBody = express.urlencoded({ extended: true });
+const isConnectionsRequest = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path);
 app.use((req, res, next) => {
+    // QUERY bodies belong to the search facade, which reads plain text or JSON itself as raw UTF-8. Leaving them
+    // to the generic parsers replaces a text/plain body with {} before the facade can read it.
+    if (req.method === 'QUERY') return next();
+    // Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.
+    // Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).
+    if (isConnectionsRequest(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use(express.urlencoded({ extended: true }));
+app.use((req, res, next) => (req.method === 'QUERY' || isConnectionsRequest(req) ? next() : formBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.
@@ -318,6 +343,8 @@ app.use(corsGuard.denied);
 // spend this budget: at 120 the fifth account page within 20 s got 429s and "Couldn't load your account" (2026-10-17).
 // Sign-in, account actions, pairing and the other sensitive routes keep their own, stricter limits below.
 app.use('/api/', rateLimit({ windowMs: 60_000, max: 1200 }));
+// Anonymous, read-only AI-at-work aggregates. No producer or rollup reader is installed yet.
+require('./ai-activity').mount(app);
 // Failed sign-in attempts, 30 per 15 minutes. Asking who you are (GET /api/auth/me) or renewing a token is not a
 // sign-in attempt: every open tab whose token ran out answers 401 there, and counting those locked the owner's phone
 // out of loading their own account (2026-12-05).
@@ -491,6 +518,10 @@ const jwt = require('jsonwebtoken');
 // Sliding session guard (server/auth/session.js): renewable tokens are accepted and renewed.
 const authCtx = () => ({ db, publicKey, config });
 const requireAuth = require('./auth/session').makeRequireAuth(authCtx, authRoutes.signToken);
+// Linked accounts (plan-restream-accounts-1220 B1): a person's streaming/outside connections, encrypted at rest,
+// with per-site connections.use:<platform> grants. A valid Network service token authenticates the site half and a
+// normal person session manages the owner half inside the router.
+app.use('/api/v1/connections', rateLimit({ windowMs: 60_000, max: 120 }), require('./connections/connections').router({ requireAuth }));
 // The extension's private-issuer Dock token, accepted only on the mounts that name a scope. Every
 // other route keeps `requireAuth`, which refuses the different issuer.
 const requireDock = (scope) => require('./auth/session').makeRequireAuth(authCtx, authRoutes.signToken, { dockScope: scope });
@@ -738,6 +769,11 @@ app.use('/api/v1/me/friends', rateLimit({ windowMs: 60_000, max: 60 }), require(
 // staff.moderation.logs read the queue. The capability check lives in the staff router.
 app.use('/api/v1/me/reports', rateLimit({ windowMs: 60_000, max: 30 }), require('./identity/user-reports').userRouter(requireAuth));
 app.use('/api/v1/staff/user-reports', rateLimit({ windowMs: 60_000, max: 60 }), requireAuth, require('./identity/user-reports').staffRouter());
+// Their public transparency counts (plan 110): per finished month, small counts hidden, no case details.
+// Off unless NETWORK_REPORT_TRANSPARENCY is on; off means the route is not mounted.
+if (require('./identity/report-transparency').isEnabled()) {
+    app.use('/api/v1/transparency/reports', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/report-transparency').router());
+}
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
 {
@@ -790,6 +826,7 @@ app.use('/api/v1/handoff', rateLimit({ windowMs: 60_000, max: 60 }), require('./
 // Loopback addresses: the built-in ports, overridden by OV_<ID>_INTERNAL_URL (loopback URLs only).
 const ecosystemInternal = require('./registry/ecosystem').internalFromEnv(process.env);
 if (ecosystemInternal.ignored.length) console.warn(`[Registry] ignored (not a loopback URL): ${ecosystemInternal.ignored.join(', ')}`);
+require('./dnsaid').mountDnsAidRegistry(app, process.env.NETWORK_DNSAID_REGISTRY_JSON);
 const ecosystem = require('./registry/ecosystem').createEcosystemRegistry({ issuer: config.jwt.issuer, internalOverrides: ecosystemInternal.overrides });
 // Production drift: each running service's deployed commit against its repository's main (WS-S task 7).
 const deployDrift = require('./registry/deploy-drift').createDeployDrift({
@@ -841,6 +878,12 @@ app.get('/.well-known/mcp.md', (_req, res) => res.type('text/markdown').set('Cac
     '',
     'All of OpenVibe is also available in two tools at https://connect.openvibe.network/mcp/all: search and execute.',
 ].join('\n')));
+// /auth.md is its own document, not a page twin: registered before the agent layer, whose
+// Markdown middleware would otherwise intercept it and 404 (review round on #1556).
+require('./auth/oidc').mountAuthMd(app);
+// Search for agents (plan-agent-web item 04): Network's cross-site GET|QUERY /.well-known/search, answering
+// Markdown passages from OpenVibe.Search's fabric (network,web by default; site= narrows; public only anonymously).
+app.use(require('./search-facade').searchFacade({ config, log: console }));
 // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the public pages as Markdown twins. It
 // answers their HTML as well, with the discovery tags in the head, so it mounts before the routes for those pages.
 require('openvibe-shared/agent-layer').mount(app, {
@@ -1030,8 +1073,14 @@ let termDiscovery = null;
     feedApi.start();
     // OpenVibe Terms (plan-link-graph-1218): the registry every site's linker reads (openvibe-shared/ov-terms.js), and the
     // requests OpenVibe.Wiki answers with articles.
-    const terms = require('./terms').createTerms({ db, sites: () => require('./frame/sites').LISTED_SITES, catalog: require('./domains/catalog') });
+    const termDocs = require('./terms/seeds').createDocsSource({
+        sites: () => require('./frame/sites').LISTED_SITES,
+        enabled: process.env.NETWORK_TERMS_DOCS != null ? /^(1|true|on)$/i.test(process.env.NETWORK_TERMS_DOCS) : config.nodeEnv === 'production',
+    });
+    const terms = require('./terms').createTerms({ db, sites: () => require('./frame/sites').LISTED_SITES, catalog: require('./domains/catalog'), docs: termDocs });
     terms.refresh().catch(() => {});
+    app.locals.terms = terms;
+    app.locals.termDocs = termDocs;
     // The discovery worker (plan-link-graph-1218 piece 4): a publishing site posts a new page's text, a small
     // OpenVibe.AI workflow lists notable unknown concepts, and a concept seen twice becomes an open term request.
     termDiscovery = require('./terms/discovery').createDiscovery({
@@ -1043,6 +1092,12 @@ let termDiscovery = null;
         serviceGuard: require('./identity/principals').guard('identity.subject.resolve', { ownApp: (req) => String((req.body && req.body.service) || '') }),
     }));
     app.use('/api/v1/terms', require('./terms').router({ terms, requireAuth }));
+    // /glossary (plan-link-graph-1218 piece 7): the registry as an indexable page, from the same in-memory
+    // list the API serves (terms.get()), grouped by kind with DefinedTermSet JSON-LD.
+    app.get('/glossary', (_req, res) => {
+        res.set('Content-Type', 'text/html; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }));
+        res.send(require('./terms/glossary').render({ terms: terms.get().terms, releaseId: release.release }));
+    });
     const homeScreen = require('./home-screen').createHomeScreen({ db });
     app.use('/api/v1/me/home-screen', require('./home-screen').router({ homeScreen, requireAuth }));
     // People's own controls (design 2026-11-11, piece 4): the active arrangement per surface and device,
@@ -1069,11 +1124,12 @@ app.use('/api/v1/me/keys', locker.meRouter(requireAuth, { notifications: notific
 
 // The consent registry (L24, 2026-10-31; contracts 0.256.0): every use of a person's content or likeness for AI or
 // data is off until that person turns it on. The person's choices sit behind the session (like the Dock's) and are
-// never cached; services ask the check with a service token holding network.consent.read.
+// never cached; services ask the purpose check with a service token holding network.consent.read, while the
+// current AI activity/lender choices check requires its own dedicated network.ai_activity.read grant.
 const consent = require('./consent').createConsent({ db });
 app.locals.consent = consent;   // /oauth/confirm records an app's sign-in answer through it (C4)
 app.use('/api/v1/me/consent', require('./consent').router({ consent, requireAuth }));
-app.use('/internal/consent', require('./identity/principals').guard('network.consent.read'), require('./consent').internalRouter({ consent }));
+app.use('/internal/consent', require('./consent').internalRouter({ consent }));
 
 // Label preferences (L1, 2026-10-31; contracts 0.257.0 network.label-prefs@1): show, blur or hide for each of
 // the six labels, stored in the person's site prefs so one choice covers every OpenVibe site. Session only.
@@ -1485,6 +1541,13 @@ if (socketActivated) console.log('[Server] socket-activated: listening on the so
 const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, config.host]), () => {
     // The home page renders the Tools catalog it already holds: fetch it now, not on the first visit.
     require('./domains/catalog').refresh().catch(() => {});
+    // Docs pages for the terms registry: read each open site's /llms.txt docs list at boot and hourly (plan-link-graph-1218).
+    if (app.locals.termDocs && app.locals.termDocs.enabled) {
+        const refreshTermDocs = () => app.locals.termDocs.refresh().then(() => app.locals.terms.refresh())
+            .catch((err) => console.warn('[Terms] docs refresh failed:', (err && err.message) || err));
+        refreshTermDocs();
+        timers.push(setInterval(refreshTermDocs, require('./terms/seeds').DOCS_REFRESH_MS));
+    }
     console.log(`\n╔═══════════════════════════════════════╗`);
     console.log(`║   OpenVibe.Network — Identity Service ║`);
     console.log(`╠═══════════════════════════════════════╣`);
@@ -1586,6 +1649,7 @@ gracefulStop({
         () => require('./identity/profile-events').stop(),
         () => require('./identity/grants-admin').stop(),
         () => require('./developer/confirmations').stop(),
+        () => (analyticsCollector ? analyticsCollector.stop() : undefined),
         () => svc.telemetry.stop(),
     ],
     close: [

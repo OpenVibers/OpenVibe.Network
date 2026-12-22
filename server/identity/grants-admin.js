@@ -22,6 +22,7 @@ const cache = require('openvibe-shared/cache-policy');
  */
 const express = require('express');
 const { ids, validate, capabilities } = require('openvibe-contracts');
+require('./connections-capability');
 const eventRelay = require('../developer/event-relay');
 const { isOwner } = require('../auth/owner-guard');
 
