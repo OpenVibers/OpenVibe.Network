@@ -7,7 +7,7 @@
    resources come from agents, so nothing here is parsed as HTML.
    Classic script, global scope; relies on my/core.js (apiFetch, toast).
    ═══════════════════════════════════════════════════════════════ */
-let approvalsState = { loading: false, items: [], agents: {} };
+let approvalsState = { loading: false, items: [], agents: {}, review: '' };
 
 function approvalsEl(tag, attrs, ...kids) {
     const n = document.createElement(tag);
@@ -17,6 +17,14 @@ function approvalsEl(tag, attrs, ...kids) {
     }
     for (const kid of kids) if (kid != null) n.append(kid);
     return n;
+}
+
+// Agent text shown for a decision is shown whole, and what a person cannot see is written out: a control character, a
+// direction override or a zero-width character becomes ⟨U+202E⟩, so the text read is the text that runs. Line breaks
+// and tabs stay as they are.
+const APPROVALS_HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g;
+function approvalsVisible(s) {
+    return String(s).replace(APPROVALS_HIDDEN, (ch) => `⟨U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`);
 }
 
 // "in 4 min", "in 1 h 5 min", "expired": the request lapses by itself (expires_at), so the owner sees how long is left.
@@ -48,18 +56,47 @@ function renderApprovals(error) {
     if (!list) return;
     list.replaceChildren();
     if (error) {
+        // A review waiting on this load is not left behind to mark a row later; Try again picks it up again.
+        const review = approvalsState.review;
+        approvalsState.review = '';
         list.append(approvalsEl('div', { class: 'approvals-empty', role: 'alert' },
             approvalsEl('p', { text: `Could not load your approvals: ${error}` }),
-            approvalsEl('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => loadApprovals() })));
+            approvalsEl('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => { if (review) approvalsState.review = review; loadApprovals(); } })));
         return;
     }
     const items = approvalsState.items.filter((c) => c.state === 'pending');
     setApprovalsBadge(items.length);
     if (!items.length) {
         list.append(approvalsEl('p', { class: 'approvals-empty', text: 'Nothing is waiting for you. When an agent asks to do something sensitive on your behalf, it shows up here.' }));
+        // The reviewed request was the last one and is gone: it is no longer waiting, said now, not on a later load.
+        if (approvalsState.review) markReviewedApproval(list);
         return;
     }
     for (const c of items) list.append(approvalRow(c));
+    if (approvalsState.review) markReviewedApproval(list);
+}
+
+// Review from Needs you on the Today page (plan 378): open Approvals on that one request. Once the list is drawn the
+// request is marked and brought into view; Approve once and Deny stay on its own row, so nothing is decided by the tap.
+function reviewApproval(id) {
+    approvalsState.review = String(id || '');
+    if (typeof showSection === 'function') showSection('approvals');
+    else loadApprovals();
+    document.getElementById('sec-approvals')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+}
+
+// A request decided elsewhere or lapsed meanwhile is not in the pending list: say so, never mark another one.
+function markReviewedApproval(list) {
+    const id = approvalsState.review;
+    approvalsState.review = '';
+    const row = [...list.querySelectorAll('.approval')].find((r) => r.getAttribute('data-id') === id);
+    for (const r of list.querySelectorAll('.approval.is-review')) { r.classList.remove('is-review'); r.removeAttribute?.('aria-current'); }
+    if (!row) { if (typeof toast === 'function') toast('That request is no longer waiting', 'info'); return; }
+    row.classList.add('is-review');
+    row.setAttribute('aria-current', 'true');
+    row.setAttribute('tabindex', '-1');
+    row.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    row.focus?.({ preventScroll: true });
 }
 
 function approvalRow(c) {
@@ -81,8 +118,16 @@ function approvalRow(c) {
         approvalsEl('i', { class: 'fa-solid fa-check', 'aria-hidden': 'true' }), ' Approve once');
     const deny = approvalsEl('button', { class: 'btn', type: 'button', onclick: () => decideApproval(c.id, 'deny', row) },
         approvalsEl('i', { class: 'fa-solid fa-xmark', 'aria-hidden': 'true' }), ' Deny');
-    row.append(approvalsEl('p', { class: 'approval-summary', text: c.summary || c.capability }), meta, resources,
-        approvalsEl('div', { class: 'btn-row' }, approve, deny));
+    // The exact pending action, as the agent sent it: the summary, the command and its reason, whole (Network caps a
+    // request's details at 8 KB), with hidden characters written out. Approve once approves all of it, so none is cut.
+    const details = c.details && typeof c.details === 'object' ? c.details : {};
+    const command = typeof details.command === 'string' && details.command
+        ? approvalsEl('code', { class: 'approval-command', 'aria-label': 'Command', text: approvalsVisible(details.command) }) : null;
+    const reason = typeof details.reason === 'string' && details.reason
+        ? approvalsEl('p', { class: 'approval-reason', text: approvalsVisible(details.reason) }) : null;
+    // A part that is not there stays out: Element.append(null) would write the word "null".
+    row.append(...[approvalsEl('p', { class: 'approval-summary', text: approvalsVisible(c.summary || c.capability) }), command, reason, meta, resources,
+        approvalsEl('div', { class: 'btn-row' }, approve, deny)].filter(Boolean));
     return row;
 }
 
@@ -106,6 +151,7 @@ async function loadApprovals() {
     // An anonymous session has no confirmations to read (the API needs a full account): say so, call nothing.
     if (typeof isAnonSession === 'function' && isAnonSession()) {
         document.getElementById('approvals-list')?.replaceChildren(approvalsEl('p', { class: 'approvals-empty', text: 'Approvals are only available once you sign in with a full OpenVibe account.' }));
+        approvalsState.review = '';
         return;
     }
     approvalsState.loading = true;

@@ -68,8 +68,14 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     toolsTag = '"v3"';
     t += 5 * 60 * 1000;
     await feeds.run();
+    const once = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' AND source_type = 'tool' ORDER BY source_id").all()).map((x) => x.source_id);
+    assert.deepStrictEqual(once, ['tool_new', 'tool_old', 'tool_pdf'], 'one read that misses tool_pdf does not remove it (SRC-01)');
+    asked.length = 0;
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    assert.ok(asked.some((a) => a.origin === 'https://openvibe.tools' && a.inm === null), 'the second read asks for the whole list, not a 304');
     const left2 = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' AND source_type = 'tool' ORDER BY source_id").all()).map((x) => x.source_id);
-    assert.deepStrictEqual(left2, ['tool_new', 'tool_old'], 'tool_pdf (10:00) is inside the list\'s time now and not in it: it leaves');
+    assert.deepStrictEqual(left2, ['tool_new', 'tool_old'], 'tool_pdf (10:00) is inside the list\'s time now and missed twice: it leaves');
     void r3;
     // Explicit withdrawals from a site: remove both types regardless of the page's time window, ignore bad entries,
     // preserve still-listed rows, and handle the last item / empty feed (including a fresh ETag after withdrawal).
