@@ -11,6 +11,7 @@ const ACCESS = read('access.js');
 class Node {
     constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attrs = {}; this.className = ''; this.hidden = false; this.listeners = {}; this._text = ''; this.disabled = false; this.checked = false; this.value = ''; this.parent = null; }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'value') this.value = String(v); }
+    removeAttribute(k) { delete this.attrs[k]; }
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
     append(...kids) { for (const k of kids) { const n = typeof k === 'string' ? Object.assign(new Node('#text'), { _text: k }) : k; n.parent = this; this.children.push(n); } }
     replaceChildren(...kids) { this.children = []; this.append(...kids); }

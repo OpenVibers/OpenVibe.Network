@@ -262,12 +262,12 @@ function mcAccessSwitches(m, side) {
     const boxes = rows.map((row) => row.querySelector('input'));
     for (const box of boxes) box.disabled = true;
     field.append(...rows);
-    // Both sides of the card ask for the same four answers: one read.
-    m.accessRead = m.accessRead || apiFetch(`/api/v1/me/nodes/${encodeURIComponent(m.principal_id)}/access-settings`);
-    m.accessRead.then((out) => {
-        m.access = { ...((out && out.settings) || {}), ...m.access };
+    // Both sides of the card ask for the same four answers: one read per drawing of the card. A switch saved after the
+    // read started keeps what its save said (machines.js mcTake), however late the answer comes.
+    const s = mcSaver(m);
+    s.draw.access = s.draw.access || mcReadAccess(s);
+    s.draw.access.then(() => {
         for (const box of boxes) box.disabled = false;
-        mcPaint(mcSaver(m));
     }).catch((e) => { field.append(mcEl('p', 'muted', [e && e.status === 401 ? 'Sign in again to change these switches.' : 'These switches could not be read just now.'])); });
     return field;
 }

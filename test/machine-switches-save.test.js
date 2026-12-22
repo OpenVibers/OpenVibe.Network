@@ -1,49 +1,107 @@
 'use strict';
 // The switches on a machine's card save, however many are tapped at once (12-22, the owner about openvibe.link/machines:
 // "changing settings on these is buggy and doesnt work properly sometimes or if i do a bunch at once idk seems to fail to
-// save"). A hub that answers slowly and keeps what it is told, the real my/machines.js and my/access.js on a tiny DOM.
+// save"), and the review of #1609: two pages at once, a page closed mid-save, a refused tap among newer ones, a late
+// read, and a switch that is only partly on or not sure. The real my/machines.js and my/access.js on a tiny DOM, against
+// a hub that keeps what it is told, with the real fence of server/registry/switch-intents.js. Nothing waits on a clock:
+// the test holds the hub's requests and lets each arrive in the order it chooses.
 const assert = require('assert');
 const { page } = require('./helpers/machines-page');
+const { createSwitchIntents } = require('../server/registry/switch-intents');
 
 const ROLES = [{ id: 'codes.worker' }, { id: 'desks.host' }, { id: 'ai.host' }, { id: 'bot.robot' }];
 const FIELD = { 'agent-computer': 'agent_computer', 'watch-probe': 'watch_probe', 'ai-models': 'ai_models', 'shared-desks': 'shared_desks', 'shared-desktops': 'shared_desktops', 'shared-jobs': 'shared_jobs' };
-const wait = (ms) => new Promise((go) => { setTimeout(go, ms); });
-const until = async (what, ok) => { for (let i = 0; i < 400; i++) { if (ok()) return; await wait(10); } assert.fail(`never: ${what}`); };
+const ACCESS = ['others_may_ask', 'anyone_may_ask', 'auto_agent_send', 'agents_talk'];
+const flush = async () => { for (let i = 0; i < 30; i++) await new Promise((go) => setImmediate(go)); };
+const busy = (status, message = 'busy') => Object.assign(new Error(message), { status });
 
-/** Bot as the hub sees it: each answer takes a moment, and says what is saved then. `fault(method, path, body)` may refuse. */
-function hub({ roles = [], on = [], ms = 15, fault = () => null } = {}) {
-    const saved = { roles, access: { others_may_ask: false, anyone_may_ask: false, auto_agent_send: false, agents_talk: false }, controls: {
+/**
+ * The hub (Network in front of Bot) as one machine's state. `refuse(method, url, body)` may answer an Error instead of
+ * changing anything; `lose(method, url, body)` changes it and then loses the answer (503). `h.hold(method, url, body)`
+ * keeps a request back: 'arrive' = it reaches the hub only when delivered; 'answer' = the hub serves it now and the
+ * answer comes back only when delivered.
+ */
+function hub({ roles = [], on = [], refuse = () => null, lose = () => false } = {}) {
+    const fence = createSwitchIntents();
+    const saved = { roles: [...roles], access: Object.fromEntries(ACCESS.map((k) => [k, false])), controls: {
         computer: true, probe: true, level: 'trusted', screen: { available: false }, desk: { available: true, sandboxed: true, max: 7, kinds: ['browser', 'desktop'] },
         ai: { available: true, models: 7 }, worker: { classes: ['code'], serve_others: true }, ...Object.fromEntries(Object.values(FIELD).map((f) => [f, on.includes(f)])) } };
     const machine = () => JSON.parse(JSON.stringify({ id: 'dev_1', principal_id: 'lnk_1', kind: 'onboard', online: true, name: 'ov-node-01', running: [], roles: saved.roles, controls: saved.controls }));
-    let open = 0;
-    const state = { saved, most: 0 };
-    state.answers = async (method, url, body) => {
+    const intent = (body) => (body && body.intent) || null;
+    async function serve(method, url, body) {
         if (url === '/api/v1/machines/roles') return { roles: ROLES };
-        if (method !== 'GET') { open += 1; state.most = Math.max(state.most, open); }
-        await wait(ms);
-        try {
-            const no = fault(method, url, body);
-            if (no) return no;
-            const route = (/^\/api\/v1\/machines\/dev_1\/(.+)$/.exec(url) || [])[1];
-            if (method === 'PUT' && route === 'roles') saved.roles = [...body.roles];
-            else if (method === 'POST' && FIELD[route]) saved.controls[FIELD[route]] = body.on;
-            else if (/access-settings$/.test(url)) { Object.assign(saved.access, body || {}); return { settings: { ...saved.access } }; }
-            else if (method === 'GET' && url === '/api/v1/machines') return { machines: [machine()] };
-            else if (method !== 'GET' || route !== undefined) throw new Error(`unexpected ${method} ${url}`);
-            return { machine: machine() };
-        } finally { if (method !== 'GET') open -= 1; }
+        if (method === 'GET' && url === '/api/v1/machines') return { machines: [machine()] };
+        const no = refuse(method, url, body);
+        if (no) return no;
+        let out;
+        const route = (/^\/api\/v1\/machines\/dev_1\/(.+)$/.exec(url) || [])[1];
+        const role = (/^roles\/(.+)$/.exec(route || '') || [])[1];
+        if (method === 'GET' && route === undefined && /\/dev_1$/.test(url)) out = { machine: machine() };
+        else if (method === 'PUT' && route === 'roles') out = await fence.serial('roles', async () => { saved.roles = [...body.roles]; return { machine: machine() }; });
+        else if (method === 'POST' && role) {
+            out = await fence.serial('roles', async () => {
+                if (fence.stale('roles', `role:${role}`, intent(body))) return { machine: machine(), stale: true };
+                saved.roles = [...saved.roles.filter((r) => r !== role), ...(body.on ? [role] : [])];
+                return { machine: machine() };
+            });
+        } else if (method === 'POST' && FIELD[route]) {
+            out = await fence.serial(route, async () => {
+                if (fence.stale(route, route, intent(body))) return { machine: machine(), stale: true };
+                saved.controls[FIELD[route]] = body.on;
+                return { machine: machine() };
+            });
+        } else if (/access-settings$/.test(url)) {
+            if (method === 'PUT') {
+                await fence.serial('access', async () => {
+                    for (const k of ACCESS) if (typeof body[k] === 'boolean' && !fence.stale('access', k, intent(body))) saved.access[k] = body[k];
+                });
+            }
+            out = { settings: { ...saved.access } };
+        } else return new Error(`unexpected ${method} ${url}`);
+        return lose(method, url, body) ? busy(503, 'the hub did not answer') : out;
+    }
+    const h = { saved, pending: [], hold: () => false };
+    h.answers = (method, url, body) => {
+        const mode = h.hold(method, url, body);
+        if (!mode) return serve(method, url, body).catch((e) => e);
+        if (mode === 'answer') {
+            const out = serve(method, url, body).catch((e) => e);
+            return new Promise((go) => h.pending.push({ method, url, body, go: () => out.then(go) }));
+        }
+        return new Promise((go) => h.pending.push({ method, url, body, go: () => serve(method, url, body).catch((e) => e).then(go) }));
     };
-    return state;
+    /** Let held requests arrive, oldest first, or newest first (`newest`), until none is held. */
+    h.deliver = async ({ newest = false } = {}) => {
+        while (h.pending.length) {
+            const [r] = h.pending.splice(newest ? h.pending.length - 1 : 0, 1);
+            await r.go();
+            await flush();
+        }
+    };
+    return h;
 }
-async function card(h, more = {}) {
-    const p = page({ answers: h.answers, access: true, realTimers: true, ...more });
+
+/** A page with the card on it. `close()` is the page going away: whatever it sends after never leaves the browser. */
+async function card(h) {
+    let closed = false;
+    const p = page({ answers: (m, url, body) => (closed ? new Promise(() => {}) : h.answers(m, url, body)), access: true });
     await p.sandbox.loadMachines();
+    await flush();
     const el = p.ids['mc-list'].children[0];
     const box = (end) => el.querySelectorAll('input').find((n) => (n.getAttribute('id') || '') === `mc-dev_1-${end}`);
-    await until('the access switches are read', () => !box('agents_talk') || box('agents_talk').disabled === false);
-    return { p, el, box, tap: (end) => { const b = box(end); assert.ok(b, `a switch ${end}`); if (b.disabled) return; b.checked = !b.checked; b.fire('change'); },
-        row: (end) => box(end).parent, still: () => until('every save is done', () => !el.all((n) => ['saving', 'again'].includes(n.getAttribute('data-save'))).length) };
+    assert.strictEqual(box('agents_talk').disabled, false, 'the access switches are read');
+    const c = {
+        p, el, box, h,
+        get el2() { return p.ids['mc-list'].children[0]; },
+        tap: (end) => { const b = box(end); assert.ok(b, `a switch ${end}`); assert.ok(!b.disabled, `${end} is not locked`); b.checked = !b.checked; b.fire('change'); },
+        row: (end) => box(end).parent,
+        state: (end) => box(end).parent.getAttribute('data-save'),
+        leave: () => { p.leave('pagehide'); closed = true; },
+        back: async () => { p.sandbox.Date = class extends Date { static now() { return super.now() + 60000; } }; p.leave('visibilitychange'); await flush(); },
+        /** Let every timer the page set run (a retry's pause), until no switch says it is trying again. */
+        retries: async () => { for (let i = 0; i < 12 && el.all((n) => n.getAttribute('data-save') === 'again').length; i++) { await p.tick(); await flush(); } },
+    };
+    return c;
 }
 const ALL = ['codes', 'desks', 'agent', 'ai', 'watch', 'robot', 'lend', 'lend-desktops', 'jobs', 'auto_agent_send', 'agents_talk', 'others_may_ask', 'anyone_may_ask'];
 
@@ -52,16 +110,17 @@ const ALL = ['codes', 'desks', 'agent', 'ai', 'watch', 'robot', 'lend', 'lend-de
     {
         const h = hub();
         const c = await card(h);
+        h.hold = () => 'arrive';
         for (const end of ALL) c.tap(end);
         for (const end of ALL) assert.strictEqual(c.box(end).checked, true, `${end} moved at once`);
         assert.ok(ALL.every((end) => c.box(end).disabled !== true), 'no switch is locked while another saves');
-        assert.strictEqual(c.row('ai').getAttribute('data-save'), 'saving', 'and says it is saving');
-        await c.still();
+        assert.strictEqual(c.state('ai'), 'saving', 'and says it is saving');
+        await h.deliver();
         assert.deepStrictEqual([...h.saved.roles].sort(), ['ai.host', 'bot.robot', 'codes.worker', 'desks.host'], 'all four roles');
         for (const f of Object.values(FIELD)) assert.strictEqual(h.saved.controls[f], true, `${f} is saved`);
         assert.ok(Object.values(h.saved.access).every(Boolean), 'the four access switches');
         for (const end of ALL) assert.strictEqual(c.box(end).checked, true, `${end} still on`);
-        assert.strictEqual(c.row('ai').getAttribute('data-save'), 'saved', 'each switch says it saved');
+        assert.strictEqual(c.state('ai'), 'saved', 'each switch says it saved');
         assert.match(c.el.textContent, /Runs my coding tasks.*My AI models.*My agents may use it.*Lends desktops/, 'the words at the top follow');
         assert.match(c.el.textContent, /For you8.*For others5/, 'and the numbers on the tabs count the switches that are on');
     }
@@ -70,10 +129,12 @@ const ALL = ['codes', 'desks', 'agent', 'ai', 'watch', 'robot', 'lend', 'lend-de
     {
         const h = hub({ roles: ['codes.worker'], on: ['agent_computer'] });
         const c = await card(h);
-        c.tap('ai'); c.tap('agent'); await wait(5);
-        c.tap('ai'); c.tap('desks'); c.tap('agent'); await wait(20);
+        h.hold = () => 'arrive';
+        c.tap('ai'); c.tap('agent'); await flush();
+        c.tap('ai'); c.tap('desks'); c.tap('agent');
+        await h.deliver();
         c.tap('ai'); c.tap('codes');
-        await c.still();
+        await h.deliver();
         assert.deepStrictEqual([...h.saved.roles].sort(), ['ai.host', 'desks.host']);
         assert.strictEqual(h.saved.controls.ai_models, true);
         assert.strictEqual(h.saved.controls.agent_computer, true);
@@ -86,63 +147,195 @@ const ALL = ['codes', 'desks', 'agent', 'ai', 'watch', 'robot', 'lend', 'lend-de
         const c = await card(h);
         h.saved.roles = ['codes.worker', 'ai.host'];
         c.tap('desks');
-        await c.still();
+        await flush();
         assert.deepStrictEqual([...h.saved.roles].sort(), ['ai.host', 'codes.worker', 'desks.host']);
+    }
+
+    // ── Review 1: two pages save Codes and Desks from the same picture of the machine; both count, both say Saved ──
+    {
+        const h = hub();
+        const one = await card(h), two = await card(h);
+        h.hold = () => 'arrive';
+        one.tap('codes'); two.tap('desks');
+        await flush();
+        await h.deliver();
+        assert.deepStrictEqual([...h.saved.roles].sort(), ['codes.worker', 'desks.host'], 'neither role is lost');
+        assert.strictEqual(one.state('codes'), 'saved');
+        assert.strictEqual(two.state('desks'), 'saved');
+    }
+
+    // ── Review 1: the page closes while Codes is on its way and Desks was just tapped; the older save arrives last ──
+    {
+        const h = hub();
+        const c = await card(h);
+        h.hold = (m) => (m === 'GET' ? false : 'arrive');
+        c.tap('codes'); await flush();
+        c.tap('desks'); await flush();
+        c.leave();
+        await h.deliver({ newest: true });
+        assert.deepStrictEqual([...h.saved.roles].sort(), ['codes.worker', 'desks.host'], 'both roles, whatever order they arrive in');
+    }
+
+    // ── Review 1: Watch On, then Off, then the page closes; the On still on its way arrives after the Off ──
+    {
+        const h = hub();
+        const c = await card(h);
+        h.hold = (m) => (m === 'GET' ? false : 'arrive');
+        c.tap('watch'); await flush();
+        c.tap('watch'); await flush();
+        assert.strictEqual(c.box('watch').checked, false);
+        c.leave();
+        await h.deliver({ newest: true });
+        assert.strictEqual(h.saved.controls.watch_probe, false, 'the newest tap (Off) is what is saved');
+    }
+
+    // ── Review 2: a role that is refused moves only itself back; a role saved beside it stays on ──
+    {
+        const no = (m, url, body) => ((/\/roles\/desks\.host$/.test(url) && body.on) || (m === 'PUT' && /\/roles$/.test(url) && body.roles.includes('desks.host'))
+            ? busy(409, 'this computer has no desks') : null);
+        const h = hub({ refuse: no });
+        const c = await card(h);
+        h.hold = (m) => (m === 'GET' ? false : 'arrive');
+        c.tap('robot'); await flush();
+        c.tap('codes'); c.tap('desks'); await flush();
+        await h.deliver();
+        assert.deepStrictEqual([...h.saved.roles].sort(), ['bot.robot', 'codes.worker']);
+        assert.deepStrictEqual(['robot', 'codes', 'desks'].map((end) => c.box(end).checked), [true, true, false], 'Codes stays on, Desks goes back');
+        assert.strictEqual(c.state('codes'), 'saved');
+        assert.strictEqual(c.state('desks'), 'failed');
+        assert.match(c.row('desks').textContent, /Not saved: this computer has no desks/);
+        assert.doesNotMatch(c.row('codes').textContent, /Not saved/);
+    }
+
+    // ── Review 2: Watch On (refused), Off, On: the refusal answers the first tap only, and the last On is saved ──
+    {
+        let first = true;
+        const h = hub({ refuse: (m, url) => (/watch-probe$/.test(url) && first ? (first = false, busy(409, 'not now')) : null) });
+        const c = await card(h);
+        h.hold = (m) => (m === 'GET' ? false : 'arrive');
+        c.tap('watch'); await flush();
+        c.tap('watch'); c.tap('watch'); await flush();
+        await h.deliver();
+        assert.strictEqual(h.saved.controls.watch_probe, true, 'the latest On is saved');
+        assert.strictEqual(c.box('watch').checked, true);
+        assert.strictEqual(c.state('watch'), 'saved');
+        assert.doesNotMatch(c.row('watch').textContent, /Not saved/);
     }
 
     // ── A refusal moves only its own switch back, and the switch says why; the next tap clears it ──
     {
         let refuse = true;
-        const h = hub({ fault: (m, url) => (refuse && /shared-desks$/.test(url) ? Object.assign(new Error('this computer cannot lend them'), { status: 409 }) : null) });
+        const h = hub({ refuse: (m, url) => (refuse && /shared-desks$/.test(url) ? busy(409, 'this computer cannot lend them') : null) });
         const c = await card(h);
         c.tap('lend'); c.tap('jobs'); c.tap('agent');
-        await c.still();
+        await flush();
         assert.deepStrictEqual(['lend', 'jobs', 'agent'].map((end) => c.box(end).checked), [false, true, true]);
-        assert.strictEqual(c.row('lend').getAttribute('data-save'), 'failed');
+        assert.strictEqual(c.state('lend'), 'failed');
         assert.match(c.row('lend').textContent, /Not saved: this computer cannot lend them/);
         assert.doesNotMatch(c.row('jobs').textContent, /Not saved/);
         refuse = false;
         c.tap('lend');
-        await c.still();
+        await flush();
         assert.strictEqual(h.saved.controls.shared_desks, true);
         assert.doesNotMatch(c.row('lend').textContent, /cannot lend them/);
     }
 
     // ── A passing failure (too many at once, a server restarting, the connection) is tried again, not given up ──
     {
-        const left = { roles: 1, 'ai-models': 2, 'agent-computer': 1 };
-        const errors = { roles: { status: 503 }, 'ai-models': { status: 429 }, 'agent-computer': { network: true } };
-        const h = hub({ ms: 2, fault: (m, url) => { const r = url.split('/').pop(); return m !== 'GET' && left[r] > 0 && left[r]-- ? Object.assign(new Error('busy'), errors[r]) : null; } });
+        const left = { 'ai.host': 1, 'ai-models': 2, 'agent-computer': 1 };
+        const errors = { 'ai.host': { status: 503 }, 'ai-models': { status: 429 }, 'agent-computer': { network: true } };
+        const h = hub({ refuse: (m, url) => { const r = url.split('/').pop(); return m !== 'GET' && left[r] > 0 && left[r]-- ? Object.assign(new Error('busy'), errors[r]) : null; } });
         const c = await card(h);
         c.tap('ai'); c.tap('agent');
-        await until('it says it is trying again', () => c.row('ai').getAttribute('data-save') === 'again');
+        await flush();
+        assert.strictEqual(c.state('ai'), 'again', 'it says it is trying again');
         assert.strictEqual(c.box('ai').checked, true, 'the switch stays where you put it meanwhile');
-        await c.still();
+        await c.retries();
         assert.deepStrictEqual(h.saved.roles, ['ai.host']);
         assert.strictEqual(h.saved.controls.ai_models && h.saved.controls.agent_computer, true);
-        assert.strictEqual(c.row('ai').getAttribute('data-save'), 'saved');
+        assert.strictEqual(c.state('ai'), 'saved');
     }
 
-    // ── The page closed right after the taps: what still waited its turn goes then ──
-    {
-        const h = hub();
-        const c = await card(h);
-        c.tap('codes'); c.tap('desks'); c.tap('ai');
-        c.p.leave('pagehide');
-        const put = c.p.calls.filter((x) => x[0] === 'PUT').pop();
-        assert.deepStrictEqual([...put[2].roles].sort(), ['ai.host', 'codes.worker', 'desks.host']);
-    }
-
-    // ── Back on the page: a switch changed elsewhere shows as it is now, and the tab you were on stays ──
+    // ── Review 3: back on the page, every switch follows what changed elsewhere, the access switches too ──
     {
         const h = hub({ roles: ['codes.worker'] });
         const c = await card(h);
-        h.saved.roles = []; h.saved.controls.agent_computer = true;
-        c.p.sandbox.Date = class extends Date { static now() { return super.now() + 60000; } };
-        c.p.leave('visibilitychange');
-        await until('the card follows', () => c.box('codes').checked === false);
+        h.saved.roles = []; h.saved.controls.agent_computer = true; h.saved.access.others_may_ask = true;
+        await c.back();
+        assert.strictEqual(c.box('codes').checked, false);
         assert.strictEqual(c.box('agent').checked, true);
+        assert.strictEqual(c.box('others_may_ask').checked, true, 'an access switch turned on elsewhere shows on');
         assert.strictEqual(c.p.ids['mc-list'].children[0], c.el, 'the same card, not drawn again');
     }
-    console.log('machine switches save: a dozen at once, taps while saving, another device, a refusal, a retry, a closed page');
+
+    // ── Review 3: a read that started before a save and answers after it never paints the switch back ──
+    {
+        const h = hub();
+        const c = await card(h);
+        // The card is drawn again (after a rename, say): the list is read now and its answer comes late.
+        h.hold = (m, url) => (m === 'GET' && url === '/api/v1/machines' ? 'answer' : false);
+        const again = c.p.sandbox.loadMachines();
+        await flush();
+        c.tap('codes'); c.tap('watch');
+        await flush();
+        assert.deepStrictEqual(h.saved.roles, ['codes.worker']);
+        // On return the access switches are read; their answer comes late too, after a tap saved one of them.
+        h.hold = (m, url) => (m === 'GET' ? 'answer' : false);
+        await c.back();
+        c.tap('agents_talk');
+        await flush();
+        assert.strictEqual(h.saved.access.agents_talk, true);
+        await h.deliver();
+        await again; await flush();
+        const now = c.p.ids['mc-list'].children[0];
+        const box = (end) => now.querySelectorAll('input').find((n) => (n.getAttribute('id') || '') === `mc-dev_1-${end}`);
+        assert.strictEqual(box('codes').checked, true, 'the late list does not turn Codes off');
+        assert.strictEqual(box('watch').checked, true);
+        assert.strictEqual(box('agents_talk').checked, true, 'the late access read does not turn it off');
+        assert.match(now.textContent, /Runs my coding tasks/);
+    }
+
+    // ── Review 4: "AI models" saved only partly (the role refused, the yes saved) shows partly on, and Off works ──
+    {
+        const h = hub({ refuse: (m, url, body) => ((/\/roles\/ai\.host$/.test(url) && body.on) || (m === 'PUT' && /\/roles$/.test(url) && body.roles.includes('ai.host'))
+            ? busy(409, 'no model app here') : null) });
+        const c = await card(h);
+        c.tap('ai');
+        await flush();
+        assert.deepStrictEqual([h.saved.roles.includes('ai.host'), h.saved.controls.ai_models], [false, true], 'the yes is saved, the role is not');
+        assert.strictEqual(c.box('ai').checked, true, 'the switch shows the yes that is on');
+        assert.strictEqual(c.box('ai').indeterminate, true, 'and that it is only partly on');
+        assert.notStrictEqual(c.row('ai').getAttribute('data-mixed'), null);
+        assert.match(c.row('ai').textContent, /Only partly on: your yes for OpenVibe AI to use its models on, the AI role on this computer off\. Tap to turn it all off\./);
+        assert.match(c.el.textContent, /My AI models: partly on/, 'the words at the top say so too');
+        c.tap('ai');
+        await flush();
+        assert.strictEqual(h.saved.controls.ai_models, false, 'one tap turns the yes off');
+        assert.deepStrictEqual([c.box('ai').checked, c.box('ai').indeterminate], [false, false]);
+        assert.doesNotMatch(c.row('ai').textContent, /partly on/);
+    }
+
+    // ── Review 4: a yes given up on after its retries may have arrived: the switch says it is not sure, and Off works ──
+    {
+        const h = hub({ lose: (m, url, body) => /ai-models$/.test(url) && body.on });
+        const c = await card(h);
+        c.tap('ai');
+        await flush();
+        await c.retries();
+        assert.strictEqual(h.saved.controls.ai_models, true, 'the hub did save it, only its answer was lost');
+        assert.strictEqual(c.state('ai'), 'unsure');
+        assert.deepStrictEqual([c.box('ai').checked, c.box('ai').indeterminate], [true, true], 'not shown off while it may be on');
+        assert.match(c.row('ai').textContent, /Not sure it saved.*it may be on\. Tap to turn it off\./);
+        c.tap('ai');
+        await flush();
+        assert.deepStrictEqual([h.saved.roles.includes('ai.host'), h.saved.controls.ai_models], [false, false], 'Off reaches both parts');
+        assert.deepStrictEqual([c.box('ai').checked, c.box('ai').indeterminate, c.state('ai')], [false, false, 'saved']);
+        // Not sure again, then a read after it says what is true.
+        c.tap('ai'); await flush(); await c.retries();
+        assert.strictEqual(c.state('ai'), 'unsure');
+        await c.back();
+        assert.deepStrictEqual([c.box('ai').checked, c.box('ai').indeterminate], [true, false], 'the read says it is on');
+        assert.doesNotMatch(c.row('ai').textContent, /Not sure/);
+    }
+    console.log('machine switches save: a dozen at once, two pages, a closed page, refusals among newer taps, late reads, partly on and not sure');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -12,9 +12,12 @@
  *   POST   /api/v1/machines/pairings    network.machines.manage → 201 { pairing }
  *   PATCH  /api/v1/machines/:id         network.machines.manage → { machine }                (a new name)
  *   PUT    /api/v1/machines/:id/roles   network.machines.manage → { machine }                (the whole set)
+ *   POST   /api/v1/machines/:id/roles/:role                     → { machine, stale? }  (one role on or off, own session)
  *   POST   /api/v1/machines/:id/revoke  network.machines.manage → { machine }
  *   POST   /api/v1/machines/:id/agent-computer, /watch-probe, /ai-models, /shared-desks, /shared-desktops, /shared-jobs
- *                                                                          → { machine } (own session)
+ *                                                                          → { machine, stale? } (own session)
+ *          The switches take { on, intent?: { view, seq } }: one switch at a time, the newest tap of a page wins
+ *          (registry/switch-intents.js); `stale` says a newer tap of that page already came, so this one changed nothing.
  *   POST   /api/v1/machines/:id/screen  network.machines.manage → 201 { machine_id, … } (the live screen)
  *   GET    /api/v1/machines/:id/screen  network.machines.read   → { live, signaling_url, … }
  *   DELETE /api/v1/machines/:id/screen  network.machines.manage → { stopped }
@@ -41,6 +44,7 @@ const QRCode = require('qrcode');
 const crypto = require('crypto');
 const { capabilities, http, ids, serviceAuth, validate } = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
+const switchIntents = require('./switch-intents');
 
 const READ = 'network.machines.read';
 const MANAGE = 'network.machines.manage';
@@ -340,7 +344,7 @@ function hubGuard(capability, { db, publicKey, issuer, requireAuth }) {
  *   publicKey    Network's public key (the app tokens are signed by Network)
  *   issuer       Network's issuer (the same string its tokens carry)
  */
-function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.locals.db, now = () => Date.now() }) {
+function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.locals.db, now = () => Date.now(), intents = switchIntents.shared }) {
     const hub = express.Router();
     const compute = express.Router();
     hub.use(http.middleware());
@@ -482,13 +486,18 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         res.json({ machine: machineOf(out && out.machine) });
     }));
 
-    // The machine's roles for the network: the whole set, not a change. A role outside the catalogue is refused.
-    hub.put('/:id/roles', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const roles = normaliseRoles((req.body || {}).roles);
-        if (!roles) throw new MachineError(422, 'registry.unknown_role', 'that is not a machine role');
-        const id = machineId(req);
+    /** A switch's { on }: true or false, nothing else. */
+    const booleanOn = (req) => {
+        const on = (req.body || {}).on;
+        if (typeof on !== 'boolean') throw new MachineError(422, 'registry.invalid_switch', 'on is true or false');
+        return on;
+    };
+
+    // The machine's roles for the network. Bot keeps them as one list, so every change to it goes through one queue per
+    // machine: a change reads the list as it is then and writes it back before the next one reads (two tabs, or a tab
+    // and a phone, each turning on a different role at the same moment both count).
+    const rolesKey = (subject, id) => `${subject}|${id}|roles`;
+    async function setRoles(req, subject, id, roles) {
         const out = await bot.roles(subject, id, roles);
         const machine = machineOf(out && out.machine);
         await publish(req.app.locals.db, 'network.machine.roles_changed', {
@@ -497,7 +506,35 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
             payload: { machine_id: machine.id, owner: subject, roles: machine.roles, at: new Date(now()).toISOString() },
             at: new Date(now()).toISOString(),
         });
-        res.json({ machine });
+        return machine;
+    }
+    // The whole set, not a change (the admin guide applies a plan this way). A role outside the catalogue is refused.
+    hub.put('/:id/roles', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
+        res.set('Cache-Control', 'private, no-store');
+        const subject = await subjectOf(req);
+        const roles = normaliseRoles((req.body || {}).roles);
+        if (!roles) throw new MachineError(422, 'registry.unknown_role', 'that is not a machine role');
+        const id = machineId(req);
+        res.json({ machine: await intents.serial(rolesKey(subject, id), () => setRoles(req, subject, id, roles)) });
+    }));
+    // One role on or off, onto the list as it is right then (the card's switches). Nothing else in the list moves.
+    hub.post('/:id/roles/:role', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
+        res.set('Cache-Control', 'private, no-store');
+        const subject = await subjectOf(req);
+        const id = machineId(req);
+        const role = String(req.params.role || '');
+        if (!isKnownRole(role)) throw new MachineError(422, 'registry.unknown_role', 'that is not a machine role');
+        const on = booleanOn(req);
+        const intent = switchIntents.intentOf(req.body);
+        const key = rolesKey(subject, id);
+        const out = await intents.serial(key, async () => {
+            const stale = intents.stale(key, `role:${role}`, intent);
+            const current = machineOf(((await bot.get(subject, id)) || {}).machine || {});
+            if (stale || current.roles.includes(role) === on) return { machine: current, stale };
+            const roles = on ? [...current.roles, role] : current.roles.filter((r) => r !== role);
+            return { machine: await setRoles(req, subject, id, roles), stale: false };
+        });
+        res.json({ machine: out.machine, ...(out.stale ? { stale: true } : {}) });
     }));
 
     // The machine is no longer the person's: its credential dies at Bot, and its principal on Network with it.
@@ -526,58 +563,31 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
     // Bot owns every check (the machine is the person's own, 404 otherwise; a switch is the owner's). The hub
     // answers only from the person's own session: an app or a run acting for them may read and rename and revoke,
     // but it may not turn on what an agent may do with the computer, show its screen, or hand its desks out.
-    const booleanOn = (req) => {
-        const on = (req.body || {}).on;
-        if (typeof on !== 'boolean') throw new MachineError(422, 'registry.invalid_switch', 'on is true or false');
-        return on;
-    };
-    hub.post('/:id/agent-computer', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
+    // One switch at a time per machine and switch, and a page's older tap never lands after its newer one
+    // (registry/switch-intents.js): a page closing with a save still on its way leaves the newest tap saved.
+    const switchRoute = (route, change) => hub.post(`/:id/${route}`, manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
         const subject = await subjectOf(req);
+        const id = machineId(req);
         const on = booleanOn(req);
-        const out = await bot.agentComputer(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
+        const intent = switchIntents.intentOf(req.body);
+        const key = `${subject}|${id}|${route}`;
+        const out = await intents.serial(key, async () => (intents.stale(key, route, intent)
+            ? { ...((await bot.get(subject, id)) || {}), stale: true }
+            : change(subject, id, on)));
+        res.json({ machine: machineOf((out && out.machine) || {}), ...(out && out.stale ? { stale: true } : {}) });
     }));
-    hub.post('/:id/watch-probe', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.watchProbe(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
+    switchRoute('agent-computer', (...a) => bot.agentComputer(...a));
+    switchRoute('watch-probe', (...a) => bot.watchProbe(...a));
     // 2026-11-12: "Use the AI models on this computer" and "Lend browsers to other people's agents". Bot refuses to lend
     // the desks of a computer that does not keep each one in a sandbox of its own (409 bot.desks_not_sandboxed).
-    hub.post('/:id/ai-models', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.aiModels(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
-    hub.post('/:id/shared-desks', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.sharedDesks(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
+    switchRoute('ai-models', (...a) => bot.aiModels(...a));
+    switchRoute('shared-desks', (...a) => bot.sharedDesks(...a));
     // 2026-11-14 (the owner: "desktop agents and running codes sessions and agents … shared for all users"): lend whole
     // desktops, and run other people's coding tasks and agents. Bot refuses each where the machine's Link cannot keep
     // that work in a sandbox of its own (409 bot.desktops_not_lent, bot.worker_not_shared).
-    hub.post('/:id/shared-desktops', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.sharedDesktops(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
-    hub.post('/:id/shared-jobs', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.sharedJobs(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
+    switchRoute('shared-desktops', (...a) => bot.sharedDesktops(...a));
+    switchRoute('shared-jobs', (...a) => bot.sharedJobs(...a));
 
     // The live screen, to the owner only: Start (10 minutes by Bot's default), the state the page polls, Stop, and
     // the owner's own mouse and keyboard while it is shown. `signaling_url` is a viewer credential, so it never

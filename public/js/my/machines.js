@@ -47,11 +47,14 @@ function mcSay(text, bad) {
 }
 
 /** One machine: its state, what it runs, its roles as switches, and Rename / Revoke. */
-function mcCard(m) {
+function mcCard(read, t) {
+    // The card draws the machine as its saver knows it: the read (taken at `t`), with any switch saved since kept.
+    const saver = mcSaver(read, t);
+    const m = saver.m;
+    saver.rows = [];
+    saver.draw = {};
     // Addressable (plan 8.6): a share on Connect links its machine here as #machine-<id>.
     const card = mcEl('article', 'mc-card', [], { 'data-machine': m.id, id: `machine-${m.id}` });
-    const saver = mcSaver(m);
-    saver.rows = [];
     const dot = mcEl('span', `mc-dot ${m.online ? 'is-on' : ''}`, [], { 'aria-hidden': 'true' });
     const name = mcEl('h4', 'mc-name', [m.name || MC_KIND[m.kind] || 'A machine']);
     const state = mcEl('span', 'mc-state', [m.online ? 'Online' : (m.last_seen_at ? `Offline · seen ${mcAgo(m.last_seen_at)}` : 'Offline')]);
@@ -226,7 +229,11 @@ function mcTabs(machineId, panes) {
 /** What is turned on, in a few words each, for the card's head. */
 function mcOnNow(m) {
     const c = m.controls || {};
-    const out = (m.roles || []).filter((id) => id !== 'ai.host' || c.ai_models).map((id) => MC_SHORT[id]).filter(Boolean);
+    const roles = m.roles || [];
+    // In the catalogue's order, whichever was saved first; "My AI models" only when both its parts are on, and said to be
+    // partly on when one is (the yes for OpenVibe AI may be on while the role is not).
+    const out = Object.keys(MC_SHORT).filter((id) => roles.includes(id) && (id !== 'ai.host' || c.ai_models)).map((id) => MC_SHORT[id]);
+    if (roles.includes('ai.host') !== (c.ai_models === true)) out.push('My AI models: partly on');
     if (c.agent_computer) out.push('My agents may use it');
     if (c.shared_desks) out.push('Lends browsers to others');
     if (c.shared_desktops) out.push('Lends desktops to others');
@@ -250,26 +257,35 @@ function mcRow(id, icon, label, note, checked, onChange, opts) {
 
 /* ── Saving the switches (2026-12-22, the owner: "if i do a bunch at once idk seems to fail to save") ──────────────
    A tap always counts. The switch moves at once and is never locked while something else saves, and each says for
-   itself whether it saved. Until now a role switch sent every role on the card, "AI models" sent its own copy of that
-   list, and both locked the others: two saves at once undid each other and a tap in between did nothing.
-   One saver per machine keeps what you asked for (`want`) beside what the server last said (its machine, `m`). The
-   roles are one list on the server, so they save one after another, each onto the list as it is right then (another
-   tab or your phone may have changed it); every other switch is a save of its own, at the same time. The newest tap
-   wins, a passing failure is tried again, and a refusal moves only its own switch back and says why, on it.
+   itself whether it saved.
+   Every switch saves on its own, one change of one switch per request, even a role: the hub changes that one role on the
+   list as it is right then, one change after another (registry/machines.js), so a role turned on in another tab or on your
+   phone stays. Each tap is an intent of its own, numbered in the order you tapped (`want`: part → { on, seq }): a newer
+   tap goes after the one on its way, a refusal or a failure answers only the tap it was for, and the page names itself
+   and the tap's number to the hub, which never lets an older tap of this page land after a newer one (a page closed with
+   a save still on its way). A passing failure is tried again; after that the switch is not sure, and says so.
+   What the server says comes in two ways: a save's answer, and a read (the list, the access switches). The page keeps a
+   clock: a read takes its time when it starts, a save when it ends, and a read never undoes a save that ended after it
+   started, however late its answer comes.
    A switch is made of parts: 'role:<id>', 'sw:<route>' or 'acc:<key>' (access.js); "AI models" is two. */
 const MC_FIELD = { 'agent-computer': 'agent_computer', 'watch-probe': 'watch_probe', 'ai-models': 'ai_models', 'shared-desks': 'shared_desks', 'shared-desktops': 'shared_desktops', 'shared-jobs': 'shared_jobs' };
 const MC_PASSING = new Set([408, 425, 429, 500, 502, 503, 504]);
 const MC_TRIES = 6;            // about 20 seconds of trying again
 const mcSavers = new Map();    // machine id → its saver: a card drawn again keeps what is still saving
+// This page to the hub's fence (registry/switch-intents.js), and the number of its latest tap.
+const MC_VIEW = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+let mcSeq = 0;
+let mcClock = 0;
+const mcTick = () => ++mcClock;
 
-function mcSaver(m) {
+/** The machine's saver; `t`, when the card was drawn from a read, is that read's time (see mcTake). */
+function mcSaver(m, t) {
     let s = mcSavers.get(m.id);
-    if (!s) mcSavers.set(m.id, s = { want: new Map(), busy: new Set(), again: new Set(), why: new Map(), rows: [], done: 0 });
-    s.m = m;
+    if (!s) mcSavers.set(m.id, s = { want: new Map(), busy: new Set(), again: new Set(), why: new Map(), unsure: new Map(), at: new Map(), rows: [], draw: {}, m: { ...m, access: m.access || null } });
+    else if (t !== undefined) mcTake(s, m, t);
     return s;
 }
 const mcPartId = (part) => part.slice(part.indexOf(':') + 1);
-const mcGroup = (part) => (part.startsWith('sw:') ? part : part.slice(0, part.indexOf(':')));
 /** What the server last said about a part. */
 function mcHas(s, part) {
     const id = mcPartId(part);
@@ -277,35 +293,98 @@ function mcHas(s, part) {
     if (part.startsWith('acc:')) return (s.m.access || {})[id] === true;
     return (s.m.controls || {})[MC_FIELD[id]] === true;
 }
-const mcIsOn = (s, row) => row.parts.every((p) => (s.want.has(p) ? s.want.get(p) : mcHas(s, p)));
+/** A part as a save's answer said it. */
+function mcSet(s, part, on) {
+    const id = mcPartId(part);
+    if (part.startsWith('role:')) s.m.roles = [...(s.m.roles || []).filter((r) => r !== id), ...(on ? [id] : [])];
+    else if (part.startsWith('acc:')) s.m.access = { ...s.m.access, [id]: on };
+    else s.m.controls = { ...s.m.controls, [MC_FIELD[id]]: on };
+}
+/**
+ * A read that started at `t` (a machine from the list, or { access } from its access switches) into the card. A part
+ * whose save ended after `t` keeps what that save said; a part that was not sure becomes sure when the read started after.
+ */
+function mcTake(s, snap, t) {
+    const old = s.m;
+    const newer = (p) => (s.at.get(p) || 0) > t;
+    const m = { ...old, ...snap };
+    if (Array.isArray(snap.roles)) {
+        m.roles = snap.roles.slice();
+        for (const p of s.at.keys()) {
+            if (!p.startsWith('role:') || !newer(p)) continue;
+            const id = mcPartId(p);
+            m.roles = m.roles.filter((r) => r !== id).concat((old.roles || []).includes(id) ? [id] : []);
+        }
+    }
+    if (snap.controls) {
+        m.controls = { ...snap.controls };
+        for (const [route, field] of Object.entries(MC_FIELD)) if (newer(`sw:${route}`)) m.controls[field] = (old.controls || {})[field];
+    }
+    if (snap.access) {
+        m.access = { ...old.access, ...snap.access };
+        for (const k of Object.keys(snap.access)) if (newer(`acc:${k}`)) m.access[k] = (old.access || {})[k];
+    }
+    s.m = m;
+    const said = (p) => (p.startsWith('role:') ? Array.isArray(snap.roles) : p.startsWith('acc:') ? !!snap.access && mcPartId(p) in snap.access : !!snap.controls);
+    for (const [p, when] of s.unsure) if (when < t && said(p)) { s.unsure.delete(p); s.why.delete(p); }
+}
 
-/** A row that saves: { m, parts, side: 'you' | 'others', said: (on) => the sentence once it is saved }. */
-function mcSaves({ m, parts, side, said }, { row, box, text }) {
+/** A row that saves: { m, parts, side: 'you' | 'others', said: (on) => the sentence once it is saved, names? }. */
+function mcSaves({ m, parts, side, said, names }, { row, box, text }) {
     const s = mcSaver(m);
     const line = mcEl('span', 'mc-save', [], { 'aria-hidden': 'true' });
     row.append(line);
-    s.rows.push({ row, box, text, line, parts, side, said, asked: false });
-    box.checked = mcIsOn(s, s.rows[s.rows.length - 1]);
+    const r = { row, box, text, line, parts, side, said, names: names || {}, asked: false };
+    s.rows.push(r);
+    mcShow(s, r);
     box.addEventListener('change', () => {
-        for (const p of parts) { s.want.set(p, box.checked); s.why.delete(p); }
+        // A row that is partly on, or not sure, shows on: so the one tap it takes is Off, for every part (privacy first).
+        const on = box.checked;
+        for (const p of parts) { s.want.set(p, { on, seq: ++mcSeq }); s.why.delete(p); }
         mcPaint(s);
-        for (const g of new Set(parts.map(mcGroup))) mcSaveGroup(s, g);
+        for (const p of parts) mcSavePart(s, p);
     });
+}
+
+/** What a row shows: each part as asked, or as the server said; on when all are, partly when some are, or not sure. */
+function mcRowState(s, r) {
+    const on = r.parts.map((p) => (s.want.has(p) ? s.want.get(p).on : mcHas(s, p)));
+    const unsure = r.parts.filter((p) => !s.want.has(p) && s.unsure.has(p));
+    const all = on.every(Boolean), some = on.some(Boolean);
+    return { on, all, mixed: some && !all, unsure, checked: some || unsure.length > 0 };
+}
+function mcShow(s, r) {
+    const st = mcRowState(s, r);
+    r.box.checked = st.checked;
+    r.box.indeterminate = st.mixed || st.unsure.length > 0;
+    return st;
 }
 
 /** The card as it is now: each switch, how its save goes, the words at the top and the numbers on the tabs. */
 function mcPaint(s) {
     for (const r of s.rows) {
-        r.box.checked = mcIsOn(s, r);
+        const st = mcShow(s, r);
         const why = r.parts.map((p) => s.why.get(p)).find(Boolean) || '';
         let state = '';
-        if (r.parts.some((p) => s.want.has(p))) { r.asked = true; state = r.parts.some((p) => s.again.has(mcGroup(p))) ? 'again' : 'saving'; }
+        if (r.parts.some((p) => s.want.has(p))) { r.asked = true; state = r.parts.some((p) => s.again.has(p)) ? 'again' : 'saving'; }
+        else if (st.unsure.length) { r.asked = false; state = 'unsure'; }
         else if (why) { r.asked = false; state = 'failed'; }
-        else if (r.asked) { r.asked = false; state = 'saved'; mcSay(r.said(r.box.checked)); clearTimeout(r.timer); r.timer = setTimeout(() => mcMark(r, 'saved', ''), 2600); }
+        else if (r.asked) { r.asked = false; state = 'saved'; mcSay(r.said(st.all)); clearTimeout(r.timer); r.timer = setTimeout(() => mcMark(r, 'saved', ''), 2600); }
         else if (r.state === 'saved') state = 'saved';
         mcMark(r, null, state);
+        if (st.mixed && !r.parts.some((p) => s.want.has(p))) r.row.setAttribute('data-mixed', '');
+        else r.row.removeAttribute('data-mixed');
         if (r.why) { r.why.remove(); r.why = null; }
-        if (why) r.text.append(r.why = mcEl('small', 'mc-why', [`Not saved: ${why}`]));
+        const notes = [];
+        if (st.unsure.length) notes.push(`Not sure it saved${why ? ` (${why.replace(/\.$/, '')})` : ''}: it may be on. Tap to turn it off.`);
+        else if (why) notes.push(`Not saved: ${why}`);
+        if (state !== 'saving' && state !== 'again' && st.mixed) {
+            const name = (i) => r.names[r.parts[i]] || r.parts[i];
+            const onNames = r.parts.map((p, i) => (st.on[i] ? name(i) : null)).filter(Boolean);
+            const offNames = r.parts.map((p, i) => (st.on[i] ? null : name(i))).filter(Boolean);
+            notes.push(`Only partly on: ${onNames.join(' and ')} on, ${offNames.join(' and ')} off. Tap to turn it all off.`);
+        }
+        if (notes.length) r.text.append(r.why = mcEl('small', 'mc-why', [notes.join(' ')]));
     }
     const on = mcOnNow(s.m);
     if (s.chips) s.chips.replaceChildren(...(on.length ? on.map((t) => mcEl('span', 'mc-role-chip', [t])) : [mcEl('span', 'mc-role-chip is-empty', ['Nothing turned on yet'])]));
@@ -316,88 +395,101 @@ function mcMark(r, from, state) {
     if (from !== null && r.state !== from) return;
     r.state = state;
     r.row.setAttribute('data-save', state);
-    r.line.textContent = { saving: 'Saving', again: 'Retrying', saved: 'Saved' }[state] || '';
+    r.line.textContent = { saving: 'Saving', again: 'Retrying', saved: 'Saved', unsure: 'Not sure' }[state] || '';
 }
 
-/** Save what is asked of one group until nothing is left to ask; a group already saving picks the newest taps up itself. */
-async function mcSaveGroup(s, group) {
-    if (s.busy.has(group)) return;
-    s.busy.add(group);
+/** Save one part until no tap on it is left; a part already saving picks the newest tap up itself. */
+async function mcSavePart(s, part) {
+    if (s.busy.has(part)) return;
+    s.busy.add(part);
     let tries = 0;
-    for (;;) {
-        const asked = new Map([...s.want].filter(([p]) => mcGroup(p) === group));
-        if (!asked.size) break;
+    for (let intent = s.want.get(part); intent; intent = s.want.get(part)) {
         try {
-            await mcSend(s, group, asked);
+            const on = await mcSend(s, part, intent);
+            s.at.set(part, mcTick());
+            mcSet(s, part, on);
+            s.unsure.delete(part);
+            // A newer tap on the same switch stays asked, and goes next.
+            if (s.want.get(part) === intent) s.want.delete(part);
             tries = 0;
-            s.again.delete(group);
+            s.again.delete(part);
         } catch (e) {
-            if ((e.network || MC_PASSING.has(e.status)) && ++tries < MC_TRIES) {
-                s.again.add(group);
+            const newer = s.want.get(part) !== intent;
+            const passing = !!(e && (e.network || MC_PASSING.has(e.status)));
+            if (passing && !newer && ++tries < MC_TRIES) {
+                s.again.add(part);
                 mcPaint(s);
                 await new Promise((go) => setTimeout(go, 350 * 2 ** tries));
                 continue;
             }
             tries = 0;
-            s.again.delete(group);
-            const why = e.message || 'it could not be saved.';
-            for (const [p, on] of asked) if (s.want.get(p) === on) s.why.set(p, why);
+            s.again.delete(part);
+            // A tap that a newer one has replaced: its refusal says nothing about what you want now, which goes next.
+            if (newer) continue;
+            s.want.delete(part);
+            const why = (e && e.message) || 'it could not be saved.';
+            s.why.set(part, why);
+            // A save given up on may still have arrived: not sure until a read that starts after now says.
+            if (passing) s.unsure.set(part, mcTick());
             mcSay(why, true);
         }
-        // A newer tap on the same switch stays asked, and goes next.
-        for (const [p, on] of asked) if (s.want.get(p) === on) s.want.delete(p);
-        s.done += 1;
-        if ([...s.want.keys()].some((p) => mcGroup(p) === group)) mcPaint(s);
+        mcPaint(s);
     }
-    s.busy.delete(group);
+    s.busy.delete(part);
     mcPaint(s);
 }
 
-/** One save. The answer is what the server has now, and what the card knows from here on. */
-async function mcSend(s, group, asked, leaving) {
-    const at = `/api/v1/machines/${encodeURIComponent(s.m.id)}`;
-    // keepalive: a save on its way arrives even when the page is closed right after the tap.
-    const send = (method, path, body) => apiFetch(path, { method, body: JSON.stringify(body), keepalive: true });
-    if (group === 'role') {
-        const now = leaving ? null : await apiFetch(at);
-        const roles = new Set((now && now.machine && now.machine.roles) || s.m.roles || []);
-        for (const [p, on] of asked) { if (on) roles.add(mcPartId(p)); else roles.delete(mcPartId(p)); }
-        const out = await send('PUT', `${at}/roles`, { roles: [...roles] });
-        s.m.roles = (out && out.machine && out.machine.roles) || [...roles];
-    } else if (group === 'acc') {
-        const set = Object.fromEntries([...asked].map(([p, on]) => [mcPartId(p), on]));
-        const out = await send('PUT', `/api/v1/me/nodes/${encodeURIComponent(s.m.principal_id)}/access-settings`, set);
-        s.m.access = { ...s.m.access, ...set, ...((out && out.settings) || {}) };
-    } else {
-        const route = mcPartId(group), field = MC_FIELD[route], on = asked.get(group);
-        const out = await send('POST', `${at}/${route}`, { on });
-        const said = ((out && out.machine && out.machine.controls) || {})[field];
-        s.m.controls = { ...s.m.controls, [field]: typeof said === 'boolean' ? said : on };
+/** One tap of one part, to the hub. → the part as the server has it now. */
+async function mcSend(s, part, intent) {
+    const at = `/api/v1/machines/${encodeURIComponent(s.m.id)}`, id = mcPartId(part);
+    // keepalive: a save on its way arrives even when the page is closed right after the tap. The intent lets the hub keep
+    // only this page's newest tap of the part, whatever order the requests arrive in.
+    const send = (method, path, body) => apiFetch(path, { method, body: JSON.stringify({ ...body, intent: { view: MC_VIEW, seq: intent.seq } }), keepalive: true });
+    const said = (v) => (typeof v === 'boolean' ? v : intent.on);
+    if (part.startsWith('role:')) {
+        const out = await send('POST', `${at}/roles/${encodeURIComponent(id)}`, { on: intent.on });
+        const roles = out && out.machine && out.machine.roles;
+        return Array.isArray(roles) ? roles.includes(id) : intent.on;
     }
+    if (part.startsWith('acc:')) {
+        const out = await send('PUT', `/api/v1/me/nodes/${encodeURIComponent(s.m.principal_id)}/access-settings`, { [id]: intent.on });
+        return said(((out && out.settings) || {})[id]);
+    }
+    const out = await send('POST', `${at}/${id}`, { on: intent.on });
+    return said(((out && out.machine && out.machine.controls) || {})[MC_FIELD[id]]);
 }
 
-/* The page left with something still waiting its turn: it goes now, from what the card knows. */
-function mcLeave() {
-    for (const s of mcSavers.values()) {
-        for (const group of new Set([...s.want.keys()].map(mcGroup))) {
-            mcSend(s, group, new Map([...s.want].filter(([p]) => mcGroup(p) === group)), true).catch(() => {});
-        }
-    }
+/** The access switches of a machine (access.js), read now; their rows follow when the answer comes. */
+function mcReadAccess(s) {
+    if (!s.m.principal_id) return Promise.resolve(null);
+    const t = mcTick();
+    return apiFetch(`/api/v1/me/nodes/${encodeURIComponent(s.m.principal_id)}/access-settings`).then((out) => {
+        mcTake(s, { access: { ...((out && out.settings) || {}) } }, t);
+        mcPaint(s);
+        return out;
+    });
 }
-/* Back on the page: another tab or your phone may have changed a switch since. A card that is saving is left alone. */
+
+/* The page left with taps still waiting their turn: each goes now, numbered, so it lands after the one on its way. */
+function mcLeave() {
+    for (const s of mcSavers.values()) for (const [part, intent] of s.want) mcSend(s, part, intent).catch(() => {});
+}
+/* Back on the page: another tab or your phone may have changed a switch since, the access switches too. A switch saved
+   after the read started keeps what its save said. */
 let mcReadAt = 0;
 async function mcReturn() {
     if (document.hidden || !mcSavers.size || Date.now() - mcReadAt < 10000) return;
     mcReadAt = Date.now();
-    const before = new Map([...mcSavers].map(([id, s]) => [id, s.done]));
+    const t = mcTick();
     const out = await apiFetch('/api/v1/machines').catch(() => null);
     for (const m of (out && out.machines) || []) {
         const s = mcSavers.get(m.id);
-        if (!s || s.busy.size || s.want.size || s.done !== before.get(m.id)) continue;
-        s.m.roles = m.roles;
-        s.m.controls = m.controls;
+        if (!s) continue;
+        mcTake(s, m, t);
         mcPaint(s);
     }
+    await Promise.all([...mcSavers.values()].filter((s) => s.rows.some((r) => r.parts.some((p) => p.startsWith('acc:'))))
+        .map((s) => mcReadAccess(s).catch(() => null)));
 }
 if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('pagehide', mcLeave);
@@ -436,7 +528,8 @@ function mcForYou(card, m) {
             'OpenVibe AI may answer you with the models installed here: free, and your words stay on your own computer.',
             // Two settings that only work together: the role, and the owner's yes.
             false, null,
-            { saves: saves(['role:ai.host', 'sw:ai-models'], (on) => `Saved. OpenVibe AI ${on ? 'may use' : 'no longer uses'} the models on ${m.name || 'this computer'}.`),
+            { saves: { ...saves(['role:ai.host', 'sw:ai-models'], (on) => `Saved. OpenVibe AI ${on ? 'may use' : 'no longer uses'} the models on ${m.name || 'this computer'}.`),
+                names: { 'role:ai.host': 'the AI role on this computer', 'sw:ai-models': 'your yes for OpenVibe AI to use its models' } },
                 hint: ai.available ? (ai.models ? `${ai.models} model${ai.models === 1 ? '' : 's'} installed.` : 'No models installed yet: add one with Ollama or LM Studio.') : (c.computer ? 'No model app found here. Install Ollama or LM Studio, then set it up again with: openvibe-link install --ai' : '') }));
     }
     if (c.computer && c.probe) {
@@ -994,6 +1087,7 @@ async function loadMachines() {
     const count = document.getElementById('mc-count');
     try {
         if (!mcRoles) mcRoles = ((await apiFetch('/api/v1/machines/roles').catch(() => null)) || {}).roles || [];
+        const t = mcTick();
         const out = await apiFetch('/api/v1/machines');
         mcReadAt = Date.now();
         const machines = (out && out.machines) || [];
@@ -1007,7 +1101,7 @@ async function loadMachines() {
         const pools = (await apiFetch('/api/v1/machine-pools').catch(() => null)) || { pools: [], candidates: [] };
         mcNames = new Map(machines.map((m) => [m.id, m.name || MC_KIND[m.kind] || 'A machine']));
         for (const m of machines) m.pools = (pools.pools || []).filter((p) => p.machines.some((x) => x.id === m.id));
-        list.replaceChildren(...machines.map(mcCard), ...mcPoolPickers(pools.candidates || []));
+        list.replaceChildren(...machines.map((m) => mcCard(m, t)), ...mcPoolPickers(pools.candidates || []));
         // A link to one machine (#machine-<id>, from a share on Connect): the cards arrive after the page, so go to it now.
         const wanted = /^#machine-[A-Za-z0-9_-]{1,80}$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
         if (wanted && !mcEl._wentTo) { mcEl._wentTo = true; wanted.scrollIntoView({ block: 'start' }); wanted.classList.add('is-linked'); }
