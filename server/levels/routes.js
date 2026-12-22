@@ -28,7 +28,11 @@ function settingsRouter({ db, requireAuth }) {
     }));
     router.put('/', handle(async (req, res) => {
         if (typeof req.body?.leaderboard !== 'boolean') return res.status(400).json({ error: 'levels.invalid_setting' });
-        await db.prepare('INSERT INTO person_levels(user_id, leaderboard) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET leaderboard = EXCLUDED.leaderboard').run(req.user.id, req.body.leaderboard);
+        // Only the leaderboard switch. A ban leaves it to the person; a deleted or merged account never gets a row back.
+        await db.tx(async () => {
+            if (!await store.lockOwner(db, req.user.id, 'u.deleted_at IS NULL AND u.merged_into IS NULL')) store.fail(404, 'levels.person_not_found');
+            await db.prepare('INSERT INTO person_levels(user_id, leaderboard) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET leaderboard = EXCLUDED.leaderboard').run(req.user.id, req.body.leaderboard);
+        });
         res.json({ leaderboard: req.body.leaderboard });
     }));
     return router;

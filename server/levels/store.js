@@ -3,6 +3,12 @@ const { levelOf, reasons, reasonName } = require('openvibe-contracts').levels;
 const ACTIVE = 'COALESCE(u.is_anon, 0) = 0 AND COALESCE(u.is_banned, 0) = 0 AND u.deleted_at IS NULL AND u.merged_into IS NULL';
 const PERSON_DAILY = 10000;
 const SERVICE_DAILY = 1000000;
+/** The one owner fence: erasure locks the account rows FOR UPDATE before it deletes Levels rows, so an award, a
+ * coin earn, a backfill or a settings write commits first (and is erased with it) or waits and sees the tombstone.
+ * Always users before wallets/person_levels, the order erasure takes them. The caller owns the transaction. */
+async function lockOwner(db, userId, where = ACTIVE) {
+    return db.prepare(`SELECT u.id FROM users u WHERE u.id = ? AND ${where} FOR SHARE`).get(userId);
+}
 function fail(status, code) { const e = new Error(code); e.status = status; e.code = code; throw e; }
 async function total(db, userId) {
     const row = await db.prepare('SELECT xp, level, leaderboard FROM person_levels WHERE user_id = ?').get(userId);
@@ -13,8 +19,7 @@ async function total(db, userId) {
 async function append(db, { user_id, service, reason, amount, idempotency_key, at, backfill = false }) {
     if (!reasons[reason] || !Number.isSafeInteger(amount) || amount < 1 || amount > (backfill ? 1000000000000 : PERSON_DAILY)) fail(400, 'levels.invalid_award');
     if (typeof idempotency_key !== 'string' || !idempotency_key.length || idempotency_key.length > 200) fail(400, 'levels.invalid_key');
-    const user = await db.prepare(`SELECT u.id FROM users u WHERE u.id = ? AND ${ACTIVE}`).get(user_id);
-    if (!user) fail(404, 'levels.person_not_found');
+    if (!await lockOwner(db, user_id)) fail(404, 'levels.person_not_found');
     const duplicate = await db.prepare('SELECT 1 FROM experience_events WHERE service = ? AND idempotency_key = ?').get(service, idempotency_key);
     if (duplicate) fail(409, 'levels.duplicate');
     if (!backfill) {
@@ -80,4 +85,4 @@ async function board(db, userId) {
     }
     return { all_time: await period(false), week: await period(true) };
 }
-module.exports = { total, append, award, person, byUsername, batch, board, ACTIVE, PERSON_DAILY, SERVICE_DAILY };
+module.exports = { lockOwner, fail, total, append, award, person, byUsername, batch, board, ACTIVE, PERSON_DAILY, SERVICE_DAILY };
