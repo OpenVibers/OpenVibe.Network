@@ -175,6 +175,68 @@ async function upsertItem(db, it) {
     });
 }
 
+const VIDEO_SERVICE = 'media-hub';
+const VIDEO_TYPE = 'video';
+
+/**
+ * Serialize every write that decides a MediaHub video card (site item/restored, withdrawal, publish event) on the
+ * per-video feed_video_state row. Creating the state row on first touch makes the FOR UPDATE lock available before a
+ * card exists; callers run inside transactions and hold the lock until their feed_items write commits.
+ */
+async function lockVideoState(db, id) {
+    const sourceId = String(id);
+    const inserted = await db.prepare(`INSERT INTO feed_video_state (source_id) VALUES (?)
+        ON CONFLICT (source_id) DO NOTHING RETURNING source_id`).get(sourceId);
+    const state = await db.prepare('SELECT source_id, withdrawn, site_metadata FROM feed_video_state WHERE source_id = ? FOR UPDATE').get(sourceId);
+    return { state, created: Boolean(inserted) };
+}
+
+/** A mediahub.video.published event: it creates a missing card, but never overrides a current site card's metadata,
+ *  never resurrects a withdrawn card, and updates only an existing event-sourced card. → { item, created, skipped } */
+async function applyVideoEvent(db, it) {
+    if (!it || it.source_service !== VIDEO_SERVICE || it.source_type !== VIDEO_TYPE) return await upsertItem(db, it);
+    const id = String(it.source_id);
+    return await db.tx(async () => {
+        const { state, created } = await lockVideoState(db, id);
+        if (state && state.withdrawn) return { item: null, created: false, skipped: true };
+        const had = await db.prepare('SELECT 1 AS present FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?')
+            .get(VIDEO_SERVICE, VIDEO_TYPE, id);
+        if (had && (created || (state && state.site_metadata))) {
+            // An existing row with no prior state predates this ledger and is treated like a site-sourced row.
+            if (created) await db.prepare('UPDATE feed_video_state SET site_metadata = true, updated_at = now() WHERE source_id = ?').run(id);
+            const item = await db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`)
+                .get(VIDEO_SERVICE, VIDEO_TYPE, id);
+            return { item, created: false, skipped: true };
+        }
+        const res = await upsertItem(db, it);
+        await db.prepare('UPDATE feed_video_state SET site_metadata = false, updated_at = now() WHERE source_id = ?').run(id);
+        return res;
+    });
+}
+
+/** A media-hub site-feed item or restored entry: authoritative current metadata; clears withdrawal as a valid
+ *  restoration and marks the card as site-sourced under the same per-video lock. */
+async function applyVideoSiteItem(db, it, { touch = false } = {}) {
+    const row = touch ? { ...it, touch: true } : it;
+    if (!it || it.source_service !== VIDEO_SERVICE || it.source_type !== VIDEO_TYPE) return await upsertItem(db, row);
+    const id = String(it.source_id);
+    return await db.tx(async () => {
+        await lockVideoState(db, id);
+        await db.prepare('UPDATE feed_video_state SET withdrawn = false, site_metadata = true, updated_at = now() WHERE source_id = ?').run(id);
+        return await upsertItem(db, row);
+    });
+}
+
+/** Explicit site-feed withdrawal: remove the card and record the decision in the same per-video lock/transaction. */
+async function withdrawVideoItem(db, id) {
+    const sourceId = String(id);
+    return await db.tx(async () => {
+        await lockVideoState(db, sourceId);
+        await db.prepare('UPDATE feed_video_state SET withdrawn = true, site_metadata = false, updated_at = now() WHERE source_id = ?').run(sourceId);
+        return await removeItem(db, VIDEO_SERVICE, VIDEO_TYPE, sourceId);
+    });
+}
+
 /** A live.stream.started item: one row per broadcast, not per reconnect. → { item, created } */
 async function upsertLiveItem(db, it, { onAir = null } = {}) {
     const key = [it.source_service, it.source_type, String(it.source_id)];
@@ -371,4 +433,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, upsertLiveItem, removeItem, removeByUrl, removeMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeByUrl, removeMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };
