@@ -58,6 +58,7 @@ const itemUrl = (definitionId) => `${INVENTORY_SITE}/${encodeURIComponent(defini
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const rarityRank = (r) => Math.max(0, RARITY.indexOf(r));
 
+const LIVE_UNKNOWN = Symbol('Live could not say');
 const isOff = (v) => v === 0 || v === false || v === '0';
 const isOn = (v) => v === 1 || v === true || v === '1';
 /** True only for labels Live stored as { labels: [...], suggested?: [...] } of known, non-adult labels. */
@@ -98,8 +99,9 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
     const achievementsCache = new Map();  // subject → { at, value }
     const placesCache = new Map();         // subject + identity version → { at, value }
     const placesPending = new Map();
-    const liveStateCache = new Map();      // subject → { at, value: { is_live, stream_title?, picture? } }
+    const liveStateCache = new Map();      // subject → { at, seq, value: { is_live, stream_title?, picture? } | null }
     const liveStatePending = new Map();
+    let liveSeq = 0;                       // the order Live reads were started in: an older answer never replaces a newer one
     const liveBase = String(liveUrl).replace(/\/+$/, '');
     const communityBase = String(communityUrl).replace(/\/+$/, '');
     const spaceBase = String(spaceUrl).replace(/\/+$/, '');
@@ -252,16 +254,27 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         return ch && typeof ch === 'object' && (ch.subject_id || ch.subject) === subject ? ch : null;
     };
 
+    // The channel card only; whether it is live now, and what, is read apart (liveStateOf).
+    const channelCard = (user) => ({ title: user.display_name, username: user.username, url: `https://openvibe.live/u/${user.subject_id}` });
+
     async function livePlace(user) {
         const subject = user.subject_id;
-        const channel = await publicJson(channelUrl(subject, 'vodLimit=3&vodOrderBy=newest&clipLimit=1'));
+        const seq = ++liveSeq;
+        let channel;
+        try {
+            channel = await publicJson(channelUrl(subject, 'vodLimit=3&vodOrderBy=newest&clipLimit=1'));
+        } catch (err) {
+            // Live could not say: unknown, as of this read's start (a newer read that answered stays).
+            rememberLiveState(subject, null, seq);
+            throw err;
+        }
         const ch = ownChannel(channel, subject);
-        if (!ch) return null;
-        // This read is also the freshest live state there is: the first view after a cold start reads Live once.
-        rememberLiveState(subject, liveNow(channel, ch));
+        if (!ch) { rememberLiveState(subject, null, seq); return null; }
+        // This read is also a live state: the first view after a cold start reads Live once. It may land after a newer
+        // live-state read; then it is the older answer and is not kept (rememberLiveState).
+        rememberLiveState(subject, liveNow(channel, ch), seq);
         return {
-            // The channel card only; whether it is live now, and what, is read apart (liveStateOf).
-            live: { title: user.display_name, username: user.username, url: `https://openvibe.live/u/${subject}` },
+            live: channelCard(user),
             videos: (Array.isArray(channel.vods) ? channel.vods : []).filter((v) => v && v.visibility === 'public' && (v.id || v.vod_id) && (v.title || v.name)).slice(0, 3).map((v) => ({
                 // Video's watch page by its public id (Track U); /v/<number> 301s there for a recording without one yet.
                 title: String(v.title || v.name).slice(0, 100), url: /^[A-Za-z0-9_-]{11}$/.test(String(v.watch_id || ''))
@@ -278,11 +291,13 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
     // Plan 196: the stream on now, as a picture. Live's stream-<id>-live.jpg is always its newest frame (no-cache, taken
     // about every 30 s while watched). Only a stream Live has a frame for, and only when every adult mark says no
     // (previewAllowed): a public profile is not age-gated. Anything missing or odd means no picture.
+    // Live now only for a stream this read itself says is live (is_live on, no end): a listed stream that is not, or
+    // an answer without a stream list, is never "Live now". No list at all is unknown (null), not offline.
     function liveNow(channel, ch) {
-        const streams = Array.isArray(channel.streams) ? channel.streams : [];
-        const stream = streams[0];
-        const out = { is_live: streams.length > 0 };
-        if (!stream || typeof stream !== 'object') return out;
+        if (!Array.isArray(channel.streams)) return null;
+        const stream = channel.streams.find((s) => s && typeof s === 'object' && isOn(s.is_live) && !s.ended_at);
+        const out = { is_live: !!stream };
+        if (!stream) return out;
         if (typeof stream.title === 'string' && stream.title.trim()) out.stream_title = stream.title.trim().slice(0, 100);
         const id = Number(stream.id);
         if (previewAllowed(stream, ch) && Number.isSafeInteger(id) && id > 0 && typeof stream.thumbnail_url === 'string' && stream.thumbnail_url) {
@@ -291,9 +306,14 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         return out;
     }
 
-    function rememberLiveState(subject, value) {
-        liveStateCache.set(subject, { at: now(), value });
+    /** Keep a read's live state unless a read started later already answered; → the newest kept state. */
+    function rememberLiveState(subject, value, seq) {
+        const kept = liveStateCache.get(subject);
+        if (kept && kept.seq > seq) return kept.value;
+        liveStateCache.delete(subject);
+        liveStateCache.set(subject, { at: now(), seq, value });
         if (liveStateCache.size > 2000) liveStateCache.delete(liveStateCache.keys().next().value);
+        return value;
     }
 
     /** Is the person live now, with what: Live's cheap live-state read (pollOnly), kept 15 s. null when Live cannot say. */
@@ -301,17 +321,15 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         const hit = liveStateCache.get(subject);
         if (hit && now() - hit.at < LIVE_STATE_TTL_MS) return hit.value;
         if (!liveStatePending.has(subject)) {
+            const seq = ++liveSeq;
             const task = publicJson(channelUrl(subject, 'pollOnly=1')).then((body) => {
                 const ch = ownChannel(body, subject);
                 if (!ch) throw new Error('not this person\'s channel');
-                const value = liveNow(body, ch);
-                rememberLiveState(subject, value);
-                return value;
+                return rememberLiveState(subject, liveNow(body, ch), seq);
             }).catch(() => {
                 // Unknown is not "still live": it replaces what was kept, so no stale title or picture outlives it, and
                 // is itself kept 15 s, so Live down is not asked again on every view.
-                rememberLiveState(subject, null);
-                return null;
+                return rememberLiveState(subject, null, seq);
             }).finally(() => liveStatePending.delete(subject));
             liveStatePending.set(subject, task);
         }
@@ -356,10 +374,10 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             // Single-flight the public reads, but apply each request's privacy choices separately.
             if (!placesPending.has(key)) {
                 const task = Promise.all([
-                    livePlace(user).catch(() => null), communityPlaces(user).catch(() => []), spacePlaces(subject).catch(() => []),
+                    livePlace(user).catch(() => LIVE_UNKNOWN), communityPlaces(user).catch(() => []), spacePlaces(subject).catch(() => []),
                     hostedSites(subject).catch(() => []),
                 ]).then(([live, community, spaces, sites]) => {
-                    const value = { live: live?.live || null, videos: live?.videos || [], spaces, sites, community };
+                    const value = { live: live?.live || null, liveUnknown: live === LIVE_UNKNOWN, videos: live?.videos || [], spaces, sites, community };
                     placesCache.set(key, { at: now(), value });
                     if (placesCache.size > 2000) placesCache.delete(placesCache.keys().next().value);
                     return value;
@@ -369,11 +387,13 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             all = await placesPending.get(key);
         }
         let live = null;
-        if (choices.live !== false && all.live) {
+        if (choices.live !== false && (all.live || all.liveUnknown)) {
             // The channel card from the five-minute read; what is on now from a read at most 15 s old. Live unable to
-            // say: the channel card with its mark, never an older title or picture.
+            // say: the channel card with its mark, never an older title or picture. Live down at the five-minute read:
+            // the live-state read, not the places cache, decides when the card is back (it names this person's channel).
             const state = await liveStateOf(subject);
-            live = { ...all.live, is_live: !!(state && state.is_live), ...(state && state.is_live && state.stream_title ? { stream_title: state.stream_title } : {}),
+            const card = all.live || (state ? channelCard(user) : null);
+            if (card) live = { ...card, is_live: !!(state && state.is_live), ...(state && state.is_live && state.stream_title ? { stream_title: state.stream_title } : {}),
                 ...(state && state.is_live && state.picture ? { picture: state.picture } : {}) };
         }
         const value = {

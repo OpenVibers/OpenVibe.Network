@@ -65,7 +65,7 @@ const INSTANCES = [
         const json = (s, o) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
         if (down) return json(503, { code: 'down' });
         if (u.pathname === `/api/streams/channel/by-subject/${A}`) return json(200, {
-            channel: { subject_id: A, username: 'ana', display_name: 'Ana' }, streams: [{ id: 9 }],
+            channel: { subject_id: A, username: 'ana', display_name: 'Ana' }, streams: [{ id: 9, is_live: 1 }],
             vods: [{ id: 'vod_public', watch_id: 'tdLVs5wad4A', title: 'First video', visibility: 'public', created_at: '2026-11-07T20:15:00Z' },
                 { id: 'vod_private', title: 'Private video', visibility: 'private' }],
         });

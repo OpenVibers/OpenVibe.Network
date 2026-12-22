@@ -20,15 +20,20 @@ const PIC = (id = 9) => `https://openvibe.live/api/thumbnails/stream-${id}-live.
 function fakeLive() {
     const state = { streams: [], channel: CHANNEL, down: false };
     const reads = [];
+    const held = [];
+    const ctl = { hold: false, release: () => { for (const go of held.splice(0)) go(); } };
     const fetchImpl = async (url) => {
         const u = new URL(url);
         if (u.pathname === `/api/streams/channel/by-subject/${A}`) reads.push(u.search);
+        // What Live says is taken when the read starts; a held read answers it only when released.
         const body = !state.down && u.pathname === `/api/streams/channel/by-subject/${A}` ? { channel: state.channel, streams: state.streams, vods: [] } : null;
-        return { ok: !!body, status: body ? 200 : (state.down ? 503 : 404), json: async () => body };
+        const answer = { ok: !!body, status: body ? 200 : (state.down ? 503 : 404), json: async () => body };
+        if (ctl.hold) await new Promise((go) => held.push(go));
+        return answer;
     };
     let clock = 1_000_000;
     const profiles = createPublicProfiles({ db: null, fetchImpl, now: () => clock, liveUrl: 'http://live.test', communityUrl: 'http://x.test', spaceUrl: 'http://x.test', log: { warn() {} } });
-    return { state, reads, profiles, tick: (ms) => { clock += ms; } };
+    return Object.assign(ctl, { state, reads, profiles, tick: (ms) => { clock += ms; } });
 }
 async function liveOf(streams, channel = CHANNEL) {
     const live = fakeLive();
@@ -149,6 +154,101 @@ async function liveOf(streams, channel = CHANNEL) {
     w.tick(LIVE_STATE_TTL_MS);
     assert.strictEqual((await w.profiles.pageOf(user)).places.live.is_live, false, 'not this person\'s channel');
     assert.strictEqual(w.reads.filter((q) => q !== '?pollOnly=1').length, 1, 'the places were read once in all of this');
+
+    // profile-live-picture::recovery-reversed-reads-end-and-unknown
+    // (a) Live down at a cold view: no card yet, and the card is back with its live state on the first view 15 s after
+    // Live answers again, from the live-state read; not after the places' five minutes.
+    const r = fakeLive();
+    r.state.down = true;
+    r.state.streams = [stream()];
+    page = await r.profiles.pageOf(user);
+    assert.strictEqual(page.places.live, undefined, 'cold outage: no card while Live cannot say whose channel it is');
+    r.state.down = false;
+    r.tick(LIVE_STATE_TTL_MS);
+    page = await r.profiles.pageOf(user);
+    assert.ok(page.places.live, 'cold outage: the card is back on the next view after 15 s, not after five minutes');
+    assert.deepStrictEqual([page.places.live.is_live, page.places.live.stream_title, page.places.live.picture, page.places.live.url],
+        [true, 'Building a <desk>', PIC(), `https://openvibe.live/u/${A}`], 'cold outage: recovered with what is on now');
+    assert.deepStrictEqual(r.reads, ['?vodLimit=3&vodOrderBy=newest&clipLimit=1', '?pollOnly=1'], 'recovered by the live-state read alone');
+    html = publicPlacesHtml(page.places);
+    assert.ok(html.includes(`<img src="${PIC()}"`) && html.includes('<span class="pf-live">Live now</span> · @ana'), 'recovered HTML');
+    // Recovered to "offline" too: a confirmed channel that is not live is the channel card.
+    r.state.streams = [];
+    r.tick(LIVE_STATE_TTL_MS);
+    page = await r.profiles.pageOf(user);
+    assert.deepStrictEqual([page.places.live.is_live, page.places.live.stream_title], [false, undefined], 'recovered offline');
+    // An answer naming someone else's channel never brings the card back.
+    const r2 = fakeLive();
+    r2.state.down = true;
+    await r2.profiles.pageOf(user);
+    Object.assign(r2.state, { down: false, channel: { ...CHANNEL, subject_id: 'usr_01JZ0000000000000000000BBB' }, streams: [stream()] });
+    r2.tick(LIVE_STATE_TTL_MS);
+    assert.strictEqual((await r2.profiles.pageOf(user)).places.live, undefined, 'cold outage: another person\'s channel is no card');
+
+    // (b) Reads that land out of order: an older full read never replaces what a newer live-state read said.
+    const o = fakeLive();
+    o.state.streams = [stream({ title: 'Old title' })];
+    await o.profiles.pageOf(user);                                      // places warm for identity_version 1
+    o.tick(LIVE_STATE_TTL_MS);
+    o.hold = true;                                                      // the next read answers late, with what Live said then
+    const older = o.profiles.pageOf({ ...user, identity_version: 2 });  // a new places key: a full read, started first
+    await new Promise((res) => setImmediate(res));
+    o.hold = false;
+    o.state.streams = [stream({ title: 'New title' })];
+    page = await o.profiles.pageOf(user);                               // the live-state read, started later, answers first
+    assert.strictEqual(page.places.live.stream_title, 'New title');
+    o.release();                                                        // now the older full read lands
+    assert.strictEqual((await older).places.live.stream_title, 'New title', 'the older full read does not bring back the old title');
+    page = await o.profiles.pageOf(user);
+    assert.strictEqual(page.places.live.stream_title, 'New title', 'nor does it replace the newer title for the next view');
+    // The same with an end: an older read that saw the stream live does not say "Live now" after a newer read saw it end.
+    o.tick(LIVE_STATE_TTL_MS);
+    o.state.streams = [stream({ title: 'Old title' })];
+    o.hold = true;
+    const olderLive = o.profiles.pageOf({ ...user, identity_version: 3 });
+    await new Promise((res) => setImmediate(res));
+    o.hold = false;
+    o.state.streams = [];
+    page = await o.profiles.pageOf(user);
+    assert.strictEqual(page.places.live.is_live, false, 'ended in the newer read');
+    o.release();
+    for (const p of [(await olderLive).places, (await o.profiles.pageOf(user)).places]) {
+        assert.deepStrictEqual([p.live.is_live, p.live.stream_title, p.live.picture], [false, undefined, undefined], 'an older live answer does not undo the end');
+        assert.ok(!publicPlacesHtml(p).includes('Live now'));
+    }
+    // And with unknown: a newer read that failed is not undone by an older answer that still had the stream live.
+    o.tick(LIVE_STATE_TTL_MS);
+    o.state.streams = [stream({ title: 'Old title' })];
+    o.hold = true;
+    const olderUnknown = o.profiles.pageOf({ ...user, identity_version: 4 });
+    await new Promise((res) => setImmediate(res));
+    o.hold = false;
+    o.state.down = true;
+    assert.strictEqual((await o.profiles.pageOf(user)).places.live.is_live, false, 'Live down in the newer read: unknown');
+    o.release();
+    await olderUnknown;
+    page = await o.profiles.pageOf(user);
+    assert.deepStrictEqual([page.places.live.is_live, page.places.live.stream_title], [false, undefined], 'an older live answer does not undo unknown');
+
+    // (c) Only a stream Live says is live is "Live now": a listed stream that is not live, or ended, is the channel card.
+    for (const [why, streams] of [
+        ['is_live 0', [stream({ is_live: 0 })]],
+        ['is_live missing', [stream({ is_live: undefined })]],
+        ['is_live odd', [stream({ is_live: 'yes' })]],
+        ['ended', [stream({ ended_at: '2026-12-22T10:00:00Z' })]],
+        ['not an object', [null, 9]],
+    ]) {
+        live = await liveOf(streams);
+        assert.deepStrictEqual([live.is_live, live.stream_title, live.picture], [false, undefined, undefined], `not live: ${why}`);
+        html = publicPlacesHtml({ live });
+        assert.ok(!html.includes('Live now') && html.includes('<strong>@ana</strong><span>Live channel</span>'), `the channel card: ${why}`);
+    }
+    // The stream that is live is the one shown, not one listed before it.
+    live = await liveOf([stream({ is_live: 0, title: 'Yesterday' }), stream({ id: 10, title: 'Now', thumbnail_url: '/api/thumbnails/stream-10-1.jpg' })]);
+    assert.deepStrictEqual([live.is_live, live.stream_title, live.picture], [true, 'Now', PIC(10)]);
+    // An answer with no stream list is unknown, not offline and not live.
+    live = await liveOf(undefined);
+    assert.deepStrictEqual([live.is_live, live.stream_title, live.picture], [false, undefined, undefined], 'no stream list');
 
     // Offline from the start: the channel card as before, the handle and no picture, even if a stale picture were in the data.
     live = await liveOf([]);
