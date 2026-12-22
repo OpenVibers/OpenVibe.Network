@@ -168,14 +168,25 @@ async function createHistoryRoutes(db, requireAuth) {
     });
     // The agent read (plan 372): only with the person's opt-in, never while they paused their history, only the
     // one-year timeline they can see themselves, and every read leaves a mark they can review on /my.
+    // The consent is the one in force at the read itself, not a copy taken before it: the rows query and the read's
+    // record each carry the opt-in and the pause, so a pause or a revocation that lands while the read is running
+    // sends no rows and leaves no mark.
+    const AGENT_CONSENT = 'history_agents_allowed <> 0 AND COALESCE(history_paused, 0) = 0';
+    const agentRefusal = async (userId) => {
+        const s = await db.prepare('SELECT history_agents_allowed, history_paused FROM users WHERE id = ?').get(userId);
+        if (!s?.history_agents_allowed) return 'not_allowed';
+        return s.history_paused ? 'paused' : null;
+    };
     router.get('/agents/recent', async (req, res) => {
         res.set('Cache-Control', 'no-store');
-        const allowed = await db.prepare('SELECT history_agents_allowed, history_paused FROM users WHERE id = ?').get(req.user.id);
-        if (!allowed?.history_agents_allowed) return res.status(403).json({ error: 'not_allowed' });
-        if (allowed.history_paused) return res.status(403).json({ error: 'paused' });
+        const refused = await agentRefusal(req.user.id);
+        if (refused) return res.status(403).json({ error: refused });
         const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
-        const rows = await db.prepare("SELECT * FROM user_history WHERE user_id = ? AND updated_at >= (now() - interval '1 year')::text ORDER BY updated_at DESC, id DESC LIMIT ?").all(req.user.id, limit);
-        await db.prepare('UPDATE users SET history_agents_read_at = ov_now(), history_agents_read_items = ?, history_agents_reads = history_agents_reads + 1 WHERE id = ?').run(rows.length, req.user.id);
+        const rows = await db.prepare(`SELECT h.* FROM user_history h WHERE h.user_id = ? AND h.updated_at >= (now() - interval '1 year')::text
+            AND EXISTS (SELECT 1 FROM users WHERE users.id = h.user_id AND ${AGENT_CONSENT})
+            ORDER BY h.updated_at DESC, h.id DESC LIMIT ?`).all(req.user.id, limit);
+        const recorded = await db.prepare(`UPDATE users SET history_agents_read_at = ov_now(), history_agents_read_items = ?, history_agents_reads = history_agents_reads + 1 WHERE id = ? AND ${AGENT_CONSENT}`).run(rows.length, req.user.id);
+        if (!recorded?.changes) return res.status(403).json({ error: (await agentRefusal(req.user.id)) || 'not_allowed' });
         res.json({ items: rows.map(rowOut) });
     });
     router.get('/find', async (req, res) => {
