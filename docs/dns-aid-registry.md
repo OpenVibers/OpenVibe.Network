@@ -51,9 +51,16 @@ and DNS publication remain operator actions.
 
 `node scripts/domain-inventory.js` (or `--json`) lists every owned host with one role, read from this checkout
 only: the owned zones, the Contracts manifests, the Frame's doors and the vhosts in `deploy/nginx/`. A host is
-`canonical` only when its manifest says its domain serves the service; then `alias`, `redirect` (with its target),
-`door`, `not-live`, `retired`, or `unknown` when nothing here explains it. Each row says which repository installs
-its vhost and which certificate a local 443 block uses. It exits 1 on a problem: a live claim on a host that is
+`canonical` only when its manifest is live and declares a public site that serves the service
+(`exposure.publicSite: service`, the proof the registry and the Frame use); a live state without it stays `unknown`.
+The other roles are `alias`, `redirect` (with its target), `door`, `not-live`, `retired`, or `unknown` when nothing
+here explains the host. Every row has the same fields: the manifest's lifecycle (status, exposure and its label),
+the repository and files that install its vhost, the certificate a local TLS block uses, and every route's redirect
+(`location = /` and `location /` are listed apart). A retired or not-live host keeps its role and lifecycle when a
+vhost redirects it. Ownership (an owned zone, a manifest's domain or a door) is fixed before any vhost is read, so
+the order of files and blocks changes nothing. IPv4 and IPv6 `listen` lines are parsed the same way. A certificate
+directory under `/etc/letsencrypt/live/` is only a name: the row says its coverage is `unverified`, and only the
+name's own directory or its parent's is accepted. It exits 1 on a problem: a live claim on a host that is
 redirected, a redirect off the owned zones, a vhost using another name's certificate, a vhost outside the owned
 zones, or two manifests on one host. It sends no request and asks no DNS server, so it says nothing about the
-registrar, the zone or mail: those stay operator checks.
+registrar, the zone, mail or a certificate's real names: those stay operator checks.
