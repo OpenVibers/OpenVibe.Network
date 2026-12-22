@@ -177,6 +177,36 @@ async function foldedSubjects(db, userId) {
     return [...new Set(rows.map((r) => r.subject_id).filter(Boolean))];
 }
 
+/**
+ * Levels (W3-RIGHTS-03): the person's own experience and totals, and those still held under every account folded into
+ * it, directly or through another folded account. These are the same rows erasure deletes. A fold moves no Levels row,
+ * so each row appears once, under the account that earned it (its user_id): nothing is counted twice.
+ *
+ * The account's own rows keep their own ROW_LIMIT, exactly as before folded history was exported, so a fold never
+ * costs the person history their export already held. The folded accounts' rows share one more ROW_LIMIT (the archive
+ * stays bounded however many accounts were folded), and a cut in either part marks the file. The fold set is a
+ * subquery, never a parameter list, and every read is in one read-only snapshot: an award or fold that commits
+ * meanwhile shows in the totals and the events together or in neither.
+ */
+async function levelsPart(db, userId) {
+    const folded = `user_id IN (WITH RECURSIVE tree(id) AS (
+        SELECT id FROM users WHERE merged_into = ?
+        UNION
+        SELECT u.id FROM users u JOIN tree t ON u.merged_into = t.id
+    ) SELECT id FROM tree WHERE id <> ?)`;
+    return db.tx(async () => {
+        const ownEvents = await rowsOf(db, 'experience_events', 'user_id = ?', [userId]);
+        const foldedEvents = await rowsOf(db, 'experience_events', folded, [userId, userId]);
+        const ownTotals = await rowsOf(db, 'person_levels', 'user_id = ?', [userId]);
+        const foldedTotals = await rowsOf(db, 'person_levels', folded, [userId, userId]);
+        const totals = { rows: [...ownTotals.rows, ...foldedTotals.rows], truncated: ownTotals.truncated || foldedTotals.truncated };
+        return {
+            content: { totals, events: [...ownEvents.rows, ...foldedEvents.rows] },
+            truncated: ownEvents.truncated || foldedEvents.truncated || totals.truncated,
+        };
+    }, { isolation: 'repeatable read', readOnly: true });
+}
+
 /** Network's own part: { files: [{ name, content }], truncated: [] }. */
 async function networkPart(db, userId) {
     const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
@@ -256,8 +286,8 @@ async function networkPart(db, userId) {
     await byUser('profile_changes.json', 'user_profile_changes');
     await byUser('sign_in_log.json', 'ip_log');
     await byUser('emails_sent.json', 'email_delivery_log');
-    const experience = await rowsOf(db, 'experience_events', 'user_id = ?', [u.id]);
-    add('experience.json', { totals: await rowsOf(db, 'person_levels', 'user_id = ?', [u.id]), events: experience.rows }, experience.truncated);
+    const experience = await levelsPart(db, u.id);
+    add('experience.json', experience.content, experience.truncated);
     const coins = await rowsOf(db, 'coin_transactions', 'user_id = ?', [u.id]);
     add('opencoins.json', { balance: (await db.prepare('SELECT balance FROM wallets WHERE user_id = ?').get(u.id) || { balance: 0 }).balance, ledger: coins.rows }, coins.truncated);
     add('modules.json', await tableExists(db, 'user_modules') ? (await db.prepare('SELECT namespace, version, revision, data, updated_at FROM user_modules WHERE subject_id = ? ORDER BY namespace').all(u.subject_id))
@@ -515,6 +545,8 @@ async function eraseOnce(db, candidate, at, now) {
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');
+        // Reports by or about the person go. user_report_intake stays: a count per month and reason naming nobody, which
+        // the public transparency counts read, so this erasure cannot be seen there (server/identity/report-transparency.js).
         await del('user_reports', `reporter_subject IN ${inS} OR target_subject IN ${inS}`, [...subjects, ...subjects], 'reports');
         // The person's agents first (WS-Z2), then the agents of the projects archived below.
         // Their projects' locks first, as agent creation takes them (developer/store.lockProject): no agent of theirs is created after this.

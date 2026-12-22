@@ -82,8 +82,8 @@ const streamLive = require('./stream-live');
 const CONSUMER = 'network-notifications';
 const INBOX_TABLE = 'network_event_inbox';
 const AUDIT_TOPICS = require('../admin/moderation-audit').TOPICS;
-// Sharing (design 2026-11-06): the share events build Network's "Shared with me" list and the
-// notifications that go with it (server/sharing/events.js).
+// Sharing (design 2026-11-06): the share events build Network's "Shared with me" index
+// (server/sharing/events.js); owning services send the notifications.
 const SHARE_TOPICS = require('../sharing/events').TOPICS;
 const USAGE_TOPICS = require('../developer/usage').TOPICS;
 const TOPICS = Object.freeze(['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.updated', 'today.event.cancelled', 'views.milestone', ...SHARE_TOPICS, ...AUDIT_TOPICS, ...USAGE_TOPICS]);
@@ -559,7 +559,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
                     : event.event_type === 'today.event.updated' ? await todayEventUpdated(event) : await todayEventCancelled(event);
                 return typeof out === 'string' ? out : { outcome: out.outcome, detail: out.detail };
             }
-            // Sharing: the index of what is shared with whom, and the notifications about it.
+            // Sharing: Network projects the index of what is shared with whom; the owning service notifies.
             if (SHARE_TOPICS.includes(event.event_type)) {
                 if (!sharing) return 'ignored:sharing_off';
                 const out = await sharing.apply(event);

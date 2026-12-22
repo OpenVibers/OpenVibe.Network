@@ -173,7 +173,7 @@ const { signToken } = require('../server/auth/routes');
         assert.ok(frame.includes('personOf(req)') && frame.includes("res.set('Cache-Control', auth ? 'private, no-store' : 'public, max-age=30')"), 'relay identifies the Bearer\'s person and keeps signed-in answers private');
         const api = fs.readFileSync(path.join(__dirname, '..', 'server/feed/api.js'), 'utf8');
         assert.ok(api.includes('viewerSubject: auth && viewer ? viewer.subject : null, selfToken: mediaSelfToken'), 'feed/api passes viewerSubject and selfToken');
-        assert.ok(api.includes("'Cache-Control': req.get('authorization') ? 'private, no-store' : 'public, max-age=30'"), 'feed/api keeps signed-in answers private');
+        assert.ok(api.includes("'Cache-Control': personal(req) ? 'private, no-store' : 'public, max-age=30'") && api.includes("req.cookies.ov_token"), 'feed/api keeps signed-in answers private, by Bearer or cookie');
     } finally {
         server.close();
         fake.close();

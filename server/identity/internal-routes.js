@@ -11,7 +11,7 @@
  *   POST /internal/identity/legacy-map   { entries: [{ network_user_id | subject_id, source_system, source_type, source_id, verified? }] }
  */
 const express = require('express');
-const { http } = require('openvibe-contracts');
+const { http, ids } = require('openvibe-contracts');
 const subjects = require('./subjects');
 const { resolveLegacyLink } = require('./usernames');
 const { trustSignals } = require('./trust');
@@ -19,6 +19,7 @@ const { trustSignals } = require('./trust');
 const router = express.Router();
 router.use(http.middleware());
 const MAX_ENTRIES = 1000;
+const couponsQa = (req) => req.principal?.sub === 'svc:coupons';
 
 router.get('/resolve', async (req, res) => {
     const db = req.app.locals.db;
@@ -64,7 +65,9 @@ router.get('/resolve', async (req, res) => {
  * leaderboard without asking about everyone. Small by design; services cache it and refresh on a timer.
  */
 router.get('/test-subjects', async (req, res) => {
-    res.json({ subjects: await subjects.testProjections(req.app.locals.db) });
+    const db = req.app.locals.db;
+    if (couponsQa(req)) return res.set('Cache-Control', 'no-store').json({ subjects: await subjects.qaProjections(db) });
+    res.json({ subjects: await subjects.testProjections(db) });
 });
 
 router.post('/resolve-batch', express.json({ limit: '256kb' }), async (req, res) => {
@@ -74,6 +77,14 @@ router.post('/resolve-batch', express.json({ limit: '256kb' }), async (req, res)
     const list = bySubject ? b.subject_ids : Array.isArray(b.ids) ? b.ids : null;
     if (!list || !list.length) return http.sendProblem(res, 400, 'identity.bad_request', { detail: 'subject_ids or system + ids required', ctx: req.ov });
     if (list.length > 500) return http.sendProblem(res, 413, 'identity.too_many_entries', { detail: 'at most 500 per call', ctx: req.ov });
+    if (couponsQa(req)) {
+        res.set('Cache-Control', 'no-store');
+        if (!bySubject || !list.every((id) => ids.isSubjectId('user', id))) {
+            return http.sendProblem(res, 400, 'identity.bad_request', { detail: 'pass user subject_ids for QA classification', ctx: req.ov });
+        }
+        const projections = new Map((await subjects.qaProjections(db, list)).map((p) => [p.subject.id, p]));
+        return res.json({ results: Object.fromEntries(list.map((id) => [id, projections.get(id) || null])) });
+    }
     if (!bySubject && typeof b.system !== 'string') return http.sendProblem(res, 400, 'identity.bad_request', { detail: 'system is required with ids', ctx: req.ov });
     const results = await subjects.resolveBatch(db, bySubject
         ? { subject_ids: list }
