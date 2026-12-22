@@ -56,8 +56,10 @@ assert.strictEqual(doneFirst[1].after, undefined, 'once NCMEC is done, scanning 
 // ── The checklist counts actions and draws each step under its lead ──
 const list = checklist(rows);
 assert.strictEqual(list.counts.needed, rows.filter((r) => r.state === 'needed').length, 'the state counts still add up to the rows');
-// Needed: Chrome (1 action for 3 keys), npm, NCMEC (+ scanning), DMCA; GitHub secret; not working: GitHub ID.
-assert.strictEqual(list.counts.actions, list.counts.needed + list.counts.not_working - 3);
+// Needed: Chrome (1 action for 3 keys), npm, NCMEC (+ scanning), DMCA; GitHub secret. The failing GitHub ID is an
+// error, counted in not_working only, never as one more thing to give.
+assert.strictEqual(list.counts.not_working, 1);
+assert.strictEqual(list.counts.actions, list.counts.needed - 3);
 const ids = list.rows.map((r) => r.id);
 const at = (id) => ids.indexOf(id);
 assert.strictEqual(at('codes/codes.publishing/chrome.client_secret'), at('codes/codes.publishing/chrome.client_id') + 1);
@@ -76,7 +78,7 @@ const ctx = {
 vm.createContext(ctx);
 vm.runInContext(read('glossary.js') + '\n' + read('ai.js') + '\n' + read('setup.js') + '\n;globalThis.__s = { setupSummary, setupStateLine, setupRowHtml };', ctx);
 const S = ctx.__s;
-assert.strictEqual(S.setupSummary({ needed: 5, not_working: 1, connected: 4, optional: 0, actions: 4 }), '3 things need you (5 steps) · 1 not working · 4 connected');
+assert.strictEqual(S.setupSummary({ needed: 5, not_working: 1, connected: 4, optional: 0, actions: 3 }), '3 things need you (5 steps) · 1 not working · 4 connected');
 assert.strictEqual(S.setupSummary({ needed: 2, not_working: 0, connected: 1, optional: 0 }), '2 things need you · 0 not working · 1 connected', 'an older answer without actions reads as before');
 assert.strictEqual(S.setupStateLine(by('Chrome client ID')), 'Needed for publishing the extension. One sign-up: 3 keys, listed together.');
 assert.strictEqual(S.setupStateLine(by('Chrome client secret')), 'Comes with "Chrome client ID" above: the same sign-up gives it.');
@@ -92,4 +94,95 @@ const g = G.build({ setup: list, ai: null, machines: null, access: {}, progress:
 const legalStep = g.steps.find((s) => s.id === 'keys-legal');
 assert.strictEqual(legalStep.count, legal.counts.actions, 'the guide counts the same actions');
 assert.ok(legalStep.plain.startsWith(`${legal.counts.actions} things here wait on you.`), legalStep.plain);
+
+// ── empty-partial-complete-failed: an alternatives group's option is a whole account (plan new 381 review) ──
+// Connect's real schema (OpenVibe.Connect server/settings.js): one x-group for every app, one x-required-for per app,
+// a client ID (not secret-named) then its secret.
+const apps = ['Twitch', 'Google', 'Linear', 'Notion', 'Meta', 'Twilio'];
+const connectProps = Object.fromEntries(apps.flatMap((a) => ['id', 'secret'].map((k) => [`${a.toLowerCase()}_client_${k}`, {
+    type: 'string', title: `${a} client ${k === 'id' ? 'ID' : 'secret'}`, 'x-group': 'Sign-in apps', 'x-required-for': `${a} sign-in`,
+    'x-owner-input': { group: 'sign-in-apps', unlocks: 'x', test: true },
+}])));
+const connectRows = (values, testsOf = new Map()) => {
+    const n = { namespace: 'connect.signin_apps', values, schema: { properties: connectProps }, classification: Object.fromEntries(Object.keys(connectProps).map((k) => [k, k.endsWith('_secret') ? 'secret' : 'config'])) };
+    return settleDependents(settleAlternatives(rowsOf('connect', n, testsOf)));
+};
+const secretSet = { redacted: true, fingerprint: 'fp' };
+const st = (rs) => Object.fromEntries(rs.map((r) => [r.key, r.state]));
+const onlyNeeded = (rs) => rs.filter((r) => r.state === 'needed').map((r) => r.key);
+// empty: the first app's ID and secret are both needed, as one action, and name the five other apps
+let cr = connectRows({});
+assert.deepStrictEqual(onlyNeeded(cr), ['twitch_client_id', 'twitch_client_secret'], 'the ID and the secret are not split');
+assert.strictEqual(cr[0].alternatives, 5, 'five other apps, not five other keys');
+assert.strictEqual(cr[0].steps, 2);
+assert.strictEqual(cr[1].after.id, 'connect/connect.signin_apps/twitch_client_id');
+assert.ok(cr.slice(2).every((r) => r.state === 'optional' && r.alternative === true));
+assert.strictEqual(checklist(cr).counts.actions, 1, 'one sign-in app to make');
+// partial: one app half set: its other key is the one action; the other apps are alternatives
+cr = connectRows({ google_client_id: '123.apps.googleusercontent.com' });
+assert.deepStrictEqual(onlyNeeded(cr), ['google_client_secret']);
+assert.strictEqual(st(cr).twitch_client_id, 'optional');
+assert.strictEqual(checklist(cr).counts.actions, 1);
+// complete: nothing waits
+cr = connectRows({ google_client_id: '123.apps.googleusercontent.com', google_client_secret: secretSet });
+assert.deepStrictEqual(onlyNeeded(cr), []);
+assert.strictEqual(checklist(cr).counts.actions, 0);
+// failed: the staged app's test failed: an error on that app, never a reason to need every other app
+cr = connectRows({ google_client_id: '123.apps.googleusercontent.com' },
+    new Map([['connect|connect.signin_apps|google_client_id', { passed: false, message: 'invalid_client', at: '2026-12-21T00:00:00Z', tried: null }]]));
+assert.strictEqual(st(cr).google_client_id, 'not_working');
+assert.deepStrictEqual(onlyNeeded(cr), ['google_client_secret'], 'the other apps are not required');
+assert.ok(['twitch', 'linear', 'notion', 'meta', 'twilio'].every((a) => st(cr)[`${a}_client_id`] === 'optional' && st(cr)[`${a}_client_secret`] === 'optional'));
+const crList = checklist(cr);
+assert.deepStrictEqual([crList.counts.actions, crList.counts.not_working], [1, 1], 'the error stays apart from the action');
+// Domains' registrars (OpenVibe.Domains server/registrars.js): six registrars, ten secret keys. Six options, not ten.
+const reg = (title, key, feature, secret = true) => [key, { type: 'string', title, 'x-group': 'Domains', 'x-required-for': feature, 'x-owner-input': { group: 'domains', unlocks: 'x' }, ...(secret ? { writeOnly: true } : {}) }];
+const registrarProps = Object.fromEntries([
+    reg('Cloudflare API token', 'cloudflare_api_token', 'Cloudflare domains'),
+    reg('Porkbun API key', 'porkbun_api_key', 'Porkbun domains'), reg('Porkbun secret API key', 'porkbun_secret_api_key', 'Porkbun domains'),
+    reg('Namecheap API user', 'namecheap_api_user', 'Namecheap domains'), reg('Namecheap API key', 'namecheap_api_key', 'Namecheap domains'),
+    reg('Namecheap allowed address', 'namecheap_client_ip', 'Namecheap domains', false),
+    reg('Gandi personal access token', 'gandi_api_token', 'Gandi domains'),
+    reg('Dynadot API key', 'dynadot_api_key', 'Dynadot domains'), reg('Dynadot API secret', 'dynadot_api_secret', 'Dynadot domains'),
+    reg('Spaceship API key', 'spaceship_api_key', 'Spaceship domains'), reg('Spaceship API secret', 'spaceship_api_secret', 'Spaceship domains'),
+]);
+const regRows = settleDependents(settleAlternatives(rowsOf('domains', { namespace: 'domains.registrars', values: {}, schema: { properties: registrarProps } })));
+assert.strictEqual(regRows[0].alternatives, 5, 'five other registrars, not nine other keys');
+assert.deepStrictEqual(onlyNeeded(regRows), ['cloudflare_api_token']);
+// a pair registrar first: both halves stay needed, as one action
+const { cloudflare_api_token: _cf, ...pairsFirst } = registrarProps;
+const pairRows = settleDependents(settleAlternatives(rowsOf('domains', { namespace: 'domains.registrars', values: {}, schema: { properties: pairsFirst } })));
+assert.deepStrictEqual(onlyNeeded(pairRows), ['porkbun_api_key', 'porkbun_secret_api_key']);
+assert.strictEqual(pairRows[0].alternatives, 4);
+assert.strictEqual(checklist(pairRows).counts.actions, 1);
+
+// ── error-only-and-mixed: the guide counts what Setup counts; an error is said apart, never as owner input ──
+const keyRowOf = (id, state, extra = {}) => ({ id, state, title: id, service_name: 'OpenVibe.Connect', group: 'sign-in-apps', ...extra });
+const guideOf = (rs) => {
+    const sl = checklist(rs);
+    const out = G.build({ setup: sl, ai: null, machines: null, access: {}, progress: {} });
+    return { sl, step: out.steps.find((s) => s.id === 'keys-sign-in-apps'), left: out.steps.find((s) => s.id === 'finish').items.find((i) => i.step === 'keys-sign-in-apps') };
+};
+// error only: nothing to give, one error
+let gv = guideOf([keyRowOf('connect/c/google_client_id', 'not_working'), keyRowOf('connect/c/twitch_client_id', 'optional')]);
+assert.strictEqual(gv.sl.counts.actions, 0, 'Setup: no thing needs you');
+assert.strictEqual(gv.step.count, 0, 'the guide agrees: a failed test is not owner input');
+assert.strictEqual(gv.step.broken, 1);
+assert.notStrictEqual(gv.step.state, 'needs_you');
+assert.ok(!/wait/.test(gv.step.plain) && /1 is set but not working/.test(gv.step.plain), gv.step.plain);
+assert.strictEqual(gv.left.text, 'Sign-in apps · 1 not working', 'still left to fix, said as an error');
+assert.strictEqual(S.setupSummary(gv.sl.counts), '0 things need you · 1 not working · 0 connected · 1 optional');
+// mixed: one app's secret to give (its ID folded under it), another app failing
+gv = guideOf(settleDependents([
+    keyRowOf('connect/c/twitch_client_id', 'needed', { kind: 'key', service: 'connect', namespace: 'c', account: 'Sign-in apps', required_for: 'Twitch sign-in' }),
+    keyRowOf('connect/c/twitch_client_secret', 'needed', { kind: 'key', service: 'connect', namespace: 'c', account: 'Sign-in apps', required_for: 'Twitch sign-in' }),
+    keyRowOf('connect/c/google_client_id', 'not_working', { kind: 'key', service: 'connect', namespace: 'c', account: 'Sign-in apps', required_for: 'Google sign-in' }),
+]));
+assert.deepStrictEqual([gv.sl.counts.actions, gv.sl.counts.not_working], [1, 1]);
+assert.strictEqual(gv.step.count, gv.sl.groups[0].counts.actions, 'the guide and Setup count the same actions');
+assert.strictEqual(gv.step.state, 'needs_you');
+assert.ok(gv.step.plain.startsWith('1 thing here waits on you.') && /1 is set but not working/.test(gv.step.plain), gv.step.plain);
+assert.strictEqual(gv.left.text, 'Sign-in apps · 1 waiting, 1 not working');
+assert.ok(S.setupSummary(gv.sl.counts).startsWith('1 thing needs you (2 steps) · 1 not working'), S.setupSummary(gv.sl.counts));
+
 console.log('setup dependent steps: one sign-up and a to-do that follows another are one owner action; provider errors stay their own: passed');

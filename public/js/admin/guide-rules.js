@@ -209,17 +209,23 @@
             const rows = arr(g.rows);
             const needed = rows.filter((r) => r.state === 'needed' || r.state === 'not_working');
             const optional = rows.filter((r) => r.state === 'optional');
-            // A dependent step (one sign-up's other keys, a to-do that follows another) is not one more thing (plan new 381).
-            const acts = needed.filter((r) => !r.after).length;
+            // What waits on the owner's input, counted as Setup counts it (plan new 381): a Needed row, a dependent step (one
+            // sign-up's other keys, a to-do that follows another) once with the row it follows. A key whose last test
+            // failed is an error, not one more thing to give: it is said apart, as Setup's "N not working".
+            const acts = rows.filter((r) => r.state === 'needed' && !r.after).length;
+            const broken = rows.filter((r) => r.state === 'not_working').length;
+            const waits = acts ? `${acts} thing${acts === 1 ? '' : 's'} here wait${acts === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : '';
+            const fails = broken ? `${broken} ${broken === 1 ? 'is' : 'are'} set but not working: the last test failed, and the row says why. Fix it there and test again.` : '';
             steps.push(step(`keys-${g.id}`, 'Keys and accounts', g.label,
-                needed.length ? `${acts} thing${acts === 1 ? '' : 's'} here wait${acts === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
+                acts || broken ? [waits, fails].filter(Boolean).join(' ') : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
                 {
-                    state: needed.length ? 'needs_you' : optional.length ? 'optional' : 'done',
+                    state: acts ? 'needs_you' : broken ? 'todo' : optional.length ? 'optional' : 'done',
                     // The rows themselves (11-14, the owner: "bring you to a place to actually configure it while also having a
                     // link to where to actually obtain it"): the guide draws them with the Setup tab's field, Save, Test and
                     // "Where to get it". Waiting first, then the optional ones, then what is set.
                     rows: [...needed, ...optional, ...rows.filter((r) => r.state === 'connected')].map((r) => r.id),
                     count: acts,
+                    broken,
                     open: { label: 'Open in Setup', href: `/admin/setup#${g.id}` },
                 }));
         }
@@ -230,7 +236,7 @@
         const open = counted.filter((s) => s.state === 'todo' || s.state === 'needs_you');
         steps.push(step('finish', 'Finish', open.length ? 'What is left' : 'All set',
             open.length ? `${done} of ${counted.length} steps are done. These still want you:` : 'Everything the guide covers is set up. Come back any time: it rereads the live state each time.',
-            { state: open.length ? 'todo' : 'done', items: open.map((s) => ({ text: s.count ? `${s.title} · ${s.count} waiting` : s.items && s.items.length ? `${s.title} · ${s.items.length} to do` : s.title, step: s.id, state: s.state })) }));
+            { state: open.length ? 'todo' : 'done', items: open.map((s) => ({ text: s.count || s.broken ? `${s.title} · ${[s.count ? `${s.count} waiting` : '', s.broken ? `${s.broken} not working` : ''].filter(Boolean).join(', ')}` : s.items && s.items.length ? `${s.title} · ${s.items.length} to do` : s.title, step: s.id, state: s.state })) }));
         const next = steps.find((s) => s.id !== 'welcome' && (s.state === 'todo' || s.state === 'needs_you')) || null;
         return { steps, done, total: counted.length, next: next ? next.id : 'finish' };
     }

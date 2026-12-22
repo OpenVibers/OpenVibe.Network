@@ -30,8 +30,11 @@ if (location.hash === '#reauth-done' && window.opener && window.opener !== windo
 
 function setupPlural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
-/** How many things wait on the owner: a dependent step counts once, with the row it follows (plan new 381). */
-function setupActions(c) { return typeof c.actions === 'number' ? Math.max(0, c.actions - (c.not_working || 0)) : c.needed; }
+/**
+ * How many things wait on the owner's input: a dependent step counts once, with the row it follows (plan new 381). A
+ * Not working row is an error, said apart ("N not working"), never one of these; the guide counts the same.
+ */
+function setupActions(c) { return typeof c.actions === 'number' ? c.actions : c.needed; }
 
 /** "6 things need you · 2 not working · 31 connected · 4 optional" */
 function setupSummary(c) {

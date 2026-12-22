@@ -19,8 +19,9 @@
  * with its actor, history and rollback like any other setting.
  * Dependent steps are one owner action (plan new 381): the needed keys of one sign-up (the same service, namespace,
  * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
- * counts.actions is how many things really wait on the owner. A key that is set but failing is never folded in: a
- * provider error stays its own Not working row.
+ * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
+ * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
+ * working row, counted in counts.not_working only.
  *
  * test/setup.test.js
  */
@@ -160,11 +161,13 @@ const ALTERNATIVES = new Set(['mail.sending', 'billing.payments', 'connect.signi
     'host.data_sources', 'chat.apps', 'chat.voices']);
 function settleAlternatives(rows) {
     const started = new Set();   // "ns|feature" with a key set
-    const covered = new Set();   // ns with a connected feature
+    // ns with an option chosen: a feature with a key set, connected or not. A set key whose test failed is the owner's
+    // chosen option with a provider error, not a reason to ask for every other option (plan new 381 review: one failing
+    // sign-in app made the other five "needed").
+    const covered = new Set();
     for (const r of rows) {
         if (r.kind !== 'key' || !ALTERNATIVES.has(r.namespace) || !r.required_for) continue;
-        if (r.set) started.add(`${r.namespace}|${r.required_for}`);
-        if (r.set && r.state === 'connected') covered.add(r.namespace);
+        if (r.set) { started.add(`${r.namespace}|${r.required_for}`); covered.add(r.namespace); }
     }
     for (const r of rows) {
         if (r.kind !== 'key' || r.state !== 'needed' || !ALTERNATIVES.has(r.namespace)) continue;
@@ -174,23 +177,36 @@ function settleAlternatives(rows) {
     }
     // Nothing in the group connected or started yet: ONE option is what the job needs, not every one (12-06: with no
     // GPU provider yet, all 15 GPU keys and 10 server clouds said "needed", 25 of the 31 things that "needed" the owner).
-    // The first provider key stays needed and names how many others would do; the rest wait as optional alternatives,
-    // and a limit or setting of the group (a monthly cap) only matters once a provider is there.
+    // An option is one account: the keys of one feature (x-required-for) and account (x-group) are made together, so a
+    // sign-in app's client ID and secret or a registrar's key pair stay needed together and count as one option (plan
+    // new 381 review). Only when every key of the group names the same feature are the provider keys themselves the
+    // options. The first option stays needed and its first row names how many others would do; the rest wait as
+    // optional alternatives, and a limit or setting of the group (a monthly cap) only matters once a provider is there.
     const providerKey = (r) => r.secret || /(^|_)(api_)?(key|token|secret)$/.test(String(r.key || ''));
+    const bundleOf = (r) => `${r.required_for}|${r.account || ''}`;
     const open = new Map();
     for (const r of rows) {
         if (r.kind !== 'key' || r.state !== 'needed' || !ALTERNATIVES.has(r.namespace)) continue;
-        if (covered.has(r.namespace) || [...started].some((x) => x.startsWith(`${r.namespace}|`))) continue;
+        if (covered.has(r.namespace)) continue;
         if (!open.has(r.namespace)) open.set(r.namespace, []);
         open.get(r.namespace).push(r);
     }
     for (const group of open.values()) {
         const keys = group.filter(providerKey);
-        const lead = keys[0];
-        if (!lead || keys.length < 2) continue;
-        lead.alternatives = keys.length - 1;
+        const bundles = [...new Set(keys.map(bundleOf))];
+        let members;
+        let others;
+        if (bundles.length > 1) {
+            members = group.filter((r) => bundleOf(r) === bundles[0]);
+            others = bundles.length - 1;
+        } else {
+            if (keys.length < 2) continue;
+            members = [keys[0]];
+            others = keys.length - 1;
+        }
+        members[0].alternatives = others;
         for (const r of group) {
-            if (r === lead) continue;
+            if (members.includes(r)) continue;
             r.state = 'optional';
             r.alternative = true;
         }
@@ -312,8 +328,9 @@ function checklist(rows) {
     const sorted = [];
     const place = (r) => { sorted.push(r); for (const f of ranked) if (follows(f) && f.after.id === r.id) place(f); };
     for (const r of ranked) if (!follows(r)) place(r);
-    // actions: what really waits on the owner: Needed and Not working rows, a dependent step counted once with its lead.
-    const acts = (r) => (r.state === 'needed' || r.state === 'not_working') && !follows(r);
+    // actions: what really waits on the owner's input: Needed rows, a dependent step counted once with its lead. A Not
+    // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it).
+    const acts = (r) => r.state === 'needed' && !follows(r);
     const counts = { needed: 0, not_working: 0, connected: 0, optional: 0, total: rows.length, actions: 0 };
     for (const r of rows) { counts[r.state] += 1; if (acts(r)) counts.actions += 1; }
     const groups = new Map();
