@@ -150,9 +150,9 @@ for (let i = 0; i < 6; i++) await ins.run(1, 'tools', 'dns');
     {
         const liveList = http.createServer((req, res) => {
             res.setHeader('content-type', 'application/json');
-            res.end(JSON.stringify(req.url === '/api/streams' ? { streams: [{ id: 1, viewer_count: 3, total_viewer_count: 5, username: 'ada', display_name: 'Ada', title: 'Morning drive', managed_stream_id: 265 },
-                { id: 2, viewer_count: 2, username: 'ada', display_name: 'Ada', title: 'The robot', managed_stream_slug: 'robot', managed_stream_id: 266 },
-                { id: 3, viewer_count: 0, username: 'bo', title: 'Hi' }] } : {}));
+            res.end(JSON.stringify(req.url === '/api/streams' ? { streams: [{ id: 1, viewer_count: 3, total_viewer_count: 5, viewer_count_complete: true, username: 'ada', display_name: 'Ada', title: 'Morning drive', managed_stream_id: 265 },
+                { id: 2, viewer_count: 2, total_viewer_count: 2, viewer_count_complete: true, username: 'ada', display_name: 'Ada', title: 'The robot', managed_stream_slug: 'robot', managed_stream_id: 266 },
+                { id: 3, viewer_count: 0, total_viewer_count: 0, viewer_count_complete: true, username: 'bo', title: 'Hi' }] } : {}));
         });
         await new Promise(r => liveList.listen(0, '127.0.0.1', r));
         const pulseSvc = await createFrameService(db, { services: { live: { internalUrl: `http://127.0.0.1:${liveList.address().port}` } } }, null);
