@@ -194,6 +194,20 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         ['an unclosed list-item HTML comment ends at its sibling', ['- <!-- editorial notes', '  ' + example, real]],
         ['an HTML pre block contains literal list examples', ['<pre>', example, '</pre>', '', real]],
         ['a nested HTML pre block ends before the next sibling', ['- <pre>', '  ' + example, real]],
+        ['spaced dash break before an indented fence', ['- - -', '  ' + ticks, example, '  ' + ticks, real]],
+        ['spaced star break before an indented fence', ['* * *', '   ~~~', example, '   ~~~', real]],
+        ['underscore break before an indented fence', ['_ _ _', '  ~~~', example, '  ~~~', real]],
+        ['single-dash Setext before an indented fence', ['Installation notes', '-', '  ' + ticks, example, '  ' + ticks, real]],
+        ['thematic break in a list', ['- Container', '', '  - - -', '    ~~~', '  ' + example, '    ~~~', '  ' + real]],
+        ['single-dash Setext in a list', ['- Container', '  -', '    ' + ticks, '  ' + example, '    ' + ticks, '  ' + real]],
+        ['thematic break on an ordered marker line', ['1. - - -', '     ~~~', '   ' + example, '     ~~~', real]],
+        ['ATX heading before a real marker-only item', ['# Setup', '-', '  ' + ticks, '  ' + example, real]],
+        ['leading details block', ['<details>', example, '</details>', '', real]],
+        ['div block in a listing', ['# Docs', '<div>', example, '</div>', '', real]],
+        ['form block in a list ends at a blank', ['- Group', '', '  <form>', '  ' + example, '  </form>', '', '  ' + real]],
+        ['nested table block ends on dedent', ['- <table>', '  ' + example, real]],
+        ['standalone custom tag outside a paragraph', ['<fixture-info id="guide">', example, '</fixture-info>', '', real]],
+        ['pre does not end at a blank', ['<pre>', example, '', example, '</pre>', real]],
     ];
     for (const [name, lines] of fenceCases) {
         assert.deepStrictEqual(S.parseDocLinks(lines.join('\n'), sites[0]).map(t => t.label), visible, name);
@@ -286,6 +300,9 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
                 return new Response('<!-- provider maintenance --> <aside role="status">Scheduled maintenance</aside>');
             }
             if (recoverMode === 'xhtml-type') return new Response('<p>Planned maintenance</p>', { headers: { 'content-type': 'application/xhtml+xml' } });
+            if (recoverMode === 'table-fragment') return new Response('<!-- provider maintenance --> <table><tr><td>Back soon</td></tr></table>');
+            if (recoverMode === 'form-fragment') return new Response('<!-- provider\nmaintenance -->\n<form><p>Back soon</p></form>');
+            if (recoverMode === 'raw-html-example') return new Response(['<details>', example, '</details>', '', real].join('\n'));
             if (recoverMode === 'with-html-example') {
                 return new Response('# OpenVibe.Live\n\n- ~~~html\n  <!doctype html>\n  <html><body>Example document</body></html>\n  ~~~\n' + real);
             }
@@ -310,6 +327,38 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.id), validIds, `${mode}: invalid HTML 200 keeps the last good listing`);
         await recoverTerms.refresh();
         assert.strictEqual(recoverTerms.get().version, stableVersion, `${mode}: invalid response keeps the registry ETag`);
+    }
+    const app = require('express')();
+    app.use('/api/v1/terms', T.router({ terms: recoverTerms, requireAuth: (_req, _res, next) => next() }));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+    try {
+        const endpoint = 'http://127.0.0.1:' + server.address().port + '/api/v1/terms';
+        const kept = await fetch(endpoint);
+        assert.strictEqual(kept.status, 200);
+        const etag = kept.headers.get('etag');
+        assert.ok(etag);
+        await kept.json();
+        for (const mode of ['table-fragment', 'form-fragment']) {
+            recoverMode = mode;
+            await recoverDocs.refresh();
+            await recoverTerms.refresh();
+            const unchanged = await fetch(endpoint, { headers: { 'If-None-Match': etag } });
+            assert.strictEqual(unchanged.status, 304, mode + ' keeps the mounted ETag');
+        }
+        recoverMode = 'raw-html-example';
+        await recoverDocs.refresh();
+        await recoverTerms.refresh();
+        const changed = await fetch(endpoint, { headers: { 'If-None-Match': etag } });
+        assert.strictEqual(changed.status, 200);
+        const api = await changed.json();
+        const OVTerms = require('openvibe-shared/ov-terms');
+        const matcher = OVTerms.compile(api.terms, { version: api.version });
+        const linked = OVTerms.linkText('Configuration example. Production settings.', { matcher }).filter((word) => word.term);
+        assert.deepStrictEqual(linked.map((word) => word.term.label), visible, 'only authored links enter the mounted registry and Shared matcher');
+    } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
     }
     recoverMode = 'with-html-example';
     assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.label), visible, 'HTML inside Markdown code is not a maintenance response');

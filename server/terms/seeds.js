@@ -80,18 +80,34 @@ function productTerms(products, listed) {
 
 // Only relevant Markdown blocks: the same outside-code lines feed both discovery and the HTML check.
 // A marker-only item keeps a container with one space of padding, even when the marker ends the line.
+const THEMATIC = /^ {0,3}(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$/;
+const SETEXT = /^ {0,3}(?:-+|=+) *$/;
 const LIST_ITEM = /^( {0,3})([-+*]|\d{1,9}[.)])(?:( {1,4})(?=\S)| *$)/;
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const COMMENT_OPEN = /^ {0,3}<!--/;
 const RAW_HTML_OPEN = /^ {0,3}<(pre|script|style|textarea)(?=[\s>]|$)/i;
+const BLOCK_HTML_OPEN = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?= |\/?>|$)/i;
+const STANDALONE_HTML_TAG = /^ {0,3}<\/?[a-z][a-z0-9-]*(?= |\/?>)(?:[^<>"']|"[^"]*"|'[^']*')*> *$/i;
 const HTML_TYPE = /^\s*(?:text\/html|application\/xhtml\+xml)\s*(?:;|$)/i;
 const indentOf = (line) => /^ */.exec(line)[0].length;
+
+// A named raw block can contain blank lines; an ordinary block tag or a standalone tag cannot.
+function htmlBlockStart(line, inParagraph = false) {
+    const raw = RAW_HTML_OPEN.exec(line);
+    if (raw) return { end: new RegExp('</' + raw[1] + '[ \\t]*>', 'i') };
+    if (/^ {0,3}<\?/.test(line)) return { end: /\?>/ };
+    if (/^ {0,3}<![a-z]/i.test(line)) return { end: />/ };
+    if (/^ {0,3}<!\[CDATA\[/.test(line)) return { end: /\]\]>/ };
+    if (BLOCK_HTML_OPEN.test(line) || (!inParagraph && STANDALONE_HTML_TAG.test(line))) return { end: null };
+    return null;
+}
 
 function docsMarkdownLines(markdown) {
     const outside = [];
     const lists = [];   // indentation where each enclosing item starts its content
     let fence = null;
     let html = null;
+    let paragraph = null;
     for (let line of markdown.replace(/^\uFEFF/, '').split(/\r\n?|\n/, DOCS_LINES_MAX)) {
         let extra = 0;
         line = line.replace(/\t/g, (_, at) => {
@@ -99,8 +115,9 @@ function docsMarkdownLines(markdown) {
             extra += width - 1;
             return ' '.repeat(width);
         });
+        const blank = !line.trim();
         if (fence) {
-            if (line.trim() && indentOf(line) < fence.indent) {
+            if (!blank && indentOf(line) < fence.indent) {
                 // An unclosed fence ends at the end of its enclosing list item (or at EOF at the top level).
                 fence = null;
             } else {
@@ -112,10 +129,10 @@ function docsMarkdownLines(markdown) {
 
         let strippedComment = false;
         if (html) {
-            if (line.trim() && indentOf(line) < html.indent) {
+            if ((blank && html.end === null) || (!blank && indentOf(line) < html.indent)) {
                 html = null; // Like fences, HTML blocks cannot consume the next sibling.
             } else {
-                const close = html.end.exec(line);
+                const close = html.end && html.end.exec(line);
                 if (!close) continue;
                 const block = html;
                 html = null;
@@ -124,16 +141,26 @@ function docsMarkdownLines(markdown) {
                 strippedComment = true;
             }
         }
-        if (!line.trim()) continue;
+        if (!line.trim()) { paragraph = null; continue; }
 
         const indent = indentOf(line);
         while (lists.length && indent < lists[lists.length - 1]) lists.pop();
         let base = strippedComment ? indent : (lists[lists.length - 1] || 0);
-        let marker;
-        while (!strippedComment && (marker = LIST_ITEM.exec(line.slice(base)))) {
+        let boundary = false;
+        while (!strippedComment) {
+            const inner = line.slice(base);
+            if (THEMATIC.test(inner) || (paragraph === base && SETEXT.test(inner))) {
+                boundary = true;
+                break;
+            }
+            const marker = LIST_ITEM.exec(inner);
+            if (!marker) break;
+            // A marker-only item still opens a container with one padding space.
             base += marker[1].length + marker[2].length + (marker[3] ? marker[3].length : 1);
             lists.push(base);
+            paragraph = null; // Opening an item starts fresh, even at a sibling's indentation.
         }
+        if (boundary) { paragraph = null; outside.push(line); continue; }
         let content = line.slice(base);
         let opening;
         while ((opening = COMMENT_OPEN.exec(content))) {
@@ -147,20 +174,22 @@ function docsMarkdownLines(markdown) {
             strippedComment = true;
         }
         // Keep a trailing HTML preamble for maintenance detection, not Markdown links after a comment.
-        if (!content.trim() || (strippedComment && !content.startsWith('<'))) continue;
+        if (!content.trim() || (strippedComment && !content.startsWith('<'))) { paragraph = null; continue; }
         const outsideLine = strippedComment ? content : line;
-        const raw = RAW_HTML_OPEN.exec(content);
+        const raw = htmlBlockStart(content, !strippedComment && paragraph === base);
         if (raw) {
-            const end = new RegExp('</' + raw[1] + '[ \\t]*>', 'i');
-            if (!end.test(content)) html = { indent: base, end, comment: false };
+            if (!raw.end || !raw.end.test(content)) html = { indent: base, end: raw.end };
             outside.push(outsideLine);
+            paragraph = null;
             continue;
         }
         const hit = FENCE_LINE.exec(content);
         if (hit && (hit[1][0] !== '`' || !hit[2].includes('`'))) {
             fence = { indent: base, char: hit[1][0], len: hit[1].length };
+            paragraph = null;
         } else if (!/^ {4}/.test(content)) {
             outside.push(outsideLine);
+            paragraph = /^ {0,3}(?:#{1,6}(?: |$)|>|\[[^\]]+\]:)/.test(content) ? null : base;
         }
     }
     return outside;
@@ -210,12 +239,13 @@ function parseDocLines(lines, site) {
     return out;
 }
 
-// Look at the document's outside-code preamble, not the literal HTML shown in Markdown examples.
-function validDocsListing(text, lines) {
+// A leading HTML fragment with no real docs is unavailable, not a confirmed empty listing.
+function validDocsListing(text, lines, hasDocs) {
     if (text.includes('\u0000')) return false;
     const preamble = lines.join('\n').slice(0, 4096).trimStart();
-    if (/^(?:<\?xml[^>]*\?>\s*)?<(?:!doctype\s+html\b|\/?(?:html|head|body|title|meta|h[1-6]|p|div|main|section|article|aside|header|footer|center|script|style)(?=[\s/>]))/i.test(preamble)) return false;
-    return !/^\s*<(?:!doctype\s+html\b|\/?(?:html|head|body)(?=[\s/>]))/im.test(preamble);
+    if (/^\s*<(?:!doctype\s+html\b|\/?(?:html|head|body)(?=[\s/>]))/im.test(preamble)) return false;
+    const first = preamble.split('\n', 1)[0];
+    return hasDocs || (!htmlBlockStart(first) && !/^<\/?meta(?= |\/?>|$)/i.test(first));
 }
 
 /** One guarded https GET (fixed open-site hosts, safe lookup, no redirects, bounded bytes and time). */
@@ -302,8 +332,9 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
                 try {
                     const text = await read(`https://${host}/llms.txt`);
                     const lines = docsMarkdownLines(text);
-                    if (!validDocsListing(text, lines)) throw new Error('invalid docs listing');
-                    byHost.set(host, parseDocLines(lines, { ...site, host }));
+                    const terms = parseDocLines(lines, { ...site, host });
+                    if (!validDocsListing(text, lines, terms.length > 0)) throw new Error('invalid docs listing');
+                    byHost.set(host, terms);
                     ok += 1;
                 } catch {
                     failed += 1;
