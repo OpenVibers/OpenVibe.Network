@@ -68,7 +68,7 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
 
 (async () => {
     // The subscriptions this consumer is meant for, and nothing else.
-    assert.deepStrictEqual(TOPICS, ['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.cancelled', 'views.milestone',
+    assert.deepStrictEqual(TOPICS, ['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.updated', 'today.event.cancelled', 'views.milestone',
         'share.granted', 'share.revoked', 'share.transfer.requested', 'share.transfer.accepted', 'share.transfer.declined', 'share.access.requested',
         'chat.moderation.action', 'live.moderation.action', 'community.moderation.action', 'space.moderation.action', 'tips.interaction.moderated', 'billing.staff.action',
         ...['media', 'tools', 'games', 'wiki', 'blog', 'news', 'reviews', 'deals', 'coupons', 'trade', 'services'].map((svc) => `${svc}.moderation.action`),
@@ -370,6 +370,49 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
         const fourth = await post(todayEvent('today.event.scheduled'), { now: clock });
         assert.deepStrictEqual([fourth.body.outcome, fourth.body.detail], ['skipped:daily_limit', { announced_today: 3 }]);
         assert.strictEqual((await sched(21)).length, 3);
+
+        // Updated (plan 09 ID-05): two followers, one has read the notice. Two edits in a row rewrite the notices they
+        // already have in place: one row each, read stays read, unread stays unread, nothing created or pushed. A
+        // repeat, a late older seq and an edit of a stream nobody was told about change nothing.
+        {
+            const id = e1.payload.event_id;
+            const mine = async (uid) => (await sched(uid)).filter((x) => JSON.parse(x.rich_content).context.today_event_id === id);
+            assert.strictEqual(JSON.parse((await mine(21))[0].rich_content).context.seq, 0, 'the scheduled notice keeps its seq');
+            await db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').run((await mine(21))[0].id);
+            const unread = async (uid) => Number((await db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND is_read = 0').get(uid)).n);
+            const state = async () => ({ all21: (await rows(21)).length, all22: (await rows(22)).length, unread21: await unread(21), unread22: await unread(22) });
+            const before = await state();
+            let sends = 0;
+            const { create, createBulk } = notifications;
+            notifications.create = async (...a) => { sends++; return create.apply(notifications, a); };
+            notifications.createBulk = async (...a) => { sends++; return createBulk.apply(notifications, a); };
+            const at = (days) => new Date(clock + days * 86400000).toISOString();
+            const edit = (seq, title, days) => todayEvent('today.event.updated', { event_id: id, title, starts_at: at(days), seq });
+            const u1 = edit(1, 'Robot build part 2 (moved)', 3);
+            r = await post(u1, { now: clock });
+            assert.deepStrictEqual([r.body.outcome, r.body.detail], ['updated', { notices: 2, updated: 2 }], JSON.stringify(r.body));
+            const u2 = edit(2, 'Robot build part 3', 4);
+            assert.strictEqual((await post(u2, { now: clock })).body.outcome, 'updated');
+            assert.strictEqual((await post(u2, { now: clock })).body.duplicate, true, 'a redelivery is the inbox\'s');
+            const late = await post(edit(1, 'Robot build part 2 (moved)', 3), { now: clock });
+            assert.deepStrictEqual([late.body.outcome, late.body.detail], ['stale', { notices: 2, updated: 0 }], 'an older seq arriving late');
+            const [d21] = await mine(21), [d22] = await mine(22);
+            for (const d of [d21, d22]) {
+                assert.match(d.message, /^Robot build part 3 · /);
+                assert.strictEqual(d.message.split(' · ')[1], JSON.parse(d.rich_content).chips[0]);
+                assert.deepStrictEqual([JSON.parse(d.rich_content).context.seq, JSON.parse(d.rich_content).context.starts_at], [2, at(4)]);
+                assert.strictEqual(d.title, 'carol scheduled a stream');
+            }
+            assert.deepStrictEqual([Number(d21.is_read), Number(d22.is_read)], [1, 0], 'read state is the person\'s, never the edit\'s');
+            assert.deepStrictEqual(await state(), before, 'no second row, no invented unread');
+            const quiet = await post(todayEvent('today.event.updated', { seq: 1 }), { now: clock });
+            assert.deepStrictEqual([quiet.body.outcome, quiet.body.detail], ['no-notices', { notices: 0, updated: 0 }], 'an edit is not an announcement');
+            assert.strictEqual((await post(todayEvent('today.event.updated', { event_id: id, seq: 3, status: 'live' }), { now: clock })).body.outcome, 'ignored:status');
+            assert.strictEqual((await post(todayEvent('today.event.updated', { event_id: id, seq: 0 }), { now: clock })).body.outcome, 'ignored:payload');
+            assert.strictEqual((await post(todayEvent('today.event.updated', { event_id: id, seq: 9 }, { source: 'live' }), { now: clock })).body.outcome, 'ignored:source');
+            assert.strictEqual(sends, 0, 'nothing created, nothing pushed');
+            notifications.create = create; notifications.createBulk = createBulk;
+        }
 
         // Cancelled: the stream's notices leave every bell; the others stay.
         const c = await post(todayEvent('today.event.cancelled', { event_id: e1.payload.event_id, status: 'cancelled' }), { now: clock });

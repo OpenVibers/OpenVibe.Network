@@ -373,6 +373,7 @@ their per-category email choice.
 | `trade.alert.triggered` | Trade (`source: trade`) | `subject.id` (`subject.type: user`) | `TRADE_ALERT`, `service`, high |
 | `live.stream.started` | Live (`source: live`) | every follower of `payload.channel.subject`, plus everyone with `stream_live_all` on | `STREAM_LIVE`, `stream`, high; the Discord live alert after commit |
 | `today.event.scheduled` | Today (`source: today`) | every follower of `subject.id`, for a public or followers-only stream 15 min to 14 days ahead; at most 3 announced schedules per streamer a day | `STREAM_SCHEDULED`, `stream`, low (the bell, no toast); the time in the stream's own zone |
+| `today.event.updated` | Today | everyone told by the matching `today.event.scheduled` (no one new) | those notices take the new title and time in place: read state stays, nothing is pushed, an older or repeated `seq` changes nothing |
 | `today.event.cancelled` | Today | everyone told by the matching `today.event.scheduled` | those notices are dismissed |
 
 **Go-lives.** The followers are Network's own follow graph (see "Follow graph"): the active

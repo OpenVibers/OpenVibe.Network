@@ -27,6 +27,9 @@
  *                           each (low priority: the bell, no toast), for a public or followers-only stream
  *                           starting 15 minutes to 14 days ahead, at most SCHEDULED_PER_DAY announced events
  *                           per streamer in 24 hours.
+ *   today.event.updated     the stream's title or time changed (payload.seq went up): the notices people already
+ *                           have show the new title and time in place. Read state and order stay, nobody new is
+ *                           told, nothing is pushed; a repeated or late older seq changes nothing.
  *   today.event.cancelled   the stream was cancelled: those notices are cleared (dismissed), so the bell never
  *                           points at a stream that is not happening.
  *   views.milestone         a creator's item passed 10, 100, 1,000 or 10,000 real people (OpenVibe.Media
@@ -74,7 +77,7 @@ const AUDIT_TOPICS = require('../admin/moderation-audit').TOPICS;
 // notifications that go with it (server/sharing/events.js).
 const SHARE_TOPICS = require('../sharing/events').TOPICS;
 const USAGE_TOPICS = require('../developer/usage').TOPICS;
-const TOPICS = Object.freeze(['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.cancelled', 'views.milestone', ...SHARE_TOPICS, ...AUDIT_TOPICS, ...USAGE_TOPICS]);
+const TOPICS = Object.freeze(['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.updated', 'today.event.cancelled', 'views.milestone', ...SHARE_TOPICS, ...AUDIT_TOPICS, ...USAGE_TOPICS]);
 const LIVE_STARTED_MAX_AGE_MS = 30 * 60 * 1000;
 const SCHEDULED_PER_DAY = 3;
 const SCHEDULE_AHEAD_MIN_MS = 15 * 60 * 1000;
@@ -195,7 +198,7 @@ function todayScheduled(event, { now }) {
     if (starts - now > SCHEDULE_AHEAD_MAX_MS) return 'ignored:too_far';
     return {
         subject, eventId: String(p.event_id), title: clean(p.title, 120) || 'A stream', channel: clean(p.channel, 40) || null,
-        startsAt: new Date(starts).toISOString(), when: whenText(starts, clean(p.tz, 64)),
+        startsAt: new Date(starts).toISOString(), when: whenText(starts, clean(p.tz, 64)), seq: Number.isSafeInteger(p.seq) && p.seq >= 0 ? p.seq : 0,
         url: ownLink(`https://openvibe.today/e/${p.event_id}`) || null,
     };
 }
@@ -265,9 +268,44 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
             type: 'STREAM_SCHEDULED', category: 'stream', priority: 'low', service: 'today',
             title: `${name} scheduled a stream`, message: `${v.title} · ${v.when}`,
             sender_id: streamer.id, sender_name: name, sender_avatar: streamer.avatar_url || null, url: v.url,
-            rich_content: { service: 'today', chips: [v.when], context: { event_id: event.event_id, today_event_id: v.eventId, starts_at: v.startsAt, channel: v.channel } },
+            rich_content: { service: 'today', chips: [v.when], context: { event_id: event.event_id, today_event_id: v.eventId, starts_at: v.startsAt, channel: v.channel, seq: v.seq } },
         }) : [];
         return { outcome: created.length ? 'notified' : targets.size ? 'suppressed:preference' : 'no-recipients', detail: { followers: followers.length, unresolved, targets: targets.size, notified: created.length } };
+    }
+
+    // One stream's schedule notices still in bells, and the in-place edit: the seq guard sits in the UPDATE itself, so of
+    // two deliveries racing, an older seq can never overwrite a newer one (a notice from before seq was kept counts as 0).
+    const scheduledNoticesOf = db.prepare(`SELECT id, rich_content FROM notifications
+        WHERE type = 'STREAM_SCHEDULED' AND is_dismissed = 0 AND rich_content::jsonb -> 'context' ->> 'today_event_id' = ?`);
+    const editScheduled = db.prepare(`UPDATE notifications SET message = ?, rich_content = ?
+        WHERE id = ? AND COALESCE((rich_content::jsonb -> 'context' ->> 'seq')::bigint, 0) < ?`);
+
+    /**
+     * today.event.updated (plan 09 ID-05): one stream is one notice per person. A new title or time rewrites the notices
+     * already in bells; read state, dismissals, order and the daily window stay, and nobody without a notice gets one
+     * (no create, no push). A repeat or a late older seq is 'stale'. Only a still-scheduled stream is edited.
+     */
+    async function todayEventUpdated(event) {
+        if (event.source !== 'today') return 'ignored:source';
+        const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
+        if (!TODAY_EVENT_RE.test(String(p.event_id || '')) || !Number.isSafeInteger(p.seq) || p.seq < 1) return 'ignored:payload';
+        if (p.status !== 'scheduled') return 'ignored:status';
+        const starts = Date.parse(p.starts_at || '');
+        if (!Number.isFinite(starts)) return 'ignored:payload';
+        const notices = await scheduledNoticesOf.all(String(p.event_id));
+        if (!notices.length) return { outcome: 'no-notices', detail: { notices: 0, updated: 0 } };
+        const when = whenText(starts, clean(p.tz, 64));
+        const message = `${clean(p.title, 120) || 'A stream'} · ${when}`;
+        let updated = 0;
+        for (const n of notices) {
+            let rc;
+            try { rc = JSON.parse(n.rich_content || '{}'); } catch { continue; }
+            if (!rc || typeof rc !== 'object') continue;
+            const context = { ...(rc.context || {}), starts_at: new Date(starts).toISOString(), seq: p.seq };
+            const r = await editScheduled.run(message, JSON.stringify({ ...rc, chips: [when], context }), n.id, p.seq);
+            updated += r.changes || 0;
+        }
+        return { outcome: updated ? 'updated' : 'stale', detail: { notices: notices.length, updated } };
     }
 
     /** today.event.cancelled: the stream's schedule notices leave every bell. */
@@ -400,8 +438,9 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
             }
             // View milestones (Task 9, 12-16): a creator's item passed a milestone in real people; never names a viewer.
             if (event.event_type === 'views.milestone') return await viewMilestone(event);
-            if (event.event_type === 'today.event.scheduled' || event.event_type === 'today.event.cancelled') {
-                const out = event.event_type === 'today.event.scheduled' ? await todayEventScheduled(event) : await todayEventCancelled(event);
+            if (event.event_type === 'today.event.scheduled' || event.event_type === 'today.event.updated' || event.event_type === 'today.event.cancelled') {
+                const out = event.event_type === 'today.event.scheduled' ? await todayEventScheduled(event)
+                    : event.event_type === 'today.event.updated' ? await todayEventUpdated(event) : await todayEventCancelled(event);
                 return typeof out === 'string' ? out : { outcome: out.outcome, detail: out.detail };
             }
             // Sharing: the index of what is shared with whom, and the notifications about it.
