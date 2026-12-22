@@ -59,7 +59,7 @@ const publish = (v) => {
 };
 // A day's count, as the source has it: a day it does not have is a zero (the source counts that site), a day it
 // cannot say is null and stays unknown.
-const dayValue = (map, day) => (map && map.has(day) ? map.get(day) : 0);
+const dayValue = (map, day) => (map && map.has(day) ? map.get(day) : null);
 const fmt = (n) => {
     if (n == null || !Number.isFinite(Number(n))) return '—';
     const v = Number(n), a = Math.abs(v);
@@ -131,44 +131,47 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     async function pageviews(days, at) {
         const [beacon, p1] = await Promise.all([beaconPageviews(days, at), p1Approved ? p1Source.pageviews(days, at) : null]);
         if (!beacon && !p1) return null;            // neither source answered: the page says so, never a zero
+        const windowDays = daysOf(days, at);
+        const prevDays = daysBefore(days, at);
         const bySite = new Map();
         const ids = new Set([...(beacon ? beacon.keys() : []), ...(p1 ? p1.keys() : [])]);
         for (const id of ids) {
             if (!published.has(id)) continue;        // the publication gate: a site that is not published is not counted
             const b = beacon ? beacon.get(id) : null;
             const p = p1 ? p1.get(id) : null;
-            const now = !!(p && p.daily.size) || !!(b && b.daily.size);
-            const before = !!(p && p.prevDaily.size) || !!(b && b.prevDaily.size);
             const daily = new Map();
             const prevDaily = new Map();
-            for (const d of daysOf(days, at)) daily.set(d, dayCount(p && p.daily, b && b.daily, d, now));
-            for (const d of daysBefore(days, at)) prevDaily.set(d, dayCount(p && p.prevDaily, b && b.prevDaily, d, before));
+            let coveredNow = 0, coveredBefore = 0;
+            for (const day of windowDays) {
+                if (p && p.daily.has(day)) { daily.set(day, p.daily.get(day)); coveredNow++; }
+                else if (p && p.hiddenNow && p.hiddenNow.has(day)) { daily.set(day, null); coveredNow++; }
+                else if (b && b.daily.has(day)) { daily.set(day, b.daily.get(day)); coveredNow++; }
+            }
+            for (const day of prevDays) {
+                if (p && p.prevDaily.has(day)) { prevDaily.set(day, p.prevDaily.get(day)); coveredBefore++; }
+                else if (p && p.hiddenBefore && p.hiddenBefore.has(day)) { prevDaily.set(day, null); coveredBefore++; }
+                else if (b && b.prevDaily.has(day)) { prevDaily.set(day, b.prevDaily.get(day)); coveredBefore++; }
+            }
+            const p1SourceDays = !!(p && (p.daily.size || p.prevDaily.size
+                || (p.hiddenNow && p.hiddenNow.size) || (p.hiddenBefore && p.hiddenBefore.size)));
+            const bSourceDays = !!(b && (b.daily.size || b.prevDaily.size));
             bySite.set(id, {
-                total: now ? sumValues(daily) : null,
-                prev: before ? sumValues(prevDaily) : null,
+                total: null, prev: null,
                 daily, prevDaily,
-                // Every source that supplied days is credited, not only the one that won the day: a site the
-                // new source counted only before is still counted by the new source, and a site that uses both is
-                // credited with both.
-                source: [...(p && (p.daily.size || p.prevDaily.size) ? ['p1'] : []), ...(b && (b.daily.size || b.prevDaily.size) ? ['beacon'] : [])],
-                // Whether the sources count this window at all: the old source answers the window they do not
-                // cover, and a window they cover but hide entirely is unknown - never the old source's number.
-                coveredNow: now,
-                coveredBefore: before,
+                // Every source that supplied rows is credited, including a day it only reported as hidden.
+                source: [...(p1SourceDays ? ['p1'] : []), ...(bSourceDays ? ['beacon'] : [])],
+                coveredNow, coveredBefore,
+                // A window is covered by the new source only when every day of it was reported: one reported day
+                // must not turn the other days into zeros or displace Live's own window total.
+                p1FullNow: !!(p && windowDays.every((d) => p.coveredNow && p.coveredNow.has(d))),
+                p1FullBefore: !!(p && prevDays.every((d) => p.coveredBefore && p.coveredBefore.has(d))),
             });
         }
         return bySite.size ? bySite : null;
     }
 
-    // A day's count: the new source where it counted that day, the old source for the days it does not cover. A day
-    // neither source has is a zero when a source counts the site (it had no traffic that day), and unknown when no
-    // source counts it at all.
-    function dayCount(pMap, bMap, day, counted) {
-        if (pMap && pMap.has(day)) return pMap.get(day);
-        if (bMap && bMap.has(day)) return bMap.get(day);
-        return counted ? 0 : null;
-    }
-
+    // A day's count: a covered numeric day is visible (or hidden by the publication rule), a covered but hidden
+    // day stays null, and an absent day is unknown unless another source covers it.
     const sumValues = (m) => [...m.values()].reduce((a, n) => a + (n || 0), 0);
 
     /** The days of the window before, oldest first, from the same as-of moment. */
@@ -391,7 +394,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             let seen = false;
             let hidden = false;
             for (const [day, n] of map) if (day >= from && day <= to) {
-                if (n == null) return null;                  // the source cannot say that day: the range is unknown
+                if (n == null) { hidden = true; continue; }   // covered but hidden: not in the sum
                 const v = publish(n);
                 if (v == null) { hidden = true; continue; }   // the rule hides that day: it is not in the sum
                 total += v; seen = true;
@@ -405,32 +408,30 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             const e = pv && pv.get(s.id);
             const isLive = s.id === 'live';
             // The counts as they are; what the page publishes is decided by one rule, for every source. Live counts
-            // its own visits: its own analytics answers the window it has (its days are not split out), and the people
-            // it counts keep their own numbers either way. Each window is answered on its own: a source may have the
-            // days of this window and not the days of the one before it.
+            // its own visits: its own analytics answers the window when the new source does not fully cover it
+            // (its days are not split out), and the people it counts keep their own numbers either way. Each window
+            // is answered on its own: a source may have the days of this window and not the days of the one before.
             const liveNow = isLive && livePv ? livePv.total : null;
             const liveBefore = isLive && livePv ? livePv.prev : null;
             const ownTotal = e ? sumDays(e.daily, window[0], window[window.length - 1]) : null;
             const ownPrev = e ? sumDays(e.prevDaily, prevWindow[0], prevWindow[prevWindow.length - 1]) : null;
-            // The fallback is decided by coverage, not by what the page may show: a window the sources count is
-            // their answer, even when the rule hides every one of its days (an all-suppressed window is unknown,
-            // never the old source's number beside the new source's days). The old source answers the window the
-            // sources do not cover.
-            const rawTotal = e && e.coveredNow ? ownTotal : liveNow;
-            const rawPrev = e && e.coveredBefore ? ownPrev : liveBefore;
+            const fullNow = !!(e && e.p1FullNow);
+            const fullBefore = !!(e && e.p1FullBefore);
+            // A partial new-source window never claims the whole summary: uncovered days are unknown, and for Live
+            // the window stays its own analytics total. A fully covered all-hidden window remains unknown (null).
+            const rawTotal = isLive ? (fullNow ? ownTotal : (liveNow != null ? liveNow : ownTotal)) : ownTotal;
+            const rawPrev = isLive ? (fullBefore ? ownPrev : (liveBefore != null ? liveBefore : ownPrev)) : ownPrev;
             const total = publish(rawTotal);
             const prev = publish(rawPrev);
             const opens24 = e ? publish(dayValue(e.daily, today)) : null;
-            // The seven days are the window now, and the seven before them the window before it, when the page shows
-            // seven days. They answer the same way the window above answers: the old source answers a window the
-            // sources do not count, and a window they count but hide entirely is unknown - never the old source's
-            // number standing beside the new source's days.
+            // The seven days are the window now, and the seven before them are in the current window on a 14+ day
+            // view (30/90) or in the previous window on a 7-day view.
+            const prevSevenMap = e ? (days >= 14 ? e.daily : e.prevDaily) : null;
             const opens7Raw = e ? sumDays(e.daily, sevenFrom, today) : null;
-            const opens7 = opens7Raw != null ? opens7Raw
-                : (!e || !e.coveredNow) && liveNow != null && days === 7 ? publish(liveNow) : null;
-            const opensPrev7Raw = e ? sumDays(e.prevDaily, prevFrom, prevSevenTo) : null;
-            const opensPrev7 = opensPrev7Raw != null ? opensPrev7Raw
-                : (!e || !e.coveredBefore) && liveBefore != null && days === 7 ? publish(liveBefore) : null;
+            let opens7 = opens7Raw;
+            if (isLive && days === 7 && !fullNow && liveNow != null) opens7 = publish(liveNow);
+            let opensPrev7 = sumDays(prevSevenMap, prevFrom, prevSevenTo);
+            if (isLive && days === 7 && !fullBefore && liveBefore != null) opensPrev7 = publish(liveBefore);
             const use = useOfSite(s);
             const t = tr && tr.byJob.get(s.service);
             return {

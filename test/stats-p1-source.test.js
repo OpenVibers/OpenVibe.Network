@@ -33,7 +33,7 @@ const { createP1Source } = require('../server/stats/p1-source');
     await roll.run(day(0), 'openvibe.live', -1, false, 70, 3, 70, 4);
 
     // The scope the deployment configured: the sites the P1 store is approved for. Live is not one of them.
-    const scope = ['openvibe.chat', 'openvibe.tools', 'openvibe.blog', 'openvibe.wiki', 'openvibe.rent', 'openvibe.games'];
+    const scope = ['openvibe.chat', 'openvibe.tools', 'yt.openvibe.tools', 'openvibe.blog', 'openvibe.wiki', 'openvibe.rent', 'openvibe.games'];
     const p1 = createP1Source({ db, now: () => NOW, scope });
     const pv = await p1.pageviews(7);
     assert.ok(pv, 'the P1 store answers');
@@ -48,9 +48,26 @@ const { createP1Source } = require('../server/stats/p1-source');
     assert.strictEqual(chat.daily.size, 1, 'the days the store counted, and only those');
     assert.strictEqual(chat.prevDaily.get(day(8)), 10, 'the window before, day by day');
     assert.strictEqual(chat.prevDaily.size, 1, 'the days the store counted before');
-    assert.strictEqual(pv.get('tools').total, 8, 'a subdomain counts for its site');
-    assert.strictEqual(pv.get('blog').total, 3, 'a small count is read as it is');
+    assert.strictEqual(pv.get('tools').total, 8, 'an approved subdomain counts for its site');
+    assert.strictEqual(pv.get('blog').total, null, 'a small host count is hidden, not published raw');
+    assert.ok(pv.get('blog').hiddenNow.has(day(0)), 'the hidden day is still covered');
+    assert.ok(!pv.get('blog').daily.has(day(0)), 'no number is exposed for the hidden day');
     assert.strictEqual(pv.get('wiki').total, 0, 'a zero is a zero');
+
+    // Exact-host scope: approving only openvibe.tools does not publish yt.openvibe.tools rows under it.
+    const exactOnly = createP1Source({ db, now: () => NOW, scope: ['openvibe.tools', 'openvibe.chat'] });
+    const exactPv = await exactOnly.pageviews(7);
+    assert.ok(exactPv && exactPv.get('chat'), 'the other approved sites still answer');
+    assert.strictEqual(exactPv.get('tools'), undefined, 'an unapproved subdomain host is not grouped into the site');
+
+    // Per-host suppression before grouping: two approved hosts 10 and 3 on the same site publish 10, not 13.
+    await roll.run(day(1), 'openvibe.blog', -1, false, 14, 1, 10, 3);
+    await roll.run(day(1), 'www.openvibe.blog', -1, false, 5, 1, 3, 2);
+    const multi = createP1Source({ db, now: () => NOW, scope: ['openvibe.blog', 'www.openvibe.blog'] });
+    const multiPv = await multi.pageviews(7);
+    assert.strictEqual(multiPv.get('blog').total, 10, 'the hidden host count is not added to the visible host count');
+    assert.strictEqual(multiPv.get('blog').daily.get(day(1)), 10, 'the visible host number stands alone');
+    assert.ok(multiPv.get('blog').hiddenNow.has(day(0)), 'a day with only hidden host counts stays covered-hidden');
     // The windows are independent: a site the store counted only in the window before still has that window's
     // number, and no number for the window now (the old source answers that).
     const rent = pv.get('rent');

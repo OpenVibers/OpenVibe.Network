@@ -25,6 +25,7 @@ const { SITES } = require('../server/frame/sites');
     await hit.run(day(0), 'openvibe.blog', 3);
     // A tool with a count today: the tool series has days of its own.
     await hit.run(day(0), 'openvibe.tools', 40);
+    await hit.run(day(0), 'openvibe.live', 44);   // a lone Live beacon must not displace Live's own total with P1 off
     // Two days ago every site that is counted has a count too small to say: the day itself is unknown.
     await hit.run(day(2), 'openvibe.blog', 3);
     await hit.run(day(2), 'openvibe.games', 2);
@@ -70,16 +71,14 @@ const { SITES } = require('../server/frame/sites');
     // The windows are independent: a site the new source counted only in the window before still has that number.
     assert.strictEqual(site(approved, 'vision').pageviews, null, 'the site has no number for the window now');
     assert.strictEqual(site(approved, 'vision').pageviews_prev, 9, "the window before keeps the new source's number");
-    // Live: the new source has the days now, Live's own analytics has the window before. Each window on its own.
-    // A window whose every count is hidden is unknown: the old source's number never stands in for it.
-    assert.strictEqual(site(approved, 'live').pageviews, null, "an all-hidden window is unknown, not Live's own analytics");
-    assert.strictEqual(point(site(approved, 'live'), day(0)).n, null, 'and the days stay on the source that counted them');
+    // Live: the new source has only a couple of days, so the week is partial coverage. Uncovered days stay unknown
+    // and Live's own analytics keeps the full window totals instead of P1's partial days.
+    assert.strictEqual(site(approved, 'live').pageviews, 700, "a partial P1 window preserves Live's own window total");
+    assert.strictEqual(point(site(approved, 'live'), day(0)).n, null, 'and hidden P1 days stay hidden');
     assert.strictEqual(site(approved, 'live').pageviews_prev, 700, "Live's own analytics keeps the window before");
-    // The seven days answer the same way: the sources count them, so the old source's number does not stand in for a
-    // window the new source hides entirely - and the seven days before them, which no source counts, are Live's own.
-    assert.strictEqual(site(approved, 'live').opens_7d, undefined, "the seven days the sources count are not Live's own number");
+    assert.strictEqual(site(approved, 'live').opens_7d, 700, "the window's seven days stay Live's own total");
     assert.strictEqual(site(approved, 'live').opens_prev_7d, 700, "the seven days before them are Live's own");
-    assert.strictEqual(site(approved, 'live').growth_7d_pct, null, 'the growth of an unknown week is unknown, never a number');
+    assert.strictEqual(site(approved, 'live').growth_7d_pct, 0, 'equal Live totals have zero growth');
     // A row from the future is not the history of the window before.
     assert.strictEqual(site(approved, 'rent').pageviews_prev, null, "tomorrow's row is not the window before");
 
@@ -100,7 +99,7 @@ const { SITES } = require('../server/frame/sites');
 
     // Three days later the new source has a count the page may say: it wins the window it counts.
     const later = await stats({ now: () => NOW + 3 * DAY }).collect(7);
-    assert.strictEqual(site(later, 'live').pageviews, 30, "the new source has Live's days now");
+    assert.strictEqual(site(later, 'live').pageviews, 700, "one reported P1 day does not displace Live's full week total");
 
     // A previous window no site knows is unknown, never a measured zero.
     const one = await stats({ sites: SITES.filter((s) => s.id === 'blog') }).collect(7);

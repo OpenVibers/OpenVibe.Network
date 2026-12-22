@@ -70,7 +70,7 @@ const { SITES } = require('../server/frame/sites');
     assert.strictEqual(site('games').pageviews_prev, 6, 'and the window before');
     assert.strictEqual(site('games').change_pct, 100);
     assert.strictEqual(point(site('games'), day(0)).n, 12);
-    assert.strictEqual(point(site('games'), day(1)).n, 0, 'a day with no traffic is a zero');
+    assert.strictEqual(point(site('games'), day(1)).n, null, 'a day no source reported is unknown, not a zero');
     // One rule for both sources: a count of one to four is hidden, never the number and never a zero.
     assert.strictEqual(site('blog').pageviews, null, "the beacon's small count is hidden too");
     assert.strictEqual(point(site('blog'), day(0)).n, null);
@@ -82,8 +82,9 @@ const { SITES } = require('../server/frame/sites');
     // The publication gate: a site the page does not publish is not counted either.
     assert.strictEqual(site('wiki'), undefined, 'the site is not published');
     // Live is counted like every other site now that the new source has its days.
-    assert.strictEqual(site('live').pageviews, 30, "Live's count comes from the source that has its days");
+    assert.strictEqual(site('live').pageviews, 30, "Live's covered day is counted when no own total is available");
     assert.strictEqual(point(site('live'), day(0)).n, 30);
+    assert.strictEqual(point(site('live'), day(1)).n, null, 'Live days outside the reported day stay unknown, not zero');
     // A count of people keeps today's behaviour: the rule for the small counts is about traffic, not about people.
     assert.strictEqual(site('tools').unique_visitors, 3, "the visitors keep their own number");
     // The totals are the rows: the sum of what the page shows. A site that may not say its count is not in the
@@ -119,6 +120,17 @@ const { SITES } = require('../server/frame/sites');
         assert.ok(csv.includes(`${day(0)},openvibe.tools,10`), 'the new source wins the day it counted');
         assert.ok(csv.includes(`${day(0)},openvibe.games,12`), 'a published count from the new source');
         assert.ok(csv.includes(`${day(0)},openvibe.live,30`), 'and Live in the same formats');
+        assert.ok(csv.includes(`${day(1)},openvibe.live,`), 'an uncovered day is an empty CSV cell, not zero');
+        assert.ok(!csv.includes(`${day(1)},openvibe.live,0`), 'an uncovered day is never a zero');
+        // 30-day view: the previous seven days are inside the current window, so opens_prev_7d is read from daily.
+        const month = await stats.collect(30);
+        const games30 = month.sites.find((s) => s.id === 'games');
+        assert.strictEqual(games30.opens_7d, 12, 'the latest seven days are the P1 days they count');
+        assert.strictEqual(games30.opens_prev_7d, 6, 'the seven before them come from the current window on a 30-day view');
+        const quarter = await stats.collect(90);
+        const games90 = quarter.sites.find((s) => s.id === 'games');
+        assert.strictEqual(games90.opens_7d, 12, '90-day view keeps the latest seven days');
+        assert.strictEqual(games90.opens_prev_7d, 6, 'and the seven before them from the current window');
         assert.ok(csv.includes(`${day(0)},openvibe.rent,\n`), 'a hidden count is an empty cell, never a zero');
         assert.ok(csv.includes(`${day(0)},openvibe.blog,\n`), 'and the same for the old source');
         assert.ok(!csv.includes('openvibe.rent,99'), "the old source's number for that day is not published");
