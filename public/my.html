@@ -53,8 +53,8 @@
 
 <div class="page" id="main">
     <!-- Needs you (plan OpenVibe_Seven_Domains_Plan §4): the Action Center's waiting items, first on the screen.
-         my/today.js fills it from GET /api/v1/me/actions; a waiting item has one button (Approve, Try again, or
-         Open), and an empty queue leaves the section out. The hero and the sections follow unchanged.
+         my/today.js fills it from GET /api/v1/me/actions; a waiting item has one button (Review, Try again, or
+         Open), and an empty queue leaves the section out. A Network approval's Review opens that request in Approvals. The hero and the sections follow unchanged.
          An approval says what kind of act it is in plain words (plan HO1: publishing for others to see, sending
          something to someone, spending your money), which agent asked and in which thread; the agent's name is
          shown, never its id. Review opens the approval itself — the hub never approves with one tap. -->
@@ -269,9 +269,9 @@
                         </span>
                     </label>
                     <label class="ovk-set-row ovk-set-switch">
-                        <input type="checkbox" role="switch" class="ovk-switch" id="levels-board" checked>
+                        <input type="checkbox" role="switch" class="ovk-switch" id="levels-board" data-state="unknown" aria-describedby="levels-setting-status">
                         <span class="ovk-set-text">Experience leaderboard
-                            <small>Show me on the experience leaderboard.</small>
+                            <small id="levels-board-scope">Show me on the experience leaderboards. Off also hides your level on your card and your posts. Your public page and chat still show it.</small>
                         </span>
                     </label>
                     <p id="levels-setting-status" role="status"></p>
@@ -470,6 +470,13 @@
             <div id="label-prefs"><p class="muted">Loading your choices…</p></div>
             <p class="muted label-prefs-status" id="label-prefs-status" role="status"></p>
         </div>
+        <div class="card" id="ai-activity-card">
+            <h3><span class="icon"><i class="fa-solid fa-list-check"></i></span> AI activity and lending</h3>
+            <p>Your AI work and any machine you lend are private by default. These two separate switches let OpenVibe show them on the public AI at work page; turning either on never changes your posts or chats, and turning it off removes you from public counters that need consent.</p>
+            <label class="data-check"><input type="checkbox" id="pref-show-ai-activity" onchange="saveAiActivityPrefs()"> Show my AI activity on the public AI at work page</label>
+            <label class="data-check"><input type="checkbox" id="pref-show-me-as-lender" onchange="saveAiActivityPrefs()"> Show me as a lender when my machine runs someone else's AI task</label>
+            <div class="btn-row"><span class="data-status" id="ai-activity-prefs-status" role="status"></span></div>
+        </div>
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-wand-magic-sparkles"></i></span> AI preferences</h3>
             <p style="margin-bottom:12px">How OpenVibe AI writes for you when you ask it for something, such as a blog draft. Saved to your account and used on every OpenVibe site.</p>
@@ -585,6 +592,9 @@
     <div class="section" id="sec-security">
         <div id="mfa-settings" hidden></div>
         <div id="passkey-settings" hidden></div>
+        <!-- One-time recovery codes after the first passkey (my/passkeys.js): outside the card, so refreshing it never
+             hides them before "I saved my codes". -->
+        <div id="passkey-recovery" hidden></div>
         <div class="card qr-entry" id="qr-signin-card" hidden>
             <h3><span class="icon"><i class="fa-solid fa-mobile-screen-button"></i></span> Sign in on another device</h3>
             <p>Show a code on this device, scan it with the device you want to sign in, then confirm the number it shows.</p>

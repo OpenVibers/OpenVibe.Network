@@ -30,10 +30,14 @@ async function read(db, userId) {
 async function write(db, userId, value) {
     const next = String(value || '');
     if (!VALUES.includes(next)) throw Object.assign(new Error('feed_previews must be on, wifi or off'), { status: 400 });
-    const current = await rawPrefs(db, userId);
     await db.prepare(`INSERT INTO user_preferences (user_id, site_prefs, updated_at) VALUES (?, ?, ov_now())
-            ON CONFLICT(user_id) DO UPDATE SET site_prefs = excluded.site_prefs, updated_at = ov_now()`)
-        .run(userId, JSON.stringify({ ...current, feed_previews: next }));
+            ON CONFLICT(user_id) DO UPDATE SET site_prefs = jsonb_set(
+                COALESCE(NULLIF(user_preferences.site_prefs, ''), '{}')::jsonb,
+                '{feed_previews}',
+                excluded.site_prefs::jsonb->'feed_previews',
+                true
+            )::text, updated_at = ov_now()`)
+        .run(userId, JSON.stringify({ feed_previews: next }));
     return next;
 }
 
