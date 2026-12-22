@@ -7,8 +7,8 @@
   "port": 4000,
   "domain": "openvibe.network (with auth., api., admin., my. and themes.openvibe.network in its manifest)",
   "contracts": "openvibe-contracts v0.483.0",
-  "sdk": "openvibe-sdk v0.234.0",
-  "shared": "openvibe-shared v4.486.0",
+  "sdk": "openvibe-sdk v0.236.0",
+  "shared": "openvibe-shared v4.487.0",
   "capabilities": [
     "identity.subject.resolve",
     "mods.grant.manage",

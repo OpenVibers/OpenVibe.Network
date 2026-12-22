@@ -3,7 +3,7 @@ async function loadPasskeySettings() {
     if (!root || isAnonSession() || !window.PublicKeyCredential) return;
     try {
         const state = await apiFetch('/api/auth/passkeys');
-        if (!state.available && !state.keys.length) return;
+        if (!state.available && !state.keys.length) { root.hidden = true; return; }
         root.hidden = false;
         root.innerHTML = '<h3>Passkeys</h3><p role="status"></p><form><label>Current password <input name="password" type="password" autocomplete="current-password" required></label><label>Authenticator or recovery code <input name="code" autocomplete="one-time-code"></label><button type="button" data-verify class="ovk-btn ovk-btn--quiet">Verify with a passkey</button><label>Passkey name <input name="name" maxlength="80"></label><button type="submit" class="ovk-btn ovk-btn--primary">Add passkey</button></form><div data-keys></div>';
         const status = root.querySelector('[role="status"]');
@@ -26,12 +26,9 @@ async function loadPasskeySettings() {
             e.preventDefault(); const done = busy(form.querySelector('[type="submit"]'), 'Waiting for your passkey…');
             try {
                 const result = await networkPasskeys.register(call, credentials(), form.elements.name.value);
+                // The codes first, beside the card: the refresh below may fail, be tried again or hide the card.
+                if (result.recovery_codes && result.recovery_codes.length) showPasskeyRecoveryCodes(root, result.recovery_codes);
                 await loadPasskeySettings();
-                if (result.recovery_codes.length) {
-                    const codes = document.createElement('pre'); codes.textContent = result.recovery_codes.join('\n');
-                    const note = document.createElement('p'); note.textContent = 'Save these recovery codes now. Each works once; they will not be shown again.';
-                    root.append(note, codes);
-                }
             } catch (err) { say(err, 'register'); }
             finally { clear(); done(); }
         };
@@ -47,5 +44,30 @@ async function loadPasskeySettings() {
             };
             row.append(remove); root.querySelector('[data-keys]').append(row);
         }
-    } catch { /* An unavailable pilot never interrupts the account hub. */ }
+    } catch (err) {
+        // An unavailable pilot (or another origin) stays hidden; a busy or dropped read says so and can be tried again.
+        if (!isRetryableLoadError(err)) { root.hidden = true; return; }
+        root.hidden = false;
+        const title = document.createElement('h3'); title.textContent = 'Passkeys';
+        const box = document.createElement('div');
+        root.replaceChildren(title, box);
+        showLoadFailed(box, 'your passkeys', err, loadPasskeySettings);
+    }
+}
+
+// One-time recovery codes after the first passkey. They sit in their own box beside #passkey-settings, never inside it:
+// every refresh of the card (after the save, Try again, a removal) replaces its contents or hides it, and a failed
+// refresh would otherwise leave the codes next to Try again, then lose them. They stay until "I saved my codes".
+function showPasskeyRecoveryCodes(root, recoveryCodes) {
+    let box = document.getElementById('passkey-recovery');
+    if (!box) { box = document.createElement('div'); box.id = 'passkey-recovery'; root.after(box); }
+    const note = document.createElement('p');
+    note.setAttribute('role', 'status');
+    note.textContent = 'Save these recovery codes now. Each works once; they will not be shown again.';
+    const codes = document.createElement('pre'); codes.textContent = recoveryCodes.join('\n');
+    const saved = document.createElement('button');
+    saved.type = 'button'; saved.className = 'ovk-btn ovk-btn--quiet'; saved.textContent = 'I saved my codes';
+    saved.addEventListener('click', () => { box.replaceChildren(); box.hidden = true; });
+    box.replaceChildren(note, codes, saved);
+    box.hidden = false;
 }

@@ -14,7 +14,7 @@
  *   PATCH  /api/v1/connections/:id { label?, avatar?, scopes?, state?, secret?, clear_secret? }
  *   PUT    /api/v1/connections/:id                    same as PATCH; secret null/"" or clear_secret clears it in place
  *   DELETE /api/v1/connections/:id                   person's own or a granted site acting for the person
- *   GET    /api/v1/connections/grants                person: own active per-site grants
+ *   GET    /api/v1/connections/grants[?include=revoked] person: own per-site grants (optionally including revoked)
  *   POST   /api/v1/connections/grants { site, platform }  person: grant connections.use:<platform> to a site
  *   DELETE /api/v1/connections/grants/:site/:platform     person: revoke that grant
  *
@@ -305,10 +305,13 @@ function connectionView(row, config = null) {
     };
 }
 function grantView(row) {
+    const revoked = Boolean(row.revoked_at);
     return {
         site: row.site,
         platform: row.platform,
         capability: `${row.capability || 'connections.use'}:${row.platform}`,
+        revoked,
+        next_step: revoked ? 'allow_again' : 'none',
         created_at: row.created_at,
         revoked_at: row.revoked_at || null,
     };
@@ -574,7 +577,11 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         if (req.connectionSite) fail(403, 'connections.grants_person_only', 'only the person can manage site grants');
         const db = req.app.locals.db;
         const subject = await personSubject(db, req);
-        const grants = await activeGrants(db, subject);
+        const include = req.query.include;
+        if (include !== undefined && include !== 'revoked') fail(422, 'connections.invalid_query', 'include only accepts revoked');
+        const grants = include === 'revoked'
+            ? await db.prepare("SELECT * FROM connection_grants WHERE subject_id = ? AND capability = 'connections.use' ORDER BY site, platform").all(subject)
+            : await activeGrants(db, subject);
         res.json({ grants: grants.map(grantView) });
     }));
 
