@@ -1,0 +1,86 @@
+'use strict';
+/**
+ * The sign-in key watch (plan new 31): Setup's Test on a schedule, so a provider that stops taking OpenVibe's app
+ * (Google's "disabled_client", a deleted client, a changed secret) reaches the owner without anyone pressing Test.
+ *
+ * Off unless NETWORK_SIGNIN_WATCH_MINUTES is a number of minutes (at least 15, at most a day). Each run tests every
+ * provider that is set up and switched on with the very check Setup's Test runs (internal.js testProvider: one read of
+ * the provider's own sign-in service, then a token request with a code that cannot exist; nothing is granted). The
+ * result goes to the operator alerts (server/operator/alerts.js) as source "signin-watch", one alert per provider:
+ *
+ *   fails two runs in a row   the alert opens (a pushed notification for the owner and OPERATOR_ALERT_SUBJECTS)
+ *   still failing             nothing new (the alerts module reminds once a day)
+ *   passes, or switched off   the alert resolves (the app's own switch or the one for all of them)
+ *
+ * One failed run is not enough (a provider that timed out once is not a broken app), except when the alert is already
+ * open: then a restart does not close it. The watch only reads and tells: it never changes a switch, a key or a button.
+ */
+const presets = require('./presets');
+const configNs = require('./config');
+const alerts = require('../../operator/alerts');
+
+const SOURCE = 'signin-watch';
+const NAME = 'SignInKeyCheckFailed';
+const MIN_MINUTES = 15;
+const MAX_MINUTES = 24 * 60;
+
+/** NETWORK_SIGNIN_WATCH_MINUTES → minutes between runs, or 0 (off). Unset, 0, "off" or not a number is off. */
+function minutesFrom(env = process.env) {
+    const n = Number(String(env.NETWORK_SIGNIN_WATCH_MINUTES || '').trim());
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(MAX_MINUTES, Math.max(MIN_MINUTES, Math.round(n)));
+}
+
+const fingerprint = (id) => `signin:${id}`;
+
+/**
+ * One watch. `test` is testProvider (injected for tests); `notify(userId, n)` and `revise(userId, id, fields)` are the
+ * notification service's, as POST /internal/operator/alerts passes them.
+ */
+function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env = process.env, test = null, now = () => Date.now() }) {
+    const testProvider = test || require('./internal').testProvider;
+    const strikes = new Map();   // provider id → { count, since }
+    let running = null;
+
+    async function once() {
+        const store = await configNs.forDb(db, baseUrl);
+        const open = new Map((await db.prepare("SELECT fingerprint, started_at FROM operator_alerts WHERE source = ? AND state = 'firing'").all(SOURCE))
+            .map((r) => [r.fingerprint, r.started_at]));
+        const firing = [];
+        const checked = [];
+        // The master switch off offers no provider at all, so none is tested (and any open alert closes).
+        const masterOn = (store.get() || {}).signin_switch !== false;
+        for (const p of [...presets.PROVIDERS].sort((a, b) => a.rank - b.rank)) {
+            if (!masterOn || !configNs.isEnabled(store, p.id)) { strikes.delete(p.id); continue; }
+            let result;
+            try {
+                result = await testProvider({ db, baseUrl, providerId: p.id, ...(fetchImpl ? { fetch: fetchImpl } : {}) });
+            } catch (err) {
+                result = { ok: false, message: `${p.name} could not be checked: ${String(err && err.message || 'no answer').slice(0, 120)}` };
+            }
+            checked.push({ id: p.id, ok: !!(result && result.ok) });
+            if (result && result.ok) { strikes.delete(p.id); continue; }
+            const s = strikes.get(p.id) || { count: 0, since: open.get(fingerprint(p.id)) || new Date(now()).toISOString() };
+            s.count += 1;
+            strikes.set(p.id, s);
+            if (s.count < 2 && !open.has(fingerprint(p.id))) continue;
+            firing.push({
+                fingerprint: fingerprint(p.id), name: NAME, severity: 'critical', service: 'network', started_at: s.since,
+                summary: `Sign in with ${p.name} is failing. ${String((result && result.message) || '').slice(0, 300)}`.trim(),
+                description: `Fix the app in ${p.name}'s own console, then press Test on ${p.name} in Setup, Sign-in apps. This alert closes itself when the check passes.`,
+            });
+        }
+        const out = await alerts.receive(db, { source: SOURCE, alerts: firing }, { notify, revise, now: now(), env });
+        return { checked, firing: firing.map((a) => a.fingerprint), opened: out.opened, resolved: out.resolved };
+    }
+
+    /** One run. A run still going when the next is due is not doubled: the second caller gets the first's answer. */
+    function run() {
+        if (!running) running = once().finally(() => { running = null; });
+        return running;
+    }
+
+    return { run, strikes };
+}
+
+module.exports = { createWatch, minutesFrom, SOURCE, NAME, MIN_MINUTES };

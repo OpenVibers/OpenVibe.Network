@@ -1602,6 +1602,20 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
         timers.push(setTimeout(sweepQr, 30 * 1000), setInterval(sweepQr, 60 * 1000));
     }
 
+    // The sign-in key watch (server/auth/providers/watch.js): Setup's Test of every switched-on sign-in app on a
+    // schedule, so a disabled app reaches the owner as an operator alert. Off unless NETWORK_SIGNIN_WATCH_MINUTES is set.
+    const signinWatchMinutes = require('./auth/providers/watch').minutesFrom(process.env);
+    if (signinWatchMinutes) {
+        const watch = require('./auth/providers/watch').createWatch({
+            db, baseUrl: config.baseUrl, fetch: app.locals.signIn && app.locals.signIn.fetch,
+            notify: (uid, n) => notificationService.create({ user_id: uid, ...n }),
+            revise: (uid, id, fields) => notificationService.revise(id, uid, fields),
+        });
+        const runWatch = () => watch.run().catch((e) => console.warn('[SignIn] key watch failed:', e.message));
+        timers.push(setTimeout(runWatch, 2 * 60 * 1000), setInterval(runWatch, signinWatchMinutes * 60 * 1000));
+        console.log(`[SignIn] key watch: every ${signinWatchMinutes} min`);
+    }
+
     // Clean expired sessions daily
     timers.push(setInterval(async () => {
         try {
