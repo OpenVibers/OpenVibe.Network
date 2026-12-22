@@ -24,6 +24,14 @@
  *     ack         the poll asks for consumer acknowledgement (`X-Feed-Ack: 1`); a source that answers with an `ack`
  *                 token gets POST /api/v1/feed/public/ack only after this response has committed. If the
  *                 acknowledgement fails the ETag is not accepted, so the next poll re-reads and retries the ack.
+ *     two reads   without `withdrawn`, a row the list stops naming leaves only when the next read misses it too
+ *                 (SRC-01: one bad read must not remove a row). The first miss is a receipt in feed_item_misses
+ *                 (store.confirmMissing), written in the read's transaction; while one waits, the ETag is not kept,
+ *                 so the second read is a whole new answer, never a 304 of the first. A row named in `items` or
+ *                 `restored` loses its receipt. A read with `withdrawn`, one marked partial (`partial: true`,
+ *                 `complete: false`, `truncated: true`, a `sources` part not 'ok') or one dating an item impossibly
+ *                 (unparsable, not ISO, a day its month lacks, before 2000, over a year ahead) removes nothing by
+ *                 silence and clears every receipt.
  */
 const store = require('./store');
 
@@ -41,6 +49,31 @@ function onSite(url, base) {
         const host = new URL(base).hostname;
         return u.protocol === 'https:' && (u.hostname === host || u.hostname.endsWith(`.${host}`)) ? u.href : null;
     } catch { return null; }
+}
+// A list that says it is incomplete (`partial: true`, `complete: false`, `truncated: true`, or a part of it that is not
+// 'ok') is no evidence that anything it does not name is gone.
+function markedPartial(d) {
+    if (d.partial === true || d.complete === false || d.truncated === true) return true;
+    return !!(d.sources && typeof d.sources === 'object' && Object.values(d.sources).some((v) => v !== 'ok'));
+}
+// An item's time a list can be believed about: an ISO date of a real calendar day, not before 2000 and not more than a
+// year ahead. One that is not (unparsable, 1970, 9999) would leave its own row out of the list's time or stretch that
+// time over all history. Date.parse rolls an impossible day over (2026-02-30 is March 2, 2026-04-31 is May 1) and reads
+// other shapes loosely ('Feb 30 2026'), so the day is checked against its month and only the ISO shape feed-source
+// writes is believed; such an item is still stored, but its read infers no removal (review of #1628).
+const EARLIEST_AT = Date.parse('2000-01-01T00:00:00Z');
+const AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+function realDay(s) {
+    const m = ISO_DAY.exec(s);
+    if (!m) return false;
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate();
+}
+function plausibleAt(v, nowMs) {
+    const s = String(v == null ? '' : v);
+    const t = Date.parse(s);
+    return Number.isFinite(t) && realDay(s) && t >= EARLIEST_AT && t <= nowMs + AHEAD_MS;
 }
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
@@ -135,6 +168,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const applied = await db.tx(async () => {
             let removed = 0;
             let created = 0;
+            let pending = 0;
             // Explicit withdrawals run first, in bounded batches, until every entry is handled. A key named here
             // never gets ingested below: withdrawal wins over items and restored.
             if (explicit) {
@@ -181,18 +215,35 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first
             // list had 43 releases, its next one twelve): per type, only rows newer than the list's oldest item; older
             // ones are history. A source with explicit withdrawals owns its removals, so the cutoff never touches its
-            // still-public history.
-            if (!explicit) {
-                const taken = d.items.filter((it) => it && ID.test(String(it.id || '')) && TYPE.test(String(it.type || '')) && Number.isFinite(Date.parse(it.at)));
+            // still-public history. Silence is only believed twice: a first miss leaves a receipt, the next one removes.
+            // Every row the read names, in `items` or `restored`, is a sighting and loses its receipt. A read that owns
+            // its removals (`withdrawn`), says it is partial, or dates an item impossibly infers nothing and breaks
+            // every chain of misses: only two whole, believable reads in a row remove a row (SRC-01).
+            const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
+            const listed = d.items.filter(named);
+            const sighted = [...listed, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
+            const believable = !explicit && !markedPartial(d) && listed.every((it) => plausibleAt(it.at, now()));
+            if (!believable) {
+                await store.clearMisses(db, site.id);
+            } else {
+                await store.clearMisses(db, site.id, sighted.map((it) => `${String(it.type)}:${String(it.id)}`));
                 const byType = new Map();
-                for (const it of taken) {
+                for (const it of listed) {
                     const e = byType.get(it.type) || { ids: [], oldest: Infinity };
                     e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
                     byType.set(it.type, e);
                 }
-                for (const [type, e] of byType) removed += await store.removeMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString() });
+                for (const it of sighted) {
+                    const e = byType.get(it.type);
+                    if (e) e.ids.push(String(it.id));
+                }
+                for (const [type, e] of byType) {
+                    const gone = await store.confirmMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString(), reads: 2 });
+                    removed += gone.removed;
+                    pending += gone.pending;
+                }
             }
-            return { created, removed };
+            return { created, removed, pending };
         });
         const ackToken = typeof d.ack === 'string' && ACK_TOKEN.test(d.ack) ? d.ack : null;
         if (ackToken) {
@@ -207,11 +258,12 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             if (!acked) {
                 // Keep the validator cleared: the next poll re-reads the body and retries the acknowledgement.
                 if (log && log.warn) log.warn(`[Feed sources] ${site.id} feed: acknowledgement failed; re-reading next pass`);
-                return { changed: true, created: applied.created, removed: applied.removed };
+                return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
             }
         }
-        state.set(site.id, { etag: r.headers.get('etag') || null });
-        return { changed: true, created: applied.created, removed: applied.removed };
+        // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.
+        state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null) });
+        return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
     }
 
     async function run() {
