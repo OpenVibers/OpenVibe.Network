@@ -91,22 +91,15 @@ const inbox = async (userId) => await db.prepare('SELECT * FROM notifications WH
 
 (async () => {
     try {
-        // ── share.granted: the item joins the list, and the person is told ──
+        // ── share.granted: the item joins the list; the owning service sends the notice ──
         const granted = shareEvent('share.granted', {
             resource: { service: 'community', kind: 'paste', id: 'pst_1' },
             member: { subject: ALICE, role: 'editor', expires_at: null, added_by: BOB, added_at: '2026-11-06T09:12:00.000Z' },
         });
         let r = await post(granted);
         assert.strictEqual(r.status, 200);
-        assert.strictEqual(r.body.outcome, 'notified', JSON.stringify(r.body));
-
-        let mine = await inbox(7);
-        assert.strictEqual(mine.length, 1, 'one notification for the person who was added');
-        assert.strictEqual(mine[0].type, 'share.added');
-        assert.strictEqual(mine[0].title, 'Shared with you');
-        assert.strictEqual(mine[0].message, '@bob shared "LOOI bridge notes" with you.', 'plain words, the item named');
-        assert.strictEqual(mine[0].url, 'https://openvibe.community/p/pst_1', 'the item link');
-        assert.strictEqual(mine[0].sender_name, 'Bob');
+        assert.strictEqual(r.body.outcome, 'indexed', JSON.stringify(r.body));
+        assert.strictEqual((await inbox(7)).length, 0, 'Network never duplicates the owning service\'s notification');
 
         // The list, from the events.
         r = await call('GET', '/api/v1/shared-with-me', { headers: await as(7) });
@@ -158,13 +151,7 @@ const inbox = async (userId) => await db.prepare('SELECT * FROM notifications WH
         // ── a transfer: pending, then answered ──
         const transfer = { transfer_id: 'sht_1', resource: { service: 'community', kind: 'paste', id: 'pst_2' }, from: BOB, to: ALICE, keep_access: false, requested_at: '2026-11-06T10:00:00.000Z', expires_at: new Date(Date.now() + 7 * 864e5).toISOString() }; // a week from the run, never a fixed date: it expired on 2026-11-13
         r = await post(shareEvent('share.transfer.requested', transfer));
-        assert.strictEqual(r.body.outcome, 'notified');
-        mine = await inbox(7);
-        const offer = mine.find((n) => n.type === 'share.transfer.requested');
-        assert.ok(offer, 'the recipient is told');
-        assert.strictEqual(offer.message, '@bob wants to give you "Second paste".');
-        assert.strictEqual(offer.url, 'https://openvibe.community/p/pst_2');
-
+        assert.strictEqual(r.body.outcome, 'indexed');
         r = await call('GET', '/api/v1/shared-with-me', { headers: await as(7) });
         assert.strictEqual(r.body.transfers.length, 1, 'the transfer waits for an answer');
         const t = r.body.transfers[0];
@@ -173,34 +160,24 @@ const inbox = async (userId) => await db.prepare('SELECT * FROM notifications WH
         assert.strictEqual(t.accept_url, 'https://openvibe.community/p/pst_2?share=accept', 'Accept links to the item');
         assert.strictEqual(t.decline_url, 'https://openvibe.community/p/pst_2?share=decline', 'Decline links to the item');
 
-        // The old owner is told when the answer comes.
         r = await post(shareEvent('share.transfer.accepted', { ...transfer, accepted_at: '2026-11-06T11:00:00.000Z' }));
-        assert.strictEqual(r.body.outcome, 'notified');
-        const bobs = await inbox(8);
-        const answered = bobs.find((n) => n.type === 'share.transfer.answered');
-        assert.ok(answered, 'the old owner is told');
-        assert.strictEqual(answered.message, '@alice accepted "Second paste". It is theirs now.');
+        assert.strictEqual(r.body.outcome, 'indexed');
         r = await call('GET', '/api/v1/shared-with-me', { headers: await as(7) });
         assert.strictEqual(r.body.transfers.length, 0, 'the answered transfer is not pending any more');
 
         // ── a declined transfer changes nothing ──
         const transfer2 = { transfer_id: 'sht_2', resource: { service: 'community', kind: 'paste', id: 'pst_2' }, from: BOB, to: ALICE, keep_access: true, requested_at: '2026-11-06T12:00:00.000Z' };
         r = await post(shareEvent('share.transfer.requested', transfer2));
-        assert.strictEqual(r.body.outcome, 'notified');
+        assert.strictEqual(r.body.outcome, 'indexed');
         r = await post(shareEvent('share.transfer.declined', { ...transfer2, declined_at: '2026-11-06T12:30:00.000Z' }));
-        assert.strictEqual(r.body.outcome, 'notified');
-        const bobs2 = await inbox(8);
-        assert.ok(bobs2.some((n) => n.type === 'share.transfer.answered' && n.message.includes('declined')), 'the old owner is told');
+        assert.strictEqual(r.body.outcome, 'indexed');
         r = await call('GET', '/api/v1/shared-with-me', { headers: await as(7) });
         assert.strictEqual(r.body.transfers.length, 0, 'a declined transfer is not pending');
 
-        // ── share.access.requested: the owner is told ──
+        // ── share.access.requested: the owning service notifies the owner; Network keeps no row ──
         r = await post(shareEvent('share.access.requested', { resource: { service: 'community', kind: 'paste', id: 'pst_1' }, from: ALICE, to: BOB }));
-        assert.strictEqual(r.body.outcome, 'notified');
-        const bobs3 = await inbox(8);
-        const asked = bobs3.find((n) => n.type === 'share.access_requested');
-        assert.ok(asked, 'the owner is told');
-        assert.strictEqual(asked.message, '@alice asked for access to "LOOI bridge notes".');
+        assert.strictEqual(r.body.outcome, 'ignored:notify_owned');
+        assert.strictEqual((await inbox(7)).length + (await inbox(8)).length, 0, 'no Network event became a notification');
 
         // ── the suggestions: only from this person's own history, and private ──
         r = await call('GET', '/api/v1/share/suggestions', { headers: await as(8) });
@@ -235,7 +212,7 @@ const inbox = async (userId) => await db.prepare('SELECT * FROM notifications WH
         r = await call('GET', '/api/v1/share/name-check?name=alice', { headers: await as(8) });
         assert.strictEqual(r.status, 200, 'the budget is per person');
 
-        console.log('sharing: the list, the transfers, the notifications, the suggestions and the name-check budget are all checked');
+        console.log('sharing: the list, the transfers, the suggestions and the name-check budget are all checked; Network never duplicates notices');
         process.exit(0);
     } catch (err) {
         console.error('sharing test failed:', err);

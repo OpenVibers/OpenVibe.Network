@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 
 const boot = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'admin', 'boot.js'), 'utf8');
-const i = boot.indexOf("if (currentUser.role !== 'admin') {");
+const i = boot.indexOf("if (!['admin', 'global_mod'].includes(currentUser.role)) {");
 assert.ok(i > 0, 'the admin check is there');
 const denied = boot.slice(i, boot.indexOf('return;', i));
 assert.ok(denied.includes('Access Denied'), 'it says so');
