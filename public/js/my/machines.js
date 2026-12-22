@@ -50,6 +50,8 @@ function mcSay(text, bad) {
 function mcCard(m) {
     // Addressable (plan 8.6): a share on Connect links its machine here as #machine-<id>.
     const card = mcEl('article', 'mc-card', [], { 'data-machine': m.id, id: `machine-${m.id}` });
+    const saver = mcSaver(m);
+    saver.rows = [];
     const dot = mcEl('span', `mc-dot ${m.online ? 'is-on' : ''}`, [], { 'aria-hidden': 'true' });
     const name = mcEl('h4', 'mc-name', [m.name || MC_KIND[m.kind] || 'A machine']);
     const state = mcEl('span', 'mc-state', [m.online ? 'Online' : (m.last_seen_at ? `Offline · seen ${mcAgo(m.last_seen_at)}` : 'Offline')]);
@@ -62,8 +64,8 @@ function mcCard(m) {
         head.append(mcEl('p', 'mc-specs', [mcIcon('fa-microchip'), ' ', m.specs_words + low]));
     }
     card.append(head);
-    const on = mcOnNow(m);
-    card.append(mcEl('div', 'mc-role-chips', on.length ? on.map((t) => mcEl('span', 'mc-role-chip', [t])) : [mcEl('span', 'mc-role-chip is-empty', ['Nothing turned on yet'])]));
+    saver.chips = mcEl('div', 'mc-role-chips');
+    card.append(saver.chips);
     if (Array.isArray(m.running) && m.running.length) {
         card.append(mcEl('ul', 'mc-running', m.running.slice(0, 6).map((r) => mcEl('li', '', [String((r && (r.title || r.kind || r.id)) || r)]))));
     }
@@ -76,13 +78,15 @@ function mcCard(m) {
     const desks = mcDesksBlock(card, m);
     const jobs = mcJobsBlock(m);
     const ready = (Array.isArray(m.fleet) ? m.fleet : []).filter((a) => a && a.installed && a.signed_in).length;
-    card.append(mcTabs(m.id, [
-        ['you', 'For you', [forYou], mcCountYou(m)],
-        ['others', 'For others', [forOthers], mcCountOthers(m)],
+    saver.tabs = mcTabs(m.id, [
+        ['you', 'For you', [forYou], 0],
+        ['others', 'For others', [forOthers], 0],
         ['agents', 'Coding apps', [mcAgentsBlock(card, m), ...(m.pools || []).map((pool) => mcPoolBlock(pool))], ready],
         ['screen', 'Screen', [screen, links, desks]],
         ['jobs', 'Jobs', [jobs.block], 0, jobs.load],
-    ].filter(([, , blocks]) => blocks.some(Boolean))));
+    ].filter(([, , blocks]) => blocks.some(Boolean)));
+    card.append(saver.tabs.wrap);
+    mcPaint(saver);
 
     const acts = mcEl('div', 'mc-acts');
     const rename = mcEl('button', 'btn btn-outline btn-small', [mcIcon('fa-pen'), ' Rename'], { type: 'button' });
@@ -175,9 +179,13 @@ function mcTabs(machineId, panes) {
     const buttons = [];
     const bodies = [];
     const opened = new Set();
+    const counts = new Map();
     panes.forEach(([id, label, blocks, count]) => {
         const tabId = `mc-${machineId}-tab-${id}`, paneId = `mc-${machineId}-pane-${id}`;
-        const b = mcEl('button', 'mc-tab', [label, count ? mcEl('span', 'mc-tab-n', [String(count)]) : null], { type: 'button', role: 'tab', id: tabId, 'aria-controls': paneId });
+        const n = mcEl('span', 'mc-tab-n');
+        counts.set(id, (many) => { n.textContent = many ? String(many) : ''; n.hidden = !many; });
+        counts.get(id)(count);
+        const b = mcEl('button', 'mc-tab', [label, n], { type: 'button', role: 'tab', id: tabId, 'aria-controls': paneId });
         const pane = mcEl('div', 'mc-pane', blocks.filter(Boolean), { role: 'tabpanel', id: paneId, 'aria-labelledby': tabId });
         buttons.push(b); bodies.push(pane);
         bar.append(b);
@@ -205,7 +213,7 @@ function mcTabs(machineId, panes) {
     });
     wrap.append(bar, ...bodies);
     show(want, false);
-    return wrap;
+    return { wrap, count: (id, many) => { if (counts.has(id)) counts.get(id)(many); } };
 }
 
 /* ── The owner's switches, the live screen, its links, and the machine's desks ───────────────────────────────
@@ -226,63 +234,220 @@ function mcOnNow(m) {
     if (c.computer && c.ai && c.ai.offered) out.push('Shares its AI models');
     return out;
 }
-const mcCountYou = (m) => (m.roles || []).length + ((m.controls || {}).agent_computer ? 1 : 0) + ((m.controls || {}).watch_probe ? 1 : 0);
-const mcCountOthers = (m) => { const c = m.controls || {}; return [c.shared_desks, c.shared_desktops, c.shared_jobs, (c.ai || {}).offered].filter(Boolean).length; };
-
 /** One switch row: a switch, its mark, what it does in a few words, and one plain sentence. */
 function mcRow(id, icon, label, note, checked, onChange, opts) {
     const o = opts || {};
     const box = mcEl('input', o.roleId ? 'mc-role-input' : '', [], { type: 'checkbox', role: 'switch', id, ...(o.roleId ? { value: o.roleId } : {}) });
     box.checked = checked === true;
     if (o.disabled) box.disabled = true;
-    box.addEventListener('change', () => onChange(box));
-    const text = [mcEl('b', '', [label]), mcEl('small', '', [note])];
-    if (o.hint) text.push(mcEl('small', 'mc-hint', [o.hint]));
-    return mcEl('label', `mc-role${o.disabled ? ' is-off' : ''}`, [box, mcEl('span', 'mc-role-ic', [mcIcon(icon)]), mcEl('span', 'mc-role-t', text)], { for: id });
+    if (onChange) box.addEventListener('change', () => onChange(box));
+    const text = mcEl('span', 'mc-role-t', [mcEl('b', '', [label]), mcEl('small', '', [note])]);
+    if (o.hint) text.append(mcEl('small', 'mc-hint', [o.hint]));
+    const row = mcEl('label', `mc-role${o.disabled ? ' is-off' : ''}`, [box, mcEl('span', 'mc-role-ic', [mcIcon(icon)]), text], { for: id });
+    if (o.saves) mcSaves(o.saves, { row, box, text });
+    return row;
+}
+
+/* ── Saving the switches (2026-12-22, the owner: "if i do a bunch at once idk seems to fail to save") ──────────────
+   A tap always counts. The switch moves at once and is never locked while something else saves, and each says for
+   itself whether it saved. Until now a role switch sent every role on the card, "AI models" sent its own copy of that
+   list, and both locked the others: two saves at once undid each other and a tap in between did nothing.
+   One saver per machine keeps what you asked for (`want`) beside what the server last said (its machine, `m`). The
+   roles are one list on the server, so they save one after another, each onto the list as it is right then (another
+   tab or your phone may have changed it); every other switch is a save of its own, at the same time. The newest tap
+   wins, a passing failure is tried again, and a refusal moves only its own switch back and says why, on it.
+   A switch is made of parts: 'role:<id>', 'sw:<route>' or 'acc:<key>' (access.js); "AI models" is two. */
+const MC_FIELD = { 'agent-computer': 'agent_computer', 'watch-probe': 'watch_probe', 'ai-models': 'ai_models', 'shared-desks': 'shared_desks', 'shared-desktops': 'shared_desktops', 'shared-jobs': 'shared_jobs' };
+const MC_PASSING = new Set([408, 425, 429, 500, 502, 503, 504]);
+const MC_TRIES = 6;            // about 20 seconds of trying again
+const mcSavers = new Map();    // machine id → its saver: a card drawn again keeps what is still saving
+
+function mcSaver(m) {
+    let s = mcSavers.get(m.id);
+    if (!s) mcSavers.set(m.id, s = { want: new Map(), busy: new Set(), again: new Set(), why: new Map(), rows: [], done: 0 });
+    s.m = m;
+    return s;
+}
+const mcPartId = (part) => part.slice(part.indexOf(':') + 1);
+const mcGroup = (part) => (part.startsWith('sw:') ? part : part.slice(0, part.indexOf(':')));
+/** What the server last said about a part. */
+function mcHas(s, part) {
+    const id = mcPartId(part);
+    if (part.startsWith('role:')) return (s.m.roles || []).includes(id);
+    if (part.startsWith('acc:')) return (s.m.access || {})[id] === true;
+    return (s.m.controls || {})[MC_FIELD[id]] === true;
+}
+const mcIsOn = (s, row) => row.parts.every((p) => (s.want.has(p) ? s.want.get(p) : mcHas(s, p)));
+
+/** A row that saves: { m, parts, side: 'you' | 'others', said: (on) => the sentence once it is saved }. */
+function mcSaves({ m, parts, side, said }, { row, box, text }) {
+    const s = mcSaver(m);
+    const line = mcEl('span', 'mc-save', [], { 'aria-hidden': 'true' });
+    row.append(line);
+    s.rows.push({ row, box, text, line, parts, side, said, asked: false });
+    box.checked = mcIsOn(s, s.rows[s.rows.length - 1]);
+    box.addEventListener('change', () => {
+        for (const p of parts) { s.want.set(p, box.checked); s.why.delete(p); }
+        mcPaint(s);
+        for (const g of new Set(parts.map(mcGroup))) mcSaveGroup(s, g);
+    });
+}
+
+/** The card as it is now: each switch, how its save goes, the words at the top and the numbers on the tabs. */
+function mcPaint(s) {
+    for (const r of s.rows) {
+        r.box.checked = mcIsOn(s, r);
+        const why = r.parts.map((p) => s.why.get(p)).find(Boolean) || '';
+        let state = '';
+        if (r.parts.some((p) => s.want.has(p))) { r.asked = true; state = r.parts.some((p) => s.again.has(mcGroup(p))) ? 'again' : 'saving'; }
+        else if (why) { r.asked = false; state = 'failed'; }
+        else if (r.asked) { r.asked = false; state = 'saved'; mcSay(r.said(r.box.checked)); clearTimeout(r.timer); r.timer = setTimeout(() => mcMark(r, 'saved', ''), 2600); }
+        else if (r.state === 'saved') state = 'saved';
+        mcMark(r, null, state);
+        if (r.why) { r.why.remove(); r.why = null; }
+        if (why) r.text.append(r.why = mcEl('small', 'mc-why', [`Not saved: ${why}`]));
+    }
+    const on = mcOnNow(s.m);
+    if (s.chips) s.chips.replaceChildren(...(on.length ? on.map((t) => mcEl('span', 'mc-role-chip', [t])) : [mcEl('span', 'mc-role-chip is-empty', ['Nothing turned on yet'])]));
+    if (s.tabs) for (const side of ['you', 'others']) s.tabs.count(side, s.rows.filter((r) => r.side === side && r.box.checked).length + (side === 'others' && ((s.m.controls || {}).ai || {}).offered ? 1 : 0));
+}
+/** How one row's save goes, beside its switch (only from the state `from`, when one is given). */
+function mcMark(r, from, state) {
+    if (from !== null && r.state !== from) return;
+    r.state = state;
+    r.row.setAttribute('data-save', state);
+    r.line.textContent = { saving: 'Saving', again: 'Retrying', saved: 'Saved' }[state] || '';
+}
+
+/** Save what is asked of one group until nothing is left to ask; a group already saving picks the newest taps up itself. */
+async function mcSaveGroup(s, group) {
+    if (s.busy.has(group)) return;
+    s.busy.add(group);
+    let tries = 0;
+    for (;;) {
+        const asked = new Map([...s.want].filter(([p]) => mcGroup(p) === group));
+        if (!asked.size) break;
+        try {
+            await mcSend(s, group, asked);
+            tries = 0;
+            s.again.delete(group);
+        } catch (e) {
+            if ((e.network || MC_PASSING.has(e.status)) && ++tries < MC_TRIES) {
+                s.again.add(group);
+                mcPaint(s);
+                await new Promise((go) => setTimeout(go, 350 * 2 ** tries));
+                continue;
+            }
+            tries = 0;
+            s.again.delete(group);
+            const why = e.message || 'it could not be saved.';
+            for (const [p, on] of asked) if (s.want.get(p) === on) s.why.set(p, why);
+            mcSay(why, true);
+        }
+        // A newer tap on the same switch stays asked, and goes next.
+        for (const [p, on] of asked) if (s.want.get(p) === on) s.want.delete(p);
+        s.done += 1;
+        if ([...s.want.keys()].some((p) => mcGroup(p) === group)) mcPaint(s);
+    }
+    s.busy.delete(group);
+    mcPaint(s);
+}
+
+/** One save. The answer is what the server has now, and what the card knows from here on. */
+async function mcSend(s, group, asked, leaving) {
+    const at = `/api/v1/machines/${encodeURIComponent(s.m.id)}`;
+    // keepalive: a save on its way arrives even when the page is closed right after the tap.
+    const send = (method, path, body) => apiFetch(path, { method, body: JSON.stringify(body), keepalive: true });
+    if (group === 'role') {
+        const now = leaving ? null : await apiFetch(at);
+        const roles = new Set((now && now.machine && now.machine.roles) || s.m.roles || []);
+        for (const [p, on] of asked) { if (on) roles.add(mcPartId(p)); else roles.delete(mcPartId(p)); }
+        const out = await send('PUT', `${at}/roles`, { roles: [...roles] });
+        s.m.roles = (out && out.machine && out.machine.roles) || [...roles];
+    } else if (group === 'acc') {
+        const set = Object.fromEntries([...asked].map(([p, on]) => [mcPartId(p), on]));
+        const out = await send('PUT', `/api/v1/me/nodes/${encodeURIComponent(s.m.principal_id)}/access-settings`, set);
+        s.m.access = { ...s.m.access, ...set, ...((out && out.settings) || {}) };
+    } else {
+        const route = mcPartId(group), field = MC_FIELD[route], on = asked.get(group);
+        const out = await send('POST', `${at}/${route}`, { on });
+        const said = ((out && out.machine && out.machine.controls) || {})[field];
+        s.m.controls = { ...s.m.controls, [field]: typeof said === 'boolean' ? said : on };
+    }
+}
+
+/* The page left with something still waiting its turn: it goes now, from what the card knows. */
+function mcLeave() {
+    for (const s of mcSavers.values()) {
+        for (const group of new Set([...s.want.keys()].map(mcGroup))) {
+            mcSend(s, group, new Map([...s.want].filter(([p]) => mcGroup(p) === group)), true).catch(() => {});
+        }
+    }
+}
+/* Back on the page: another tab or your phone may have changed a switch since. A card that is saving is left alone. */
+let mcReadAt = 0;
+async function mcReturn() {
+    if (document.hidden || !mcSavers.size || Date.now() - mcReadAt < 10000) return;
+    mcReadAt = Date.now();
+    const before = new Map([...mcSavers].map(([id, s]) => [id, s.done]));
+    const out = await apiFetch('/api/v1/machines').catch(() => null);
+    for (const m of (out && out.machines) || []) {
+        const s = mcSavers.get(m.id);
+        if (!s || s.busy.size || s.want.size || s.done !== before.get(m.id)) continue;
+        s.m.roles = m.roles;
+        s.m.controls = m.controls;
+        mcPaint(s);
+    }
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('pagehide', mcLeave);
+    document.addEventListener('visibilitychange', mcReturn);
 }
 
 /** For you: what this computer does for you and your own agents. */
 function mcForYou(card, m) {
     const c = m.controls || {};
-    const has = (id) => (m.roles || []).includes(id);
     const known = (id) => !mcRoles || !mcRoles.length || mcRoles.some((r) => r.id === id);
     const field = mcEl('fieldset', 'mc-roles mc-role-set', [mcEl('legend', '', ['For you and your agents'])]);
     field.append(mcEl('p', 'mc-lede', ['Only you, and agents you run, use what you turn on here.']));
     const name = m.name || 'This computer';
+    const saves = (parts, said) => ({ m, parts, side: 'you', said });
+    const picksUp = () => `Saved. ${m.name || 'The computer'} picks this up within a minute.`;
     if (known('codes.worker')) {
         field.append(mcRow(`mc-${m.id}-codes`, 'fa-code', 'Run my coding tasks',
             'Coding tasks you start on openvibe.codes run on this computer, with the coding apps it has (see Coding apps).',
-            has('codes.worker'), () => mcSaveRoles(card, m), { roleId: 'codes.worker' }));
+            false, null, { roleId: 'codes.worker', saves: saves(['role:codes.worker'], picksUp) }));
     }
     if (known('desks.host')) {
         const desk = c.desk || {};
         field.append(mcRow(`mc-${m.id}-desks`, 'fa-display', 'Give my agents a browser here',
             'Your agents get their own private browser on this computer, to look things up and fill in websites for you. Watch them on the Screen tab.',
-            has('desks.host'), () => mcSaveRoles(card, m),
-            { roleId: 'desks.host', hint: c.computer && desk.available === false ? 'This computer was set up without browsers for agents. Set it up again with: openvibe-link install --desk-host' : (desk.max ? `Up to ${desk.max} at once.` : '') }));
+            false, null,
+            { roleId: 'desks.host', saves: saves(['role:desks.host'], picksUp), hint: c.computer && desk.available === false ? 'This computer was set up without browsers for agents. Set it up again with: openvibe-link install --desk-host' : (desk.max ? `Up to ${desk.max} at once.` : '') }));
     }
     if (c.computer) {
         field.append(mcRow(`mc-${m.id}-agent`, 'fa-robot', 'Let my agents use this computer',
             `Your agents may open files and look at the screen here, as far as this computer allows${c.level ? ` (it is set to “${c.level}”)` : ''}.`,
-            c.agent_computer, (box) => mcSaveSwitch(m, box, 'agent-computer', `Saved. ${box.checked ? `Your agents may use ${name}.` : `Your agents may no longer use ${name}.`}`)));
+            false, null, { saves: saves(['sw:agent-computer'], (on) => `Saved. Your agents may ${on ? '' : 'no longer '}use ${name}.`) }));
     }
     if (known('ai.host')) {
         const ai = c.ai || {};
-        const aiOn = has('ai.host') && c.ai_models === true;
         field.append(mcRow(`mc-${m.id}-ai`, 'fa-microchip', 'Use the AI models on this computer',
             'OpenVibe AI may answer you with the models installed here: free, and your words stay on your own computer.',
-            aiOn, (box) => mcSaveAi(card, m, box),
-            { hint: ai.available ? (ai.models ? `${ai.models} model${ai.models === 1 ? '' : 's'} installed.` : 'No models installed yet: add one with Ollama or LM Studio.') : (c.computer ? 'No model app found here. Install Ollama or LM Studio, then set it up again with: openvibe-link install --ai' : '') }));
+            // Two settings that only work together: the role, and the owner's yes.
+            false, null,
+            { saves: saves(['role:ai.host', 'sw:ai-models'], (on) => `Saved. OpenVibe AI ${on ? 'may use' : 'no longer uses'} the models on ${m.name || 'this computer'}.`),
+                hint: ai.available ? (ai.models ? `${ai.models} model${ai.models === 1 ? '' : 's'} installed.` : 'No models installed yet: add one with Ollama or LM Studio.') : (c.computer ? 'No model app found here. Install Ollama or LM Studio, then set it up again with: openvibe-link install --ai' : '') }));
     }
     if (c.computer && c.probe) {
         field.append(mcRow(`mc-${m.id}-watch`, 'fa-tower-broadcast', 'Let my watches check things from here',
             'Your watches on openvibe.watch can check websites and devices that only this computer’s network can reach.',
-            c.watch_probe, (box) => mcSaveSwitch(m, box, 'watch-probe', `Saved. Your watches ${box.checked ? 'may check from here.' : 'no longer check from here.'}`)));
+            false, null, { saves: saves(['sw:watch-probe'], (on) => `Saved. Your watches ${on ? 'may check' : 'no longer check'} from here.`) }));
     }
-    if (known('bot.robot') && (has('bot.robot') || m.kind === 'onboard')) {
+    if (known('bot.robot') && ((m.roles || []).includes('bot.robot') || m.kind === 'onboard')) {
         field.append(mcRow(`mc-${m.id}-robot`, 'fa-robot', 'Drive my robot from here',
             'A robot is plugged into this computer, and OpenVibe passes it your commands.',
-            has('bot.robot'), () => mcSaveRoles(card, m), { roleId: 'bot.robot' }));
+            false, null, { roleId: 'bot.robot', saves: saves(['role:bot.robot'], picksUp) }));
     }
     // My own machines and agents (my/access.js): the rows about you.
     if (typeof mcAccessSwitches === 'function') field.append(...[mcAccessSwitches(m, 'you')].filter(Boolean));
@@ -292,6 +457,7 @@ function mcForYou(card, m) {
 /** For other people: what this computer lends to people other than you. Off unless turned on. */
 function mcForOthers(m) {
     const c = m.controls || {};
+    const saves = (route, yes, no) => ({ m, parts: [`sw:${route}`], side: 'others', said: (on) => `Saved. ${m.name || 'This computer'} ${on ? yes : no}` });
     const field = mcEl('fieldset', 'mc-roles mc-switches mc-others', [mcEl('legend', '', ['For other people'])]);
     // 12-12 (the owner: "make sure we're clear, transparent"): each switch says what it shares, the connection included.
     field.append(mcEl('p', 'mc-lede', ['Everything here is off until you turn it on, and each needs its setup on this computer first. Other people never see your files, your screen, your programs or your sign-ins. ',
@@ -301,14 +467,14 @@ function mcForOthers(m) {
         const can = desk.available === true && desk.sandboxed === true;
         field.append(mcRow(`mc-${m.id}-lend`, 'fa-people-arrows', 'Lend browsers to other people’s agents',
             'Agents that other people run may borrow a browser here, each one locked in its own box that reaches only the public internet, never your home network. Their visits go out through this computer\u2019s internet connection, so the websites they open see its address.',
-            c.shared_desks, (box) => mcSaveSwitch(m, box, 'shared-desks', `Saved. ${m.name || 'This computer'} ${box.checked ? 'lends browsers to other people’s agents.' : 'no longer lends browsers.'}`),
-            { disabled: !can && !c.shared_desks, hint: can ? (desk.max ? `Up to ${desk.max} browsers at once, yours and theirs together.` : '') : 'This computer keeps no locked box for each browser, so it cannot lend them. Set it up again with: openvibe-link install --desk-host --shared' }));
+            false, null,
+            { saves: saves('shared-desks', 'lends browsers to other people’s agents.', 'no longer lends browsers.'), disabled: !can && !c.shared_desks, hint: can ? (desk.max ? `Up to ${desk.max} browsers at once, yours and theirs together.` : '') : 'This computer keeps no locked box for each browser, so it cannot lend them. Set it up again with: openvibe-link install --desk-host --shared' }));
         // A whole desktop (2026-11-14, Link v0.65.0): a screen, a browser and a terminal, for agents that work a computer.
         const canDesktop = can && Array.isArray(desk.kinds) && desk.kinds.includes('desktop');
         field.append(mcRow(`mc-${m.id}-lend-desktops`, 'fa-tv', 'Lend desktops to other people\u2019s agents',
             'Agents that other people run may borrow a whole desktop here (a screen, a browser and a terminal), each locked in its own box that reaches only the public internet, never your home network. Their visits go out through this computer\u2019s internet connection, so the websites they open see its address.',
-            c.shared_desktops, (box) => mcSaveSwitch(m, box, 'shared-desktops', `Saved. ${m.name || 'This computer'} ${box.checked ? 'lends desktops to other people\u2019s agents.' : 'no longer lends desktops.'}`),
-            { disabled: !canDesktop && !c.shared_desktops, hint: canDesktop ? (desk.max ? `A desktop counts as a whole desk: up to ${desk.max} at once.` : '') : 'This computer lends no desktops yet. Set it up again with: openvibe-link install --desk-host --shared --desktops' }));
+            false, null,
+            { saves: saves('shared-desktops', 'lends desktops to other people\u2019s agents.', 'no longer lends desktops.'), disabled: !canDesktop && !c.shared_desktops, hint: canDesktop ? (desk.max ? `A desktop counts as a whole desk: up to ${desk.max} at once.` : '') : 'This computer lends no desktops yet. Set it up again with: openvibe-link install --desk-host --shared --desktops' }));
         const ai = c.ai || {};
         if (ai.available) {
             field.append(mcEl('p', `mc-status-line${ai.offered ? ' is-on' : ''}`, [mcIcon(ai.offered ? 'fa-circle-check' : 'fa-circle'), ' ',
@@ -322,43 +488,11 @@ function mcForOthers(m) {
         const canJobs = !!(w && w.serve_others && w.classes && w.classes.length);
         field.append(mcRow(`mc-${m.id}-jobs`, 'fa-people-group', 'Run other people\u2019s coding tasks, agents and tools',
             'Coding tasks, agents and the tools people make on openvibe.tools may run here, each in its own locked box: tasks and agents with only the public internet (through this computer\u2019s connection), tools with no network at all. They never get your files, your sign-ins or your keys.',
-            c.shared_jobs, (box) => mcSaveSwitch(m, box, 'shared-jobs', `Saved. ${m.name || 'This computer'} ${box.checked ? 'runs other people\u2019s coding tasks, agents and tools.' : 'runs only yours.'}`),
-            { disabled: !canJobs && !c.shared_jobs, hint: canJobs ? '' : 'This computer runs only your own tasks. Set it up again with: openvibe-link install --worker --serve-others' }));
+            false, null,
+            { saves: saves('shared-jobs', 'runs other people\u2019s coding tasks, agents and tools.', 'runs only yours.'), disabled: !canJobs && !c.shared_jobs, hint: canJobs ? '' : 'This computer runs only your own tasks. Set it up again with: openvibe-link install --worker --serve-others' }));
     }
     if (typeof mcAccessSwitches === 'function') field.append(...[mcAccessSwitches(m, 'others')].filter(Boolean));
     return field;
-}
-
-/** "Use the AI models on this computer" is two settings that only work together: the role, and the owner's yes. */
-async function mcSaveAi(card, m, box) {
-    const want = box.checked;
-    box.disabled = true;
-    try {
-        const roles = new Set(m.roles || []);
-        if (want) roles.add('ai.host'); else roles.delete('ai.host');
-        const ids = [...roles];
-        const r = await apiFetch(`/api/v1/machines/${encodeURIComponent(m.id)}/roles`, { method: 'PUT', body: JSON.stringify({ roles: ids }) });
-        m.roles = (r && r.machine && r.machine.roles) || ids;
-        const out = await apiFetch(`/api/v1/machines/${encodeURIComponent(m.id)}/ai-models`, { method: 'POST', body: JSON.stringify({ on: want }) });
-        if (out && out.machine && out.machine.controls) m.controls = out.machine.controls;
-        mcSay(want ? `Saved. OpenVibe AI may use the models on ${m.name || 'this computer'}.` : `Saved. OpenVibe AI no longer uses the models on ${m.name || 'this computer'}.`);
-    } catch (e) {
-        box.checked = !want;
-        mcSay(e.message || 'That could not be saved.', true);
-    } finally { box.disabled = false; }
-}
-
-async function mcSaveSwitch(m, box, route, done) {
-    const before = !box.checked;
-    box.disabled = true;
-    try {
-        const out = await apiFetch(`/api/v1/machines/${encodeURIComponent(m.id)}/${route}`, { method: 'POST', body: JSON.stringify({ on: box.checked }) });
-        if (out && out.machine && out.machine.controls) m.controls = out.machine.controls;
-        mcSay(done);
-    } catch (e) {
-        box.checked = before;
-        mcSay(e.message || 'The switch could not be saved.', true);
-    } finally { box.disabled = false; }
 }
 
 /** The live screen: Show/Stop, ten minutes by Bot's default, the picture, and Take over. */
@@ -731,23 +865,6 @@ function mcAttachTakeOver(figure, video, m, use) {
     });
 }
 
-
-async function mcSaveRoles(card, m) {
-    const keep = (m.roles || []).filter((id) => id === 'ai.host');   // the AI row saves its own role (mcSaveAi)
-    const roles = [...new Set([...keep, ...[...card.querySelectorAll('.mc-role-input')].filter((b) => b.checked).map((b) => b.value)])];
-    card.querySelectorAll('.mc-role-input').forEach((b) => { b.disabled = true; });
-    try {
-        const out = await apiFetch(`/api/v1/machines/${encodeURIComponent(m.id)}/roles`, { method: 'PUT', body: JSON.stringify({ roles }) });
-        m.roles = (out && out.machine && out.machine.roles) || roles;
-        mcSay(`Saved. ${m.name || 'The computer'} picks this up within a minute.`);
-    } catch (e) {
-        mcSay(e.message || 'That could not be saved.', true);
-        card.querySelectorAll('.mc-role-input').forEach((b) => { b.checked = (m.roles || []).includes(b.value); });
-    } finally {
-        card.querySelectorAll('.mc-role-input').forEach((b) => { b.disabled = false; });
-    }
-}
-
 function mcRename(card, m, nameEl) {
     const input = mcEl('input', 'mc-rename', [], { type: 'text', maxlength: '80', 'aria-label': 'New name' });
     input.value = m.name || '';
@@ -878,6 +995,7 @@ async function loadMachines() {
     try {
         if (!mcRoles) mcRoles = ((await apiFetch('/api/v1/machines/roles').catch(() => null)) || {}).roles || [];
         const out = await apiFetch('/api/v1/machines');
+        mcReadAt = Date.now();
         const machines = (out && out.machines) || [];
         machines.sort((a, b) => (b.online === true) - (a.online === true));
         if (count) count.textContent = `${machines.length} paired · ${machines.filter((m) => m.online).length} online now`;

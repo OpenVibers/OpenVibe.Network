@@ -82,14 +82,14 @@ async function putSettings(db, principal, who, body) {
         keys.some((key) => body[key] !== undefined && typeof body[key] !== 'boolean')) {
         fail(422, 'link_access.invalid_settings', 'settings must be boolean owner switches');
     }
-    const old = await settings(db, principal);
-    const next = Object.fromEntries(keys.map((key) => [key, body[key] === undefined ? old[key] : body[key]]));
-    await db.prepare(`INSERT INTO link_access_settings (principal_id, others_may_ask, anyone_may_ask, auto_agent_send, agents_talk, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (principal_id) DO UPDATE SET others_may_ask = excluded.others_may_ask,
-        anyone_may_ask = excluded.anyone_may_ask, auto_agent_send = excluded.auto_agent_send, agents_talk = excluded.agents_talk,
-        updated_at = excluded.updated_at`)
-        .run(principal, +next.others_may_ask, +next.anyone_may_ask, +next.auto_agent_send, +next.agents_talk, iso(Date.now()));
-    return next;
+    // One statement, each column on its own: two switches saved at the same moment both count (12-22: reading the four and
+    // writing them back let the second save undo the first).
+    const said = keys.map((key) => (body[key] === undefined ? null : +body[key]));
+    await db.prepare(`INSERT INTO link_access_settings (principal_id, ${keys.join(', ')}, updated_at)
+        VALUES (?, ${keys.map(() => 'COALESCE(?::bigint, 0)').join(', ')}, ?) ON CONFLICT (principal_id) DO UPDATE SET
+        ${keys.map((key) => `${key} = COALESCE(?::bigint, link_access_settings.${key})`).join(', ')}, updated_at = excluded.updated_at`)
+        .run(principal, ...said, iso(Date.now()), ...said);
+    return settings(db, principal);
 }
 
 function envelope(type, payload, ownerId, subjectId, at) {

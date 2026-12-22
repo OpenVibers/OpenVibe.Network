@@ -13,47 +13,8 @@ const SRC = fs.readFileSync(path.join(__dirname, '..', 'public/js/my/machines.js
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'public/my.html'), 'utf8');
 const CORE = fs.readFileSync(path.join(__dirname, '..', 'public/js/my/core.js'), 'utf8');
 const NOT_FOUND = require('../server/not-found');
+const { page } = require('./helpers/machines-page');
 
-class Node {
-    constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attrs = {}; this.className = ''; this.hidden = false; this.listeners = {}; this._text = ''; this.disabled = false; this.checked = false; this.value = ''; this.parent = null; }
-    setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'value') this.value = String(v); }
-    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-    append(...kids) { for (const k of kids) { const n = typeof k === 'string' ? Object.assign(new Node('#text'), { _text: k }) : k; n.parent = this; this.children.push(n); } }
-    replaceChildren(...kids) { this.children = []; this.append(...kids); }
-    replaceWith(n) { const p = this.parent; if (!p) return; const i = p.children.indexOf(this); p.children[i] = n; n.parent = p; }
-    remove() { const p = this.parent; if (!p) return; const i = p.children.indexOf(this); if (i >= 0) p.children.splice(i, 1); }
-    get childNodes() { return this.children.slice(); }
-    addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
-    fire(t, ev = {}) { (this.listeners[t] || []).forEach((fn) => fn(ev)); }
-    focus() {} select() {} play() { return Promise.resolve(); }
-    get classList() { const n = this; return { toggle: (c, on) => { n.className = on ? `${n.className} ${c}` : n.className.replace(c, ''); }, contains: (c) => n.className.split(' ').includes(c) }; }
-    get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
-    set textContent(v) { this._text = String(v); this.children = []; }
-    all(pred, out = []) { for (const c of this.children) { if (pred(c)) out.push(c); c.all(pred, out); } return out; }
-    querySelectorAll(sel) {
-        if (sel === '.mc-role-set input') return this.all((n) => n.tagName === 'INPUT' && n.parent && n.parent.className === 'mc-role' && n.parent.parent && n.parent.parent.className.split(' ').includes('mc-role-set'));
-        if (sel === '.mc-role input') return this.all((n) => n.tagName === 'INPUT' && n.parent && n.parent.className === 'mc-role');
-        if (sel === '.mc-role-input') return this.all((n) => n.tagName === 'INPUT' && String(n.className || '').split(' ').includes('mc-role-input'));
-        return [];
-    }
-}
-
-function page({ answers }) {
-    const ids = { 'mc-list': new Node('div'), 'mc-status': new Node('p'), 'mc-pair': new Node('div'), 'mc-pair-btn': new Node('button'), settings: new Node('h2') };
-    ids['mc-pair'].hidden = true;
-    const calls = [];
-    let timers = [];
-    const sandbox = {
-        document: { getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), querySelectorAll: (sel) => (sel === '[data-machine]' ? ids['mc-list'].all((n) => n.getAttribute('data-machine')) : []) },
-        console, Date, Number, String, Set, Math, JSON, Promise, URLSearchParams, location: { search: '' },
-        navigator: { clipboard: { writeText: async () => {} } },
-        setInterval: (fn) => { timers.push(fn); return timers.length; }, clearInterval: () => { timers = []; },
-        setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
-        apiFetch: async (p, o = {}) => { calls.push([o.method || 'GET', p, o.body ? JSON.parse(o.body) : null]); const a = answers(o.method || 'GET', p, o.body ? JSON.parse(o.body) : null); if (a instanceof Error) throw a; return a; },
-    };
-    vm.runInNewContext(SRC, sandbox);
-    return { ids, sandbox, calls, tick: async () => { await Promise.all(timers.map((fn) => fn())); } };
-}
 const flush = () => new Promise((r) => setImmediate(r));
 const ROLES = [{ id: 'codes.worker', name: 'Codes worker', shows: 'Runs your coding jobs.' }, { id: 'desks.host', name: 'Desk host', shows: 'Hosts desks.' }, { id: 'ai.host', name: 'AI host', shows: 'Serves your own models.' }];
 const ago = (m) => new Date(Date.now() - m * 60000).toISOString();

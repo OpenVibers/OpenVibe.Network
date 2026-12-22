@@ -256,25 +256,18 @@ function mcAccessSwitches(m, side) {
         ['others_may_ask', 'Let people ask to use it', 'People you follow may ask to use this computer (or anyone, with the switch below). You say yes or no each time; off, nobody can ask.', 'fa-user-group', 'others'],
         ['anyone_may_ask', 'Anyone may ask, not only people you follow', 'Everyone on OpenVibe may ask. You still say yes or no each time, and nobody can ask more than five times a day.', 'fa-earth-americas', 'others'],
     ];
-    const rows = all.filter((r) => !side || r[4] === side);
-    const boxes = {};
-    for (const [key, label, note, icon] of rows) {
-        const id = `mc-${m.id}-${key}`;
-        const box = mcEl('input', '', [], { type: 'checkbox', role: 'switch', id, disabled: '' });
-        boxes[key] = box;
-        box.addEventListener('change', async () => {
-            box.disabled = true;
-            try {
-                await apiFetch(`/api/v1/me/nodes/${encodeURIComponent(m.principal_id)}/access-settings`, { method: 'PUT', body: JSON.stringify({ [key]: box.checked }) });
-                mcSay(`Saved. ${m.name || 'The machine'}: ${label.toLowerCase()} ${box.checked ? 'on' : 'off'}.`);
-            } catch (e) { box.checked = !box.checked; mcSay(e.message || 'The switch could not be saved.', true); }
-            finally { box.disabled = false; }
-        });
-        field.append(mcEl('label', 'mc-role', [box, mcEl('span', 'mc-role-ic', [mcIcon(icon)]), mcEl('span', 'mc-role-t', [mcEl('b', '', [label]), mcEl('small', '', [note])])], { for: id }));
-    }
-    apiFetch(`/api/v1/me/nodes/${encodeURIComponent(m.principal_id)}/access-settings`).then((out) => {
-        const s = (out && out.settings) || {};
-        for (const [key, box] of Object.entries(boxes)) { box.checked = s[key] === true; box.disabled = false; }
+    // They save like every other switch on the card (machines.js mcSaves), once their state is read.
+    const rows = all.filter((r) => !side || r[4] === side).map(([key, label, note, icon, forWhom]) => mcRow(`mc-${m.id}-${key}`, icon, label, note, false, null,
+        { saves: { m, parts: [`acc:${key}`], side: forWhom, said: (on) => `Saved. ${m.name || 'The machine'}: ${label.toLowerCase()} ${on ? 'on' : 'off'}.` } }));
+    const boxes = rows.map((row) => row.querySelector('input'));
+    for (const box of boxes) box.disabled = true;
+    field.append(...rows);
+    // Both sides of the card ask for the same four answers: one read.
+    m.accessRead = m.accessRead || apiFetch(`/api/v1/me/nodes/${encodeURIComponent(m.principal_id)}/access-settings`);
+    m.accessRead.then((out) => {
+        m.access = { ...((out && out.settings) || {}), ...m.access };
+        for (const box of boxes) box.disabled = false;
+        mcPaint(mcSaver(m));
     }).catch((e) => { field.append(mcEl('p', 'muted', [e && e.status === 401 ? 'Sign in again to change these switches.' : 'These switches could not be read just now.'])); });
     return field;
 }
