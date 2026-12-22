@@ -6,14 +6,19 @@ const SERVICE_DAILY = 1000000;
 /** The one owner fence. Erasure locks the account and every account folded into it FOR UPDATE, in id order, before
  * it deletes Levels rows; a writer locks the same rows FOR SHARE, in the same order, before any Levels or wallet row.
  * So an award, a coin earn, a backfill or a settings write either commits first (and is erased with the person) or
- * waits and then sees the tombstone. A folded account is followed to the account it was folded into; the path is
- * read, locked, then read again under the lock, and read once more if a fold moved it in between.
+ * waits and then sees the tombstone. A folded account is followed to the account it was folded into: the path is
+ * read, then locked in one statement, then read again under the lock.
+ * If a fold changed the path in between, the fence takes no further lock: it throws levels.owner_changed (409)
+ * and the transaction that owns it rolls back, releasing what it holds, and starts again
+ * (ownerTx). Locking the new owner on top of the old ones would take a lower id after a higher one, the order
+ * erasure never uses, and could deadlock with it.
  * Returns { state: 'active', id } or { state } of 'missing', 'erased' or 'inactive' (banned, guest or a fold cycle).
- * `lock: false` is the same answer without locks (a dry run). The caller owns the transaction. */
+ * `lock: false` is the same answer without locks (a dry run), re-read up to three times. The caller owns the
+ * transaction. */
 async function fence(db, userId, { lock = true } = {}) {
     const start = Number(userId);
     if (!Number.isSafeInteger(start) || start <= 0) return { state: 'missing' };
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < (lock ? 1 : 3); attempt++) {
         const path = []; let missing = null;
         for (let id = start; !path.includes(id);) {
             const row = await db.prepare('SELECT id, merged_into FROM users WHERE id = ?').get(id);
@@ -38,14 +43,26 @@ async function fence(db, userId, { lock = true } = {}) {
             at = byId.get(next);
             if (!at) moved = true;
         }
-        if (moved || !chain.length) continue;
+        // Under the lock the path must be the one that was read: the same accounts, in the same order.
+        if (moved || !chain.length || (!state && (chain.length !== path.length || chain.some((u, i) => Number(u.id) !== path[i])))) continue;
         if (chain.some(u => u.deleted_at)) return { state: 'erased' };
         if (state) return { state };
         const owner = chain[chain.length - 1];
         if (Number(owner.is_banned) || Number(owner.is_anon)) return { state: 'inactive' };
         return { state: 'active', id: Number(owner.id) };
     }
-    fail(409, 'levels.owner_changed');
+    const e = new Error('levels.owner_changed'); e.status = 409; e.code = 'levels.owner_changed';
+    throw e;
+}
+/** Run fn as a transaction that the owner fence may restart: on levels.owner_changed it rolls back (dropping every
+ * lock it took) and runs again from the start, up to three times. Inside a running transaction it cannot release
+ * that transaction's locks, so it does not retry: the error goes to the code that owns the outer transaction. */
+async function ownerTx(db, fn, { attempts = 3 } = {}) {
+    if (db.inTransaction?.()) return db.tx(fn);
+    for (let attempt = 1; ; attempt++) {
+        try { return await db.tx(fn); }
+        catch (e) { if (e?.code !== 'levels.owner_changed' || attempt >= attempts) throw e; }
+    }
 }
 function fail(status, code) { const e = new Error(code); e.status = status; e.code = code; throw e; }
 async function total(db, userId) {
@@ -88,7 +105,8 @@ async function award(db, service, body) {
     const user = await db.prepare('SELECT id FROM users WHERE subject_id = ?').get(body.subject);
     if (!user) fail(404, 'levels.person_not_found');
     // An alias subject (a folded account) earns for the account it was folded into, as the backfill does.
-    const added = await db.tx(() => append(db, { user_id: user.id, service, reason: body.reason, amount: body.amount, idempotency_key: body.idempotency_key }));
+    // A fold that moves the owner while this waits restarts the whole transaction (ownerTx), never locks a second owner.
+    const added = await ownerTx(db, () => append(db, { user_id: user.id, service, reason: body.reason, amount: body.amount, idempotency_key: body.idempotency_key }));
     return person(db, added.user_id);
 }
 async function person(db, userId) {
@@ -126,4 +144,4 @@ async function board(db, userId) {
     }
     return { all_time: await period(false), week: await period(true) };
 }
-module.exports = { fence, fail, total, append, award, person, byUsername, batch, board, ACTIVE, PERSON_DAILY, SERVICE_DAILY };
+module.exports = { fence, ownerTx, fail, total, append, award, person, byUsername, batch, board, ACTIVE, PERSON_DAILY, SERVICE_DAILY };

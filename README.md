@@ -627,13 +627,17 @@ A target is a Live channel today (`channel`, named by its owner's subject), and 
 Network keeps people's experience and level (`server/levels/`). Every Levels writer takes the same owner fence
 (`store.fence`) before it writes. The fence locks the account, and any account it was folded into, `FOR SHARE` in id
 order. Account erasure locks the same rows `FOR UPDATE` in the same order, so a writer either commits first and is
-erased with the person, or it waits and is refused:
+erased with the person, or it waits and is refused. A fold that moves the owner while a writer waits for its lock
+does not make it lock the new owner on top of the old ones: the fence (`levels.owner_changed`) rolls the writer's
+transaction back and `store.ownerTx` runs it again from the start, up to three times. Erasure does the same when the
+set of folded accounts changes under it (`deletion.accounts_changed`).
 
 - **Award** (`POST /internal/levels/award`, `network.levels.award`): `404 levels.person_not_found` for an erased,
   banned or guest account. The subject of a folded account earns for the account it was folded into.
 - **Quest credit** (`POST /internal/coins/credit` from `quest` with a `quest:` reason): the contract's
   `404 { error: user_not_found }` when the earner is erased, banned or a guest, and no coins move. A folded
-  account's earn counts for the account it was folded into.
+  account's earn belongs to the account it was folded into: the coins, the `network.balance.changed` notice and the
+  experience all go to that one locked owner.
 - **Backfill** (`scripts/backfill-levels.js`, a dry run unless `--apply`): it resolves each owner again under the
   fence. A row whose owner was erased or banned meanwhile is counted as `skipped`, a row whose owner was folded
   meanwhile goes to the new owner, and the rest of the ledger still runs.

@@ -5,7 +5,9 @@
 // on /internal and the session guard (server/auth/session.js) on /api/v1/me/levels.
 //
 // Part one is deterministic on every store: an erasure, a ban or a fold that lands between a writer's read and its
-// write. Part two overlaps real transactions: one is held open just after its Levels write (or erasure's delete)
+// write; a folded account's Quest earn paying one owner (coins, notice and XP); and a fold that lands between a
+// writer's (or erasure's) read of the account set and its lock, which restarts the transaction instead of locking a
+// second owner on top of the first. Part two overlaps real transactions: one is held open just after its Levels write (or erasure's delete)
 // while the other runs, for each writer in both orders, for a plain and a folded owner, and with either side
 // rolling back. On PostgreSQL (npm run test:pg) the second really waits on the first one's row lock, and the test
 // fails unless pg_blocking_pids shows that wait; on PGlite, one connection, the second waits its turn.
@@ -55,10 +57,40 @@ const { newUserSubjectId } = require('../server/identity/subjects');
     const realTx = db.tx;
     // The change itself runs with the queue set aside, so its own transactions do not take the next entry.
     let beforeTx = [];
+    // Every outermost transaction gets a number, so the lock log below can tell one transaction from its restart.
+    let txSeq = 0;
     db.tx = async (fn, opts) => {
         const change = beforeTx.shift();
         if (change) { const rest = beforeTx; beforeTx = []; try { await change(); } finally { beforeTx = rest; } }
+        if (!db.inTransaction()) txSeq++;
         return realTx(fn, opts);
+    };
+    // Under db.prepare (and its pluck form, which skips the wrapper above) every statement is a db.query. `lockLog`
+    // records each users-row lock with its transaction's number; `stale` answers one read inside a transaction as it
+    // was before a fold that has already committed, which is what a fold landing between a read and a lock looks like.
+    const realQuery = db.query;
+    let lockLog = null; let stale = null;
+    db.query = async (q, values) => {
+        if (stale && typeof q === 'string' && db.inTransaction()) {
+            const rows = stale(q, values || []);
+            if (rows) { stale = null; return { rows, rowCount: rows.length }; }
+        }
+        const out = await realQuery.call(db, q, values);
+        if (lockLog && typeof q === 'string' && /\bFROM users\b[\s\S]*\bFOR (SHARE|UPDATE)\s*$/.test(q.trim())) {
+            lockLog.push({ tx: txSeq, mode: /FOR UPDATE\s*$/.test(q.trim()) ? 'update' : 'share', ids: (values || []).map(Number) });
+        }
+        return out;
+    };
+    // The rule the review asked for: a transaction locks one owner's account set. Every later users lock in the same
+    // transaction is a subset of what it already holds; a changed set is locked only by a new (restarted) transaction.
+    const oneOwnerPerTx = (log, label) => {
+        const held = new Map();
+        for (const e of log) {
+            const have = held.get(e.tx);
+            if (have) assert.ok(e.ids.every(id => have.has(id)), `${label}: transaction ${e.tx} locked [${e.ids}] on top of [${[...have]}] instead of restarting`);
+            else held.set(e.tx, new Set(e.ids));
+        }
+        return held;
     };
 
     let afterGuard = null;
@@ -114,6 +146,15 @@ const { newUserSubjectId } = require('../server/identity/subjects');
     const oldEarn = (u, k = key('old')) => db.prepare("INSERT INTO coin_transactions (user_id, app_id, delta, reason, idempotency_key) VALUES (?, 'quest', 40, 'quest:first-follow', ?)").run(u.id, k);
     const putBoard = (u, on) => call('PUT', '/api/v1/me/levels', session(u), { leaderboard: on });
     const earnedKey = async k => db.prepare("SELECT user_id FROM experience_events WHERE service = 'opencoins' AND idempotency_key = ?").get(`coin:${k}`);
+    const coinOwners = async k => (await db.prepare('SELECT user_id FROM coin_transactions WHERE idempotency_key = ? ORDER BY id').all(k)).map(r => Number(r.user_id));
+    const balance = async id => Number((await db.prepare('SELECT balance FROM wallets WHERE user_id = ?').get(id))?.balance || 0);
+    // The subjects of the balance notices for Quest earns of this delta queued since the last call.
+    let noticeMark = 0;
+    const notices = async (delta) => {
+        const rows = await db.prepare("SELECT id, envelope FROM network_event_outbox WHERE id > ? AND envelope->>'event_type' = 'network.balance.changed' ORDER BY id").all(noticeMark);
+        if (rows.length) noticeMark = Number(rows[rows.length - 1].id);
+        return rows.filter(r => r.envelope.payload.app_id === 'quest' && r.envelope.payload.delta === delta).map(r => r.envelope.subject.id);
+    };
 
     try {
         // ── Part one: what lands between a writer's read and its write ──
@@ -146,11 +187,17 @@ const { newUserSubjectId } = require('../server/identity/subjects');
             assert.ok(!await coinRow(k), 'no coins move');
             assert.equal(await levelRows([u.id]), 0);
         }
-        // A folded account's earn and award count for the account it was folded into.
+        // A folded account's earn and award count for the account it was folded into: the coins, the balance notice
+        // and the XP all land on that one owner, nothing on the folded account.
         const folded = await owner(true);
         const k1 = key('alias');
-        assert.equal((await credit(folded.target, k1)).status, 200);
+        await notices(10);
+        const paid = await credit(folded.target, k1);
+        assert.deepEqual([paid.status, paid.body], [200, { balance: 10 }], JSON.stringify(paid.body));
         assert.equal(Number((await earnedKey(k1)).user_id), folded.root.id);
+        assert.deepEqual(await coinOwners(k1), [folded.root.id], 'the coins go to the owner');
+        assert.deepEqual([await balance(folded.root.id), await balance(folded.target.id)], [10, 0]);
+        assert.deepEqual(await notices(10), [folded.root.subject_id], 'the balance notice names the owner');
         const aw = await award(folded.target);
         assert.equal(aw.status, 201, JSON.stringify(aw.body)); assert.equal(aw.body.xp, 35);
         assert.equal(await xp(folded.root.id), 35); assert.equal(await levelRows([folded.target.id]), 0);
@@ -177,6 +224,62 @@ const { newUserSubjectId } = require('../server/identity/subjects');
             assert.deepEqual([r.status, r.body.code], [status, code], `${what} after the guard: ${JSON.stringify(r.body)}`);
             assert.equal(await levelRows([u.id]), 0, `${what}: no preference row`);
         }
+
+        // (4) A fold that lands while a writer or an erasure waits for its locks. Each reads the account set, then
+        // locks it; here that read answers as it was just before a fold that has already committed. The transaction
+        // must not lock the new owner on top of the old ones (a lower id after higher ones, the order erasure never
+        // uses): it rolls back, starts again, and every effect lands once, on the new owner.
+        const staleOwner = (r) => (q, v) => (q === 'SELECT id, merged_into FROM users WHERE id = $1' && Number(v[0]) === r.id ? [{ id: r.id, merged_into: null }] : null);
+        const restarts = [
+            ['quest', async (c) => {
+                const k = key('moved_quest'); await notices(10);
+                const res = await credit(c.a, k);
+                assert.deepEqual([res.status, res.body], [200, { balance: 10 }], JSON.stringify(res.body));
+                assert.deepEqual(await coinOwners(k), [c.s.id], 'one coin row, on the new owner');
+                assert.deepEqual([await balance(c.s.id), await balance(c.r.id), await balance(c.a.id)], [10, 0, 0]);
+                assert.deepEqual(await notices(10), [c.s.subject_id], 'one balance notice, for the new owner');
+                assert.equal(Number((await earnedKey(k)).user_id), c.s.id);
+            }],
+            ['award', async (c) => {
+                const res = await award(c.a);
+                assert.equal(res.status, 201, JSON.stringify(res.body));
+                assert.equal(await xp(c.s.id), 25);
+            }],
+            ['backfill', async (c) => {
+                const k = key('moved_bf'); await oldEarn(c.a, k);
+                const res = await backfill(db, { apply: true });
+                assert.equal(res.skipped, 0, JSON.stringify(res));
+                assert.equal(Number((await earnedKey(k)).user_id), c.s.id);
+            }],
+        ];
+        for (const [what, check] of restarts) {
+            // The new owner has the lowest id; the old owner and its alias were made after it.
+            const c = { s: await mk('fence_new_root'), r: await mk('fence_old_root'), a: await mk('fence_old_alias') };
+            await fold(c.a, c.r);
+            await fold(c.r, c.s);
+            lockLog = []; stale = staleOwner(c.r);
+            try { await check(c); } finally { stale = null; }
+            const held = oneOwnerPerTx(lockLog, what); lockLog = null;
+            assert.ok(held.size >= 2, `${what}: the transaction restarted`);
+            assert.ok([...held.values()].some(set => set.has(c.s.id)), `${what}: the new owner was locked`);
+            assert.equal(await levelRows([c.r.id, c.a.id]), 0, `${what}: nothing on the old owner or its alias`);
+        }
+        {
+            // Erasure, the same: an account folded in after erasure read its set and before it locked it.
+            const root = await mk('fence_erase_root'); const late = await mk('fence_erase_late');
+            const due = await schedule(root);
+            await fold(late, root);
+            lockLog = []; stale = (q, v) => (/^WITH RECURSIVE tree\(id\) AS/.test(q.trim()) && Number(v[0]) === root.id ? [{ id: root.id }] : null);
+            let out; try { out = await due(); } finally { stale = null; }
+            const held = oneOwnerPerTx(lockLog, 'erasure'); lockLog = null;
+            assert.ok(out, 'the erasure went through after restarting');
+            assert.ok(held.size >= 2, 'the erasure restarted');
+            for (const u of [root, late]) assert.ok((await db.prepare('SELECT deleted_at FROM users WHERE id = ?').get(u.id)).deleted_at, `${u.username} erased`);
+        }
+        // The leaderboard switch never follows a fold (a folded account is refused): it locks the session's own row.
+        lockLog = [];
+        assert.equal((await putBoard(live, true)).status, 200);
+        assert.deepEqual(lockLog.map(e => e.ids), [[live.id]]); lockLog = null;
 
         // ── Part two: overlapping transactions, both lock orders ──
         async function waitBlockedBy(pid, settled) {
@@ -292,7 +395,7 @@ const { newUserSubjectId } = require('../server/identity/subjects');
             assert.equal(await levelRows(o.ids), 0, `${label}: nothing after a late write`);
         }
         assert.ok(!(await levels.board(db, null)).all_time.top.some(x => x.username.startsWith('deleted-')), 'no tombstone on the board');
-        console.log(`levels erasure fence: backfill skips and re-resolves; quest refusals are 404; the switch follows the session guard; ${cases.length} overlaps (${PG ? 'native lock waits' : 'PGlite turns'}) passed`);
+        console.log(`levels erasure fence: backfill skips and re-resolves; quest refusals are 404; a folded earn pays one owner; a fold mid-lock restarts the transaction; the switch follows the session guard; ${cases.length} overlaps (${PG ? 'native lock waits' : 'PGlite turns'}) passed`);
     } finally {
         server.close();
     }

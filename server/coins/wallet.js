@@ -116,28 +116,30 @@ async function creditOrDebit(db, sign, { user_id, app_id, amount, reason, ref, i
     }
     const uid = await assertUser(db, user_id);
 
-    const run = db.txFn(async () => {
+    // A Quest earn locks its owner first (server/levels/store.js fence). If a fold moves that owner meanwhile, the
+    // fence rolls this transaction back and ownerTx runs it again, so no second owner is locked on top of the first.
+    return await require('../levels/store').ownerTx(db, async () => {
         const existing = await findByIdempotencyKey(db, idempotency_key);
         if (existing) {
             return { balance: await balanceAfterTx(db, existing), deduped: true };
         }
         // A Quest earn the Levels fence refuses (an erased, banned or guest account) is the contract's 404, not a 500.
-        if (sign > 0 && !await require('../levels/coins').lockEarner(db, { user_id: uid, app_id, delta: amount, reason, idempotency_key })) {
-            throw new WalletError(404, { error: 'user_not_found', user_id: uid });
-        }
+        // An earn for a folded account belongs to the account it was folded into: the coins, the balance notice and
+        // the XP all go to that one locked owner, never split between the old account and the surviving one.
+        const owner = sign > 0 ? await require('../levels/coins').lockEarner(db, { user_id: uid, app_id, delta: amount, reason, idempotency_key }) : uid;
+        if (owner == null) throw new WalletError(404, { error: 'user_not_found', user_id: uid });
         const balance = await applyDelta(db, {
-            user_id: uid,
+            user_id: owner,
             app_id,
             delta: sign * amount,
             reason,
             ref,
             idempotency_key,
         });
-        if (sign > 0) await require('../levels/coins').onCredit(db, { user_id: uid, app_id, delta: amount, reason, idempotency_key });
-        await announceBalanceChange(db, { user_id: uid, delta: sign * amount, balance, reason, app_id, ref });
+        if (sign > 0) await require('../levels/coins').onCredit(db, { user_id: owner, app_id, delta: amount, reason, idempotency_key });
+        await announceBalanceChange(db, { user_id: owner, delta: sign * amount, balance, reason, app_id, ref });
         return { balance, deduped: false };
     });
-    return run();
 }
 
 async function credit(db, opts) {

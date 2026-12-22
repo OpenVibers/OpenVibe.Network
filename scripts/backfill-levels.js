@@ -23,8 +23,9 @@ async function backfill(db, { apply = false } = {}) {
             counts.xp += Number(row.delta);
             if (apply) {
                 // An erasure, a ban or a fold may land between that read and this write. The fence re-resolves a folded
-                // owner and refuses a gone one; a refused row is skipped and the rest of the ledger still runs.
-                try { await db.tx(() => store.append(db, { user_id: row.user_id, service: 'opencoins', reason: 'quest.completed', amount: Number(row.delta), idempotency_key: key, at: new Date(row.created_at).toISOString(), backfill: true })); counts.awarded++; }
+                // owner and refuses a gone one; a refused row is skipped and the rest of the ledger still runs. A fold
+                // that moves the owner while the write waits on its lock restarts the write transaction (ownerTx).
+                try { await store.ownerTx(db, () => store.append(db, { user_id: row.user_id, service: 'opencoins', reason: 'quest.completed', amount: Number(row.delta), idempotency_key: key, at: new Date(row.created_at).toISOString(), backfill: true })); counts.awarded++; }
                 catch (e) {
                     if (e.code === 'levels.duplicate') counts.existing++;
                     else if (e.code === 'levels.person_not_found' || e.code === 'levels.owner_changed') { counts.eligible--; counts.skipped++; counts.xp -= Number(row.delta); }
