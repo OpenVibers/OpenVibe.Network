@@ -16,7 +16,7 @@ const { getDb } = require('../server/db/database');
 const { createRollupStore, SITES, KINDS } = require('../server/ai-activity-rollups');
 
 let now = Date.parse('2026-12-18T09:25:00.000Z');
-const store = createRollupStore({ db: getDb(), now: () => now });
+const store = createRollupStore({ db: getDb(), now: () => now, enabled: true });
 
 (async () => {
     const db = getDb();
@@ -24,6 +24,17 @@ const store = createRollupStore({ db: getDb(), now: () => now });
     const bucket = async (site, kind, hour) => db.prepare(
         'SELECT actions::text AS actions, updated_at FROM ai_activity_rollups WHERE site = ? AND kind = ? AND hour_start = ?::timestamptz')
         .get(site, kind, hour);
+
+    // Off by default (NETWORK_AI_ACTIVITY): until Events#523 enforces the anonymous internal
+    // envelope and producers verify eligibility and withdrawal, a default store records nothing
+    // and its public reader publishes nothing, even over a closed bucket that is in the table.
+    const off = createRollupStore({ db, now: () => now });
+    assert.equal(off.enabled, false);
+    assert.deepEqual(await off.recordVerified({ site: 'media', kind: 'image', at: '2026-12-18T09:15:00.000Z', actions: 1 }), { ok: false, disabled: true });
+    assert.equal(await bucket('media', 'image', '2026-12-18T09:00:00.000Z'), undefined, 'a disabled store wrote nothing');
+    await db.prepare("INSERT INTO ai_activity_rollups (site, kind, hour_start, actions, public_verified) VALUES ('codes', 'coding_task', '2026-12-18T07:00:00Z'::timestamptz, 9, true)").run();
+    assert.deepEqual(await off.readClosedPublicRollups({ from: now - 24 * HOUR, to: now }), [], 'a disabled reader publishes nothing');
+    await db.prepare('DELETE FROM ai_activity_rollups').run();
 
     // Yesterday's bucket, recorded while its hour was still open. At the read below it sits
     // just outside the latest-24h window and must not publish there.

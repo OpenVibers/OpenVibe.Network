@@ -53,6 +53,14 @@ module.exports = {
         enabled: /^(1|true|on|yes)$/i.test(String(process.env.NETWORK_QR_SIGNIN || '')),
     },
 
+    // AI activity rollups (plan-ai-activity-1217; server/ai-activity-rollups.js, server/ai-activity-consumer.js): the
+    // ai.activity ingestion and the public rollup reader. Off unless NETWORK_AI_ACTIVITY is explicitly on, and it stays
+    // off until Events enforces the anonymous internal envelope (Events#523) and every producer verifies public
+    // eligibility and withdrawal. Off: no subscription by default, deliveries record nothing, the reader returns nothing.
+    aiActivity: {
+        enabled: /^(1|true|on|yes)$/i.test(String(process.env.NETWORK_AI_ACTIVITY || '')),
+    },
+
     // Project secrets (ADR-056, server/developer/secrets.js): 32 random bytes, base64 or hex. Unset = the feature is off
     // (503 secrets.unavailable); values are only ever stored encrypted under keys derived from it.
     secrets: {
@@ -125,6 +133,24 @@ module.exports = {
     // IndexNow (openvibe-shared/indexnow): when INDEXNOW_KEY is set the key file is served at /<key>.txt.
     // Network publishes no content stream, so nothing pings yet. Unset: off — nothing is mounted.
     indexnow: { key: process.env.INDEXNOW_KEY || '' },
+
+    // Analytics P1 collect (plan-analytics-1219): Network's own SDK collector posts one bounded event per finished
+    // request to Network's P1 ingest with a svc:network token scoped network.analytics.ingest. Unset
+    // ANALYTICS_INGEST_URL: off, nothing mounted or sent (see server/analytics/collector.js). Approved site hosts are
+    // the svc:network sites in NETWORK_ANALYTICS_P1_SOURCES (the receiver's own allowlist); unset means
+    // openvibe.network alone, and an explicitly empty/invalid/other-service-only map fails closed.
+    analytics: {
+        ingestUrl: String(process.env.ANALYTICS_INGEST_URL || '').trim(),
+        visitorKey: String(process.env.ANALYTICS_VISITOR_KEY || '').trim(),
+        sources: process.env.NETWORK_ANALYTICS_P1_SOURCES,
+        hosts: (() => {
+            if (process.env.NETWORK_ANALYTICS_P1_SOURCES === undefined) return null;
+            try {
+                const map = JSON.parse(process.env.NETWORK_ANALYTICS_P1_SOURCES);
+                return map && typeof map === 'object' && !Array.isArray(map) && Array.isArray(map['svc:network']) ? map['svc:network'] : [];
+            } catch { return []; }
+        })(),
+    },
 
     // Database (ADR-035, plan T2): PostgreSQL through PgBouncer in production. `url` (DATABASE_URL) serves
     // requests; `directUrl` (DATABASE_DIRECT_URL, the owner role on a direct connection) runs migrations.
