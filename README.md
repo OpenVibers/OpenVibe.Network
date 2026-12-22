@@ -651,16 +651,27 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
 The switch (`person_levels.leaderboard`, on by default) is about the leaderboard only. Turning it off hides the
 person from the all-time and weekly boards (`GET /api/v1/levels/board`: not in `top`, not in anyone's `around`, and
 their own `me` is `null`), gives them no `rank` (`GET /api/v1/levels/people/:username`), and hides their level on
-their user card (`server/profile/card.js`) and on their feed posts (`server/feed/api.js`). These read the switch on
-every request, so a card or board read just before the change does not keep showing it. The `rank` a person read
-gives is the board's all-time rank: the same people, with test accounts left out except the person themself.
+their user card (`server/profile/card.js`) and on their feed posts (`server/feed/api.js`). The server reads the switch
+on every request, so a card or board it built just before the change is not served again after it. The `rank` a person
+read gives is the board's all-time rank: the same people, with test accounts left out except the person themself.
 
 It does not hide the level or experience on the public page (`/@username`, profile@1), on
 `GET /api/v1/levels/people/:username`, or in `GET /api/v1/levels/batch` (the level next to a name in chat). The
 setting's text in `/my` says so. Hiding the level there too, or changing the default, is a product decision that has
-not been made; until it is, nothing here broadens the switch. The board's anonymous copy is
-`Cache-Control: public, max-age=30`, so a shared cache can show it for up to 30 seconds after the change; a
-signed-in read is private.
+not been made; until it is, nothing here broadens the switch.
+
+The delay after a change is HTTP caching only, at most 30 seconds: the board's anonymous copy and
+`GET /api/v1/levels/people/:username` (the `rank`) are `Cache-Control: public, max-age=30`, so a shared cache or a
+browser can show the old answer for up to 30 seconds; a signed-in board read is `private, max-age=30`, so only that
+person's own browser can. The card (`no-store`) and a signed-in feed (`private, no-store`) change at once; the
+anonymous feed is `public, max-age=30` like the board. After a save, `/my` says "Saved. The leaderboards and your rank
+can take up to 30 seconds to catch up."
+
+In `/my` the switch shows only a side the server confirmed (`GET /api/v1/me/levels`). Before the first read answers,
+after a read that failed, and after a save whose outcome is unknown (the connection dropped, it timed out, or a 5xx,
+when the change may have landed) it shows no side, cannot be toggled, and offers Try again, which reads the setting
+back; a save of unknown outcome is checked that way at once. A refusal (a 4xx) is an answer: the switch returns to
+the confirmed side and says "Could not save. Try again."
 
 ## Multi-Account Switching
 

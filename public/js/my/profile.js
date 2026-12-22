@@ -687,16 +687,67 @@ function signOutAll() { OpenVibeAccountSwitcher.logoutAll(); }
 
 // Network owns this choice. Off hides the person from both boards, their rank, and the level on their card and feed
 // posts; the public page and chat (levels/people, levels/batch) still show it. README: What the leaderboard switch hides.
+// The switch shows only what the server confirmed. Until the first read answers, after a read that failed, and after a
+// save whose outcome is unknown (the connection dropped, it timed out, or a 5xx: the change may have landed), it is
+// "unknown" (no side, not clickable) with Try again, which reads the setting back. A refusal (4xx) is an answer: the
+// switch returns to the confirmed side.
 (() => {
     const input = document.getElementById('levels-board');
     if (!input) return;
-    input.disabled = true;
-    apiFetch('/api/v1/me/levels').then(data => { input.checked = data.leaderboard; input.disabled = false; }).catch(() => {});
+    const status = document.getElementById('levels-setting-status');
+    let confirmed = null;
+    const say = (text, retry) => {
+        const parts = [text];
+        if (retry) {
+            const again = document.createElement('button');
+            again.type = 'button';
+            again.className = 'btn btn-outline load-again';
+            again.textContent = 'Try again';
+            again.addEventListener('click', () => { again.disabled = true; retry(); });
+            parts.push(' ', again);
+        }
+        status.replaceChildren(...parts);
+    };
+    const show = (on) => {
+        confirmed = typeof on === 'boolean' ? on : null;
+        input.indeterminate = confirmed === null;
+        input.checked = confirmed === true;
+        input.dataset.state = confirmed === null ? 'unknown' : (confirmed ? 'on' : 'off');
+        input.disabled = confirmed === null;
+    };
+    // The boards and the rank are cached for up to 30 seconds (README: What the leaderboard switch hides).
+    const savedText = () => 'Saved. The leaderboards and your rank can take up to 30 seconds to catch up.';
+    // Read the setting back. wanted: the side a save asked for, when its outcome is not known.
+    const check = async (wanted) => {
+        show(null);
+        say(wanted === undefined ? '' : 'Checking whether it saved…');
+        let on;
+        try {
+            const data = await apiFetch('/api/v1/me/levels');
+            if (typeof data?.leaderboard !== 'boolean') throw new Error('No setting in the answer');
+            on = data.leaderboard;
+        } catch {
+            show(null);
+            return say(wanted === undefined ? 'Could not load this setting.' : 'Could not confirm it saved.', () => check(wanted));
+        }
+        show(on);
+        if (wanted === undefined) say('');
+        else if (on === wanted) say(savedText());
+        else say('Not saved. Try again.');
+    };
     input.addEventListener('change', async () => {
+        if (confirmed === null) return show(null);
+        const before = confirmed, wanted = input.checked;
         input.disabled = true;
-        try { await apiFetch('/api/v1/me/levels', { method: 'PUT', body: JSON.stringify({ leaderboard: input.checked }) });
-            document.getElementById('levels-setting-status').textContent = 'Saved';
-        } catch { input.checked = !input.checked; document.getElementById('levels-setting-status').textContent = 'Could not save. Try again.'; }
-        finally { input.disabled = false; }
+        say('Saving…');
+        try {
+            await apiFetch('/api/v1/me/levels', { method: 'PUT', body: JSON.stringify({ leaderboard: wanted }) });
+        } catch (err) {
+            if (err && err.status >= 400 && err.status < 500) { show(before); return say('Could not save. Try again.'); }
+            return check(wanted);
+        }
+        show(wanted);
+        say(savedText());
     });
+    check();
 })();
