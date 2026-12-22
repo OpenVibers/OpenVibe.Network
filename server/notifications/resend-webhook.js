@@ -1,6 +1,8 @@
 'use strict';
 // ═══════════════════════════════════════════════════════════════
-// Resend delivery webhooks (Svix-signed). Bounces and complaints suppress further mail
+// Resend delivery webhooks (Svix-signed). Delivered, delayed, bounced and complained reports land on
+// the send's own email_delivery_log row (by Resend's message id) with the report's time and reason, so
+// "accepted" and "delivered" stay apart (plan card 78). Bounces and complaints suppress further mail
 // to the address; a hard bounce also clears the verified flag so the user has to
 // re-confirm after fixing it. Configure in Resend: Webhooks → https://openvibe.network/api/webhooks/resend
 // and paste the signing secret (whsec_…) into site_settings.resend_webhook_secret.
@@ -21,6 +23,27 @@ function verifySvix(secret, headers, rawBody) {
     });
 }
 
+const OUTCOMES = { 'email.delivery_delayed': 'delayed', 'email.delivered': 'delivered', 'email.bounced': 'bounced', 'email.complained': 'complained' };
+// A report never steps back: a late or replayed "delayed" leaves "delivered" or "bounced" alone.
+const RANK_SQL = "CASE outcome WHEN 'delayed' THEN 1 WHEN 'delivered' THEN 2 WHEN 'bounced' THEN 3 WHEN 'complained' THEN 3 ELSE 0 END";
+const RANK = { delayed: 1, delivered: 2, bounced: 3, complained: 3 };
+
+/** The report's own time as the log's text format, or null when it does not parse. */
+function reportTime(value) {
+    const t = Date.parse(String(value || ''));
+    return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 19).replace('T', ' ') : null;
+}
+
+async function recordOutcome(db, evt, outcome) {
+    const id = String(evt?.data?.email_id || '').slice(0, 100);
+    if (!id) return 0;
+    const reason = outcome === 'bounced' ? String(evt?.data?.bounce?.message || evt?.data?.bounce?.type || '').slice(0, 200) || null : null;
+    const r = await db.prepare(`UPDATE email_delivery_log SET outcome = ?, outcome_at = COALESCE(?, ov_now()), outcome_reason = ?
+        WHERE provider_id = ? AND ${RANK_SQL} < ?`).run(outcome, reportTime(evt?.created_at), reason, id, RANK[outcome]);
+    if (r.changes) return r.changes;
+    return (await db.prepare('SELECT 1 FROM email_delivery_log WHERE provider_id = ? LIMIT 1').get(id)) ? 1 : 0;
+}
+
 module.exports = function resendWebhook() {
     const router = express.Router();
     router.post('/resend', express.raw({ type: '*/*', limit: '256kb' }), async (req, res) => {
@@ -31,6 +54,7 @@ module.exports = function resendWebhook() {
         if (!verifySvix(secret, req.headers, raw)) return res.status(401).json({ ok: false, error: 'bad signature' });
         let evt; try { evt = JSON.parse(raw); } catch { return res.status(400).json({ ok: false }); }
         const type = String(evt?.type || '');
+        const linked = OUTCOMES[type] ? await recordOutcome(db, evt, OUTCOMES[type]) : 0;
         const to = [].concat(evt?.data?.to || []).map(s => String(s).toLowerCase());
         if (!to.length) return res.json({ ok: true });
         if (type === 'email.bounced' || type === 'email.complained') {
@@ -39,7 +63,8 @@ module.exports = function resendWebhook() {
             let n = 0;
             for (const addr of to) n += (await stmt.run(String(reason).slice(0, 200), type === 'email.complained' ? 'complaint' : 'bounce', addr)).changes;
             console.warn(`[Resend webhook] ${type} for ${to.join(',')} — ${n} account(s) suppressed`);
-            try { await db.prepare("INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata) VALUES (?, ?, ?, 'failed', ?, ?)").run(`webhook:${type}`, to[0], null, String(reason).slice(0, 200), JSON.stringify({ event: type })); } catch { /* */ }
+            // A report for a send this log has no id for (older rows) still gets its own row.
+            if (!linked) try { await db.prepare("INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata) VALUES (?, ?, ?, 'failed', ?, ?)").run(`webhook:${type}`, to[0], null, String(reason).slice(0, 200), JSON.stringify({ event: type })); } catch { /* */ }
         }
         res.json({ ok: true });
     });

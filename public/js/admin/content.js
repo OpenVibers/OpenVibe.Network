@@ -414,8 +414,9 @@ function emailKindWords(type) {
 
 /** The delivery state as a short chip; the long sentence is the tooltip (2026-11-14). */
 const EMAIL_STATUS_CHIPS = {
-    sent: { word: 'Sent', tone: 'ok', long: 'The provider accepted the email.' },
+    sent: { word: 'Accepted', tone: 'muted', long: 'Resend accepted the email. It has not reported delivery yet.' },
     delivered: { word: 'Delivered', tone: 'ok', long: 'The provider delivered the email to the mailbox.' },
+    delayed: { word: 'Delayed', tone: 'warn', long: 'The mailbox has not taken the email yet; Resend keeps trying. Do not send it again.' },
     bounced: { word: 'Bounced', tone: 'bad', long: 'The mailbox rejected the email; the address may be wrong or full.' },
     complained: { word: 'Rejected', tone: 'bad', long: 'The recipient marked the email as spam; further mail is suppressed.' },
     failed: { word: 'Failed', tone: 'bad', long: 'The email could not be sent.' },
@@ -440,9 +441,9 @@ async function loadEmail() {
         const recent = Array.isArray(metrics.recent) ? metrics.recent : [];
         c.innerHTML = `
             <div class="stats-grid" style="margin-bottom:16px">
-                <div class="stat-card"><div class="value">${Number(summary.sent || 0).toLocaleString()}</div><div class="label"><i class="fa-solid fa-paper-plane"></i> Emails sent</div></div>
+                <div class="stat-card"><div class="value">${Number(summary.sent || 0).toLocaleString()}</div><div class="label"><i class="fa-solid fa-paper-plane"></i> Accepted by Resend</div></div>
                 <div class="stat-card"><div class="value">${Number(summary.failed || 0).toLocaleString()}</div><div class="label"><i class="fa-solid fa-triangle-exclamation"></i> Failed</div></div>
-                <div class="stat-card"><div class="value">${Number(summary.sent_24h || 0).toLocaleString()}</div><div class="label"><i class="fa-solid fa-clock"></i> Sent · last 24 hours</div></div>
+                <div class="stat-card"><div class="value">${Number(summary.sent_24h || 0).toLocaleString()}</div><div class="label"><i class="fa-solid fa-clock"></i> Accepted · last 24 hours</div></div>
                 <div class="stat-card"><div class="value">${Number(summary.password_resets_24h || 0).toLocaleString()}</div><div class="label"><i class="fa-solid fa-key"></i> Password resets · last 24 hours</div></div>
                 <div class="stat-card"><div class="value">${Number(summary.notifications_24h || 0).toLocaleString()}</div><div class="label"><i class="fa-solid fa-bell"></i> Notification emails · last 24 hours</div></div>
                 <div class="stat-card"><div class="value">${Number(summary.tests_24h || 0).toLocaleString()}</div><div class="label"><i class="fa-solid fa-flask-vial"></i> Test emails · last 24 hours</div></div>
@@ -463,7 +464,7 @@ async function loadEmail() {
                     <label for="email-enabled"><strong>Send email</strong></label>
                     <input type="checkbox" id="email-enabled" aria-label="Send outgoing email" aria-describedby="help-email-enabled" ${email.enabled ? 'checked' : ''} style="width:18px;height:18px;cursor:pointer"><span class="admin-help" id="help-email-enabled">Off by default, so no email is sent. Turn it on after configuring Resend; turning it off stops delivery, and turning it on resumes it.</span>
                 </div>
-                ${email.issue ? `<div style="background:#e74c3c22;border:1px solid #e74c3c44;border-radius:8px;padding:10px 14px;margin:8px 0 12px;font-size:13px;color:#e74c3c"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(email.issue)}</div>` : email.ready ? `<div style="background:#27ae6022;border:1px solid #27ae6044;border-radius:8px;padding:10px 14px;margin:8px 0 12px;font-size:13px;color:#27ae60"><i class="fa-solid fa-circle-check"></i> Resend is ready — emails will be delivered</div>` : ''}
+                ${email.issue ? `<div style="background:#e74c3c22;border:1px solid #e74c3c44;border-radius:8px;padding:10px 14px;margin:8px 0 12px;font-size:13px;color:#e74c3c"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(email.issue)}</div>` : email.ready ? `<div style="background:#27ae6022;border:1px solid #27ae6044;border-radius:8px;padding:10px 14px;margin:8px 0 12px;font-size:13px;color:#27ae60"><i class="fa-solid fa-circle-check"></i> Resend has a key and sending is on. That is not delivery: each email below shows Delivered only when Resend reports it.</div>` : ''}
 
                 <h4 style="margin:12px 0 10px;font-size:14px"><i class="fa-solid fa-key"></i> Resend email key</h4><p class="admin-intro">This is the key that lets Network send email through the Resend service. Set it in the server environment before turning email on; changing it here has no effect.</p>
                 <div class="form-field"><label for="email-api-key">Resend email key</label><input type="password" id="email-api-key" aria-label="Resend email key" aria-describedby="help-email-api-key" value="" placeholder="${email.api_key_source === 'env' ? `Set in the environment (${esc(email.api_key_env || 'RESEND_API_KEY')})` : 'Not set'}" disabled autocomplete="off"><span class="admin-help" id="help-email-api-key">No key is configured by default. This field is read-only; use the Resend API keys page below and set the key in the server environment.</span></div>
@@ -515,9 +516,9 @@ async function loadEmail() {
                                     <td style="white-space:nowrap">${esc(timeAgo(row.created_at))}</td>
                                     <td>${esc(emailKindWords(row.email_type))}</td>
                                     <td>${esc(row.recipient)}</td>
-                                    <td>${emailStatusChip(row.status)}</td>
+                                    <td>${emailStatusChip(row.status === 'sent' && row.outcome ? row.outcome : row.status)}${row.outcome_at ? `<div class="muted" style="font-size:11px">${esc(timeAgo(row.outcome_at))}</div>` : ''}</td>
                                     <td>${esc(row.subject || '-')}</td>
-                                    <td style="font-size:11px;color:var(--text-muted)">${esc(row.error_message || '-')}</td>
+                                    <td style="font-size:11px;color:var(--text-muted)">${esc(row.error_message || row.outcome_reason || '-')}</td>
                                 </tr>
                             `).join('')}
                         </tbody>

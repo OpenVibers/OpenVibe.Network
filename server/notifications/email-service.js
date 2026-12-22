@@ -68,8 +68,8 @@ class EmailService {
         this._fromEmail = 'noreply@openvibe.network';
         this._fromName = 'OpenVibe';
         this._logDelivery = db.prepare(`
-            INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, user_id, notification_id, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, user_id, notification_id, metadata, provider_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         // Settings are read from the database (async): `ready` settles once they are loaded. Every send and
         // getStatus() waits for it; the boot awaits it too. A rejection is kept for those awaiters, not left unhandled.
@@ -172,7 +172,8 @@ class EmailService {
         try {
             const source = fromEmail || this._fromEmail;
             const from = `${this._fromName} <${source}>`;
-            await resendSend(this._apiKey, {
+            // "sent" means Resend accepted it; its id ties the later delivered/delayed/bounced report to this row.
+            const accepted = await resendSend(this._apiKey, {
                 from,
                 to,
                 subject,
@@ -187,6 +188,7 @@ class EmailService {
                 userId,
                 notificationId,
                 metadata,
+                providerId: accepted && accepted.id ? String(accepted.id).slice(0, 100) : null,
             });
             return true;
         } catch (err) {
@@ -564,7 +566,7 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
         return true;
     }
 
-    async _recordDelivery({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null }) {
+    async _recordDelivery({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null }) {
         try {
             await this._logDelivery.run(
                 emailType,
@@ -575,6 +577,7 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
                 userId,
                 notificationId,
                 metadata ? JSON.stringify(metadata) : null,
+                providerId,
             );
         } catch (err) {
             console.warn('[Email] Failed to record email delivery log:', err.message);

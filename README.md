@@ -499,6 +499,15 @@ Configure email at runtime via the admin panel (the API key only when `RESEND_AP
 - `PUT /api/admin/email` — update API key, default from address, and per-service from addresses
 - `POST /api/admin/email/test` — send a test email
 
+### Delivery status
+
+A `sent` row in `email_delivery_log` only means Resend accepted the email; the admin panel shows it as
+**Accepted**. The row keeps Resend's message id (`provider_id`). Resend's signed reports at
+`/api/webhooks/resend` (secret `RESEND_WEBHOOK_SECRET`) then set `outcome` to `delayed`, `delivered`, `bounced`
+or `complained` on that row, with the report's time (`outcome_at`) and a bounce reason, never message content.
+A late `delayed` never replaces `delivered`. Without the webhook secret, rows stay **Accepted**: delivery is
+unknown, and nothing is sent again.
+
 ## Provider secrets
 
 Each provider secret has an environment variable, read first; the `site_settings` row is only a

@@ -210,7 +210,7 @@ function createAdminRoutes(db, notificationService, emailService, requireAuth) {
         `).all();
 
         const recent = await db.prepare(`
-            SELECT id, email_type, recipient, subject, status, error_message, created_at
+            SELECT id, email_type, recipient, subject, status, error_message, created_at, outcome, outcome_at, outcome_reason
             FROM email_delivery_log
             ORDER BY created_at DESC
             LIMIT 20
