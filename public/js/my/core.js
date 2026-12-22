@@ -169,6 +169,30 @@ async function anonFetch(path, opts = {}) {
     return data;
 }
 
+// A read worth trying again: the connection dropped, the server was busy (429) or failed (5xx). A 401/403/404 is an answer.
+function isRetryableLoadError(err) {
+    return !!err && (err.network || !err.status || err.status === 429 || err.status >= 500);
+}
+
+// A Security card whose read failed says so and offers Try again. A hidden card or "nothing here" would look like the
+// real answer when it was only a busy server or a weak signal (plan new 32: the cards loaded at once and some failed).
+function showLoadFailed(box, what, err, retry) {
+    const why = err && err.status === 429 ? ': too many requests just now. Wait a moment.'
+        : (typeof navigator !== 'undefined' && navigator.onLine === false) ? ': you seem to be offline.'
+        : '.';
+    const p = document.createElement('p');
+    p.className = 'load-failed';
+    p.setAttribute('role', 'status');
+    p.textContent = 'Could not load ' + what + why;
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'btn btn-outline load-again';
+    again.textContent = 'Try again';
+    again.addEventListener('click', () => { again.disabled = true; retry(); });
+    p.append(' ', again);
+    box.replaceChildren(p);
+}
+
 // Section switching
 function showSection(id, btn) {
     document.body.classList.toggle('my-machines-open', id === 'machines');

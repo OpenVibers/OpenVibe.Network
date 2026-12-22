@@ -3,7 +3,7 @@
 // OpenVibe Frame data: what the navbar and footer of every site show.
 //
 //   GET /api/frame?host=<hostname>     public, CORS *, max-age=600, ETag
-//   GET /api/frame/pulse               public, CORS *, max-age=30: { live_now, watching, sites, views_7d, live, updated }
+//   GET /api/frame/pulse               public, CORS *, max-age=30: { live_now, watching, watching_complete, sites, views_7d, live, updated }
 //   GET /api/frame/commands?site=&q=   the composer's / menu: site commands, network defaults, a person's own
 //   GET /api/frame/mentions?q=&site=   the composer's @ menu: public people, the person's agents, places (max 8)
 //   GET /api/frame/feed, /api/frame/wall  the menu's Feed and wall: Community's /api/v1/feed and /api/v1/pulse, relayed
@@ -528,6 +528,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         return true;
     };
     const viewersOf = (st) => Math.max(0, Number(st.total_viewer_count != null ? st.total_viewer_count : st.viewer_count) || 0);
+    // The menu can claim a count only when Live measured every contributing destination.
+    const verifiedViewersOf = (st) => st.viewer_count_complete === true
+        && Number.isSafeInteger(st.total_viewer_count) && st.total_viewer_count >= 0 ? st.total_viewer_count : null;
     // Live's public list, held 30 s and shared by /pulse and /online. Null when Live does not answer.
     let liveAt = 0;
     let liveValue = null;
@@ -546,9 +549,15 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             return Number.isSafeInteger(id) && id > 0 ? String(id) : '';
         };
         const oneLine = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+        const verifiedWatching = streams?.reduce((sum, st) => {
+            const viewers = verifiedViewersOf(st);
+            if (sum === null || viewers === null || !Number.isSafeInteger(sum + viewers)) return null;
+            return sum + viewers;
+        }, 0) ?? null;
         liveValue = streams ? {
             channels: streams.length,
             watching: streams.reduce((a, st) => a + viewersOf(st), 0),
+            verifiedWatching,
             list: streams.filter((st) => /^[A-Za-z0-9_-]{1,40}$/.test(String(st.username || ''))).slice(0, 8).map((st) => {
                 const avatar = /^https:\/\//i.test(String(st.avatar_url || '')) ? String(st.avatar_url).slice(0, 500) : null;
                 const several = perName.get(String(st.username).toLowerCase()) > 1;
@@ -559,6 +568,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                     name: (several && oneLine(st.title) ? `${person}: ${oneLine(st.title)}` : person).slice(0, 100),
                     url: `https://openvibe.live/@${encodeURIComponent(st.username)}${slot ? `/${encodeURIComponent(slot)}` : ''}`,
                     viewers: viewersOf(st),
+                    verifiedViewers: verifiedViewersOf(st),
                     ...(avatar ? { avatar } : {}),
                 };
             }),
@@ -571,10 +581,13 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const views = Object.entries(rank.scores || {}).filter(([k]) => !k.includes(':')).reduce((a, [, n]) => a + (Number(n) || 0), 0);
         return {
             live_now: live ? live.channels : null,
-            watching: live ? live.watching : null,
+            watching: live?.verifiedWatching ?? null,
+            watching_complete: live != null && live.verifiedWatching !== null,
             sites: LISTED_TOTAL,
             views_7d: views > 0 ? Math.round(views) : null,
-            live: live ? live.list.map(({ username, ...c }) => c) : null,   // the username is for matching people, not the pulse
+            live: live ? live.list.map(({ name, url, avatar, verifiedViewers }) => ({
+                name, url, viewers: verifiedViewers, viewers_complete: verifiedViewers !== null, ...(avatar ? { avatar } : {}),
+            })) : null,
             updated: new Date().toISOString(),
         };
     }
@@ -585,7 +598,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             await pulseInflight;
         }
         res.set({ 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Cache-Control': 'public, max-age=30, stale-while-revalidate=120', 'Content-Type': 'application/json; charset=utf-8' });
-        res.send(JSON.stringify(pulse || { live_now: null, watching: null, sites: LISTED_TOTAL, views_7d: null, live: null, updated: null }));
+        res.send(JSON.stringify(pulse || { live_now: null, watching: null, watching_complete: false, sites: LISTED_TOTAL, views_7d: null, live: null, updated: null }));
     });
 
     // ── GET /api/frame/online — who is on the network, and a few counts (owner, 2026-11-10) ────────────────────────
@@ -817,6 +830,8 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // The feed's filters pass through: a site (a service id), words (q, at most 80 characters, one line) and the
     // signed-in person's follows (following=1 only with their Bearer token: Community answers 401 without one).
     const qSite = (v) => (/^[a-z0-9][a-z0-9:-]{0,39}$/.test(String(v || '')) ? String(v) : '');
+    // a site's scope (kinds=live,video or sites=deals) passed on as words the feed checks itself (12-21)
+    const qList = (v) => String(v == null ? '' : v).replace(/[^a-z0-9:,-]+/g, '').slice(0, 400);
     const qWords = (v) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
     // POST /api/frame/attachments and POST /api/frame/posts — the Feed's composer with pictures (the owner, 11-09: "you
     // can make posts and put images"): a picture goes to Community's status space (multipart `file`, one image, at most
@@ -947,12 +962,12 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // Frame built without it (a unit test), never in the server.
     router.get('/feed', (req, res, next) => (feed ? feed.handleFeed(req, res, next) : relay(req, res, '/api/v1/feed', {
         kind: FEED_KINDS.includes(String(req.query.kind || '')) ? String(req.query.kind) : '',
-        site: qSite(req.query.site), q: qWords(req.query.q),
+        site: qSite(req.query.site), q: qWords(req.query.q), kinds: qList(req.query.kinds), sites: qList(req.query.sites),
         following: /^(1|true)$/.test(String(req.query.following || '')) ? '1' : '',
         cursor: qCursor(req.query.cursor), limit: qLimit(req.query.limit, 40),
     })));
     router.get('/feed/search', (req, res, next) => (feed ? feed.handleSearch(req, res, next) : relay(req, res, '/api/v1/feed/search', {
-        q: qWords(req.query.q),
+        q: qWords(req.query.q), kinds: qList(req.query.kinds), sites: qList(req.query.sites),
     })));
     router.get('/feed/examples', (req, res, next) => (feed ? feed.handleExamples(req, res, next) : relay(req, res, '/api/v1/feed/examples', {})));
     // Each site's live line for the card heads (plan §AB.46), from the same feed.
@@ -1124,7 +1139,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     const dockAuth = (req) => (/^Bearer [A-Za-z0-9._~+/=-]{10,4096}$/.test(String(req.get('authorization') || '')) ? req.get('authorization') : '');
     const DOCK_ID = /^[A-Za-z0-9._~:-]{1,160}$/;
     const dockId = (v) => (DOCK_ID.test(String(v || '')) ? String(v) : '');
-    function dockRelay(service, method, upstream, { image = false, maxBytes = 64 * 1024, timeoutMs = 15000 } = {}) {
+    function dockRelay(service, method, upstream, { image = false, maxBytes = 64 * 1024, timeoutMs = 15000, wipe = false } = {}) {
         const upstreamPath = typeof upstream === 'function' ? upstream : () => upstream;
         const fallback = service === 'codes' ? 'http://127.0.0.1:4900' : 'http://127.0.0.1:4950';
         return async (req, res) => {
@@ -1146,19 +1161,35 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 const text = await r.text();
                 res.set('Content-Type', 'application/json; charset=utf-8');
                 if (Buffer.byteLength(text) > maxBytes) return res.status(502).json({ error: 'The Dock service answer was too large' });
+                if (wipe && r.status >= 500) return wipeUnknown(req, res);
                 return res.status(r.status).send(text);
-            } catch { return res.status(502).json({ error: 'The Dock service did not answer' }); }
+            } catch { return wipe ? wipeUnknown(req, res) : res.status(502).json({ error: 'The Dock service did not answer' }); }
         };
+    }
+    // Wipe outcomes are three, and the relay must not blur them: Codes' 2xx is acceptance (the Dock
+    // then polls the view for the confirmed stamp), its 4xx is an explicit refusal, and anything else
+    // — a timeout or 5xx while Codes refreshes — is UNKNOWN: the wipe may already be accepted there.
+    // Answering a generic 502 made the Dock report a rejection Codes never sent; 202 hands the call
+    // to the confirmation poll, which is the only thing that can settle it.
+    function wipeUnknown(req, res) {
+        const streamId = req.body && typeof req.body.stream_id === 'string' ? req.body.stream_id.slice(0, 160) : null;
+        return res.status(202).json({
+            outcome: 'unknown',
+            stream_id: streamId,
+            error: 'wipe outcome unknown: Codes did not confirm acceptance in time; confirm by the agent view, not by retrying blind',
+        });
     }
     const dockJson = express.json({ limit: '8kb' });
     router.options(['/agent-view', '/agent-view/*', '/agent/*', '/agents/*', '/codes-agents/*', '/tasks/*', '/actor', '/actor/*', '/codes-tasks', '/codes-tasks/*', '/codes-runs/*', '/agent-runs/*'], (req, res) => {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Last-Event-ID', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE', 'Access-Control-Max-Age': '600' });
         res.status(204).end();
     });
-    // OpenVibe.Codes: the person's agent stream, its last still, and the four controls.
+    // OpenVibe.Codes: the person's agent stream, its last still, and the five controls (wipe included:
+    // the Dock on an ordinary site reaches Codes only through this relay).
     router.get('/agent-view', dockRelay('codes', 'GET', '/api/v1/me/agent-view'));
     router.get('/agent-view/frame', dockRelay('codes', 'GET', '/api/v1/me/agent-view/frame', { image: true }));
     for (const what of ['pause', 'curtain', 'mute', 'end']) router.post(`/agent-view/${what}`, dockJson, dockRelay('codes', 'POST', `/api/v1/me/agent-view/${what}`));
+    router.post('/agent-view/wipe', dockJson, dockRelay('codes', 'POST', '/api/v1/me/agent-view/wipe', { wipe: true, timeoutMs: 6000 }));
     // OpenVibe.Actor: the one timeline behind the Dock, the approvals answered in the mode that owns them, the
     // kill switch, and the task hand-off the timeline's Take over / Give it back buttons use.
     router.get('/agent/timeline', dockRelay('actor', 'GET', (req) => {

@@ -1,0 +1,15 @@
+{
+  "about": "OpenVibe.Rent's real feed producer, byte for byte at one commit: test/feed-source-rent.test.js serves it to Network's site-feeds. Each file's git blob sha is checked by the test. To move the pin: for each path, gh api repos/OpenVibers/OpenVibe.Rent/git/trees/<commit>?recursive=1 gives the blob sha, gh api repos/OpenVibers/OpenVibe.Rent/git/blobs/<sha> its content; replace the file and its sha here, then run the test.",
+  "repo": "OpenVibers/OpenVibe.Rent",
+  "commit": "8b949c612feca35319b68a9037229316ab0aa9f0",
+  "taken": "2026-12-22",
+  "files": {
+    "server/feed-source.js": "14a06d15c768443ca6ae23cb03eb2a345583f205",
+    "server/db.js": "329beb3cc1d78692653eead01c881b96baf3b023",
+    "server/listings/store.js": "0b389bc9930cb3ec071723d56b6184f0fa12a04a",
+    "server/listings/listings.js": "6fea73fa56549f853b4be738df76f9ccaf470782",
+    "migrations/0002_rent.sql": "21e45c5c6df368317c2e3d8e951686c0d73a9b3a",
+    "migrations/0013_feed_publications.sql": "b3153880382561c44784cec41733a2b6e21677aa",
+    "migrations/0014_feed_restorations.sql": "40c7a47bf4ce44cc0db93c711140905ffd01037e"
+  }
+}
