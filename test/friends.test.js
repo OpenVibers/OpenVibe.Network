@@ -117,6 +117,23 @@ const valid = (e) => {
     r = await call('GET', '/api/v1/me/friends', { headers: await as(1) });
     assert.strictEqual(r.body.mutual.find((p) => p.subject === BOB).avatar_url, `https://openvibe.network/avatar/u/${BOB}?s=80`, 'a public profile uses the subject picture');
 
+    // ── The circle keeps the friend's own presence choice: Invisible or "Show my status" off is not online ──
+    const seen = require('../server/frame/seen');
+    const presence = require('../server/presence');
+    seen.reset();
+    const bobIn = async () => (await call('GET', '/api/v1/me/friends', { headers: await as(1) })).body.mutual.find((p) => p.subject === BOB);
+    assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [false, null], 'not seen yet: not online');
+    seen.seenMember(BOB, 'live');
+    await presence.heartbeat(db, BOB);
+    assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [true, 'live'], 'seen with his status shown: online, and where');
+    await presence.update(db, BOB, { state: 'invisible' });
+    assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [false, null], 'Invisible: a friend sees him offline, on no site');
+    await presence.update(db, BOB, { state: 'auto', show_status: false });
+    assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [false, null], '"Show my status" off: the same');
+    await presence.update(db, BOB, { show_status: true });
+    assert.deepStrictEqual([(await bobIn()).online, (await bobIn()).site], [true, 'live'], 'shown again: online again');
+    seen.reset();
+
     // ── Removing: the friendship ends and the pair is told ──
     r = await call('DELETE', '/api/v1/me/friends/bob', { headers: await as(1) });
     assert.strictEqual(r.status, 200, JSON.stringify(r.body));

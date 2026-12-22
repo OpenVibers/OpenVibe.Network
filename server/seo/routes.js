@@ -19,6 +19,8 @@ const PAGES = [
     { path: '/stats', changefreq: 'daily', priority: 0.7 },
     { path: '/sites', changefreq: 'weekly', priority: 0.8 },
     { path: '/agents', changefreq: 'weekly', priority: 0.9 },
+    // The term registry as an indexable page (plan-link-graph-1218 piece 7; the page itself is #1525).
+    { path: '/glossary', changefreq: 'weekly', priority: 0.6 },
     // 12-15 (the owner: "anything not offered to search engines is offered"): indexed and linked from the home, in no sitemap.
     { path: '/how-it-works', changefreq: 'monthly', priority: 0.7 },
     { path: '/bot', changefreq: 'monthly', priority: 0.4 },

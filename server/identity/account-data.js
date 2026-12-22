@@ -442,6 +442,15 @@ async function cancelDeletion(db, userId, { now, requestId, operator, reason } =
 /** Erase a due account once and queue network.account.deleted. Null means the work item is obsolete or not due. */
 async function erase(db, candidate, { now = Date.now() } = {}) {
     const at = iso(now);
+    // A merge that changes the account set while this waits for the locks rolls the transaction back (dropping every
+    // lock) and it starts again here, so it never locks a second, different set on top of the first (the order the
+    // Levels owner fence also keeps). Inside a caller's transaction it cannot release those locks: the error goes up.
+    for (let attempt = 1; ; attempt++) {
+        try { return await eraseOnce(db, candidate, at, now); }
+        catch (e) { if (e?.code !== 'deletion.accounts_changed' || attempt >= 3 || db.inTransaction?.()) throw e; }
+    }
+}
+async function eraseOnce(db, candidate, at, now) {
     const committed = await db.tx(async () => {
         const erased = {};
         const count = (k, n) => { if (n) erased[k] = (erased[k] || 0) + n; };
@@ -517,6 +526,8 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');
+        // Reports by or about the person go. user_report_intake stays: a count per month and reason naming nobody, which
+        // the public transparency counts read, so this erasure cannot be seen there (server/identity/report-transparency.js).
         await del('user_reports', `reporter_subject IN ${inS} OR target_subject IN ${inS}`, [...subjects, ...subjects], 'reports');
         // The person's agents first (WS-Z2), then the agents of the projects archived below.
         // Their projects' locks first, as agent creation takes them (developer/store.lockProject): no agent of theirs is created after this.

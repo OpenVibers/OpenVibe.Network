@@ -4,7 +4,7 @@ async function loadMfaSettings() {
     if (!root || isAnonSession()) return;
     try {
         const state = await apiFetch('/api/auth/mfa');
-        if (!state.available && !state.enabled) return;
+        if (!state.available && !state.enabled) { root.hidden = true; return; }
         root.hidden = false;
         root.innerHTML = '<h3>Authenticator</h3><p role="status"></p><div data-controls></div><div data-devices></div>';
         const status = root.querySelector('[role="status"]');
@@ -53,5 +53,13 @@ async function loadMfaSettings() {
             });
             row.append(button); root.querySelector('[data-devices]').append(row);
         }
-    } catch { /* Unavailable enrollment does not interrupt the account hub. */ }
+    } catch (err) {
+        // Off or refused stays hidden; a busy or dropped read says so instead of looking like "no authenticator".
+        if (!isRetryableLoadError(err)) { root.hidden = true; return; }
+        root.hidden = false;
+        const title = document.createElement('h3'); title.textContent = 'Authenticator';
+        const box = document.createElement('div');
+        root.replaceChildren(title, box);
+        showLoadFailed(box, 'your authenticator settings', err, loadMfaSettings);
+    }
 }
