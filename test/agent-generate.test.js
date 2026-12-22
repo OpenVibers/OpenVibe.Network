@@ -1,13 +1,14 @@
 'use strict';
 // Hosted agent generators (plan-agent-web item 17): POST a descriptor, get the well-known files.
 // Only declared surfaces appear — no MCP card without an MCP endpoint, no catalog link to a
-// document the descriptor never named.   node test/agent-generate.test.js
+// document the descriptor never named.   node --import ./test/helpers/pg-preload.mjs test/agent-generate.test.js
 const assert = require('assert');
-const express = require('express');
-const { generateFiles, router } = require('../server/agent-generate');
+const { generateFiles } = require('../server/agent-generate');
+const { bootServer } = require('./helpers/boot-server');
 
 const filesOf = (bundle) => Object.fromEntries(bundle.files.map((f) => [f.path, f]));
 const bodyOf = (bundle, path) => JSON.parse(filesOf(bundle)[path].body);
+const a2a = { url: '/a2a', protocolVersion: '1.0' };
 
 (async () => {
     // A full descriptor, shaped like Network's own (server/agent-descriptor.js) plus an MCP endpoint.
@@ -27,6 +28,10 @@ const bodyOf = (bundle, path) => JSON.parse(filesOf(bundle)[path].body);
     assert.equal(catalog.linkset[0].anchor, 'https://example.com/');
     assert.equal(catalog.linkset[0]['service-desc'][0].href, 'https://example.com/openapi.json');
     assert.equal(catalog.linkset[0]['service-doc'][0].href, 'https://example.com/docs');
+    const endpoint = catalog.linkset.find((link) => link.anchor === 'https://example.com/api/v1');
+    assert.equal(endpoint?.self[0].href, 'https://example.com/api/v1', 'the callable API remains discoverable alongside OpenAPI and docs');
+    const external = bodyOf(generateFiles({ ...full, api: 'https://api.example.com/v2' }), '/.well-known/api-catalog');
+    assert.equal(external.linkset.find((link) => link.anchor === 'https://api.example.com/v2')?.self[0].href, 'https://api.example.com/v2');
     assert.ok(!('status' in catalog.linkset[0]), 'no status link the descriptor never declared');
     const card = bodyOf(bundle, '/.well-known/mcp.json');
     // Shared's served servers[] shape: this site's own server first, then the network's.
@@ -76,23 +81,26 @@ const bodyOf = (bundle, path) => JSON.parse(filesOf(bundle)[path].body);
     assert.throws(() => generateFiles({ name: 'A', home: 'https://a.example', mcp: { auth: 'bearer' } }), /mcp\.url \(or endpoint\) is required/);
 
     // A2A declared: the agent card appears with the declared transport, skills only when given.
-    const withAgent = generateFiles({ name: 'Agentful', home: 'https://agent.example', agent: { url: '/a2a', skills: [{ id: 'search', name: 'Search', description: 'Search the site', tags: ['search'] }] } });
+    const withAgent = generateFiles({ name: 'Agentful', home: 'https://agent.example', agent: { ...a2a, skills: [{ id: 'search', name: 'Search', description: 'Search the site', tags: ['search'] }] } });
     const agentCard = bodyOf(withAgent, '/.well-known/agent-card.json');
     assert.equal(agentCard.supportedInterfaces[0].url, 'https://agent.example/a2a');
     assert.equal(agentCard.supportedInterfaces[0].protocolBinding, 'JSONRPC', 'default interface binding is JSONRPC');
+    assert.equal(agentCard.supportedInterfaces[0].protocolVersion, '1.0');
+    assert.equal(agentCard.version, '1.0.0', 'service release version is independent from the interface version');
     assert.deepEqual(agentCard.interfaces, agentCard.supportedInterfaces, 'both interface spellings name the same interface');
     assert.equal(agentCard.skills[0].id, 'search');
     assert.equal(agentCard.skills[0].description, 'Search the site');
     assert.deepEqual(agentCard.skills[0].tags, ['search']);
 
     // Explicit protocol: casing and the HTTP+REST alias normalize to the canonical binding.
-    const grpc = bodyOf(generateFiles({ name: 'G', home: 'https://g.example', agent: { url: '/a2a', protocol: 'grpc' } }), '/.well-known/agent-card.json');
+    const grpc = bodyOf(generateFiles({ name: 'G', home: 'https://g.example', agent: { ...a2a, protocol: 'grpc', protocolVersion: ' 0.3.0 ' } }), '/.well-known/agent-card.json');
     assert.equal(grpc.interfaces[0].protocolBinding, 'GRPC');
-    const rest = bodyOf(generateFiles({ name: 'R', home: 'https://r.example', agent: { url: '/a2a', protocol: 'http+rest' } }), '/.well-known/agent-card.json');
+    assert.equal(grpc.interfaces[0].protocolVersion, '0.3.0');
+    const rest = bodyOf(generateFiles({ name: 'R', home: 'https://r.example', agent: { ...a2a, protocol: 'http+rest' } }), '/.well-known/agent-card.json');
     assert.equal(rest.interfaces[0].protocolBinding, 'HTTP+JSON', 'the HTTP+REST alias canonicalizes to HTTP+JSON');
 
     // A2A required fields are never omitted: skills is [] (not absent) when none are declared.
-    const bareAgent = bodyOf(generateFiles({ name: 'Bare', home: 'https://b.example', agent: { url: '/a2a' } }), '/.well-known/agent-card.json');
+    const bareAgent = bodyOf(generateFiles({ name: 'Bare', home: 'https://b.example', agent: a2a }), '/.well-known/agent-card.json');
     assert.deepEqual(bareAgent.skills, [], 'skills is present-but-empty when undeclared');
     assert.ok(Array.isArray(bareAgent.interfaces) && bareAgent.interfaces[0].protocolBinding, 'interface field carries url+protocolBinding');
 
@@ -104,10 +112,10 @@ const bodyOf = (bundle, path) => JSON.parse(filesOf(bundle)[path].body);
     assert.throws(() => generateFiles({ name: 'X', home: 'ht tp://bad url' }), /valid http\(s\) URL or hostname/);
     assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', openapi: 42 }), /descriptor\.openapi must be a string/);
     assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: {} }), /agent\.url is required/);
-    assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: { url: '/a2a', skills: [{ id: 's' }] } }), /skills\[0\]\.name is required/);
-    assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: { url: '/a2a', skills: [{ id: 's', name: 'S' }] } }), /skills\[0\]\.description is required/);
-    assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: { url: '/a2a', skills: [{ id: 's', name: 'S', description: 'd' }] } }), /skills\[0\]\.tags must be an array/);
-    assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: { url: '/a2a', protocol: 'carrier-pigeon' } }), /protocol must be JSONRPC, GRPC or HTTP\+JSON/);
+    assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: { ...a2a, skills: [{ id: 's' }] } }), /skills\[0\]\.name is required/);
+    assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: { ...a2a, skills: [{ id: 's', name: 'S' }] } }), /skills\[0\]\.description is required/);
+    assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: { ...a2a, skills: [{ id: 's', name: 'S', description: 'd' }] } }), /skills\[0\]\.tags must be an array/);
+    assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', agent: { ...a2a, protocol: 'carrier-pigeon' } }), /protocol must be JSONRPC, GRPC or HTTP\+JSON/);
 
     // Blank and unsupported-scheme endpoints are refused — never resolved to the homepage or
     // passed through into the manifest.
@@ -115,7 +123,7 @@ const bodyOf = (bundle, path) => JSON.parse(filesOf(bundle)[path].body);
     assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', openapi: '  ' }), /openapi must not be blank/);
     assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', openapi: 'ftp://x.example/o.json' }), /openapi must be an http\(s\) URL/);
     assert.throws(() => generateFiles({ name: 'X', home: 'https://x.example', mcp: { url: 'javascript:alert(1)' } }), /mcp\.url must be an http\(s\) URL/);
-    assert.throws(() => generateFiles({ name: 'X', home: 'ftp://x.example' }), /must be an http\(s\) URL or hostname/);
+    assert.throws(() => generateFiles({ name: 'X', home: 'ftp://x.example' }), /must be a valid http\(s\) URL or hostname/);
     // …but padding around a real value trims, and a blank url falls back to a declared endpoint alias.
     const padded = generateFiles({ name: 'P', home: 'https://p.example', mcp: { url: '  ', endpoint: ' /mcp ' } });
     assert.equal(bodyOf(padded, '/.well-known/agent.json').mcp.url, 'https://p.example/mcp');
@@ -124,6 +132,36 @@ const bodyOf = (bundle, path) => JSON.parse(filesOf(bundle)[path].body);
     const siteUrl = generateFiles({ name: 'S', site: 'https://Example.COM/' });
     assert.equal(siteUrl.site, 'example.com');
     assert.equal(bodyOf(siteUrl, '/.well-known/agent.json').site, 'example.com');
+
+    // A bare publisher input is a hostname, not a relative path or a URL with no authority.
+    for (const home of ['publisher.example/docs', '/docs', '//publisher.example', 'publisher.example:443',
+        'publisher.example?x=1', 'https:/publisher.example', 'https:///publisher.example',
+        'docs', '12345', '127.1', 'wrong_name.example', '-wrong.example', 'example..test']) {
+        assert.throws(() => generateFiles({ name: 'Example', home }), /home .*valid http\(s\) URL or hostname/, home);
+    }
+    for (const [arg, expected] of [
+        [{ home: ' HTTP://Example.COM:8080/docs/start?x=1 ' }, 'http://example.com:8080/docs/start?x=1'],
+        [{ canonical: 'bücher.example' }, 'https://xn--bcher-kva.example/'],
+        [{ site: 'publisher.example' }, 'https://publisher.example/'],
+    ]) {
+        assert.equal(bodyOf(generateFiles({ name: 'Example', ...arg }), '/.well-known/agent.json').home, expected);
+    }
+
+    for (const protocolVersion of [undefined, '', ' ', 1, 'next']) {
+        assert.throws(() => generateFiles({ name: 'Example', home: 'https://example.com', agent: { ...a2a, protocolVersion } }),
+            /agent\.protocolVersion is required/);
+    }
+    for (const [home, url] of [['https://example.com', 'http://agent.example/rpc'], ['http://example.com', '/a2a']]) {
+        assert.throws(() => generateFiles({ name: 'Example', home, agent: { ...a2a, url } }), /agent\.url must resolve to an HTTPS URL/);
+    }
+    const skill = { id: ' lookup ', name: ' Lookup ', description: ' Find entries ', tags: [' lookup '] };
+    for (const skills of [[skill, { ...skill, id: 'lookup' }], [{ ...skill, tags: [' '] }], [{ ...skill, examples: [42] }]]) {
+        assert.throws(() => generateFiles({ name: 'Example', home: 'https://example.com', agent: { ...a2a, skills } }), /id must be unique|non-blank strings/);
+    }
+    const clean = bodyOf(generateFiles({ name: 'Example', home: 'http://example.com',
+        agent: { ...a2a, url: 'https://a2a.example/rpc', skills: [skill] } }), '/.well-known/agent-card.json');
+    assert.equal(clean.supportedInterfaces[0].url, 'https://a2a.example/rpc');
+    assert.deepEqual(clean.skills, [{ id: 'lookup', name: 'Lookup', description: 'Find entries', tags: ['lookup'] }]);
 
     // MCP transport passes through trimmed and consistent between manifest and card.
     const transported = generateFiles({ name: 'T', home: 'https://t.example', mcp: { url: '/mcp', transport: ' streamable-http ' } });
@@ -143,88 +181,55 @@ const bodyOf = (bundle, path) => JSON.parse(filesOf(bundle)[path].body);
     assert.equal(apiOnly.linkset[1].anchor, 'https://api.example/api/v2');
     assert.equal(apiOnly.linkset[1].self[0].href, 'https://api.example/api/v2');
 
-    // HTTP round-trip on a bare app (the mount itself is three lines in server/index.js).
-    const app = express();
-    app.use('/api/v1/agent', router());
-    const server = app.listen(0, '127.0.0.1');
-    await new Promise((resolve) => server.once('listening', resolve));
+    // Boot server/index.js itself: run the normal site parsers, limiter and router in their real order.
+    const srv = await bootServer();
     try {
-        const base = `http://127.0.0.1:${server.address().port}`;
-        const res = await fetch(base + '/api/v1/agent/generate', {
-            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(full),
+        const post = (path, body, type = 'application/json') => fetch(srv.base + path, {
+            method: 'POST', headers: { 'content-type': type }, body, redirect: 'error',
         });
-        assert.equal(res.status, 200);
-        const posted = await res.json();
-        assert.deepEqual(posted.files.map((f) => f.path), bundle.files.map((f) => f.path));
-        const bad = await fetch(base + '/api/v1/agent/generate', {
-            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ home: 'https://x.example' }),
-        });
+        const path = '/api/v1/agent/generate';
+        const complete = await post(path, JSON.stringify(full));
+        assert.equal(complete.status, 200);
+        assert.deepEqual(await complete.json(), bundle);
+        const bad = await post(path, JSON.stringify({ home: 'https://x.example' }));
         assert.equal(bad.status, 400);
         assert.match((await bad.json()).error, /descriptor\.name is required/);
-    } finally {
-        server.close();
-    }
 
-    // The REAL mount arrangement from server/index.js: global 1mb JSON + urlencoded parsers in
-    // front of the router, with the generate route exempted from BOTH (flagged) so the router's
-    // own 64 KiB JSON cap is the only parser that ever touches it. The exemption predicate must
-    // cover the path variants Express routing accepts (trailing slash, case, percent-encoding):
-    // an exact-string exemption let those spellings arrive pre-parsed at 1mb, and form bodies
-    // arrived parsed at the urlencoded default — both bypassing the JSON-only cap. The static
-    // checks tie this mirror to the shipped mount.
-    const fs = require('fs');
-    const indexText = fs.readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8');
-    assert.ok(indexText.includes('agentGeneratePath') && indexText.includes('_agentGenSkipBody'), 'index.js exempts the generate route (variants included) from both global parsers');
-    const agentGeneratePath = (p) => {
-        let decoded = p;
-        try { decoded = decodeURIComponent(p); } catch { /* keep raw */ }
-        return /^\/api\/v1\/agent\/generate\/?$/i.test(decoded);
-    };
-    const mounted = express();
-    const globalJson = express.json({ limit: '1mb' });
-    const globalForm = express.urlencoded({ extended: true });
-    mounted.use((req, res, next) => {
-        if (req.method === 'POST' && agentGeneratePath(req.path)) { req._agentGenSkipBody = true; return next(); }
-        return globalJson(req, res, next);
-    });
-    mounted.use((req, res, next) => (req._agentGenSkipBody ? next() : globalForm(req, res, next)));
-    mounted.use('/api/v1/agent', router());
-    const mountedServer = mounted.listen(0, '127.0.0.1');
-    await new Promise((resolve) => mountedServer.once('listening', resolve));
-    try {
-        const base = `http://127.0.0.1:${mountedServer.address().port}`;
-        const sized = (totalBytes) => {
-            const skeleton = JSON.stringify({ name: 'Big', home: 'https://big.example', purpose: '' });
-            return JSON.stringify({ name: 'Big', home: 'https://big.example', purpose: 'x'.repeat(totalBytes - skeleton.length) });
+        const sized = (totalBytes, wide = false) => {
+            const skeleton = { name: 'Large', home: 'https://large.example', purpose: '' };
+            const remain = totalBytes - Buffer.byteLength(JSON.stringify(skeleton));
+            skeleton.purpose = wide ? 'é'.repeat(Math.floor(remain / 2)) + 'x'.repeat(remain % 2) : 'x'.repeat(remain);
+            const body = JSON.stringify(skeleton);
+            assert.equal(Buffer.byteLength(body), totalBytes);
+            return body;
         };
-        const under = await fetch(base + '/api/v1/agent/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: sized(65500) });
-        assert.equal(under.status, 200, 'a descriptor just under 64 KiB is accepted at the real mount');
-        const over = await fetch(base + '/api/v1/agent/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: sized(65600) });
-        assert.equal(over.status, 413, 'a descriptor over 64 KiB is refused at the real mount, not widened to 1mb');
-        assert.match((await over.json()).error, /64 KiB/);
-        // Path variants Express routing accepts must hit the same cap, not the 1mb parser:
-        // trailing slash and upper case both route (non-strict, case-insensitive matching).
-        for (const variant of ['/api/v1/agent/generate/', '/API/V1/AGENT/GENERATE']) {
-            const res = await fetch(base + variant, { method: 'POST', headers: { 'content-type': 'application/json' }, body: sized(65600) });
-            assert.equal(res.status, 413, `${variant} over 64 KiB is refused at the real mount`);
+        for (const variant of [path, path + '/', path.toUpperCase()]) {
+            for (const [bytes, expected] of [[65535, 200], [65536, 200], [65537, 413]]) {
+                const res = await post(variant, sized(bytes, variant.endsWith('/')));
+                assert.equal(res.status, expected, `${variant} at ${bytes} bytes`);
+                assert.match(res.headers.get('content-type') || '', /^application\/json/);
+                const out = await res.json();
+                if (expected === 413) assert.match(out.error, /64 KiB/);
+                else assert.equal(out.site, 'large.example');
+            }
+            const malformed = await post(variant, '{"name":"Incomplete"');
+            assert.equal(malformed.status, 400);
+            assert.match(malformed.headers.get('content-type') || '', /^application\/json/);
+            assert.equal(typeof (await malformed.json()).error, 'string');
+
+            for (const length of [0, 70000]) {
+                const form = await post(variant, new URLSearchParams({ name: 'Form', home: 'https://form.example', purpose: 'x'.repeat(length) }),
+                    'application/x-www-form-urlencoded');
+                assert.equal(form.status, 400, 'the real global form parser must not turn a form into a JSON descriptor');
+                assert.match((await form.json()).error, /descriptor/);
+            }
         }
-        // Percent-encoded spellings never route (Express matches the raw path), so there is
-        // nothing to bypass: 404 before any parser runs, oversize or not. The exemption
-        // predicate decodes anyway — belt and braces if routing ever starts decoding.
-        const encoded = await fetch(base + '/api/v1/agent/%67enerate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: sized(65600) });
-        assert.equal(encoded.status, 404, 'a percent-encoded spelling does not route');
-        const variantUnder = await fetch(base + '/api/v1/agent/generate/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: sized(65500) });
-        assert.equal(variantUnder.status, 200, 'a trailing-slash descriptor under the cap still generates');
-        // Form bodies are not JSON descriptors: the route is JSON-only, so a form post is
-        // refused by the handler (nothing parsed it past the cap on the way in).
-        const form = await fetch(base + '/api/v1/agent/generate', {
-            method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({ name: 'Formy', home: 'https://form.example', purpose: 'x'.repeat(70000) }).toString(),
-        });
-        assert.equal(form.status, 400, 'a form body is refused at the JSON-only route, never generated from');
-        assert.match((await form.json()).error, /descriptor\.name is required/);
+        const encoded = await post('/api/v1/agent/%67enerate', sized(65537));
+        assert.equal(encoded.status, 404, 'an encoded spelling that Express does not route still does not generate');
+        await encoded.text();
     } finally {
-        mountedServer.close();
+        await srv.stop();
     }
-    console.log('agent-generate: hosted well-known files from a posted descriptor ok');
-})().catch((err) => { console.error(err); process.exitCode = 1; });
+    console.log('agent-generate: descriptor contracts and real Network parser/mount passed');
+    process.exit(0);
+})().catch((err) => { console.error(err); process.exit(1); });

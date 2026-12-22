@@ -19,6 +19,8 @@
 // CORS compliance for the surfaces it advertises; that is the publishing site's concern, not
 // the generator's.
 const express = require('express');
+const { domainToASCII } = require('node:url');
+const { isIP } = require('node:net');
 const { agentManifest } = require('openvibe-shared/agent-layer');
 const { mcpCard: servedMcpCard } = require('openvibe-shared/agent-hospitality');
 
@@ -31,6 +33,35 @@ function assertHttp(url, what) {
     if (protocol !== 'http:' && protocol !== 'https:') throw bad(`${what} must be an http(s) URL or path`);
 }
 
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const PROTOCOL_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?$/;
+const dnsHost = (value) => {
+    const host = value.replace(/\.$/, '');
+    return host.length <= 253 && host.split('.').every((label) => DNS_LABEL.test(label));
+};
+
+function homeUrl(value) {
+    const raw = value.trim();
+    const invalid = () => bad('descriptor.home (or site) must be a valid http(s) URL or hostname');
+    if (/[\s\\]/.test(raw)) throw invalid();
+    let url;
+    try {
+        // WHATWG URL alone repairs missing authorities or accepts paths after an inferred scheme.
+        if (/^https?:\/\/[^/?#]+/i.test(raw)) {
+            url = new URL(raw);
+        } else if (!/[:/?#@%]/.test(raw)) {
+            const host = domainToASCII(raw);
+            // A public site's shorthand is a DNS hostname, not a relative name or path.
+            if (!dnsHost(host) || (!/[.。．｡]/.test(raw) && host !== 'localhost') || (isIP(host) && host !== raw)) throw invalid();
+            url = new URL(`https://${host}`);
+        }
+    } catch {
+        throw invalid();
+    }
+    if (!url || url.username || url.password || !(dnsHost(url.hostname) || url.hostname.startsWith('['))) throw invalid();
+    return url;
+}
+
 const STRING_ENDPOINTS = ['api', 'openapi', 'docs', 'llms', 'llmsFull', 'sitemap', 'status'];
 // Manifest relations Shared defaults from home alone; a hosted descriptor that never declared
 // them must not advertise them (fields are stripped from the generated manifest below).
@@ -41,18 +72,10 @@ function normalizeDescriptor(descriptor) {
     if (typeof descriptor.name !== 'string' || !descriptor.name.trim()) throw bad('descriptor.name is required');
     const siteRaw = [descriptor.home, descriptor.canonical, descriptor.site].find((v) => typeof v === 'string' && v.trim());
     if (!siteRaw) throw bad('descriptor.home (or site) is required');
-    let home;
-    try {
-        const trimmed = siteRaw.trim();
-        home = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`).href;
-    } catch {
-        throw bad('descriptor.home (or site) must be a valid http(s) URL or hostname');
-    }
-    if (!home.startsWith('http://') && !home.startsWith('https://')) throw bad('descriptor.home (or site) must be an http(s) URL or hostname');
-    const d = { ...descriptor, home };
-    // One canonical site form (hostname): site given as bare host, URL, or derived from
-    // home/canonical all render identically in manifest.site and the returned site.
-    d.site = new URL(home).hostname;
+    const site = homeUrl(siteRaw);
+    const home = site.href;
+    // The same canonical hostname feeds both manifest.site and the returned site.
+    const d = { ...descriptor, home, site: site.hostname };
     for (const field of ['purpose', 'version']) {
         if (d[field] != null && typeof d[field] !== 'string') throw bad(`descriptor.${field} must be a string`);
     }
@@ -87,7 +110,12 @@ function normalizeDescriptor(descriptor) {
         if (typeof d.agent.url !== 'string' || !d.agent.url.trim()) throw bad('descriptor.agent.url is required when agent is declared');
         let url;
         try { url = abs(home, d.agent.url.trim()); } catch { throw bad('descriptor.agent.url must be a valid URL or path'); }
-        assertHttp(url, 'descriptor.agent.url');
+        const endpoint = new URL(url);
+        if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) {
+            throw bad('descriptor.agent.url must resolve to an HTTPS URL');
+        }
+        const protocolVersion = typeof d.agent.protocolVersion === 'string' ? d.agent.protocolVersion.trim() : '';
+        if (!PROTOCOL_VERSION.test(protocolVersion)) throw bad('descriptor.agent.protocolVersion is required (for example, 1.0 or 0.3.0)');
         // One canonical protocolBinding (A2A enum); aliases and casing normalize to it, and the
         // legacy `protocol` field carries the same canonical value (see agentCard).
         let protocol = 'JSONRPC';
@@ -96,17 +124,29 @@ function normalizeDescriptor(descriptor) {
             protocol = { JSONRPC: 'JSONRPC', GRPC: 'GRPC', 'HTTP+JSON': 'HTTP+JSON', 'HTTP+REST': 'HTTP+JSON' }[d.agent.protocol.trim().toUpperCase()];
             if (!protocol) throw bad('descriptor.agent.protocol must be JSONRPC, GRPC or HTTP+JSON');
         }
-        if (d.agent.skills != null) {
-            if (!Array.isArray(d.agent.skills)) throw bad('descriptor.agent.skills must be an array');
-            d.agent.skills.forEach((skill, i) => {
-                if (!skill || typeof skill !== 'object' || Array.isArray(skill)) throw bad(`descriptor.agent.skills[${i}] must be an object`);
-                for (const f of ['id', 'name', 'description']) {
-                    if (typeof skill[f] !== 'string' || !skill[f].trim()) throw bad(`descriptor.agent.skills[${i}].${f} is required`);
+        const skillIds = new Set();
+        const skills = d.agent.skills ?? [];
+        if (!Array.isArray(skills)) throw bad('descriptor.agent.skills must be an array');
+        const cleanSkills = skills.map((skill, i) => {
+            const field = `descriptor.agent.skills[${i}]`;
+            if (!skill || typeof skill !== 'object' || Array.isArray(skill)) throw bad(`${field} must be an object`);
+            const clean = { ...skill };
+            for (const f of ['id', 'name', 'description']) {
+                if (typeof skill[f] !== 'string' || !skill[f].trim()) throw bad(`${field}.${f} is required`);
+                clean[f] = skill[f].trim();
+            }
+            if (skillIds.has(clean.id)) throw bad(`${field}.id must be unique`);
+            skillIds.add(clean.id);
+            for (const f of ['tags', 'examples', 'inputModes', 'outputModes']) {
+                if (f !== 'tags' && skill[f] == null) continue;
+                if (!Array.isArray(skill[f]) || skill[f].some((value) => typeof value !== 'string' || !value.trim())) {
+                    throw bad(`${field}.${f} must be an array of non-blank strings`);
                 }
-                if (!Array.isArray(skill.tags) || skill.tags.some((t) => typeof t !== 'string')) throw bad(`descriptor.agent.skills[${i}].tags must be an array of strings`);
-            });
-        }
-        d.agent = { ...d.agent, url, protocol };
+                clean[f] = skill[f].map((value) => value.trim());
+            }
+            return clean;
+        });
+        d.agent = { ...d.agent, url, protocol, protocolVersion, skills: cleanSkills };
     }
     return d;
 }
@@ -122,9 +162,8 @@ function apiCatalog(d) {
     if (d.status) entry.status = [{ href: d.status, type: 'text/html', title: 'Status' }];
     entry.self = [{ href: m.home, type: 'text/html' }];
     const linkset = [entry];
-    // An API declared without an OpenAPI description (or docs) is still a service the catalog
-    // must name: it gets its own entry anchored at the API base rather than vanishing.
-    if (m.api && !m.openapi) linkset.push({ anchor: m.api, self: [{ href: m.api, type: 'application/json', title: `${m.name || 'OpenVibe'} API` }] });
+    // The described interface and the callable endpoint are different resources. Keep both.
+    if (m.api) linkset.push({ anchor: m.api, self: [{ href: m.api, type: 'application/json', title: `${m.name || 'OpenVibe'} API` }] });
     return { linkset };
 }
 
@@ -147,7 +186,7 @@ function mcpCard(d) {
 function agentCard(d) {
     if (!d.agent) return null;
     const binding = d.agent.protocol || 'JSONRPC';
-    const interfaces = [{ url: d.agent.url, protocolBinding: binding, protocol: binding }];
+    const interfaces = [{ url: d.agent.url, protocolBinding: binding, protocolVersion: d.agent.protocolVersion, protocol: binding }];
     return {
         name: d.name,
         description: d.purpose || '',
