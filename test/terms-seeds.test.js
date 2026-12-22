@@ -167,6 +167,17 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     const example = '- [Configuration example](https://openvibe.live/docs/setup-example.md)';
     const real = '- [Production settings](https://openvibe.live/docs/production-settings.md)';
     const visible = ['Production settings'];
+    for (const marker of ['-', '*', '+', '1.', '1)', '12.']) {
+        for (const spaces of [1, 2, 3, 4, 5]) {
+            const authored = marker + ' '.repeat(spaces) + real.slice(2);
+            assert.deepStrictEqual(S.parseDocLinks(authored, sites[0]).map(t => t.label), spaces <= 4 ? visible : [],
+                'an authored list entry is a link; five spaces make an indented code example: ' + marker + ' / ' + spaces);
+        }
+    }
+    assert.deepStrictEqual(S.parseDocLinks(['- Group', '', '  + ' + real.slice(2)].join('\n'), sites[0]).map(t => t.label),
+        visible, 'a nested + item is a real link');
+    assert.deepStrictEqual(S.parseDocLinks(['Ordinary paragraph', '2. ' + example.slice(2), '', real].join('\n'), sites[0]).map(t => t.label),
+        visible, 'a non-1 ordered marker does not open a list over a paragraph');
     const fenceCases = [
         ['dash list', ['- ' + ticks + 'markdown', '  ' + example, '  ' + ticks, real]],
         ['star list', ['* ~~~markdown', '  ' + example, '  ~~~', real]],
@@ -279,8 +290,23 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     });
     assert.deepStrictEqual(await tiny.refresh(), [], 'an over-size answer is refused, not parsed');
     await assert.rejects(() => S.guardedGet('http://openvibe.live/llms.txt'), /https/);
+    // This is the HTTPS reader with an inert response stub, never a connection.
+    const { EventEmitter } = require('events');
+    const mockRead = (type) => S.guardedGet('https://example.test/llms.txt', { request: (_url, _opts, deliver) => {
+        const req = Object.assign(new EventEmitter(), { destroy() {}, end() {
+            const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: { 'content-type': type }, destroy() {} });
+            deliver(res);
+            res.emit('data', Buffer.from(real));
+            res.emit('end');
+        } });
+        return req;
+    } });
+    assert.strictEqual(await mockRead('text/markdown; charset=utf-8'), real);
+    for (const type of ['application/json', 'application/problem+json; charset=utf-8', 'text/json']) {
+        await assert.rejects(() => mockRead(type), /JSON response/, type + ' is not a Markdown listing');
+    }
 
-    // A 200 HTML maintenance page preserves the site's last good listing and the registry ETag; a valid empty
+    // A 200 HTML or JSON maintenance response preserves the site's last good listing and the registry ETag; a valid empty
     // listing replaces it (changing the ETag), and the next valid listing recovers.
     let recoverMode = 'valid';
     const recoverDocs = S.createDocsSource({
@@ -309,7 +335,11 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
             if (recoverMode === 'form-fragment') return new Response('<!-- provider\nmaintenance -->\n<form><p>Back soon</p></form>');
             if (recoverMode === 'prefixed-table-fragment') return new Response('Maintenance now in progress\n<!-- provider --> <table><tr><td>Back soon</td></tr></table>', { headers: { 'content-type': 'text/plain' } });
             if (recoverMode === 'prefixed-form-fragment') return new Response('Maintenance now in progress\n<!-- provider --> <form><p>Back soon</p></form>', { headers: { 'content-type': 'text/plain' } });
-            if (recoverMode === 'raw-html-example') return new Response(['<details>', example, '</details>', '', real].join('\n'));
+            if (recoverMode === 'json-type') return new Response('{"status":"maintenance"}', { headers: { 'content-type': 'application/json' } });
+            if (recoverMode === 'json-type-with-plain-body') return new Response('Maintenance now', { headers: { 'content-type': 'application/problem+json' } });
+            if (recoverMode === 'json-body') return new Response('{\n  "status": "maintenance"\n}', { headers: { 'content-type': 'text/plain' } });
+            if (recoverMode === 'raw-html-example') return new Response(['<details>', example, '</details>', '',
+                '-     ' + example.slice(2), '', '+ ' + real.slice(2)].join('\n'));
             if (recoverMode === 'with-html-example') {
                 return new Response('# OpenVibe.Live\n\n- ~~~html\n  <!doctype html>\n  <html><body>Example document</body></html>\n  ~~~\n' + real);
             }
@@ -346,7 +376,8 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
         const etag = kept.headers.get('etag');
         assert.ok(etag);
         await kept.json();
-        for (const mode of ['table-fragment', 'form-fragment', 'prefixed-table-fragment', 'prefixed-form-fragment']) {
+        for (const mode of ['table-fragment', 'form-fragment', 'prefixed-table-fragment', 'prefixed-form-fragment', 'json-type',
+            'json-type-with-plain-body', 'json-body']) {
             recoverMode = mode;
             await recoverDocs.refresh();
             await recoverTerms.refresh();

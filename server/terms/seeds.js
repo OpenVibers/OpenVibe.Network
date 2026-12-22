@@ -89,6 +89,8 @@ const RAW_HTML_OPEN = /^ {0,3}<(pre|script|style|textarea)(?=[\s>]|$)/i;
 const BLOCK_HTML_OPEN = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?= |\/?>|$)/i;
 const STANDALONE_HTML_TAG = /^ {0,3}<\/?[a-z][a-z0-9-]*(?= |\/?>)(?:[^<>"']|"[^"]*"|'[^']*')*> *$/i;
 const HTML_TYPE = /^\s*(?:text\/html|application\/xhtml\+xml)\s*(?:;|$)/i;
+const JSON_TYPE = /^\s*(?:application|text)\/(?:[a-z0-9!#$&^_.-]+\+)?json\s*(?:;|$)/i;
+const unsupportedDocsType = (type) => HTML_TYPE.test(type) ? 'HTML response' : JSON_TYPE.test(type) ? 'JSON response' : null;
 const indentOf = (line) => /^ */.exec(line)[0].length;
 
 // A named raw block can contain blank lines; an ordinary block tag or a standalone tag cannot.
@@ -104,6 +106,7 @@ function htmlBlockStart(line, inParagraph = false) {
 
 function docsMarkdownLines(markdown) {
     const outside = [];
+    const links = [];   // content of items the block scanner actually opened on this line
     const lists = [];   // indentation where each enclosing item starts its content
     let fence = null;
     let html = null;
@@ -147,6 +150,7 @@ function docsMarkdownLines(markdown) {
         while (lists.length && indent < lists[lists.length - 1]) lists.pop();
         let base = strippedComment ? indent : (lists[lists.length - 1] || 0);
         let boundary = false;
+        let listed = false;
         while (!strippedComment) {
             const inner = line.slice(base);
             if (THEMATIC.test(inner) || (paragraph === base && SETEXT.test(inner))) {
@@ -161,6 +165,7 @@ function docsMarkdownLines(markdown) {
             // A marker-only item still opens a container with one padding space.
             base += marker[1].length + marker[2].length + (marker[3] ? marker[3].length : 1);
             lists.push(base);
+            listed = true;
             paragraph = null; // Opening an item starts fresh, even at a sibling's indentation.
         }
         if (boundary) { paragraph = null; outside.push(line); continue; }
@@ -192,15 +197,16 @@ function docsMarkdownLines(markdown) {
             paragraph = null;
         } else if (!/^ {4}/.test(content)) {
             outside.push(outsideLine);
+            if (listed && !strippedComment) links.push(content);
             paragraph = /^ {0,3}(?:#{1,6}(?: |$)|>|\[[^\]]+\]:)/.test(content) ? null : base;
         }
     }
-    return outside;
+    return { outside, links };
 }
 
 /** Docs pages listed in one site's /llms.txt Markdown: same host, a .md twin under docs/documentation/developers. */
 function parseDocLinks(markdown, site) {
-    return parseDocLines(typeof markdown === 'string' ? docsMarkdownLines(markdown) : [], site);
+    return typeof markdown === 'string' ? parseDocLines(docsMarkdownLines(markdown).links, site) : [];
 }
 
 function parseDocLines(lines, site) {
@@ -212,7 +218,7 @@ function parseDocLines(lines, site) {
     for (const line of lines) {
         if (out.length >= DOCS_PER_SITE) break;
         if (line.length > 2000) continue;
-        const m = /^\s*[-*]\s+\[([^\]]{1,120})\]\(([^)\s]+)\)(?:\s*[:—–-]\s*(.*))?\s*$/.exec(line);
+        const m = /^\s*\[([^\]]{1,120})\]\(([^)\s]+)\)(?:\s*[:—–-]\s*(.*))?\s*$/.exec(line);
         if (!m) continue;
         let u;
         try { u = new URL(m[2], `https://${host}/`); } catch { continue; }
@@ -245,6 +251,13 @@ function parseDocLines(lines, site) {
 // A leading HTML fragment with no real docs is unavailable, not a confirmed empty listing.
 function validDocsListing(text, lines, hasDocs) {
     if (text.includes('\u0000')) return false;
+    // A valid JSON object/array served as text/plain is not a confirmed empty Markdown listing either.
+    if (!hasDocs && /^\s*[\[{]/.test(text)) {
+        try {
+            JSON.parse(text.replace(/^\uFEFF/, ''));
+            return false;
+        } catch { /* ordinary Markdown may start with a bracket */ }
+    }
     const preamble = lines.join('\n').slice(0, 4096).trimStart();
     if (/^\s*<(?:!doctype\s+html\b|\/?(?:html|head|body)(?=[\s/>]))/im.test(preamble)) return false;
     const [first, next = ''] = preamble.split('\n', 2);
@@ -273,7 +286,8 @@ function guardedGet(rawUrl, { timeoutMs = DOCS_TIMEOUT_MS, maxBytes = DOCS_BYTES
             if (res.statusCode >= 300 && res.statusCode < 400) { res.destroy(); return done(new Error('redirect refused')); }
             if (res.statusCode !== 200) { res.resume(); return done(new Error(`status ${res.statusCode}`)); }
             const type = String((res.headers && res.headers['content-type']) || '');
-            if (HTML_TYPE.test(type)) { res.destroy(); return done(new Error('HTML response')); }
+            const unsupported = unsupportedDocsType(type);
+            if (unsupported) { res.destroy(); return done(new Error(unsupported)); }
             const chunks = [];
             let size = 0;
             res.on('data', (chunk) => {
@@ -322,7 +336,8 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
         const res = await fetchImpl(url, { headers: { accept: 'text/plain' }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
         if (!res || res.status !== 200) throw new Error(`status ${res && res.status}`);
         const type = res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('content-type') || '') : '';
-        if (HTML_TYPE.test(type)) throw new Error('HTML response');
+        const unsupported = unsupportedDocsType(type);
+        if (unsupported) throw new Error(unsupported);
         const text = String(await res.text());
         if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error('response too large');
         return text;
@@ -338,9 +353,9 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
                 const host = String(site.host).toLowerCase();
                 try {
                     const text = await read(`https://${host}/llms.txt`);
-                    const lines = docsMarkdownLines(text);
-                    const terms = parseDocLines(lines, { ...site, host });
-                    if (!validDocsListing(text, lines, terms.length > 0)) throw new Error('invalid docs listing');
+                    const { outside, links } = docsMarkdownLines(text);
+                    const terms = parseDocLines(links, { ...site, host });
+                    if (!validDocsListing(text, outside, terms.length > 0)) throw new Error('invalid docs listing');
                     byHost.set(host, terms);
                     ok += 1;
                 } catch {
