@@ -6,6 +6,10 @@
 // is unavailable stays on the person's list and never counts as the way back when removing a working one; a Test is
 // recorded only for the settings in use and in the order Tests started, and a save that fails says "unknown"; a cached
 // page drawn with no provider fills the one that is back; the refusal sentence reads at AA in every built-in theme.
+// The review of b316e79e: Setup shows the latest confirmed answer for the settings in use, in both orders, and an
+// unknown answer (late, unsaved, settings saved over) is never a pass or a failure; a save of other keys makes an old
+// answer count for nothing; one reading per answer on the person's list, and a state that cannot be read stays unknown
+// (never a way back, never "not linked"); a /login restored by Back reads the providers again.
 // Recorded answers only, no network.
 //   node --import ./test/helpers/pg-preload.mjs test/signin-provider-unavailable.test.js
 const assert = require('assert');
@@ -101,6 +105,9 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
     let googleToken = { status: 401, body: { error: 'disabled_client', error_description: 'The OAuth client was disabled.' } };
     // Runs while a Test waits for Google's token answer: the owner saving keys, or a second Test, in the meantime.
     let duringToken = null;
+    // Token calls held until the test lets them answer, in the order they arrive: two Setup Tests at once.
+    const holds = [];
+    const hold = () => { let arrive; let release; const reached = new Promise((r) => { arrive = r; }); const wait = new Promise((r) => { release = r; }); holds.push({ arrive, wait }); return { reached, release }; };
     const fakeFetch = async (url) => {
         const href = String(url);
         const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -110,6 +117,7 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
         if (href === 'https://oauth2.googleapis.com/token') {
             const answer = googleToken;
             if (duringToken) { const d = duringToken; duringToken = null; await d(); }
+            if (holds.length) { const h = holds.shift(); h.arrive(); await h.wait; }
             return json(answer.body, answer.status);
         }
         throw new Error(`the test has no recorded answer for ${href}`);
@@ -127,6 +135,14 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
     Object.assign(app.locals, { db, config, privateKey: keys.privateKey, publicKey: keys.publicKey });
     const signIn = providers.createRouter({ requireAuth, signToken: authRoutes.signToken, config, fetch: fakeFetch, log: { info() {}, warn() {}, error() {} } });
     app.use('/api/auth/connect', signIn.router);
+    // The owner's Setup as the admin panel mounts it: the settings proxy (Test) and the checklist, Network's own rows only.
+    process.env.OWNER_SUBJECT = 'usr_01JQ0000000000000000000000';
+    await db.prepare("INSERT INTO users (id, username, email, password_hash, email_verified, role, subject_id) VALUES (9312, 'unavailowner', 'owner@example.test', 'x', 1, 'admin', ?)").run(process.env.OWNER_SUBJECT);
+    const owner = await db.prepare('SELECT * FROM users WHERE id = 9312').get();
+    app.locals.signIn = { fetch: fakeFetch };
+    app.use('/admin', express.json(), (req, _res, next) => { req.user = owner; next(); });
+    app.use('/admin/ai/config', require('../server/admin/ai-config-proxy').createAiConfigProxy({ db }));
+    app.use('/admin/setup', require('../server/admin/setup').createSetupRoutes({ db, services: ['network'], log: { warn() {}, error() {}, info() {} } }));
     const server = http.createServer(app);
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -271,8 +287,8 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
         t = await test();
         assert.strictEqual(t.ok, false, 'not reported as passed');
         assert.match(t.message, /^Unknown: Google's settings changed while this Test ran/, 'it says the answer is unknown for the keys in use');
-        assert.strictEqual(await reasonOf(), 'disabled_client', 'and the page still hides Google');
-        assert.ok(!(await listed()).includes('google'));
+        assert.strictEqual(await reasonOf(), 'disabled_client', 'and the recorded answer is not overwritten');
+        assert.ok((await listed()).includes('google'), 'that recorded "off" is about the old client id: nothing confirms the new one off');
         // A Test started first but answered last never overwrites the newer one.
         const t0 = Date.now() + 60000;
         googleToken = PASS;
@@ -304,6 +320,194 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
             assert.ok(t.ok === false && /^Unknown:/.test(t.message) && !/is hidden from the sign-in page/.test(t.message), 'an off answer that cannot be saved does not claim the button is hidden');
         } finally { db.prepare = prepare; }
         assert.strictEqual(await reasonOf(), 'disabled_client', 'nothing changed');
+
+        // ── revision-and-both-orders: Setup shows the latest confirmed answer for the settings in use; unknown is never
+        // confirmed (review of b316e79e) ──
+        {
+            const health = require('../server/auth/providers/health');
+            const ROW = 'network/network.signin/google.client_secret';
+            const setupTest = () => fetch(`${base}/admin/ai/config/network/network.signin/test/google.client_secret`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+                .then(async (x) => { assert.strictEqual(x.status, 200, `Setup's Test answers: ${x.status}`); return x.json(); });
+            const setupRow = async () => {
+                const x = await fetch(`${base}/admin/setup`);
+                assert.strictEqual(x.status, 200, 'Setup answers');
+                const row = (await x.json()).rows.find((rw) => rw.id === ROW);
+                assert.ok(row, 'Setup has the Google client secret row');
+                return row;
+            };
+            await db.prepare("DELETE FROM signin_provider_health WHERE provider = 'google'").run();
+
+            // Order 1: the older Test (a pass) is held at Google while a newer one (off) finishes; then the older one answers.
+            googleToken = PASS;
+            let first = hold();
+            const older1 = setupTest();
+            await first.reached;
+            googleToken = OFF;
+            const newer1 = await setupTest();
+            assert.deepStrictEqual([newer1.passed, !!newer1.unknown], [false, false], 'the newer Test is a confirmed answer');
+            assert.match(newer1.message, /switched off \(disabled_client\)/);
+            first.release();
+            const late = await older1;
+            assert.deepStrictEqual([late.passed, late.unknown], [false, true], `the older answer, finishing last, is unknown: ${late.message}`);
+            assert.strictEqual(await reasonOf(), 'disabled_client', 'the newer answer stands for the page');
+            assert.ok(!(await listed()).includes('google'));
+            let row = await setupRow();
+            assert.strictEqual(row.state, 'not_working', 'and for Setup');
+            assert.match(row.last_test.message, /switched off \(disabled_client\)/, `Setup shows the newer, confirmed answer, not the late unknown one: ${row.last_test.message}`);
+
+            // Order 2: both held; the older (off) answers first, then the newer (a pass): the newer one is the last word.
+            googleToken = OFF;
+            first = hold();
+            const older2 = setupTest();
+            await first.reached;
+            googleToken = PASS;
+            const second = hold();
+            const newer2 = setupTest();
+            await second.reached;
+            first.release();
+            const o2 = await older2;
+            assert.deepStrictEqual([o2.passed, !!o2.unknown], [false, false], 'answered before the newer one, the older answer is recorded');
+            second.release();
+            const n2 = await newer2;
+            assert.deepStrictEqual([n2.passed, !!n2.unknown], [true, false], n2.message);
+            assert.strictEqual(await reasonOf(), null, 'the newer pass is the last word for the page');
+            assert.ok((await listed()).includes('google'));
+            row = await setupRow();
+            assert.deepStrictEqual([row.state, row.last_test.passed], ['connected', true], 'and for Setup');
+
+            // Two Tests in the same millisecond still have an order: the one that started later wins.
+            const same = Date.now() + 120000;
+            const [a1, a2] = [health.ticket(same), health.ticket(same)];
+            assert.ok(a2 > a1, 'tickets never tie');
+
+            // A save that cannot be written is unknown: Setup keeps its last confirmed answer (the pass), no "not working".
+            const prepare = db.prepare;
+            db.prepare = function (sql, ...rest) {
+                if (/INSERT INTO signin_provider_health/.test(sql)) throw new Error('the database is gone');
+                return prepare.call(this, sql, ...rest);
+            };
+            let unsaved;
+            try {
+                googleToken = OFF;
+                unsaved = await setupTest();
+            } finally { db.prepare = prepare; }
+            assert.deepStrictEqual([unsaved.passed, unsaved.unknown], [false, true], unsaved.message);
+            row = await setupRow();
+            assert.deepStrictEqual([row.state, row.last_test.passed], ['connected', true], `an unsaved answer is not a confirmed failure: ${row.state} ${row.last_test && row.last_test.message}`);
+            assert.ok((await listed()).includes('google'), 'nor does it hide Google');
+
+            // Setup open twice: the owner saves a new client id while a Test is out. Unknown, and the row keeps its pass.
+            googleToken = OFF;
+            duringToken = () => store.apply({ 'google.client_id': 'google-client-3' }, { merge: true, ...actor });
+            const overlap = await setupTest();
+            assert.deepStrictEqual([overlap.passed, overlap.unknown], [false, true], overlap.message);
+            assert.ok((await listed()).includes('google'), 'an answer about the old client id hides nothing');
+
+            // A revision: Google is confirmed off for these settings; the owner then saves another client id. That answer
+            // is about keys no longer in use, for the page and for Setup alike; the old settings back, it applies again.
+            googleToken = OFF;
+            assert.strictEqual((await setupTest()).passed, false);
+            assert.ok(!(await listed()).includes('google'));
+            assert.strictEqual((await setupRow()).state, 'not_working');
+            await store.apply({ 'google.client_id': 'google-client-4' }, { merge: true, ...actor });
+            assert.ok((await listed()).includes('google'), 'new keys: nothing confirms them off, so Google is offered as set up');
+            assert.strictEqual((await signIn.registry.settings(db, 'google')).unavailable, null);
+            row = await setupRow();
+            assert.ok(row.state !== 'not_working' && !row.last_test, `and Setup no longer shows the answer about the old keys: ${row.state}`);
+            await store.apply({ 'google.client_id': 'google-client-3' }, { merge: true, ...actor });
+            assert.ok(!(await listed()).includes('google'), 'the settings that answer was about: hidden again');
+            googleToken = PASS;
+            assert.strictEqual((await setupTest()).passed, true);
+            assert.ok((await listed()).includes('google'));
+        }
+
+        // ── One reading per answer, and an unknown state stays unknown (review of b316e79e) ──
+        {
+            const health = require('../server/auth/providers/health');
+            const prepare = db.prepare;
+            // A Test that lands while the person's list is being put together: every read after the first sees Google off.
+            let reads = 0;
+            db.prepare = function (sql, ...rest) {
+                const stmt = prepare.call(this, sql, ...rest);
+                if (!/FROM signin_provider_health WHERE reason IS NOT NULL/.test(sql)) return stmt;
+                reads += 1;
+                if (reads !== 2) return stmt;
+                return { all: async (...args) => {
+                    await health.record(db, 'google', 'disabled_client', health.ticket(), health.settingsOf(await configNs.forDb(db, BASE), 'google'));
+                    return stmt.all(...args);
+                } };
+            };
+            let snap;
+            try { snap = await mine(); } finally { db.prepare = prepare; }
+            assert.strictEqual(reads, 1, 'the list, whether each app works and whether it may go are one reading');
+            assert.strictEqual(snap.ways_in.usable_linked.includes('google'), snap.apps.google.usable === true, 'ways_in and usable agree');
+            assert.strictEqual(snap.apps.github.can_unlink, snap.apps.google.usable === true, 'GitHub may go exactly when Google is confirmed usable');
+
+            // The record of Tests cannot be read: whether a linked app works is unknown, never "works".
+            await health.record(db, 'google', null, health.ticket(), health.settingsOf(await configNs.forDb(db, BASE), 'google'));
+            db.prepare = function (sql, ...rest) {
+                if (/FROM signin_provider_health/.test(sql)) throw new Error('the database is gone');
+                return prepare.call(this, sql, ...rest);
+            };
+            let unknownState;
+            let refused;
+            let offeredUnknown;
+            try {
+                unknownState = await mine();
+                refused = await unlink('github');
+                offeredUnknown = await listed();
+            } finally { db.prepare = prepare; }
+            assert.deepStrictEqual([unknownState.apps.google.usable, unknownState.apps.github.usable], [null, null], 'unknown, not true or false');
+            assert.deepStrictEqual([unknownState.apps.google.can_unlink, unknownState.apps.github.can_unlink], [false, false], 'neither counts as the way back');
+            assert.deepStrictEqual(unknownState.ways_in.usable_linked, []);
+            assert.deepStrictEqual(unknownState.ways_in.unknown_linked.sort(), ['github', 'google']);
+            assert.deepStrictEqual([refused.status, refused.body.code], [503, 'ways_in_unknown'], 'removing on a guess is refused');
+            assert.ok(await db.prepare("SELECT 1 FROM linked_accounts WHERE user_id = 9311 AND service = 'github'").get(), 'and GitHub is still linked');
+            assert.ok(offeredUnknown.includes('google'), 'the page still offers what it cannot confirm off');
+
+            // The account page: an unknown app says so; a list it could not read never says "not linked".
+            const draw = async (statuses) => {
+                const rows = { innerHTML: '' };
+                await vm.runInNewContext(`${fnSource(SECURITY_JS, 'signInGlyph')}; ${fnSource(SECURITY_JS, 'loadSignInMethods')}; loadSignInMethods();`, {
+                    SIGNIN_ICONS: {}, esc: (v) => String(v), isAnonSession: () => false,
+                    document: { getElementById: (id) => (id === 'sign-in-methods' ? rows : null) },
+                    apiFetch: async (u) => {
+                        if (u === '/api/auth/connect') return JSON.parse((await get('/api/auth/connect')).text);
+                        if (statuses instanceof Error) throw statuses;
+                        return statuses;
+                    },
+                });
+                return rows.innerHTML;
+            };
+            let html = await draw(unknownState);
+            const gRow = html.split('<div class="linked-item').find((x) => x.includes('data-provider="google"')) || '';
+            assert.match(gRow, /@dana · cannot be checked right now/, 'an unknown app is shown as unknown');
+            assert.ok(!/not working right now|Your only working way in|unlinkSignInApp/.test(gRow), 'neither "not working", "only way in", nor Remove');
+            html = await draw(new Error('offline'));
+            assert.ok(!/not linked|linkSignInApp/.test(html), `a list that could not be read never says "not linked": ${html}`);
+            assert.match(html, /could not be read just now/);
+        }
+
+        // ── BFCache: Back restores a /login drawn empty; the providers are read again and drawn as they are now ──
+        {
+            assert.ok(/window\.addEventListener\('pageshow', refreshProvidersOnShow\)/.test(LOGIN_JS), 'the page listens for a restore from the back-forward cache');
+            const mount = { innerHTML: '', hidden: true, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+            const asked = [];
+            const ctx = {
+                API_BASE: '', escapeHtml: (v) => String(v), providerStartUrl: (id) => `/api/auth/connect/${id}`, providerGlyph: () => '',
+                document: { getElementById: (id) => (id === 'signin-providers' ? mount : null), querySelector: (q) => (q === '.form-panel.active' ? { id: 'panel-login' } : null) },
+                fetch: async (u) => { asked.push(u); return { ok: true, json: async () => ({ providers: [{ id: 'google', name: 'Google' }] }) }; },
+                setImmediate,
+            };
+            vm.runInNewContext(`var signInProviders = null; ${fnSource(LOGIN_JS, 'providersBelongHere')}; ${fnSource(LOGIN_JS, 'renderProviderButtons')}; ${fnSource(LOGIN_JS, 'loadSignInProviders')}; ${fnSource(LOGIN_JS, 'refreshProvidersOnShow')}; this.show = (e) => { refreshProvidersOnShow(e); return new Promise((r) => setImmediate(r)); };`, ctx);
+            await ctx.show({ persisted: false });
+            assert.deepStrictEqual(asked, [], 'a first load already reads them once (init)');
+            await ctx.show({ persisted: true });
+            await new Promise((r) => setImmediate(r));
+            assert.deepStrictEqual(asked, ['/api/auth/connect'], 'a page restored by Back reads the providers again');
+            assert.ok(mount.innerHTML.includes('Sign in to OpenVibe with Google') && mount.innerHTML.includes('href="/api/auth/connect/google"'), 'and draws the one that is back, with its label');
+            assert.strictEqual(mount.hidden, false);
+        }
 
         console.log = quiet;
         console.log('sign-in provider unavailable: switched-off app hidden, refused in plain words, back after a passing Test: passed');

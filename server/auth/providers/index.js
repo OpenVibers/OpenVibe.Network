@@ -29,25 +29,41 @@ function createRegistry({ config = {}, fetch: fetchImpl = globalThis.fetch, log 
     const baseUrl = String(config.baseUrl || config.loginUrl || 'https://openvibe.network').replace(/\/+$/, '');
     const disc = discovery || oidc.createDiscovery({ fetch: fetchImpl, log, now });
 
-    /** The stored owner values for a provider, or null when its keys are not all set. */
-    async function settings(db, providerId) {
+    /**
+     * One reading of what the providers can do now, so one decision never mixes two moments:
+     *   configured(id)  switched on with its keys, and the owner's master switch not off
+     *   reason(id)      the provider's own code when a Test confirmed its app is off for the settings in use, else null
+     *   usable(id)      true when it signs people in today, false when it does not (not set up, switched off by the
+     *                   owner, or confirmed off at the provider), null when that cannot be told: the record of Tests
+     *                   could not be read. Unknown is never "usable" and never "off".
+     *   offered         the providers the page draws, most used first: an unknown record hides nothing, as before.
+     */
+    async function snapshot(db) {
         const store = await configNs.forDb(db, baseUrl);
-        const p = presets.BY_ID.get(providerId);
-        if (!p) return null;
         // The owner's one master switch closes every provider at once, without deleting a single key.
         const masterOff = (store.get() || {}).signin_switch === false;
+        let off = null;
+        try { off = await health.unavailable(db, store); } catch { off = null; }
+        const configured = (id) => !masterOff && presets.BY_ID.has(id) && configNs.isEnabled(store, id);
+        const reason = (id) => (off && configured(id) && off.has(id) ? off.get(id).reason : null);
+        const usable = (id) => (!configured(id) ? false : off ? !off.has(id) : null);
+        const offered = masterOff ? [] : configNs.enabledProviders(store).filter((p) => !reason(p.id));
+        return { store, configured, reason, usable, offered, known: !!off };
+    }
+
+    /** The stored owner values for a provider, or null when its keys are not all set. */
+    async function settings(db, providerId) {
+        const p = presets.BY_ID.get(providerId);
+        if (!p) return null;
+        const now = await snapshot(db);
         // A registration the provider itself switched off (health.js) is unavailable: set up, but never offered.
-        const off = (await health.unavailable(db)).get(providerId) || null;
-        const configured = !masterOff && configNs.isEnabled(store, providerId);
-        return { store, provider: p, values: configNs.valuesOf(store, providerId), enabled: configured && !off, unavailable: configured && off ? off.reason : null };
+        const off = now.reason(providerId);
+        return { store: now.store, provider: p, values: configNs.valuesOf(now.store, providerId), enabled: now.configured(providerId) && !off, unavailable: off };
     }
 
     /** The providers the page may draw, most used first. */
     async function listed(db) {
-        const store = await configNs.forDb(db, baseUrl);
-        if ((store.get() || {}).signin_switch === false) return [];
-        const off = await health.unavailable(db);
-        return configNs.enabledProviders(store).filter((p) => !off.has(p.id));
+        return (await snapshot(db)).offered;
     }
 
     /**
@@ -192,7 +208,7 @@ function createRegistry({ config = {}, fetch: fetchImpl = globalThis.fetch, log 
         return await oauth2.profile({ provider: p, values, token: tok, fetch: fetchImpl });
     }
 
-    return { start, finish, listed, settings, baseUrl, discovery: disc };
+    return { start, finish, listed, settings, snapshot, baseUrl, discovery: disc };
 }
 
 /** Apple's secret, exported for the routes' "is Apple ready" check. */

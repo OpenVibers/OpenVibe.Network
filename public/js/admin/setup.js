@@ -577,12 +577,14 @@ async function setupTest(li, row, button) {
     setupShowResult(li, 'Asking ' + row.service_name + ' to try it…', 'muted');
     try {
         const r = await api(setupConfigPath(row) + '/test/' + encodeURIComponent(row.key), { method: 'POST', body: {} });
-        setupShowResult(li, (r.passed ? 'It works: ' : 'It did not work: ') + r.message, r.passed ? 'ok' : 'bad');
+        // An answer that confirmed nothing (r.unknown) is neither a pass nor a failure: the row keeps its last answer.
+        const tone = r.unknown ? 'muted' : r.passed ? 'ok' : 'bad';
+        setupShowResult(li, r.unknown ? r.message : (r.passed ? 'It works: ' : 'It did not work: ') + r.message, tone);
         // Keep the answer on screen while the row's state catches up.
         const keep = li.querySelector('[data-setup-result]').textContent;
         await loadSetup();
         const again = document.querySelector('[data-setup-row][data-id="' + CSS.escape(row.id) + '"]');
-        if (again) setupShowResult(again, keep, r.passed ? 'ok' : 'bad');
+        if (again) setupShowResult(again, keep, tone);
     } catch (err) {
         const msg = err && err.body && err.body.code === 'config.test_not_available'
             ? row.service_name + ' cannot test this yet.'

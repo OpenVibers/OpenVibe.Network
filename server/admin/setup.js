@@ -29,7 +29,7 @@ const express = require('express');
 const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
-const { createServiceCaller, SERVICES, label, triedDigest } = require('./ai-config-proxy');
+const { createServiceCaller, SERVICES, label, testedDigest } = require('./ai-config-proxy');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
@@ -119,7 +119,12 @@ const text = (v, max = 500) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').t
 const httpsUrl = (v) => { try { const u = new URL(String(v)); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 const day = (iso) => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : null; };
 
-/** The latest test of each key (an ai_config_test audit row), newest first wins. */
+/**
+ * The latest confirmed test of each key (an ai_config_test audit row). The Test that started last wins (its `ticket`,
+ * ai-config-proxy.js), not the one that finished last; a row without one (an older release) is ordered by when it was
+ * written. An answer that confirmed nothing (`unknown`) is not a test result: it neither fails nor passes the key, and
+ * the answer before it stands.
+ */
 async function latestTests(db) {
     const out = new Map();
     let rows = [];
@@ -129,12 +134,14 @@ async function latestTests(db) {
     for (const r of rows) {
         let d;
         try { d = JSON.parse(r.details); } catch { continue; }
-        if (!d || typeof d !== 'object') continue;
+        if (!d || typeof d !== 'object' || d.unknown === true) continue;
         const id = `${d.service}|${d.namespace}|${d.key}`;
-        if (out.has(id)) continue;
+        const ticket = Number.isSafeInteger(d.ticket) ? d.ticket : null;
+        const seen = out.get(id);
+        if (seen && !(ticket !== null && seen.ticket !== null && ticket > seen.ticket)) continue;
         out.set(id, {
             passed: d.passed === true, message: text(d.message, 300), at: text(d.tested_at, 40) || (r.created_at ? new Date(r.created_at).toISOString() : null),
-            tried: typeof d.tried === 'string' ? d.tried : null,
+            tried: typeof d.tried === 'string' ? d.tried : null, ticket,
         });
     }
     return out;
@@ -258,8 +265,9 @@ function keyRow(service, ns, key, prop, tests) {
     const types = [].concat(prop.type || 'string');
     const type = types.find((t) => t !== 'null') || 'string';
     let test = tests.get(`${service}|${ns.namespace}|${key}`) || null;
-    // A test is about the value it tried: once that key holds another value, its old answer no longer counts.
-    if (test && set && test.tried && test.tried !== triedDigest(service, ns.namespace, key, value, marker)) test = null;
+    // A test is about what it tried: once that key holds another value, its old answer no longer counts (a sign-in
+    // provider's Test tried all of that provider's fields together: testScope).
+    if (test && set && test.tried && test.tried !== testedDigest(service, ns.namespace, key, ns.values, ns.secret_markers)) test = null;
     if (!set) test = null;
     const requiredFor = text(prop['x-required-for'], 200) || null;
     // A switch with a default is On or Off already: it never "needs" the owner (Chat's channel switches default to On and

@@ -102,7 +102,9 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
         try {
             const store = await configNs.forDb(db, baseUrl);
             const all = await store.get();
-            const off = await require('./health').unavailable(db);
+            // Only an answer confirmed for the settings in use hides a provider; a record that cannot be read hides
+            // nothing (the same as GET /api/auth/connect, index.js snapshot).
+            const off = await require('./health').unavailable(db, store).catch(() => new Map());
             providers = (all && all.signin_switch === false) ? [] : configNs.enabledProviders(store).filter((p) => !off.has(p.id));
         } catch { /* a fresh database without the namespace: no buttons, the page still works */ }
     }

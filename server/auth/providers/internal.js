@@ -99,40 +99,38 @@ async function checkClient(fetchImpl, p, tokenEndpoint, values, baseUrl) {
     return { ok: false, message: `${p.name}'s token service answered HTTP ${res.status}${code}: the keys could not be confirmed.` };
 }
 
-/**
- * The provider's settings as this Test reads them, as a digest kept in memory only (never stored or shown): a Test whose
- * settings changed while it ran answered for keys that are no longer the ones in use.
- */
+/** The provider's settings as this Test reads them, as a one-way digest (health.settingsOf). */
 async function settingsDigest(db, baseUrl, providerId) {
-    const store = await configNs.forDb(db, baseUrl);
-    const all = store.get() || {};
-    const seen = JSON.stringify([all.signin_switch === false, configNs.isEnabled(store, providerId), configNs.valuesOf(store, providerId)]);
-    return require('crypto').createHash('sha256').update(seen).digest('hex');
+    return health.settingsOf(await configNs.forDb(db, baseUrl), providerId);
 }
 
 /**
  * One line for the owner's Setup row: what the provider's own site answers with the stored keys. A registration the
  * provider calls switched off or deleted marks the provider unavailable (health.js); a key check that passes marks it
- * usable again. The answer is recorded only when it is about the settings in use now and no newer Test is recorded;
- * otherwise, or when the record cannot be saved, the row says the page's state is unknown, never that it changed.
+ * usable again; wrong keys leave that as it was. Every answer that checked the keys takes its place in line by when
+ * its Test started (`ticket`, from Setup's proxy, or taken here), and is recorded only when it is about the settings in
+ * use now and no newer Test is recorded. Otherwise, or when it cannot be saved, the answer is `unknown: true` and says
+ * the page's state is unknown, never that it changed: Setup keeps its last confirmed answer (setup.js latestTests).
  */
 async function testProvider(opts) {
-    const startedAt = (typeof opts.now === 'function' ? opts.now : Date.now)();
+    const at = Number.isSafeInteger(opts.ticket) && opts.ticket > 0 ? opts.ticket : health.ticket(typeof opts.now === 'function' ? opts.now() : Date.now());
     const p = presets.BY_ID.get(opts.providerId);
     let before = null;
     try { before = p ? await settingsDigest(opts.db, opts.baseUrl, opts.providerId) : null; } catch { /* runTest says why */ }
     const out = await runTest(opts);
     if (!out || !out.checked) return out ? { ok: out.ok, message: out.message } : out;
-    // Wrong keys (or an answer that confirms nothing) say nothing about the registration: nothing to record.
-    if (!out.unavailable && !out.ok) return { ok: out.ok, message: out.message };
-    const unknown = (why) => ({ ok: false, message: `Unknown: ${why} This answer did not change whether ${p.name} is offered on the sign-in page. Press Test again.` });
+    // Only "off" and "accepted" are about the registration; wrong keys (or an answer that confirms nothing) only take
+    // their place in line, so an older answer that finishes later cannot stand over them.
+    const confirms = !!out.unavailable || out.ok;
+    const unknown = (why) => ({ ok: false, unknown: true, message: `Unknown: ${why} This answer did not change whether ${p.name} is offered on the sign-in page. Press Test again.` });
+    const changed = () => unknown(`${p.name}'s settings changed while this Test ran, so its answer is about keys no longer in use.`);
     try {
-        if (!before || before !== await settingsDigest(opts.db, opts.baseUrl, opts.providerId)) {
-            return unknown(`${p.name}'s settings changed while this Test ran, so its answer is about keys no longer in use.`);
-        }
-        if (!(await health.record(opts.db, opts.providerId, out.unavailable || null, startedAt))) {
+        if (!before || before !== await settingsDigest(opts.db, opts.baseUrl, opts.providerId)) return changed();
+        if (!(await health.record(opts.db, opts.providerId, out.unavailable || null, at, before, { keep: !confirms }))) {
             return unknown('a newer Test of these settings is already recorded, so this older answer was not.');
         }
+        // A save that landed while the answer was written: the row is about the old settings and counts for nothing.
+        if (before !== await settingsDigest(opts.db, opts.baseUrl, opts.providerId)) return changed();
     } catch {
         return unknown(`${p.name} answered, but the answer could not be saved.`);
     }

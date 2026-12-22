@@ -1222,6 +1222,14 @@ function loadSignInProviders() {
         .catch(() => { signInProviders = []; return signInProviders; });
 }
 
+// Back or Forward can bring this page back from the browser's back-forward cache without running it again: the providers
+// it shows were read when it was first drawn (an empty place when none was offered then). Read them again, so one that
+// is back, or gone, since is drawn as it is now.
+function refreshProvidersOnShow(event) {
+    if (event && event.persisted) loadSignInProviders();
+}
+window.addEventListener('pageshow', refreshProvidersOnShow);
+
 // ── Page Init ───────────────────────────────────────────────
 (function init() {
     loadSignInProviders();

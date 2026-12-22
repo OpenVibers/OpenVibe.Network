@@ -164,6 +164,33 @@ function triedDigest(service, namespace, key, value, marker) {
     return crypto.createHash('sha256').update(`ov-setup-test|${service}|${namespace}|${key}|${what}`).digest('hex').slice(0, 32);
 }
 
+/**
+ * The keys one Test reads. Most testers try the one key; a sign-in provider's Test (Network's network.signin, the
+ * Test on google.client_id or google.client_secret) reads every field of that provider together, so a change to any
+ * of them makes its answer about other settings.
+ */
+function testScope(service, namespace, key, keys) {
+    if (service === 'network' && namespace === 'network.signin' && String(key).includes('.')) {
+        const prefix = `${String(key).split('.')[0]}.`;
+        return [...new Set(keys.concat(key))].filter((k) => k.startsWith(prefix)).sort();
+    }
+    return [key];
+}
+
+/**
+ * triedDigest over what one Test reads (testScope): the key's own digest when the Test reads only it, as before, else a
+ * digest of every read key's digest. Setup's proxy keeps it with the answer, and the Setup row compares it with the
+ * settings now (setup.js keyRow).
+ */
+function testedDigest(service, namespace, key, values, markers) {
+    const vals = values && typeof values === 'object' ? values : {};
+    const marks = markers && typeof markers === 'object' ? markers : {};
+    const scope = testScope(service, namespace, key, Object.keys(vals).concat(Object.keys(marks)));
+    if (scope.length <= 1) return triedDigest(service, namespace, key, vals[key], marks[key]);
+    const parts = scope.map((k) => [k, triedDigest(service, namespace, k, vals[k], marks[k])]);
+    return crypto.createHash('sha256').update(`ov-setup-test-scope|${service}|${namespace}|${key}|${JSON.stringify(parts)}`).digest('hex').slice(0, 32);
+}
+
 /** What a namespace answer carries beside the validated summary: env names of pins and the secrets' markers. */
 function extrasOf(extra) {
     const out = {};
@@ -672,32 +699,47 @@ function createAiConfigProxy(opts = {}) {
     /**
      * Setup's Test: the service's tester tries the stored value with the provider (openvibe-shared 4.125.0's test hook)
      * and answers { ok, message } in one line. The outcome is kept as an audit row with a digest of what was tried
-     * (triedDigest), so a later change to that key makes it stale. No fresh sign-in:
+     * (testedDigest), so a later change to that key makes it stale. No fresh sign-in:
      * a test changes nothing and shows nothing of the value. It counts against the hourly write allowance.
+     * Each Test has a place in line (`ticket`, when it started): Setup shows the answer of the Test that started last,
+     * not the one that happened to finish last. An answer that confirms nothing (`unknown`: Network's sign-in Test whose
+     * answer could not be recorded, or whose settings changed while it ran) is kept as such and never shown as the
+     * key's last test, so it neither fails nor passes the row.
      */
     r.post('/:service/:namespace/test/:key', async (req, res) => {
         try {
             const service = serviceOf(req);
             const namespace = namespaceOf(req, service);
             const key = keyOf(req);
-            let tried = null;
-            const current = await callService(req, service, `/internal/config/${encodeURIComponent(namespace)}`);
-            if (current.status >= 200 && current.status < 300) {
+            const ticket = require('../auth/providers/health').ticket(now());
+            const readTried = async () => {
+                const current = await callService(req, service, `/internal/config/${encodeURIComponent(namespace)}`);
+                if (current.status < 200 || current.status >= 300) return null;
                 const { summary, extra } = normaliseSummary(current.answer);
-                const value = summary && summary.values ? summary.values[key] : undefined;
-                tried = triedDigest(service, namespace, key, value, secretMarkers(extra.secrets)[key]);
-            }
+                return testedDigest(service, namespace, key, summary && summary.values, secretMarkers(extra.secrets));
+            };
+            const tried = await readTried();
+            // Network's own tester reads the ticket and says whether its answer confirmed anything (owner-config.js).
+            const meta = { ticket, unknown: false };
+            req.ovTest = meta;
             const out = await callService(req, service, `/internal/config/${encodeURIComponent(namespace)}/test/${encodeURIComponent(key)}`, {
                 method: 'POST', body: {}, timeout: TEST_TIMEOUT_MS,
             });
             if (out.status < 200 || out.status >= 300) return upstreamFailed(res, service, out);
             const answer = out.answer && typeof out.answer === 'object' ? out.answer : {};
             const passed = answer.ok === true;
-            const message = String(answer.message == null ? '' : answer.message).replace(/\s+/g, ' ').trim().slice(0, TEST_MESSAGE_MAX)
+            let message = String(answer.message == null ? '' : answer.message).replace(/\s+/g, ' ').trim().slice(0, TEST_MESSAGE_MAX)
                 || (passed ? 'It works.' : 'It did not work.');
+            let unknown = meta.unknown === true;
+            // Network's settings are read in process, so its Test also checks that what it tried is still what is saved:
+            // an answer about settings saved over while it ran (Setup open twice) confirms nothing about the ones in use.
+            if (!unknown && service === 'network' && tried !== null && tried !== await readTried()) {
+                unknown = true;
+                message = 'Unknown: the settings changed while this Test ran, so its answer is about values no longer in use. Press Test again.';
+            }
             const testedAt = new Date(now()).toISOString();
-            await recordTest(req, { service, namespace, key, passed, message, tried, tested_at: testedAt });
-            send(res, 200, { ok: true, passed, message, tested_at: testedAt });
+            await recordTest(req, { service, namespace, key, passed: passed && !unknown, ...(unknown ? { unknown: true } : {}), message, tried, ticket, tested_at: testedAt });
+            send(res, 200, { ok: true, passed: passed && !unknown, ...(unknown ? { unknown: true } : {}), message, tested_at: testedAt });
         } catch (err) { fail(res, err); }
     });
 
@@ -772,5 +814,5 @@ function createAiConfigProxy(opts = {}) {
 
 module.exports = { keyWords,
     createAiConfigProxy, createServiceCaller, SERVICES, LABELS, label, FRESH_S, WRITES_PER_HOUR, signInUrl, isFresh, dangerOf,
-    normaliseSummary, secretMarkers, triedDigest, sanitizeProvider, redact, ProxyError,
+    normaliseSummary, secretMarkers, triedDigest, testedDigest, testScope, sanitizeProvider, redact, ProxyError,
 };

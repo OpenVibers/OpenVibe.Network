@@ -10,10 +10,18 @@
  * the owner's job; the next passing Test records "usable" and the button is back. Nothing is switched in the owner's
  * settings, and the keys are never touched.
  *
- *   await health.record(db, 'google', 'disabled_client', startedAt)   → true, or false when a newer Test is recorded
- *   await health.record(db, 'google', null, startedAt)                → a passing Test: usable again
- *   await health.unavailable(db)    → Map { 'google' => { reason, since } }
+ * An answer is about the settings the Test read: the row keeps a one-way digest of them (settingsOf), and it counts
+ * only while the provider's settings are still those. Once the owner saves other keys for that provider, the old
+ * answer is not about them, so nothing is confirmed off and the provider is offered as set up until a Test says more.
+ *
+ *   const at = health.ticket()                                         → this Test's place in line (strictly rising)
+ *   await health.record(db, 'google', 'disabled_client', at, digest)  → true, or false when a newer Test is recorded
+ *   await health.record(db, 'google', null, at, digest)               → a passing Test: usable again
+ *   await health.record(db, 'google', null, at, null, { keep: true }) → an answer that confirms nothing: only its place
+ *   await health.unavailable(db, store)   → Map { 'google' => { reason, since } }; throws when it cannot be read
  */
+const crypto = require('crypto');
+const configNs = require('./config');
 
 // The provider's own words for "this app registration is off or gone": not wrong keys, a switched-off client.
 const REGISTRATION_OFF = /\b(disabled_client|deleted_client)\b/i;
@@ -24,28 +32,63 @@ function registrationOff(said) {
     return m ? m[1].toLowerCase() : null;
 }
 
+let lastTicket = 0;
 /**
- * Record one confirmed Test answer: `reason` (the provider's code) or null for "usable". Answers are ordered by when
- * their Test started, not when it finished: a slow older Test never overwrites a newer one, and the answer says whether
- * it was recorded. A database error is thrown to the caller, which must not report the state as saved.
+ * A Test's place in line: the time it started (ms), and never the same number twice in this process, so two Tests
+ * that start in the same millisecond still have an order and the later one always wins.
  */
-async function record(db, providerId, reason, startedAt) {
-    const row = await db.prepare(`INSERT INTO signin_provider_health (provider, reason, checked_at) VALUES (?, ?, ?)
-        ON CONFLICT (provider) DO UPDATE SET reason = excluded.reason, checked_at = excluded.checked_at,
-            since = CASE WHEN signin_provider_health.reason IS NOT DISTINCT FROM excluded.reason THEN signin_provider_health.since ELSE ov_now() END
-        WHERE signin_provider_health.checked_at <= excluded.checked_at
-        RETURNING provider`).get(String(providerId), reason == null ? null : String(reason).slice(0, 40), Math.trunc(Number(startedAt) || 0));
+function ticket(at = Date.now()) {
+    lastTicket = Math.max(lastTicket + 1, Math.trunc(Number(at) || 0));
+    return lastTicket;
+}
+
+/**
+ * The provider's settings as one digest: its switch and every field it uses. Kept to tell "the same settings" apart
+ * from "other settings"; it is one-way (SHA-256), and neither a value nor a secret can be read back from it.
+ */
+function settingsOf(store, providerId) {
+    const seen = JSON.stringify([configNs.isEnabled(store, providerId), configNs.valuesOf(store, providerId)]);
+    return crypto.createHash('sha256').update(`ov-signin-health|${providerId}|${seen}`).digest('hex');
+}
+
+/**
+ * Record one confirmed Test answer: `reason` (the provider's code) or null for "usable", about the settings `settings`
+ * (settingsOf). `keep`: an answer that confirms nothing about the registration (wrong keys) takes its place in line
+ * and leaves the recorded answer as it was. Answers are ordered by their ticket (when their Test started), not when it
+ * finished: a slow older Test never overwrites a newer one, and the answer says whether it was recorded. A database
+ * error is thrown to the caller, which must not report the state as saved.
+ */
+async function record(db, providerId, reason, at, settings, { keep = false } = {}) {
+    const id = String(providerId);
+    const place = Math.trunc(Number(at) || 0);
+    if (keep) {
+        const row = await db.prepare(`INSERT INTO signin_provider_health (provider, reason, checked_at, settings) VALUES (?, NULL, ?, NULL)
+            ON CONFLICT (provider) DO UPDATE SET checked_at = excluded.checked_at
+            WHERE signin_provider_health.checked_at < excluded.checked_at
+            RETURNING provider`).get(id, place);
+        return !!row;
+    }
+    const row = await db.prepare(`INSERT INTO signin_provider_health (provider, reason, checked_at, settings) VALUES (?, ?, ?, ?)
+        ON CONFLICT (provider) DO UPDATE SET reason = excluded.reason, checked_at = excluded.checked_at, settings = excluded.settings,
+            since = CASE WHEN signin_provider_health.reason IS NOT DISTINCT FROM excluded.reason
+                AND signin_provider_health.settings IS NOT DISTINCT FROM excluded.settings THEN signin_provider_health.since ELSE ov_now() END
+        WHERE signin_provider_health.checked_at < excluded.checked_at
+        RETURNING provider`).get(id, reason == null ? null : String(reason).slice(0, 40), place, settings == null ? null : String(settings));
     return !!row;
 }
 
-/** Every provider marked unavailable. A database without the table (an old one) has none. */
-async function unavailable(db) {
-    try {
-        const rows = await db.prepare('SELECT provider, reason, since FROM signin_provider_health WHERE reason IS NOT NULL').all();
-        return new Map(rows.map((r) => [r.provider, { reason: r.reason, since: r.since }]));
-    } catch {
-        return new Map();
+/**
+ * Every provider confirmed unavailable for the settings in `store` now. A row about other settings (keys saved since)
+ * confirms nothing and is left out. A read that fails is thrown: the caller decides what "unknown" means where it is.
+ */
+async function unavailable(db, store) {
+    const rows = await db.prepare('SELECT provider, reason, since, settings FROM signin_provider_health WHERE reason IS NOT NULL').all();
+    const out = new Map();
+    for (const r of rows) {
+        if (!store || r.settings !== settingsOf(store, r.provider)) continue;
+        out.set(r.provider, { reason: r.reason, since: r.since });
     }
+    return out;
 }
 
-module.exports = { registrationOff, record, unavailable };
+module.exports = { registrationOff, ticket, settingsOf, record, unavailable };
