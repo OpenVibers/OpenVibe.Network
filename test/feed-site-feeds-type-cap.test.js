@@ -98,8 +98,12 @@ const { createFeedSource } = require('openvibe-shared/feed-source');
     changelog = changelog.filter((x) => x.version !== '4.486.0');
     t += 5 * 60 * 1000;
     await feeds.run();
+    assert.ok((await ids('release')).includes('shared-4.486.0'), 'one shrunken list removes nothing: the second read must miss it too');
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    assert.strictEqual(statuses[statuses.length - 1], 200, 'the second read is not a 304 of the first');
     const pulled = await ids('release');
-    assert.ok(!pulled.includes('shared-4.485.0') && !pulled.includes('shared-4.486.0'), 'a shrunken list proves the missing releases gone');
+    assert.ok(!pulled.includes('shared-4.485.0') && !pulled.includes('shared-4.486.0'), 'a shrunken list, read twice, proves the missing releases gone');
     assert.ok(pulled.includes('shared-4.479.0') && pulled.includes('shared-4.480.0'), 'the listed releases stay');
     assert.strictEqual(pulled.length, 11);
 

@@ -55,8 +55,13 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     page = { tag: '"p3"', items: [guides[0], ...news.filter((x) => x.id !== 'n04'), ...ties(1, 40)] };
     t += 5 * 60 * 1000;
     await feeds.run();
+    assert.ok((await ids()).includes('n04'), 'one shortened page does not remove it: a second read must miss it too');
+    asked.length = 0;
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    assert.strictEqual(asked[0].inm, null, 'the second read is not a 304 of the first');
     const after = await ids();
-    assert.ok(!after.includes('n04'), 'a row inside the page that is no longer listed leaves');
+    assert.ok(!after.includes('n04'), 'a row inside the page that is no longer listed leaves on the second read');
     assert.ok(['t41', 't50', 'old_1', 'n03', 'n05'].every((id) => after.includes(id)), 'the edge and history stay');
     assert.deepStrictEqual(await ids('guide'), ['g1', 'g2'], 'a tie at a type\'s own oldest time may be past its cap: it stays');
 

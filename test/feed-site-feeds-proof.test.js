@@ -5,6 +5,11 @@
 //   - a page that says it is cut (`partial`, `has_more`, a `next_cursor`, a `total` above what it served) keeps the
 //     16th; so does a page whose 10th is malformed (an off-site address, a loose date): a row this reader cannot take
 //     proves no cutoff. The same two rows on a clean list afterwards do prove it (fewer than the three before).
+//   - a total that contradicts the list (below what it served, or not a number) or a day the calendar lacks
+//     (2026-02-30, which Date.parse rolls into March) proves no cutoff either (coverage-and-calendar).
+//   - one shortened page is not enough: the row leaves on the second read in a row that misses it, and that read is
+//     never a 304 of the first. A reader that has seen no longer list (a restart) has nothing to compare and removes
+//     nothing, however often it reads the short one.
 //   - a post listed under a new id whose address is already a row updates that row (store.upsertItem); that stored
 //     row is what the item is, so it stays. A `restored` row stays the same way.
 // Synthetic rows only.
@@ -17,14 +22,21 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     const at = (d) => `2026-12-${d}T08:00:00.000Z`;
     const body = {};
     let n = 0;
-    const fetchImpl = async (url) => {
+    const sent = {};   // site → the If-None-Match of its last request
+    const fetchImpl = async (url, opts) => {
         const site = new URL(url).hostname.split('.')[0];
+        sent[site] = (opts && opts.headers && opts.headers['If-None-Match']) || null;
+        const text = JSON.stringify({ site, site_name: site, ...body[site] });
+        // The validator is the answer's own: a site answers 304 only to the same list it served before.
+        const tag = `"${require('crypto').createHash('sha1').update(text).digest('hex')}"`;
+        if (sent[site] && sent[site] === tag) return new Response(null, { status: 304 });
         n++;
-        return new Response(JSON.stringify({ site, site_name: site, ...body[site] }), { status: 200, headers: { 'content-type': 'application/json', etag: `"${n}"` } });
+        return new Response(text, { status: 200, headers: { 'content-type': 'application/json', etag: tag } });
     };
-    const CASES = ['partial', 'more', 'cursor', 'total', 'offsite', 'loose', 'restore'];
+    const CASES = ['partial', 'more', 'cursor', 'total', 'totallow', 'totalstr', 'feb30', 'offsite', 'loose', 'restore', 'once', 'fresh'];
     const site = (id) => ({ id, name: id, url: `https://${id}.openvibe.test` });
-    const feeds = createSiteFeeds({ db, fetchImpl, now: () => Date.parse('2026-12-21T12:00:00Z'), log: null, sites: CASES.map(site) });
+    const feeds = createSiteFeeds({ db, fetchImpl, now: () => Date.parse('2026-12-21T12:00:00Z'), log: null, sites: CASES.filter((c) => c !== 'fresh').map(site) });
+    const seedFeeds = createSiteFeeds({ db, fetchImpl, now: () => Date.parse('2026-12-21T12:00:00Z'), log: null, sites: [site('fresh')] });
     const twinFeeds = createSiteFeeds({ db, fetchImpl, now: () => Date.parse('2026-12-21T12:00:00Z'), log: null, sites: [site('twin')] });
     const item = (site, id, d, extra = {}) => ({ id, type: 'note', kind: 'update', title: `Synthetic ${id}`, url: `https://${site}.openvibe.test/n/${id}`, at: at(d), ...extra });
     const post = (id, d, path) => ({ ...item('twin', id, d), type: 'post', url: `https://twin.openvibe.test/p/${path}` });
@@ -36,6 +48,7 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     body.twin = { items: [post('n19', 19, 19), post('n16', 16, 16), post('n10', 10, 10)] };
     await feeds.run();
     await twinFeeds.run();
+    await seedFeeds.run();
     for (const s of [...CASES, 'twin']) assert.deepStrictEqual(await ids(s), ['n10', 'n16', 'n19'], `${s}: the first list is stored`);
 
     // (2) A page that declares itself cut, or a malformed row at the 10th: neither proves the 16th withdrawn.
@@ -43,6 +56,9 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     body.more = { items: two('more'), has_more: true };
     body.cursor = { items: two('cursor'), next_cursor: 'c2' };
     body.total = { items: two('total'), total: 3 };
+    body.totallow = { items: two('totallow'), total: 1 };
+    body.totalstr = { items: two('totalstr'), total: '3' };
+    body.feb30 = { items: [item('feb30', 'n19', 19), { ...item('feb30', 'n10', 10), at: '2026-02-30T08:00:00.000Z' }] };
     body.offsite = { items: [item('offsite', 'n19', 19), { ...item('offsite', 'n10', 10), url: 'https://elsewhere.example/n10' }] };
     body.loose = { items: [item('loose', 'n19', 19), { ...item('loose', 'n10', 10), at: 'Thu, 10 Dec 2026 08:00:00 GMT' }] };
     // (3) The post at /p/19 is listed under a new id; the stored row for that address is n19, which the item updates.
@@ -50,22 +66,41 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     // outside the page) is stored as itself and stays the same way.
     body.twin = { items: [post('n19b', 19, 19), post('n10', 10, 10)] };
     body.restore = { items: two('restore'), restored: [item('restore', 'r15', 15)] };
+    // (4) A shortened page, clean and under the limit, is one read: the row waits for a second one. `fresh` is read by
+    // a reader that has seen no longer list, so its short page proves nothing.
+    body.once = { items: two('once') };
+    body.fresh = { items: two('fresh') };
+    const freshFeeds = createSiteFeeds({ db, fetchImpl, now: () => Date.parse('2026-12-21T12:00:00Z'), log: null, sites: [site('fresh')] });
+    const twoReads = async (...readers) => { for (const r of readers) await r.run(); };
 
     await feeds.run();
     await twinFeeds.run();
-    for (const s of ['partial', 'more', 'cursor', 'total']) assert.ok((await ids(s)).includes('n16'), `${s}: a page that says it is cut proves nothing withdrawn`);
+    assert.ok((await ids('twin')).includes('n16') && (await ids('restore')).includes('n16') && (await ids('once')).includes('n16'),
+        'once: one shortened page does not remove the 16th, a second read must miss it too');
+    sent.once = 'unset';
+    await feeds.run();
+    assert.strictEqual(sent.once, null, 'once: the second read asks for the whole list, a 304 of the first would ratify the loss');
+    assert.ok(!(await ids('once')).includes('n16'), 'once: the second read in a row that misses the 16th removes it');
+    // `fresh` is read by a reader with nothing to compare, twice: nothing is proven, nothing leaves.
+    await freshFeeds.run();
+    await freshFeeds.run();
+    assert.ok((await ids('fresh')).includes('n16'), 'fresh: a reader that has seen no longer list proves nothing from a short one');
+    for (const s of ['partial', 'more', 'cursor', 'total', 'totallow', 'totalstr', 'feb30']) assert.ok((await ids(s)).includes('n16'), `${s}: a page that says it is cut, or a total or day that contradicts it, proves nothing withdrawn`);
     assert.ok((await ids('offsite')).includes('n16'), 'offsite: a malformed row at the 10th sets no cutoff');
     assert.ok((await ids('loose')).includes('n16'), 'loose: a loose date at the 10th sets no cutoff');
 
+    await twinFeeds.run();
     const twin = await db.prepare("SELECT source_id, url FROM feed_items WHERE source_service = 'twin' ORDER BY source_id").all();
     assert.deepStrictEqual(twin.map((r) => [r.source_id, r.url]), [['n10', 'https://twin.openvibe.test/p/10'], ['n19', 'https://twin.openvibe.test/p/19']],
         'twin: the post listed under a new id keeps its stored row; the post no longer listed (shrunken list) leaves');
     assert.deepStrictEqual(await ids('restore'), ['n10', 'n19', 'r15'], 'restore: the restored row stays; the 16th leaves on the shrunken list');
 
     // The same two rows on a clean list do prove it: fewer than the three of the last clean list, under the limit.
-    for (const s of ['partial', 'more', 'cursor', 'total', 'offsite', 'loose']) body[s] = { items: two(s) };
-    await feeds.run();
-    for (const s of ['partial', 'more', 'cursor', 'total', 'offsite', 'loose']) assert.deepStrictEqual(await ids(s), ['n10', 'n19'], `${s}: a clean shrunken list removes the 16th`);
+    const BAD = ['partial', 'more', 'cursor', 'total', 'totallow', 'totalstr', 'feb30', 'offsite', 'loose'];
+    for (const s of BAD) body[s] = { items: two(s) };
+    body.total = { items: two('total'), total: 2 };
+    await twoReads(feeds, feeds);
+    for (const s of BAD) assert.deepStrictEqual(await ids(s), ['n10', 'n19'], `${s}: a clean shrunken list, read twice, removes the 16th`);
 
     console.log('feed-site-feeds-proof: cut or malformed lists keep rows; stored identities stay; clean shrunken lists remove');
     process.exit(0);

@@ -68,9 +68,17 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     toolsTag = '"v3"';
     t += 5 * 60 * 1000;
     await feeds.run();
+    const once = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' AND source_type = 'tool' ORDER BY source_id").all()).map((x) => x.source_id);
+    assert.deepStrictEqual(once, ['tool_new', 'tool_old', 'tool_pdf'], 'one read that misses tool_pdf does not remove it (SRC-01)');
+    assert.strictEqual(await db.prepare("SELECT count(*) AS n FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id WHERE i.source_service = 'tools'").get().then((x) => Number(x.n)), 0, 'a list that proves nothing leaves no receipt');
+    asked.length = 0;
+    t += 5 * 60 * 1000;
+    await feeds.run();
+    assert.ok(asked.some((a) => a.origin === 'https://openvibe.tools' && a.inm === '"v3"'), 'nothing is waiting on a second read, so the validator is kept and the same answer is a 304');
     const left2 = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' AND source_type = 'tool' ORDER BY source_id").all()).map((x) => x.source_id);
     // SRC-01: the list grew (two tools where one was): a cap of the site's could have dropped tool_pdf for tool_old, so
-    // its silence proves nothing. It stays until the site withdraws it (below) or a clean list shrinks.
+    // its silence proves nothing, however many reads repeat it. It stays until the site withdraws it (below) or a
+    // clean list shrinks.
     assert.deepStrictEqual(left2, ['tool_new', 'tool_old', 'tool_pdf'], 'tool_pdf (10:00) is not listed, but a list that grew proves no withdrawal: it stays');
     void r3;
     // Explicit withdrawals from a site: remove both types regardless of the page's time window, ignore bad entries,

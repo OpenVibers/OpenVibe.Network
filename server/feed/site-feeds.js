@@ -22,15 +22,22 @@
  *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
  *                 so the old generic per-type time-window removal is skipped and still-public history cannot be cut.
  *     silence     without `withdrawn`, a row the list stops naming leaves only when the response proves the list was
- *                 not cut for its type (SRC-01: a bounded list must not turn silence into a deletion). A list can be
- *                 cut by the page limit (LIMIT) and by a site's own cap per type (Design: twelve releases, in its
- *                 changelog's order, not by time), and neither cut is visible, so the proof is: a clean response (no
- *                 continuation or partial mark, every item one this reader takes, every `at` an ISO time), under the
- *                 limit, naming fewer of that type than the last clean response did (a cap that held more then is
- *                 not full now, so everything of the type the site still has is listed). Then, per type, only rows
- *                 strictly newer than its oldest listed row leave; rows at that time may sit past a cut and stay.
- *                 A listed item keeps the row it is stored as (a post whose address is already a row updates that
- *                 row, store.upsertItem), and so does a `restored` item. Anything less keeps every row.
+ *                 not cut for its type AND two reads in a row miss it (SRC-01: a bounded list must not turn silence
+ *                 into a deletion, and one bad read must not remove a row). A list can be cut by the page limit
+ *                 (LIMIT) and by a site's own cap per type (Design: twelve releases, in its changelog's order, not by
+ *                 time), and neither cut is visible, so the proof is: a clean response (no continuation or partial
+ *                 mark, a `total` that equals what it served, every item one this reader takes, every `at` a real ISO
+ *                 time: not 2026-02-30, not before 2000, not over a year ahead), under the limit, naming fewer of that
+ *                 type than the most this reader has seen a clean response name (a cap that held more then is not full
+ *                 now, so everything of the type the site still has is listed). A reader that has not seen such a list
+ *                 yet (a restart) proves nothing and removes nothing. Then, per type, only rows strictly newer than
+ *                 its oldest listed row can leave; rows at that time may sit past a cut and stay. The first miss is a
+ *                 receipt in feed_item_misses (store.confirmMissing), written in the read's transaction; while one
+ *                 waits, the ETag is not kept, so the second read is a whole new answer, never a 304 of the first. A
+ *                 row named in `items` or `restored` loses its receipt. A listed item keeps the row it is stored as
+ *                 (a post whose address is already a row updates that row, store.upsertItem), and so does a `restored`
+ *                 item. A read with `withdrawn`, or one that is not clean, removes nothing by silence and clears every
+ *                 receipt. Anything less keeps every row.
  */
 const store = require('./store');
 
@@ -53,10 +60,35 @@ function onSite(url, base) {
         return u.protocol === 'https:' && (u.hostname === host || u.hostname.endsWith(`.${host}`)) ? u.href : null;
     } catch { return null; }
 }
+// A list that says it is incomplete (`partial: true`, `complete: false`, `truncated: true`, or a part of it that is not
+// 'ok') is no evidence that anything it does not name is gone.
+function markedPartial(d) {
+    if (d.partial === true || d.complete === false || d.truncated === true) return true;
+    return !!(d.sources && typeof d.sources === 'object' && Object.values(d.sources).some((v) => v !== 'ok'));
+}
+// An item's time a list can be believed about: an ISO date of a real calendar day, not before 2000 and not more than a
+// year ahead. One that is not (unparsable, 1970, 9999) would leave its own row out of the list's time or stretch that
+// time over all history. Date.parse rolls an impossible day over (2026-02-30 is March 2, 2026-04-31 is May 1) and reads
+// other shapes loosely ('Feb 30 2026'), so the day is checked against its month and only the ISO shape feed-source
+// writes is believed; such an item is still stored, but its read infers no removal (review of #1628).
+const EARLIEST_AT = Date.parse('2000-01-01T00:00:00Z');
+const AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+function realDay(s) {
+    const m = ISO_DAY.exec(s);
+    if (!m) return false;
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate();
+}
+function plausibleAt(v, nowMs) {
+    const s = String(v == null ? '' : v);
+    const t = Date.parse(s);
+    return Number.isFinite(t) && realDay(s) && t >= EARLIEST_AT && t <= nowMs + AHEAD_MS;
+}
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
 function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6 } = {}) {
-    const state = new Map();   // site id → { etag, missingUntil, counts: Map type → items named by the last clean list }
+    const state = new Map();   // site id → { etag, missingUntil, counts: Map type → most items one clean list named }
 
     function feedRow(site, bases, siteName, it) {
         let url = null;
@@ -140,9 +172,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         }
         // Silence can only be read on a clean list (see the header): nothing marked as cut or continued, and every
         // item one this reader takes with an ISO time. A malformed row can carry any time, so it never sets a cutoff.
-        const cut = CONTINUED.some((k) => d[k] !== undefined && d[k] !== null && d[k] !== false) || d.complete === false
-            || (Number.isSafeInteger(d.total) && d.total > d.items.length);
-        const clean = !explicit && !cut && d.items.every((it) => feedRow(site, bases, siteName, it) !== null && ISO_AT.test(String(it.at)));
+        const cut = CONTINUED.some((k) => d[k] !== undefined && d[k] !== null && d[k] !== false) || markedPartial(d)
+            || (d.total !== undefined && d.total !== null && d.total !== d.items.length);
+        const clean = !explicit && !cut && d.items.every((it) => feedRow(site, bases, siteName, it) !== null && ISO_AT.test(String(it.at)) && plausibleAt(it.at, now()));
         state.set(site.id, { etag: null, counts: st.counts });
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
@@ -157,6 +189,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 kept.get(type).add(row.source_id);
                 if (res && res.item && res.item.source_type === type) kept.get(type).add(String(res.item.source_id));
             };
+            let pending = 0;
             // Explicit withdrawals run first, in bounded batches, until every entry is handled. A key named here
             // never gets ingested below: withdrawal wins over items and restored.
             if (explicit) {
@@ -202,15 +235,21 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     }
                 }
             }
-            // What the site no longer lists leaves only on proof (SRC-01, see the header). Per type: the items it
-            // names now (distinct keys) and their oldest time. A type the list names fewer of than the last clean list
-            // did is not at any cap of the site's, and a clean list under the limit was not cut by the page, so every
-            // row of that type the site still has is named: an unnamed row strictly newer than the type's oldest listed
-            // row is gone. A row at that time may sit past a cut (date-only times, bulk imports) and stays; older rows
-            // are history. A type named as often as before (or more) may be at a cap that dropped a still-public row
-            // (Design: a new release pushes out the thirteenth, whatever its date): silence there proves nothing.
+            // What the site no longer lists leaves only on proof and on the second read (SRC-01, see the header). Per
+            // type: the items it names now (distinct keys) and their oldest time. A type the list names fewer of than
+            // the most a clean list ever did is not at any cap of the site's, and a clean list under the limit was not
+            // cut by the page, so every row of that type the site still has is named: an unnamed row strictly newer
+            // than the type's oldest listed row is gone, once a second read says so. A row at that time may sit past a
+            // cut (date-only times, bulk imports) and stays; older rows are history. A type named as often as before
+            // (or more) may be at a cap that dropped a still-public row (Design: a new release pushes out the
+            // thirteenth, whatever its date): silence there proves nothing, and its receipts wait as they are.
             const byType = new Map();
-            if (clean) {
+            if (!clean) {
+                await store.clearMisses(db, site.id);
+            } else {
+                const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
+                const sighted = [...d.items, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
+                await store.clearMisses(db, site.id, sighted.map((it) => `${String(it.type)}:${String(it.id)}`));
                 for (const it of d.items) {
                     const e = byType.get(it.type) || { keys: new Set(), oldest: Infinity };
                     e.keys.add(String(it.id));
@@ -222,15 +261,19 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 if (d.items.length < LIMIT) {
                     for (const [type, e] of byType) {
                         if (!before.has(type) || e.keys.size >= before.get(type)) continue;
-                        removed += await store.removeMissing(db, site.id, type, [...(kept.get(type) || [])], { since: new Date(e.oldest).toISOString() });
+                        const gone = await store.confirmMissing(db, site.id, type, [...(kept.get(type) || [])], { since: new Date(e.oldest).toISOString(), reads: 2 });
+                        removed += gone.removed;
+                        pending += gone.pending;
                     }
                 }
             }
-            const counts = clean ? new Map([...byType].map(([type, e]) => [type, e.keys.size])) : st.counts;
-            return { created, removed, counts };
+            const counts = new Map(st.counts || []);
+            if (clean) for (const [type, e] of byType) counts.set(type, Math.max(counts.get(type) || 0, e.keys.size));
+            return { created, removed, pending, counts };
         });
-        state.set(site.id, { etag: r.headers.get('etag') || null, counts: applied.counts });
-        return { changed: true, created: applied.created, removed: applied.removed };
+        // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.
+        state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null), counts: applied.counts });
+        return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
     }
 
     async function run() {
