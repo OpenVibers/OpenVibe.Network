@@ -143,7 +143,7 @@ module.exports = function createAnalyticsRoutes(analytics, requireAuth, config, 
         }
     });
 
-    // Go-live alerts after a Follow: device subscriptions people actually turned on, not notices sent
+    // Go-live alerts after a Follow: devices people added within a day of a follow (a time proxy), not notices sent
     // (server/push/follow-uptake.js says what each count means).
     router.get('/follow-alerts', async (req, res) => {
         try {
