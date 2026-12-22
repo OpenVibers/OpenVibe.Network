@@ -624,6 +624,30 @@ A target is a Live channel today (`channel`, named by its owner's subject), and 
 - **Go-live source:** go-live notifications read the followers here, and only here (plan T2); there is no
   switch back to Live.
 
+## Levels and account erasure
+
+Network keeps people's experience and level (`server/levels/`). Every Levels writer takes the same owner fence
+(`store.fence`) before it writes. The fence locks the account, and any account it was folded into, `FOR SHARE` in id
+order. Account erasure locks the same rows `FOR UPDATE` in the same order, so a writer either commits first and is
+erased with the person, or it waits and is refused. A fold that moves the owner while a writer waits for its lock
+does not make it lock the new owner on top of the old ones: the fence (`levels.owner_changed`) rolls the writer's
+transaction back and `store.ownerTx` runs it again from the start, up to three times. Erasure does the same when the
+set of folded accounts changes under it (`deletion.accounts_changed`).
+
+- **Award** (`POST /internal/levels/award`, `network.levels.award`): `404 levels.person_not_found` for an erased,
+  banned or guest account. The subject of a folded account earns for the account it was folded into.
+- **Quest credit** (`POST /internal/coins/credit` from `quest` with a `quest:` reason): the contract's
+  `404 { error: user_not_found }` when the earner is erased, banned or a guest, and no coins move. A folded
+  account's earn belongs to the account it was folded into: the coins, the `network.balance.changed` notice and the
+  experience all go to that one locked owner.
+- **Backfill** (`scripts/backfill-levels.js`, a dry run unless `--apply`): it resolves each owner again under the
+  fence. A row whose owner was erased or banned meanwhile is counted as `skipped`, a row whose owner was folded
+  meanwhile goes to the new owner, and the rest of the ledger still runs.
+- **Leaderboard switch** (`PUT /api/v1/me/levels`): only for the signed-in, live account. The session guard
+  refuses a banned account (`403 Account banned`) and a deleted or merged one (`401`), and a banned person is not on
+  the board anyway. A ban that lands after the guard gets `403 levels.account_banned`, and an erasure or fold gets
+  `404 levels.person_not_found`. No preference row comes back.
+
 ## Multi-Account Switching
 
 Google-style account management supporting up to 5 accounts:
@@ -1050,6 +1074,6 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-sdk: v0.227.0
-- openvibe-shared: v4.486.0
+- openvibe-sdk: v0.234.0
+- openvibe-shared: v4.487.0
 <!-- versions:end -->
