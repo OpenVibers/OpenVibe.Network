@@ -10,7 +10,7 @@ const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real table is migrations/0108_term_requests.sql).
 const rows = new Map();
-const days = new Map();   // term_request_days (migrations/0120_term_request_days.sql)
+const days = new Map();   // term_request_days (migrations/0128_term_request_days.sql)
 const db = { prepare(sql) {
     const q = sql.trim();
     return {
@@ -163,7 +163,7 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200, 'a new UTC day is a new 30');
     } finally { server2.close(); }
 
-    // count-retention: the day's counts are in the database (migrations/0120_term_request_days.sql), so a restart, a
+    // count-retention: the day's counts are in the database (migrations/0128_term_request_days.sql), so a restart, a
     // deploy or a second process keeps counting the same day; a new UTC day starts again and drops the old rows.
     if (!globalThis.__ovNetworkTestDb) await import('./helpers/pg-preload.mjs');
     const realDb = require('../server/db/database').getDb();
@@ -195,6 +195,40 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await askAt(second, 'usr_keep', 'OpenVibe Connect')).status, 200, 'a new UTC day is a new 30');
         assert.deepStrictEqual((await realDb.prepare('SELECT DISTINCT day FROM term_request_days').all()).map((x) => x.day), ['2026-12-24'], 'and the old day is gone');
     } finally { second.close(); }
+    // upgrade-from-current-main-schema: the day's counts table reaches a database production already migrated. When this
+    // landed, main's newest migration was 0127_feed_item_misses.sql; the openvibe-sdk/db runner refuses a pending file
+    // numbered below an applied one and the boot stops, so the table is a forward migration after 0127, its number unique.
+    {
+        const fs = require('fs');
+        const os = require('os');
+        const path = require('path');
+        const { createTestDb } = require('openvibe-sdk/testing');
+        const { createDb } = require('openvibe-sdk/db');
+        const MIGRATIONS = path.join(__dirname, '..', 'migrations');
+        const quiet = { log() {}, warn() {}, error() {} };
+        const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f));
+        const own = files.filter((f) => /_term_request_days\.sql$/.test(f));
+        assert.strictEqual(own.length, 1, 'one migration makes the table');
+        const id = own[0].slice(0, 4);
+        assert.ok(id > '0127', `${own[0]} comes after main's 0127`);
+        assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === id), own, 'and no other migration has its number');
+        // Main's schema: every migration up to 0127, without this one.
+        const before = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-terms-upgrade-'));
+        for (const f of files) if (f !== own[0] && f.slice(0, 4) <= '0127') fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+        const t = await createTestDb({ migrations: before, store: process.env.NETWORK_TEST_STORE || 'pglite', service: 'network', log: quiet });
+        const asOwner = async (fn) => {
+            if (!t.directUrl) return fn(t.db);
+            const owner = createDb({ url: t.directUrl, service: 'network-test-owner', max: 1, log: quiet });
+            try { return await fn(owner); } finally { await owner.close(); }
+        };
+        try {
+            assert.strictEqual((await t.db.prepare('SELECT max(id) AS id FROM ov_migrations').get()).id, '0127');
+            const up = await asOwner((d) => d.migrate({ dir: MIGRATIONS, log: quiet }));
+            assert.ok(up.applied.some((m) => m.id === id && m.name === 'term_request_days'), 'the upgrade applies the table');
+            assert.ok(await t.db.prepare("SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'term_request_days'").get());
+            assert.deepStrictEqual((await asOwner((d) => d.migrate({ dir: MIGRATIONS, log: quiet }))).applied, [], 'once');
+        } finally { await t.close(); fs.rmSync(before, { recursive: true, force: true }); }
+    }
     // Mounted on the network.
     assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8'), /app\.use\('\/api\/v1\/terms', require\('\.\/terms'\)\.router\(\{ terms, requireAuth \}\)\)/);
     console.log('terms: sites, tools and curated features are terms; requests are concepts, counted, answered by an OpenVibe page; public read with an ETag; 30 requests a day for each caller, counted after the name is checked, kept in the database across restarts');
