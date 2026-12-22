@@ -543,28 +543,35 @@ router.post('/import', requireAuth, async (req, res) => {
 });
 
 // ── Review queue (admins; mounted at /api/admin/themes behind requireAuth + requireAdmin) ──
+// The list and the decision are the theme source's own: the admin tab and the shared review inbox
+// (/admin/review, server/admin/review-queue.js) both call these, so a decision is written one way.
+async function listForReview(db, status = 'pending') {
+    ensureReview(db);
+    return (await db.prepare(`SELECT t.id, t.name, t.slug, t.description, t.mode, t.variables, t.tags, t.review_status, t.review_note, t.reviewed_at, t.created_at, u.username AS author
+        FROM themes t LEFT JOIN users u ON u.id = t.author_id WHERE t.is_builtin = 0 AND t.review_status = ? ORDER BY t.created_at ASC LIMIT 200`).all(status)).map(parseTheme);
+}
+async function reviewTheme(db, reviewerId, id, decision, rawNote) {
+    ensureReview(db);
+    if (!['approve', 'reject'].includes(decision)) return [400, { error: 'decision is approve or reject' }];
+    const note = String(rawNote || '').slice(0, 300) || null;
+    if (decision === 'reject' && !note) return [400, { error: 'Say why it is rejected (note)', code: 'theme.note_required' }];
+    const t = await db.prepare('SELECT id, is_builtin FROM themes WHERE id = ?').get(id);
+    if (!t || t.is_builtin) return [404, { error: 'No such community theme' }];
+    await db.prepare("UPDATE themes SET review_status = ?, is_public = ?, reviewed_by = ?, reviewed_at = ov_now(), review_note = ?, updated_at = ov_now() WHERE id = ?")
+        .run(decision === 'approve' ? 'approved' : 'rejected', decision === 'approve' ? 1 : 0, reviewerId, note, t.id);
+    return [200, { theme: parseTheme(await db.prepare('SELECT * FROM themes WHERE id = ?').get(t.id)) }];
+}
+
 function reviewRouter() {
     const r = express.Router();
     r.get('/', async (req, res) => {
-        const db = await getDb(req);
-        ensureReview(db);
         const status = ['pending', 'approved', 'rejected'].includes(req.query.status) ? req.query.status : 'pending';
-        const themes = (await db.prepare(`SELECT t.id, t.name, t.slug, t.description, t.mode, t.variables, t.tags, t.review_status, t.review_note, t.reviewed_at, t.created_at, u.username AS author
-            FROM themes t LEFT JOIN users u ON u.id = t.author_id WHERE t.is_builtin = 0 AND t.review_status = ? ORDER BY t.created_at ASC LIMIT 200`).all(status)).map(parseTheme);
+        const themes = await listForReview(await getDb(req), status);
         res.set('Cache-Control', cache.htmlHeaders({ private: true })).json({ status, themes });
     });
     r.post('/:id/review', async (req, res) => {
-        const db = await getDb(req);
-        ensureReview(db);
-        const decision = req.body && req.body.decision;
-        if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: 'decision is approve or reject' });
-        const note = String((req.body && req.body.note) || '').slice(0, 300) || null;
-        if (decision === 'reject' && !note) return res.status(400).json({ error: 'Say why it is rejected (note)', code: 'theme.note_required' });
-        const t = await db.prepare('SELECT id, is_builtin FROM themes WHERE id = ?').get(req.params.id);
-        if (!t || t.is_builtin) return res.status(404).json({ error: 'No such community theme' });
-        await db.prepare("UPDATE themes SET review_status = ?, is_public = ?, reviewed_by = ?, reviewed_at = ov_now(), review_note = ?, updated_at = ov_now() WHERE id = ?")
-            .run(decision === 'approve' ? 'approved' : 'rejected', decision === 'approve' ? 1 : 0, req.user.id || req.user.sub, note, t.id);
-        res.json({ theme: parseTheme(await db.prepare('SELECT * FROM themes WHERE id = ?').get(t.id)) });
+        const [status, body] = await reviewTheme(await getDb(req), req.user.id || req.user.sub, req.params.id, req.body && req.body.decision, req.body && req.body.note);
+        res.status(status).json(body);
     });
     return r;
 }
@@ -572,3 +579,5 @@ function reviewRouter() {
 module.exports = router;
 module.exports.reviewRouter = reviewRouter;
 module.exports.submitTheme = submitTheme;
+module.exports.listForReview = listForReview;
+module.exports.reviewTheme = reviewTheme;

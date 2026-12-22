@@ -15,12 +15,19 @@
  * Each service exposes GET /api/v1/review-queue to a staff/editor user token (its own check), and
  * the existing review routes do the work. The token forwarded is the signed-in person's, renewed by
  * Network's requireAuth, so a role granted a moment ago counts upstream.
+ *
+ * Beyond publications (plan new 328): Network's own community themes join the same inbox as one more
+ * section. Each source keeps its reviewer role: publications need staff.editorial.manage, themes the
+ * admin role that guards /api/admin/themes; a person sees and decides only the sections their role
+ * opens, so this list never lets one product's reviewer approve another's. The theme decision is the
+ * theme source's own (themes/routes.js reviewTheme: its reason rule and reviewed_by record). No alerts.
  */
 const crypto = require('crypto');
 const express = require('express');
 const contracts = require('openvibe-contracts');
 const kit = require('openvibe-shared/kit');
 const shell = require('openvibe-shared/shell');
+const themeSource = require('../themes/routes');
 
 const SITES = [
     { id: 'wiki', name: 'OpenVibe.Wiki', env: 'OV_WIKI_INTERNAL_URL', fallback: 'http://127.0.0.1:4800' },
@@ -29,11 +36,13 @@ const SITES = [
     { id: 'trade', name: 'OpenVibe.Trade', env: 'OV_TRADE_INTERNAL_URL', fallback: 'http://127.0.0.1:4860' },
 ];
 const SITE_BY_ID = new Map(SITES.map((s) => [s.id, s]));
+// Network's own review category: read from its database, decided by its own function, admins only.
+const THEMES = Object.freeze({ id: 'themes', name: 'Community themes', empty: 'No theme waits for review.' });
 const KIND_LABEL = Object.freeze({
     wiki_page: 'Wiki page', blog_draft: 'Blog draft', blog_post: 'Blog post',
-    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page',
+    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page', community_theme: 'Theme',
 });
-const KINDS = new Set(Object.keys(KIND_LABEL));
+const KINDS = new Set(Object.keys(KIND_LABEL).filter((k) => k !== 'community_theme'));   // what a publication may send
 const DECISIONS = new Set(['approved', 'rejected']);
 const FIRST = 6;                  // per site before the rest fold behind "More (N)"
 const MAX_ITEMS = 2000;           // a service that answers too much cannot exhaust the page
@@ -117,9 +126,42 @@ async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), 
     return { items, errors, counts: Object.fromEntries(SITES.map((s) => [s.id, items.filter((i) => i.site === s.id).length])) };
 }
 
+/** Pending community themes as inbox items, oldest first; a database failure is a visible section error. */
+async function collectThemes({ db, now = Date.now() }) {
+    try {
+        const rows = await themeSource.listForReview(await db, 'pending');
+        const items = rows.map((t) => {
+            const at = new Date(/T/.test(String(t.created_at)) ? t.created_at : `${String(t.created_at).replace(' ', 'T')}Z`);
+            if (!Number.isFinite(at.getTime())) return null;
+            return {
+                site: THEMES.id, kind: 'community_theme', id: String(t.id), title: String(t.name).slice(0, 300),
+                revision: null, state: null, ref: null, url: '/admin#themes', editUrl: null,
+                createdAt: at.toISOString(), age: ageText(at.toISOString(), now),
+                reasons: [{ code: 'theme_pending', text: `/${t.slug} · ${t.mode === 'light' ? 'light' : 'dark'} · by ${t.author || 'unknown'}. Nobody else sees it until it is approved.` }],
+                reviewed: null,
+            };
+        }).filter(Boolean);
+        return { items, errors: [] };
+    } catch {
+        return { items: [], errors: [{ site: THEMES.id, name: THEMES.name, status: 0 }] };
+    }
+}
+
 function kindOf(kind) { return KIND_LABEL[kind] || kind; }
 
+function themeForms(item, csrf) {
+    const base = { csrf, site: item.site, kind: item.kind, id: item.id };
+    const approve = kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'approved' }, label: 'Approve theme', icon: 'check', kind: 'primary', small: true });
+    // The theme source refuses a rejection without a reason, so the form asks for one.
+    const hidden = Object.entries({ ...base, decision: 'rejected' }).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('');
+    const reject = `<form class="ovk-inline rq-reject" method="post" action="/admin/review/action">${hidden}`
+        + `<input class="rq-note" name="note" required maxlength="300" placeholder="Why not?" aria-label="Why it is rejected (needed)">`
+        + kit.button({ label: 'Reject', icon: 'ban', kind: 'quiet', small: true }) + '</form>';
+    return `<span class="rq-actions">${approve}${reject}</span><small class="rq-what">${esc('Approving puts it in the public theme list. Rejecting keeps it private to its author, with your reason.')}</small>`;
+}
+
 function actionForms(item, csrf) {
+    if (item.kind === 'community_theme') return themeForms(item, csrf);
     const base = { csrf, site: item.site, kind: item.kind, id: item.id, revision: item.revision == null ? '' : String(item.revision), ref: item.ref || '', state: item.state || '' };
     // What Approve does, beside it (UI note #310, Codex 12-09: a draft offered "Approve (indexable)" with no word on
     // whether it publishes). Approving records a person's review: search engines may index the item; a draft stays a
@@ -157,7 +199,7 @@ function itemRow(item, csrf) {
 }
 
 function siteSection(site, items, csrf) {
-    const list = items.length ? kit.list(items.slice(0, FIRST).map((i) => itemRow(i, csrf))) : kit.empty({ title: 'Nothing is waiting', text: `${site.name} has no page waiting for a person's review.` });
+    const list = items.length ? kit.list(items.slice(0, FIRST).map((i) => itemRow(i, csrf))) : kit.empty({ title: 'Nothing is waiting', text: site.empty || `${site.name} has no page waiting for a person's review.` });
     const rest = items.slice(FIRST);
     const more = rest.length ? kit.fold({
         id: `rq-${site.id}-more`,
@@ -168,15 +210,15 @@ function siteSection(site, items, csrf) {
     return kit.section({ id: `rq-${site.id}`, title: site.name, count: items.length, note: items.length ? 'Oldest first' : '', body: list + more });
 }
 
-function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null }) {
+function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null, sources = SITES }) {
     const total = items.length;
     // Stacked sections, oldest waiting first; a site with nothing waiting sits at the end.
     const failed = new Set(errors.map((e) => e.site));
-    const grouped = SITES.filter((site) => !failed.has(site.id)).map((site) => ({ site, items: items.filter((i) => i.site === site.id) }))
+    const grouped = sources.filter((site) => !failed.has(site.id)).map((site) => ({ site, items: items.filter((i) => i.site === site.id) }))
         .sort((a, b) => (a.items[0] ? Date.parse(a.items[0].createdAt) : Infinity) - (b.items[0] ? Date.parse(b.items[0].createdAt) : Infinity));
     const stats = kit.stats([
         [total, 'waiting for review'],
-        ...SITES.map((s) => [counts[s.id], s.name.replace('OpenVibe.', '')]),
+        ...sources.map((s) => [counts[s.id] || 0, s === THEMES ? 'Themes' : s.name.replace('OpenVibe.', '')]),
     ], { label: 'Review queue numbers' });
     const notices = [
         saved && saved.error ? kit.notice({ kind: 'error', text: saved.error }) : '',
@@ -184,7 +226,7 @@ function renderPage({ items, errors, counts, csrf, config, now = Date.now(), sav
         ...errors.map((e) => kit.notice({ kind: 'warn', text: `${e.name} did not answer${e.status ? ` (${e.status})` : ''}; its section is missing.` })),
     ].join('');
     const empty = !total && !errors.length
-        ? kit.empty({ title: 'Nothing is waiting', text: 'Every publication has a person\'s decision for its AI-written text.', icon: 'check' })
+        ? kit.empty({ title: 'Nothing is waiting', text: sources.includes(THEMES) && sources.length === 1 ? 'Every community theme has a decision.' : 'Every publication has a person\'s decision for its AI-written text.', icon: 'check' })
         : '';
     const body = `<main class="rq">
 ${kit.head({ title: 'Review queue', sub: 'Everything waiting for a person, oldest first.', back: { href: '/admin', label: 'Admin' } })}
@@ -207,6 +249,8 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf))
 .rq-actions form{margin:0}
 .rq-what{display:block;margin-top:6px;max-width:320px;font-size:12px;line-height:1.4;color:var(--ovk-muted,#94a3b8);text-align:right}
 .rq .ovk-row-trail{max-width:100%}
+.rq-reject{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.rq-note{min-height:44px;min-width:0;width:12em;max-width:100%;padding:8px 10px;border-radius:var(--ovk-radius-sm,8px);border:1px solid var(--ovk-line);background:var(--ovk-input);color:var(--ovk-text);font:inherit}
 @media (max-width:599px){
 .rq .ovk-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0;padding:0;overflow:visible;gap:8px}
 .rq .ovk-row--static{flex-direction:column;align-items:stretch;gap:6px}
@@ -218,6 +262,8 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf))
 .rq .ovk-row-sub>span:first-child{white-space:normal;overflow:visible}
 .rq-actions{justify-content:flex-start}
 .rq-what{max-width:none;text-align:left}
+.rq-reject{width:100%}
+.rq-note{flex:1 1 10em}
 }
 </style>`,
         body,
@@ -243,26 +289,41 @@ function csrfOk(token, user, key, now = Date.now()) {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = 5000, env = process.env }) {
+function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = null, fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = 5000, env = process.env }) {
     const router = express.Router();
     const form = express.urlencoded({ extended: false, limit: '8kb' });
     const editorial = (req) => Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, 'staff.editorial.manage'));
+    // The same check as requireAdmin on /api/admin/themes: the theme source's reviewer role, not editorial staff's.
+    const themeReviewer = (req) => Boolean(req.user && req.user.role === 'admin');
+    const anyReviewer = (req) => editorial(req) || themeReviewer(req);
+    // Only the sections the person's own role opens: publications for editorial staff, themes for admins.
+    const gather = async (req) => {
+        const sources = [];
+        let got = { items: [], errors: [], counts: {} };
+        if (editorial(req)) { got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env }); sources.push(...SITES); }
+        if (themeReviewer(req)) {
+            const t = await collectThemes({ db: (req.app.locals && req.app.locals.db) || db, now: now() });
+            got.items.push(...t.items); got.errors.push(...t.errors); got.counts[THEMES.id] = t.items.length; sources.push(THEMES);
+            got.items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
+        }
+        return { ...got, sources };
+    };
     const refuse = (req, res) => {
         res.status(403).type('html').set('Cache-Control', 'no-store').send(shell.page({
             name: 'network', service: 'network', title: 'Staff only', robots: 'noindex, nofollow',
             canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
             head: '<link rel="stylesheet" href="/shared/kit.css">',
-            body: `<main class="rq"><h1>Staff only</h1><p>Only OpenVibe editorial staff review the publications.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
+            body: `<main class="rq"><h1>Staff only</h1><p>Only OpenVibe editorial staff and admins use the review queue.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
             navLinks: [{ label: 'Admin', href: '/admin' }],
         }));
     };
-    const guard = [requireAuth, (req, res, next) => (editorial(req) ? next() : refuse(req, res))];
+    const guard = [requireAuth, (req, res, next) => (anyReviewer(req) ? next() : refuse(req, res))];
 
     router.get('/', guard, async (req, res, next) => {
         try {
             const key = (req.app.locals && req.app.locals.privateKey) || privateKey;
             if (!key) throw new Error('the signing key is not loaded');
-            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env });
+            const got = await gather(req);
             const saved = req.query.saved ? { ok: String(req.query.saved).slice(0, 300) } : null;
             const failed = req.query.error ? { error: String(req.query.error).slice(0, 300) } : null;
             res.set('Cache-Control', 'no-store').type('html').send(renderPage({
@@ -277,9 +338,9 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
     // the oldest 49 days old, and nobody was told). Gathered like the page, with the reviewer's own token; a JSON
     // answer, so someone who is not editorial staff gets a 403 to read, not the staff-only page.
     router.get('/count', requireAuth, async (req, res, next) => {
-        if (!editorial(req)) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage required' });
+        if (!anyReviewer(req)) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage or admin required' });
         try {
-            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env });
+            const got = await gather(req);
             const oldest = got.items.length ? Date.parse(got.items[0].createdAt) : NaN;
             res.set('Cache-Control', 'no-store').json({
                 total: got.items.length,
@@ -300,6 +361,18 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
                 return res.redirect(303, '/admin/review?error=' + encodeURIComponent('That form expired. Reload the queue and try again.'));
             }
             const b = req.body || {};
+            const back = (k, text) => res.redirect(303, `/admin/review?${k}=` + encodeURIComponent(text));
+            if (String(b.site || '') === THEMES.id) {
+                // The theme source's role and its own decision; an editor who is not an admin cannot decide a theme here.
+                if (!themeReviewer(req)) return back('error', 'Only an admin reviews community themes.');
+                const decision = String(b.decision || '');
+                if (String(b.kind || '') !== 'community_theme' || !b.id || !DECISIONS.has(decision)) return back('error', 'That item could not be read. Reload the queue and try again.');
+                const [status, out] = await themeSource.reviewTheme(await ((req.app.locals && req.app.locals.db) || db), req.user.id, String(b.id), decision === 'approved' ? 'approve' : 'reject', b.note);
+                if (status !== 200) return back('error', String((out && out.error) || 'The theme was not saved.').slice(0, 300));
+                return back('saved', `${decision === 'approved' ? 'Approved' : 'Rejected'}: ${String(out.theme && out.theme.name || 'theme').slice(0, 100)}.`);
+            }
+            // Publications are editorial staff's to decide, whatever else the person may review.
+            if (!editorial(req)) return back('error', 'Only editorial staff review the publications.');
             const site = SITE_BY_ID.get(String(b.site || ''));
             const kind = String(b.kind || '');
             const id = String(b.id || '');
@@ -353,4 +426,4 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
     return router;
 }
 
-module.exports = { SITES, KIND_LABEL, collect, itemOf, renderPage, createReviewQueueRouter, csrfToken, csrfOk, ageText };
+module.exports = { SITES, THEMES, KIND_LABEL, collect, collectThemes, itemOf, renderPage, createReviewQueueRouter, csrfToken, csrfOk, ageText };

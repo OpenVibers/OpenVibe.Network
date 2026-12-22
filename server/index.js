@@ -1485,7 +1485,7 @@ app.get(['/login', '/forgot-password', '/reset-password'], async (req, res, next
 
 // The publication reviewer queue: a server-rendered staff page (openvibe-shared/kit) before the
 // admin SPA's catch-all. It asks each publication's own review-queue endpoint with the person's token.
-app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter({ requireAuth, config, privateKey: app.locals.privateKey }));
+app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter({ requireAuth, config, privateKey: app.locals.privateKey, db }));
 
 // Admin panel — serve the SPA for /admin and any client-routed sub-path
 // (e.g. /admin/settings, /admin/analytics/overview). Auth is checked client-side.
