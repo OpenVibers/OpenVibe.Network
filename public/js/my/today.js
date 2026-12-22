@@ -497,12 +497,15 @@ function renderNeedsYou(doc, confirmationDoc) {
         const details = item.details && typeof item.details === 'object' ? item.details : {};
         const host = details.machine_name || details.machine || details.target || item.resources?.find((r) => r && typeof r === 'object' && /machine|computer|host/i.test(String(r.type || '')) && r.name);
         const hostName = typeof host === 'string' ? host : host && (host.name || host.hostname);
-        const commandText = typeof details.command === 'string' ? details.command.slice(0, 500) : '';
+        // A preview: a cut command or reason says it is cut (…), and hidden characters are written out as in Approvals,
+        // where Review shows the whole request.
+        const shown = (t, n) => { const v = typeof approvalsVisible === 'function' ? approvalsVisible(t) : String(t); return v.length > n ? `${v.slice(0, n - 1)}…` : v; };
+        const commandText = typeof details.command === 'string' && details.command ? shown(details.command, 500) : '';
         const commandRequest = Boolean(commandText || details.action === 'command');
         title.textContent = isApproval ? `${commandRequest ? 'Run a command' : 'Approve a request'}${hostName ? ` on ${hostName}` : ''}` : (item.title || 'Something needs you');
         body.append(title);
         if (isApproval && commandText) body.append(Object.assign(document.createElement('code'), { className: 'ny-command', textContent: commandText }));
-        if (isApproval && typeof details.reason === 'string') { const why = document.createElement('p'); why.className = 'ny-meta'; why.textContent = details.reason.slice(0, 300); body.append(why); }
+        if (isApproval && typeof details.reason === 'string') { const why = document.createElement('p'); why.className = 'ny-meta'; why.textContent = shown(details.reason, 300); body.append(why); }
         if (!isApproval && item.summary) {
             const summary = document.createElement('p');
             summary.textContent = item.summary;
