@@ -256,8 +256,13 @@ async function networkPart(db, userId) {
     await byUser('profile_changes.json', 'user_profile_changes');
     await byUser('sign_in_log.json', 'ip_log');
     await byUser('emails_sent.json', 'email_delivery_log');
-    const experience = await rowsOf(db, 'experience_events', 'user_id = ?', [u.id]);
-    add('experience.json', { totals: await rowsOf(db, 'person_levels', 'user_id = ?', [u.id]), events: experience.rows }, experience.truncated);
+    // Levels (W3-RIGHTS-03): the person's own experience and totals, and those still held under every account folded
+    // into it, directly or through another folded account. These are the same rows erasure deletes. A fold moves no
+    // Levels row, so each row appears once, under the account that earned it (its user_id): nothing is counted twice.
+    const levelIds = await foldedAccountIds(db, u.id);
+    const inL = `(${levelIds.map(() => '?').join(',')})`;
+    const experience = await rowsOf(db, 'experience_events', `user_id IN ${inL}`, levelIds);
+    add('experience.json', { totals: await rowsOf(db, 'person_levels', `user_id IN ${inL}`, levelIds), events: experience.rows }, experience.truncated);
     const coins = await rowsOf(db, 'coin_transactions', 'user_id = ?', [u.id]);
     add('opencoins.json', { balance: (await db.prepare('SELECT balance FROM wallets WHERE user_id = ?').get(u.id) || { balance: 0 }).balance, ledger: coins.rows }, coins.truncated);
     add('modules.json', await tableExists(db, 'user_modules') ? (await db.prepare('SELECT namespace, version, revision, data, updated_at FROM user_modules WHERE subject_id = ? ORDER BY namespace').all(u.subject_id))
