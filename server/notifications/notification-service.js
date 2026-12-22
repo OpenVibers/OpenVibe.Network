@@ -145,9 +145,9 @@ class NotificationService {
         this._getPrefs = db.prepare('SELECT * FROM notification_preferences WHERE user_id = ?');
         this._getPrefByCategory = db.prepare('SELECT * FROM notification_preferences WHERE user_id = ? AND category = ?');
         this._upsertPref = db.prepare(`
-            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_id, category) DO UPDATE SET enabled = ?, sound = ?, toasts = ?, email = ?, digest = ?
+            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, category) DO UPDATE SET enabled = ?, sound = ?, toasts = ?, email = ?, digest = ?, push = ?
         `);
         this._deletePrefs = db.prepare('DELETE FROM notification_preferences WHERE user_id = ? AND category = ?');
 
@@ -265,13 +265,10 @@ class NotificationService {
             else wake();
         }
 
-        // Fire browser push notification (async, non-blocking); `silent` keeps it to the bell. Quiet hours
-        // hold it back like email, except for critical priority, which always breaks through.
+        // Fire browser push notification (async, non-blocking); `silent` keeps it to the bell. The category's
+        // push channel and quiet hours decide (pushHeld).
         if (!data.silent) {
-            let held = false;
-            if (priority !== PRIORITY.CRITICAL) {
-                try { held = await this.inQuietHours(data.user_id); } catch { /* no quiet window */ }
-            }
+            const held = await this.pushHeld(data.user_id, pref, priority);
             if (!held) try {
                 const pushService = require('../push/push-service');
                 pushService.sendPush(data.user_id, {
@@ -421,11 +418,10 @@ class NotificationService {
         });
         if (inserted) {
             eventRelay.outboxFor(db)?.kick();
-            // Browser push only on first creation, under the same quiet-hours rule as create():
+            // Browser push only on first creation, under the same channel and quiet-hours rule as create():
             // updates move the badge, they never re-push (M28).
             if (!resolved && !data.silent) {
-                let held = false;
-                if (priority !== PRIORITY.CRITICAL) { try { held = await this.inQuietHours(userId); } catch { /* no quiet window */ } }
+                const held = await this.pushHeld(userId, pref, priority);
                 if (!held) try {
                     require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type });
                 } catch (_) { /* push module not available */ }
@@ -628,6 +624,17 @@ class NotificationService {
         return (await this._getPrefs.all(userId)).map((pref) => ({ ...pref, digest: pref.digest || 'off' }));
     }
 
+    /**
+     * Whether a browser push for this category is held back. The person's own "push off" for the category
+     * always holds it (the bell still has the notice, as an explicit "email off" does for mail); otherwise
+     * quiet hours hold it, except a critical notice, which breaks through. `pref` is the category's row or null.
+     */
+    async pushHeld(userId, pref, priority) {
+        if (pref && pref.push != null && Number(pref.push) === 0) return true;
+        if (priority === PRIORITY.CRITICAL) return false;
+        try { return await this.inQuietHours(userId); } catch { return false; /* no quiet window */ }
+    }
+
     async setPreference(userId, category, updates = {}) {
         const current = await this._getPrefByCategory.get(userId, category) || {
             enabled: 1,
@@ -635,6 +642,7 @@ class NotificationService {
             toasts: 1,
             email: null,   // NULL = no explicit choice → shouldEmail() applies the defaults
             digest: null,  // NULL = off
+            push: null,    // NULL = no explicit choice → push on
         };
         let digest = current.digest || null;
         if (updates.digest !== undefined) {
@@ -648,6 +656,7 @@ class NotificationService {
             toasts: updates.toasts !== undefined ? (updates.toasts ? 1 : 0) : current.toasts,
             email: updates.email !== undefined ? (updates.email === null ? null : (updates.email ? 1 : 0)) : current.email,
             digest,
+            push: updates.push !== undefined ? (updates.push === null ? null : (updates.push ? 1 : 0)) : (current.push ?? null),
         };
         await this._upsertPref.run(
             userId,
@@ -657,11 +666,13 @@ class NotificationService {
             next.toasts,
             next.email,
             next.digest,
+            next.push,
             next.enabled,
             next.sound,
             next.toasts,
             next.email,
             next.digest,
+            next.push,
         );
     }
 

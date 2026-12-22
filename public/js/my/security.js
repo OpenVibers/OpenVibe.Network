@@ -71,7 +71,9 @@ async function loadNotifPrefs() {
         // Clear existing rows
         grid.querySelectorAll('.pref-row').forEach(r => r.remove());
         for (const cat of CATEGORIES) {
-            const p = prefsMap[cat] || { enabled: 1, sound: 1, toasts: 1, email: null };
+            const p = prefsMap[cat] || { enabled: 1, sound: 1, toasts: 1, email: null, push: null };
+            // push NULL = no explicit choice: on.
+            const pushOn = p.push === null || p.push === undefined || !!Number(p.push);
             // email NULL = no explicit choice: go-live (stream) alerts email by default.
             const emailOn = (p.email === null || p.email === undefined) ? cat === 'stream' : !!p.email;
             p.email = emailOn ? 1 : 0;
@@ -82,6 +84,7 @@ async function loadNotifPrefs() {
                 <div class="cat pref-row" title="${cat}">${label}</div>
                 <button class="toggle pref-row ${p.enabled ? 'on' : 'off'}" data-cat="${cat}" data-field="enabled" onclick="togglePref(this)"></button>
                 <button class="toggle pref-row ${p.sound ? 'on' : 'off'}" data-cat="${cat}" data-field="sound" onclick="togglePref(this)"></button>
+                <button class="toggle pref-row col-push ${pushOn ? 'on' : 'off'}" data-cat="${cat}" data-field="push" aria-label="${label}: push" onclick="togglePref(this)"></button>
                 <button class="toggle pref-row col-toast ${p.toasts ? 'on' : 'off'}" data-cat="${cat}" data-field="toasts" onclick="togglePref(this)"></button>
                 <button class="toggle pref-row col-email ${p.email ? 'on' : 'off'}" data-cat="${cat}" data-field="email" onclick="togglePref(this)"></button>
                 <select class="digest pref-row col-digest" data-cat="${cat}" data-was="${digest}" aria-label="${label}: how emails come" onchange="setDigest(this)">${opt('off', 'Each one')}${opt('hourly', 'Hourly')}${opt('daily', 'Daily')}${opt('weekly', 'Weekly')}</select>

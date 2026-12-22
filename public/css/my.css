@@ -154,7 +154,7 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 .account-item .actions{margin-left:auto;display:flex;gap:6px}
 
 /* Notification pref grid */
-.notif-grid{display:grid;grid-template-columns:1fr auto auto auto auto auto;gap:8px;align-items:center;font-size:12px}
+.notif-grid{display:grid;grid-template-columns:1fr auto auto auto auto auto auto;gap:8px;align-items:center;font-size:12px}
 .notif-grid select.digest{min-height:30px;padding:2px 6px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text);font:inherit;font-size:12px}
 .quiet-form{display:grid;gap:14px}
 .quiet-times{display:flex;flex-wrap:wrap;gap:10px 16px}
@@ -169,6 +169,8 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 .notif-grid .toggle.on{background:var(--accent)}
 .notif-grid .toggle.on::after{transform:translateX(16px)}
 .notif-grid .toggle.off{background:var(--border)}
+/* A touch target of 44 px around each 36x20 switch: the row gap leaves room so neighbours never overlap. */
+@media (pointer:coarse){.notif-grid{row-gap:24px}.notif-grid .toggle::before{content:'';position:absolute;inset:-12px -4px}}
 
 /* Linked services */
 .linked-item{display:flex;align-items:center;gap:12px;padding:12px;border-radius:8px;background:var(--bg-input);margin-bottom:8px;text-decoration:none;color:inherit;transition:transform var(--ov-dur-2, .15s),background var(--ov-dur-2, .15s)}
@@ -256,7 +258,7 @@ a.linked-item:hover{background:var(--bg-hover,var(--bg-card));transform:translat
     .page-header{gap:12px;margin-bottom:24px}
     .page-header .avatar{width:56px;height:56px}
     .page-header .info h1{font-size:20px}
-    .notif-grid{grid-template-columns:1fr auto auto}
+    .notif-grid{grid-template-columns:1fr auto auto auto}
     .notif-grid .col-email,.notif-grid .col-toast,.notif-grid .col-digest{display:none}
 }
 
