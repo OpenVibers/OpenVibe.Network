@@ -203,7 +203,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const storedIds = new Map();   // list type → the stored ids of its items (the time-window rule keeps them)
         state.set(site.id, { etag: null });
         const keep = async (row, listType) => {
-            const res = await store.upsertItem(db, row);
+            const res = site.id === 'media-hub' && listType === 'video'
+                ? await store.applyVideoSiteItem(db, row, { touch: true })
+                : await store.upsertItem(db, row);
             if (res && res.item) {
                 stored.add(`${res.item.source_type}:${res.item.source_id}`);
                 if (!storedIds.has(listType)) storedIds.set(listType, []);
@@ -213,6 +215,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         };
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
+        const videoFeed = site.id === 'media-hub';
         const applied = await db.tx(async () => {
             let removed = 0;
             let created = 0;
@@ -224,7 +227,11 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         if (!w || typeof w !== 'object' || !ID.test(String(w.id || '')) || !TYPE.test(String(w.type || ''))) continue;
                         const type = String(w.type);
                         const id = String(w.id);
-                        removed += await store.removeItem(db, site.id, type, id);
+                        // A withdrawn media-hub video records the decision in feed_video_state under the per-video
+                        // lock so a delayed mediahub.video.published event cannot recreate the card.
+                        removed += videoFeed && type === 'video'
+                            ? await store.withdrawVideoItem(db, id)
+                            : await store.removeItem(db, site.id, type, id);
                     }
                 }
             }
@@ -264,7 +271,10 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
                     byType.set(it.type, e);
                 }
-                for (const [type, e] of byType) removed += await store.removeMissing(db, site.id, type, [...e.ids, ...(storedIds.get(type) || [])], { since: new Date(e.oldest - 1).toISOString() });
+                for (const [type, e] of byType) {
+                    if (videoFeed && type === 'video') continue; // Video retirement uses its explicit receipt path.
+                    removed += await store.removeMissing(db, site.id, type, [...e.ids, ...(storedIds.get(type) || [])], { since: new Date(e.oldest - 1).toISOString() });
+                }
             }
             // A validated whole list: every row this reader alone stored for the site that is not what an item became
             // leaves (the oldest, the last, an empty list). Network's own cards and other collectors' rows stay; so do
@@ -272,7 +282,10 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // flag, or a `withdrawn` entry, still removes.
             if (complete) {
                 const own = await db.prepare('SELECT id, source_type, source_id FROM feed_items WHERE source_service = ? AND via = ?').all(site.id, VIA);
-                for (const x of own) if (!stored.has(`${x.source_type}:${x.source_id}`)) removed += await store.removeOwned(db, x.id, VIA);
+                for (const x of own) {
+                    if (videoFeed && x.source_type === 'video') continue;
+                    if (!stored.has(`${x.source_type}:${x.source_id}`)) removed += await store.removeOwned(db, x.id, VIA);
+                }
             }
             return { created, removed };
         });
@@ -321,6 +334,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 .all(site.id, VIA, before, budget + named.size);
             for (const row of rows) {
                 if (out.asked >= budget) break;
+                if (site.id === 'media-hub' && row.source_type === 'video') continue;
                 const key = `${row.source_type}:${row.source_id}`;
                 if (named.has(key)) continue;
                 await db.prepare('UPDATE feed_items SET checked_at = ? WHERE id = ?').run(new Date(now()).toISOString(), row.id);
