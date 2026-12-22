@@ -25,10 +25,15 @@ const iso = (v) => {
     return Number.isFinite(t) ? new Date(t).toISOString() : null;
 };
 const ms = (v) => { const t = Date.parse(String(v == null ? '' : v)); return Number.isFinite(t) ? t : NaN; };
-/** The price of an offer, as the feed states it: a number and an ISO code, or nothing. */
-const priceAmount = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
+/**
+ * The price of an offer, as the feed states it: a number and an ISO code, or nothing. Nothing stated (null, undefined,
+ * '', a blank) is nothing, never 0 (Number(null) is 0: an edit that left the price out used to store $0, 12-21); a
+ * stated 0 is a genuine free offer and is kept as 0.
+ */
+const stated = (v) => v != null && !(typeof v === 'string' && !v.trim()) && typeof v !== 'boolean' && Number.isFinite(Number(v)) && Number(v) >= 0;
+const priceAmount = (v) => (stated(v) ? Number(v) : null);
 const priceCurrency = (v) => (/^[A-Za-z]{3}$/.test(String(v || '')) ? String(v).toUpperCase() : null);
-const wasPrice = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
+const wasPrice = (v) => (stated(v) ? Number(v) : null);
 
 const countsJson = (v) => {
     if (!v || typeof v !== 'object') return '{}';
@@ -40,7 +45,13 @@ const countsJson = (v) => {
     return JSON.stringify(out);
 };
 
-/** → { item, created } */
+/**
+ * → { item, created }
+ * `via` (optional): the producer writing the row ('site': server/feed/site-feeds.js). A row is that producer's own only
+ * while that producer alone wrote it: a new row takes it, a write by the same producer keeps it, and a write by anyone
+ * else (another collector, a URL twin of another producer's row) clears it, so a producer's removals never reach a row
+ * it shares. A row with no `via` belongs to nobody alone and is never removed by removeOwned.
+ */
 // A title that is only a file name or a bare code ("1000012166", "IMG_2041.jpg", "22845-00") says nothing on a card
 // (plan §I.2, the owner 11-13). The card leads with the start of its text instead, or a plain line for its kind.
 const FILE_TITLE = /^(?:(?:img|vid|pxl|dsc|dscn|screenshot|photo|video|image|mvimg|signal|wp)[-_ ]?)?[0-9][0-9_ .-]{4,}(?:\.[a-z0-9]{2,4})?$|\.(?:jpe?g|png|gif|webp|mp4|mov|heic|webm|avif)$/i;
@@ -54,6 +65,10 @@ function readableTitle(it) {
     return KIND_TITLE[it.kind] || 'A new post';
 }
 
+const VIA = /^[a-z][a-z0-9_-]{0,23}$/;
+/** A row stays its producer's own only while that producer writes it (see upsertItem). */
+const VIA_KEPT = 'via = CASE WHEN via IS NOT DISTINCT FROM ? THEN via ELSE NULL END';
+
 /** Types whose address is the thing itself: one row each (12-11). */
 const ONE_ROW_PER_URL = new Set(['post', 'story', 'page']);
 /** A title that only says something was published, never what. */
@@ -63,6 +78,7 @@ async function upsertItem(db, it) {
     it = { ...it, title: readableTitle(it) };
     const at = iso(it.occurred_at) || new Date().toISOString();
     const key = [it.source_service, it.source_type, String(it.source_id)];
+    const via = VIA.test(String(it.via || '')) ? String(it.via) : null;
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
         const had = await find.get(...key);
@@ -92,9 +108,9 @@ async function upsertItem(db, it) {
             if (twin) {
                 const title = GENERIC_TITLE.test(values[1]) && !GENERIC_TITLE.test(String(twin.title || '')) ? twin.title : values[1];
                 const text = values[2] || twin.text || null;
-                await db.prepare(`UPDATE feed_items SET title = ?, text = ?, picture_url = COALESCE(?, picture_url), updated_at = now()
+                await db.prepare(`UPDATE feed_items SET title = ?, text = ?, picture_url = COALESCE(?, picture_url), ${VIA_KEPT}, updated_at = now()
                     WHERE source_service = ? AND source_type = ? AND source_id = ?`)
-                    .run(title, text, values[10], twin.source_service, twin.source_type, twin.source_id);
+                    .run(title, text, values[10], via, twin.source_service, twin.source_type, twin.source_id);
                 return { item: await find.get(twin.source_service, twin.source_type, twin.source_id), created: false };
             }
         }
@@ -105,16 +121,16 @@ async function upsertItem(db, it) {
                     picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = COALESCE(?, starts_at),
                     price_amount = COALESCE(?, price_amount), price_currency = COALESCE(?, price_currency),
                     was_price = COALESCE(?, was_price), store_name = COALESCE(?, store_name),
-                    occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, updated_at = now()
+                    occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, ${VIA_KEPT}, updated_at = now()
                 WHERE source_service = ? AND source_type = ? AND source_id = ?`)
-                .run(...values.slice(0, 19), ...values.slice(20), moving ? true : false, at, ...key);
+                .run(...values.slice(0, 19), ...values.slice(20), moving ? true : false, at, via, ...key);
             return { item: await find.get(...key), created: false };
         }
         await db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name,
                 actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
-                price_amount, price_currency, was_price, store_name)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .run(...key, ...values);
+                price_amount, price_currency, was_price, store_name, via)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .run(...key, ...values, via);
         return { item: await find.get(...key), created: true };
     });
 }
@@ -151,6 +167,19 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
 
 async function removeItem(db, service, type, id) {
     const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, String(id));
+    return Number(r.changes || 0);
+}
+
+/**
+ * Remove one row only while it is still the given producer's own (feed_items.via) and, when `unchanged` is given, still
+ * the row that was looked at: the same address and the same updated_at (text, so no precision is lost). A row another
+ * producer wrote meanwhile, or that its own producer rewrote (listed again, edited), stays. → 0 or 1
+ */
+async function removeOwned(db, id, via, { unchanged = null } = {}) {
+    if (!VIA.test(String(via || ''))) return 0;
+    const r = unchanged
+        ? await db.prepare('DELETE FROM feed_items WHERE id = ? AND via = ? AND url = ? AND updated_at::text = ?').run(id, String(via), String(unchanged.url), String(unchanged.stamp))
+        : await db.prepare('DELETE FROM feed_items WHERE id = ? AND via = ?').run(id, String(via));
     return Number(r.changes || 0);
 }
 
@@ -309,4 +338,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, upsertLiveItem, removeItem, removeMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, upsertLiveItem, removeItem, removeOwned, removeMissing, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, burstStart, iso, ms };
