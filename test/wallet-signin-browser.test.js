@@ -34,20 +34,41 @@ async function runBounded(items, limit, fn) {
     try {
         // Each case is an independent read-only login page: run them on separate contexts, at
         // most three pages in flight (same gotos, waits and assertions as the sequential loop).
+        // The server's own HTML picks its sentence from the same target login.js returns to (loginReturnTarget):
+        // a ?next=-only pay link is named, a target login.js would send to / (a backslash) is not.
+        for (const [query, named] of [
+            ['?next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', true],
+            ['?return=&next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', true],
+            ['?return=%2Fmy&next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false],
+            ['?return=%2Fpay%2Fvch_1%5Cx', false],
+        ]) {
+            const html = await (await fetch(`${srv.base}/login${query}`)).text();
+            assert.strictEqual(html.includes(PAY), named, `server /login${query} names the payment: ${named}`);
+        }
+        // Each case is an independent read-only login page: run them on separate contexts, at
+        // most three pages in flight (same gotos, waits and assertions as the sequential loop).
+        // back: where every non-app sign-in finishes (getReturnUrl) and what a sign-in app carries back; guest: whether
+        // Continue as a guest is offered (an account-only page would send a guest straight back to sign in).
+        const PAY_LINK = '/pay/vch_01JABCDEFGHJKMNPQRSTVWXYZ0';
         await runBounded([
-            ['/login', '?return=%2Fwallet', false, WALLET],
-            ['/login', '?next=%2Fwallet', false, WALLET],
-            ['/login', '?next=%2Fwallet%2Fwithdraw', false, WALLET],
-            ['/login', '?return=%2Fmy', true, ''],
-            ['/login', '?return=%2Fwallet-export', true, ''],
-            ['/login', '?next=%2Fwallet-export', true, ''],
+            ['/login', '?return=%2Fwallet', false, WALLET, '/wallet', false],
+            ['/login', '?next=%2Fwallet', false, WALLET, '/wallet', false],
+            ['/login', '?next=%2Fwallet%2Fwithdraw', false, WALLET, '/wallet/withdraw', true],
+            ['/login', '?return=%2Fmy', true, '', '/my', true],
+            ['/login', '?return=%2Fwallet-export', true, '', '/wallet-export', true],
+            ['/login', '?next=%2Fwallet-export', true, '', '/wallet-export', true],
             ['/reset-password', '?return=%2Fwallet', true, ''],
-            ['/login', '?return=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false, PAY],
-            ['/login', '?next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false, PAY],
-            ['/login', '?return=%2Fpayments', true, ''],
-            ['/login', '?return=%2Fpay%2Fvch_1%2Fextra', true, ''],
+            ['/login', '?return=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false, PAY, PAY_LINK, false],
+            ['/login', '?next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false, PAY, PAY_LINK, false],
+            ['/login', '?return=&next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false, PAY, PAY_LINK, false],
+            ['/login', '?return=%2Fmy&next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', true, '', '/my', true],
+            ['/login', '?return=%2Fpay%2Fvch_1%5Cx', true, '', '/', true],
+            ['/login', '?next=%2Fsaved', true, '', '/saved', false],
+            ['/login', '?return=%2Fpayments', true, '', '/payments', true],
+            ['/login', '?return=%2Fpay%2Fvch_1%2Fextra', true, '', '/pay/vch_1/extra', true],
+            ['/login', '', true, '', '/', true],
             ['/reset-password', '?return=%2Fpay%2Fvch_1', true, ''],
-        ], 3, async ([pathname, query, hidden, text]) => {
+        ], 3, async ([pathname, query, hidden, text, back, guest]) => {
             const ctx = await h.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
             try {
                 await ctx.goto(`${srv.base}${pathname}${query}`, { maxMs: 30000 });
@@ -64,10 +85,21 @@ async function runBounded(items, limit, fn) {
                 const el = document.getElementById('login-purpose');
                 el.hidden = true; el.textContent = '';
                 window.showLoginPurpose();
-                return JSON.stringify({ hidden: el.hidden, text: el.textContent.trim() });
+                const anon = document.getElementById('anon-btn');
+                const shown = (n) => !!n && getComputedStyle(n).display !== 'none' && n.getClientRects().length > 0;
+                const app = new URL(window.providerStartUrl('google'));
+                return JSON.stringify({ hidden: el.hidden, text: el.textContent.trim(), back: window.getReturnUrl(),
+                    appBack: app.searchParams.get('return'), guest: shown(anon),
+                    divider: shown(anon && anon.previousElementSibling) });
             })()`));
                 assert.strictEqual(got.hidden, hidden, `${pathname}${query} hidden`);
                 assert.strictEqual(got.text, text, `${pathname}${query} wording`);
+                if (back === undefined) return;
+                assert.strictEqual(got.back, back, `${pathname}${query} sign-in finishes at ${back}`);
+                assert.strictEqual(got.appBack, back === '/' && !query ? null : new URLSearchParams(query).get('return') || new URLSearchParams(query).get('next'),
+                    `${pathname}${query} a sign-in app carries the same target`);
+                assert.strictEqual(got.guest, guest, `${pathname}${query} Continue as a guest offered: ${guest}`);
+                assert.strictEqual(got.divider, guest, `${pathname}${query} the guest divider follows the button`);
             } finally { await ctx.close().catch(() => {}); }
         });
     } finally {

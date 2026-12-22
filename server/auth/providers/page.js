@@ -105,14 +105,28 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
 }
 
 /**
+ * Where /login sends a sign-in that is not an app's, read from the request URL exactly as public/js/login.js
+ * requestedReturn() reads location.search: the first ?return=, or the first ?next= when ?return= is missing or empty.
+ * The purpose line is chosen from this one value, so it never names a page the sign-in does not return to.
+ */
+function loginReturnTarget(url) {
+    const s = String(url || '');
+    const at = s.indexOf('?');
+    const query = new URLSearchParams(at < 0 ? '' : s.slice(at + 1).split('#')[0]);
+    return query.get('return') || query.get('next') || '';
+}
+
+/**
  * Why /login asks, for a local return the sign-in page can name: the Wallet, or a Vibes Pay link (/pay/:id) a guest
- * opened from another site. The same two sentences are in public/js/login.js. Anything else keeps the generic page.
+ * opened from another site. The same two sentences are in public/js/login.js. Anything else keeps the generic page,
+ * and so does a target login.js would not return to as it is (a backslash or a control character sends it to /).
  */
 function loginPurpose(returnTo) {
     const to = String(returnTo || '');
+    if (/[\\\u0000-\u001f\u007f]/.test(to)) return '';
     if (/^\/wallet(?:[/?#]|$)/.test(to)) return 'Sign in to open your Wallet and see your balance.';
     if (/^\/pay\/[^/?#]+\/?(?:[?#]|$)/.test(to)) return 'Sign in to see this payment. Nothing is paid until you confirm it.';
     return '';
 }
 
-module.exports = { signInPage, loginPurpose, render, section, inner, button, listNames, MARK };
+module.exports = { signInPage, loginReturnTarget, loginPurpose, render, section, inner, button, listNames, MARK };

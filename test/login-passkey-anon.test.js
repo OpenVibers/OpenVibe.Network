@@ -1,6 +1,7 @@
 'use strict';
 // The login page's passkey button wears the page's own secondary-button look, and Continue Anonymously
-// hides when the return address is a page that only makes sense signed in (the machines hub).
+// hides when the return address is a page that only makes sense signed in (the machines hub, the Wallet, a Vibes Pay
+// link, Saved: public/js/wallet/common.js sends a guest on those straight back to sign in).
 //   ov test test/login-passkey-anon.test.js   (or: node test/login-passkey-anon.test.js)
 const assert = require('assert');
 const fs = require('fs');
@@ -32,19 +33,24 @@ assert.match(passkeyBlock, /button\.id = 'passkey-btn'/, 'the passkey button has
 assert.ok(HTML.includes('id="anon-btn"'), 'Continue Anonymously has an id');
 
 // The signed-in-only rule, run for real.
-const sandbox = { URL };
+const sandbox = { URL, location: { origin: 'https://openvibe.network' } };
 vm.createContext(sandbox);
 const src = block('// Pages that only make sense signed in', 'isSignedInOnlyReturn');
 const isSignedInOnlyReturn = vm.runInContext(`${src}\nisSignedInOnlyReturn;`, sandbox);
-for (const yes of ['https://openvibe.link/machines', 'https://openvibe.link/machines#pair', 'https://openvibe.link/machines?pair=1', '/machines', '/machines?pair=1', '/machines#pair']) {
+for (const yes of ['https://openvibe.link/machines', 'https://openvibe.link/machines#pair', 'https://openvibe.link/machines?pair=1', '/machines', '/machines?pair=1', '/machines#pair',
+    '/pay/vch_01JABCDEFGHJKMNPQRSTVWXYZ0', '/pay/vch_1/', '/pay/vch_1?from=shop', '/wallet', '/wallet/', '/wallet?tab=history', '/saved', '/saved#top',
+    'https://openvibe.network/pay/vch_1', 'https://openvibe.network/wallet']) {
     assert.strictEqual(isSignedInOnlyReturn(yes), true, `signed-in-only: ${yes}`);
 }
-for (const no of ['', '/', '/login', 'https://openvibe.link/', 'https://openvibe.link/pair', 'https://openvibe.my/', 'https://evil.example/machines', '//evil.example/machines', 'javascript:alert(1)']) {
+for (const no of ['', '/', '/login', 'https://openvibe.link/', 'https://openvibe.link/pair', 'https://openvibe.my/', 'https://evil.example/machines', '//evil.example/machines', 'javascript:alert(1)',
+    '/pay', '/pay/', '/payments', '/pay/vch_1/extra', '/wallet-export', '/wallet/withdraw', '/savedsearch', '/my', '//evil.example/pay/vch_1',
+    'https://evil.example/pay/vch_1', 'https://openvibe.live/wallet']) {
     assert.strictEqual(isSignedInOnlyReturn(no), false, `not signed-in-only: ${no}`);
 }
 
 // init hides the button and its divider on a machines return.
-assert.match(LOGIN, /isSignedInOnlyReturn\(params\.get\('return'\)\)/, 'init consults the rule');
+// It reads the one validated target (?return=, else ?next=), the place the sign-in really goes back to.
+assert.match(LOGIN, /isSignedInOnlyReturn\(safeReturnUrl\(requestedReturn\(\)\)\)/, 'init consults the rule on the validated target');
 assert.match(LOGIN, /getElementById\('anon-btn'\)/, 'init hides Continue Anonymously');
 
 console.log('login-passkey-anon.test.js: all assertions passed');
