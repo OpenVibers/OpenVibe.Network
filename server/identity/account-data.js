@@ -266,6 +266,19 @@ async function networkPart(db, userId) {
     const followers = await tableExists(db, 'user_follows') ? (await db.prepare("SELECT COUNT(*) AS n FROM user_follows WHERE target_id = ? AND active = 1").get(u.subject_id)).n : 0;
     add('follows.json', { following: follows.rows, followers_count: followers }, follows.truncated);
     add('blocks.json', (await rowsOf(db, 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
+    // Topic alerts (R1220-0931-3): the topics they follow, the items they were alerted about once, and the feed items a
+    // service named them as the author of — for the person and every account folded into it.
+    {
+        const ids = await foldedAccountIds(db, u.id);
+        const inU = `(${ids.map(() => '?').join(',')})`;
+        const followsT = await rowsOf(db, 'topic_follows', `user_id IN ${inU}`, ids);
+        const sent = await rowsOf(db, 'topic_alert_sent', `user_id IN ${inU}`, ids);
+        const authored = subjects.length
+            ? await rowsOf(db, 'feed_item_authors', `actor_subject IN (${subjects.map(() => '?').join(',')})`, subjects)
+            : { rows: [], truncated: false };
+        add('topic-alerts.json', { follows: followsT.rows, alerted: sent.rows, authored: authored.rows },
+            followsT.truncated || sent.truncated || authored.truncated);
+    }
     // Saved, across the network (plan 10.1): what they saved on every site.
     const saved = await rowsOf(db, 'saved_items', 'user_id = ?', [u.id]);
     add('saved.json', saved.rows, saved.truncated);
@@ -499,6 +512,12 @@ async function erase(db, candidate, { now = Date.now() } = {}) {
         // People's own controls (2026-11-11): the layouts they made, and their share links, go with them.
         await del('ui_layouts', `subject_id IN ${inS}`, subjects, 'ui_layouts');
         await del('user_follows', `follower_subject IN ${inS} OR target_id IN ${inS}`, [...subjects, ...subjects], 'follows');
+        // Topic alerts (R1220-0931-3): the users rows stay as tombstones, so their ON DELETE CASCADE never runs here; the
+        // follows and the once-per-item claims go explicitly, for the person and every folded account, and so does any
+        // authorship a service recorded for them.
+        await del('topic_follows', `user_id IN ${inU}`, userIds, 'topic_follows');
+        await del('topic_alert_sent', `user_id IN ${inU}`, userIds, 'topic_alerts');
+        await del('feed_item_authors', `actor_subject IN ${inS}`, subjects, 'feed_item_authors');
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');

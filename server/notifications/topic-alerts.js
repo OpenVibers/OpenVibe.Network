@@ -8,25 +8,41 @@
  *
  * Privacy rules enforced here: only `public` items alert (anything else — private, members,
  * moderated-hidden — is silent by construction for the caller, who passes the item's visibility),
- * the author never alerts themselves, and a person following several of an item's topics gets
- * one alert, not one per topic. Publishers call alertTopicItem at publish time (the feed's
- * events pull and site-feeds read, on a newly created public item); the follow endpoints live
- * in ./routes.js.
+ * the author never alerts themselves, a person following several of an item's topics gets one
+ * alert, and an erased account follows nothing (account-data.js sweeps its follows and claims;
+ * followersOf also skips a tombstoned row).
  *
- * One notice per recipient per canonical item (review round on #1555): item.key is the item's
- * canonical identity (feed service:type:id) and a topic_alert_sent claim (migrations/0116) is
- * written before the notice is created, so replays, a second topic matching later, concurrent
- * publishers and partial failures cannot duplicate — a claim whose creation threw is released
- * for retry, one suppressed by preference or block stays processed. The author's verified
- * subject (item.authorSubject, from the signed event envelope, never payload flavour) is passed
- * to create() only so its block check can apply; it is never stored on or exposed by the notice.
+ * Collectors (the feed's events pull and site-feeds read) call alertTopicItem every time they
+ * record a public item, not only when the row is new (second review round on #1555):
+ *   - One canonical identity per item (identityOf): its normalised address, so the same post
+ *     arriving from two collectors (a publish event and the site's own list) is one item; an
+ *     address many items share (a channel page for every stream, a chat room for every hour)
+ *     falls back to the source key the caller marks with urlShared.
+ *   - topic_alert_done (migrations/0120) records which topics of that identity were fully
+ *     processed. A replay or re-read processes only topics not yet done, so tags that arrive
+ *     with a second collector still alert; a pass where a creation threw records nothing, so the
+ *     next sighting retries it (topic_alert_sent claims keep everyone else at one notice).
+ *   - An item older than FRESH_MS never alerts (a first read of a site's history or a restored
+ *     row is not news).
+ *   - Verified authors: item.authorSubjects are the signed envelope's user actor, the subject a
+ *     site's own list states, and the author recorded from blog.post.created (feed_item_authors)
+ *     for posts their service publishes later (a scheduled Blog post's actor is service:blog).
+ *     They drive the self-skip and recipients' block checks and are never stored on or exposed by
+ *     the notice. An item whose author must be known (item.authorRequired: Blog) and is not stays
+ *     held — nothing is sent or recorded, so a later sighting that names the author can alert.
  *
- * Schema is migrations/0115+0116 (plan T2); nothing is created at runtime — request-time DDL
+ * Schema is migrations/0118-0120 (plan T2); nothing is created at runtime — request-time DDL
  * fails for the non-owner app role once migrations have run as owner.
  */
+const crypto = require('crypto');
+
 const TOPIC_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const KEY_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const MAX_TOPICS = 16;
+/** An item older than this is history, not news: it never alerts. */
+const FRESH_MS = 48 * 60 * 60 * 1000;
+/** Services whose items are a person's own writing: no verified author, no alert (held). */
+const AUTHOR_REQUIRED = new Set(['blog']);
 
 /** The canonical topic slug, or null when the value can never be a topic. */
 function normalizeTopic(topic) {
@@ -35,7 +51,45 @@ function normalizeTopic(topic) {
     return TOPIC_RE.test(t) ? t : null;
 }
 
-function ensureSchema(db) { /* the schema is migrations/0115+0116 (plan T2); nothing is created at runtime */ }
+/**
+ * A source's topics in every shape a publisher states them: `topics` and `tags` (strings, or
+ * { slug }), and News's single `topic` slug (news.story.published@1). Raw; normalised later.
+ */
+function topicsOf(src) {
+    if (!src || typeof src !== 'object') return [];
+    const out = [];
+    const take = (v) => {
+        if (typeof v === 'string') out.push(v);
+        else if (v && typeof v === 'object' && typeof v.slug === 'string') out.push(v.slug);
+    };
+    for (const k of ['topics', 'tags']) if (Array.isArray(src[k])) src[k].forEach(take);
+    take(src.topic);
+    return [...new Set(out)].slice(0, MAX_TOPICS);
+}
+
+/** An address in one form: host lower-case, no fragment, no trailing slash, scheme-free (http = https). */
+function canonicalUrl(v) {
+    try {
+        const u = new URL(String(v || ''));
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+        const p = u.pathname.replace(/\/+$/, '') || '/';
+        return `//${u.host.toLowerCase()}${p}${u.search}`;
+    } catch { return null; }
+}
+
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 48);
+
+/** The item's canonical identity for alerting: its address, else (shared address or none) its source key. */
+function identityOf(item) {
+    const url = item && !item.urlShared ? canonicalUrl(item.url) : null;
+    if (url) return `u:${sha(url)}`;
+    const s = item && item.source;
+    if (s && s.service && s.type && s.id != null) return `s:${sha(`${s.service}\n${s.type}\n${s.id}`)}`;
+    if (item && typeof item.key === 'string' && item.key) return `s:${sha(item.key)}`;
+    return null;
+}
+
+function ensureSchema(db) { /* the schema is migrations/0118-0120 (plan T2); nothing is created at runtime */ }
 
 /** Claim (recipient, item) for one alert; false when it was already claimed (replay/concurrency). */
 async function claimAlert(db, userId, key) {
@@ -68,58 +122,95 @@ async function listTopics(db, userId) {
     return rows.map((r) => r.topic);
 }
 
+/** A topic's followers; an erased (tombstoned) account is never one, whatever rows remain. */
 async function followersOf(db, topic) {
     const t = normalizeTopic(topic);
     if (!t) return [];
-    const rows = await db.prepare('SELECT user_id FROM topic_follows WHERE topic = ? ORDER BY user_id').all(t);
+    const rows = await db.prepare(`SELECT f.user_id FROM topic_follows f JOIN users u ON u.id = f.user_id
+        WHERE f.topic = ? AND u.deleted_at IS NULL ORDER BY f.user_id`).all(t);
     return rows.map((r) => r.user_id);
 }
 
+/** Record who wrote a source item, from a signed envelope's user actor; the first record (the creator) stays. */
+async function recordAuthor(db, source, subject) {
+    if (!source || !source.service || !source.type || source.id == null || !SUBJECT_RE.test(String(subject || ''))) return false;
+    await db.prepare(`INSERT INTO feed_item_authors (source_service, source_type, source_id, actor_subject) VALUES (?, ?, ?, ?)
+        ON CONFLICT (source_service, source_type, source_id) DO NOTHING`).run(String(source.service), String(source.type), String(source.id), String(subject));
+    return true;
+}
+
+async function recordedAuthor(db, source) {
+    if (!source || !source.service || !source.type || source.id == null) return null;
+    const row = await db.prepare('SELECT actor_subject FROM feed_item_authors WHERE source_service = ? AND source_type = ? AND source_id = ?')
+        .get(String(source.service), String(source.type), String(source.id));
+    return row ? row.actor_subject : null;
+}
+
 /**
- * Alert a published item's topic followers. item: { key, topics?, title?, url?, service?,
- * visibility?, authorId?, authorSubject? } — key is the item's canonical identity (required:
- * without it, exactly-once per item cannot be promised, so nothing is sent). Returns
- * { alerted, topics, failed?, reason? } — alerted counts stored notifications (a recipient
- * whose social preference is off, or who blocked the verified author, stores none and is not
- * counted); failed counts recipients whose creation threw (their claim was released to retry).
+ * Alert a recorded public item's topic followers. item: { source: { service, type, id }, url,
+ * urlShared?, topics?, title?, service?, visibility?, at?, authorId?, authorSubjects?,
+ * authorRequired? } (`key` instead of `source` is accepted for identity). Returns { alerted,
+ * topics, failed?, reason? } — alerted counts stored notifications (a recipient whose social
+ * preference is off, or who blocked a verified author, stores none and is not counted); failed
+ * counts recipients whose creation threw (their claim was released and the item's topics stay
+ * pending for the next sighting).
  */
-async function alertTopicItem({ db, notifications, item }) {
+async function alertTopicItem({ db, notifications, item, now = Date.now() }) {
     if (!item || item.visibility !== 'public') return { alerted: 0, topics: [], reason: 'not-public' };
-    const topics = [...new Set((Array.isArray(item.topics) ? item.topics : []).map(normalizeTopic).filter(Boolean))];
+    const topics = [...new Set((Array.isArray(item.topics) ? item.topics : []).map(normalizeTopic).filter(Boolean))].slice(0, MAX_TOPICS);
     if (!topics.length) return { alerted: 0, topics, reason: 'no-topics' };
-    const key = typeof item.key === 'string' ? item.key : '';
-    if (!KEY_RE.test(key)) return { alerted: 0, topics, reason: 'no-item-key' };
-    // The author never alerts themselves — by user id when the caller knows it, else by the
-    // verified subject (resolved here; the subject itself never reaches the notice).
-    let authorUserId = item.authorId != null && Number.isInteger(Number(item.authorId)) ? Number(item.authorId) : null;
-    const authorSubject = typeof item.authorSubject === 'string' && SUBJECT_RE.test(item.authorSubject) ? item.authorSubject : null;
-    if (authorUserId == null && authorSubject) {
-        const row = await db.prepare('SELECT id FROM users WHERE subject_id = ?').get(authorSubject);
-        if (row) authorUserId = Number(row.id);
+    const key = identityOf(item);
+    if (!key) return { alerted: 0, topics, reason: 'no-item-key' };
+    const at = item.at != null ? Date.parse(String(item.at)) : NaN;
+    if (Number.isFinite(at) && now - at > FRESH_MS) return { alerted: 0, topics, reason: 'stale' };
+
+    // Verified authors: the caller's, plus the one recorded for this source item (scheduled publishes).
+    const authorSubjects = new Set((Array.isArray(item.authorSubjects) ? item.authorSubjects : [item.authorSubject])
+        .filter((s) => typeof s === 'string' && SUBJECT_RE.test(s)));
+    const recorded = await recordedAuthor(db, item.source);
+    if (recorded) authorSubjects.add(recorded);
+    const required = item.authorRequired === true || AUTHOR_REQUIRED.has(String(item.source && item.source.service || item.service || ''));
+    const authorIds = new Set();
+    if (item.authorId != null && Number.isInteger(Number(item.authorId))) authorIds.add(Number(item.authorId));
+    if (required && !authorSubjects.size && !authorIds.size) return { alerted: 0, topics, reason: 'author-unverified' };
+    for (const s of authorSubjects) {
+        const row = await db.prepare('SELECT id FROM users WHERE subject_id = ?').get(s);
+        if (row) authorIds.add(Number(row.id));
     }
+    const subjects = [...authorSubjects];
+
+    const done = new Set((await db.prepare('SELECT topic FROM topic_alert_done WHERE item_key = ?').all(key)).map((r) => r.topic));
+    const pending = topics.filter((t) => !done.has(t));
+    if (!pending.length) return { alerted: 0, topics, reason: 'done' };
+
     const byUser = new Map(); // userId -> first matched topic (item order)
-    for (const topic of topics) {
+    for (const topic of pending) {
         for (const userId of await followersOf(db, topic)) {
-            if (authorUserId != null && Number(userId) === authorUserId) continue;
+            if (authorIds.has(Number(userId))) continue;
             if (!byUser.has(userId)) byUser.set(userId, topic);
         }
     }
     let alerted = 0;
     let failed = 0;
     for (const [userId, topic] of byUser) {
-        if (!await claimAlert(db, userId, key)) continue; // already alerted: replay, later topic, concurrent publisher
+        if (!await claimAlert(db, userId, key)) continue; // already alerted: replay, another topic, another collector
         let created;
         try {
-            created = await notifications.create({
+            // A second verified author (creator and publisher differ): the recipient's block of either suppresses.
+            let blocked = false;
+            for (const s of subjects.slice(1)) {
+                if (typeof notifications.fromBlockedActor === 'function' && await notifications.fromBlockedActor({ user_id: userId, actor_subject: s })) { blocked = true; break; }
+            }
+            created = blocked ? null : await notifications.create({
                 user_id: userId,
                 type: 'TOPIC_NEW',
                 category: 'social',
                 title: `New on ${topic}`,
                 message: item.title ? String(item.title).slice(0, 200) : `Something new on ${topic}`,
                 url: item.url || null,
-                service: item.service || null,
+                service: item.service || (item.source && item.source.service) || null,
                 // Block checks only (create() never stores or returns actor_subject).
-                ...(authorSubject ? { actor_subject: authorSubject } : {}),
+                ...(subjects.length ? { actor_subject: subjects[0] } : {}),
             });
         } catch {
             failed++;
@@ -130,7 +221,15 @@ async function alertTopicItem({ db, notifications, item }) {
         // created == null (preference off / author blocked): deliberately suppressed — the
         // claim stays, so a replay cannot re-decide it into a notice later.
     }
+    if (!failed) {
+        for (const t of pending) {
+            await db.prepare('INSERT INTO topic_alert_done (item_key, topic) VALUES (?, ?) ON CONFLICT (item_key, topic) DO NOTHING').run(key, t);
+        }
+    }
     return { alerted, topics, ...(failed ? { failed } : {}) };
 }
 
-module.exports = { ensureSchema, normalizeTopic, followTopic, unfollowTopic, listTopics, followersOf, alertTopicItem, claimAlert };
+module.exports = {
+    ensureSchema, normalizeTopic, topicsOf, canonicalUrl, identityOf, followTopic, unfollowTopic, listTopics, followersOf,
+    recordAuthor, recordedAuthor, alertTopicItem, claimAlert, FRESH_MS,
+};

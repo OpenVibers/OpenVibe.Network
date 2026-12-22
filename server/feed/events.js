@@ -53,11 +53,6 @@ const mediaOf = (payload) => {
         ...(Number(m.duration_seconds || p.duration_seconds) > 0 ? { length: Number(m.duration_seconds || p.duration_seconds) } : {}) };
 };
 const originOf = (event, subject) => (event.actor && event.actor.type === 'ai' ? 'ai' : (subject ? 'user' : 'system'));
-/** A payload's topic slugs (feed alerts, R1220-0931-3): `topics` or `tags`, strings only. */
-const topicsOf = (payload) => {
-    const raw = payload && (payload.topics || payload.tags);
-    return Array.isArray(raw) ? raw.filter((t) => typeof t === 'string').slice(0, 16) : [];
-};
 const countsOf = (payload, extra = {}) => {
     const c = payload && (payload.counts || payload.stats) || {};
     const out = { ...extra };
@@ -67,6 +62,9 @@ const countsOf = (payload, extra = {}) => {
     }
     return out;
 };
+
+/** Items whose url is a place many items share, not the item itself (topic alerts' identity, topic-alerts.js). */
+const SHARED_URL = new Set(['live:stream', 'chat:hour', 'games:level']);
 
 const SITE = { live: 'Live', 'media-hub': 'Video', media: 'Media', games: 'Games', blog: 'Blog', wiki: 'Wiki', news: 'News', chat: 'Chat', deals: 'Deals', space: 'Space', rundown: 'Live', today: 'Today' };
 
@@ -83,6 +81,14 @@ function eventToItems(event) {
         return /^[A-Za-z0-9_-]{1,80}$/.test(id)
             ? { items: [], remove: [{ service: 'live', type: event.subject.type === 'vod' ? 'recording' : 'clip', id }] }
             : { items: [], remove: [] };
+    }
+    // A Blog post's author (review round on #1555): blog.post.created is internal and makes no card, but its signed
+    // envelope names the person who wrote the draft. A scheduled post is later published by service:blog, so this is the
+    // only verified author its topic alerts can use for the self-skip and recipients' blocks (feed_item_authors).
+    if (event && typeof event === 'object' && event.event_type === 'blog.post.created' && event.source === 'blog'
+        && event.subject && event.subject.type === 'post' && /^[A-Za-z0-9_.:-]{1,120}$/.test(String(event.subject.id || ''))) {
+        const author = event.actor && event.actor.type === 'user' ? userOf(event.actor) : null;
+        return author ? { items: [], remove: [], authors: [{ service: 'blog', type: 'post', id: String(event.subject.id), subject: author }] } : { items: [], remove: [] };
     }
     if (!event || typeof event !== 'object' || event.visibility !== 'public') return { items: [], remove: [] };
     const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
@@ -101,8 +107,11 @@ function eventToItems(event) {
         media_ratio: over.media && over.media.ratio, media_length: over.media && over.media.length,
         counts: over.counts || {}, live_now: over.live_now === true, label: over.label || null,
         starts_at: over.starts_at || null, occurred_at: over.at || at, touch: over.touch === true,
-        // For topic alerts at publish time (apply): not a feed_items column, never stored.
-        topics: over.topics || topicsOf(p),
+        // The address many items share (a channel page per stream, a room per hour, the games home per level): topic
+        // alerts key these by source, never by address.
+        url_shared: SHARED_URL.has(`${over.service || source}:${over.type}`),
+        // For topic alerts (apply): not a feed_items column, never stored. topics, tags or News's one topic slug.
+        topics: over.topics || topicAlerts.topicsOf(p),
     });
 
     if (type === 'live.stream.started') {
@@ -208,11 +217,12 @@ function eventToItems(event) {
     return { items: [], remove: [] };
 }
 
-/** Apply mapped rows; a chat hour grows instead of duplicating. A newly created public item
- * with topics alerts its topic followers (once per recipient per canonical item — the claim
- * ledger in topic-alerts.js makes replays and touches silent). */
-async function apply(db, mapped, { notifications = null, log = console } = {}) {
+/** Apply mapped rows; a chat hour grows instead of duplicating. Every recorded public item with topics asks its topic
+ * followers to be alerted — new or not (a replay retries a failed pass; tags may arrive later); topic-alerts.js keeps it
+ * to one notice per recipient per canonical item and skips topics already done. */
+async function apply(db, mapped, { notifications = null, log = console, now = Date.now() } = {}) {
     let n = 0;
+    for (const a of mapped.authors || []) await topicAlerts.recordAuthor(db, a, a.subject);
     for (const it of mapped.items) {
         if (it.source_service === 'chat' && it.source_type === 'hour') {
             const had = await db.prepare('SELECT counts, text FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').get('chat', 'hour', it.source_id);
@@ -225,21 +235,30 @@ async function apply(db, mapped, { notifications = null, log = console } = {}) {
         }
         const res = await store.upsertItem(db, it);
         n++;
-        if (res && res.created && it.visibility === 'public' && notifications) {
-            try {
-                const out = await topicAlerts.alertTopicItem({ db, notifications, item: {
-                    key: `${it.source_service}:${it.source_type}:${it.source_id}`,
-                    topics: it.topics, title: it.title, url: it.url, service: it.source_service,
-                    visibility: it.visibility,
-                    // The envelope's verified subject (mapper-validated), for block checks only.
-                    authorSubject: it.actor_subject || null,
-                } });
-                if (out.failed && log.warn) log.warn(`[Feed events] topic alerts failed for ${it.source_service}:${it.source_type}:${it.source_id}: ${out.failed} recipient(s)`);
-            } catch (err) { if (log.warn) log.warn('[Feed events] topic alerts', err.message); }
-        }
+        if (notifications && it.visibility === 'public') await alertRecorded(db, notifications, it, res && res.item, { log, now });
     }
     for (const r of mapped.remove) await store.removeItem(db, r.service, r.type, r.id);
     return n;
+}
+
+/**
+ * Topic alerts for one recorded item (events pull and site-feeds share this). The stored row is the item's identity:
+ * a post folded into its twin by address (store ONE_ROW_PER_URL) alerts as that row, and its stored author counts too.
+ * The author is only a verified subject: the envelope's user actor or a site's own list, never payload flavour.
+ */
+async function alertRecorded(db, notifications, it, row, { log = console, now = Date.now() } = {}) {
+    const src = row && row.source_service ? row : it;
+    const subjects = [it.actor_subject, row && row.actor_subject].filter(Boolean);
+    try {
+        const out = await topicAlerts.alertTopicItem({ db, notifications, now, item: {
+            source: { service: it.source_service, type: it.source_type, id: String(it.source_id) },
+            url: (row && row.url) || it.url, urlShared: it.url_shared === true,
+            topics: it.topics, title: it.title, service: src.source_service, visibility: it.visibility,
+            at: (row && row.occurred_at) || it.occurred_at, authorSubjects: [...new Set(subjects)],
+        } });
+        if (out.failed && log && log.warn) log.warn(`[Feed] topic alerts failed for ${it.source_service}:${it.source_type}:${it.source_id}: ${out.failed} recipient(s), retried at the next sighting`);
+        return out;
+    } catch (err) { if (log && log.warn) log.warn('[Feed] topic alerts', err.message); return null; }
 }
 
 function tokenSource({ privateKey, issuer }) {
@@ -293,7 +312,7 @@ function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globa
             for (const row of events) {
                 seen++;
                 const mapped = eventToItems(row && row.event);
-                created += await apply(db, mapped, { notifications, log });
+                created += await apply(db, mapped, { notifications, log, now: now() });
             }
             if (typeof out.next_cursor === 'string') { cursor = out.next_cursor; await save(cursor); }
             if (!events.length || !out.next_cursor) break;
@@ -318,4 +337,4 @@ function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globa
     return { pullOnce, start, stop, eventToItems, apply };
 }
 
-module.exports = { eventToItems, apply, createEventsPull, SITE };
+module.exports = { eventToItems, apply, alertRecorded, createEventsPull, SITE };

@@ -24,6 +24,7 @@
  */
 const store = require('./store');
 const topicAlerts = require('../notifications/topic-alerts');
+const { alertRecorded } = require('./events');
 
 const PATH = '/api/v1/feed/public';
 const MISSING_WAIT_MS = 60 * 60 * 1000;
@@ -72,7 +73,8 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             picture_url: https(it.picture), counts: it.counts && typeof it.counts === 'object' ? it.counts : {},
             starts_at: Number.isFinite(startsMs) ? new Date(startsMs).toISOString() : null,
             occurred_at: new Date(at).toISOString(),
-            topics: it.topics,
+            // For topic alerts (R1220-0931-3): topics, tags or a single topic slug; not a feed_items column, never stored.
+            topics: topicAlerts.topicsOf(it),
         };
     }
 
@@ -128,9 +130,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         state.set(site.id, { etag: null });
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
-        const fresh = [];   // newly created public rows: their topic followers are alerted after the commit
+        const recorded = [];   // [row, stored] for topic alerts, sent only once the transaction has committed
         const applied = await db.tx(async () => {
-            fresh.length = 0;
+            recorded.length = 0;
             let removed = 0;
             let created = 0;
             // Explicit withdrawals run first, in bounded batches, until every entry is handled. A key named here
@@ -152,7 +154,8 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 // Work's feed is the authoritative publication clock: a legacy card first written by the retired
                 // reader may have first_seen_at where the listing's posted_at belongs, so overlapping rows move to it.
                 const res = await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
-                if (res && res.created) { created++; fresh.push(row); }
+                if (res && res.created) created++;
+                recorded.push([row, res && res.item]);
             }
             // Republished rows outside the page window arrive as full items in `restored`; keep their original
             // timestamp (touch ensures an existing row is moved to the source's original publication time too).
@@ -164,6 +167,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                         const res = await store.upsertItem(db, { ...row, touch: true });
                         if (res && res.created) created++;
+                        recorded.push([row, res && res.item]);
                     }
                 }
             }
@@ -184,17 +188,11 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             return { created, removed };
         });
         state.set(site.id, { etag: r.headers.get('etag') || null });
-        // A site's newly listed public item alerts its topic followers (R1220-0931-3); the claim ledger keeps replays of
-        // the same list silent.
+        // Topic alerts for every public item the list holds, new or already recorded by another collector (review round
+        // on #1555): one canonical identity per address, topics already done skipped, a failed pass retried at the next
+        // read. The author is the subject the site's own list states.
         if (notifications) {
-            for (const row of fresh) {
-                try {
-                    await topicAlerts.alertTopicItem({ db, notifications, item: {
-                        key: `${site.id}:${row.source_type}:${row.source_id}`, topics: row.topics, title: row.title, url: row.url,
-                        service: site.id, visibility: 'public', authorSubject: row.actor_subject,
-                    } });
-                } catch (err) { if (log && log.warn) log.warn('[site-feeds] topic alerts', err.message); }
-            }
+            for (const [row, stored] of recorded) await alertRecorded(db, notifications, row, stored, { log, now: now() });
         }
         return { changed: true, created: applied.created, removed: applied.removed };
     }
