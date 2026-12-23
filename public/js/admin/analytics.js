@@ -188,10 +188,12 @@ async function loadFollowAlerts() {
     ];
     const bs = fa.by_source || null;
     const srcRows = [['The Follow offer', 'follow_offer'], ['The bell', 'bell'], ['A settings page', 'settings'], ['Not said', 'unknown'], ['All', 'total']];
-    const offer = !bs ? '' : !bs.counted_since
-        ? '<p class="muted" style="margin:4px 0 10px">Turned on from the Follow offer: not counted yet. No page has said where a device was turned on from.</p>'
-        : `<p style="margin:4px 0 6px"><strong>Turned on from the Follow offer: ${fmtNum(bs.this_week.follow_offer)} devices</strong> in the last 7 days · ${fmtNum(bs.last_week.follow_offer)} the 7 before. <span class="muted">Counted since ${esc(bs.counted_since)}; days before that are missing.</span></p>
-        <table class="data-table" style="width:100%;font-size:13px;margin-bottom:12px"><tr><th style="text-align:left">Devices turned on from</th><th style="text-align:right">Last 7 days</th><th style="text-align:right">Previous 7 days</th></tr>${srcRows.map(([label, k]) => `<tr><td>${esc(label)}</td><td style="text-align:right">${fmtNum(bs.this_week[k])}</td><td style="text-align:right">${fmtNum(bs.last_week[k])}</td></tr>`).join('')}</table>`;
+    // The offer's count starts the first day a page said 'follow_offer' (offer_counted_since): before it, its devices are among 'Not said', not zero.
+    const offer = !bs ? '' : (!bs.offer_counted_since
+        ? `<p class="muted" style="margin:4px 0 10px">Turned on from the Follow offer: not counted yet. No page has said a device was turned on from the Follow offer${bs.counted_since ? ', so its devices are among "Not said"' : ''}.</p>`
+        : `<p style="margin:4px 0 6px"><strong>Turned on from the Follow offer: ${fmtNum(bs.this_week.follow_offer)} devices</strong> in the last 7 days · ${fmtNum(bs.last_week.follow_offer)} the 7 before. <span class="muted">Counted since ${esc(bs.offer_counted_since)}; days before that are missing.</span></p>`)
+        + (!bs.counted_since ? '' : `<p class="muted" style="margin:0 0 6px">Sources counted since ${esc(bs.counted_since)}.</p>
+        <table class="data-table" style="width:100%;font-size:13px;margin-bottom:12px"><tr><th style="text-align:left">Devices turned on from</th><th style="text-align:right">Last 7 days</th><th style="text-align:right">Previous 7 days</th></tr>${srcRows.map(([label, k]) => `<tr><td>${esc(label)}</td><td style="text-align:right">${fmtNum(bs.this_week[k])}</td><td style="text-align:right">${fmtNum(bs.last_week[k])}</td></tr>`).join('')}</table>`);
     el.innerHTML = `<div class="card" style="margin-bottom:16px">
         <h3><i class="fa-solid fa-bell"></i> Alerts after a follow <small class="muted">${esc(fa.this_week.from)} to today · previous seven days</small></h3>
         <p class="admin-intro">After a follow, the channel offers go-live alerts on that device. The first count is devices turned on from that offer, as the page says, not notices sent. Below it, a time proxy: devices people added within ${h} hours of a follow, from any switch. People whose ${h} hours are still running are pending and left out of the share. Counts only, never a person.</p>
