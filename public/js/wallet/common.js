@@ -48,6 +48,21 @@
         return localStorage.getItem('ov_token') || storedAccountToken() || cookieToken();
     }
 
+    /**
+     * The account signed in now: its token's subject (a refreshed token keeps it), or the token itself if it is not a
+     * JWT; null for a guest. What the wallet shows of a membership is kept with it, so another account never sees it.
+     */
+    function account() {
+        const t = token();
+        if (!t) return null;
+        try {
+            const part = String(t.split('.')[1] || '').replace(/-/g, '+').replace(/_/g, '/');
+            const sub = JSON.parse(root.atob(part + '='.repeat((4 - part.length % 4) % 4))).sub;
+            if (sub != null && sub !== '') return String(sub);
+        } catch { /* not a JWT */ }
+        return t;
+    }
+
     // A guest goes to sign in with ?next= and this page's own path: a local return, which the sign-in page brings
     // back here and never treats as another site.
     function signInReturn() {
@@ -153,5 +168,5 @@
         dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
     }
 
-    root.OVWallet = { API, api, person, token, navbar, el, icon, when, httpsUrl, closeOnBackdrop, signInReturn };
+    root.OVWallet = { API, api, person, token, account, navbar, el, icon, when, httpsUrl, closeOnBackdrop, signInReturn };
 }(window));
