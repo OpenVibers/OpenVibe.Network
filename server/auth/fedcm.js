@@ -24,6 +24,7 @@ const express = require('express');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { isTrustedOrigin } = require('./sso-owned');
+const brand = require('../brand-family');
 
 const ASSERTION_TTL_S = 300;
 const LOCAL_RE = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/;
@@ -38,7 +39,7 @@ function rpOrigin(raw, env = process.env) {
 function isWebIdentity(req) { return String(req.headers['sec-fetch-dest'] || '') === 'webidentity'; }
 
 function accountOf(user, base) {
-    const avatar = user.avatar_url ? (user.avatar_url.startsWith('http') ? user.avatar_url : `${base}${user.avatar_url}`) : `${base}/assets/logo-192.png`;
+    const avatar = user.avatar_url ? (user.avatar_url.startsWith('http') ? user.avatar_url : `${base}${user.avatar_url}`) : brand.appIcon(base, 192);
     return {
         id: String(user.id),
         name: user.display_name || user.username,
@@ -103,7 +104,8 @@ function createFedcmRoutes(getCtx) {
             disconnect_endpoint: `${b}/fedcm/disconnect`,
             login_url: `${b}/login`,
             supports_use_other_account: true,
-            branding: { background_color: '#3b82f6', color: '#ffffff', name: 'OpenVibe', icons: [{ url: `${b}/assets/logo-192.png`, size: 192 }, { url: `${b}/assets/logo-512.png`, size: 512 }] },
+            // The brand family's app icon at its revision (plan 149), not a local copy at a fixed address.
+            branding: { background_color: '#3b82f6', color: '#ffffff', name: 'OpenVibe', icons: [{ url: brand.appIcon(b, 192), size: 192 }, { url: brand.appIcon(b, 512), size: 512 }] },
         });
     });
 
