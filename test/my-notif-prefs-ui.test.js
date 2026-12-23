@@ -259,6 +259,40 @@ function buttonFromHtml(tag) {
         assert.strictEqual(t.toasts.length, 0);
     }
 
+    // ── 3b. The Email switch shows what the server mails (review of cb39550b) ──────────────────────
+    // runDigests() mails a digest unless Email is explicitly off: with no choice of its own (NULL), picking a digest
+    // is the opt-in. The page used to show that Email switch off, the same as an explicit off that stops the digest,
+    // so "Email off" looked set while the daily email kept coming.
+    {
+        const t = makeContext();
+        t.ctx.prefsAnswer = { preferences: [
+            { category: 'chat', enabled: 1, sound: 1, toasts: 1, email: null, push: null, digest: 'daily' },
+            { category: 'social', enabled: 1, sound: 1, toasts: 1, email: '0', push: null, digest: 'daily' },
+            { category: 'game', enabled: 1, sound: 1, toasts: 1, email: null, push: null, digest: 'off' },
+        ] };
+        await t.ctx.loadNotifPrefs();
+        assert.deepStrictEqual(t.live('chat', 'email').shows(), { on: true, off: false, checked: 'true' }, 'a digest with no Email choice is mailed: the switch shows on');
+        assert.deepStrictEqual(t.live('social', 'email').shows(), { on: false, off: true, checked: 'false' }, 'Email turned off stops the digest: off');
+        assert.deepStrictEqual(t.live('game', 'email').shows(), { on: false, off: true, checked: 'false' }, 'no digest, no choice: one by one is not mailed');
+        assert.deepStrictEqual(t.live('stream', 'email').shows(), { on: true, off: false, checked: 'true' }, 'go-live mail is on by default');
+
+        // Tapping the shown-on switch saves Email off, which is what stops that digest on the server.
+        t.ctx.togglePref(t.live('chat', 'email'));
+        await flush();
+        assert.deepStrictEqual(t.calls[0].body, { category: 'chat', email: false });
+        t.calls[0].resolve({ ok: true });
+        await flush();
+
+        // Picking a digest changes what Game's Email switch means; the grid is read again and shows it.
+        t.ctx.prefsAnswer.preferences[2].digest = 'weekly';
+        const pick = t.ctx.setDigest({ dataset: { cat: 'game', was: 'off' }, value: 'weekly' });
+        await flush();
+        assert.deepStrictEqual(t.calls[1].body, { category: 'game', digest: 'weekly' });
+        t.calls[1].resolve({ ok: true });
+        await pick;
+        assert.deepStrictEqual(t.live('game', 'email').shows(), { on: true, off: false, checked: 'true' }, 'after picking Weekly, Game\'s Email shows on');
+    }
+
     // ── 4. The help text says what each switch does ────────────────────────────────────────────────
     assert.ok(!html.includes('Off keeps it in the bell only'), 'the old line said Push off kept a notice to the bell, though email still goes');
     const help = (html.match(/<p[^>]*id="notif-prefs-help"[^>]*>([\s\S]*?)<\/p>/) || [])[1] || '';

@@ -318,16 +318,28 @@ class EmailService {
 
         let skipped = 0;
         for (const notif of pending) {
+            // The list was read when the run began: read this notice and the address again before deciding, so an
+            // address changed or bounced meanwhile, or a notice dismissed or mailed by another pass, is not mailed
+            // from the old row. A read that fails holds this one email for a later pass.
+            if (notifService.pendingEmailNow) {
+                let now = null;
+                try { now = await notifService.pendingEmailNow(notif.id); } catch { skipped++; continue; }
+                if (!now) continue;
+                Object.assign(notif, { email: now.email, username: now.username, display_name: now.display_name,
+                    email_verified: now.email_verified, email_bounced_at: now.email_bounced_at });
+            }
             const digest = notifService.isDigest ? await notifService.isDigest(notif) : false;
             if (!(await notifService.shouldEmail(notif))) {
                 // A digested notification stays pending for runDigests(); anything else will never email.
                 if (!digest) await notifService.markEmailed(notif.id);
                 continue;
             }
-            // Quiet hours hold a normal email until the window ends; a critical one breaks through.
-            if (notif.priority !== 'critical' && notifService.inQuietHours && await notifService.inQuietHours(notif.user_id)) {
-                skipped++;
-                continue;
+            // Quiet hours hold a normal email until the window ends; a critical one breaks through. A window that
+            // cannot be read holds this one email for the next pass, never "no window", and the queue goes on.
+            if (notif.priority !== 'critical' && notifService.inQuietHours) {
+                let quiet = true;
+                try { quiet = await notifService.inQuietHours(notif.user_id); } catch { /* unreadable: hold */ }
+                if (quiet) { skipped++; continue; }
             }
             const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;
             if (why) {

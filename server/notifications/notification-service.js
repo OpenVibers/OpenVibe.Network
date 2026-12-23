@@ -184,6 +184,10 @@ class NotificationService {
             ORDER BY n.created_at ASC
             LIMIT 200
         `);
+        this._pendingEmailNow = db.prepare(`
+            SELECT n.is_emailed, n.is_dismissed, u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at
+              FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.id = ?
+        `);
         // Dedupe: an unread go-live from the same streamer within the hour means the viewer
         // already has the alert — reconnects/restarts must not stack ten of them.
         this._recentFromSender = db.prepare(`
@@ -642,14 +646,15 @@ class NotificationService {
      * Whether a browser push for this category is held back, read from the database each time it is asked (at
      * dispatch, never a row read earlier). The person's own "push off" for the category always holds it (the
      * bell still has the notice, as an explicit "email off" does for mail); otherwise quiet hours hold it,
-     * except a critical notice, which breaks through. A choice that cannot be read holds the push.
+     * except a critical notice, which breaks through. A choice or a quiet window that cannot be read holds the
+     * push (the bell has it), as the email queue holds that mail.
      */
     async pushHeld(userId, category, priority) {
         let pref;
         try { pref = await this._getPrefByCategory.get(userId, category); } catch { return true; }
         if (pref && pref.push != null && Number(pref.push) === 0) return true;
         if (priority === PRIORITY.CRITICAL) return false;
-        try { return await this.inQuietHours(userId); } catch { return false; /* no quiet window */ }
+        try { return await this.inQuietHours(userId); } catch { return true; /* unreadable: hold, never "no window" */ }
     }
 
     /**
@@ -715,6 +720,16 @@ class NotificationService {
     /**\n     * Get notifications that should be emailed.\n     * Now checks ALL un-emailed notifications (not just critical),\n     * because shouldEmail() will filter by user preference.\n     */
     async getPendingEmails() {
         return await this._getPendingEmails.all();
+    }
+
+    /**
+     * One pending email's notice and address as they are now (the queue read its list at the start of the run and
+     * sends one after another): null when the notice is gone, mailed, dismissed, or the account has no address.
+     */
+    async pendingEmailNow(id) {
+        const row = await this._pendingEmailNow.get(id);
+        if (!row || Number(row.is_emailed) || Number(row.is_dismissed) || !row.email) return null;
+        return row;
     }
 
     /**
