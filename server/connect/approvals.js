@@ -86,12 +86,20 @@ async function resumable(db, { subject, callerId, app, action, digest, at, ttlMs
 
 /** Write the request down and let the caller wait; with `resume`, a fresh earlier ask for the same input comes back. */
 async function request(db, { subject, callerId, app, action, summary, input, ttlMs = DEFAULT_TTL_MS, resume = false }) {
-    const at = nowIso();
     const digest = digestOf(input);
-    if (resume) {
+    if (!resume) return insertAsk(db, { subject, callerId, app, action, summary, digest, at: nowIso(), ttlMs });
+    // Two identical asks at once would both find nothing and both write a line: the look and the write for one
+    // request (person, caller, app, action, input) run one at a time, so the second finds the first.
+    return db.tx(async () => {
+        await db.prepare('SELECT pg_advisory_xact_lock(hashtext(?))').get(['connect.approval', subject, callerId, app, action, digest].join('|'));
+        const at = nowIso();
         const earlier = await resumable(db, { subject, callerId, app, action, digest, at, ttlMs });
         if (earlier) return { ...view(earlier), resumed: true };
-    }
+        return insertAsk(db, { subject, callerId, app, action, summary, digest, at, ttlMs });
+    });
+}
+
+async function insertAsk(db, { subject, callerId, app, action, summary, digest, at, ttlMs }) {
     const id = newId('cap');
     const expires = new Date(Date.parse(at) + ttlMs).toISOString();
     await db.prepare(`INSERT INTO connect_approvals (id, subject, caller_id, app, action, summary, input_digest, state, created_at, expires_at)

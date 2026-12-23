@@ -63,6 +63,16 @@ const { startApp } = require('./helpers/connect-app');
             assert.strictEqual(await pendingCount(), 1, 'the person sees one line');
         });
 
+        await check('two identical asks at once, with no earlier one: one line, and both wait on it', async () => {
+            await clear();
+            const both = await Promise.all([ask({ resume: true }), ask({ resume: true }), ask({ resume: true })]);
+            assert.strictEqual(new Set(both.map((a) => a.id)).size, 1, 'the asks at once are one ask, not one each');
+            assert.deepStrictEqual(both.map((a) => a.resumed).sort(), [false, true, true]);
+            assert.strictEqual(await pendingCount(), 1, 'the person sees one line, so one yes cannot become two sends');
+            const off = await Promise.all([ask(), ask()]);
+            assert.notStrictEqual(off[0].id, off[1].id, 'with the switch off, each call still asks on its own');
+        });
+
         await check('another input or another caller is its own ask', async () => {
             await clear();
             const a = await ask({ resume: true });
