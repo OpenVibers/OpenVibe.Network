@@ -150,6 +150,30 @@ async function names() {
         assert.strictEqual((await ask(Array.from({ length: 201 }, (_, i) => `usr_01JAB2C3D4E5F6G7H8J9K${String(i).padStart(5, '0')}`).join(','))).status, 400, 'at most 200');
         assert.deepStrictEqual((await (await ask('')).json()).names, {}, 'nothing asked, nothing named');
         assert.strictEqual((await fetch(base)).status, 200, 'the queue still reads');
+
+        // The card's staff link for a living person nobody has reported: /names rightly does not name them (they are in
+        // no report), and the page must not call them gone; it shows their account id.
+        const els = { 'user-reports-content': { innerHTML: '' }, 'user-reports-filter': { innerHTML: '' } };
+        const ctx = {
+            document: { getElementById: (id) => els[id] || null }, window: {}, location: { hash: `#user-reports?target=${OUT}` },
+            console, URLSearchParams, encodeURIComponent, timeAgo: () => 'now', toast: () => {},
+            esc: (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+            api: async (p) => {
+                const res = await fetch(base + p.replace('/api/v1/staff/user-reports', ''));
+                if (!res.ok) throw Object.assign(new Error('failed'), { status: res.status });
+                return res.json();
+            },
+        };
+        vm.createContext(ctx);
+        vm.runInContext(read('public/js/admin/moderation.js'), ctx);
+        await ctx.loadUserReports();
+        const shown = els['user-reports-content'].innerHTML;
+        assert.ok(shown.includes(`Reports about <span class="ban-who">${OUT}</span>`), 'the person asked about shows their id');
+        assert.ok(!shown.includes('An account that is gone') && shown.includes('Nothing is waiting'), 'a person never reported is not gone');
+        // A deleted person who is in reports is still gone.
+        ctx.location.hash = `#user-reports?target=${GONE}`;
+        await ctx.loadUserReports();
+        assert.ok(els['user-reports-content'].innerHTML.includes('Reports about <span class="ban-who muted">An account that is gone</span>'), 'gone when reports prove it');
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }

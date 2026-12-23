@@ -817,8 +817,11 @@ async function loadUserReports(status, options = {}) {
     };
     // A report about a site (no person) names the site.
     const reported = (r) => (USER_REPORT_SUBJECT.test(String(r.target || '')) ? person(r.target) : `<span class="ban-who">${esc(r.site || 'A site')}</span>`);
+    // /names only names people who are in some report, so the person the card's link asked about, who may never have been
+    // reported, has no name there without being gone: shown with the account id unless reports here prove they are in one.
+    const aboutWho = () => (names[about] || namesFailed || reports.length ? person(about) : `<span class="ban-who">${esc(about)}</span>`);
     const head = about
-        ? `<div class="ur-about"><span>Reports about ${person(about)}</span><button type="button" class="btn btn-sm btn-outline" onclick="loadUserReports(null,{target:null})"><i class="fa-solid fa-xmark"></i> Show everyone</button></div>`
+        ? `<div class="ur-about"><span>Reports about ${aboutWho()}</span><button type="button" class="btn btn-sm btn-outline" onclick="loadUserReports(null,{target:null})"><i class="fa-solid fa-xmark"></i> Show everyone</button></div>`
         : '';
     const note = namesFailed ? '<p class="muted">Names did not load, so accounts show their id.</p>' : '';
     if (!reports.length) {
