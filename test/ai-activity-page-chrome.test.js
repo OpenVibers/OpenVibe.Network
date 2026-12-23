@@ -58,7 +58,8 @@ const query = `(() => {
         document.querySelector('#aia-window').textContent,
         document.documentElement.scrollWidth <= width + 1,
         matchMedia('(prefers-color-scheme: dark)').matches,
-        getComputedStyle(document.body).backgroundColor
+        getComputedStyle(document.body).backgroundColor,
+        Math.min(...[...document.querySelectorAll('.aia-nav a')].map(a => a.getBoundingClientRect().height))
     ];
 })()`;
 
@@ -101,7 +102,20 @@ const query = `(() => {
                     assert.match(got[3], /UTC$/);
                     assert.equal(got[4], true, width + ' has no horizontal overflow');
                     assert.equal(got[5], colorScheme === 'dark');
+                    assert.ok(got[7] >= 44, 'nav links are 44 px touch targets, got ' + got[7]);
                     backgrounds.set(colorScheme, got[6]);
+
+                    if (width === 1280 && colorScheme === 'dark') {
+                        // The server ends every stream after its lifetime (5 minutes). A normal end is not
+                        // an outage: the counts stay on screen, polling keeps them, and the stream reopens.
+                        for (const client of clients) client.end();
+                        await h.eventually(() => assert.equal(clients.size, 0));
+                        await new Promise(resolve => setTimeout(resolve, 300));
+                        const afterEnd = await page.evaluate(query);
+                        assert.equal(afterEnd[0], 'ready', JSON.stringify(afterEnd));
+                        assert.deepEqual(afterEnd[2], ['1,234,567', 'a few']);
+                        await h.eventually(() => assert.equal(clients.size, 1), { timeout: 25000 });
+                    }
 
                     // Replacing the whole validated snapshot removes the withdrawn bucket.
                     for (const client of clients) frame(client, [small]);
