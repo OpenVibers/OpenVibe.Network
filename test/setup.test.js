@@ -275,6 +275,12 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         assert.deepStrictEqual({ outcome: r.body.outcome, current: r.body.current }, { outcome: 'passed', current: true });
         tg = await tgRow();
         assert.deepStrictEqual({ state: tg.state, at: tg.last_test.at }, { state: 'connected', at: r.body.tested_at }, 'Connected by its own current test');
+        // A pass stays proof however many tests of other keys come after it (the checklist read only the newest 1000 test
+        // rows, so the owner's 1000th test of anything else turned this working key back into Not tested).
+        await w.db.prepare("INSERT INTO audit_log (user_id, action, details) SELECT ?, 'ai_config_test', ? FROM generate_series(1, 1500)")
+            .run(owner.id, JSON.stringify({ service: 'ai', namespace: 'ai.gpus', key: 'vast.key', passed: true, outcome: 'passed', message: 'ok', tried: 'other', started_at: later(9000), tested_at: later(9000) }));
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, at: tg.last_test && tg.last_test.at }, { state: 'connected', at: r.body.tested_at }, 'still Connected after 1500 tests of another key');
 
         // ── Network's own to-dos: Mark done, kept in network.setup, and undone ──
         r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: true });

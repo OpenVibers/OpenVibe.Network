@@ -130,30 +130,53 @@ const when = (iso) => { const t = Date.parse(iso || ''); return Number.isFinite(
 /**
  * The tests of each key (ai_config_test audit rows), newest first by when each test began (plan 332): a slow test that
  * finishes after a newer one does not replace it. keyRow keeps only those that tried the value set now.
+ * Every test row is read, a page of TESTS_READ at a time: with only the newest 1000, a key tested once and passed lost
+ * its proof after 1000 tests of other keys and went back to Not tested. Per key and value tried, only what can still
+ * decide or be shown is kept: its newest test and its newest passed or failed one; a row with no digest proves nothing.
  */
 async function latestTests(db) {
-    const out = new Map();
-    let rows = [];
-    try {
-        rows = await db.prepare("SELECT details, created_at FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT ?").all(TESTS_READ);
-    } catch { rows = []; }
-    for (const r of rows) {
-        let d;
-        try { d = JSON.parse(r.details); } catch { continue; }
-        if (!d || typeof d !== 'object') continue;
-        const id = `${d.service}|${d.namespace}|${d.key}`;
-        const at = text(d.tested_at, 40) || (r.created_at ? new Date(r.created_at).toISOString() : null);
-        if (!out.has(id)) out.set(id, []);
-        out.get(id).push({
-            passed: d.passed === true,
-            // A row from before outcomes were kept: its passed flag was the service's ok.
-            outcome: OUTCOMES.has(d.outcome) ? d.outcome : d.passed === true ? 'passed' : 'failed',
-            message: text(d.message, 300), at, started: text(d.started_at, 40) || at,
-            tried: typeof d.tried === 'string' ? d.tried : null,
-        });
+    const keep = new Map();   // "service|namespace|key" → Map(tried → { top, decided })
+    const newer = (a, b) => when(a.started) > when(b.started);   // read newest id first: a tie keeps the later-written
+    let before = null;
+    for (;;) {
+        let rows = [];
+        try {
+            rows = before == null
+                ? await db.prepare("SELECT id, details, created_at FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT ?").all(TESTS_READ)
+                : await db.prepare("SELECT id, details, created_at FROM audit_log WHERE action = 'ai_config_test' AND id < ? ORDER BY id DESC LIMIT ?").all(before, TESTS_READ);
+        } catch { rows = []; }
+        for (const r of rows) {
+            let d;
+            try { d = JSON.parse(r.details); } catch { continue; }
+            if (!d || typeof d !== 'object' || typeof d.tried !== 'string') continue;
+            const id = `${d.service}|${d.namespace}|${d.key}`;
+            const at = text(d.tested_at, 40) || (r.created_at ? new Date(r.created_at).toISOString() : null);
+            const t = {
+                passed: d.passed === true,
+                // A row from before outcomes were kept: its passed flag was the service's ok.
+                outcome: OUTCOMES.has(d.outcome) ? d.outcome : d.passed === true ? 'passed' : 'failed',
+                message: text(d.message, 300), at, started: text(d.started_at, 40) || at,
+                tried: d.tried,
+            };
+            if (!keep.has(id)) keep.set(id, new Map());
+            const byValue = keep.get(id);
+            const k = byValue.get(t.tried) || { top: null, decided: null };
+            if (!k.top || newer(t, k.top)) k.top = t;
+            if (t.outcome !== 'unverified' && (!k.decided || newer(t, k.decided))) k.decided = t;
+            byValue.set(t.tried, k);
+        }
+        if (rows.length < TESTS_READ) break;
+        const last = rows[rows.length - 1].id;
+        if (last == null || (before != null && Number(last) >= Number(before))) break;
+        before = last;
     }
-    // Stable: rows that began at the same moment keep the audit order (the last written first).
-    for (const list of out.values()) list.sort((a, b) => { const d = when(b.started) - when(a.started); return Number.isNaN(d) ? 0 : d; });
+    const out = new Map();
+    for (const [id, byValue] of keep) {
+        const list = [];
+        for (const k of byValue.values()) { list.push(k.top); if (k.decided && k.decided !== k.top) list.push(k.decided); }
+        list.sort((a, b) => when(b.started) - when(a.started) || 0);
+        out.set(id, list);
+    }
     return out;
 }
 
