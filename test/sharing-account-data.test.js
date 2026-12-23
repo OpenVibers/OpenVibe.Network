@@ -8,6 +8,7 @@
 //     longer show the erased account; other people's rows stay;
 //   - late or replayed share events naming an erased account write nothing back, also when the event and the
 //     erasure run at the same time;
+//   - an @name check whose request was signed in before the erasure committed is neither kept nor answered;
 //   - accounts erased before this release: migrations/0132 removes the rows they left.
 //   node test/sharing-account-data.test.js
 const assert = require('node:assert/strict');
@@ -18,6 +19,9 @@ const { getDb } = require('../server/db/database');
 const accounts = require('../server/identity/account-data');
 const store = require('../server/sharing/store');
 const { applyShareEvent } = require('../server/sharing/events');
+const { createSharingApi } = require('../server/sharing/routes');
+const express = require('express');
+const http = require('node:http');
 
 (async () => {
     const db = await getDb();
@@ -117,6 +121,29 @@ const { applyShareEvent } = require('../server/sharing/events');
     const [danErased] = await Promise.all([eraseDan(), share(bob, dan, 'race')]);
     assert.ok(danErased, 'Dan is erased');
     assert.equal(await rowsAbout([dan.subject_id]), 0, 'the racing grant did not survive the erasure');
+
+    // An @name check whose request was signed in before the erasure committed (it waited on the erasure's lock):
+    // the check is not kept and not answered, and a live person's checks still count.
+    const gil = await mk('gil');
+    const stale = { ...gil };                      // req.user as the request's sign-in read it, before the erasure
+    const app = express();
+    app.use('/api/v1', createSharingApi({ db, requireAuth: (req, res, next) => { req.user = stale; next(); } }));
+    const server = http.createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const nameCheck = async () => {
+        const r = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/share/name-check?name=${bob.username}`);
+        return { status: r.status, body: await r.json().catch(() => null) };
+    };
+    assert.equal((await nameCheck()).status, 200, 'a live account checks a name');
+    assert.ok(await (await eraseNow(gil))(), 'Gil is erased');
+    assert.equal(await count('SELECT count(*)::int AS n FROM share_name_checks WHERE user_id = ?', [gil.id]), 0, 'erasure took his check');
+    const late = await nameCheck();
+    assert.equal(late.status, 401, 'the late check is refused');
+    assert.ok(!JSON.stringify(late.body).includes(bob.subject_id), 'and names nobody');
+    assert.equal(await count('SELECT count(*)::int AS n FROM share_name_checks WHERE user_id = ?', [gil.id]), 0, 'no check of his comes back');
+    assert.equal(await store.recordNameCheck(db, gil.id, 'bob'), false, 'the store writes none for an erased account');
+    assert.equal(await store.recordNameCheck(db, eve.id, 'bob'), true, "a live person's check is kept");
+    await new Promise((r) => server.close(r));
 
     // Born before this release: an account erased by the old code kept its sharing rows (written here straight into
     // the index, as the old erasure left them); the migration removes them.

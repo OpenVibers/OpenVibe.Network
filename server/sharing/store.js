@@ -205,10 +205,16 @@ async function listSuggestions(db, subject, { limit = MAX_SUGGESTIONS } = {}) {
     return out;
 }
 
-/** One @name check, counted against the person's budget. */
+/**
+ * One @name check, counted against the person's budget. Only for a live account: a check whose request was
+ * signed in before an erasure committed waits for the erasure's FOR UPDATE lock on the users row, then sees
+ * the tombstone and writes nothing, so no check comes back after erasure deleted them. False when not written.
+ */
 async function recordNameCheck(db, userId, name, now = new Date().toISOString()) {
-    await db.prepare('INSERT INTO share_name_checks (user_id, name, checked_at) VALUES (?, ?, ?)')
-        .run(Number(userId), clean(name, 64), now);
+    const res = await db.prepare(`INSERT INTO share_name_checks (user_id, name, checked_at)
+        SELECT id, ?, ? FROM users WHERE id = ? AND deleted_at IS NULL FOR SHARE`)
+        .run(clean(name, 64), now, Number(userId));
+    return (res.changes || 0) > 0;
 }
 
 /** How many @name checks this person made since a moment. */
