@@ -1,0 +1,24 @@
+{
+  "about": "OpenVibe.Inventory's real feed producer, byte for byte at one commit: test/feed-source-inventory.test.js serves it to Network's site-feeds at both of Inventory's addresses. Each file's git blob sha is checked by the test. To move the pin: for each path, gh api repos/OpenVibers/OpenVibe.Inventory/git/trees/<commit>?recursive=1 gives the blob sha, gh api repos/OpenVibers/OpenVibe.Inventory/git/blobs/<sha> its content; replace the file and its sha here, then run the test.",
+  "repo": "OpenVibers/OpenVibe.Inventory",
+  "commit": "3f393c062dc379b1321e914d7a5cb83bbe442054",
+  "taken": "2026-12-22",
+  "files": {
+    "server/feed-source.js": "23c0e0d1878e48d9e6907726114a469d6a2f39fa",
+    "server/db.js": "296d11cd1cc235d88dc8d07b58a6cdf6c575f49b",
+    "server/urls.js": "299c2904b5797c6640b9fce15989f9191506792d",
+    "server/inventory/store.js": "5de9bb6e77c45e4f70df277157868652c1d16604",
+    "server/inventory/holdings.js": "4588e89d46a0bf255b5ab189901f9760142f4b67",
+    "migrations/0001_initial.sql": "a44b413e0c92cdeb348ec9cf026f883f7509c69d",
+    "migrations/0002_grantors.sql": "bb43f04b4199c262de2b9cadc2e940c9877617f8",
+    "migrations/0003_workshop.sql": "bad71bce10e9157706c545f538c210c29389fd89",
+    "migrations/0004_search_index.sql": "cb26f0bcee5cc2937c5dd77e7b78651f28264a57",
+    "migrations/0005_telemetry.sql": "14260fa96eb89aa55a5d86f41837a2e9aaa1b736",
+    "migrations/0006_subject_merges.sql": "8293aaa85d67c9b780072f3ffc422e710e78eaeb",
+    "migrations/0007_outbox_rejected_index.sql": "833da611e5b7808d3f29e4aa69e412bf0294bdb0",
+    "migrations/0008_store.sql": "9a405c1530ee0485a21ae27d757d9579d8827d71",
+    "migrations/0009_holdings_reads.sql": "79406aa69fc1968f05b7749ecf9f3d00c1e9887b",
+    "migrations/0010_instance_leases.sql": "6cf0a7abc43d88a8abc1802c420aa9650d54fb56",
+    "migrations/0011_feed_publications.sql": "29167dca6f98f3f664a649470ac40b8b359eb948"
+  }
+}
