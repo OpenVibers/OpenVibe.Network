@@ -8,7 +8,21 @@
    Classic script, global scope: it relies on admin/core.js (api, esc, toast, timeAgo, currentUser), glossary.js
    (glossaryLink) and ai.js (paiConfirm, paiUsd, paiParseUsd). No ES modules.
    ═══════════════════════════════════════════════════════════════ */
-const SETUP = { data: null, loading: false, seq: 0 };
+const SETUP = { data: null, loading: false, seq: 0, drawn: 0 };
+// The checklist with the rows a service that does not answer now gave last time (kept_at): this page says they are old.
+const SETUP_URL = '/api/admin/setup?kept=1';
+
+/**
+ * Take read number `mine` (from ++SETUP.seq when it was asked) unless a newer read is already on the page: an older
+ * answer that lands later is dropped, but one that is still the newest drawn is not lost because a newer read failed or
+ * is still on its way (two "Try again" at once, a reload after a save then a failed "Try again").
+ */
+function setupTake(mine, data) {
+    if (mine < SETUP.drawn) return false;
+    SETUP.drawn = mine;
+    SETUP.data = data;
+    return true;
+}
 const SETUP_STATE = {
     needed: { label: 'Needed', tone: 'bad' },
     not_working: { label: 'Not working', tone: 'warn' },
@@ -107,15 +121,14 @@ async function loadSetup() {
     const mine = ++SETUP.seq;
     if (!SETUP.data) root.innerHTML = '<div class="loading">Asking every service what it needs from you…</div>';
     try {
-        const data = await api('/api/admin/setup');
-        if (mine !== SETUP.seq) return;   // a newer read (a "Try again") already drew the page
-        SETUP.data = data;
+        const data = await api(SETUP_URL);
+        if (!setupTake(mine, data)) return;   // a newer read (a "Try again") already drew the page
         setupRender(root);
         // The guided setup draws these rows too: it reads again when one changes (js/admin/guide.js).
         document.dispatchEvent(new CustomEvent('ov-setup-changed'));
     } catch (err) {
         // the rows already on screen stay usable; only a first read with nothing to show says it failed in their place
-        if (mine !== SETUP.seq) return;
+        if (mine < SETUP.drawn) return;
         if (SETUP.data) toast('Setup could not be read again: ' + (err.message || 'the request failed'), 'error');
         else root.innerHTML = setupHead('') + '<p class="pai-error">Setup could not be read: ' + esc(err.message || 'the request failed') + '</p>';
     } finally {
@@ -134,16 +147,15 @@ async function setupRetry(button, service) {
     button.textContent = 'Trying…';
     const mine = ++SETUP.seq;
     try {
-        const data = await api('/api/admin/setup?service=' + encodeURIComponent(service));
-        if (mine !== SETUP.seq) return;
-        SETUP.data = data;
+        const data = await api(SETUP_URL + '&service=' + encodeURIComponent(service));
+        if (!setupTake(mine, data)) return;
         setupRender(document.getElementById('setup-content'));
         document.dispatchEvent(new CustomEvent('ov-setup-changed'));
         const now = (data.services || []).find((x) => x.service === service);
         const named = (now && now.name) || name;
         toast(now && now.answered ? named + ' answered' : named + ' still does not answer', now && now.answered ? 'success' : 'error');
     } catch (err) {
-        if (mine !== SETUP.seq || !button.isConnected) return;
+        if (mine < SETUP.drawn || !button.isConnected) return;
         button.disabled = false;
         button.textContent = 'Try again';
         toast(name + ' could not be asked: ' + (err.message || 'the request failed'), 'error');
@@ -477,7 +489,8 @@ function setupAgentNotice(li, row, grant) {
         if (out && (out.state === 'spent' || out.state === 'saving')) {
             end((out.state === 'spent' ? 'Your agent had already saved the key. It stays in Setup: remove it there if you do not want it.'
                 : 'Your agent is saving the key right now. Look at Setup in a moment: remove it there if you do not want it.') + taskWords, 'muted');
-            try { SETUP.data = await api('/api/admin/setup'); setupRender(document.getElementById('setup-content')); } catch { /* the next load shows it */ }
+            const mine = ++SETUP.seq;
+            try { if (setupTake(mine, await api(SETUP_URL))) setupRender(document.getElementById('setup-content')); } catch { /* the next load shows it */ }
             return;
         }
         if (out && out.state === 'save_failed') {
@@ -495,9 +508,10 @@ function setupAgentNotice(li, row, grant) {
     timer = setInterval(async () => {
         if (!li.isConnected || Date.now() > until) { clearInterval(timer); return; }
         try {
-            const data = await api('/api/admin/setup');
+            const mine = ++SETUP.seq;
+            const data = await api(SETUP_URL);
             const now = (data.rows || []).find((r) => r.id === row.id);
-            if (now && now.set && now.state === 'connected') { SETUP.data = data; end('Saved by your agent.', 'ok'); setupRender(document.getElementById('setup-content')); }
+            if (now && now.set && now.state === 'connected') { const take = setupTake(mine, data); end('Saved by your agent.', 'ok'); if (take) setupRender(document.getElementById('setup-content')); }
         } catch { /* try again */ }
     }, 10000);
 }

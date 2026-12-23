@@ -6,6 +6,7 @@
  *
  *   GET  /api/admin/setup                 every row, grouped, Needed first, with the counted summary
  *   GET  /api/admin/setup?service=<id>    the same, with that one service given its full time (its "Try again")
+ *   GET  /api/admin/setup?kept=1          also the rows a service that does not answer now gave last time (kept_at)
  *   POST /api/admin/setup/tasks/:key      { done } marks one of Network's own to-dos done (or not done)
  *
  * Owner only on every route. Setup holds no value: a key row is a field of the owning service's config namespace
@@ -26,7 +27,9 @@
  *
  * Service by service (setup-v2-plan.md:53): each service has SECTION_WAIT_MS to answer, so a slow one never holds the
  * page; it is named (services[].slow, retry) and ?service= tries it alone with the full time. A service that does not
- * answer keeps the rows it gave last time, with kept_at, unless a change to it was saved through the proxy since.
+ * answer keeps the rows it gave last time, with kept_at, unless a change to it was saved through the proxy since; only a
+ * reader that asks for them (?kept=1) and says they are old gets them, so a page of the release before, or any reader that
+ * does not know kept_at, never shows them as if the service had just said so.
  *
  * test/setup.test.js, test/setup-sections.test.js
  */
@@ -34,7 +37,7 @@ const express = require('express');
 const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
-const { createServiceCaller, SERVICES, label, triedDigest } = require('./ai-config-proxy');
+const { createServiceCaller, SERVICES, label, triedDigest, changesTo } = require('./ai-config-proxy');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
@@ -408,6 +411,7 @@ function createSetupRoutes(opts = {}) {
     function ask(req, service, wait, mark) {
         const mine = ++seq;
         const key = keptKey(req, service);
+        const gen = changesTo(service);
         const call = (async () => {
             try { return { service, ...(await caller.serviceNamespaces(req, service, { timeout: LIST_TIMEOUT_MS })) }; } catch (err) {
                 log.warn(`[Setup] ${service}: ${err && err.message ? String(err.message).split('\n')[0].slice(0, 160) : 'failed'}`);
@@ -415,7 +419,7 @@ function createSetupRoutes(opts = {}) {
             }
         })().then((a) => {
             const k = kept.get(key);
-            if (a.answered && mark !== null && (!k || k.seq < mine)) kept.set(key, { seq: mine, at: now(), mark, namespaces: a.namespaces });
+            if (a.answered && mark !== null && (!k || k.seq < mine)) kept.set(key, { seq: mine, at: now(), mark, gen, namespaces: a.namespaces });
             return a;
         });
         if (wait >= LIST_TIMEOUT_MS) return call;
@@ -430,6 +434,7 @@ function createSetupRoutes(opts = {}) {
             const services = opts.services || SERVICES;
             const only = req.query.service === undefined ? null : String(req.query.service);
             if (only !== null && !services.includes(only)) return send(res, 404, { ok: false, error: 'No such service', code: 'setup.service_not_found' });
+            const withKept = req.query.kept === '1';
             const mark = await auditMark(db);
             const [answers, tests, store] = await Promise.all([
                 // Service by service (setup-v2-plan.md:53): one slow service no longer holds the page. The one being
@@ -438,9 +443,10 @@ function createSetupRoutes(opts = {}) {
                 latestTests(db),
                 tasksStore(db, log),
             ]);
-            const down = answers.filter((a) => !a.answered && canRetry(a) && kept.has(keptKey(req, a.service))).map((a) => a.service);
+            const down = withKept ? answers.filter((a) => !a.answered && canRetry(a) && kept.has(keptKey(req, a.service))).map((a) => a.service) : [];
             const changed = down.length ? await changedSince(db, Math.min(...down.map((s) => kept.get(keptKey(req, s)).mark))) : null;
-            const unchanged = (service, k) => !!changed && (changed.get(service) || 0) <= k.mark && (changed.get('*') || 0) <= k.mark;
+            const unchanged = (service, k) => !!changed && (changed.get(service) || 0) <= k.mark && (changed.get('*') || 0) <= k.mark
+                && changesTo(service) === k.gen;
             const rows = [];
             const reach = [];
             for (const a of answers) {
@@ -448,7 +454,7 @@ function createSetupRoutes(opts = {}) {
                 // A service that does not answer now (not one that says it has no settings) keeps the rows it gave last
                 // time, dated, unless a change to it was saved since (or that cannot be told): its section stays usable
                 // while it is tried again.
-                const k = a.answered || !canRetry(a) ? null : kept.get(keptKey(req, a.service));
+                const k = a.answered || !canRetry(a) || !withKept ? null : kept.get(keptKey(req, a.service));
                 const old = k && unchanged(a.service, k) ? k : null;
                 const keptAt = old ? new Date(old.at).toISOString() : null;
                 for (const ns of a.answered ? a.namespaces : old ? old.namespaces : []) {

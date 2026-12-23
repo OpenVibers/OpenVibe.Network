@@ -89,7 +89,7 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
 
         // ── A slow service does not hold the page: the others answer, it is named with a "Try again" ──
         said.ai.delay = 600;
-        r = await get(srv, '/setup');
+        r = await get(srv, '/setup?kept=1');
         assert.strictEqual(r.status, 200);
         assert.ok(r.ms < 500, `the checklist answers without waiting for the slow one (${r.ms} ms)`);
         assert.ok(r.body.rows.some((x) => x.service === 'chat'), 'the healthy section is there');
@@ -102,7 +102,7 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
         // ── Its late answer is kept; when it is down next time, its rows stay, dated, values and markers as they were ──
         await sleep(650);
         said.ai.delay = 0; said.ai.down = true;
-        r = await get(srv, '/setup');
+        r = await get(srv, '/setup?kept=1');
         const kept = aiRows(r.body);
         assert.strictEqual(kept.length, 2, 'its rows stay while it is down');
         assert.ok(kept.every((x) => typeof x.kept_at === 'string'), 'each says when it was read');
@@ -117,7 +117,7 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
         // ── Try again: that one service gets its full time, and its fresh rows replace the kept ones ──
         said.ai.down = false; said.ai.delay = 400; said.ai.region = 'eu-2';
         calls.length = 0;
-        r = await get(srv, '/setup?service=ai');
+        r = await get(srv, '/setup?kept=1&service=ai');
         assert.ok(r.ms >= 380, 'the retried service is waited for');
         assert.strictEqual(region(r.body), 'eu-2');
         assert.ok(aiRows(r.body).every((x) => x.kept_at === undefined), 'fresh rows are not marked kept');
@@ -126,19 +126,19 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
 
         // ── Late or twice: an older slow answer that lands after a newer one never replaces it ──
         said.ai.delay = 500; said.ai.region = 'eu-old';
-        const older = get(srv, '/setup');                       // asks ai; gives up on it after 150 ms
+        const older = get(srv, '/setup?kept=1');                // asks ai; gives up on it after 150 ms
         await sleep(50);
         said.ai.delay = 0; said.ai.region = 'eu-new';
-        r = await get(srv, '/setup?service=ai');                // asked later, answers first
+        r = await get(srv, '/setup?kept=1&service=ai');         // asked later, answers first
         assert.strictEqual(region(r.body), 'eu-new');
         await older;
         await sleep(550);                                       // the older answer has landed by now
         said.ai.down = true;
-        r = await get(srv, '/setup');
+        r = await get(srv, '/setup?kept=1');
         assert.strictEqual(region(r.body), 'eu-new', 'the late, older answer did not replace the newer one');
         // a service that answers it has no settings is not "down": nothing kept is shown, and no retry is offered
         said.ai.gone = true;
-        r = await get(srv, '/setup');
+        r = await get(srv, '/setup?kept=1');
         assert.strictEqual(aiRows(r.body).length, 0, 'a 404 shows no kept rows');
         assert.strictEqual(reachOf(r.body, 'ai').retry, false);
         said.ai.gone = false;
@@ -147,10 +147,10 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
         const change = (service) => db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
             .run(OWNER.id, 'ai_config_change', JSON.stringify({ service, namespace: `${service}.x`, action: 'set', keys: ['k'] }));
         await change('chat');
-        r = await get(srv, '/setup');
+        r = await get(srv, '/setup?kept=1');
         assert.strictEqual(aiRows(r.body).length, 2, 'a change to Chat leaves AI\'s kept rows');
         await change('ai');
-        r = await get(srv, '/setup');
+        r = await get(srv, '/setup?kept=1');
         assert.strictEqual(aiRows(r.body).length, 0, 'a change to AI since it was read: its old rows are not shown');
         assert.strictEqual(reachOf(r.body, 'ai').kept_at, undefined);
         assert.strictEqual(reachOf(r.body, 'ai').retry, true, 'it can still be tried again');
@@ -168,14 +168,14 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
     const srv2 = await server(wrapped);
     try {
         said.ai = { region: 'eu-3', delay: 0, down: false };
-        let r = await get(srv2, '/setup');
+        let r = await get(srv2, '/setup?kept=1');
         assert.strictEqual(region(r.body), 'eu-3');
         said.ai.down = true; broken = true;
-        r = await get(srv2, '/setup');
+        r = await get(srv2, '/setup?kept=1');
         assert.strictEqual(r.status, 200, 'the rest of Setup still answers');
         assert.strictEqual(aiRows(r.body).length, 0, 'an unreadable audit keeps nothing');
         broken = false;
-        r = await get(srv2, '/setup');
+        r = await get(srv2, '/setup?kept=1');
         assert.strictEqual(region(r.body), 'eu-3', 'and once it reads again, the kept rows come back');
     } finally {
         srv2.close();
@@ -201,7 +201,7 @@ const region = (b) => (aiRows(b).find((r) => r.key === 'region') || {}).value;
     const load = S.loadSetup();
     const button = { disabled: false, textContent: 'Try again', isConnected: true };
     const retry = S.setupRetry(button, 'ai');
-    assert.deepStrictEqual(answers.map((a) => a.url), ['/api/admin/setup', '/api/admin/setup?service=ai']);
+    assert.deepStrictEqual(answers.map((a) => a.url), ['/api/admin/setup?kept=1', '/api/admin/setup?kept=1&service=ai']);
     answers[1].resolve({ tag: 'retry', services: [{ service: 'ai', name: 'OpenVibe.AI', answered: true }] });
     await retry;
     answers[0].resolve({ tag: 'older', services: [] });

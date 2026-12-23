@@ -28,7 +28,7 @@ const gIcon = (name) => gEl('i', `fa-solid ${name}`, [], { 'aria-hidden': 'true'
 async function guideRead() {
     const quiet = (p) => p.catch(() => null);
     const [setup, ai, machinesOut, progress] = await Promise.all([
-        quiet(api('/api/admin/setup')), quiet(api('/api/admin/ai/setup')), quiet(api('/api/v1/machines')), quiet(api('/api/admin/guide')),
+        quiet(api('/api/admin/setup?kept=1')), quiet(api('/api/admin/ai/setup')), quiet(api('/api/v1/machines')), quiet(api('/api/admin/guide')),
     ]);
     const machines = machinesOut && Array.isArray(machinesOut.machines) ? machinesOut.machines : null;
     const access = {};
