@@ -1,8 +1,11 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const express = require('express');
+const { once } = require('node:events');
 const { mount: mountPage } = require('../server/ai-activity-page');
-const { eventFrame, readSnapshot, readStream, snapshotOf } = require('../public/js/ai-activity-page');
+const { mount: mountApi } = require('../server/ai-activity');
+const { eventFrame, mount: mountClient, readSnapshot, readStream, snapshotOf } = require('../public/js/ai-activity-page');
 
 const end = '2026-12-19T12:00:00.000Z';
 const hour = '2026-12-19T11:00:00.000Z';
@@ -10,6 +13,32 @@ const bucket = { site: 'live', kind: 'chat_summary', hour, count: 'a few' };
 const body = (buckets) => ({ as_of: end, window_hours: 24, timezone: 'UTC', buckets });
 const response = (s, type = 'application/json') => new Response(s, { headers: { 'Content-Type': type } });
 const signal = new AbortController().signal;
+const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// The real page client against a real route, in a minimal DOM: every status it shows, in order.
+async function watchPage(app, ms) {
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const node = (tag) => ({
+        tag, dataset: {}, textContent: '', hidden: false, children: [], setAttribute() {},
+        append(...c) { this.children.push(...c); },
+        replaceChildren(...c) { this.children = c.flatMap(x => (x.tag === '#fragment' ? x.children : [x])); },
+    });
+    const board = node('div'), status = node('p'), states = [], events = {};
+    Object.defineProperty(status.dataset, 'state', { set(v) { states.push(v); }, get() { return states.at(-1); } });
+    const ids = { 'aia-buckets': board, 'aia-status': status, 'aia-window': node('p') };
+    const doc = { hidden: false, getElementById: id => ids[id], createElement: node, createDocumentFragment: () => node('#fragment'), addEventListener() {} };
+    const base = 'http://127.0.0.1:' + server.address().port;
+    mountClient(doc, { fetch: (p, o) => fetch(base + p, o), addEventListener: (type, fn) => { events[type] = fn; } });
+    try {
+        await wait(ms);
+        return { states: [...states], cards: board.children.length };
+    } finally {
+        events.pagehide();
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+    }
+}
 
 async function main() {
     // The actual shell exposes no data, does not require any identity, and keeps its
@@ -70,7 +99,22 @@ async function main() {
     await assert.rejects(readStream(fetchFor(response('x'.repeat(262145), 'text/event-stream')), signal, assert.fail), /too large/i);
     await assert.rejects(readStream(fetchFor(response('event: activity\ndata: ' + JSON.stringify(body([{ ...bucket, email: 'not allowed' }])) + '\n\n', 'text/event-stream')), signal, assert.fail), /invalid/i);
 
-    console.log('AI activity page: shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
+    // The server ends every stream after its lifetime (5 minutes in production). That planned
+    // close must not empty the page or announce an outage; a stream cut by an error still does.
+    const rollup = { site: 'live', kind: 'chat_summary', hour, count: 3, visibility: 'public', public_verified: true, finalized: true };
+    const api = express();
+    mountApi(api, { clock: () => Date.parse('2026-12-19T12:34:00Z'), intervalMs: 25, lifetimeMs: 150, readClosedPublicRollups: async () => [rollup] });
+    const planned = await watchPage(api, 500);
+    assert.deepEqual(planned, { states: ['ready'], cards: 1 }, 'a planned stream close keeps the counts on screen');
+    const cut = express();
+    cut.get('/api/v1/ai/activity', (req, res) => res.json(body([bucket])));
+    cut.get('/api/v1/ai/activity/stream', (req, res) => {
+        res.type('text/event-stream').write('event: activity\ndata: ' + JSON.stringify(body([bucket])) + '\n\n');
+        setTimeout(() => res.destroy(), 50);
+    });
+    assert.deepEqual(await watchPage(cut, 300), { states: ['ready', 'unavailable'], cards: 0 }, 'a broken stream still shows unavailable');
+
+    console.log('AI activity page: planned stream close keeps the board, shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
 }
 
 main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
