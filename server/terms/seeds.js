@@ -97,24 +97,39 @@ function wikiLabel(raw) {
  * aliases. Only https pages on the Wiki's own host at /w/<space>/<slug> are kept, at their exact canonical path:
  * the path's case is kept and a literal /index page is its own article, never folded into its parent. An entry
  * for a path already seen is a genuine alias of that article (its title joins the aliases), never a second term;
- * a later article whose title another article already claimed is left out. Private, unindexable, person and name
- * articles stay out, so name and person auto-linking stays off. The registry adds these after its curated, site,
- * product, tool and approved terms, so none of those ever loses its label or alias to a Wiki title.
+ * a later article whose title another article already claimed is left out. An entry is kept only when it says, in
+ * the Wiki's own page fields, that it is published (state 'published'), public (visibility 'public') and indexable
+ * (noindex absent or false): a draft, scheduled, unpublished or deleted page, a noindex page, and an entry that
+ * leaves out its state or visibility stay out, and a path that any entry marks so is left out entirely. Person and
+ * name articles (by kind or type) stay out too, so name and person auto-linking stays off. The registry adds these
+ * after its curated, site, product, tool and approved terms, so none of those ever loses its label or alias to a
+ * Wiki title.
  */
+/** Published, public and indexable by the Wiki's own page fields (state, visibility, noindex); unknown is not. */
+function wikiListable(e) {
+    if (e.state !== 'published' || e.visibility !== 'public' || e.indexable === false || e.public === false) return false;
+    if (e.noindex != null && e.noindex !== false && e.noindex !== 0) return false;
+    return ![e.kind, e.type].some((k) => WIKI_NO_LINK_KINDS.test(String(k == null ? '' : k)));
+}
+
 function wikiTerms(catalogue, { host = 'openvibe.wiki' } = {}) {
     const list = Array.isArray(catalogue) ? catalogue : (catalogue && Array.isArray(catalogue.pages) ? catalogue.pages : []);
     const wikiHost = String(host || '').toLowerCase();
-    const byPath = new Map();
-    const claimed = new Set();
+    const entries = [];
+    const withheld = new Set();   // a path any entry marks unpublished, private, noindex or a person stays out
     for (const e of list.slice(0, WIKI_TERMS_MAX * 2)) {
         if (!e || typeof e !== 'object' || typeof e.url !== 'string') continue;
-        if ((e.visibility != null && e.visibility !== 'public') || e.indexable === false || e.public === false) continue;
-        if (WIKI_NO_LINK_KINDS.test(String(e.kind || e.type || ''))) continue;
         let u;
         try { u = new URL(e.url); } catch { continue; }
         if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hostname.toLowerCase() !== wikiHost) continue;
         if (!WIKI_PATH.test(u.pathname) || /(?:^|\/)\.\.?(?:\/|$)/.test(u.pathname)) continue;
-        const path = u.pathname;
+        if (!wikiListable(e)) withheld.add(u.pathname);
+        else entries.push({ e, path: u.pathname });
+    }
+    const byPath = new Map();
+    const claimed = new Set();
+    for (const { e, path } of entries) {
+        if (withheld.has(path)) continue;
         const names = [e.title, ...(Array.isArray(e.redirects) ? e.redirects : [])].map(wikiLabel);
         let t = byPath.get(path);
         if (!t) {

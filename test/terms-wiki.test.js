@@ -11,33 +11,50 @@ const S = require('../server/terms/seeds');
 const T = require('../server/terms');
 
 const W = 'https://openvibe.wiki';
+const pub = (e) => ({ state: 'published', visibility: 'public', ...e });
 const catalogue = { pages: [
-    { title: 'Tailscale Funnel', url: `${W}/w/net/Tailscale-Funnel`, redirects: ['Funnel by Tailscale', 'tailscale   funnel'] },
-    { title: 'Funnel setup notes', url: `${W}/w/net/tailscale-funnel` },
-    { title: 'Guides home page', url: `${W}/w/guides/index` },
-    { title: 'Guides overview', url: `${W}/w/guides/index-page` },
+    pub({ title: 'Tailscale Funnel', url: `${W}/w/net/Tailscale-Funnel`, redirects: ['Funnel by Tailscale', 'tailscale   funnel'] }),
+    pub({ title: 'Funnel setup notes', url: `${W}/w/net/tailscale-funnel` }),
+    pub({ title: 'Guides home page', url: `${W}/w/guides/index` }),
+    pub({ title: 'Guides overview', url: `${W}/w/guides/index-page` }),
     // The same page again (with a fragment) is a genuine alias, not a second term.
-    { title: 'Funnel the Tailscale way', url: `${W}/w/net/Tailscale-Funnel#setup`, redirects: ['Funnel by Tailscale'] },
+    pub({ title: 'Funnel the Tailscale way', url: `${W}/w/net/Tailscale-Funnel#setup`, redirects: ['Funnel by Tailscale'] }),
     // A title another article already claimed is left out.
-    { title: 'Funnel by Tailscale', url: `${W}/w/other/funnel` },
+    pub({ title: 'Funnel by Tailscale', url: `${W}/w/other/funnel` }),
     // Curated collisions: the article's own title, and a redirect that names a curated alias.
-    { title: 'OpenVibe Connect', url: `${W}/w/net/connect` },
-    { title: 'Installing OpenVibe Link', url: `${W}/w/net/install-link`, redirects: ['Mac and Linux installer', 'Link setup guide'] },
+    pub({ title: 'OpenVibe Connect', url: `${W}/w/net/connect` }),
+    pub({ title: 'Installing OpenVibe Link', url: `${W}/w/net/install-link`, redirects: ['Mac and Linux installer', 'Link setup guide'] }),
     // An approved Wiki answer already names this concept.
-    { title: 'Cloudflare Tunnel', url: `${W}/w/net/cloudflare-tunnel-article` },
+    pub({ title: 'Cloudflare Tunnel', url: `${W}/w/net/cloudflare-tunnel-article` }),
     // Name and person auto-linking stays off; private, unindexed, off-host, query and malformed entries stay out.
-    { title: 'Ada Lovelace', url: `${W}/w/people/ada-lovelace`, kind: 'person' },
-    { title: 'Grace Hopper', url: `${W}/w/people/grace-hopper`, type: 'name' },
-    { title: 'Members only guide', url: `${W}/w/team/members`, visibility: 'members' },
-    { title: 'Draft sync guide', url: `${W}/w/net/draft-sync`, indexable: false },
-    { title: 'Elsewhere wiki page', url: 'https://evil.example/w/net/elsewhere' },
-    { title: 'Plain http page', url: 'http://openvibe.wiki/w/net/plain' },
-    { title: 'Query page guide', url: `${W}/w/net/q?x=1` },
-    { title: 'Space index page', url: `${W}/s/net` },
-    { title: 'Dotted path page', url: `${W}/w/net/..` },
-    { title: 'Funnel', url: `${W}/w/net/one-word` },
-    { title: '@someone profile', url: `${W}/w/net/handle` },
-    { title: '<b>Bold</b> title', url: `${W}/w/net/markup` },
+    pub({ title: 'Ada Lovelace', url: `${W}/w/people/ada-lovelace`, kind: 'person' }),
+    pub({ title: 'Grace Hopper', url: `${W}/w/people/grace-hopper`, type: 'name' }),
+    pub({ title: 'Members only guide', url: `${W}/w/team/members`, visibility: 'members' }),
+    pub({ title: 'Draft sync guide', url: `${W}/w/net/draft-sync`, indexable: false }),
+    pub({ title: 'Elsewhere wiki page', url: 'https://evil.example/w/net/elsewhere' }),
+    pub({ title: 'Plain http page', url: 'http://openvibe.wiki/w/net/plain' }),
+    pub({ title: 'Query page guide', url: `${W}/w/net/q?x=1` }),
+    pub({ title: 'Space index page', url: `${W}/s/net` }),
+    pub({ title: 'Dotted path page', url: `${W}/w/net/..` }),
+    pub({ title: 'Funnel', url: `${W}/w/net/one-word` }),
+    pub({ title: '@someone profile', url: `${W}/w/net/handle` }),
+    pub({ title: '<b>Bold</b> title', url: `${W}/w/net/markup` }),
+    // The Wiki's own page fields (OpenVibe.Wiki serializePage: state, visibility, noindex): only a published, public,
+    // indexable page is a term, and an entry that leaves out its state or visibility is not assumed public.
+    pub({ title: 'Draft funnel guide', url: `${W}/w/net/state-draft`, state: 'draft' }),
+    pub({ title: 'Scheduled funnel guide', url: `${W}/w/net/state-scheduled`, state: 'scheduled' }),
+    pub({ title: 'Unpublished funnel guide', url: `${W}/w/net/state-unpublished`, state: 'unpublished' }),
+    pub({ title: 'Deleted funnel guide', url: `${W}/w/net/state-deleted`, state: 'deleted' }),
+    pub({ title: 'Noindex funnel guide', url: `${W}/w/net/noindex-true`, noindex: true }),
+    pub({ title: 'Noindex flag guide', url: `${W}/w/net/noindex-one`, noindex: 1 }),
+    { title: 'Stateless funnel guide', url: `${W}/w/net/no-state`, visibility: 'public' },
+    { title: 'Unscoped funnel guide', url: `${W}/w/net/no-visibility`, state: 'published' },
+    pub({ title: 'Linus Torvalds', url: `${W}/w/people/linus`, kind: 'article', type: 'person' }),
+    // A page listed public and then, in the same catalogue, as deleted is withheld: neither entry becomes a term.
+    pub({ title: 'Withdrawn tunnel guide', url: `${W}/w/net/withdrawn` }),
+    pub({ title: 'Withdrawn tunnel guide', url: `${W}/w/net/withdrawn`, state: 'deleted' }),
+    // The same page again with noindex false (as the Wiki serializes it) is still the same article.
+    pub({ title: 'Kept noindex later', url: `${W}/w/net/Tailscale-Funnel`, noindex: false }),
     null, 'junk', { url: `${W}/w/net/untitled` },
 ] };
 
@@ -50,7 +67,7 @@ assert.ok(upper && lower, 'case-distinct paths are two articles');
 assert.notStrictEqual(upper.id, lower.id, 'case-distinct paths get distinct ids');
 assert.strictEqual(upper.label, 'Tailscale Funnel');
 assert.strictEqual(lower.label, 'Funnel setup notes');
-assert.deepStrictEqual(upper.aliases, ['Funnel by Tailscale', 'Funnel the Tailscale way'], 'redirects and the same page\'s other title are aliases, each once');
+assert.deepStrictEqual(upper.aliases, ['Funnel by Tailscale', 'Funnel the Tailscale way', 'Kept noindex later'], 'redirects and the same page\'s other title are aliases, each once');
 assert.ok(byUrl.get(`${W}/w/guides/index`), 'a literal /index page keeps its own path');
 assert.ok(!byUrl.has(`${W}/w/guides`) && !byUrl.has(`${W}/w/guides/`), '/index is never folded into its parent');
 assert.notStrictEqual(byUrl.get(`${W}/w/guides/index`).id, byUrl.get(`${W}/w/guides/index-page`).id);
@@ -62,12 +79,17 @@ for (const t of terms) {
     assert.ok(/^wiki:[a-z0-9-]+-[0-9a-f]{10}$/.test(t.id), `${t.id} is a bounded id`);
     assert.ok(!t.bareStart);
 }
-for (const gone of ['ada-lovelace', 'grace-hopper', 'members', 'draft-sync', 'elsewhere', 'plain', '/q', '/s/net', 'one-word', 'handle', 'markup', 'untitled']) {
+for (const gone of ['ada-lovelace', 'grace-hopper', 'members', 'draft-sync', 'elsewhere', 'plain', '/q', '/s/net', 'one-word', 'handle', 'markup', 'untitled',
+    'state-draft', 'state-scheduled', 'state-unpublished', 'state-deleted', 'noindex-true', 'noindex-one', 'no-state',
+    'no-visibility', '/w/people/linus', 'withdrawn']) {
     assert.ok(!terms.some((t) => t.url.includes(gone)), `${gone} stays out`);
 }
 assert.strictEqual(terms.length, 7);
 assert.deepStrictEqual(S.wikiTerms(null), []);
-assert.deepStrictEqual(S.wikiTerms([{ title: 'Other host page', url: 'https://openvibe.wiki/w/a/b' }], { host: 'wiki.openvibe.test' }), []);
+assert.deepStrictEqual(S.wikiTerms([pub({ title: 'Other host page', url: 'https://openvibe.wiki/w/a/b' })], { host: 'wiki.openvibe.test' }), []);
+// A withdrawn listing withholds the path whichever order the two entries come in.
+assert.deepStrictEqual(S.wikiTerms([pub({ title: 'Gone tunnel guide', url: `${W}/w/net/gone`, visibility: 'private' }),
+    pub({ title: 'Gone tunnel guide', url: `${W}/w/net/gone` })]), []);
 
 (async () => {
     // 2. In the registry: curated, site and approved Wiki answers win; Wiki articles beat harvested docs.
