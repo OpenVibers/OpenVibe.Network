@@ -10,7 +10,7 @@ const assert = require('assert');
 const express = require('express');
 const { getDb } = require('../server/db/database');
 const T = require('../server/terms');
-const { createDiscovery, createAiExtractor, router, locatePage, termExtractionKey, containsPhrase, isPrivateIdentifier, isOpenVibeTerm } = require('../server/terms/discovery');
+const { createDiscovery, createAiExtractor, router, locatePage, termExtractionKey, containsPhrase, isPrivateIdentifier, isOpenVibeTerm, normalizeRevision } = require('../server/terms/discovery');
 
 const sites = [
     { id: 'blog', service: 'blog', name: 'Blog', host: 'openvibe.blog', status: 'open', tagline: 'Write' },
@@ -633,6 +633,138 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
     out = await receiptDiscovery.discover(receiptInput);
     assert.deepStrictEqual(out.concepts, ['Atomic Receipt Protocol']);
     assert.strictEqual((await db.prepare("SELECT count FROM term_discoveries WHERE name_key = 'atomic receipt protocol'").get()).count, 1, 'retry records the sighting once');
+
+    // Review P2: two spellings compareRevisions calls equal are one revision. A respelled retry ('07' after '7') is
+    // answered from the ledger: no AI dispatch, the page keeps its sightings and the automatic request stays public.
+    assert.deepStrictEqual(['07', 'v01.002', '0', '000', 7, 'rev-1'].map(normalizeRevision), ['7', 'v1.2', '0', '0', '7', 'rev-1']);
+    nextConcepts = ['Respelled Protocol'];
+    const respellA = { service: 'blog', url: 'https://openvibe.blog/post/respell-a', title: 'Respell', text: 'Respelled Protocol here.', ...PUB };
+    await discovery.discover({ ...respellA, revision: '7' });
+    const respellB = await discovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/respell-b', revision: '3', title: 'Respell', text: 'Respelled Protocol there.', ...PUB });
+    assert.deepStrictEqual(respellB.promoted, ['Respelled Protocol']);
+    const beforeRespell = calls.length;
+    nextConcepts = [];
+    for (const spelling of ['07', '007', 7]) {
+        const respelled = await discovery.discover({ ...respellA, revision: spelling });
+        assert.strictEqual(respelled.duplicate, true, `revision ${JSON.stringify(spelling)} is the accepted revision 7`);
+        assert.deepStrictEqual([respelled.revision, respelled.concepts], ['7', ['Respelled Protocol']]);
+    }
+    assert.strictEqual(calls.length, beforeRespell, 'a respelled revision dispatches no AI');
+    assert.strictEqual((await db.prepare("SELECT count, status FROM term_discoveries WHERE name_key = 'respelled protocol'").get()).count, 2, 'both sightings kept');
+    assert.ok((await terms.open(500)).some((r) => r.name === 'Respelled Protocol'), 'the automatic request is not taken back');
+    assert.strictEqual((await db.prepare('SELECT revision FROM term_discovery_heads WHERE publication_key = ?').get(locatePage(respellA.url, sites).key)).revision, '7');
+
+    // Review P3: the direct request reads the same safety form as discovery. Full-width (and ASCII) emails and IPs
+    // never reach the public GET /requests list, by the store or over HTTP; a legacy private-looking row is not shown.
+    for (const bad of ['Alice\uff20example\uff0ecom', '192\uff0e168\uff0e0\uff0e1', '192.168.0.1', 'Mail bob\u200b@\u200bexample.org', 'Ping 10\u30020\u30020\u30021', 'Visit Example\uff0ecom Today']) {
+        assert.strictEqual((await terms.request(bad, 'https://openvibe.blog/x')).ok, false, `refused: ${bad}`);
+    }
+    assert.strictEqual((await terms.request('\uff37ide Request Protocol')).requested, 'Wide Request Protocol', 'stored in its normalised form');
+    await db.prepare('INSERT INTO term_requests (name_key, name) VALUES (?, ?)').run('10.1.2.3', '10.1.2.3');
+    const reqApp = express();
+    reqApp.use('/api/v1/terms', T.router({ terms, requireAuth }));
+    const reqServer = reqApp.listen(0, '127.0.0.1');
+    await new Promise((resolve) => reqServer.once('listening', resolve));
+    const reqBase = `http://127.0.0.1:${reqServer.address().port}/api/v1/terms`;
+    try {
+        const asked = await fetch(`${reqBase}/request`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer user' }, body: JSON.stringify({ name: 'Alice\uff20example\uff0ecom' }) });
+        assert.strictEqual(asked.status, 400, 'a full-width email is refused over HTTP');
+        const listed = (await (await fetch(`${reqBase}/requests?limit=500`)).json()).requests.map((r) => r.name);
+        assert.ok(listed.includes('Wide Request Protocol'));
+        assert.ok(!listed.some((n) => isPrivateIdentifier(n) || /\uff20|\uff0e|@/.test(n)), `no private identifier listed: ${listed.join(', ')}`);
+    } finally { await new Promise((resolve) => reqServer.close(resolve)); }
+    await db.prepare("DELETE FROM term_requests WHERE name_key IN ('10.1.2.3', 'wide request protocol')").run();
+
+    // Review P4: the default extractor is fenced by the discovery ledger at every AI step.
+    const aiCalls = [];
+    let aiHook = null, preExtract = null;
+    const json = (status, payload, location) => ({ ok: status < 400, status, headers: { get: (h) => (location && h.toLowerCase() === 'location' ? location : null) }, json: async () => payload });
+    const aiExtract = createAiExtractor({ aiUrl: 'http://ai.example', token: () => 't', pollMs: 1, sleep: async () => {},
+        fetchImpl: async (url, opts) => { aiCalls.push({ url: String(url), method: opts.method, body: opts.body }); return aiHook(String(url), opts); } });
+    const aiDiscovery = createDiscovery({ db, terms, sites, now: () => clock, log: { warn() {} },
+        extract: async (input, ctx) => { if (preExtract) { const p = preExtract; preExtract = null; await p(); } return aiExtract(input, ctx); } });
+    const fencePage = (path) => ({ service: 'blog', url: `https://openvibe.blog/post/${path}`, revision: 'f1', title: 'Fence', text: 'Fenced Protocol', ...PUB });
+    const bumpAttempt = (path) => db.prepare("UPDATE term_discovery_publications SET attempts = attempts + 1 WHERE publication_key = ? AND revision = 'f1'").run(locatePage(`https://openvibe.blog/post/${path}`, sites).key);
+    const getsOf = (id) => aiCalls.filter((c) => c.method === 'GET' && c.url.includes(`/runs/${id}`));
+    const cancelsOf = (id) => aiCalls.filter((c) => c.method === 'POST' && c.url.endsWith(`/runs/${id}/cancel`));
+    // A page withdrawn between the dispatch check and the AI submit spends nothing: the submit is reserved under the head lock.
+    preExtract = () => aiDiscovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/fence-dispatch', deleted: true });
+    aiHook = (url) => (url.includes('/cancel') ? json(200, {}) : json(201, { run: { id: 'run_d', status: 'succeeded', output: { concepts: ['Fenced Protocol'] } } }));
+    await assert.rejects(() => aiDiscovery.discover(fencePage('fence-dispatch')), (e) => e.status === 409 && e.code === 'terms.stale_revision');
+    assert.strictEqual(aiCalls.length, 0, 'no AI run is submitted for a withdrawn page');
+    // A page withdrawn while its run is queued: no further poll, and the run is cancelled.
+    aiHook = async (url, opts) => {
+        if (opts.method === 'POST' && url.includes('/api/v1/runs?')) {
+            await aiDiscovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/fence-poll', deleted: true });
+            return json(202, { run: { id: 'run_sup', status: 'queued' } }, '/api/v1/runs/run_sup');
+        }
+        if (url.endsWith('/cancel')) return json(200, { run: { id: 'run_sup', status: 'cancelled' } });
+        return json(200, { run: { id: 'run_sup', status: 'succeeded', output: { concepts: ['Fenced Protocol'] } } });
+    };
+    await assert.rejects(() => aiDiscovery.discover(fencePage('fence-poll')), (e) => e.status === 409 && e.code === 'terms.stale_revision');
+    assert.deepStrictEqual([getsOf('run_sup').length, cancelsOf('run_sup').length], [0, 1], 'a superseded attempt stops polling and cancels its run');
+    // An attempt a newer one took over stops polling and leaves the shared keyed run for that attempt.
+    aiHook = async (url, opts) => {
+        if (opts.method === 'POST' && url.includes('/api/v1/runs?')) { await bumpAttempt('fence-owner'); return json(202, { run: { id: 'run_own', status: 'queued' } }, '/api/v1/runs/run_own'); }
+        if (url.endsWith('/cancel')) return json(200, {});
+        return json(200, { run: { id: 'run_own', status: 'succeeded', output: { concepts: ['Fenced Protocol'] } } });
+    };
+    await assert.rejects(() => aiDiscovery.discover(fencePage('fence-owner')), (e) => e.status === 409 && e.code === 'terms.stale_attempt');
+    assert.deepStrictEqual([getsOf('run_own').length, cancelsOf('run_own').length], [0, 0], 'a fenced attempt neither polls nor cancels the shared run');
+    // A poll failure after the takeover does not cancel the shared run either: cancel re-checks the attempt.
+    aiHook = async (url, opts) => {
+        if (opts.method === 'POST' && url.includes('/api/v1/runs?')) return json(202, { run: { id: 'run_own2', status: 'queued' } }, '/api/v1/runs/run_own2');
+        if (url.endsWith('/cancel')) return json(200, {});
+        await bumpAttempt('fence-cancel');
+        throw new Error('poll socket dropped');
+    };
+    await assert.rejects(() => aiDiscovery.discover(fencePage('fence-cancel')), (e) => e.status === 503);
+    assert.deepStrictEqual([getsOf('run_own2').length, cancelsOf('run_own2').length], [1, 0], 'cancel skips a run the newer attempt now waits on');
+
+    // No recovery run is submitted after the deadline.
+    let fakeNow = 1_000_000;
+    const lateCalls = [];
+    const extractLate = createAiExtractor({ aiUrl: 'http://ai.example', token: () => 't', pollMs: 1, sleep: async () => {}, clock: () => fakeNow,
+        fetchImpl: async (url, opts) => {
+            lateCalls.push({ url: String(url), method: opts.method });
+            if (String(url).includes('/retry')) return json(201, { run: { id: 'run_r', status: 'succeeded', output: { concepts: ['HTMX'] } } });
+            fakeNow += 60_000;
+            return json(200, { run: { id: 'run_late', status: 'failed' } });
+        } });
+    await assert.rejects(() => extractLate({ site: 'blog', url: 'https://openvibe.blog/x', revision: 'late-1', title: 'T', text: 'Body' }), /did not finish in time/);
+    assert.ok(!lateCalls.some((c) => c.url.includes('/retry')), 'no retry after the deadline');
+
+    // An ambiguous keyed submit is replayed without spending budget (AI answers the same run), so an exhausted budget
+    // never orphans an accepted run.
+    let reserved = 0;
+    const ambCalls = [];
+    const extractAmb = createAiExtractor({ aiUrl: 'http://ai.example', token: () => 't', pollMs: 1, sleep: async () => {},
+        fetchImpl: async (url, opts) => {
+            ambCalls.push({ url: String(url), method: opts.method, body: opts.body });
+            if (opts.method === 'POST' && ambCalls.length === 1) throw new Error('socket hang up');
+            if (opts.method === 'POST') return json(202, { run: { id: 'run_amb2', status: 'queued' } }, '/api/v1/runs/run_amb2');
+            return json(200, { run: { id: 'run_amb2', status: 'succeeded', output: { concepts: ['HTMX'] } } });
+        } });
+    const oneUnit = { reserve: async () => { if (reserved >= 1) throw Object.assign(new Error('exhausted'), { status: 409, code: 'terms.discovery_exhausted' }); reserved++; } };
+    assert.deepStrictEqual(await extractAmb({ site: 'blog', url: 'https://openvibe.blog/x', revision: 'amb-1', title: 'T', text: 'Body' }, oneUnit), ['HTMX']);
+    assert.strictEqual(reserved, 1, 'one reservation for one keyed run');
+    const ambPosts = ambCalls.filter((c) => c.method === 'POST');
+    assert.strictEqual(ambPosts.length, 2);
+    assert.strictEqual(JSON.parse(ambPosts[0].body).idempotency_key, JSON.parse(ambPosts[1].body).idempotency_key, 'the replay is the same keyed request');
+    // Past the deadline the replay only reconciles (no wait) and the accepted run is cancelled, never left behind.
+    fakeNow = 2_000_000;
+    const lateAmbCalls = [];
+    const extractLateAmb = createAiExtractor({ aiUrl: 'http://ai.example', token: () => 't', pollMs: 1, sleep: async () => {}, clock: () => fakeNow,
+        fetchImpl: async (url, opts) => {
+            lateAmbCalls.push({ url: String(url), method: opts.method });
+            if (String(url).endsWith('/cancel')) return json(200, { run: { id: 'run_late2', status: 'cancelled' } });
+            if (opts.method === 'POST' && lateAmbCalls.length === 1) { fakeNow += 60_000; throw new Error('socket hang up'); }
+            if (opts.method === 'POST') return json(202, { run: { id: 'run_late2', status: 'queued' } }, '/api/v1/runs/run_late2');
+            return json(200, { run: { id: 'run_late2', status: 'succeeded', output: { concepts: ['HTMX'] } } });
+        } });
+    await assert.rejects(() => extractLateAmb({ site: 'blog', url: 'https://openvibe.blog/x', revision: 'amb-2', title: 'T', text: 'Body' }, { reserve: async () => {} }), /did not finish in time/);
+    assert.match(lateAmbCalls[1].url, /\/api\/v1\/runs\?wait=0$/, 'the late replay only reconciles');
+    assert.ok(lateAmbCalls.some((c) => c.method === 'POST' && c.url.endsWith('/runs/run_late2/cancel')), 'the reconciled run is cancelled');
 
     const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8');
     assert.match(src, /require\('\.\/terms\/discovery'\)\.createDiscovery/);

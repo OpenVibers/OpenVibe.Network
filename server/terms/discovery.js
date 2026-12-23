@@ -27,11 +27,15 @@
  * are removed, an automatic request no longer seen on two public pages takes back its ask (an open request nobody else
  * asked for leaves GET /api/v1/terms/requests), and a late call for that revision or an older one is refused until the
  * publisher sends a newer public revision. Writes lock the head, then the publication row, then sightings in name order.
+ * A revision's digit runs lose their leading zeros ('07' is '7'), so a respelled retry is the same revision. Every AI
+ * submission is reserved under the head lock only while the attempt owns its row and its revision is the public head;
+ * each poll and recovery re-checks that, and an attempt a newer one took over never cancels their shared keyed run.
  */
 const crypto = require('crypto');
 const express = require('express');
 const { serviceAuth } = require('openvibe-contracts');
-const { conceptName } = require('./index');
+// One safety form and private-identifier rule for discovery and the direct POST /api/v1/terms/request.
+const { conceptName, safetyForm, isPrivateIdentifier } = require('./index');
 
 const MAX_TITLE = 300;
 const MAX_TEXT = 20000;
@@ -51,7 +55,12 @@ const clip = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u0008\u000b\
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
 
-/** A publisher's canonical revision token: string or non-negative integer, bounded, no spaces/control chars. */
+/**
+ * A publisher's canonical revision token: string or non-negative integer, bounded, no spaces/control chars. Digit runs
+ * lose their leading zeros, so two spellings compareRevisions calls equal ('01' and '1', 'v1.02' and 'v1.2') are one
+ * revision everywhere: the head, the ledger row, the extraction key. A respelled retry is a duplicate, never a new
+ * revision that withdraws the page's sightings.
+ */
 function normalizeRevision(value) {
     if (typeof value === 'number') {
         if (!Number.isSafeInteger(value) || value < 0) return null;
@@ -59,32 +68,9 @@ function normalizeRevision(value) {
     }
     if (typeof value !== 'string') return null;
     const rev = value.trim();
-    return REVISION_RE.test(rev) ? rev : null;
+    return REVISION_RE.test(rev) ? rev.replace(/\d+/g, (run) => run.replace(/^0+(?=\d)/, '')) : null;
 }
 
-/** Private identifiers and data that must never enter the public unknown-term queue. */
-const PRIVATE_ID_PATTERNS = [
-    /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i,                       // email address
-    /\b\d{1,3}(?:\.\d{1,3}){3}\b/,                                      // IPv4 address
-    /\b(?:[a-f0-9]{1,4}:){2,}[a-f0-9]{1,4}\b/i,                         // IPv6 address
-    /\bwww\.[a-z0-9-]+/i,                                               // bare www host
-    /\bhttps?:\/\//i,                                                   // URL
-    /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|ai|app|dev|edu|gov|co|uk|de|fr|es|it|nl|ca|au|info|biz|me|tv|xyz|so|example|local|internal|lan|test)\b/i,
-    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, // UUID
-    /\b(?:usr|obj|chn|msg|tok|run|prj|app|bea|sk|pk|rk|gh[sopur]|AKIA|AIza)[_-][A-Za-z0-9_-]{6,}\b/, // ids/tokens/keys
-    /\b[a-f0-9]{24,}\b/i,                                               // long hex hash/token
-    /(^|\s)(?:~\/|\/?(?:home|Users|etc|var|tmp|private)\/|\b[A-Za-z]:\\)/, // file path
-    /^\+?[()\d][\d ()-]{6,}$/,                                         // phone-like string
-];
-/**
- * The form the safety checks read: NFKC (full-width ＠ ． and digits become ASCII), invisible format characters
- * dropped, the ideographic full stop NFKC keeps read as a dot, dash lookalikes as '-'.
- */
-const safetyForm = (s) => String(s == null ? '' : s).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\u3002/g, '.').replace(/[\u2010-\u2015\u2212]/g, '-');
-function isPrivateIdentifier(name) {
-    const forms = [String(name || ''), safetyForm(name)];
-    return forms.some((f) => PRIVATE_ID_PATTERNS.some((re) => re.test(f)));
-}
 function isOpenVibeTerm(name) {
     return /openvibe/i.test(String(name || '')) || /openvibe/i.test(safetyForm(name));
 }
@@ -165,10 +151,12 @@ function compareRevisions(a, b) {
 
 /**
  * The small-model extraction pass: creates one idempotent, privacy-restricted run per publication attempt, polls
- * queued/running work, recovers a failed/cancelled no-retention run with fresh publisher input (bounded and
- * idempotent in AI), and cancels known work on a timeout or poll error.
+ * queued/running work, recovers a failed/cancelled no-retention run with fresh publisher input (bounded, never after
+ * the deadline), and cancels known work on a timeout or poll error. An ambiguous keyed submit is replayed as the same
+ * keyed request without new budget (past the deadline only to reconcile and cancel it). With context.check (the
+ * discovery ledger) every poll and recovery stops for a superseded revision or a fenced attempt.
  */
-function createAiExtractor({ aiUrl = 'http://127.0.0.1:4700', privateKey = null, issuer = null, fetchImpl = globalThis.fetch, timeoutMs = 60000, token = null, pollMs = 1000, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+function createAiExtractor({ aiUrl = 'http://127.0.0.1:4700', privateKey = null, issuer = null, fetchImpl = globalThis.fetch, timeoutMs = 60000, token = null, pollMs = 1000, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), clock = () => Date.now() } = {}) {
     const base = String(aiUrl || '').replace(/\/+$/, '');
     if (!base || !token && !(privateKey && issuer)) throw new Error('term discovery AI is not configured');
     const bearer = token || networkToken({ privateKey, issuer });
@@ -204,7 +192,7 @@ function createAiExtractor({ aiUrl = 'http://127.0.0.1:4700', privateKey = null,
         if (!rev) throw new Error('AI term discovery requires a publication revision');
         const input = { site, url, revision: rev, title: clip(title, MAX_TITLE), text: clip(text, MAX_TEXT) };
         const idempotency_key = termExtractionKey({ ...input, site, url, revision: rev });
-        const deadline = Date.now() + timeoutMs;
+        const deadline = clock() + timeoutMs;
         const auth = { Accept: 'application/json', Authorization: `Bearer ${bearer()}` };
         const waitMs = Math.max(1000, timeoutMs - 5000);
         const spend = async () => {
@@ -219,66 +207,91 @@ function createAiExtractor({ aiUrl = 'http://127.0.0.1:4700', privateKey = null,
             ...(body ? { body: JSON.stringify(body) } : {}),
             signal: AbortSignal.timeout(Math.max(1000, signalMs)),
         });
-        // A network/abort failure around a keyed submit is ambiguous: replay the same keyed request once so an
-        // accepted run is reconciled rather than submitted again under a fresh key.
-        const submit = async (url, body, signalMs) => {
-            await spend();
-            try { return await postRun(url, body, signalMs); }
-            catch (err) {
-                if (Date.now() + 1000 >= deadline) throw err;
-                await spend();
-                return await postRun(url, body, Math.max(1000, deadline - Date.now()));
-            }
+        // The attempt is re-checked before every poll and recovery: a superseded revision or a withdrawn page stops
+        // (and cancels its run); an attempt a newer one took over stops without cancelling the shared keyed run.
+        const guard = async () => {
+            if (!context || typeof context.check !== 'function') return;
+            const state = await context.check();
+            if (state === 'superseded') throw fail(409, 'terms.stale_revision', 'a newer publication revision has already been accepted');
+            if (state === 'fenced') throw fail(409, 'terms.stale_attempt', 'a newer attempt owns this publication revision');
+        };
+        const createUrl = (wait) => `${base}/api/v1/runs?wait=${wait}`;
+        const createBody = {
+            workflow: 'network.term_discovery',
+            input,
+            idempotency_key,
+            // Minimize eligible providers: only offers that keep nothing and train on nothing (or own deployment).
+            data_policy: 'private',
         };
         let r = null, body = null, run = null, knownLocation = null;
+        // The keyed run is the one every attempt at this revision content shares (AI answers the same run for the
+        // same idempotency key); a recovery run belongs to this attempt alone.
+        let sharedRun = true;
         const cancelKnown = async () => {
             const rawLocation = knownLocation || (r ? locationOf(r, body, run) : null);
             const cancelUrl = cancelOf(rawLocation, run);
             if (!cancelUrl || (run && TERMINAL_RUN.has(String(run.status)))) return;
+            if (sharedRun && context && typeof context.check === 'function') {
+                // A newer attempt now waits on the same keyed run: leave it running for that attempt.
+                try { if (await context.check() === 'fenced') return; } catch { /* unknown: cancel rather than leave it behind */ }
+            }
             try { await fetchImpl(cancelUrl, { method: 'POST', redirect: 'error', headers: auth, signal: AbortSignal.timeout(5000) }); } catch { /* run may have finished */ }
         };
         const readJson = async (res) => {
             const parsed = await res.json().catch(() => null);
             return parsed && typeof parsed === 'object' ? parsed : null;
         };
-        let polls = 0;
-        try {
-            r = await submit(`${base}/api/v1/runs?wait=${waitMs}`, {
-                workflow: 'network.term_discovery',
-                input,
-                idempotency_key,
-                // Minimize eligible providers: only offers that keep nothing and train on nothing (or own deployment).
-                data_policy: 'private',
-            }, timeoutMs);
-            if (!r.ok) throw new Error(`AI term discovery answered ${r.status}`);
+        const take = async (res) => {
+            r = res;
             body = await readJson(r);
             run = body && body.run && typeof body.run === 'object' ? body.run : null;
-            const firstLocation = locationOf(r, body, run);
-            if (firstLocation) knownLocation = absolute(firstLocation);
+            const location = locationOf(r, body, run);
+            knownLocation = location ? absolute(location) : null;
+        };
+        let polls = 0;
+        try {
+            await spend();
+            let first, late = false;
+            try { first = await postRun(createUrl(waitMs), createBody, timeoutMs); }
+            catch (err) {
+                // A network/abort failure around the keyed submit is ambiguous: AI may have accepted the run. The same
+                // keyed request is idempotent in AI (the same run, never a second one), so the replay spends no budget
+                // and is always made; past the deadline it only reconciles (no wait) so the accepted run is cancelled.
+                late = clock() + 1000 >= deadline;
+                first = await postRun(createUrl(late ? 0 : waitMs), createBody, late ? 5000 : Math.max(1000, deadline - clock())).catch(() => null);
+                if (!first) throw err;
+            }
+            if (!first.ok) throw new Error(`AI term discovery answered ${first.status}`);
+            await take(first);
+            if (late && !(run && TERMINAL_RUN.has(String(run.status)))) throw new Error('AI term discovery did not finish in time');
             let recoveries = 0;
             for (;;) {
                 if (run && TERMINAL_RUN.has(String(run.status))) {
                     if (!['failed', 'cancelled', 'canceled'].includes(String(run.status))) break;
                     if (recoveries >= MAX_EXTRACT_RETRIES || typeof run.id !== 'string') throw new Error('AI term discovery run failed');
+                    // No recovery run after the deadline, nor for an attempt that no longer owns a public revision.
+                    if (clock() + 1000 >= deadline) throw new Error('AI term discovery did not finish in time');
+                    await guard();
                     recoveries++;
-                    r = await submit(`${base}/api/v1/runs/${encodeURIComponent(run.id)}/retry?wait=${waitMs}`, { input }, Math.max(1000, deadline - Date.now()));
-                    if (!r.ok) throw new Error(`AI term discovery retry answered ${r.status}`);
-                    body = await readJson(r);
-                    run = body && body.run && typeof body.run === 'object' ? body.run : null;
-                    const nextLocation = locationOf(r, body, run);
-                    knownLocation = nextLocation ? absolute(nextLocation) : null;
+                    await spend();
+                    sharedRun = false;
+                    // A retry is a new run in AI (not idempotent): an ambiguous failure is not replayed into a second one.
+                    const next = await postRun(`${base}/api/v1/runs/${encodeURIComponent(run.id)}/retry?wait=${waitMs}`, { input }, Math.max(1000, deadline - clock()));
+                    if (!next.ok) throw new Error(`AI term discovery retry answered ${next.status}`);
+                    await take(next);
                     continue;
                 }
                 if (!knownLocation) {
                     if (r.status === 202 || run) throw new Error('AI term discovery accepted a run without a location');
                     throw new Error('AI term discovery returned no run');
                 }
-                if (Date.now() >= deadline) throw new Error('AI term discovery did not finish in time');
+                if (clock() >= deadline) throw new Error('AI term discovery did not finish in time');
                 const wait = Math.min(pollMs * (2 ** Math.min(polls, 3)), 5000);
                 polls++;
-                await sleep(Math.min(wait, Math.max(0, deadline - Date.now())));
-                if (Date.now() >= deadline) throw new Error('AI term discovery did not finish in time');
-                const remain = Math.max(1000, deadline - Date.now());
+                await sleep(Math.min(wait, Math.max(0, deadline - clock())));
+                if (clock() >= deadline) throw new Error('AI term discovery did not finish in time');
+                await guard();
+                const remain = Math.max(1000, deadline - clock());
                 r = await fetchImpl(knownLocation, { method: 'GET', redirect: 'error', headers: auth, signal: AbortSignal.timeout(Math.min(10000, remain)) });
                 if (!r.ok) throw new Error(`AI term discovery poll answered ${r.status}`);
                 body = await readJson(r);
@@ -544,20 +557,43 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
             throw fail(409, 'terms.stale_revision', 'a newer publication revision has already been accepted');
         }
 
+        // This attempt's standing: 'fenced' once a newer attempt owns the publication row (it may share the keyed AI
+        // run), 'superseded' once the head moved to another revision/content or the page was withdrawn.
+        const attemptState = async () => {
+            const owner = await db.prepare('SELECT status, attempts FROM term_discovery_publications WHERE publication_key = ? AND revision = ?').get(page.key, rev);
+            if (!owner || owner.status !== 'running' || Number(owner.attempts) !== claim.attempt) return 'fenced';
+            const head = await db.prepare('SELECT revision, content_hash, status FROM term_discovery_heads WHERE publication_key = ?').get(page.key);
+            if (!head || head.status === 'withdrawn' || head.revision !== rev || head.content_hash !== contentHash) return 'superseded';
+            return 'ok';
+        };
         let raw;
         try {
             raw = await runExtract(
                 { site: page.site, url: page.url, revision: rev, title: cleanTitle, text: cleanText },
-                { reserve: async () => {
-                    const updated = await db.prepare(`UPDATE term_discovery_publications SET submissions = submissions + 1, updated_at = ov_now()
-                        WHERE publication_key = ? AND revision = ? AND status = 'running' AND attempts = ? AND submissions < ? RETURNING submissions`)
-                        .get(page.key, rev, claim.attempt, MAX_AI_SUBMISSIONS);
-                    if (!updated) throw fail(409, 'terms.discovery_exhausted', 'this publication revision has reached its AI submission budget');
-                } },
+                {
+                    check: attemptState,
+                    // Every AI submission is reserved under the head lock (the order admission and withdrawal take), and
+                    // only while this attempt owns its running row and its revision/content is still the public head.
+                    reserve: async () => {
+                        const state = await db.tx(async () => {
+                            const head = await db.prepare('SELECT revision, content_hash, status FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
+                            const owner = await db.prepare('SELECT status, attempts, submissions FROM term_discovery_publications WHERE publication_key = ? AND revision = ? FOR UPDATE').get(page.key, rev);
+                            if (!owner || owner.status !== 'running' || Number(owner.attempts) !== claim.attempt) return 'fenced';
+                            if (!head || head.status === 'withdrawn' || head.revision !== rev || head.content_hash !== contentHash) return 'superseded';
+                            const updated = await db.prepare(`UPDATE term_discovery_publications SET submissions = submissions + 1, updated_at = ov_now()
+                                WHERE publication_key = ? AND revision = ? AND status = 'running' AND attempts = ? AND submissions < ? RETURNING submissions`)
+                                .get(page.key, rev, claim.attempt, MAX_AI_SUBMISSIONS);
+                            return updated ? 'ok' : 'exhausted';
+                        });
+                        if (state === 'superseded') throw fail(409, 'terms.stale_revision', 'a newer publication revision has already been accepted');
+                        if (state === 'fenced') throw fail(409, 'terms.stale_attempt', 'a newer attempt owns this publication revision');
+                        if (state !== 'ok') throw fail(409, 'terms.discovery_exhausted', 'this publication revision has reached its AI submission budget');
+                    },
+                },
             );
         } catch (err) {
             await failAttempt(page.key, rev, claim.attempt, err && err.message ? err.message : 'extraction failed');
-            if (err && err.code === 'terms.discovery_exhausted') throw err;
+            if (err && ['terms.discovery_exhausted', 'terms.stale_revision', 'terms.stale_attempt'].includes(err.code)) throw err;
             if (log && log.warn) log.warn(`[terms] discovery extraction failed: ${err && err.message ? err.message.slice(0, 160) : 'error'}`);
             throw fail(503, 'terms.discovery_unavailable', 'term discovery is unavailable');
         }
