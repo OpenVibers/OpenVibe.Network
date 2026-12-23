@@ -169,10 +169,10 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
     });
 
     // ─── PUT /api/notifications/preferences ────────────────
-    // Body: { category, enabled, sound, toasts, email, digest, push }
+    // Body: { category, enabled, sound, toasts, email, digest, push, tz } (tz: the digest's zone, read with digest)
     router.put('/preferences', requireAuth, async (req, res) => {
         try {
-            const { category, enabled, sound, toasts, email, digest, push } = req.body;
+            const { category, enabled, sound, toasts, email, digest, push, tz } = req.body;
             if (!category) return res.status(400).json({ ok: false, error: 'Category required' });
             await notificationService.setPreference(req.user.id, category, {
                 enabled,
@@ -181,6 +181,7 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
                 email,
                 digest,
                 push,
+                tz,
             });
             res.json({ ok: true });
         } catch (err) {

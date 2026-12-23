@@ -50,7 +50,7 @@ function badRequest(message) {
 // A category's channel switches and what a first write stores for the ones the request does not name.
 // email and push take null too: no explicit choice (email follows shouldEmail()'s defaults, push is on).
 const PREF_CHANNELS = [['enabled', false], ['sound', false], ['toasts', false], ['email', true], ['push', true]];
-const PREF_DEFAULTS = { enabled: 1, sound: 1, toasts: 1, email: null, digest: null, push: null };
+const PREF_DEFAULTS = { enabled: 1, sound: 1, toasts: 1, email: null, digest: null, push: null, digest_tz: null };
 
 /**
  * One channel switch from a request: true/false (also 1/0 and their strings) or, where allowed, null. Anything
@@ -663,17 +663,23 @@ class NotificationService {
             if (updates[col] !== undefined) set[col] = channelValue(col, updates[col], nullable);
         }
         if (updates.digest !== undefined) {
-            if (updates.digest === null || updates.digest === 'off') set.digest = null;
+            if (updates.digest === null || updates.digest === 'off') { set.digest = null; set.digest_tz = null; }
             else if (DIGEST_PERIODS.has(updates.digest)) set.digest = updates.digest;
             else throw badRequest("digest must be 'off', 'hourly', 'daily' or 'weekly'");
+            // The zone a daily or weekly digest reads 08:00 in when no quiet hours are saved: sent with the choice
+            // (the page sends the device's zone). An "off" forgets it; a choice without one keeps the zone saved.
+            if (set.digest && updates.tz !== undefined) {
+                if (updates.tz !== null && !validTimeZone(updates.tz)) throw badRequest("tz must be an IANA time zone");
+                set.digest_tz = updates.tz;
+            }
         }
         const cols = Object.keys(set);   // names from PREF_CHANNELS/digest only, never from the request
         const row = { ...PREF_DEFAULTS, ...set };
         await this.db.prepare(`
-            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push, digest_tz)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id, category) DO ${cols.length ? `UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}` : 'NOTHING'}
-        `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push);
+        `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push, row.digest_tz);
     }
 
     async resetPreference(userId, category) {

@@ -7,9 +7,12 @@
 // email when the period is due, then marks them emailed. Critical
 // notifications never wait here (the queue emails them at once).
 // Quiet hours always win: no digest is sent inside them.
+// The 08:00 of a daily or weekly digest is the person's own: the zone of
+// their saved quiet hours, else the zone saved with the digest choice
+// (the device's), else UTC.
 // ═══════════════════════════════════════════════════════════════
 
-const { inQuiet, zoned, rowToConfig } = require('./quiet-hours');
+const { inQuiet, zoned, rowToConfig, validTimeZone } = require('./quiet-hours');
 
 const DIGEST_PERIODS = new Set(['hourly', 'daily', 'weekly']);
 const HOUR_MS = 60 * 60 * 1000;
@@ -63,7 +66,7 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
     const rows = await db.prepare(`
         SELECT n.id, n.user_id, n.type, n.category, n.priority, n.title, n.message, n.service, n.url, n.created_at,
                u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at,
-               p.digest AS digest_period,
+               p.digest AS digest_period, p.digest_tz,
                q.enabled AS quiet_enabled, q.start_min AS quiet_start, q.end_min AS quiet_end, q.tz AS quiet_tz,
                r.last_sent_at
           FROM notifications n
@@ -90,12 +93,14 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
                     : rowToConfig({ enabled: row.quiet_enabled, start_min: row.quiet_start, end_min: row.quiet_end, tz: row.quiet_tz }),
                 periods: new Map(),
                 lastSent: new Map(),
+                zones: new Map(),
             };
             users.set(key, entry);
         }
         if (!entry.periods.has(row.digest_period)) entry.periods.set(row.digest_period, []);
         entry.periods.get(row.digest_period).push(row);
         entry.lastSent.set(row.digest_period, row.last_sent_at);
+        if (!entry.zones.has(row.digest_period) && validTimeZone(row.digest_tz)) entry.zones.set(row.digest_period, row.digest_tz);
     }
 
     const markEmailed = db.prepare('UPDATE notifications SET is_emailed = 1 WHERE id = ? AND is_emailed = 0');
@@ -117,7 +122,8 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
 
             for (const [period, items] of entry.periods) {
                 try {
-                    if (!digestDue(period, entry.lastSent.get(period), nowMs, entry.quiet.tz)) continue;
+                    const zone = entry.user.quiet_tz == null ? entry.zones.get(period) || 'UTC' : entry.quiet.tz;
+                    if (!digestDue(period, entry.lastSent.get(period), nowMs, zone)) continue;
                     const cap = notificationService.emailCaps ? await notificationService.emailCaps(user.user_id) : null;
                     if (cap === 'user-cap' || cap === 'global-cap') { skipped++; continue; }
                     const ok = await emailService.sendDigestEmail({

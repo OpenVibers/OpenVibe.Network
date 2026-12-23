@@ -128,7 +128,10 @@ async function loadNotifPrefs() {
 async function setDigest(sel) {
     const before = sel.dataset.was || 'off';
     try {
-        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: sel.dataset.cat, digest: sel.value }) });
+        // A daily or weekly digest comes around 08:00 on this device's clock, even with no quiet hours saved.
+        const body = { category: sel.dataset.cat, digest: sel.value };
+        if (sel.value !== 'off') { try { const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz) body.tz = tz; } catch (e) { /* the server keeps UTC */ } }
+        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify(body) });
         sel.dataset.was = sel.value;
     } catch (err) { sel.value = before; }
 }
