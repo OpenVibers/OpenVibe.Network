@@ -62,8 +62,8 @@ reuse `PUT/DELETE /api/v1/me/blocks/:target`. New beside them:
   (`?status=open&target=usr_…&kind=person|site&limit=`).
 - `POST /api/v1/me/reports { site, reason, detail, page_url, help_ticket }` — a safety report
   about an OpenVibe site instead of a person (plan 110): OpenVibe.Help sends the footer's
-  "Report a problem" on with the person's own token. `site` is an OpenVibe host
-  (`openvibe.live`), `page_url` an http(s) address kept as text and never fetched,
+  "Report a problem" on with the person's own token. `site` is exactly an OpenVibe host
+  (`openvibe.live`, or a host a service manifest lists; a made-up subdomain is refused), `page_url` an http(s) address kept as text and never fetched,
   `help_ticket` the `tkt_…` conversation staff answer in. Same reasons, the same queue (each
   entry has `kind`: `person` or `site`) and the same public counts; one open report per person
   and site. Off unless `NETWORK_SITE_SAFETY_REPORTS` is on.

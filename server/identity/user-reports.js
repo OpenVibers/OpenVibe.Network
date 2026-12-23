@@ -28,7 +28,7 @@ const cache = require('openvibe-shared/cache-policy');
 const { http, staff } = require('openvibe-contracts');
 const { staffClaims } = require('../auth/staff-claims');
 const { findTarget } = require('./blocks');
-const { isTrustedHost } = require('../auth/sso-owned');
+const { OWNED_ZONES, MANIFEST_HOSTS } = require('../auth/sso-owned');
 
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const REASONS = new Set(['spam', 'harassment', 'impersonation', 'explicit', 'scam', 'other']);
@@ -75,10 +75,16 @@ const cleanDetail = (value) => {
     return d;
 };
 
-/** An OpenVibe site's host ('openvibe.live'), or a ReportError: never a tenant's site or any other host. */
+/**
+ * An OpenVibe site's host ('openvibe.live'), or a ReportError: an owned zone itself or a host a service's manifest
+ * lists, exactly. Never a tenant's site, any other host, or a made-up subdomain of an owned zone: one open report per
+ * person and site holds only while the sites are a fixed list, so prefixing 'a1.', 'a2.'… cannot open report after
+ * report, each counted in the public counts.
+ */
+const SITES = new Set([...OWNED_ZONES, ...MANIFEST_HOSTS]);
 const cleanSite = (value) => {
     const h = String(value == null ? '' : value).trim().toLowerCase();
-    if (!/^[a-z0-9.-]{3,120}$/.test(h) || !isTrustedHost(h)) throw new ReportError(400, 'user_reports.site', 'site must be an OpenVibe site, for example openvibe.live');
+    if (!/^[a-z0-9.-]{3,120}$/.test(h) || !SITES.has(h)) throw new ReportError(400, 'user_reports.site', 'site must be an OpenVibe site, for example openvibe.live');
     return h;
 };
 /** The page as typed, http(s) only, or null. Kept as text; this service never fetches it. */

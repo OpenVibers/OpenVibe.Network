@@ -87,6 +87,18 @@ const t = require('../server/identity/report-transparency');
             assert.strictEqual((await r.json()).code, code, JSON.stringify(bad));
         }
 
+        // A site is one of OpenVibe's own sites exactly: a made-up subdomain of an owned zone is no site, so one person
+        // cannot open report after report (each one counted in public) by changing the prefix.
+        const beforeMadeUp = await intake(month);
+        for (const madeUp of ['zz1.openvibe.live', 'zz2.openvibe.live', 'a.b.openvibe.network', 'x.openre.stream']) {
+            const r = await post(on, { site: madeUp, reason: 'explicit' });
+            assert.strictEqual(r.status, 400, `${madeUp} is not an OpenVibe site`);
+            assert.strictEqual((await r.json()).code, 'user_reports.site', madeUp);
+        }
+        assert.deepStrictEqual(await intake(month), beforeMadeUp, 'made-up sites add nothing to the public counts');
+        const listed = await post(on, { site: 'ingest.openvibe.live', reason: 'other' });
+        assert.strictEqual(listed.status, 201, "a host a service's manifest lists is a site");
+
         // A person report still works beside it, through the same route.
         const person = await post(on, { target: cy.username, reason: 'spam' });
         assert.strictEqual(person.status, 201);
