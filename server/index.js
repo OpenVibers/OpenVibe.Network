@@ -901,16 +901,8 @@ app.get('/api/v1/home/popular', (_req, res) => {
 // site; this says it in words.
 const standing = require('./identity/standing').createStanding({ db });
 require('./identity/standing').setShared(standing);
-app.get('/api/v1/me/standing', rateLimit({ windowMs: 60_000, max: 30 }), requireAuth, async (req, res) => {
-    if (!req.user || req.user.is_anon) return res.status(403).json({ error: 'Sign in to see your standing', code: 'auth.required' });
-    try {
-        const user = await db.prepare('SELECT id, subject_id, role, is_banned, email_verified, created_at FROM users WHERE id = ?').get(req.user.id);
-        // Their Vibes with their own token (Billing shows a person's credits to nobody else).
-        const auth = String(req.headers.authorization || '');
-        if (/^Bearer\s+\S/i.test(auth)) await require('./identity/standing').readVibes(user.subject_id, auth);
-        res.set('Cache-Control', 'private, no-store').json(await standing.view(user));
-    } catch (err) { res.status(503).json({ error: 'Standing is unavailable right now', code: 'standing.unavailable' }); }
-});
+// in_force is the level the session's signed token carries (what sites enforce); the fresh level reaches it on renewal.
+app.get('/api/v1/me/standing', rateLimit({ windowMs: 60_000, max: 30 }), requireAuth, require('./identity/standing').meStandingRoute({ db, standing }));
 app.get('/api/v1/me/try-next', rateLimit({ windowMs: 60_000, max: 60 }), requireAuth, async (req, res) => {
     if (!req.user || req.user.is_anon) return res.status(403).json({ error: 'Sign in to get Try next' });
     const limit = Math.min(10, Math.max(1, parseInt(req.query.limit, 10) || 3));
