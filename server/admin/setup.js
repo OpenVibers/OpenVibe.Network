@@ -20,7 +20,10 @@
  * A legal to-do records its proof (plan new 332): who checked it, when, and a link or a note of what shows it is done
  * (NCMEC's confirmation, the Copyright Office's agent record, the Public Suffix List's merged change). Marking one done
  * without that proof is refused; one marked done before proof was asked for stays done, flagged proof_missing, so the
- * page asks for it. The proof text is kept in network.setup only, never in the audit row.
+ * page asks for it. The proof text is kept in its own namespace, network.setup_proof, never in the audit row; network.setup
+ * keeps exactly the { done_at, done_by } the previous release validates (its schema refuses any other member, so a proof
+ * kept there would make every Mark done fail after a rollback). A proof names the done_at of the mark it was given with
+ * and counts only for that mark.
  * Dependent steps are one owner action (plan new 381): the needed keys of one sign-up (the same service, namespace,
  * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
@@ -61,7 +64,6 @@ const DONE = Object.freeze({
     properties: {
         done_at: { type: 'string', maxLength: 40, title: 'Done on', description: 'When the owner marked it done, as an ISO date and time.' },
         done_by: { type: 'string', maxLength: 80, title: 'Done by', description: 'The username of the person who marked it done (the owner).' },
-        evidence: { type: 'string', maxLength: EVIDENCE_MAX, title: 'Proof', description: 'How the person who checked it knows it is done: a link to the confirmation, or a short note such as the registration number.' },
     },
 });
 const task = (title, description, ownerInput, requiredFor) => ({
@@ -102,17 +104,41 @@ const TASKS_SCHEMA = Object.freeze({
     },
 });
 
+// The proof each legal to-do was marked done with (plan new 332), apart from network.setup (see the header).
+const PROOF_NAMESPACE = 'network.setup_proof';
+const PROOF = Object.freeze({
+    type: ['object', 'null'],
+    additionalProperties: false,
+    properties: {
+        done_at: { type: 'string', maxLength: 40, title: 'For the mark of', description: 'The done_at of the done mark this proof was given with; a later mark needs its own.' },
+        evidence: { type: 'string', maxLength: EVIDENCE_MAX, title: 'Proof', description: 'How the person who checked it knows it is done: a link to the confirmation, or a short note such as the registration number.' },
+    },
+});
+const PROOF_SCHEMA = Object.freeze({
+    title: 'Proof of the owner to-dos',
+    description: 'What shows each legal or registration to-do is done: a link to the confirmation, or a short note. Kept with the done mark it was given with.',
+    type: 'object',
+    additionalProperties: false,
+    properties: Object.fromEntries(Object.entries(TASKS_SCHEMA.properties).filter(([, p]) => p['x-owner-input'].group === PROOF_GROUP)
+        .map(([k, p]) => [k, { ...PROOF, title: `Proof: ${p.title}`, description: `What shows "${p.title}" is done.` }])),
+});
+
 const byDb = new WeakMap();
-/** Network's own to-do store (openvibe-shared/config, namespace network.setup), one per database handle. */
-async function tasksStore(db, log = console) {
-    if (byDb.has(db)) return byDb.get(db);
+const proofByDb = new WeakMap();
+/** A config store of Network's own (openvibe-shared/config), one per database handle and namespace. */
+async function ownStore(cache, db, log, namespace, schema) {
+    if (cache.has(db)) return cache.get(db);
     const ready = config.createConfigStore({
-        db, service: 'network', namespace: NAMESPACE, schema: TASKS_SCHEMA,
+        db, service: 'network', namespace, schema,
         log: { info: () => {}, warn: (m) => (log.warn || log.log || (() => {})).call(log, `[Setup] ${m}`), error: (m) => (log.error || log.warn || (() => {})).call(log, `[Setup] ${m}`) },
     });
-    byDb.set(db, ready);
-    try { return await ready; } catch (err) { byDb.delete(db); throw err; }
+    cache.set(db, ready);
+    try { return await ready; } catch (err) { cache.delete(db); throw err; }
 }
+/** Network's own to-do store (namespace network.setup). */
+const tasksStore = (db, log = console) => ownStore(byDb, db, log, NAMESPACE, TASKS_SCHEMA);
+/** The proof of the legal to-dos (namespace network.setup_proof). */
+const proofStore = (db, log = console) => ownStore(proofByDb, db, log, PROOF_NAMESPACE, PROOF_SCHEMA);
 
 const isSet = (value, secret) => {
     if (secret) return !!(value && typeof value === 'object' && value.redacted === true && typeof value.fingerprint === 'string');
@@ -315,11 +341,12 @@ function evidenceOf(v) {
     return link ? { link, note: null } : { link: null, note: t };
 }
 
-/** One of Network's own to-dos. */
-function taskRow(key, prop, value) {
+/** One of Network's own to-dos; proof is its network.setup_proof value, counted only for the mark it was given with. */
+function taskRow(key, prop, value, proof) {
     const owner = prop['x-owner-input'];
     const proofNeeded = owner.group === PROOF_GROUP;
-    const done = value && typeof value === 'object' && value.done_at ? { at: day(value.done_at), by: text(value.done_by, 80) || null, evidence: evidenceOf(value.evidence) } : null;
+    const own = value && typeof value === 'object' && value.done_at && proof && typeof proof === 'object' && proof.done_at === value.done_at ? proof.evidence : null;
+    const done = value && typeof value === 'object' && value.done_at ? { at: day(value.done_at), by: text(value.done_by, 80) || null, evidence: evidenceOf(own) } : null;
     if (done && proofNeeded && !done.evidence) done.proof_missing = true;
     const requiredFor = text(prop['x-required-for'], 200) || null;
     return {
@@ -371,6 +398,9 @@ function createSetupRoutes(opts = {}) {
     const log = opts.log || console;
     const now = opts.now || (() => Date.now());
     const caller = createServiceCaller(opts);
+    // A to-do's proof and its done mark are two writes: one change at a time, so two at once cannot cross them.
+    let writing = Promise.resolve();
+    const oneAtATime = (fn) => { const run = writing.then(fn, fn); writing = run.catch(() => {}); return run; };
     r.use(requireOwner);
 
     const send = (res, status, body) => { res.set('Cache-Control', 'no-store'); return res.status(status).json(body); };
@@ -380,7 +410,7 @@ function createSetupRoutes(opts = {}) {
         try {
             const db = dbOf(req);
             const services = opts.services || SERVICES;
-            const [answers, tests, store] = await Promise.all([
+            const [answers, tests, store, proofs] = await Promise.all([
                 Promise.all(services.map(async (service) => {
                     try { return { service, ...(await caller.serviceNamespaces(req, service, { timeout: LIST_TIMEOUT_MS })) }; } catch (err) {
                         log.warn(`[Setup] ${service}: ${err && err.message ? String(err.message).split('\n')[0].slice(0, 160) : 'failed'}`);
@@ -389,6 +419,7 @@ function createSetupRoutes(opts = {}) {
                 })),
                 latestTests(db),
                 tasksStore(db, log),
+                proofStore(db, log),
             ]);
             const rows = [];
             const reach = [];
@@ -412,7 +443,8 @@ function createSetupRoutes(opts = {}) {
             }
             settleAlternatives(rows);
             const values = store.get();
-            for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key]));
+            const proof = proofs.get();
+            for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key], proof[key]));
             settleDependents(rows);
             send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach });
         } catch (err) {
@@ -427,24 +459,37 @@ function createSetupRoutes(opts = {}) {
             if (!KEY_RE.test(key) || !Object.prototype.hasOwnProperty.call(TASKS_SCHEMA.properties, key)) return send(res, 404, { ok: false, error: 'No such to-do', code: 'setup.task_not_found' });
             const body = req.body && typeof req.body === 'object' ? req.body : {};
             if (typeof body.done !== 'boolean') return send(res, 400, { ok: false, error: 'Say done: true or false', code: 'setup.bad_request' });
-            const db = dbOf(req);
-            const store = await tasksStore(db, log);
-            const actor = siteConfig.actorOf(req.user);
-            const title = TASKS_SCHEMA.properties[key].title;
             if (body.evidence !== undefined && typeof body.evidence !== 'string') return send(res, 400, { ok: false, error: 'Proof is a link or a short note', code: 'setup.bad_request' });
-            const evidence = body.done ? text(body.evidence, EVIDENCE_MAX) : '';
-            if (body.done && !evidence && TASKS_SCHEMA.properties[key]['x-owner-input'].group === PROOF_GROUP) {
+            const prop = TASKS_SCHEMA.properties[key];
+            const proofNeeded = prop['x-owner-input'].group === PROOF_GROUP;
+            const evidence = body.done && proofNeeded ? text(body.evidence, EVIDENCE_MAX) : '';
+            if (body.done && proofNeeded && !evidence) {
                 return send(res, 400, { ok: false, error: 'Add the proof: a link to the confirmation, or a short note of what shows it is done', code: 'setup.evidence_required' });
             }
-            if (!body.done && store.get(key) == null) return send(res, 200, { ok: true, row: taskRow(key, TASKS_SCHEMA.properties[key], null) });
-            const snap = body.done
-                ? await store.apply({ [key]: { done_at: new Date(now()).toISOString(), done_by: String(req.user.username || '').slice(0, 80), ...(evidence ? { evidence } : {}) } }, { merge: true, actor, reason: `Marked done: ${title}` })
-                : await store.apply({}, { merge: true, unset: [key], actor, reason: `Marked not done: ${title}` });
-            try {
-                await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
-                    .run(req.user.id, 'setup_task', JSON.stringify({ key, done: body.done, evidence: !!evidence, revision: snap && snap.revision }));
-            } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
-            send(res, 200, { ok: true, row: taskRow(key, TASKS_SCHEMA.properties[key], store.get(key)) });
+            const db = dbOf(req);
+            const [store, proofs] = await Promise.all([tasksStore(db, log), proofStore(db, log)]);
+            const actor = siteConfig.actorOf(req.user);
+            const title = prop.title;
+            await oneAtATime(async () => {
+                if (!body.done && store.get(key) == null) return send(res, 200, { ok: true, row: taskRow(key, prop, null, null) });
+                let snap;
+                if (body.done) {
+                    const doneAt = new Date(now()).toISOString();
+                    // The proof first, naming the mark it is for: if the mark then fails, the proof counts for nothing.
+                    if (evidence) await proofs.apply({ [key]: { done_at: doneAt, evidence } }, { merge: true, actor, reason: `Proof given: ${title}` });
+                    snap = await store.apply({ [key]: { done_at: doneAt, done_by: String(req.user.username || '').slice(0, 80) } }, { merge: true, actor, reason: `Marked done: ${title}` });
+                } else {
+                    snap = await store.apply({}, { merge: true, unset: [key], actor, reason: `Marked not done: ${title}` });
+                    if (proofs.get(key) != null) {
+                        try { await proofs.apply({}, { merge: true, unset: [key], actor, reason: `Marked not done: ${title}` }); } catch (err) { log.warn(`[Setup] proof not removed: ${err.message}`); }
+                    }
+                }
+                try {
+                    await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+                        .run(req.user.id, 'setup_task', JSON.stringify({ key, done: body.done, evidence: !!evidence, revision: snap && snap.revision }));
+                } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
+                send(res, 200, { ok: true, row: taskRow(key, prop, store.get(key), proofs.get(key)) });
+            });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'The to-do could not be saved', code: 'setup.internal' });
@@ -454,4 +499,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, taskRow, isSecretKey, tasksStore, proofStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, NAMESPACE, PROOF_NAMESPACE, GROUPS, STATES };

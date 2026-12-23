@@ -45,6 +45,8 @@ function fake(name) {
 
 const fp = (v) => crypto.createHash('sha256').update(`fake|${v}`).digest('hex');
 const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
+/** A store of network.setup as another release defines it, on the same database. */
+const sharedConfigStore = (db, schema, log) => require('openvibe-shared/config').createConfigStore({ db, service: 'network', namespace: 'network.setup', schema, log });
 
 (async () => {
     const SECRET = 'setup-sentinel-bot-token-6c2e9a-never-stored';
@@ -247,10 +249,31 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         assert.strictEqual(r.body.rows.find((x) => x.key === 'ncmec_registration').state, 'connected', 'a to-do marked done stays done');
         const snap = await w.db.prepare("SELECT values_json, created_by FROM config_snapshots WHERE namespace = 'network.setup' AND state = 'active'").get();
         assert.ok(JSON.parse(snap.values_json).ncmec_registration.done_at, 'it is a revision of network.setup');
-        assert.strictEqual(JSON.parse(snap.values_json).ncmec_registration.evidence, PROOF, 'the proof is kept in network.setup');
+        assert.deepStrictEqual(Object.keys(JSON.parse(snap.values_json).ncmec_registration).sort(), ['done_at', 'done_by'], 'network.setup keeps only the done mark');
         assert.match(String(snap.created_by), new RegExp(owner.subject), 'made by the owner');
+        const proofSnap = await w.db.prepare("SELECT values_json FROM config_snapshots WHERE namespace = 'network.setup_proof' AND state = 'active'").get();
+        assert.deepStrictEqual(JSON.parse(proofSnap.values_json).ncmec_registration, { done_at: JSON.parse(snap.values_json).ncmec_registration.done_at, evidence: PROOF }, 'the proof is kept with the mark it was given with');
+        // The previous release (rolled back to, or beside this one) reads network.setup with a done mark of exactly
+        // { done_at, done_by } and additionalProperties: false; a proof given here must not stop it marking to-dos.
+        {
+            const { tasksStore, TASKS_SCHEMA: NOW_SCHEMA } = require('../server/admin/setup');
+            const previous = JSON.parse(JSON.stringify(NOW_SCHEMA));
+            for (const p of Object.values(previous.properties)) {
+                p.properties = { done_at: { type: 'string', maxLength: 40, title: 'Done on', description: 'When the owner marked it done, as an ISO date and time.' },
+                    done_by: { type: 'string', maxLength: 80, title: 'Done by', description: 'The username of the person who marked it done (the owner).' } };
+            }
+            const quiet = { info() {}, warn() {}, error() {} };
+            const old = await sharedConfigStore(w.db, previous, quiet);
+            await old.apply({ dnssec_records: { done_at: new Date().toISOString(), done_by: owner.username } }, { merge: true, actor: owner.subject, reason: 'previous release' });
+            await old.apply({}, { merge: true, unset: ['dnssec_records'], actor: owner.subject, reason: 'previous release' });
+            await (await tasksStore(w.db)).reload();
+        }
+        r = await ownerCall('GET', '/api/admin/setup');
+        assert.deepStrictEqual(r.body.rows.find((x) => x.key === 'ncmec_registration').done.evidence, { link: null, note: PROOF }, 'the proof survives the previous release');
         r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: false });
         assert.strictEqual(r.body.row.state, 'needed', 'and it can be undone');
+        const proofGone = await w.db.prepare("SELECT values_json FROM config_snapshots WHERE namespace = 'network.setup_proof' AND state = 'active'").get();
+        assert.strictEqual(JSON.parse(proofGone.values_json).ncmec_registration, undefined, 'Mark not done removes the proof too');
         r = await ownerCall('POST', '/api/admin/setup/tasks/no_such_thing', { done: true });
         assert.strictEqual(r.status, 404);
         r = await ownerCall('POST', '/api/admin/setup/tasks/dmca_agent', { done: 'yes' });
