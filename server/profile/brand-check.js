@@ -11,11 +11,14 @@
 // spaces), so OpenVibe.Network cannot be one: list the name the form accepts, never mark the dotted one done here.
 // ═══════════════════════════════════════════════════════════════
 // Every judgement below that the page or /avatar also makes is asked of their own code (pageFacts, shownAvatar,
-// sizedAvatar), so this readback and what the public is served cannot drift apart.
+// sizedAvatar), so this readback and what the public is served cannot drift apart. A served picture is also measured
+// (server/profile/brand-picture.js): another shape than the approved OpenVibe mark, or smaller than the largest size a
+// place asks for, is not complete.
 const usernames = require('../identity/usernames');
 const { profileUrl, avatarUrl } = require('./links');
 const { pageFacts, PROFILE_AVATAR } = require('./public');
 const { shownAvatar, sizedAvatar } = require('./avatar');
+const picture = require('./brand-picture');
 
 const MAX = 20;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -30,6 +33,8 @@ const SLOTS = [
         { px: PROFILE_AVATAR.phone, on: `${PROFILE_AVATAR.phoneMax} px wide or less` }] },
     { slot: 'chat', request: 32, display: [{ px: 32, on: 'every screen' }] },
 ];
+// The most pixels any place asks /avatar for: /avatar asks openvibe.media for twice the size, for sharp screens.
+const NEED_PX = Math.max(...SLOTS.map((s) => s.request)) * 2;
 
 /** 'a=A, b=B' → [{ handle, name }]: canonical handles, one each, at most 20; anything else is left out. */
 function parseList(raw) {
@@ -48,8 +53,9 @@ function parseList(raw) {
 
 const field = (name, state, shown, say) => ({ field: name, state, shown, say });
 
-/** One brand account's readback → its fields and an overall state: complete only when every field is ok. */
-function verdict(want, u) {
+/** One brand account's readback → its fields and an overall state: complete only when every field is ok. `stored` is
+ *  the served picture's measured size (brand-picture.measure); a served picture without one is not complete. */
+function verdict(want, u, stored) {
     const base = { handle: want.handle, expected_name: want.name, profile_url: profileUrl(want.handle) };
     if (!u) return { ...base, state: 'missing', fields: [], say: 'No public profile has this handle.' };
     if (u.moved_to) return { ...base, state: 'partial', moved_to: profileUrl(u.moved_to), fields: [], say: `This handle now points to @${u.moved_to}. List the new handle and update every link to it.` };
@@ -67,8 +73,19 @@ function verdict(want, u) {
     const sizes = SLOTS.map((s) => ({ slot: s.slot, request_px: s.request, display: s.display.map((d) => ({ ...d })), url: avatarUrl(u, s.request) }));
     if (!pic) fields.push(field('picture', 'missing', sizes, 'Shows the plain letter, not a brand picture.'));
     else if (!shownAvatar(pic)) fields.push(field('picture', 'missing', sizes, 'The stored picture is not on openvibe.media, so the plain letter shows. Set the picture again.'));
-    else if (sizedAvatar(pic, SLOTS[1].request) === pic) fields.push(field('picture', 'partial', sizes, 'Shown as stored, never resized. Set it again so it stays sharp at every size.'));
-    else fields.push(field('picture', 'ok', sizes, 'Stored. Look at it at every size it is drawn before calling it done.'));
+    else {
+        // Served: measured against the approved mark too. Complete only when it is resized per place and the right
+        // shape and size.
+        const resized = sizedAvatar(pic, SLOTS[1].request) !== pic;
+        const fit = picture.judge(stored, NEED_PX);
+        const say = [resized ? '' : 'Shown as stored, never resized. Set it again so it stays sharp at every size.', fit.say,
+            resized && fit.state === 'ok' ? 'Look at it at every size it is drawn before calling it done.' : ''].filter(Boolean).join(' ');
+        const f = field('picture', resized && fit.state === 'ok' ? 'ok' : 'partial', sizes, say);
+        const mark = picture.approved()[0];
+        f.stored = stored && stored.width ? { width: stored.width, height: stored.height, type: stored.type } : null;
+        f.approved = { name: mark.name, width: mark.width, height: mark.height };
+        fields.push(f);
+    }
     const color = String(u.profile_color || '');
     fields.push(COLOR_RE.test(color) ? field('colour', 'ok', color, 'The top band uses this colour.')
         : field('colour', 'missing', null, 'The top band uses the default colour.'));
@@ -94,30 +111,32 @@ function verdict(want, u) {
     return { ...base, state, fields };
 }
 
-/** Reads each listed handle's stored public fields now (SELECT only) and judges them. */
-async function readBack(db, list) {
-    const out = [];
+/** Reads each listed handle's stored public fields now (SELECT only), measures each served picture (one GET to
+ *  openvibe.media each, at once) and judges them. */
+async function readBack(db, list, fetchImpl = globalThis.fetch) {
+    const rows = [];
     for (const want of list) {
         const rec = await usernames.lookup(db, want.handle, { profile: true });
-        if (!rec) { out.push(verdict(want, null)); continue; }
-        if (rec.renamed) { out.push(verdict(want, { moved_to: rec.current })); continue; }
+        if (!rec) { rows.push([want, null]); continue; }
+        if (rec.renamed) { rows.push([want, { moved_to: rec.current }]); continue; }
         const row = await db.prepare('SELECT avatar_url FROM users WHERE id = ?').get(rec.id);
-        out.push(verdict(want, { ...rec, username: rec.current, handle: rec.current, avatar_url: row ? row.avatar_url : null }));
+        rows.push([want, { ...rec, username: rec.current, handle: rec.current, avatar_url: row ? row.avatar_url : null }]);
     }
-    return out;
+    const sizes = await Promise.all(rows.map(([, u]) => (u && shownAvatar(u.avatar_url) ? picture.measure(u.avatar_url, fetchImpl) : null)));
+    return rows.map(([want, u], i) => verdict(want, u, sizes[i]));
 }
 
-function router({ db, list = () => '', now = () => new Date() } = {}) {
+function router({ db, list = () => '', now = () => new Date(), fetchImpl = globalThis.fetch } = {}) {
     const r = require('express').Router();
     r.get('/', async (req, res, next) => {
         try {
             res.set('Cache-Control', 'no-store');
             const wanted = parseList(list());
             if (!wanted.length) return res.json({ enabled: false, profiles: [] });
-            res.json({ enabled: true, checked_at: now().toISOString(), profiles: await readBack(db, wanted) });
+            res.json({ enabled: true, checked_at: now().toISOString(), profiles: await readBack(db, wanted, fetchImpl) });
         } catch (err) { next(err); }
     });
     return r;
 }
 
-module.exports = { parseList, verdict, readBack, router, SLOTS };
+module.exports = { parseList, verdict, readBack, router, SLOTS, NEED_PX };
