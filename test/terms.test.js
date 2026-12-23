@@ -8,7 +8,8 @@ const http = require('http');
 const express = require('express');
 const T = require('../server/terms');
 
-// A stand-in for the statements the module runs (the real table is migrations/0108_term_requests.sql).
+// A stand-in for the statements the module runs (the real tables are migrations/0108_term_requests.sql and
+// 0138_term_clicks.sql; test/term-clicks-migration.test.js runs the real click SQL on PGlite).
 const rows = new Map();
 const clickRows = new Map(); // term_clicks_daily stand-in: `${term_id}|${day}` -> clicks
 const db = { prepare(sql) {
@@ -32,29 +33,9 @@ const db = { prepare(sql) {
                 }
                 return { last_30d: total, today: clickRows.get(`${termId}|${day}`) || 0 };
             }
-            if (/term_clicks_daily/.test(q) && /SUM\(clicks\)/.test(q)) {
-                const [termId, fromDay, toDay] = a;
-                let total = 0;
-                for (const [k, n] of clickRows) {
-                    const [t, d] = k.split('|');
-                    if (t === termId && d >= fromDay && d <= toDay) total += n;
-                }
-                return { last_30d: total };
-            }
-            if (/term_clicks_daily/.test(q)) {
-                const [termId, day] = a;
-                const n = clickRows.get(`${termId}|${day}`);
-                return n === undefined ? null : { clicks: n };
-            }
             return null;
         },
         run: async (...a) => {
-            if (/^INSERT INTO term_clicks_daily/.test(q)) {
-                const [termId, day] = a;
-                const k = `${termId}|${day}`;
-                clickRows.set(k, (clickRows.get(k) || 0) + 1);
-                return { changes: 1 };
-            }
             if (/^INSERT INTO term_requests/.test(q)) {
                 const [k, name, ctx] = a;
                 const r = rows.get(k);
@@ -158,6 +139,36 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await post('/requests/done', { name: 'Cloudflare Tunnel', url: 'https://openvibe.wiki/x' }, 'Bearer ok')).status, 403, 'only staff answer');
         assert.deepStrictEqual((await fetch(`${base}/requests`).then((x) => x.json())).requests.map((x) => x.name), ['Cloudflare Tunnel']);
     } finally { server.close(); }
+
+    // The click limit cannot be frozen (review of b7e1ebdf, point 2): a full Map forgets the pair clicked least
+    // recently instead of answering 429 to every new visitor until midnight, and a pair still being clicked keeps
+    // its count.
+    const lim = T.clickLimiter();
+    const day0 = '2026-12-22';
+    for (let i = 0; i < 31; i++) lim.hit('203.0.113.9:whip', day0);
+    for (let i = 0; i < 50_000; i++) { lim.hit(`198.51.${i}:connect`, day0); if (i % 1000 === 0) lim.hit('203.0.113.9:whip', day0); }
+    assert.strictEqual(lim.size, 50_000, 'the Map stays bounded');
+    assert.strictEqual(lim.hit('192.0.2.1:connect', day0), true, 'a new visitor is counted when the Map is full');
+    assert.strictEqual(lim.hit('203.0.113.9:whip', day0), false, 'a pair still being clicked keeps its count past the cap');
+    assert.strictEqual(lim.hit('203.0.113.9:whip', '2026-12-23'), true, 'a new day starts over');
+
+    // One clock (point 3): the route's limit day and the stored row's day both come from createTerms({ now }).
+    let clock = Date.parse('2026-12-01T23:59:00Z');
+    const clocked = T.createTerms({ db, sites, catalog, now: () => clock, log: { warn() {} } });
+    await clocked.refresh();
+    const app2 = express();
+    app2.use('/api/v1/terms', T.router({ terms: clocked, requireAuth }));
+    const server2 = http.createServer(app2).listen(0);
+    const base2 = `http://127.0.0.1:${server2.address().port}/api/v1/terms`;
+    try {
+        for (let i = 0; i < 30; i++) assert.strictEqual((await fetch(`${base2}/rss/click`, { method: 'POST' })).status, 200);
+        assert.strictEqual((await fetch(`${base2}/rss/click`, { method: 'POST' })).status, 429, '30 a day on the injected day');
+        clock = Date.parse('2026-12-02T00:01:00Z');
+        const next = await fetch(`${base2}/rss/click`, { method: 'POST' });
+        assert.strictEqual(next.status, 200, 'the limit rolls over with the injected clock, not the wall clock');
+        const out = await next.json();
+        assert.deepStrictEqual([out.day, out.clicks], ['2026-12-02', 1], 'and the row is stored on that same day');
+    } finally { server2.close(); }
     // Mounted on the network.
     assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8'), /app\.use\('\/api\/v1\/terms', require\('\.\/terms'\)\.router\(\{ terms, requireAuth \}\)\)/);
     console.log('terms: sites, tools and curated features are terms; requests are concepts, counted, answered by an OpenVibe page; public read with an ETag');

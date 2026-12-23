@@ -22,6 +22,16 @@
  *
  * Never a person: a request that looks like a username or a person's name is refused.
  *
+ * Clicks (piece 7): term_clicks_daily holds one count per term per UTC day and nothing about who clicked. The click
+ * route is public and answers any origin (CORS *, like the reads): the beacon comes from a term link's card on any
+ * OpenVibe site, signed in or not, so the Origin header is not a trust signal and is not checked. The address used
+ * for the limit is Express's req.ip under the app's trust proxy (Cloudflare → Nginx → Node, server/index.js); it is
+ * kept only in memory, never written. The limit (clickLimiter) is 30 clicks per address per term per day, held in
+ * one Map per process: it starts empty on every restart and is not shared between processes, so the counts are a
+ * ranking signal, not an audit. The Map keeps at most 50,000 address:term pairs; when full it forgets the pair
+ * clicked least recently instead of refusing newcomers, so many addresses cannot freeze counting for everyone.
+ * Every day here (the limiter's and the stored row's) comes from the one injected clock, createTerms({ now }).
+ *
  * Bounded (plan 197): the sites that read this list refuse a whole reply that is too large or too long
  * (openvibe-shared/ov-terms-linker: 2 MiB, 10,000 terms) and drop a term whose fields are too long (OpenVibe.Live's
  * glossary: 500-character URLs). So the registry stays well inside the strictest of them (LIMITS): each term's fields
@@ -196,12 +206,14 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
     const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+    /** Today's UTC day from this module's clock: the click limiter and the stored row use the same one. */
+    const today = () => dayOf(now());
     /** One follow of a term's link: bumps today's aggregate only. Unknown terms record nothing.
      *  The count comes back FROM the write (RETURNING), never a follow-up read: a read failure
      *  after the commit used to answer 503 and make the caller's retry count the click twice. */
     async function click(termId) {
         if (!get().terms.some((t) => t.id === termId)) return { ok: false };
-        const day = dayOf(now());
+        const day = today();
         const row = await db.prepare(`INSERT INTO term_clicks_daily (term_id, day, clicks) VALUES (?, ?::date, 1)
             ON CONFLICT (term_id, day) DO UPDATE SET clicks = term_clicks_daily.clicks + 1 RETURNING clicks`).get(termId, day);
         return { ok: true, term_id: termId, day, clicks: row ? Number(row.clicks) : 0 };
@@ -211,17 +223,39 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
      *  answer today=6 with last_30d=5. */
     async function clicks(termId) {
         if (!db) return { today: 0, last_30d: 0 };
-        const day = dayOf(now());
+        const day = today();
         const row = await db.prepare(`SELECT COALESCE(SUM(clicks), 0)::int AS last_30d,
                 COALESCE(MAX(clicks) FILTER (WHERE day = ?::date), 0)::int AS today
             FROM term_clicks_daily WHERE term_id = ? AND day BETWEEN ?::date - INTERVAL '29 days' AND ?::date`)
             .get(day, termId, day, day);
         return { today: row ? Number(row.today) : 0, last_30d: row ? Number(row.last_30d) : 0 };
     }
-    return { get, refresh, request, open, done, click, clicks, CURATED };
+    return { get, refresh, request, open, done, click, clicks, today, CURATED };
 }
 
-function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {
+/**
+ * The per-process click limit: `perPair` clicks per address:term pair per day, at most `max` pairs remembered.
+ * The Map is kept in least-recently-clicked order; a full Map drops its oldest pair rather than refusing a new one
+ * (refusing let 50,000 addresses answer 429 to every other visitor until midnight). A pair that is still being
+ * clicked stays at the end of the order, so it keeps its count. Resets at a new day and on every restart.
+ */
+function clickLimiter({ max = 50_000, perPair = 30 } = {}) {
+    const seen = new Map();
+    let day = '';
+    return {
+        hit(key, today) {
+            if (day !== today) { day = today; seen.clear(); }
+            const n = Math.min(perPair + 1, (seen.get(key) || 0) + 1);
+            seen.delete(key);
+            if (seen.size >= max) seen.delete(seen.keys().next().value);
+            seen.set(key, n);
+            return n <= perPair;
+        },
+        get size() { return seen.size; },
+    };
+}
+
+function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), clicksLimit = clickLimiter() }) {
     const r = express.Router();
     const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', Vary: 'Origin' });
     const perDay = new Map();
@@ -237,7 +271,7 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     });
     r.post('/request', requireAuth, express.json({ limit: '4kb' }), async (req, res) => {
         const who = req.user && (req.user.subject_id || req.user.id);
-        const day = new Date().toISOString().slice(0, 10);
+        const day = terms.today();
         const k = `${day}:${who}`;
         const n = (perDay.get(k) || 0) + 1;
         if (perDay.size > 50_000) perDay.clear();
@@ -255,20 +289,12 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
             res.status(out.ok ? 200 : 400).json(out);
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
-    const clickPerDay = new Map();
-    let clickDay = '';
     r.post('/:id/click', async (req, res) => {
         cors(res);
         const id = String(req.params.id);
         if (!terms.get().terms.some((t) => t.id === id)) return res.status(404).json({ error: 'no such term' });
         const addr = req.ip || (req.socket && req.socket.remoteAddress) || '';
-        const day = new Date().toISOString().slice(0, 10);
-        if (clickDay !== day) { clickDay = day; clickPerDay.clear(); }
-        const k = `${addr}:${id}`;
-        if (!clickPerDay.has(k) && clickPerDay.size >= 50_000) return res.status(429).json({ error: 'click limit for today' });
-        const n = (clickPerDay.get(k) || 0) + 1;
-        clickPerDay.set(k, n);
-        if (n > 30) return res.status(429).json({ error: 'click limit for today' });
+        if (!clicksLimit.hit(`${addr}:${id}`, terms.today())) return res.status(429).json({ error: 'click limit for today' });
         try {
             const out = await terms.click(id);
             return out.ok ? res.json(out) : res.status(404).json({ error: 'no such term' });
@@ -284,4 +310,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, CURATED, LIMITS, bounded, conceptName, siteTerms, toolTerms };
+module.exports = { createTerms, router, clickLimiter, CURATED, LIMITS, bounded, conceptName, siteTerms, toolTerms };

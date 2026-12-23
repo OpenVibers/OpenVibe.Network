@@ -2,6 +2,8 @@
 -- Privacy-safe aggregate term click counts (plan-link-graph-1218, piece 7): how often each term's
 -- link is followed, as one row per term per day. No person, address or visitor data is stored;
 -- the counts only say which targets help, and feed the registry ranking later.
+-- Numbered 0138, after main's 0129 and the open pull requests' 0130-0137: the openvibe-sdk/db runner refuses a
+-- pending file numbered below an applied one, so a lower number would stop production's boot.
 CREATE TABLE IF NOT EXISTS term_clicks_daily (
     term_id text COLLATE "C" NOT NULL,
     day date NOT NULL,
