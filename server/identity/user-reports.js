@@ -10,20 +10,36 @@
  * of a duplicate. Nobody reports themselves, and guests report nothing.
  *
  *   POST   /api/v1/me/reports                   file (201 new, 200 already open)
+ *                                               { target, reason, detail } about a person, or
+ *                                               { site, reason, detail, page_url, help_ticket }
+ *                                               about an OpenVibe site (plan 110, only when
+ *                                               NETWORK_SITE_SAFETY_REPORTS is on)
  *   GET    /api/v1/staff/user-reports           the queue for staff holding
  *                                               staff.moderation.logs (newest first,
- *                                               ?status=open&target=usr_…&limit=)
+ *                                               ?status=open&target=usr_…&kind=person|site&limit=)
+ *
+ * A site report (plan 110) is the footer's "Report a problem" on a safety matter: OpenVibe.Help
+ * sends it on with the person's own token, so it lands in this same queue and the same
+ * anonymous intake count the public transparency counts read. It names a site instead of a
+ * person; the page URL is kept as text and never fetched.
  */
 const express = require('express');
 const cache = require('openvibe-shared/cache-policy');
 const { http, staff } = require('openvibe-contracts');
 const { staffClaims } = require('../auth/staff-claims');
 const { findTarget } = require('./blocks');
+const { isTrustedHost } = require('../auth/sso-owned');
 
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const REASONS = new Set(['spam', 'harassment', 'impersonation', 'explicit', 'scam', 'other']);
 const STATUSES = new Set(['open', 'reviewed', 'dismissed']);
 const MAX_DETAIL = 2000;
+const KINDS = new Set(['person', 'site']);
+const TICKET_RE = /^tkt_[0-9A-HJKMNP-TV-Z]{26}$/;
+const MAX_PAGE_URL = 500;
+
+/** Site reports (plan 110) are taken only when NETWORK_SITE_SAFETY_REPORTS is on. Off by default. */
+const siteReportsEnabled = (env = process.env) => /^(1|true|on|yes)$/i.test(String(env.NETWORK_SITE_SAFETY_REPORTS || ''));
 
 class ReportError extends Error {
     constructor(status, code, detail) { super(detail); this.status = status; this.code = code; }
@@ -59,7 +75,39 @@ const cleanDetail = (value) => {
     return d;
 };
 
-const view = (r) => ({ id: r.id, reporter: r.reporter_subject, target: r.target_subject, reason: r.reason, detail: r.detail || '', status: r.status, created_at: r.created_at, updated_at: r.updated_at });
+/** An OpenVibe site's host ('openvibe.live'), or a ReportError: never a tenant's site or any other host. */
+const cleanSite = (value) => {
+    const h = String(value == null ? '' : value).trim().toLowerCase();
+    if (!/^[a-z0-9.-]{3,120}$/.test(h) || !isTrustedHost(h)) throw new ReportError(400, 'user_reports.site', 'site must be an OpenVibe site, for example openvibe.live');
+    return h;
+};
+/** The page as typed, http(s) only, or null. Kept as text; this service never fetches it. */
+const cleanPageUrl = (value) => {
+    const s = String(value == null ? '' : value).trim();
+    if (!s) return null;
+    let u = null;
+    try { u = new URL(s); } catch { /* refused below */ }
+    if (!u || !/^https?:$/.test(u.protocol) || s.length > MAX_PAGE_URL) throw new ReportError(400, 'user_reports.page_url', `page_url must be an http(s) address of at most ${MAX_PAGE_URL} characters`);
+    return s;
+};
+const cleanTicket = (value) => {
+    if (value == null || value === '') return null;
+    if (!TICKET_RE.test(String(value))) throw new ReportError(400, 'user_reports.help_ticket', 'help_ticket must be a tkt_ id');
+    return String(value);
+};
+
+const view = (r) => ({
+    id: r.id, kind: r.site ? 'site' : 'person', reporter: r.reporter_subject, target: r.target_subject || null, site: r.site || null,
+    page_url: r.page_url || null, help_ticket: r.help_ticket || null,
+    reason: r.reason, detail: r.detail || '', status: r.status, created_at: r.created_at, updated_at: r.updated_at,
+});
+
+/**
+ * The anonymous intake count the public transparency counts read (plan 110): month and reason only, in the filing's
+ * transaction, kept when an account is erased, so a finished month's published counts never move afterwards.
+ */
+const countIntake = (db, row) => db.prepare(`INSERT INTO user_report_intake (month, reason, n) VALUES (substr(?, 1, 7), ?, 1)
+    ON CONFLICT (month, reason) DO UPDATE SET n = user_report_intake.n + 1`).run(row.created_at, row.reason);
 
 /** File a report, or return the still-open one for the pair. → { report, created } */
 async function file(db, reporter, targetSubject, reason, detail) {
@@ -76,14 +124,33 @@ async function file(db, reporter, targetSubject, reason, detail) {
             VALUES (?, ?, ?, ?) ON CONFLICT (reporter_subject, target_subject) WHERE status = 'open' DO NOTHING RETURNING *`)
             .get(reporter, targetSubject, reason, detail);
         if (row) {
-            // The anonymous intake count the public transparency counts read (plan 110): month and reason only,
-            // kept when an account is erased, so a finished month's published counts never move afterwards.
-            await db.prepare(`INSERT INTO user_report_intake (month, reason, n) VALUES (substr(?, 1, 7), ?, 1)
-                ON CONFLICT (month, reason) DO UPDATE SET n = user_report_intake.n + 1`).run(row.created_at, row.reason);
+            await countIntake(db, row);
             return { report: view(row), created: true };
         }
         const raced = await open();
         return { report: view(raced), created: false };
+    });
+}
+
+/**
+ * File a safety report about an OpenVibe site into the same queue and intake count (plan 110), or return the
+ * reporter's still-open one about that site. → { report, created }
+ */
+async function fileAboutSite(db, reporter, site, reason, detail, { pageUrl = null, helpTicket = null } = {}) {
+    if (!SUBJECT_RE.test(String(reporter))) throw new ReportError(400, 'user_reports.bad_subject', 'reports are from usr_ subjects');
+    return await db.tx(async () => {
+        const open = () => db.prepare(`SELECT * FROM user_reports WHERE reporter_subject = ? AND site = ? AND status = 'open'
+            ORDER BY id DESC LIMIT 1`).get(reporter, site);
+        const found = await open();
+        if (found) return { report: view(found), created: false };
+        const row = await db.prepare(`INSERT INTO user_reports (reporter_subject, site, reason, detail, page_url, help_ticket)
+            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (reporter_subject, site) WHERE status = 'open' AND site IS NOT NULL DO NOTHING RETURNING *`)
+            .get(reporter, site, reason, detail, pageUrl, helpTicket);
+        if (row) {
+            await countIntake(db, row);
+            return { report: view(row), created: true };
+        }
+        return { report: view(await open()), created: false };
     });
 }
 
@@ -93,19 +160,22 @@ async function hasOpen(db, reporter, targetSubject) {
         .get(String(reporter), String(targetSubject));
 }
 
-/** The staff queue, newest first. Filters: status (default open), target subject. */
-async function listForStaff(db, { status = 'open', target = null, limit = 50 } = {}) {
+/** The staff queue, newest first: people and sites together. Filters: status (default open), target subject, kind. */
+async function listForStaff(db, { status = 'open', target = null, kind = null, limit = 50 } = {}) {
     if (!STATUSES.has(status)) throw new ReportError(400, 'user_reports.status', `status must be one of ${[...STATUSES].join(', ')}`);
     if (target !== null && !SUBJECT_RE.test(String(target))) throw new ReportError(400, 'user_reports.bad_subject', 'target must be a usr_ subject id');
     const n = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200);
     const where = ['status = ?'];
     const args = [status];
     if (target !== null) { where.push('target_subject = ?'); args.push(String(target)); }
+    if (kind !== null && !KINDS.has(kind)) throw new ReportError(400, 'user_reports.kind', 'kind must be person or site');
+    if (kind === 'person') where.push('site IS NULL');
+    if (kind === 'site') where.push('site IS NOT NULL');
     args.push(n);
     return (await db.prepare(`SELECT * FROM user_reports WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`).all(...args)).map(view);
 }
 
-function userRouter(requireAuth) {
+function userRouter(requireAuth, { siteReports = siteReportsEnabled() } = {}) {
     const router = express.Router();
     router.use(http.middleware());
     const send = async (req, res, fn) => {
@@ -120,6 +190,11 @@ function userRouter(requireAuth) {
     router.post('/', requireAuth, express.json({ limit: '16kb' }), async (req, res) => await send(req, res, async (db) => {
         const me = await meOf(db, req.user);
         const body = req.body && typeof req.body === 'object' ? req.body : {};
+        if (siteReports && body.site != null && body.target == null) {
+            const out = await fileAboutSite(db, me, cleanSite(body.site), cleanReason(body.reason), cleanDetail(body.detail),
+                { pageUrl: cleanPageUrl(body.page_url), helpTicket: cleanTicket(body.help_ticket) });
+            return res.status(out.created ? 201 : 200).json({ created: out.created, report: out.report });
+        }
         const u = await target(db, body.target);
         if (!u) throw new ReportError(404, 'user_reports.unknown_person', 'no such person');
         if (u.is_anon) throw new ReportError(400, 'user_reports.guest', 'guests cannot be reported');
@@ -141,7 +216,7 @@ function staffRouter() {
             if (!req.user || !staff.can(staffClaims(req.user), 'staff.moderation.logs')) {
                 return http.sendProblem(res, 403, 'user_reports.forbidden', { detail: 'staff.moderation.logs required', ctx: req.ov });
             }
-            res.json({ reports: await listForStaff(req.app.locals.db, { status: req.query.status, target: req.query.target || null, limit: req.query.limit }) });
+            res.json({ reports: await listForStaff(req.app.locals.db, { status: req.query.status, target: req.query.target || null, kind: req.query.kind || null, limit: req.query.limit }) });
         } catch (err) {
             if (err instanceof ReportError) return http.sendProblem(res, err.status, err.code, { detail: err.message, ctx: req.ov });
             console.error('[UserReports]', err.message);
@@ -151,4 +226,4 @@ function staffRouter() {
     return router;
 }
 
-module.exports = { REASONS, STATUSES, ReportError, ensureSchema, file, hasOpen, listForStaff, userRouter, staffRouter };
+module.exports = { REASONS, STATUSES, ReportError, ensureSchema, file, fileAboutSite, siteReportsEnabled, hasOpen, listForStaff, userRouter, staffRouter };

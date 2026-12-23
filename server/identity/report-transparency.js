@@ -1,7 +1,8 @@
 'use strict';
 /**
- * Public transparency counts for user reports (plan 110). The user card's Report files into
- * user_reports and staff read that one queue (server/identity/user-reports.js); this route
+ * Public transparency counts for user reports (plan 110). The user card's Report (about a person)
+ * and Help's safety reports (about a site) file into user_reports and staff read that one queue
+ * (server/identity/user-reports.js); this route
  * publishes only how many reports came in each finished month, by reason. It never names a
  * case: no id, no subject, no detail text, no day.
  *

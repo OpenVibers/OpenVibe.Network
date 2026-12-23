@@ -59,7 +59,14 @@ reuse `PUT/DELETE /api/v1/me/blocks/:target`. New beside them:
 - `POST /api/v1/me/reports { target, reason, detail }` — file about another person (reasons:
   `spam`, `harassment`, `impersonation`, `explicit`, `scam`, `other`; 201 new, 200 while one is
   still open). Staff holding `staff.moderation.logs` read `GET /api/v1/staff/user-reports`
-  (`?status=open&target=usr_…&limit=`).
+  (`?status=open&target=usr_…&kind=person|site&limit=`).
+- `POST /api/v1/me/reports { site, reason, detail, page_url, help_ticket }` — a safety report
+  about an OpenVibe site instead of a person (plan 110): OpenVibe.Help sends the footer's
+  "Report a problem" on with the person's own token. `site` is an OpenVibe host
+  (`openvibe.live`), `page_url` an http(s) address kept as text and never fetched,
+  `help_ticket` the `tkt_…` conversation staff answer in. Same reasons, the same queue (each
+  entry has `kind`: `person` or `site`) and the same public counts; one open report per person
+  and site. Off unless `NETWORK_SITE_SAFETY_REPORTS` is on.
 - `GET /api/v1/transparency/reports` — public counts only (plan 110): for each of the last 12
   finished UTC months (each shown from a day after it ends), how many reports came in, by
   reason. A count from 1 to 4 is `null`; when a reason is hidden, the smallest shown ones are
