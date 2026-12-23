@@ -289,6 +289,13 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     assert.deepStrictEqual(p.shown, ['notifications'], 'without the shared bell, the Notifications section below');
     p.sandbox.renderAgents({ buckets: { running: [], waiting: [], scheduled: [], done: [], failed: [] } });
     assert.strictEqual(p.ids['me-agents-counts'].textContent, 'Nothing running or waiting');
+    // A slow or failing agent service is left out of the answer (partial, named in sources): its empty lists are not
+    // "nothing", so the row does not say so; what did answer still counts.
+    const none = { running: [], waiting: [], scheduled: [], done: [], failed: [] };
+    p.sandbox.renderAgents({ buckets: none, partial: true, sources: { network: 'ok', actor: 'timeout', codes: 'unavailable', ai: 'timeout', domains: 'ok' } });
+    assert.deepStrictEqual([p.ids['me-agents-counts'].textContent, agents.getAttribute('aria-label')], ['See what your agents are doing', 'Agents: See what your agents are doing'], 'a partial empty answer never reads as nothing running');
+    p.sandbox.renderAgents({ buckets: { ...none, waiting: [task('w1')] }, partial: true, sources: { network: 'ok', actor: 'timeout' } });
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '1 waiting', 'a partial answer still counts what came');
     agents.hidden = true;
     p.sandbox.renderAgents(null);
     assert.deepStrictEqual([agents.hidden, p.ids['me-agents-counts'].textContent], [false, 'See what your agents are doing'], 'no answer: still shown, still opens');

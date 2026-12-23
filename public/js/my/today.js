@@ -562,7 +562,8 @@ function renderAgents(doc) {
     globalThis.__tdActs = doc || null;
     const n = agentCounts(doc);
     const shown = AG_BUCKETS.filter((id) => n[id] > 0);
-    const words = !doc ? 'See what your agents are doing' : shown.length ? shown.map((id) => `${tdNum(n[id])} ${id}`).join(', ') : 'Nothing running or waiting';
+    // A partial answer left out a service that was slow or down (sources says which): its empty lists are not "nothing".
+    const words = shown.length ? shown.map((id) => `${tdNum(n[id])} ${id}`).join(', ') : !doc || doc.partial ? 'See what your agents are doing' : 'Nothing running or waiting';
     if (doc && shown.length) line.replaceChildren(...shown.map((id) => tdEl('span', 'me-agents-c', [tdEl('b', '', [tdNum(n[id])]), ` ${id}`], { 'data-b': id })));
     else line.replaceChildren(words);
     a.setAttribute('aria-label', `Agents: ${words}`);
