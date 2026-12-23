@@ -145,6 +145,16 @@ const token = (service, cap, audience = 'openvibe.network') => {
         assert.deepEqual(await (await send([event({ account: person.subject_id })])).json(), { accepted: 0, duplicates: 0, dropped: 1 });
         assert.deepEqual(fromLive((await (await fetch(base + '/summary?days=1')).json()).buckets[0]).non_bot,
             { requests: 15, page_views: 11, visitors: 5, anonymous_requests: 6 }, 'historical de-identified rollups have no person link');
+        // Rows collected before a fold stay with the folded subject; the export holds them for direct and nested
+        // folds alike (erasure deletes the same set).
+        const mkUser = (name) => db.prepare("INSERT INTO users (username, password_hash, subject_id) VALUES (?, 'x', ?) RETURNING *").get(name, newUserSubjectId());
+        const foldRoot = await mkUser('p1foldroot'), fold1 = await mkUser('p1fold1'), fold2 = await mkUser('p1fold2');
+        const folded = [foldRoot, fold1, fold2].map((u) => event({ time: '2026-12-18T10:00:00.000Z', kind: 'api', account: u.subject_id }));
+        assert.deepEqual(await (await send(folded)).json(), { accepted: 3, duplicates: 0, dropped: 0 });
+        await db.prepare('UPDATE users SET merged_into = ? WHERE id = ?').run(foldRoot.id, fold1.id);
+        await db.prepare('UPDATE users SET merged_into = ? WHERE id = ?').run(fold1.id, fold2.id);
+        const foldExport = (await accounts.networkPart(db, foldRoot.id)).files.find((f) => f.name === 'analytics-requests.json');
+        assert.equal(foldExport.content.length, 3, 'nested folded accounts\' analytics rows are in the export');
         const rotated = NOW + 31 * store.DAY;
         await owner((ob) => store.rotate(ob, rotated, { create: false }));
         assert.equal(await db.prepare('SELECT count(*) FROM analytics_p1_events').pluck().get(), 0);

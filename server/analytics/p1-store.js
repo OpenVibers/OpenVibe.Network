@@ -197,13 +197,15 @@ async function summary(db, sites, { days = 7, grain = 'day', now = Date.now() } 
     return { as_of: new Date(now).toISOString(), granularity: grain, timezone: 'UTC', suppress_below: 5, buckets };
 }
 
-async function exportFor(db, userId, limit) {
+// Subjects are the person's own and every account folded into it, directly or nested: the same set erasure deletes.
+async function exportFor(db, subjects, limit) {
+    if (!subjects.length) return { rows: [], truncated: false };
     const rows = await db.prepare(`
         SELECT "time", site, route, method, status, duration_ms, bytes, kind, client_class, device_class,
                referrer_host, utm, country
-        FROM analytics_p1_events WHERE account IN (SELECT subject_id FROM users WHERE id = ? OR merged_into = ?)
+        FROM analytics_p1_events WHERE account = ANY(?::text[])
         ORDER BY "time" DESC, day DESC, source, id LIMIT ?
-    `).all(userId, userId, limit + 1);
+    `).all(subjects, limit + 1);
     return { rows: rows.slice(0, limit), truncated: rows.length > limit };
 }
 

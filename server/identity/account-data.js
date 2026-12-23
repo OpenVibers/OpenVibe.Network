@@ -271,9 +271,10 @@ async function networkPart(db, userId) {
             ...r, doc: typeof r.doc === 'string' ? (() => { try { return JSON.parse(r.doc); } catch { return r.doc; } })() : r.doc, active: !!r.active,
         })) : []);
     await byUser('history.json', 'user_history');
-    // P1 raw requests collected under this account; omit cross-request pseudonyms from the personal ZIP.
+    // P1 raw requests collected under this account or one folded into it (nested folds too, as erasure deletes them);
+    // omit cross-request pseudonyms from the personal ZIP.
     if (await tableExists(db, 'analytics_p1_events')) {
-        const raw = await require('../analytics/p1-store').exportFor(db, u.id, ROW_LIMIT);
+        const raw = await require('../analytics/p1-store').exportFor(db, subjects, ROW_LIMIT);
         add('analytics-requests.json', raw.rows, raw.truncated);
     }
     // The Dock's state (the Dock plan 2026-10-30, K-D1): the little floating surface every OpenVibe site draws.
