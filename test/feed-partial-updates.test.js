@@ -136,7 +136,7 @@ const respond = (body) => ({ ok: true, status: 200, async json() { return body; 
 
     // Wiki: a deleted page's tombstone (internal, no URL) removes the card the search read wrote.
     await send('wiki.page.deleted', { canonical_url: null, publication_state: 'deleted', indexability: null, space: 'food', slug: 'pg_sourdough', visibility: 'public' },
-        { visibility: 'internal', subject: { type: 'page', id: 'pg_sourdough', revision: 2 } });
+        { at: new Date().toISOString(), visibility: 'internal', subject: { type: 'page', id: 'pg_sourdough', revision: 2 } });
     assert.deepStrictEqual(await rowsAt('wiki', 'https://openvibe.wiki/food/pg_sourdough'), [], 'wiki.page.deleted takes out the search read\'s row');
     // A page the author marked noindex is still listed (Publishing's gate: noindex_requested keeps it out of search
     // engines, not out of feeds, and Wiki sends its events public): the search read leaves its card where it is.
@@ -174,6 +174,37 @@ const respond = (body) => ({ ok: true, status: 200, async json() { return body; 
         { at: ago(1), visibility: 'internal', subject: { type: 'page', id: 'pg_held', revision: 2 } });
     await sources.wikiPages();
     assert.deepStrictEqual(await held(), [], 'a stale read does not bring a deleted page back');
+
+    // A withdrawal older than the producer's newest public event for the page or post (delivered late, after it was listed
+    // again) changes nothing: the newer event stands, and Wiki's read still refreshes the card. A newer withdrawal still
+    // takes it out, and a public event older than that one does not bring it back.
+    const late = () => rowsAt('wiki', 'https://openvibe.wiki/food/pg_late');
+    await wikiPub('wiki.page.published', 'pg_late', { at: ago(30), title: 'Late page' });
+    await wikiPub('wiki.page.updated', 'pg_late', { at: ago(10), title: 'Late page, approved' });
+    await wikiPub('wiki.page.updated', 'pg_late', { at: ago(20), visibility: 'internal' });
+    assert.deepStrictEqual((await late()).map((x) => x.title), ['Late page, approved'], 'a late, older hold does not take out a page listed since');
+    routes = { '/api/v1/search': { results: [page('pg_late', { title: 'Late page, today' })] } };
+    await sources.wikiPages();
+    assert.deepStrictEqual((await late()).map((x) => x.title), ['Late page, today'], 'nor keep the read from refreshing it');
+    await send('wiki.page.deleted', { canonical_url: null, publication_state: 'deleted', indexability: null, space: 'food', slug: 'pg_late', visibility: 'public' },
+        { at: ago(25), visibility: 'internal', subject: { type: 'page', id: 'pg_late', revision: 2 } });
+    assert.strictEqual((await late()).length, 1, 'a late, older deletion does not either');
+    await wikiPub('wiki.page.updated', 'pg_late', { at: ago(5), visibility: 'internal' });
+    assert.deepStrictEqual(await late(), [], 'a newer hold takes it out');
+    const lateBlog = (type, { at, visibility = 'public', url = 'https://openvibe.blog/@alex/late', revision = 1 }) => send(type, { canonical_url: url,
+        publication_state: type.endsWith('deleted') ? 'deleted' : type.endsWith('unpublished') ? 'unpublished' : 'published',
+        indexability: url ? { decision: 'index', reasons: [] } : null, blog: { id: 'blg_1', handle: 'alex' }, visibility: 'public' },
+    { at, visibility, subject: { type: 'post', id: 'pst_late', revision } });
+    await lateBlog('blog.post.published', { at: ago(30) });
+    await lateBlog('blog.post.published', { at: ago(10), revision: 2 });
+    await lateBlog('blog.post.unpublished', { at: ago(20), visibility: 'internal', url: null });
+    assert.ok(await row('blog', 'post', 'pst_late'), 'a late, older Blog unpublish does not take out a post listed since');
+    await lateBlog('blog.post.deleted', { at: ago(25), visibility: 'internal' });
+    assert.ok(await row('blog', 'post', 'pst_late'), 'nor a late, older deletion by its address');
+    await lateBlog('blog.post.unpublished', { at: ago(5), visibility: 'internal', url: null });
+    assert.strictEqual(await row('blog', 'post', 'pst_late'), undefined, 'a newer unpublish takes it out');
+    await lateBlog('blog.post.published', { at: ago(8), revision: 2 });
+    assert.strictEqual(await row('blog', 'post', 'pst_late'), undefined, 'a public Blog event older than the unpublish does not bring it back');
 
     // ── 4. Pictures, as Pics really sends them ───────────────────────────────────────────────────────────────────────
     assert.deepStrictEqual(eventToItems(envelope('mediahub.picture.uploaded', { picture: 'pic_01ARZ3NDEKTSV4RRFFQ69G5FAV', owner: { type: 'user', id: A }, uploaded_at: ago(5) },
@@ -266,7 +297,7 @@ const respond = (body) => ({ ok: true, status: 200, async json() { return body; 
     await legacy('post', 'pg_mig', 'Mig', 'Mig words');
     await legacy('page', 'pg_mig', 'Mig', '');
     await legacy('post', 'pg_mig2', 'Mig two', '');
-    await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0131_feed_wiki_one_row.sql'), 'utf8'));
+    await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0134_feed_wiki_one_row.sql'), 'utf8'));
     assert.deepStrictEqual([...await wikiRows('pg_mig'), ...await wikiRows('pg_mig2')].map((x) => [x.source_type, x.title, x.text]),
         [['page', 'Mig', 'Mig words'], ['page', 'Mig two', '']], 'the migration folds the rows already there');
 

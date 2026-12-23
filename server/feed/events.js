@@ -88,15 +88,13 @@ function withdrawalOf(event) {
     if (!m) return null;
     if ((m[2] === 'published' || m[2] === 'updated') && event.visibility === 'public') return null;
     const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
-    if (m[1] === 'wiki.page') {
-        const id = idOf(event, p, 'page_id');
-        // `at`: the withdrawal is remembered as of the event's time (store.withdrawItem), so Wiki's search read, which
-        // cannot see the gate, does not put a held or deleted page back; Wiki's next public event for it does.
-        const at = store.iso(event.timestamp) || new Date().toISOString();
-        return { items: [], remove: [{ service: 'wiki', type: 'post', id }, { service: 'wiki', type: 'page', id, at }] };
-    }
+    // `at`: the withdrawal is judged and remembered as of the event's time (store.withdrawItem): one older than the
+    // producer's newest public event for it changes nothing, and Wiki's search read, which cannot see the gate, does not
+    // put a held or deleted page back; Wiki's next public event for it does.
+    const at = store.iso(event.timestamp) || new Date().toISOString();
+    if (m[1] === 'wiki.page') return { items: [], remove: [{ service: 'wiki', type: 'page', id: idOf(event, p, 'page_id'), at }] };
     const url = urlOf(p);
-    return { items: [], remove: [{ service: 'blog', type: 'post', id: idOf(event, p, 'post_id') }, ...(url ? [{ service: 'blog', type: 'post', url }] : [])] };
+    return { items: [], remove: [{ service: 'blog', type: 'post', id: idOf(event, p, 'post_id'), at, ...(url ? { url } : {}) }] };
 }
 
 const SITE = { live: 'Live', 'media-hub': 'Video', media: 'Media', games: 'Games', blog: 'Blog', wiki: 'Wiki', news: 'News', chat: 'Chat', deals: 'Deals', space: 'Space', rundown: 'Live', today: 'Today' };
@@ -279,8 +277,7 @@ async function apply(db, mapped) {
         n++;
     }
     for (const r of mapped.remove) {
-        if (r.url) await store.removeByUrl(db, r.service, r.type, r.url);
-        else if (r.at) await store.withdrawItem(db, r.service, r.type, r.id, r.at);
+        if (r.at) await store.withdrawItem(db, r.service, r.type, r.id, r.at, { url: r.url || null });
         else await store.removeItem(db, r.service, r.type, r.id);
     }
     return n;

@@ -61,7 +61,7 @@ const ONE_ROW_PER_URL = new Set(['post', 'story', 'page']);
 /** A title that only says something was published, never what. */
 const GENERIC_TITLE = /^(New post on (the |an )|News: a new story$)/i;
 
-// When the words were true at the source (migrations/0124_feed_content_at.sql): an event's own time, or the write's
+// When the words were true at the source (migrations/0132_feed_content_at.sql): an event's own time, or the write's
 // time for a collector's read of the source as it is now. Never later than now, so a clock ahead cannot freeze a row.
 const contentAt = (v) => {
     const t = ms(v);
@@ -71,7 +71,7 @@ const contentAt = (v) => {
 
 // One thing, one row, whichever producer writes it first (review of #1595): a Wiki page's Events topics and the Wiki search
 // read both write wiki/page/<page id>. A row an earlier release wrote as wiki/post/<page id> is folded into it on the next
-// write (migrations/0131_feed_wiki_one_row.sql folds the rows already there).
+// write (migrations/0134_feed_wiki_one_row.sql folds the rows already there).
 const LEGACY_TYPES = { 'wiki:page': ['post'] };
 
 async function foldLegacy(db, key) {
@@ -124,7 +124,7 @@ async function upsertItem(db, it) {
             it.store_name ? String(it.store_name).slice(0, 60) : null,
         ];
         // Each field by its own clock (review of #1595): the title by title_at, the text by text_at, everything else by
-        // content_at (migrations/0130_feed_field_clocks.sql). A write older than a field's clock leaves that field as it is
+        // content_at (migrations/0133_feed_field_clocks.sql). A write older than a field's clock leaves that field as it is
         // and still sets the fields it is newer for, so the order writes arrive in never decides the card: a newer update
         // that left the text out does not shut out an older one that cleared it. A field a write left out (`keep`) moves
         // neither the field nor its clock. The row is locked and read in the write itself, so of two overlapping writers
@@ -302,27 +302,45 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
 }
 
 /**
- * A withdrawal that sticks (migrations/0132_feed_withdrawals.sql). Wiki's search read cannot see Wiki's listing gate, so
+ * A withdrawal that sticks (migrations/0135_feed_withdrawals.sql). Wiki's search read cannot see Wiki's listing gate, so
  * a page the gate holds back, or one deleted after a read fetched it, would come back on the next read. Every writer of
  * one such card takes the same per-card lock (the ledger row, created on first touch) before it writes, so a read and a
  * withdrawal at once end withdrawn whichever commits last.
+ *
+ * The producer's events decide by their own time, whatever order they arrive in (TIMED: a Wiki page, a Blog post): a
+ * public event older than the withdrawal does not bring the card back, and a withdrawal older than the newest public
+ * event (listed_at) does not take it out. Only Wiki's read is held back by a withdrawal (STICKY): Blog's own reads list
+ * only what Blog lists.
  */
+const TIMED = new Set(['wiki:page', 'blog:post']);
 const STICKY = new Set(['wiki:page']);
+const timed = (service, type) => TIMED.has(`${service}:${type}`);
 const sticky = (service, type) => STICKY.has(`${service}:${type}`);
 
 async function lockWithdrawal(db, service, type, id) {
     await db.prepare(`INSERT INTO feed_withdrawals (source_service, source_type, source_id) VALUES (?, ?, ?)
         ON CONFLICT (source_service, source_type, source_id) DO NOTHING`).run(service, type, String(id));
-    return await db.prepare(`SELECT withdrawn, withdrawn_at FROM feed_withdrawals WHERE source_service = ? AND source_type = ? AND source_id = ?
+    return await db.prepare(`SELECT withdrawn, withdrawn_at, listed_at FROM feed_withdrawals WHERE source_service = ? AND source_type = ? AND source_id = ?
         FOR UPDATE`).get(service, type, String(id));
 }
 
-/** The producer took it out (an internal or tombstone event at `at`): remove the card and remember it. */
-async function withdrawItem(db, service, type, id, at) {
-    if (!sticky(service, type)) return await removeItem(db, service, type, id);
+/**
+ * The producer took it out (an internal or tombstone event at `at`): remove the card (and its rows at `url`, and a row an
+ * earlier release wrote under a legacy type) and remember it, unless the producer has listed it again since. → rows removed
+ */
+async function withdrawItem(db, service, type, id, at, { url = null } = {}) {
+    const remove = async () => {
+        let n = url ? await removeByUrl(db, service, type, url) : 0;
+        n += await removeItem(db, service, type, id);
+        for (const legacy of LEGACY_TYPES[`${service}:${type}`] || []) n += await removeItem(db, service, legacy, id);
+        return n;
+    };
+    if (!timed(service, type)) return await remove();
     return await db.tx(async () => {
         const state = await lockWithdrawal(db, service, type, id);
         const when = contentAt(at);
+        // Older than the producer's newest public event for it (a late or replayed withdrawal): that event stands.
+        if (state.listed_at && ms(state.listed_at) > ms(when)) return 0;
         // A replayed or late withdrawal never moves the mark back in time.
         if (!state.withdrawn_at || ms(state.withdrawn_at) < ms(when)) {
             await db.prepare(`UPDATE feed_withdrawals SET withdrawn = true, withdrawn_at = ?, updated_at = now()
@@ -331,23 +349,24 @@ async function withdrawItem(db, service, type, id, at) {
             await db.prepare(`UPDATE feed_withdrawals SET withdrawn = true, updated_at = now()
                 WHERE source_service = ? AND source_type = ? AND source_id = ?`).run(service, type, String(id));
         }
-        return await removeItem(db, service, type, id);
+        return await remove();
     });
 }
 
 /**
- * The producer lists it (a public event, `it.content_at` its time): a newer one than the withdrawal clears it and writes
- * the card; an older one changes nothing. → upsertItem's result, or { item: null, created: false, skipped: true }
+ * The producer lists it (a public event, `it.content_at` its time): a newer one than the withdrawal clears it, writes
+ * the card and is remembered (listed_at); an older one changes nothing. → upsertItem's result, or
+ * { item: null, created: false, skipped: true }
  */
 async function relistItem(db, it) {
-    if (!sticky(it.source_service, it.source_type)) return await upsertItem(db, it);
+    if (!timed(it.source_service, it.source_type)) return await upsertItem(db, it);
     return await db.tx(async () => {
         const state = await lockWithdrawal(db, it.source_service, it.source_type, it.source_id);
-        if (state.withdrawn) {
-            if (state.withdrawn_at && ms(contentAt(it.content_at)) <= ms(state.withdrawn_at)) return { item: null, created: false, skipped: true };
-            await db.prepare(`UPDATE feed_withdrawals SET withdrawn = false, updated_at = now()
-                WHERE source_service = ? AND source_type = ? AND source_id = ?`).run(it.source_service, it.source_type, String(it.source_id));
-        }
+        const when = contentAt(it.content_at);
+        if (state.withdrawn && state.withdrawn_at && ms(when) <= ms(state.withdrawn_at)) return { item: null, created: false, skipped: true };
+        await db.prepare(`UPDATE feed_withdrawals SET withdrawn = false,
+                listed_at = CASE WHEN listed_at IS NULL OR listed_at < ? THEN ? ELSE listed_at END, updated_at = now()
+            WHERE source_service = ? AND source_type = ? AND source_id = ?`).run(when, when, it.source_service, it.source_type, String(it.source_id));
         return await upsertItem(db, it);
     });
 }
