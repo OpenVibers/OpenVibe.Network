@@ -281,6 +281,8 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
             version: state.version + 1,
             live: liveNow,
             liveCount: live ? liveRows(live).length : state.liveCount,
+            // When Live last answered: a count older than two minutes is not "live now" (liveNow() below).
+            liveAt: live ? Date.now() : state.liveAt,
             recordings: recordingsNow,
             pastes: pastesNow,
             posts: posts ? blogPosts(posts) : state.posts,
@@ -298,6 +300,17 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
     return inflight;
 }
 
+/**
+ * How many public streams are live now, or null when that is not known: Live never answered, or its last answer is
+ * older than two minutes (a failed read keeps the last list for the cards, but a stale count is not "live now").
+ */
+function liveNow(s = state, at = Date.now()) {
+    const when = Number(s && s.liveAt);
+    if (!Number.isFinite(when) || when <= 0 || at - when > DISCOVERY_MAX_AGE_MS) return null;
+    const n = Number(s.liveCount);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
 /** What is known now; starts a background refresh when it is older than a minute. */
 function peek() {
     const age = Date.now() - state.at;
@@ -311,12 +324,12 @@ function peek() {
 }
 
 module.exports = {
-    peek, refresh, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
+    peek, refresh, liveNow, liveStreams, recordings, publicPastes, blogPosts, jobs, coupons, deals, places, runtime, ADULT, LOOKS, attachPublicViews, sourceView,
     /** server/index.js: Network's own numbers, read on each refresh ({ accounts: async () => n, services: () => ({ up, live }),
      *  popularity: async () => ({ siteId: visits this week }) }). */
     configure(r) { readers = { ...readers, ...(r || {}) }; },
     /** Tests: switch the background reads on or off. */
     setEnabled(on) { enabled = Boolean(on); },
     /** Tests: replace the snapshot. */
-    _set(s) { state = { at: Date.now(), version: state.version + 1, ...EMPTY, ...s }; },
+    _set(s) { state = { at: Date.now(), liveAt: Date.now(), version: state.version + 1, ...EMPTY, ...s }; },
 };
