@@ -89,6 +89,9 @@ function signToken(user, privateKey, config, { renew = null, authTime, stepUp = 
             // Standing (12-11, server/identity/standing.js): 0 Limited … 4 Trusted; every site scales its limits by it
             // (openvibe-sdk/standing).
             stn: require('../identity/standing').levelForToken(user),
+            // When the evidence for stn was read: a level kept for what cannot be read lasts a week from it, not from
+            // each renewal (server/identity/standing.js).
+            stn_at: require('../identity/standing').evidenceAtForToken(user),
             auth_time: signInTime,
             // Only a completed factor ceremony can assert step-up. Renewals retain the old time.
             mfa_time: stepUp ? signInTime : renew?.mfa_time,
@@ -373,15 +376,18 @@ router.post('/refresh', async (req, res) => {
         if (tokenIat < validAfter) return res.status(401).json({ error: 'Token revoked' });
     }
 
-    // Issue fresh token (a renewal: the sign-in time stays)
-    const newToken = signToken(user, req.app.locals.privateKey, config, { renew: decoded });
+    // Issue fresh token (a renewal: the sign-in time stays), carrying the standing read now; the account is checked
+    // again after that look waited (a ban or a sign-out everywhere meanwhile gets no fresh token)
+    const again = await require('./session').readyToRenew(db, user, decoded);
+    if (again.error) return res.status(again.status).json({ error: again.error });
+    const newToken = signToken(again.user, req.app.locals.privateKey, config, { renew: decoded });
 
     // Update session cookies — host-only on openvibe.network (NO Domain attribute)
     require('./session').setSessionCookies(res, newToken);
 
     res.json({
         token: newToken,
-        user: sanitizeUser(user),
+        user: sanitizeUser(again.user),
         expires_in: 86400,
     });
 });
@@ -393,10 +399,11 @@ router.get('/me', requireAuth, async (req, res) => {
     await subjects.ensureUserSubject(db, req.user);
     // The shared menu reads feed_previews here: on | wifi | off, default on (server/preferences/feed-previews.js).
     const feedPreviews = await require('../preferences/feed-previews').read(db, req.user.id);
-    const aiActivity = await require('../preferences/ai-activity').read(db, req.user.id);
+    // ai_activity_rev: each switch's revision, which /my sends back with a save so an older save is never stored last.
+    const aiActivity = await require('../preferences/ai-activity').readState(db, req.user.id);
     res.json({
         user: { ...sanitizeUser(req.user), level: await require('../levels/store').total(db, req.user.id) },
-        preferences: { ...(prefs || { theme_id: 'vibe' }), feed_previews: feedPreviews, ai_activity: aiActivity },
+        preferences: { ...(prefs || { theme_id: 'vibe' }), feed_previews: feedPreviews, ai_activity: aiActivity.choices, ai_activity_rev: aiActivity.revs },
         features: { qr_signin: require('./qr-signin').enabled(getConfig(req)) },
     });
 });
@@ -431,15 +438,42 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
     if (hasFeed && !require('../preferences/feed-previews').VALUES.includes(String(feed))) {
         return res.status(400).json({ error: 'feed_previews must be on, wifi or off', code: 'preferences.feed_previews' });
     }
-    let normalizedAi = null;
+    const aiActivity = require('../preferences/ai-activity');
+    let normalizedAi = null, ifRev = null;
     if (hasAi) {
-        try { normalizedAi = require('../preferences/ai-activity').normalizePatch(aiPatch); }
+        try { normalizedAi = aiActivity.normalizePatch(aiPatch); ifRev = aiActivity.normalizeIfRev(body.ai_activity_if_rev, normalizedAi); }
         catch (err) { return res.status(err.status || 400).json({ error: err.message, code: 'preferences.ai_activity' }); }
+    } else if (body.ai_activity_if_rev !== undefined) {
+        return res.status(400).json({ error: 'ai_activity_if_rev needs ai_activity', code: 'preferences.ai_activity' });
     }
     const userId = req.user.sub || req.user.id;
+    // expect_user_id: the account the page verified as its own (the /my header). A session that is someone else's (a
+    // token another tab or a late answer put in place while the account entry still names the page's account) is
+    // refused before anything is written, so one person's click never sets another person's choices.
+    if (body.expect_user_id !== undefined) {
+        if (typeof body.expect_user_id !== 'string' && !Number.isSafeInteger(body.expect_user_id)) {
+            return res.status(400).json({ error: 'expect_user_id must be an account id', code: 'preferences.invalid' });
+        }
+        if (String(body.expect_user_id) !== String(req.user.id)) {
+            return res.status(409).set('Cache-Control', 'private, no-store').json({ error: 'This page belongs to another account. Reload it.', code: 'preferences.account_mismatch' });
+        }
+    }
     const out = { ok: true };
+    // The AI activity choices first: a write refused as older than the stored one changes nothing, the feed choice
+    // beside it included. ai_activity_if_rev is optional, so a page loaded before this release still saves,
+    // except a turn-on of a switch the account holds off (it needs the revision; server/preferences/ai-activity.js).
+    if (hasAi) {
+        // owner: the page named this account (checked above). A write without it turns on only a switch already on.
+        const saved = await aiActivity.writeChecked(db, userId, normalizedAi, ifRev, { owner: body.expect_user_id !== undefined });
+        if (saved.stale) {
+            // needsRevision: a turn-on without the switch's revision (a page from before revisions) over a stored off.
+            const error = saved.needsRevision ? 'This page is out of date. Reload it to turn this choice on.' : 'This choice was changed since this page loaded it.';
+            return res.status(409).set('Cache-Control', 'private, no-store').json({ error, code: 'preferences.ai_activity_stale', ai_activity: saved.choices, ai_activity_rev: saved.revs });
+        }
+        out.ai_activity = saved.choices;
+        out.ai_activity_rev = saved.revs;
+    }
     if (hasFeed) out.feed_previews = await require('../preferences/feed-previews').write(db, userId, feed);
-    if (hasAi) out.ai_activity = await require('../preferences/ai-activity').write(db, userId, normalizedAi);
     res.set('Cache-Control', 'private, no-store').json(out);
 });
 
@@ -804,6 +838,9 @@ function sessionDeviceName(value) {
 router.post('/sessions', requireAuth, async (req, res) => {
     const db = await getDb(req);
     const config = getConfig(req);
+    // The standing the new token carries, read now; the account is checked again after that look waited.
+    const again = await require('./session').readyToRenew(db, req.user, req.tokenClaims);
+    if (again.error) return res.status(again.status).json({ error: again.error });
 
     const sessionToken = uuidv4();
     // Plain text of at most 100 characters, like the User-Agent fallback: never an object, never a page of markup.
@@ -816,8 +853,8 @@ router.post('/sessions', requireAuth, async (req, res) => {
         VALUES (?, ?, ?, ?, ?, ?)
     `).run(req.user.id, sessionToken, deviceName, ip, req.headers['user-agent'] || '', expiresAt);
 
-    // Issue a JWT for this session (the sign-in time stays)
-    const token = signToken(req.user, req.app.locals.privateKey, config, { renew: req.tokenClaims || {} });
+    // Issue a JWT for this session (the sign-in time stays), carrying the standing read now
+    const token = signToken(again.user, req.app.locals.privateKey, config, { renew: req.tokenClaims || {} });
 
     res.json({ ok: true, session_token: sessionToken, token });
 });
@@ -841,9 +878,11 @@ router.delete('/sessions', requireAuth, async (req, res) => {
     const active = (await db.prepare('SELECT COUNT(*) AS n FROM user_sessions WHERE user_id = ? AND is_active = 1').get(req.user.id)).n;
     await revocation.revokeTokens(db, req.user.id, { reason: 'signed_out_everywhere', ctx: req.ov });
     revocation.kick(db);
-    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     res.set('Cache-Control', 'no-store');
-    res.json({ ok: true, revoked: active, token: signToken(user, req.app.locals.privateKey, getConfig(req), { renew: req.tokenClaims || {} }) });
+    // The standing the fresh token carries, then the account read again (the revocation above is this request's own).
+    const again = await require('./session').readyToRenew(db, req.user, req.tokenClaims, { revocation: false });
+    if (again.error) return res.status(again.status).json({ error: again.error });
+    res.json({ ok: true, revoked: active, token: signToken(again.user, req.app.locals.privateKey, getConfig(req), { renew: req.tokenClaims || {} }) });
 });
 
 // ── Signed-in apps (public OAuth clients) ────────────────────
