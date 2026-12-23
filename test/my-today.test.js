@@ -277,18 +277,50 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running1 waiting3 done1 failed', 'each count is the length of its list, never the answer\'s counts; a zero is left out');
     assert.deepStrictEqual(p.ids['me-agents-counts'].children.map((c) => c.getAttribute('data-b')), ['running', 'waiting', 'done', 'failed'], 'each state its own chip');
     assert.strictEqual(agents.getAttribute('aria-label'), 'Agents: 2 running, 1 waiting, 3 done, 1 failed');
+    // A tap opens the Action Center with this page's own session, read at the tap. The shared bell's openActions sends
+    // the token the bell got in loadUser, and before that (a slow or failed /api/auth/me) it had none: the Action
+    // Center opened signed out while this row counted the person's work.
+    const turn = () => new Promise((r) => setImmediate(r));
     const opened = [];
-    p.sandbox.OpenVibeNotifications = { openActions: (anchor) => opened.push(anchor) };
+    const bell = [];
+    p.sandbox.API = 'https://openvibe.network';
+    let token = 'tok-A';
+    p.sandbox.getAuthToken = () => token;
+    p.sandbox.OpenVibeNotifications = { openActions: (anchor) => bell.push(anchor) };   // init() not called yet
+    const scripts = [];
+    p.sandbox.document.head = { appendChild: (s) => scripts.push(s) };
     agents.click();
-    assert.deepStrictEqual([opened.length, opened[0] === agents, p.shown.length], [1, true, 0], 'a tap opens the Action Center, anchored on the row');
+    await turn();
+    assert.deepStrictEqual([scripts.length, scripts[0] && scripts[0].src, bell.length], [1, '/shared/action-center.js', 0], 'the Action Center is loaded from this host, not through a bell with no token');
+    p.sandbox.OpenVibeActionCenter = { toggle: (o) => opened.push(o) };
+    scripts[0].onload();
+    await turn();
+    assert.deepStrictEqual([opened.length, opened[0].anchor === agents, opened[0].apiBase, p.shown.length], [1, true, 'https://openvibe.network', 0], 'a tap opens the Action Center, anchored on the row');
+    assert.strictEqual(await opened[0].token(), 'tok-A', 'as the person who is signed in, before the bell has a token');
+    token = 'tok-A2';
+    assert.strictEqual(await opened[0].token(), 'tok-A2', 'the token is read when the Action Center asks, so a renewed one is used');
     p.sandbox.renderAgents(queue);
     agents.click();
-    assert.strictEqual(opened.length, 2, 'drawn again, one tap still opens it once');
-    delete p.sandbox.OpenVibeNotifications;
-    agents.click();
-    assert.deepStrictEqual(p.shown, ['notifications'], 'without the shared bell, the Notifications section below');
+    await turn();
+    assert.deepStrictEqual([opened.length, scripts.length], [2, 1], 'drawn again, one tap still opens it once, loaded once');
+    {
+        const q = page();
+        const failed = [];
+        q.sandbox.document.head = { appendChild: (s) => failed.push(s) };
+        q.sandbox.renderAgents(queue);
+        q.ids['me-agents'].click();
+        await turn();
+        failed[0].onerror();
+        await turn();
+        assert.deepStrictEqual(q.shown, ['notifications'], 'when the Action Center does not load, the Notifications section below');
+    }
     p.sandbox.renderAgents({ buckets: { running: [], waiting: [], scheduled: [], done: [], failed: [] } });
     assert.strictEqual(p.ids['me-agents-counts'].textContent, 'Nothing running or waiting');
+    // An answer without the lists is not "nothing": apiFetch hands back {} for a 200 that was not JSON (a proxy's page).
+    p.sandbox.renderAgents({});
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, 'See what your agents are doing', 'no lists: never "nothing running"');
+    p.sandbox.renderAgents({ buckets: null, counts: { running: 0 } });
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, 'See what your agents are doing');
     // A slow or failing agent service is left out of the answer (partial, named in sources): its empty lists are not
     // "nothing", so the row does not say so; what did answer still counts.
     const none = { running: [], waiting: [], scheduled: [], done: [], failed: [] };

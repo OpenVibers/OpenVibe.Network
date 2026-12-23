@@ -548,11 +548,30 @@ function agentCounts(doc) {
     return Object.fromEntries(AG_BUCKETS.map((id) => [id, b && Array.isArray(b[id]) ? b[id].length : 0]));
 }
 
+// The Action Center itself (openvibe-shared action-center.js, the file the bell's ✦ loads), from this host's /shared/.
+let agLoading = null;
+function agActionCenter() {
+    if (globalThis.OpenVibeActionCenter) return Promise.resolve(globalThis.OpenVibeActionCenter);
+    return agLoading || (agLoading = new Promise((ok) => {
+        const s = document.createElement('script');
+        s.src = '/shared/action-center.js';
+        s.async = true;
+        s.onload = () => ok(globalThis.OpenVibeActionCenter || null);
+        s.onerror = () => { agLoading = null; ok(null); };
+        document.head.appendChild(s);
+    }));
+}
+
+// Opened with this page's own session, read at the tap: the shared bell's openActions sends the token the bell got in
+// loadUser, and before that finished (or when /api/auth/me failed) it had none, so the Action Center opened signed out
+// ("Sign in to see your agents" on openvibe.my) while this row counted the person's work.
 function openAgents(anchor) {
-    try { const N = globalThis.OpenVibeNotifications; if (N && N.openActions) { N.openActions(anchor); return; } } catch (e) { /* the section below */ }
-    // Without the shared bell (it did not load), the Notifications section's AI tab still links to every agent's work.
-    showSection('notifications');
-    document.getElementById('sec-notifications')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    return agActionCenter().then((AC) => {
+        if (AC && AC.toggle) { AC.toggle({ anchor, token: () => getAuthToken(), apiBase: API }); return; }
+        // Without the Action Center (it did not load), the Notifications section's AI tab still links to every agent's work.
+        showSection('notifications');
+        document.getElementById('sec-notifications')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
 }
 
 function renderAgents(doc) {
@@ -563,7 +582,9 @@ function renderAgents(doc) {
     const n = agentCounts(doc);
     const shown = AG_BUCKETS.filter((id) => n[id] > 0);
     // A partial answer left out a service that was slow or down (sources says which): its empty lists are not "nothing".
-    const words = shown.length ? shown.map((id) => `${tdNum(n[id])} ${id}`).join(', ') : !doc || doc.partial ? 'See what your agents are doing' : 'Nothing running or waiting';
+    // Nor is an answer without the lists: apiFetch hands back {} for a 200 that was not JSON (a proxy's page).
+    const known = !!(doc && doc.buckets && typeof doc.buckets === 'object' && !doc.partial);
+    const words = shown.length ? shown.map((id) => `${tdNum(n[id])} ${id}`).join(', ') : known ? 'Nothing running or waiting' : 'See what your agents are doing';
     if (doc && shown.length) line.replaceChildren(...shown.map((id) => tdEl('span', 'me-agents-c', [tdEl('b', '', [tdNum(n[id])]), ` ${id}`], { 'data-b': id })));
     else line.replaceChildren(words);
     a.setAttribute('aria-label', `Agents: ${words}`);
