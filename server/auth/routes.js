@@ -393,10 +393,11 @@ router.get('/me', requireAuth, async (req, res) => {
     await subjects.ensureUserSubject(db, req.user);
     // The shared menu reads feed_previews here: on | wifi | off, default on (server/preferences/feed-previews.js).
     const feedPreviews = await require('../preferences/feed-previews').read(db, req.user.id);
-    const aiActivity = await require('../preferences/ai-activity').read(db, req.user.id);
+    // ai_activity_rev: each switch's revision, which /my sends back with a save so an older save is never stored last.
+    const aiActivity = await require('../preferences/ai-activity').readState(db, req.user.id);
     res.json({
         user: { ...sanitizeUser(req.user), level: await require('../levels/store').total(db, req.user.id) },
-        preferences: { ...(prefs || { theme_id: 'vibe' }), feed_previews: feedPreviews, ai_activity: aiActivity },
+        preferences: { ...(prefs || { theme_id: 'vibe' }), feed_previews: feedPreviews, ai_activity: aiActivity.choices, ai_activity_rev: aiActivity.revs },
         features: { qr_signin: require('./qr-signin').enabled(getConfig(req)) },
     });
 });
@@ -431,15 +432,42 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
     if (hasFeed && !require('../preferences/feed-previews').VALUES.includes(String(feed))) {
         return res.status(400).json({ error: 'feed_previews must be on, wifi or off', code: 'preferences.feed_previews' });
     }
-    let normalizedAi = null;
+    const aiActivity = require('../preferences/ai-activity');
+    let normalizedAi = null, ifRev = null;
     if (hasAi) {
-        try { normalizedAi = require('../preferences/ai-activity').normalizePatch(aiPatch); }
+        try { normalizedAi = aiActivity.normalizePatch(aiPatch); ifRev = aiActivity.normalizeIfRev(body.ai_activity_if_rev, normalizedAi); }
         catch (err) { return res.status(err.status || 400).json({ error: err.message, code: 'preferences.ai_activity' }); }
+    } else if (body.ai_activity_if_rev !== undefined) {
+        return res.status(400).json({ error: 'ai_activity_if_rev needs ai_activity', code: 'preferences.ai_activity' });
     }
     const userId = req.user.sub || req.user.id;
+    // expect_user_id: the account the page verified as its own (the /my header). A session that is someone else's (a
+    // token another tab or a late answer put in place while the account entry still names the page's account) is
+    // refused before anything is written, so one person's click never sets another person's choices.
+    if (body.expect_user_id !== undefined) {
+        if (typeof body.expect_user_id !== 'string' && !Number.isSafeInteger(body.expect_user_id)) {
+            return res.status(400).json({ error: 'expect_user_id must be an account id', code: 'preferences.invalid' });
+        }
+        if (String(body.expect_user_id) !== String(req.user.id)) {
+            return res.status(409).set('Cache-Control', 'private, no-store').json({ error: 'This page belongs to another account. Reload it.', code: 'preferences.account_mismatch' });
+        }
+    }
     const out = { ok: true };
+    // The AI activity choices first: a write refused as older than the stored one changes nothing, the feed choice
+    // beside it included. ai_activity_if_rev is optional, so a page loaded before this release still saves,
+    // except a turn-on of a switch the account holds off (it needs the revision; server/preferences/ai-activity.js).
+    if (hasAi) {
+        // owner: the page named this account (checked above). A write without it turns on only a switch already on.
+        const saved = await aiActivity.writeChecked(db, userId, normalizedAi, ifRev, { owner: body.expect_user_id !== undefined });
+        if (saved.stale) {
+            // needsRevision: a turn-on without the switch's revision (a page from before revisions) over a stored off.
+            const error = saved.needsRevision ? 'This page is out of date. Reload it to turn this choice on.' : 'This choice was changed since this page loaded it.';
+            return res.status(409).set('Cache-Control', 'private, no-store').json({ error, code: 'preferences.ai_activity_stale', ai_activity: saved.choices, ai_activity_rev: saved.revs });
+        }
+        out.ai_activity = saved.choices;
+        out.ai_activity_rev = saved.revs;
+    }
     if (hasFeed) out.feed_previews = await require('../preferences/feed-previews').write(db, userId, feed);
-    if (hasAi) out.ai_activity = await require('../preferences/ai-activity').write(db, userId, normalizedAi);
     res.set('Cache-Control', 'private, no-store').json(out);
 });
 
