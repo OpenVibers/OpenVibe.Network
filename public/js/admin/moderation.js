@@ -428,8 +428,8 @@ async function loadThemeReview(after) {
     if (next || after) {
         const pages = document.createElement('p'); pages.className = 'muted';
         pages.textContent = `This page shows ${list.length} of the ${total} waiting. `;
-        if (after) { const first = document.createElement('button'); first.className = 'btn'; first.textContent = 'Back to the oldest'; first.onclick = () => loadThemeReview(); pages.appendChild(first); }
-        if (next) { const more = document.createElement('button'); more.className = 'btn'; more.textContent = 'Next page'; more.onclick = () => loadThemeReview(next); pages.appendChild(more); }
+        if (after) { const first = document.createElement('button'); first.className = 'btn'; first.innerHTML = '<i class="fa-solid fa-chevron-left"></i> Back to the oldest'; first.onclick = () => loadThemeReview(); pages.appendChild(first); }
+        if (next) { const more = document.createElement('button'); more.className = 'btn'; more.innerHTML = '<i class="fa-solid fa-chevron-right"></i> Next page'; more.onclick = () => loadThemeReview(next); pages.appendChild(more); }
         c.appendChild(pages);
     }
 }
