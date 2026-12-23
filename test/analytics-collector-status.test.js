@@ -7,7 +7,8 @@
  * up is not a delivery, and a batch the SDK refused (an unusable token) is a failure. Each host is judged on its own,
  * so a healthy sibling never hides another host's failure. A failure is optional (never 503) and no URL leaks. A
  * batch is labelled once, when it settles, with its own cause and time: reading /api/ready early or late never turns
- * a token failure into an ingest one, and a failure no batch was seen to start reads as unknown, with no time.
+ * a token failure into an ingest one, and a failure no batch was seen to start reads as unknown, with no time. The
+ * public check carries no traffic counts or per-batch delivery times, and a failure reads since its run began.
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -58,19 +59,21 @@ test('cold, lost receiver, recovery and a missing token are visible and never 50
     try {
         const cold = check();
         assert.strictEqual(cold.skipped, 'no batch sent yet');
-        assert.strictEqual(cold.detail.delivered, 0);
+        assert.strictEqual(cold.detail.hosts[SITE].state, 'no batch yet');
+        assert.strictEqual(collector.stats().delivered, 0);
 
         hit(collector); await collector.flush();
         const warm = check();
         assert.strictEqual(warm.ok, undefined);
-        assert.strictEqual(warm.detail.delivered, 1);
+        assert.strictEqual(collector.stats().delivered, 1);
+        assert.strictEqual(warm.detail.hosts[SITE].state, 'delivering');
         assert.strictEqual(warm.detail.hosts[SITE].last_failure, null);
 
         answer = 503; hit(collector); await collector.flush();
         const lost = check();
         assert.strictEqual(lost.ok, false);
-        assert.match(lost.error, /ingest failing for openvibe\.network since .* \(ingest\); 1 events dropped/);
-        assert.strictEqual(lost.detail.failed_batches, 1);
+        assert.match(lost.error, /^ingest failing for openvibe\.network since .* \(ingest\)$/);
+        assert.strictEqual(collector.stats().failedBatches, 1);
 
         const ready = createNetworkReadiness({ db: { prepare: () => ({ get: async () => ({ n: 1 }) }) }, getKeys: () => ({}), release: null, production: false, analyticsCheck: check });
         const body = await ready.run();
@@ -86,7 +89,7 @@ test('cold, lost receiver, recovery and a missing token are visible and never 50
         const recovered = check();
         assert.strictEqual(recovered.ok, undefined, 'a delivered batch after the failure is ok again');
         assert.strictEqual(recovered.detail.hosts[SITE].last_failure, 'ingest', 'the last failure stays visible');
-        assert.ok(recovered.detail.hosts[SITE].last_delivered_at >= recovered.detail.hosts[SITE].last_failure_at);
+        assert.strictEqual(recovered.detail.hosts[SITE].state, 'delivering');
 
         token = null; hit(collector); await collector.flush();
         assert.match(check().error, /\(token\)/);
@@ -105,7 +108,7 @@ test('a batch the SDK drops after a token it cannot use is a failure, not health
         token = 'not a token';   // whitespace: the SDK refuses it and drops the batch without sending
         hit(collector); await collector.flush();
         const after = check();
-        assert.strictEqual(after.detail.dropped, 1);
+        assert.strictEqual(collector.stats().dropped, 1);
         assert.strictEqual(after.ok, false, 'dropped work is not reported healthy');
         assert.strictEqual(after.detail.hosts[SITE].last_failure, 'token');
     } finally {
@@ -130,10 +133,10 @@ test('a reply that arrives after the SDK timed the send out never counts as deli
         release(new Response(null, { status: 202 }));   // the receiver's late answer
         await turn(); await turn();
         const after = check();
-        assert.strictEqual(after.detail.delivered, 0);
-        assert.strictEqual(after.detail.dropped, 1);
+        assert.strictEqual(collector.stats().delivered, 0);
+        assert.strictEqual(collector.stats().dropped, 1);
         assert.strictEqual(after.ok, false, 'a late 202 does not contradict the dropped counter');
-        assert.strictEqual(after.detail.hosts[SITE].last_delivered_at, null);
+        assert.strictEqual(after.detail.hosts[SITE].state, 'failing');
         assert.strictEqual(after.detail.hosts[SITE].last_failure, 'ingest');
     } finally {
         t.mock.timers.reset();
@@ -158,9 +161,9 @@ test('a healthy sibling host never hides another host\'s unresolved failure', as
         assert.match(after.error, /ingest failing for openvibe\.link since/);
         assert.ok(!after.error.includes(`${SITE} since`));
         assert.strictEqual(after.detail.hosts[SITE].last_failure, null);
-        assert.ok(after.detail.hosts[SITE].last_delivered_at);
+        assert.strictEqual(after.detail.hosts[SITE].state, 'delivering');
         assert.strictEqual(after.detail.hosts[LINK].last_failure, 'ingest');
-        assert.strictEqual(after.detail.hosts[LINK].last_delivered_at, null);
+        assert.strictEqual(after.detail.hosts[LINK].state, 'failing');
     } finally {
         await collector.stop();
     }
@@ -235,11 +238,12 @@ test('a token lookup that outlives its batches labels each one token at its sett
         answer('t'); await turn(); await turn();       // the lookup finally answers, after both batches gave up
         const after = check();
         assert.strictEqual(asked, 1, 'the second batch shared the pending lookup instead of being refused unseen');
-        assert.strictEqual(after.detail.failed_batches, 2);
-        assert.strictEqual(after.detail.delivered, 0);
+        assert.strictEqual(collector.stats().failedBatches, 2);
+        assert.strictEqual(collector.stats().delivered, 0);
         assert.strictEqual(after.detail.hosts[SITE].last_failure, 'token', 'no ingest occurred');
-        assert.strictEqual(after.detail.hosts[SITE].last_failure_at, new Date(6000).toISOString());
-        assert.match(after.error, /since 1970-01-01T00:00:06\.000Z \(token\)/);
+        // Both batches settled as token failures (3000, 6000); the host has been failing since the first one.
+        assert.strictEqual(after.detail.hosts[SITE].last_failure_at, new Date(3000).toISOString());
+        assert.match(after.error, /since 1970-01-01T00:00:03\.000Z \(token\)/);
 
         hit(collector);
         const third = collector.flush();
@@ -249,6 +253,65 @@ test('a token lookup that outlives its batches labels each one token at its sett
         assert.strictEqual(asked, 2);
         assert.strictEqual(recovered.ok, undefined);
         assert.strictEqual(recovered.detail.hosts[SITE].last_failure, 'token', 'the last failure stays visible');
+    } finally {
+        t.mock.timers.reset();
+        await collector.stop();
+    }
+});
+
+/** What a signed-out caller of the public GET /api/ready gets back, through the real handler. */
+async function publicReady(check) {
+    const ready = createNetworkReadiness({ db: { prepare: () => ({ get: async () => ({ n: 1 }) }) }, getKeys: () => ({}), release: null, production: false, analyticsCheck: check });
+    let raw = '';
+    const res = { statusCode: 0, setHeader() {}, end: (s) => { raw = s; } };
+    await ready.handler({ method: 'GET', headers: {}, url: '/api/ready' }, res);
+    const { latency_ms: _l, checked_at: _c, ...rest } = JSON.parse(raw).checks.analytics_collector;
+    return rest;
+}
+const numbers = (v) => (v && typeof v === 'object' ? Object.values(v).flatMap(numbers) : typeof v === 'number' ? [v] : []);
+
+test('the public /api/ready never discloses one visit: no traffic counts, no per-batch delivery time', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    const collector = createAnalyticsCollector({ config, getServiceToken: async () => 't', fetchImpl: async () => new Response(null, { status: 202 }), log: silent });
+    const check = collectorReadinessCheck({ collector, config });
+    try {
+        hit(collector); await collector.flush();
+        const before = await publicReady(check);
+        assert.strictEqual(before.status, 'ok');
+        assert.deepStrictEqual(numbers(before), [], 'no counter in the public check');
+        t.mock.timers.tick(60000);
+        hit(collector); await collector.flush();   // one person's request, collected and delivered a minute later
+        assert.strictEqual(collector.stats().delivered, 2, 'the collector itself still counts it');
+        assert.deepStrictEqual(await publicReady(check), before, 'a signed-out poller cannot see that one request happened');
+    } finally {
+        t.mock.timers.reset();
+        await collector.stop();
+    }
+});
+
+test('a failing host reads failing since the outage began; further failed batches move nothing public', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    let answer = 202;
+    const collector = createAnalyticsCollector({ config, getServiceToken: async () => 't', fetchImpl: async () => new Response(null, { status: answer }), log: silent });
+    const check = collectorReadinessCheck({ collector, config });
+    try {
+        hit(collector); await collector.flush();
+        answer = 503;
+        t.mock.timers.tick(1000);                     // 2000: the receiver goes away
+        hit(collector); await collector.flush();
+        const first = await publicReady(check);
+        assert.strictEqual(first.status, 'fail');
+        assert.match(first.error, /^ingest failing for openvibe\.network since 1970-01-01T00:00:02\.000Z \(ingest\)$/);
+        t.mock.timers.tick(3000);                     // 5000: another visitor's batch fails too
+        hit(collector); await collector.flush();
+        assert.strictEqual(collector.stats().failedBatches, 2);
+        assert.deepStrictEqual(await publicReady(check), first, 'still failing since 2000, and nothing moved with the visit');
+        answer = 202;
+        t.mock.timers.tick(1000);
+        hit(collector); await collector.flush();
+        const recovered = await publicReady(check);
+        assert.strictEqual(recovered.status, 'ok');
+        assert.strictEqual(recovered.detail.hosts[SITE].last_failure_at, new Date(2000).toISOString());
     } finally {
         t.mock.timers.reset();
         await collector.stop();

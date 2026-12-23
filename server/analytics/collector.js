@@ -164,7 +164,9 @@ function emptyStats() { return { captured: 0, delivered: 0, dropped: 0, failedBa
  * One approved host's settled send outcomes, read from the SDK collector's own counters (never from the transport,
  * so the reviewed outbound scope stays the SDK's and a late reply after the SDK gave up cannot read as delivered).
  * A batch is observed from its token lookup to the moment the SDK settles it, and is labelled then, once: `delivered`
- * advancing is a delivered batch, `failedBatches` advancing is a failure, stamped with the settle time. Failure kinds
+ * advancing is a delivered batch, `failedBatches` advancing is a failure; the first failure after a delivered batch
+ * (or the cold start) stamps the settle time as when the host began failing, and later failures in the same run keep
+ * it, so the time says since when and never moves with each visitor's batch. Failure kinds
  * are a fixed vocabulary — `token` (the lookup failed, gave an unusable token or was still pending when the batch
  * settled) or `ingest` (a usable token, and the receiver did not acknowledge: HTTP error, network error or timeout);
  * no URL, token or error message is kept. Reading never labels or stamps anything, so the same settled batch reads
@@ -185,9 +187,11 @@ function createHostOutcomes(now = () => Date.now()) {
         seen.failedBatches = Math.max(seen.failedBatches, s.failedBatches);
         return delta;
     };
+    /** A failed batch: the kind is the latest batch's, the time is when the current run of failures began. */
+    const failed = (target, failure, at) => Object.assign(target, { failAt: target.last === 'fail' ? target.failAt : at, failure, last: 'fail' });
     /** Counters no seen batch owns: an unattributable failure (cause and time unknown) wins over a delivery. */
     const unseen = (target, delta) => {
-        if (delta.failed) Object.assign(target, { failAt: null, failure: 'unknown', last: 'fail' });
+        if (delta.failed) failed(target, 'unknown', null);
         else if (delta.delivered) target.last = 'ok';
         return target;
     };
@@ -204,7 +208,7 @@ function createHostOutcomes(now = () => Date.now()) {
             const done = () => {
                 const delta = take(collector.stats());
                 if (batch === current) batch = null;
-                if (delta.failed) Object.assign(state, { failAt: now(), failure: current.token === 'ok' ? 'ingest' : 'token', last: 'fail' });
+                if (delta.failed) failed(state, current.token === 'ok' ? 'ingest' : 'token', now());
                 else if (delta.delivered) Object.assign(state, { okAt: now(), last: 'ok' });
             };
             settled.then(done, done);
@@ -244,6 +248,12 @@ const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
  * settled batch failed makes the check fail, even while a sibling host delivers. A host's delivered batch after its
  * failure is ok again, with the failure still shown. Wire success proves the receiver answered, not that a deploy or
  * a rollup is live.
+ *
+ * /api/ready answers anyone, signed out, uncached, and the SDK sends a batch within a second of each collected
+ * request, so the check publishes no traffic counts (captured, delivered, dropped, failed or buffered events) and no
+ * per-batch delivery time: those would show a single visit as it happens, which the public aggregate's
+ * suppress-below-five rule and the loopback-only /metrics exist to prevent. Per host it shows only the state, the
+ * last failure's kind and since when the current failure began. The counts stay in the collector's own stats().
  */
 function collectorReadinessCheck({ collector, config, env = process.env } = {}) {
     const analytics = (config && config.analytics) || {};
@@ -253,23 +263,18 @@ function collectorReadinessCheck({ collector, config, env = process.env } = {}) 
         const hosts = collector ? (collector.hosts || []) : approvedHosts({ analytics, env });
         if (!hosts.length) return skip('no approved Network site hosts');
         if (!collector) return 'ANALYTICS_INGEST_URL is set but the collector is off (see the boot warning)';
-        const s = collector.stats();
         const perHost = typeof collector.outcomes === 'function' ? collector.outcomes() : {};
-        const detail = {
-            captured: s.captured, delivered: s.delivered, dropped: s.dropped, failed_batches: s.failedBatches, buffered: s.buffered,
-            hosts: {},
-        };
+        const detail = { hosts: {} };
         const failing = [];
         let anyOk = false;
         for (const host of hosts) {
             const h = perHost[host] || {};
             const t = h.outcome || { okAt: null, failAt: null, failure: null, last: null };
-            const hs = h.stats || emptyStats();
             detail.hosts[host] = {
-                delivered: hs.delivered, dropped: hs.dropped, failed_batches: hs.failedBatches, buffered: hs.buffered,
-                last_delivered_at: iso(t.okAt), last_failure_at: iso(t.failAt), last_failure: t.failure,
+                state: t.last === 'fail' ? 'failing' : t.last === 'ok' ? 'delivering' : 'no batch yet',
+                last_failure: t.failure, last_failure_at: iso(t.failAt),
             };
-            if (t.last === 'fail') failing.push(`${host} since ${iso(t.failAt) || 'an unknown time'} (${t.failure}); ${hs.dropped} events dropped`);
+            if (t.last === 'fail') failing.push(`${host} since ${iso(t.failAt) || 'an unknown time'} (${t.failure})`);
             else if (t.last === 'ok') anyOk = true;
         }
         if (failing.length) return { ok: false, error: `ingest failing for ${failing.join('; ')}`, detail };
