@@ -514,35 +514,65 @@ async function setupSaveQueued() {
     try { await setupSaveQueuedOnce(); } finally { setupSaving = false; }
 }
 
+/** Only the row's own value (not its state, which a write to another row of its group can change). */
+function setupValueSeen(row) {
+    return JSON.stringify([!!row.set, row.hint || null, row.set_at || null, row.value === undefined ? null : row.value]);
+}
+
+async function setupReadAgain() {
+    try {
+        const now = await api('/api/admin/setup');
+        return now && Array.isArray(now.rows) ? now : null;
+    } catch { return null; }
+}
+
 async function setupSaveQueuedOnce() {
-    let now = null;
-    try { now = await api('/api/admin/setup'); } catch { now = null; }
-    if (!now || !Array.isArray(now.rows)) {
+    let now = await setupReadAgain();
+    if (!now) {
         toast('Setup could not be read again, so nothing was saved. Confirm again in a moment.', 'error');
         setupQueueShow(false);
         return;
     }
+    const downIn = (data) => new Set((data.services || []).filter((s) => !s.answered).map((s) => s.service));
     const current = new Map(now.rows.map((r) => [r.id, r]));
-    const down = new Set((now.services || []).filter((s) => !s.answered).map((s) => s.service));
-    const saved = [], failed = [], waiting = [], stale = [], unchecked = [];
+    const down = downIn(now);
+    const saved = [], failed = [], waiting = [], stale = [], unchecked = [], unread = [];
+    // a dropped entry is deleted only while it is still the one checked: a newer one the owner made meanwhile stands
+    const drop = (id, q) => { if (SETUP_QUEUE.get(id) === q) SETUP_QUEUE.delete(id); };
+    // its age by the wall clock, which a sleeping laptop keeps; a clock set back makes it unknown, and so too old
+    const fresh = (q) => { const age = Date.now() - q.at; return age >= 0 && age <= SETUP_QUEUE_MAX_MS; };
     const items = [];
     for (const [id, q] of SETUP_QUEUE.entries()) {
         const row = current.get(id);
         if (!row && down.has(q.row.service)) { unchecked.push(q.row.title); continue; }
-        if (!row || setupSeen(row) !== q.seen || !(Date.now() - q.at <= SETUP_QUEUE_MAX_MS)) { SETUP_QUEUE.delete(id); stale.push(q.row.title); continue; }
-        items.push([id, q]);
+        if (!row || setupSeen(row) !== q.seen || !fresh(q)) { drop(id, q); stale.push(q.row.title); continue; }
+        items.push([id, q, setupValueSeen(row)]);
     }
-    for (const [id, q] of items) {
+    // Each write is checked right before it is sent (12-22: "check again right before each write"): after a write,
+    // Setup is read again, and a row whose value changed since the check (the agent or another tab saved it during
+    // this pass) is dropped. A change the owner saved or prepared again meanwhile is no longer this one, and is skipped.
+    let wrote = false;
+    for (const [id, q, value] of items) {
+        if (SETUP_QUEUE.get(id) !== q) continue;
+        if (wrote) {
+            const again = await setupReadAgain();
+            if (SETUP_QUEUE.get(id) !== q) continue;
+            if (!again) { unread.push(q.row.title); continue; }
+            const row = again.rows.find((r) => r.id === id);
+            if (!row && downIn(again).has(q.row.service)) { unchecked.push(q.row.title); continue; }
+            if (!row || setupValueSeen(row) !== value || !fresh(q)) { drop(id, q); stale.push(q.row.title); continue; }
+        }
+        wrote = true;
         try {
             if (q.secret !== undefined) await api(setupConfigPath(q.row) + '/secrets/' + encodeURIComponent(q.row.key), { method: 'PUT', body: { value: q.secret, reason: 'Entered on Setup (confirmed in one pass)' } });
             else await api(setupConfigPath(q.row), { method: 'POST', body: q.body });
-            SETUP_QUEUE.delete(id);
+            drop(id, q);
             saved.push(q.row.title);
         } catch (err) {
             // this one was refused as not fresh: it stays waiting for the next confirmation, and the rest still go
             // (2026-12-06: one refused row first in the queue stopped the whole pass, and nothing said so)
             if (err && err.body && err.body.code === 'config.fresh_required') { waiting.push(q.row.title); continue; }
-            SETUP_QUEUE.delete(id);
+            drop(id, q);
             failed.push(q.row.title + ' (' + (err.message || 'not saved') + ')');
         }
     }
@@ -551,8 +581,9 @@ async function setupSaveQueuedOnce() {
     if (stale.length) toast('Not saved, because it changed or waited too long since you entered it: ' + stale.join(', ') + '. Enter it again.', 'error');
     if (waiting.length) toast('Still waiting for you to confirm: ' + waiting.join(', '), 'error');
     if (unchecked.length) toast('Not saved yet, because its service did not answer: ' + unchecked.join(', ') + '. It still waits.', 'error');
+    if (unread.length) toast('Not saved yet, because Setup could not be read again: ' + unread.join(', ') + '. It still waits.', 'error');
     await loadSetup();
-    if (waiting.length || unchecked.length) setupQueueShow(false);
+    if (waiting.length || unchecked.length || unread.length) setupQueueShow(false);
 }
 
 function setupShowResult(li, text, tone) {
@@ -588,6 +619,8 @@ async function setupSave(li, row, input, button) {
         const ok = await paiConfirm('Save ' + row.title + '?', [(row.unlocks || row.description || 'This takes effect at once.'), 'It takes effect at once. To undo it, change it back here or roll back its version on the AI tab.']);
         if (!ok) { if (isSecret) input.value = ''; return; }
     }
+    // The owner saves this row again: what waited for it is no longer the owner's yes, and is never sent after this one.
+    if (SETUP_QUEUE.delete(row.id)) setupQueueShow(false);
     button.disabled = true;
     const was = button.textContent;
     button.textContent = 'Saving…';

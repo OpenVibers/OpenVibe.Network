@@ -186,5 +186,71 @@ const writes = () => calls.filter((u) => u.includes('/secrets/'));
     await Promise.all([a, b]);
     assert.strictEqual(writes().length, 1, 'the same prepared change is written once');
 
+    // The clock was set back after the change was prepared an hour ago: its age is unknown, so it is too old.
+    await prepare(row, 'secret-six');
+    S.SETUP_QUEUE.get(row.id).at += 60 * 60 * 1000;
+    await confirmWith({ rows: [row], services: [] });
+    assert.deepStrictEqual(writes(), [], 'a change whose age cannot be known is not saved');
+    assert.strictEqual(S.SETUP_QUEUE.size, 0);
+
+    // The owner saves the row again while the pass reads Setup: the newer value stands and the older one is never sent.
+    await prepare(row, 'secret-old');
+    const sent = [];
+    let readDone;
+    const reading = new Promise((r) => { readDone = r; });
+    let putDone;
+    const putting = new Promise((r) => { putDone = r; });
+    api = async (url, opts) => {
+        if (url === '/api/admin/setup') { await reading; return { rows: [row], services: [] }; }
+        sent.push(opts.body.value);
+        if (opts.body.value === 'secret-new') await putting;
+        return { ok: true };
+    };
+    const pass = S.setupSaveQueued();
+    const direct = S.setupSave(li, row, { type: 'password', value: 'secret-new', focus() {} }, { disabled: false, textContent: 'Save' });
+    readDone();
+    await pass;
+    putDone();
+    await direct;
+    assert.deepStrictEqual(sent, ['secret-new'], 'an older prepared change is never sent after the owner saved the row again');
+    assert.strictEqual(S.SETUP_QUEUE.size, 0);
+
+    // Two changes wait; while the first is written, the agent saves the second row: it is checked again before its write
+    // and dropped. A state the first write changes (its group's other option turns optional) is not a reason to drop.
+    const rowB = { ...row, id: 'connect/connect.meta/meta.app_id', key: 'meta.app_id', title: 'Meta app ID' };
+    const rowC = { ...row, id: 'connect/connect.meta/meta.page_token', key: 'meta.page_token', title: 'Meta page token' };
+    await prepare(row, 'secret-a');
+    await prepare(rowB, 'secret-b');
+    await prepare(rowC, 'secret-c');
+    calls.length = 0; toasts.length = 0;
+    let nowB = rowB, nowC = rowC;
+    api = async (url) => {
+        if (url === '/api/admin/setup') return { rows: [row, nowB, nowC], services: [] };
+        calls.push(url);
+        if (url.endsWith('/meta.app_secret')) { nowB = { ...rowB, state: 'connected', set: true, hint: 'zz99', set_at: '2026-12-23' }; nowC = { ...rowC, state: 'optional' }; }
+        return { ok: true };
+    };
+    await S.setupSaveQueued();
+    assert.deepStrictEqual(writes(), ['/api/admin/ai/config/connect/connect.meta/secrets/meta.app_secret', '/api/admin/ai/config/connect/connect.meta/secrets/meta.page_token'],
+        'the row the agent saved during the pass is not overwritten; the row whose state only moved is still saved');
+    assert.ok(toasts.some(([m]) => /Not saved, because it changed .*: Meta app ID\./.test(m)));
+    assert.strictEqual(S.SETUP_QUEUE.size, 0);
+
+    // Setup cannot be read again between two writes: the rest is not saved and still waits.
+    await prepare(row, 'secret-d');
+    await prepare(rowB, 'secret-e');
+    calls.length = 0; toasts.length = 0;
+    let reads = 0;
+    api = async (url) => {
+        if (url === '/api/admin/setup') { reads += 1; if (reads > 1) throw new Error('Setup could not be read'); return { rows: [row, rowB], services: [] }; }
+        calls.push(url);
+        return { ok: true };
+    };
+    await S.setupSaveQueued();
+    assert.deepStrictEqual(writes(), ['/api/admin/ai/config/connect/connect.meta/secrets/meta.app_secret'], 'a failed re-read between writes saves nothing more');
+    assert.deepStrictEqual([...S.SETUP_QUEUE.keys()], [rowB.id], 'and the unchecked change still waits');
+    assert.ok(toasts.some(([m]) => /Setup could not be read again: Meta app ID\. It still waits\./.test(m)));
+    S.SETUP_QUEUE.clear();
+
     console.log('admin setup sign-in record: dependent OAuth steps share one owner sign-in; an old or changed prepared change is never saved: passed');
 })().catch((e) => { console.error(e); process.exit(1); });
