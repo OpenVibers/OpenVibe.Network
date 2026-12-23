@@ -31,8 +31,7 @@ const { topicsFrom } = require('../scripts/subscribe-events');
 
     // Subscribed, and the subscribe script covers it.
     assert.ok(TOPICS.includes('views.milestone'), 'the consumer subscribes views.milestone');
-    assert.ok(topicsFrom([]).includes('views.milestone'));
-    assert.deepStrictEqual(topicsFrom([], { aiActivity: true }), TOPICS);
+    assert.deepStrictEqual(topicsFrom([]), TOPICS);
 
     // Title from Network's item, link to it, one notice for the creator; never a viewer.
     const first = milestone();

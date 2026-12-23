@@ -5,7 +5,8 @@
  * A person keeps any number of outside accounts per platform (RobotStreamer, Twitch, Kick, YouTube, custom RTMP/SRT/
  * WHIP, …) here on their Network identity: account id, label, avatar, scopes, state and used timestamp, with the
  * credential stored only encrypted (AES-256-GCM under NETWORK_SECRETS_KEY, bound to subject/platform/account_id).
- * Secrets are write-only: no response, list or audit row ever returns one.
+ * Secrets are write-only: no response, list or audit row ever returns one. Every view carries a bounded `status`
+ * (authorized only when linked and the credential opens) and the plain `next_step` to offer for it.
  *
  *   GET    /api/v1/connections[?platform=]           person: own; site (service token + X-OV-Subject): granted platforms
  *   POST   /api/v1/connections { platform, account_id, label?, avatar?, scopes?, state?, secret }
@@ -13,7 +14,7 @@
  *   PATCH  /api/v1/connections/:id { label?, avatar?, scopes?, state?, secret?, clear_secret? }
  *   PUT    /api/v1/connections/:id                    same as PATCH; secret null/"" or clear_secret clears it in place
  *   DELETE /api/v1/connections/:id                   person's own or a granted site acting for the person
- *   GET    /api/v1/connections/grants                person: own active per-site grants
+ *   GET    /api/v1/connections/grants[?include=revoked] person: own per-site grants (optionally including revoked)
  *   POST   /api/v1/connections/grants { site, platform }  person: grant connections.use:<platform> to a site
  *   DELETE /api/v1/connections/grants/:site/:platform     person: revoke that grant
  *
@@ -254,12 +255,37 @@ function secretStateOf(row, config) {
     if (config == null) return 'present';
     return openSecret(config, row) != null ? 'present' : 'unreadable';
 }
+// What the connection can do right now, bounded: a connection is "authorized" only when its stored state is linked
+// and its credential actually opens with this Network's key. Each status carries the one plain next step a person
+// (or the site showing the link) should offer; an unrecognised stored state is "unknown", never authorized.
+const STATUSES = ['authorized', 'needs_sign_in', 'error', 'disabled', 'unconfigured', 'unknown'];
+const NEXT_STEPS = {
+    authorized: 'none', needs_sign_in: 'sign_in_again', error: 'sign_in_again', disabled: 'turn_on',
+    unconfigured: 'wait_for_operator', unknown: 'sign_in_again',
+};
+function linkStatusOf(row, secretState, config) {
+    const state = String((row && row.state) || 'linked');
+    if (!STATES.includes(state)) return 'unknown';
+    if (state !== 'linked') return state;
+    if (secretState === 'cleared') return 'needs_sign_in';
+    // Unverified (no config to check against) is not proof of a usable credential.
+    if (secretState === 'present') return config == null ? 'unknown' : 'authorized';
+    return 'needs_sign_in';
+}
+function statusOf(row, secretState, config) {
+    const status = linkStatusOf(row, secretState, config);
+    // Signing in again saves a new credential, and that is refused (503 connections.unavailable) while this Network
+    // holds no usable key: never send the owner to a sign-in that cannot be saved; the operator has to repair it.
+    if (NEXT_STEPS[status] === 'sign_in_again' && !keyring(config)) return 'unconfigured';
+    return status;
+}
 function connectionView(row, config = null) {
     // "has_secret" means a credential can actually be opened with the configured keyring: after a key rotation (or a
     // damaged ciphertext) the old envelope is unreadable and must not be advertised as a present credential.
     // "secret_state" distinguishes a cleared credential (removed on request) from an unreadable one (stored under a
     // key this process does not hold), so a client knows whether there is anything to replace or simply none at all.
     const secretState = secretStateOf(row, config);
+    const status = statusOf(row, secretState, config);
     return {
         id: Number(row.id),
         platform: row.platform,
@@ -271,16 +297,21 @@ function connectionView(row, config = null) {
         has_secret: secretState === 'present',
         secret_state: secretState,
         secret_unreadable: secretState === 'unreadable',
+        status,
+        next_step: NEXT_STEPS[status],
         created_at: row.created_at,
         updated_at: row.updated_at,
         used_at: row.used_at || null,
     };
 }
 function grantView(row) {
+    const revoked = Boolean(row.revoked_at);
     return {
         site: row.site,
         platform: row.platform,
         capability: `${row.capability || 'connections.use'}:${row.platform}`,
+        revoked,
+        next_step: revoked ? 'allow_again' : 'none',
         created_at: row.created_at,
         revoked_at: row.revoked_at || null,
     };
@@ -313,10 +344,13 @@ function serviceSubject(req, body = null) {
     return subject;
 }
 
-/** An account subject still exists as a live account; tombstoned and folded-away subjects cannot act. */
+/**
+ * An account subject still exists as a live account; tombstoned, folded-away and banned subjects cannot act. A banned
+ * person is refused their own session, so a site holding their grant must not keep acting for them either.
+ */
 async function activeSubject(db, subject, { lock = false } = {}) {
-    const row = await db.prepare(`SELECT id, subject_id, deleted_at, merged_into, is_anon FROM users WHERE subject_id = ?${lock ? ' FOR UPDATE' : ''}`).get(subject);
-    if (!row || row.deleted_at || row.merged_into || row.is_anon) fail(403, 'connections.subject_inactive', 'the named subject is not an active account');
+    const row = await db.prepare(`SELECT id, subject_id, deleted_at, merged_into, is_anon, is_banned FROM users WHERE subject_id = ?${lock ? ' FOR UPDATE' : ''}`).get(subject);
+    if (!row || row.deleted_at || row.merged_into || row.is_anon || Number(row.is_banned)) fail(403, 'connections.subject_inactive', 'the named subject is not an active account');
     return row;
 }
 
@@ -546,7 +580,11 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
         if (req.connectionSite) fail(403, 'connections.grants_person_only', 'only the person can manage site grants');
         const db = req.app.locals.db;
         const subject = await personSubject(db, req);
-        const grants = await activeGrants(db, subject);
+        const include = req.query.include;
+        if (include !== undefined && include !== 'revoked') fail(422, 'connections.invalid_query', 'include only accepts revoked');
+        const grants = include === 'revoked'
+            ? await db.prepare("SELECT * FROM connection_grants WHERE subject_id = ? AND capability = 'connections.use' ORDER BY site, platform").all(subject)
+            : await activeGrants(db, subject);
         res.json({ grants: grants.map(grantView) });
     }));
 
@@ -598,7 +636,7 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
             const rows = await db.prepare(`SELECT c.id, c.subject_id, c.platform, c.account_id, c.label, c.avatar, c.secret_enc, c.scopes, c.state, c.created_at, c.updated_at, c.used_at
                 FROM connections c WHERE c.subject_id = ? AND c.platform IN (${platforms.map(() => '?').join(',')})
                 AND EXISTS (SELECT 1 FROM connection_grants g WHERE g.subject_id = c.subject_id AND g.site = ? AND g.platform = c.platform AND g.capability = 'connections.use' AND g.revoked_at IS NULL)
-                AND EXISTS (SELECT 1 FROM users u WHERE u.subject_id = c.subject_id AND u.deleted_at IS NULL AND u.merged_into IS NULL AND COALESCE(u.is_anon, 0) = 0)
+                AND EXISTS (SELECT 1 FROM users u WHERE u.subject_id = c.subject_id AND u.deleted_at IS NULL AND u.merged_into IS NULL AND COALESCE(u.is_anon, 0) = 0 AND COALESCE(u.is_banned, 0) = 0)
                 ORDER BY c.platform, c.id`).all(subject, ...platforms, req.connectionSite);
             return res.json({ connections: rows.map((row) => connectionView(row, req.app.locals.config)) });
         }
@@ -717,6 +755,6 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
 }
 module.exports = {
     router, createConnection, updateConnection, connectionView, grantView, openSecret, sealSecret, keyring,
-    MAX_PER_PLATFORM, MAX_SECRET_BYTES, MAX_SCOPES, ADD_LIMIT, ADD_WINDOW_MS, STATES, SERVICE_CAPABILITY,
+    MAX_PER_PLATFORM, MAX_SECRET_BYTES, MAX_SCOPES, ADD_LIMIT, ADD_WINDOW_MS, STATES, STATUSES, NEXT_STEPS, SERVICE_CAPABILITY,
     ConnectionError, _internals: { cleanPlatform, cleanSite, cleanAccountId, cleanText, cleanScopes, cleanState, cleanSecret },
 };

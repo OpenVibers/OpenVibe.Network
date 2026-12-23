@@ -84,6 +84,7 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual(r.status, 201, r.text);
         const conn1 = r.body.connection;
         assert.deepStrictEqual([conn1.platform, conn1.account_id, conn1.label, conn1.state, conn1.has_secret, conn1.scopes], ['robotstreamer', 'rs-1', 'Main robot', 'linked', true, ['chat', 'stream']]);
+        assert.deepStrictEqual([conn1.status, conn1.next_step], ['authorized', 'none'], 'a linked, readable connection is authorized');
         assert.ok(!r.text.includes(secret) && !r.text.includes('secret_enc'), 'create response never echoes the secret or ciphertext');
         assert.ok(!('secret' in conn1));
         const stored = await db.prepare('SELECT * FROM connections WHERE id = ?').get(conn1.id);
@@ -163,6 +164,32 @@ const { getDb } = require('../server/db/database');
 
         assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/robotstreamer', { headers: await as(31) })).status, 200);
         assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN } })).status, 403, 'revoked grant is 403');
+        assert.deepStrictEqual((await call('GET', '/api/v1/connections/grants', { headers: await as(31) })).body.grants, [], 'default list hides revoked grants');
+        const revokedGrants = await call('GET', '/api/v1/connections/grants?include=revoked', { headers: await as(31) });
+        assert.strictEqual(revokedGrants.status, 200);
+        assert.strictEqual(revokedGrants.body.grants.length, 1);
+        assert.strictEqual(revokedGrants.body.grants[0].site, 'live');
+        assert.strictEqual(revokedGrants.body.grants[0].revoked, true);
+        assert.strictEqual(revokedGrants.body.grants[0].next_step, 'allow_again');
+        assert.ok(revokedGrants.body.grants[0].revoked_at);
+        assert.strictEqual((await call('GET', '/api/v1/connections/grants?include=all', { headers: await as(31) })).status, 422);
+        // Mixed historical/current grants: one revoked row with allow_again and one active row; only explicit consent restores access.
+        assert.strictEqual((await call('POST', '/api/v1/connections/grants', { headers: await as(31), body: { site: 'live', platform: 'twitch' } })).status, 201);
+        const mixedGrants = await call('GET', '/api/v1/connections/grants?include=revoked', { headers: await as(31) });
+        assert.strictEqual(mixedGrants.status, 200);
+        assert.strictEqual(mixedGrants.body.grants.length, 2);
+        const mixed = Object.fromEntries(mixedGrants.body.grants.map((g) => [g.platform, g]));
+        assert.deepStrictEqual([mixed.robotstreamer.revoked, mixed.robotstreamer.next_step], [true, 'allow_again']);
+        assert.deepStrictEqual([mixed.twitch.revoked, mixed.twitch.next_step, mixed.twitch.revoked_at], [false, 'none', null]);
+        assert.deepStrictEqual((await call('GET', '/api/v1/connections/grants', { headers: await as(31) })).body.grants.map((g) => g.platform), ['twitch'], 'default shows only the current grant');
+        const allowedAgain = await call('POST', '/api/v1/connections/grants', { headers: await as(31), body: { site: 'live', platform: 'robotstreamer' } });
+        assert.strictEqual(allowedAgain.status, 201);
+        assert.strictEqual(allowedAgain.body.grant.revoked, false);
+        assert.strictEqual(allowedAgain.body.grant.next_step, 'none');
+        assert.strictEqual(allowedAgain.body.grant.revoked_at, null);
+        assert.strictEqual((await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': ANN } })).status, 200, 'current consent restores site access');
+        assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/robotstreamer', { headers: await as(31) })).status, 200);
+        assert.strictEqual((await call('DELETE', '/api/v1/connections/grants/live/twitch', { headers: await as(31) })).status, 200);
         assert.strictEqual((await call('DELETE', `/api/v1/connections/${conn1.id}`, { headers: await as(31) })).status, 200, 'the person deletes their own connection');
 
         // Soft cap 2 per platform and rate-limited adds (5/min here): the 3rd same-platform add is 409; the 6th add
@@ -316,14 +343,23 @@ const { getDb } = require('../server/db/database');
             assert.strictEqual(r.status, 200, r.text);
             assert.strictEqual(r.body.connection.label, 'Edited without key');
             assert.deepStrictEqual([r.body.connection.has_secret, r.body.connection.secret_state], [false, 'unreadable']);
+            assert.deepStrictEqual([r.body.connection.status, r.body.connection.next_step], ['unconfigured', 'wait_for_operator'], 'no key on Network is not shown as authorized');
             const beforeClear = await db.prepare('SELECT secret_enc FROM connections WHERE id = ?').get(bobRow.id);
             assert.ok(beforeClear.secret_enc, 'the unreadable credential is still stored');
             r = await call('PUT', `/api/v1/connections/${bobRow.id}`, { headers: bob, body: { secret: null } });
             assert.strictEqual(r.status, 200, r.text);
             assert.deepStrictEqual([r.body.connection.has_secret, r.body.connection.secret_state, r.body.connection.secret_unreadable], [false, 'cleared', false]);
+            assert.deepStrictEqual([r.body.connection.status, r.body.connection.next_step], ['unconfigured', 'wait_for_operator'], 'a cleared credential on a Network without a key points to the operator, not to a sign-in it cannot save');
             assert.strictEqual((await db.prepare('SELECT secret_enc FROM connections WHERE id = ?').get(bobRow.id)).secret_enc, null, 'clearing removes the unreadable credential without the key');
             r = await call('PATCH', `/api/v1/connections/${bobRow.id}`, { headers: bob, body: { secret: 'new-secret-without-key' } });
             assert.strictEqual(r.status, 503, 'setting a new secret still requires the key');
+            r = await call('PATCH', `/api/v1/connections/${bobRow.id}`, { headers: bob, body: { state: 'error' } });
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual([r.body.connection.status, r.body.connection.next_step], ['unconfigured', 'wait_for_operator'], 'a stored error state without a key cannot be fixed by signing in again');
+            r = await call('GET', '/api/v1/connections?platform=' + encodeURIComponent(bobRow.platform), { headers: bob });
+            assert.strictEqual(r.status, 200, r.text);
+            const listed = r.body.connections.find((c) => c.id === bobRow.id);
+            assert.deepStrictEqual([listed.status, listed.next_step], ['unconfigured', 'wait_for_operator'], 'the list says the same');
         } finally {
             config.secrets.key = SECRETS_KEY;
             if (savedEnvKey !== undefined) process.env.NETWORK_SECRETS_KEY = savedEnvKey;
@@ -474,6 +510,32 @@ const { getDb } = require('../server/db/database');
         const inactive = await call('GET', '/api/v1/connections', { headers: { authorization: `Bearer ${live}`, 'x-ov-subject': DAVE } });
         assert.strictEqual(inactive.status, 403);
         assert.strictEqual(inactive.body.code, 'connections.subject_inactive', 'a deleted account cannot be read even with a grant row');
+
+        // A banned account is refused its own session, so a site holding its grant cannot keep acting for it either.
+        const FRAN = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPF';
+        await db.prepare("INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES (36, 'connfran', 'Fran', 'x', ?, 'user')").run(FRAN);
+        await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'twitch', 'connections.use')").run(FRAN);
+        const franHeaders = { authorization: `Bearer ${live}`, 'x-ov-subject': FRAN };
+        const franConn = await reviewCall('POST', '/api/v1/connections', { headers: franHeaders, body: { platform: 'twitch', account_id: 'fran-tw', secret: 'fran-secret' } });
+        assert.strictEqual(franConn.status, 201, franConn.text);
+        const franId = franConn.body.connection.id;
+        await db.prepare("UPDATE users SET is_banned = 1, ban_reason = 'test' WHERE subject_id = ?").run(FRAN);
+        for (const [method, path, body] of [
+            ['GET', '/api/v1/connections', undefined],
+            ['GET', '/api/v1/connections?platform=twitch', undefined],
+            ['POST', '/api/v1/connections', { platform: 'twitch', account_id: 'fran-tw-2', secret: 'another' }],
+            ['PATCH', `/api/v1/connections/${franId}?platform=twitch`, { label: 'Banned edit' }],
+            ['DELETE', `/api/v1/connections/${franId}?platform=twitch`, undefined],
+        ]) {
+            const r = await reviewCall(method, path, { headers: franHeaders, body });
+            assert.deepStrictEqual([r.status, r.body && r.body.code], [403, 'connections.subject_inactive'], `a site cannot ${method} ${path} for a banned account`);
+        }
+        const franRow = await db.prepare('SELECT label FROM connections WHERE id = ?').get(franId);
+        assert.ok(franRow && franRow.label == null, 'a banned account\'s connection is left unchanged');
+        await db.prepare('UPDATE users SET is_banned = 0, ban_reason = NULL WHERE subject_id = ?').run(FRAN);
+        const unbanned = await reviewCall('GET', '/api/v1/connections', { headers: franHeaders });
+        assert.strictEqual(unbanned.status, 200, unbanned.text);
+        assert.deepStrictEqual(unbanned.body.connections.map((c) => c.id), [franId], 'lifting the ban gives the granted site the same connection back');
     } finally {
         server.close();
         reviewServer.close();
