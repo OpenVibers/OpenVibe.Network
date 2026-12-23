@@ -28,7 +28,10 @@
  *                 `restored` loses its receipt. A read with `withdrawn`, one marked partial (`partial: true`,
  *                 `complete: false`, `truncated: true`, a `sources` part not 'ok') or one dating an item impossibly
  *                 (unparsable, not ISO, a day its month lacks, before 2000, over a year ahead) removes nothing by
- *                 silence and clears every receipt.
+ *                 silence and clears every receipt, except those of `legacy`.
+ *     legacy      optional { [site id]: [types] | '*' }: the types an older reader in sources.js still removes by its
+ *                 own two reads (Community, Pics, Live, Space); this list's doubt is about its own rows, so it does not
+ *                 reset the receipts that reader counts.
  */
 const store = require('./store');
 
@@ -73,7 +76,7 @@ function plausibleAt(v, nowMs) {
 }
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
-function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6 } = {}) {
+function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6, legacy = {} } = {}) {
     const state = new Map();   // site id → { etag, missingUntil }
 
     function feedRow(site, bases, siteName, it) {
@@ -219,7 +222,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             const sighted = [...listed, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
             const believable = !explicit && !markedPartial(d) && listed.every((it) => plausibleAt(it.at, now()));
             if (!believable) {
-                await store.clearMisses(db, site.id);
+                await store.clearMisses(db, site.id, null, { except: legacy && Object.hasOwn(legacy, site.id) ? legacy[site.id] : null });
             } else {
                 await store.clearMisses(db, site.id, sighted.map((it) => `${String(it.type)}:${String(it.id)}`));
                 const byType = new Map();

@@ -88,7 +88,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             : (new URL(poll).hostname === 'openvibe.my' ? 'https://inventory.openvibe.network' : '');
         return { ...site, url: poll, linkUrl: link, ...(alt && alt !== poll ? { altUrl: alt } : {}) };
     });
-    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites });
+    // The rows the readers below remove by their own two reads: a site list here that cannot be believed leaves their
+    // receipts alone (site-feeds.js `legacy`), so its doubt never resets a chain this file is counting.
+    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites,
+        legacy: { community: '*', pics: ['picture'], live: ['episode', 'recording', 'clip'], space: ['space'] } });
     const urls = {
         community: String(feed.communityUrl || (config.services && config.services.community && config.services.community.internalUrl) || 'https://openvibe.community').replace(/\/+$/, ''),
         today: String(feed.todayUrl || 'https://openvibe.today').replace(/\/+$/, ''),
@@ -125,6 +128,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // of creation. Never reconstruct historical authors from a handle or feed_channel_people.
     async function upsert(it) { return await store.upsertItem(db, it); }
 
+    // What a source stopped listing leaves only when the next read of the same stretch misses it too (plan card 31,
+    // SRC-01: one cut or half-written page must not remove a card). The first miss is a receipt (store.confirmMissing);
+    // a row listed again loses it. The caller writes it in one transaction with the rest of its removals, so a read that
+    // fails halfway leaves none. → rows removed
+    async function goneTwice(service, type, keep, opts = {}) {
+        return (await store.confirmMissing(db, service, type, keep, { ...opts, reads: 2 })).removed;
+    }
+
     // ── Community ─────────────────────────────────────────────
     /** Community's public activity, read directly from its tables: no Pulse store, no second pipeline. */
     async function communityActivity() {
@@ -160,11 +171,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         }
         // What Community no longer lists leaves the feed (12-13, the owner's phone: two deleted "QA 1213" pastes stayed in
         // the menu's Feed, each opening "Paste not found"). Within the span this read covered: the 30-day window, or from
-        // its oldest item when the list was cut at the limit. An empty or failed read removes nothing.
+        // its oldest item when the list was cut at the limit. An empty or failed read removes nothing; one read that misses
+        // a row leaves a receipt, the next one removes it (goneTwice).
         if (listed.length) {
             const bound = listed.length >= LIMIT && oldest ? oldest : since;
-            const types = (await db.prepare("SELECT DISTINCT source_type FROM feed_items WHERE source_service = 'community'").all()).map((r) => r.source_type);
-            for (const type of types) await store.removeMissing(db, 'community', type, seen.get(type) || new Set(), { since: bound });
+            await db.tx(async () => {
+                const types = (await db.prepare("SELECT DISTINCT source_type FROM feed_items WHERE source_service = 'community'").all()).map((r) => r.source_type);
+                for (const type of types) await goneTwice('community', type, seen.get(type) || new Set(), { since: bound });
+            });
         }
         return created;
     }
@@ -321,13 +335,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // ── Pics ──────────────────────────────────────────────────
     async function publicPictures() {
         const seen = new Set();
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0;
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/gallery', urls.pics);
             url.searchParams.set('sort', 'new');
             url.searchParams.set('limit', '30');
             if (cursor) url.searchParams.set('cursor', cursor);
             const out = await getJson(url.href);
+            if (Array.isArray(out.pictures)) listed += out.pictures.length;
             for (const p of (Array.isArray(out.pictures) ? out.pictures : [])) {
                 const id = clean(p && p.id, 80);
                 const links = p && p.links || {};
@@ -343,18 +358,20 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
             if (!cursor) break;
         }
-        if (!cursor) await store.removeMissing(db, 'pics', 'picture', seen);
+        // A whole gallery read, not an empty one (a failing Pics answering [] is no news that every picture is gone).
+        if (!cursor && listed) await db.tx(() => goneTwice('pics', 'picture', seen));
         return created;
     }
 
     // ── Rundown ───────────────────────────────────────────────
     async function rundownEpisodes() {
-        let before = null, created = 0;
+        let before = null, created = 0, listed = 0;
         const seen = new Set();
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/rundown/streams', urls.live);
             if (before) url.searchParams.set('before', before);
             const out = await getJson(url.href);
+            if (Array.isArray(out.streams)) listed += out.streams.length;
             for (const s of (Array.isArray(out.streams) ? out.streams : [])) {
                 if (!s || s.live || !s.episode || s.episode.audience !== 'public' || !Number.isSafeInteger(Number(s.stream_id)) || Number(s.stream_id) < 1) continue;
                 const id = String(s.stream_id);
@@ -373,7 +390,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             before = typeof out.next === 'string' && out.next ? out.next : null;
             if (!before) break;
         }
-        if (!before) await store.removeMissing(db, 'live', 'episode', seen);
+        if (!before && listed) await db.tx(() => goneTwice('live', 'episode', seen));
         return created;
     }
 
@@ -391,7 +408,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const oldest = { recording: null, clip: null };   // the oldest created_at read, per type: the stretch this run covered
         const full = now() - contentFullAt >= 60 * MINUTE;
         const deep = full || now() - contentDeepAt >= 30 * MINUTE;
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0;
         const live = await getJson(`${urls.live}/api/streams`);
         const onAir = new Map();
         const liveIds = new Set();
@@ -453,6 +470,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             if (cursor) url.searchParams.set('cursor', cursor);
             const out = await getJson(url.href);
             if (out.partial || (out.sources && (out.sources.vods !== 'ok' || out.sources.clips !== 'ok'))) throw new Error('Live Content feed was partial; retaining prior cards');
+            if (Array.isArray(out.items)) listed += out.items.length;
             for (const v of (Array.isArray(out.items) ? out.items : [])) {
                 if (!v || !['vod', 'clip'].includes(v.kind) || !https(v.href)) continue;
                 const id = clean(v.id, 80);
@@ -489,10 +507,16 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
             if (!cursor) break;
         }
-        for (const type of ['recording', 'clip']) {
-            const keep = new Set([...seen].filter((x) => x.startsWith(`${type}:`)).map((x) => x.split(':')[1]));
-            if (!cursor) await store.removeMissing(db, 'live', type, keep);
-            else if (oldest[type]) await store.removeMissing(db, 'live', type, keep, { since: oldest[type] });
+        // An empty answer is no news that every recording is gone; a whole read asks about all of them, a shorter one
+        // about the stretch it read. Either way a row leaves on the second read in a row that misses it.
+        if (listed) {
+            await db.tx(async () => {
+                for (const type of ['recording', 'clip']) {
+                    const keep = new Set([...seen].filter((x) => x.startsWith(`${type}:`)).map((x) => x.split(':')[1]));
+                    if (!cursor) await goneTwice('live', type, keep);
+                    else if (oldest[type]) await goneTwice('live', type, keep, { since: oldest[type] });
+                }
+            });
         }
         if (!cursor && full) contentFullAt = now();
         if (deep) contentDeepAt = now();
@@ -530,12 +554,13 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // ── Spaces ────────────────────────────────────────────────
     async function publicSpaces() {
         const seen = new Set();
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0;
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/apps/gallery', urls.space);
             url.searchParams.set('limit', '100');
             if (cursor) url.searchParams.set('cursor', cursor);
             const out = await getJson(url.href);
+            if (Array.isArray(out.spaces)) listed += out.spaces.length;
             for (const s of (Array.isArray(out.spaces) ? out.spaces : [])) {
                 const id = clean(s && s.id, 80);
                 const at = Number(s && s.published_at);
@@ -550,7 +575,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             cursor = typeof out.next_cursor === 'string' && out.next_cursor ? out.next_cursor : null;
             if (!cursor) break;
         }
-        if (!cursor) await store.removeMissing(db, 'space', 'space', seen);
+        if (!cursor && listed) await db.tx(() => goneTwice('space', 'space', seen));
         return created;
     }
 

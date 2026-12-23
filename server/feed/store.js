@@ -258,15 +258,19 @@ async function confirmMissing(db, service, type, keepIds, { since = null, reads 
 
 /**
  * Forget a service's miss receipts: those of the rows a read named (`keys`: ['type:id', …]), or every one of them when
- * `keys` is null (a read that owns its removals, or one that cannot be believed, breaks every chain of misses). → count
+ * `keys` is null (a read that owns its removals, or one that cannot be believed, breaks every chain of misses).
+ * `except`: types whose receipts another reader counts (a list of types, or '*' for all of them), kept. → count
  */
-async function clearMisses(db, service, keys = null) {
+async function clearMisses(db, service, keys = null, { except = null } = {}) {
+    if (except === '*') return 0;
+    const skip = new Set(Array.isArray(except) ? except.map(String) : []);
     const held = await db.prepare(`SELECT m.item_id, i.source_type, i.source_id FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id
         WHERE i.source_service = ?`).all(service);
     const want = keys ? new Set([...keys].map(String)) : null;
     let cleared = 0;
     for (const h of held) {
         if (want && !want.has(`${h.source_type}:${h.source_id}`)) continue;
+        if (skip.has(String(h.source_type))) continue;
         const r = await db.prepare('DELETE FROM feed_item_misses WHERE item_id = ?').run(h.item_id);
         cleared += Number(r.changes || 0);
     }
