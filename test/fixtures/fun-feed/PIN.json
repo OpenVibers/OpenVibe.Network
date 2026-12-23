@@ -1,0 +1,21 @@
+{
+  "about": "OpenVibe.Fun's real feed producer, byte for byte at one commit: test/feed-source-fun.test.js serves it to Network's site-feeds. Each file's git blob sha is checked by the test. To move the pin: for each path, gh api repos/OpenVibers/OpenVibe.Fun/git/trees/<commit>?recursive=1 gives the blob sha, gh api repos/OpenVibers/OpenVibe.Fun/git/blobs/<sha> its content; replace the file and its sha here, then run the test.",
+  "repo": "OpenVibers/OpenVibe.Fun",
+  "commit": "1d7c7d677dab89e2b73e40f840a65b6a81ecad42",
+  "taken": "2026-12-23",
+  "files": {
+    "server/db.js": "bf15b62a5b886107620a07622f077263b14bc1d5",
+    "server/feed-source.js": "343cb512a02e011924b70f75de0bedaf6ce8f978",
+    "server/quests/safety.js": "00e4a12568fe5a1fa865e2f21d794ca90c0fd679",
+    "server/sharing.js": "840e1454c939ab602e495e95e9dac82a49af2e30",
+    "server/store.js": "97623588bb60026660eab656e05860a2b44fe66f",
+    "migrations/0001_initial.sql": "ecdac42450e57926b8ae3a371a100d582454f327",
+    "migrations/0002_shares.sql": "f6935762a0ed4caf6c97734dc00fb6ca799f4144",
+    "migrations/0003_our_places.sql": "1c6471e802b15b51f8554d259ea3f8dc15a02f8e",
+    "migrations/0004_chat_identity.sql": "a314229631004cb0d4552d87e8807824c915e157",
+    "migrations/0005_quest_identity_backfill.sql": "c72ee63842b8d74cf67895e07f9a9eef2fcceaf9",
+    "migrations/0006_feed_publications.sql": "96beeb19d240902d6f726f0825118d730d2e3858",
+    "migrations/0007_feed_restorations.sql": "0a2a1628192fb4016c5e45aa5956cdda23732790",
+    "migrations/0008_feed_delivery_ack.sql": "e237f43decd1aa3c507eb40282e3bc2ca1305e92"
+  }
+}
