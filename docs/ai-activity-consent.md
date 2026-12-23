@@ -5,7 +5,12 @@
 `show_me_as_lender` are on. The account switches live in
 `user_preferences.site_prefs.ai_activity` (both off by default; account writes and
 `GET /api/auth/me preferences.ai_activity` are owned by
-`server/preferences/ai-activity.js`).
+`server/preferences/ai-activity.js`). Each switch carries a revision
+(`preferences.ai_activity_rev`); a `PUT /api/auth/me/preferences` that names the
+revision it was based on (`ai_activity_if_rev`) is stored only if no other write of
+that switch was stored since, otherwise it answers `409 preferences.ai_activity_stale`
+with the stored choices and changes nothing, so a save that arrives late never
+undoes a newer one.
 
 Approved first-party AI-activity callers (`live`, `ai`, `blog`, `bot`, `media`)
 holding the dedicated `network.ai_activity.read` grant recheck the choices for one

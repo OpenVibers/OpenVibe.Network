@@ -8,6 +8,10 @@
 //   3. A read that a save overlapped is discarded, so the box never shows off while the account holds on.
 //   4. A save that fails, with a read-back that fails too, leaves the switch unresolved: "Saved." of the other switch
 //      does not hide it, and only a later read (or a new save of it) settles it.
+//   5. (review of #1665, point 2) The card belongs to the account the header shows (loadUser in public/js/my/profile.js,
+//      run here for real): another tab switching to B before AI & Data is opened never makes B the card's owner.
+//   6. (review of #1665, point 3) Against the real server routes: an opt-in that timed out here and reaches the server
+//      after the opt-out that followed it was saved is refused, so the consent stays off.
 //   node test/my-ai-activity-switches.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -17,6 +21,7 @@ const vm = require('vm');
 const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'my.html'), 'utf8');
 const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'tools.js'), 'utf8');
 const core = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'core.js'), 'utf8');
+const profile = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'profile.js'), 'utf8');
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'my.css'), 'utf8');
 
 for (const id of ['pref-show-ai-activity', 'pref-show-me-as-lender']) {
@@ -24,15 +29,15 @@ for (const id of ['pref-show-ai-activity', 'pref-show-me-as-lender']) {
 }
 assert.ok(/@media \(pointer:coarse\)\{#ai-activity-card \.data-check\{min-height:44px/.test(css), '44 px rows on touch');
 
-function fnSource(name) {
-    const start = core.search(new RegExp(`^(async )?function ${name}\\(`, 'm'));
+function fnSource(name, src = core) {
+    const start = src.search(new RegExp(`^(async )?function ${name}\\(`, 'm'));
     assert.ok(start >= 0, `${name} exists`);
-    return core.slice(start, core.indexOf('\n}\n', start) + 3);
+    return src.slice(start, src.indexOf('\n}\n', start) + 3);
 }
 const tick = () => new Promise((r) => setImmediate(r));
 async function settle() { for (let i = 0; i < 60; i++) await tick(); }
 
-function page() {
+function page({ header = true } = {}) {
     const els = {};
     for (const id of ['pref-show-ai-activity', 'pref-show-me-as-lender']) els[id] = { id, checked: false, disabled: true, indeterminate: false };
     els['ai-activity-prefs-status'] = { textContent: '' };
@@ -80,9 +85,13 @@ function page() {
     };
     vm.createContext(ctx);
     const consts = core.match(/^const RETRY_WAIT_MAX_MS = .*$/m);
-    vm.runInContext([consts[0], ...['getStoredAccounts', 'getActiveAccount', 'isAnonSession', '_getCookieToken', 'getAuthToken',
-        'fetchWithTimeout', 'retryWaitMs', 'apiFetch'].map(fnSource)].join('\n'), ctx);
+    const pageAccount = core.match(/^let myPageAccount = .*$/m);
+    assert.ok(pageAccount, 'core.js declares the page account');
+    vm.runInContext([consts[0], pageAccount[0], ...['getStoredAccounts', 'getActiveAccount', 'isAnonSession', '_getCookieToken', 'getAuthToken',
+        'fetchWithTimeout', 'retryWaitMs', 'apiFetch'].map((n) => fnSource(n))].join('\n'), ctx);
     vm.runInContext(js, ctx);
+    // The header of account A (what loadUser leaves; the point 2 cases run loadUser itself).
+    if (header) vm.runInContext("myPageAccount = { active: '1', token: 'tok-a', userId: '1' };", ctx);
     const puts = () => requests.filter((r) => r.method === 'PUT');
     const switchTo = (token, id) => { storage.set('ov_token', token); storage.set('openvibe_active_account', id); };
     const status = () => els['ai-activity-prefs-status'].textContent;
@@ -249,31 +258,89 @@ cases.push(['point 2: a new save of an unresolved switch settles it', async () =
 }]);
 
 cases.push(['point 1: a load answered for another account is never painted', async () => {
-    // Two loads straddle an account switch in another tab (the tab opened twice, the first read slow): whichever
-    // answers first owns the page, and the other account's answer is discarded instead of painted as the owner's.
-    for (const order of ['A answers last', 'B answers last']) {
+    // A read of A leaves, another tab switches to B, the section loads again: the second load sends nothing and locks
+    // the card, and A's late answer is not painted over the lock either.
+    {
         const { ctx, a, l, accounts, requests, switchTo, status } = page();
         accounts['tok-b'].prefs = { show_ai_activity: true, show_me_as_lender: true };
         ctx.rule = () => 'hold';
         const first = ctx.loadAiActivityPrefs();
         await settle();
         switchTo('tok-b', '2');
-        const second = ctx.loadAiActivityPrefs();
+        await ctx.loadAiActivityPrefs();
+        assert.deepStrictEqual(requests.map((r) => r.token), ['tok-a'], 'B is never read for A\'s page');
+        requests[0].answer('ok'); await first;
+        assert.deepStrictEqual([a.checked, l.checked, a.disabled, l.disabled], [false, false, true, true], 'locked until a reload');
+        assert.ok(/switched accounts/.test(status()), status());
+    }
+}]);
+
+// loadUser from public/js/my/profile.js, run for real: every other page function it calls is a no-op stub, except
+// renderHeader, which records whose header is shown.
+async function loadHeader(p) {
+    const src = fnSource('loadUser', profile);
+    const skip = new Set(['if', 'else', 'for', 'while', 'catch', 'try', 'function', 'return', 'typeof', 'switch', 'await', 'async', 'new', 'Error', 'Number', 'String', 'Object', 'Boolean', 'encodeURIComponent']);
+    vm.runInContext(fnSource('getAnonToken'), p.ctx);
+    for (const [, name] of src.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
+        if (skip.has(name) || vm.runInContext(`typeof ${name}`, p.ctx) !== 'undefined') continue;
+        p.ctx[name] = name === 'renderHeader' ? (user) => { p.header = String(user.id); } : () => {};
+    }
+    Object.assign(p.ctx, { MY_HOST: false, OV_WALLET_MENU: null, OV_PAGE_LINKS: null, OV_NAV_AUTH: {}, window: { location: { replace() {}, pathname: '/my' } },
+        OpenVibeNavbar: { init() {}, getBellMount: () => null } });
+    vm.runInContext(src, p.ctx);
+    await p.ctx.loadUser();
+    assert.strictEqual(p.header, '1', 'the header shows account A');
+}
+cases.push(['point 2 (review): the card belongs to the account in the header, not to the first read', async () => {
+    // A's header is on screen; another tab switches to B; then AI & Data is opened. Before: the first read made B
+    // the card's owner, and A's opt-in click set B's public attribution on with "Saved.".
+    {
+        const p = page({ header: false });
+        const { ctx, a, l, accounts, requests, puts, switchTo, status } = p;
+        accounts['tok-b'].prefs = { show_ai_activity: false, show_me_as_lender: true };
+        await loadHeader(p);
+        switchTo('tok-b', '2');
+        await ctx.loadAiActivityPrefs();
         await settle();
-        const [readA, readB] = requests;
-        assert.deepStrictEqual([readA.token, readB.token], ['tok-a', 'tok-b']);
-        if (order === 'A answers last') {
-            readB.answer('ok'); await second;
-            readA.answer('ok'); await first;
-            assert.deepStrictEqual([a.checked, l.checked], [true, true], `${order}: B's page shows B's choices, not A's`);
-            assert.ok(!/switched/.test(status()), status());
-        } else {
-            readA.answer('ok'); await first;
-            readB.answer('ok'); await second;
-            assert.deepStrictEqual([a.checked, l.checked], [false, false], `${order}: A's page never shows B's choices`);
-            assert.deepStrictEqual([a.disabled, l.disabled], [true, true], `${order}: locked until a reload`);
-            assert.ok(/switched accounts/.test(status()), status());
-        }
+        assert.ok(!requests.some((r) => r.token === 'tok-b'), 'B\'s choices are not read for A\'s card');
+        assert.deepStrictEqual([a.checked, l.checked, a.disabled, l.disabled], [false, false, true, true], 'B\'s choices are not painted and the card is locked');
+        assert.ok(/switched accounts/.test(status()), status());
+        a.checked = true; await ctx.saveAiActivityPrefs(a);
+        assert.strictEqual(puts().length, 0, 'the click is not sent');
+        assert.strictEqual(accounts['tok-b'].prefs.show_ai_activity, false, 'B is not opted in');
+        assert.notStrictEqual(status(), 'Saved.');
+    }
+}]);
+cases.push(['point 2 (review): a #data address waits for the header, then loads its account', async () => {
+    // The section opens before loadUser has answered (openInitialSection runs right after loadUser starts): the card
+    // waits for the header's account instead of taking whichever is active.
+    {
+        const p = page({ header: false });
+        const { ctx, a, l, accounts, requests } = p;
+        accounts['tok-a'].prefs.show_me_as_lender = true;
+        await ctx.loadAiActivityPrefs();
+        assert.strictEqual(requests.length, 0, 'nothing is read before the header knows its account');
+        assert.deepStrictEqual([a.disabled, l.disabled], [true, true]);
+        await loadHeader(p);
+        await settle();
+        // (loadUser also starts loadRecentTools from tools.js, which reads its own list.)
+        const reads = requests.filter((r) => r.path === '/api/auth/me');
+        assert.deepStrictEqual(reads.map((r) => r.token), ['tok-a', 'tok-a'], 'the header\'s read, then the card\'s');
+        assert.deepStrictEqual([a.checked, l.checked, a.disabled, l.disabled], [false, true, false, false], 'A\'s choices, usable');
+    }
+}]);
+cases.push(['point 2 (review): a read answered for another person than the header\'s locks the card', async () => {
+    // The active entry still says A but the token now is B's (another tab rewrote the session): the answer names B,
+    // so it is not painted and nothing can be saved.
+    {
+        const { ctx, a, l, accounts, puts, switchTo, status } = page();
+        accounts['tok-b'].prefs = { show_ai_activity: true, show_me_as_lender: true };
+        switchTo('tok-b', '1');
+        await ctx.loadAiActivityPrefs();
+        assert.deepStrictEqual([a.checked, l.checked, a.disabled, l.disabled], [false, false, true, true]);
+        assert.ok(/switched accounts/.test(status()), status());
+        a.checked = false; await ctx.saveAiActivityPrefs(a);
+        assert.strictEqual(puts().length, 0);
     }
 }]);
 cases.push(['point 2: a save with no answer is not settled by a read', async () => {
@@ -302,6 +369,76 @@ cases.push(['point 2: a save with no answer is not settled by a read', async () 
         a.checked = false; await ctx.saveAiActivityPrefs(a);
         assert.deepStrictEqual([accounts['tok-a'].prefs.show_ai_activity, a.checked, a.indeterminate], [false, false, false], `${how}: a save that answers settles it`);
         assert.strictEqual(status(), 'Saved.');
+    }
+}]);
+// The page against the real routes (server/auth/routes.js on a temp database): fetch goes to a local server. A PUT the
+// test holds is answered 504 at once (the gateway gave up), while the request itself reaches the server only when
+// the test lets it through, as a slow upstream does.
+async function realServer() {
+    const crypto = require('crypto');
+    const http = require('http');
+    const express = require('express');
+    const { getDb } = require('../server/db/database');
+    const log = console.log; console.log = () => {};
+    const db = getDb();
+    console.log = log;
+    await db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (91, 'mae', 'x', 'user') ON CONFLICT DO NOTHING").run();
+    const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const cfg = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
+    const { signToken } = require('../server/auth/routes');
+    const app = express();
+    app.use(express.json());
+    Object.assign(app.locals, { db, config: cfg, privateKey: keys.privateKey, publicKey: keys.publicKey });
+    app.use('/api/auth', require('../server/auth/routes'));
+    const server = http.createServer(app);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const token = signToken(await db.prepare('SELECT * FROM users WHERE id = ?').get(91), keys.privateKey, cfg);
+    return { db, server, token, base: `http://127.0.0.1:${server.address().port}` };
+}
+cases.push(['point 3 (review): a timed-out opt-in that reaches the server after the opt-out is not stored', async () => {
+    const real = await realServer();
+    try {
+        for (const order of ['late opt-in arrives after the opt-out', 'late opt-in arrives before the opt-out']) {
+            await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+            const p = page({ header: false });
+            const { ctx, a, status } = p;
+            p.switchTo(real.token, '91');
+            vm.runInContext(`myPageAccount = { active: '91', token: ${JSON.stringify(real.token)}, userId: '91' };`, ctx);
+            const held = [], sent = [];
+            const forward = (url, init) => fetch(real.base + url.slice(ctx.API.length), { method: init.method, headers: init.headers, body: init.body });
+            ctx.fetch = (url, init) => {
+                sent.push({ method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+                if ((init.method || 'GET') === 'PUT' && sent.filter((r) => r.method === 'PUT').length === 1) {
+                    held.push(() => forward(url, init));   // reaches the server only when the test lets it
+                    return Promise.resolve({ ok: false, status: 504, statusText: 'Gateway Timeout', headers: { get: () => null }, json: async () => ({}) });
+                }
+                return forward(url, init);
+            };
+            const stored = async () => (await (await fetch(real.base + '/api/auth/me', { headers: { authorization: `Bearer ${real.token}` } })).json()).preferences.ai_activity.show_ai_activity;
+            await ctx.loadAiActivityPrefs();
+            assert.strictEqual(a.disabled, false, `${order}: loaded`);
+            a.checked = true; await ctx.saveAiActivityPrefs(a);   // 504: no answer
+            assert.strictEqual(a.indeterminate, true, `${order}: the unanswered opt-in is unconfirmed`);
+            if (order === 'late opt-in arrives before the opt-out') {
+                assert.strictEqual((await held[0]()).status, 200, 'nothing was stored since: the late opt-in is stored');
+                assert.strictEqual(await stored(), true);
+            }
+            a.checked = false; await ctx.saveAiActivityPrefs(a);   // the person turns it off; the server answers
+            if (order === 'late opt-in arrives after the opt-out') {
+                const late = await held[0]();
+                assert.strictEqual(late.status, 409, `${order}: the older opt-in is refused`);
+            } else {
+                const puts = sent.filter((r) => r.method === 'PUT');
+                assert.strictEqual(puts.length, 3, `${order}: the opt-out was refused once (the opt-in was stored since) and sent again`);
+                assert.deepStrictEqual(puts.map((r) => r.body.ai_activity.show_ai_activity), [true, false, false]);
+            }
+            assert.strictEqual(await stored(), false, `${order}: the consent stays off on the account`);
+            assert.deepStrictEqual([a.checked, a.indeterminate], [false, false], `${order}: the box shows off`);
+            assert.strictEqual(status(), 'Saved.', `${order}: and "Saved." is true`);
+        }
+    } finally {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+        real.server.close();
     }
 }]);
 (async () => {

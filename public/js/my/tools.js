@@ -82,10 +82,18 @@ let aiPrefsRecord = null, modulesExport = null;
 let aiActivitySaves = Promise.resolve(), aiActivityLast = null, aiActivityPending = {};
 const AI_ACTIVITY_SWITCHES = { 'pref-show-ai-activity': 'show_ai_activity', 'pref-show-me-as-lender': 'show_me_as_lender' };
 const AI_ACTIVITY_NAMES = { show_ai_activity: 'Show my AI activity', show_me_as_lender: 'Show me as a lender' };
-// The account these switches belong to (the one whose choices loaded first). A choice is sent with the token of the
+// The account these switches belong to: the one the page's header shows (myPageAccount, set by loadUser), never the
+// one active when the card first loads: with A's header on screen, another tab switching to B before AI & Data was
+// opened made B the card's owner, and A's click opted B in. The card waits for the header (a #data address opens the
+// section before it has loaded), and a read answered for anyone else locks it. A choice is sent with the token of the
 // account active when it was made, never the one active when its queued save leaves: another tab switching from A to
 // B must not put A's opt-in on B. A click made after such a switch is refused and the page asks for a reload.
-let aiActivityOwner = null, aiActivityGone = false;
+// aiActivityLoaded: a read of the owner's choices has been painted; nothing is saved before.
+let aiActivityOwner = null, aiActivityGone = false, aiActivityWaiting = false, aiActivityLoaded = false;
+// Per switch: the revision of the stored choice this page last saw (GET /api/auth/me preferences.ai_activity_rev). A
+// save names it, and the server stores the save only if no other one was stored since; so a save that timed out here
+// and reaches the server after the next choice was saved is refused instead of stored last.
+const aiActivityRev = {};
 // Per switch: saves on the wire, and a count bumped whenever one leaves or answers. A read that overlapped a save of a
 // switch may have been answered before or after it, so its value for that switch is discarded.
 const aiActivityInFlight = {}, aiActivityWrites = {};
@@ -123,10 +131,19 @@ function aiActivitySwitched() {
     aiActivityGone = true;
     for (const id of Object.keys(AI_ACTIVITY_SWITCHES)) { const input = document.getElementById(id); if (input) input.disabled = true; }
 }
+function aiActivityPageReady() {
+    if (!aiActivityWaiting) return;
+    aiActivityWaiting = false;
+    loadAiActivityPrefs();
+}
 async function loadAiActivityPrefs() {
     if (aiActivityGone) return;
+    if (!aiActivityOwner) {
+        if (typeof myPageAccount === 'undefined' || !myPageAccount) { aiActivityWaiting = true; return; }
+        aiActivityOwner = myPageAccount;
+    }
     const account = aiActivityAccount();
-    if (aiActivityOwner && !aiActivitySameOwner(account)) return aiActivitySwitched();
+    if (!aiActivitySameOwner(account)) return aiActivitySwitched();
     const keys = Object.values(AI_ACTIVITY_SWITCHES);
     const before = {}, busy = {};
     for (const key of keys) { before[key] = aiActivityWrites[key] || 0; busy[key] = (aiActivityInFlight[key] || 0) > 0; }
@@ -134,24 +151,25 @@ async function loadAiActivityPrefs() {
     try { me = await apiFetch('/api/auth/me', { token: account.token }); }
     catch { aiActivityStatus(aiActivityUnresolvedText() || 'Could not load your AI activity choices.'); return; }
     if (aiActivityGone) return;
-    if (!aiActivityOwner) aiActivityOwner = account;
-    else if (!aiActivitySameOwner(account)) {
-        // Another account's answer (a read that left before a switch in another tab and came back after a newer
-        // read owned the page): never painted as the owner's. If that account is still the active one, lock.
-        if (!aiActivitySameOwner(aiActivityAccount())) aiActivitySwitched();
-        return;
-    }
+    // Answered for another account than the header's: never painted, and the card locks.
+    if (!me || !me.user || String(me.user.id) !== String(aiActivityOwner.userId)) return aiActivitySwitched();
     const p = (me && me.preferences && me.preferences.ai_activity) || {};
+    const revs = (me && me.preferences && me.preferences.ai_activity_rev) || {};
     for (const [id, key] of Object.entries(AI_ACTIVITY_SWITCHES)) {
         const input = document.getElementById(id);
         if (!input) continue;
         // A switch with a save still waiting shows the choice being saved, not the account's older value.
         if (key in aiActivityPending) input.checked = aiActivityPending[key].value;
         // Only a read no save of this switch overlapped tells what the account holds; it also settles a failed save.
-        else if (!busy[key] && !aiActivityUnanswered[key] && (aiActivityWrites[key] || 0) === before[key]) { input.checked = p[key] === true; delete aiActivityUnresolved[key]; }
+        else if (!busy[key] && !aiActivityUnanswered[key] && (aiActivityWrites[key] || 0) === before[key]) {
+            input.checked = p[key] === true;
+            delete aiActivityUnresolved[key];
+            if (Number.isSafeInteger(revs[key])) aiActivityRev[key] = revs[key];
+        }
         aiActivityPaint(id, key);
         input.disabled = false;
     }
+    aiActivityLoaded = true;
     const unresolved = aiActivityUnresolvedText();
     const status = document.getElementById('ai-activity-prefs-status');
     if (unresolved) aiActivityStatus(unresolved);
@@ -159,7 +177,7 @@ async function loadAiActivityPrefs() {
 }
 function saveAiActivityPrefs(input) {
     const key = input && AI_ACTIVITY_SWITCHES[input.id];
-    if (!key || aiActivityGone || !aiActivityOwner) return aiActivitySaves;   // disabled until the choices load
+    if (!key || aiActivityGone || !aiActivityLoaded) return aiActivitySaves;   // disabled until the choices load
     const value = !!input.checked;
     const account = aiActivityAccount();
     if (!aiActivitySameOwner(account)) {
@@ -173,8 +191,25 @@ function saveAiActivityPrefs(input) {
         const settled = () => { if (aiActivityPending[key] && aiActivityPending[key].run === run) delete aiActivityPending[key]; };
         const wire = (n) => { aiActivityInFlight[key] = (aiActivityInFlight[key] || 0) + n; aiActivityWrites[key] = (aiActivityWrites[key] || 0) + 1; };
         wire(1);
+        const send = () => apiFetch('/api/auth/me/preferences', { method: 'PUT', token: account.token, body: JSON.stringify({
+            ai_activity: { [key]: value },
+            ...(Number.isSafeInteger(aiActivityRev[key]) ? { ai_activity_if_rev: { [key]: aiActivityRev[key] } } : {}),
+        }) });
+        const keepRev = (answer) => { const rev = answer && answer.ai_activity_rev && answer.ai_activity_rev[key]; if (Number.isSafeInteger(rev)) aiActivityRev[key] = rev; };
         let failed = null;
-        try { await apiFetch('/api/auth/me/preferences', { method: 'PUT', token: account.token, body: JSON.stringify({ ai_activity: { [key]: value } }) }); }
+        try {
+            let saved;
+            try { saved = await send(); }
+            catch (e) {
+                // 409: another save of this switch was stored since this page saw it (another device, or this page's
+                // own save that got no answer and arrived late). This click is newer than either: sent once more on
+                // the revision stored now. A second refusal is shown as unconfirmed.
+                if (e.status !== 409 || !e.data || !e.data.ai_activity_rev) throw e;
+                keepRev(e.data);
+                saved = await send();
+            }
+            keepRev(saved);
+        }
         catch (e) { failed = e; }
         finally { wire(-1); }
         settled();

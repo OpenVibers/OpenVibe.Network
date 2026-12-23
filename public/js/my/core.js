@@ -11,6 +11,9 @@ const MY_HOST = window.location.hostname === 'openvibe.my' || window.location.ho
 const API = MY_HOST ? 'https://openvibe.network' : window.location.origin;
 const API_CREDENTIALS = MY_HOST ? 'omit' : 'include';
 let currentUser = null;
+// The signed-in account the page's header shows, set by loadUser: { active, token, userId }. A card that saves account
+// choices belongs to this account, not to whichever account another tab made active before the card first loaded.
+let myPageAccount = null;
 let availableThemes = [];
 let activeThemeId = 'vibe';
 const DEFAULT_EMAIL_HINT = 'Used for password resets and any notification emails you enable below.';
@@ -180,7 +183,7 @@ async function apiFetch(path, options = {}) {
     try { const fresh = res.headers.get('X-OV-Token'); if (fresh && getAuthToken() === authToken) { localStorage.setItem('ov_token', fresh); document.cookie = `ov_token=${fresh};path=/;max-age=${60*60*24*90};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`; } } catch { /* */ }
     let data = {};
     try { data = await res.json(); } catch { /* non-JSON (e.g. proxy error page) */ }
-    if (!res.ok) { const err = new Error(data.detail || data.error || res.statusText || 'Request failed'); err.status = res.status; err.code = data.code || data.error; err.reauth_url = data.reauth_url; throw err; }
+    if (!res.ok) { const err = new Error(data.detail || data.error || res.statusText || 'Request failed'); err.status = res.status; err.code = data.code || data.error; err.reauth_url = data.reauth_url; err.data = data; throw err; }
     return data;
 }
 

@@ -39,27 +39,73 @@ function storedChoices(prefs) {
     return out;
 }
 
+// Each switch has its own revision (site_prefs.ai_activity_rev, 0 when never written by this release): a write that
+// names the revision it was based on is stored only if no other write of that switch was stored since. A save that
+// timed out in the browser can still reach the server after the person's next choice was saved; without the check it
+// was stored last and turned a withdrawn consent back on while the page said "Saved." (review of #1665, point 3).
+// A revision is the server's clock in milliseconds (never lower than the previous one plus one), so a row deleted and
+// made again never gives back a revision an old page still holds.
+function storedRevs(prefs) {
+    const stored = prefs && prefs.ai_activity_rev && typeof prefs.ai_activity_rev === 'object' && !Array.isArray(prefs.ai_activity_rev) ? prefs.ai_activity_rev : {};
+    const out = {};
+    for (const k of KEYS) out[k] = Number.isSafeInteger(stored[k]) && stored[k] > 0 ? stored[k] : 0;
+    return out;
+}
+
+/** The base revisions a write names: { [choice]: revision } for choices in the patch, or null (an older page). */
+function normalizeIfRev(ifRev, patch) {
+    if (ifRev === undefined || ifRev === null) return null;
+    if (typeof ifRev !== 'object' || Array.isArray(ifRev)) throw Object.assign(new Error('ai_activity_if_rev must be an object of revisions'), { status: 400 });
+    const out = {};
+    for (const k of Object.keys(ifRev)) {
+        if (!KEYS.includes(k) || !(k in patch)) throw Object.assign(new Error(`ai_activity_if_rev names a choice this write does not set: ${String(k).slice(0, 40)}`), { status: 400 });
+        if (!Number.isSafeInteger(ifRev[k]) || ifRev[k] < 0) throw Object.assign(new Error(`ai_activity_if_rev.${k} must be a whole number`), { status: 400 });
+        out[k] = ifRev[k];
+    }
+    return Object.keys(out).length ? out : null;
+}
+
 async function read(db, userId) {
     return storedChoices(await rawPrefs(db, userId));
 }
 
-async function write(db, userId, patch) {
-    const next = normalizePatch(patch);
-    const insertPrefs = JSON.stringify({ ai_activity: next });
-    await db.prepare(`INSERT INTO user_preferences (user_id, site_prefs, updated_at) VALUES (?, ?, ov_now())
-            ON CONFLICT(user_id) DO UPDATE SET site_prefs = jsonb_set(
-                COALESCE(NULLIF(user_preferences.site_prefs, ''), '{}')::jsonb,
-                '{ai_activity}',
-                COALESCE(
-                    CASE WHEN jsonb_typeof((COALESCE(NULLIF(user_preferences.site_prefs, ''), '{}')::jsonb)->'ai_activity') = 'object'
-                        THEN (COALESCE(NULLIF(user_preferences.site_prefs, ''), '{}')::jsonb)->'ai_activity'
-                        ELSE '{}'::jsonb END,
-                    '{}'::jsonb
-                ) || (excluded.site_prefs::jsonb->'ai_activity'),
-                true
-            )::text, updated_at = ov_now()`)
-        .run(userId, insertPrefs);
-    return await read(db, userId);
+/** The choices and their revisions, as GET /api/auth/me and a refused write answer them. */
+async function readState(db, userId) {
+    const prefs = await rawPrefs(db, userId);
+    return { choices: storedChoices(prefs), revs: storedRevs(prefs) };
 }
 
-module.exports = { read, write, normalizePatch, KEYS, DEFAULTS };
+const PREFS = "(CASE WHEN site_prefs IS JSON OBJECT THEN site_prefs::jsonb ELSE '{}'::jsonb END)";
+const objectAt = (key) => `(CASE WHEN jsonb_typeof(${PREFS}->'${key}') = 'object' THEN ${PREFS}->'${key}' ELSE '{}'::jsonb END)`;
+const revOf = (k) => `(CASE WHEN jsonb_typeof(${objectAt('ai_activity_rev')}->'${k}') = 'number' THEN (${objectAt('ai_activity_rev')}->>'${k}')::numeric ELSE 0 END)`;
+
+/**
+ * Store the choices in patch. With ifRev ({ [choice]: revision }) the write is stored only if each named choice's
+ * revision is still the one given; otherwise nothing changes and the answer is { stale: true } with the stored state.
+ * Every write moves the revision of each choice it sets. The check and the change are one UPDATE, so two writes based
+ * on the same revision can never both be stored.
+ */
+async function writeChecked(db, userId, patch, ifRev = null) {
+    const next = normalizePatch(patch);
+    const base = ifRev ? normalizeIfRev(ifRev, next) : null;
+    for (const k of [...Object.keys(next), ...Object.keys(base || {})]) if (!KEYS.includes(k)) throw new Error('unknown AI activity choice');   // only fixed names reach the SQL
+    await db.prepare(`INSERT INTO user_preferences (user_id, site_prefs, updated_at) VALUES (?, '{}', ov_now()) ON CONFLICT(user_id) DO NOTHING`).run(userId);
+    const bumps = Object.keys(next).map((k) => `'${k}', GREATEST(${revOf(k)} + 1, floor(extract(epoch from clock_timestamp()) * 1000)::numeric)`).join(', ');
+    const checks = Object.keys(base || {}).map((k) => `AND ${revOf(k)} = ?::numeric`).join(' ');
+    const row = await db.prepare(`UPDATE user_preferences SET site_prefs = (${PREFS} || jsonb_build_object(
+                'ai_activity', ${objectAt('ai_activity')} || ?::jsonb,
+                'ai_activity_rev', ${objectAt('ai_activity_rev')} || jsonb_build_object(${bumps})
+            ))::text, updated_at = ov_now()
+            WHERE user_id = ? ${checks} RETURNING site_prefs`)
+        .get(JSON.stringify(next), userId, ...Object.values(base || {}).map(String));
+    if (!row) return { stale: true, ...(await readState(db, userId)) };
+    let prefs = {};
+    try { prefs = JSON.parse(row.site_prefs); } catch { prefs = {}; }
+    return { stale: false, choices: storedChoices(prefs), revs: storedRevs(prefs) };
+}
+
+async function write(db, userId, patch) {
+    return (await writeChecked(db, userId, patch)).choices;
+}
+
+module.exports = { read, readState, write, writeChecked, normalizePatch, normalizeIfRev, KEYS, DEFAULTS };

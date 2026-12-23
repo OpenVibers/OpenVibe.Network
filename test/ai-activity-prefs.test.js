@@ -74,6 +74,48 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual(r.body.preferences.ai_activity.show_ai_activity, false, `concurrent revocation kept (${i})`);
         assert.strictEqual(r.body.preferences.ai_activity.show_me_as_lender, true, `other consent choice kept (${i})`);
     }
+    // Review of #1665, point 3: an opt-in that timed out in the browser reaches the server after the opt-out that
+    // followed it was saved. Both name the revision the page last read; the opt-out is stored, the older opt-in is
+    // refused (409, nothing changed) instead of turning the withdrawn consent back on.
+    await db.prepare('DELETE FROM user_preferences WHERE user_id = 73').run();
+    r = await call('GET', '/api/auth/me', { as: 73 });
+    assert.deepStrictEqual(r.body.preferences.ai_activity_rev, { show_ai_activity: 0, show_me_as_lender: 0 }, 'a row made before this release (or none) is revision 0');
+    await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_me_as_lender: true } } });
+    r = await call('GET', '/api/auth/me', { as: 73 });
+    const seen = r.body.preferences.ai_activity_rev.show_ai_activity;
+    assert.strictEqual(seen, 0, 'a write of the lender switch does not move the other switch');
+    const optOut = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: false }, ai_activity_if_rev: { show_ai_activity: seen } } });
+    assert.strictEqual(optOut.status, 200, JSON.stringify(optOut.body));
+    assert.ok(optOut.body.ai_activity_rev.show_ai_activity > seen, 'the opt-out moves the revision');
+    const lateOptIn = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true }, feed_previews: 'wifi', ai_activity_if_rev: { show_ai_activity: seen } } });
+    assert.strictEqual(lateOptIn.status, 409, 'the older opt-in is refused');
+    assert.strictEqual(lateOptIn.body.code, 'preferences.ai_activity_stale');
+    assert.deepStrictEqual(lateOptIn.body.ai_activity, { show_ai_activity: false, show_me_as_lender: true }, 'the refusal answers the stored choices');
+    assert.strictEqual(lateOptIn.body.ai_activity_rev.show_ai_activity, optOut.body.ai_activity_rev.show_ai_activity);
+    r = await call('GET', '/api/auth/me', { as: 73 });
+    assert.deepStrictEqual(r.body.preferences.ai_activity, { show_ai_activity: false, show_me_as_lender: true }, 'the consent stays off');
+    assert.notStrictEqual(r.body.preferences.feed_previews, 'wifi', 'a refused write changes nothing beside it either');
+    // The same choice sent again with the revision the refusal answered is stored (the page's retry of the newest click).
+    r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true }, ai_activity_if_rev: { show_ai_activity: lateOptIn.body.ai_activity_rev.show_ai_activity } } });
+    assert.deepStrictEqual([r.status, r.body.ai_activity.show_ai_activity], [200, true]);
+    // Two writes based on the same revision at once: exactly one is stored.
+    const rev = r.body.ai_activity_rev.show_ai_activity;
+    const both = await Promise.all([false, true].map((v) => call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: v }, ai_activity_if_rev: { show_ai_activity: rev } } })));
+    assert.deepStrictEqual(both.map((x) => x.status).sort(), [200, 409], 'two writes from one revision: one stored, one refused');
+    r = await call('GET', '/api/auth/me', { as: 73 });
+    assert.strictEqual(r.body.preferences.ai_activity.show_ai_activity, both.find((x) => x.status === 200).body.ai_activity.show_ai_activity);
+    // A deleted row never gives back a revision an old page holds.
+    await db.prepare('DELETE FROM user_preferences WHERE user_id = 73').run();
+    r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true }, ai_activity_if_rev: { show_ai_activity: rev } } });
+    assert.strictEqual(r.status, 409, 'an old revision on a fresh row is refused');
+    // A stored value that is not JSON (or a page that sends no revision, loaded before this release) still saves.
+    await db.prepare("UPDATE user_preferences SET site_prefs = 'not json' WHERE user_id = 73").run();
+    r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: false } } });
+    assert.deepStrictEqual([r.status, r.body.ai_activity.show_ai_activity], [200, false]);
+    for (const bad of [{ show_ai_activity: -1 }, { show_ai_activity: 1.5 }, { show_me_as_lender: 0 }, [0]]) {
+        r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true }, ai_activity_if_rev: bad } });
+        assert.strictEqual(r.status, 400, `invalid ai_activity_if_rev refused: ${JSON.stringify(bad)}`);
+    }
     await db.prepare('DELETE FROM user_preferences WHERE user_id IN (73, 74)').run();
     server.close();
     console.log('ai activity account switches: ok');
