@@ -97,6 +97,10 @@ const aiActivityRev = {};
 // Per switch: saves on the wire, and a count bumped whenever one leaves or answers. A read that overlapped a save of a
 // switch may have been answered before or after it, so its value for that switch is discarded.
 const aiActivityInFlight = {}, aiActivityWrites = {};
+// Per switch: how many saves of it were refused because another tab or device changed it since (409 stale), and what
+// the account was last known to hold. An opt-in clicked before such a refusal was chosen against a state that is no
+// longer the account's: it is not sent, and only a fresh click turns the switch on (an opt-out still always goes).
+const aiActivityConflicts = {}, aiActivityStored = {};
 // Switches whose save failed and whose stored value has not been read back since: shown neither on nor off, and the
 // status keeps saying so ("Saved." of the other switch never hides it).
 const aiActivityUnresolved = {};
@@ -163,6 +167,7 @@ async function loadAiActivityPrefs() {
         // Only a read no save of this switch overlapped tells what the account holds; it also settles a failed save.
         else if (!busy[key] && !aiActivityUnanswered[key] && (aiActivityWrites[key] || 0) === before[key]) {
             input.checked = p[key] === true;
+            aiActivityStored[key] = p[key] === true;
             delete aiActivityUnresolved[key];
             if (Number.isSafeInteger(revs[key])) aiActivityRev[key] = revs[key];
         }
@@ -190,8 +195,24 @@ function saveAiActivityPrefs(input) {
     // The verified owner (the header's account) goes with the save: the server refuses it for any other session, so a
     // token of another person that replaced this one while the account entry still names the owner writes nothing.
     const ownerId = String(aiActivityOwner.userId);
+    const conflicts = aiActivityConflicts[key] || 0;   // refusals of this switch seen before this click
     const run = async () => {
         const settled = () => { if (aiActivityPending[key] && aiActivityPending[key].run === run) delete aiActivityPending[key]; };
+        if (value && (aiActivityConflicts[key] || 0) !== conflicts) {
+            // Queued before another tab's change of this switch came to light (an earlier save of it was refused):
+            // this opt-in is not sent. The box shows what the account holds (unless a newer click of it waits).
+            settled();
+            if (aiActivityUnresolved[key]) {
+                aiActivityPaint(input.id, key);
+                aiActivityStatus(aiActivityUnresolvedText());
+                return loadAiActivityPrefs();
+            }
+            const on = aiActivityStored[key] === true;
+            if (!(key in aiActivityPending)) input.checked = on;
+            aiActivityPaint(input.id, key);
+            aiActivityStatus('“' + AI_ACTIVITY_NAMES[key] + '” was changed in another tab or on another device and is ' + (on ? 'on.' : 'off. Turn it on again to save it.'));
+            return;
+        }
         const wire = (n) => { aiActivityInFlight[key] = (aiActivityInFlight[key] || 0) + n; aiActivityWrites[key] = (aiActivityWrites[key] || 0) + 1; };
         wire(1);
         const send = () => apiFetch('/api/auth/me/preferences', { method: 'PUT', token: account.token, body: JSON.stringify({
@@ -211,11 +232,16 @@ function saveAiActivityPrefs(input) {
                 // revision stored now: withdrawing consent never waits for a click. A turn-on is not: another tab may
                 // have turned it off after this page's click, and only a fresh click here may turn it back on.
                 if (!stale(e)) throw e;
+                aiActivityConflicts[key] = (aiActivityConflicts[key] || 0) + 1;
+                if (e.data.ai_activity) aiActivityStored[key] = e.data.ai_activity[key] === true;
                 keepRev(e.data);
                 if (value) changed = e.data;
                 else saved = await send();
             }
-            if (!changed) keepRev(saved);
+            if (!changed) {
+                keepRev(saved);
+                if (saved && saved.ai_activity) aiActivityStored[key] = saved.ai_activity[key] === true;
+            }
         }
         catch (e) { failed = e; }
         finally { wire(-1); }

@@ -16,6 +16,8 @@
 //      account entry still names the owner writes nothing and locks the card.
 //   8. (review of 2c8208cf, point 3) An opt-in refused because another tab changed the switch since is not sent again
 //      without a fresh click; a refused opt-out still is.
+//   9. (review of 28eae1be, point 3) An opt-in clicked before a conflict on that switch came to light (an earlier save
+//      of it was refused) is not sent either: only a click made after it turns the switch on.
 //   node test/my-ai-activity-switches.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -526,6 +528,59 @@ cases.push(['point 3 (review 2c8208cf): a conflicting opt-in from another tab is
         one.a.checked = true; await one.ctx.saveAiActivityPrefs(one.a);
         assert.strictEqual((await storedFor(real, real.token)).show_ai_activity, true, 'a fresh click turns it on');
         assert.strictEqual(one.status(), 'Saved.');
+    } finally {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+        real.server.close();
+    }
+}]);
+cases.push(['point 3 (review 28eae1be): an opt-in queued before a conflict on that switch waits for a fresh click', async () => {
+    // Consent is on. Tab 1 clicks off (held on the wire), then on (queued behind it). Tab 2 turns it off. Tab 1's off
+    // is refused (tab 2 changed it since) and sent again on the new revision. Before: tab 1's queued on then left with
+    // the retry's revision, turned public attribution back on, and both tabs said "Saved.".
+    const real = await realServer();
+    try {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+        const on = await fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { show_ai_activity: true } }) });
+        assert.strictEqual(on.status, 200);
+        let holdNext = false;
+        const one = realPage(real, (r) => r.method === 'PUT' && holdNext && !(holdNext = false));
+        const two = realPage(real);
+        await one.ctx.loadAiActivityPrefs();
+        await two.ctx.loadAiActivityPrefs();
+        assert.deepStrictEqual([one.a.checked, two.a.checked], [true, true], 'both tabs load it on');
+        holdNext = true;
+        one.a.checked = false; const off = one.ctx.saveAiActivityPrefs(one.a);
+        await settle();
+        assert.strictEqual(one.held.length, 1, 'tab 1\'s opt-out is on the wire');
+        one.a.checked = true; const reOn = one.ctx.saveAiActivityPrefs(one.a);
+        two.a.checked = false; await two.ctx.saveAiActivityPrefs(two.a);
+        assert.strictEqual(two.status(), 'Saved.');
+        one.held[0]();
+        await off; await reOn;
+        const puts = one.sent.filter((r) => r.method === 'PUT').map((r) => r.body.ai_activity.show_ai_activity);
+        assert.deepStrictEqual(puts, [false, false], 'the refused opt-out is sent again; the opt-in queued before the refusal is not sent');
+        assert.strictEqual((await storedFor(real, real.token)).show_ai_activity, false, 'the consent stays off');
+        assert.deepStrictEqual([one.a.checked, one.a.indeterminate], [false, false], 'tab 1 shows the account\'s off');
+        assert.notStrictEqual(one.status(), 'Saved.');
+        assert.ok(/another tab or on another device and is off/.test(one.status()), one.status());
+        // A fresh click after the refusal is a new choice: it is stored.
+        one.a.checked = true; await one.ctx.saveAiActivityPrefs(one.a);
+        assert.strictEqual((await storedFor(real, real.token)).show_ai_activity, true, 'a fresh click turns it on');
+        assert.strictEqual(one.status(), 'Saved.');
+        // An opt-out queued behind a refusal still goes: withdrawing never waits for a click.
+        holdNext = true;
+        one.a.checked = false; const off2 = one.ctx.saveAiActivityPrefs(one.a);
+        await settle();
+        one.a.checked = true; one.ctx.saveAiActivityPrefs(one.a);
+        one.a.checked = false; const off3 = one.ctx.saveAiActivityPrefs(one.a);
+        await two.ctx.loadAiActivityPrefs();
+        two.a.checked = false; await two.ctx.saveAiActivityPrefs(two.a);
+        assert.strictEqual(two.status(), 'Saved.', 'tab 2 changed it meanwhile');
+        one.held[1]();
+        await off2; await off3;
+        assert.deepStrictEqual(one.sent.filter((r) => r.method === 'PUT').slice(-3).map((r) => r.body.ai_activity.show_ai_activity), [false, false, false], 'the refused opt-out again, no opt-in, the later opt-out');
+        assert.strictEqual((await storedFor(real, real.token)).show_ai_activity, false, 'the later opt-out is stored');
+        assert.strictEqual(one.a.checked, false);
     } finally {
         await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
         real.server.close();
