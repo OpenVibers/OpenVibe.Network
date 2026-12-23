@@ -13,9 +13,15 @@ async function lockEarner(db, row) {
     const owner = await require('./store').fence(db, row.user_id);
     return owner.state === 'active' ? owner.id : null;
 }
-/** `row.user_id` is the owner lockEarner returned, already locked in this transaction. */
+/** Refusals that cap experience only: over a daily or total limit, larger than one award, or already counted. */
+const XP_ONLY = new Set(['levels.person_daily_limit', 'levels.service_daily_limit', 'levels.total_limit', 'levels.invalid_award', 'levels.duplicate']);
+/** `row.user_id` is the owner lockEarner returned, already locked in this transaction. The Levels limits cap the
+ * experience, never the coins: an earn over one still pays, and its savepoint rolls back only the experience (and the
+ * service quota it took). The owner lock stays, since lockEarner took it before the savepoint. */
 async function onCredit(db, row) {
     if (!earned(row)) return;
-    await require('./store').append(db, { user_id: row.user_id, service: 'opencoins', reason: 'quest.completed', amount: Number(row.delta), idempotency_key: `coin:${row.idempotency_key}` });
+    try {
+        await db.tx(() => require('./store').append(db, { user_id: row.user_id, service: 'opencoins', reason: 'quest.completed', amount: Number(row.delta), idempotency_key: `coin:${row.idempotency_key}` }));
+    } catch (e) { if (!XP_ONLY.has(e?.code)) throw e; }
 }
 module.exports = { earned, lockEarner, onCredit };

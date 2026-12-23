@@ -640,6 +640,8 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
   `404 { error: user_not_found }` when the earner is erased, banned or a guest, and no coins move. A folded
   account's earn belongs to the account it was folded into: the coins, the `network.balance.changed` notice and the
   experience all go to that one locked owner.
+  The Levels limits (a daily or total experience cap, the largest single award) cap only the experience: an earn
+  over one still pays its coins, once, and counts no experience.
 - **Backfill** (`scripts/backfill-levels.js`, a dry run unless `--apply`): it resolves each owner again under the
   fence. A row whose owner was erased or banned meanwhile is counted as `skipped`, a row whose owner was folded
   meanwhile goes to the new owner, and the rest of the ledger still runs.
