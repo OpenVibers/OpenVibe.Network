@@ -72,6 +72,8 @@
         pause.setAttribute('aria-pressed', String(userPaused));
         pause.setAttribute('aria-label', userPaused ? 'Play the showcase' : 'Pause the showcase');
         resumeAt = 0;
+        // An explicit Play beats the focus left on this button and the mouse over the card; the next hover or focus holds.
+        if (!userPaused) { held = false; hover = false; }
         schedule();
     });
     root.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') { hover = true; schedule(); } });
