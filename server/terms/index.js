@@ -22,6 +22,22 @@
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
  * Never a person: a request that looks like a username or a person's name is refused.
+ *
+ * Clicks (piece 7): term_clicks_daily holds one count per term per UTC day and nothing about who clicked. The click
+ * route is public and answers any origin (CORS *, like the reads): the beacon comes from a term link's card on any
+ * OpenVibe site, signed in or not, so the Origin header is not a trust signal and is not checked. The address used
+ * for the limit is Express's req.ip under the app's trust proxy (Cloudflare → Nginx → Node, server/index.js); it is
+ * kept only in memory, never written. The limit (clickLimiter, openvibe-sdk/limits) is 30 clicks per address per term
+ * per day, held in one Map per process: it starts empty on every restart and is not shared between processes, so the
+ * counts are a ranking signal, not an audit. The Map keeps at most 50,000 address:term pairs; when full it forgets the
+ * pair clicked least recently instead of refusing newcomers, so many addresses cannot freeze counting for everyone.
+ * Every day here (the limiter's and the stored row's) comes from the one injected clock, createTerms({ now }).
+ *
+ * Bounded (plan 197): the sites that read this list refuse a whole reply that is too large or too long
+ * (openvibe-shared/ov-terms-linker: 2 MiB, 10,000 terms) and drop a term whose fields are too long (OpenVibe.Live's
+ * glossary: 500-character URLs). So the registry stays well inside the strictest of them (LIMITS): each term's fields
+ * are bounded or the term is left out, answered concepts are capped (most asked kept), and the list is cut from its
+ * end, so curated features, sites, products, tools and answered concepts are kept before harvested docs pages.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -56,10 +72,43 @@ const CURATED = [
     { id: 'json-schema', label: 'JSON Schema', aliases: [], url: 'https://json-schema.org/', summary: 'A shared vocabulary for describing and validating JSON documents', site: 'external', kind: 'concept' },
 ];
 
+// Half of what the shared reader accepts, and the field lengths of the strictest site reader.
+const LIMITS = Object.freeze({ terms: 5000, bytes: 1024 * 1024, answered: 2000, aliases: 32,
+    id: 120, label: 120, alias: 120, url: 500, summary: 240, site: 40, kind: 40 });
+
 const ONE_WORD_OK = (s) => /\s/.test(s);
 const https = (u) => (/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[^\s"<>]*)?$/i.test(String(u || '')) ? String(u) : null);
 const key = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const clip = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
+
+/** The term as served: known fields only, each within LIMITS; null when its id, label or URL is too long to keep. */
+function bounded(t) {
+    if (!t || typeof t !== 'object') return null;
+    const id = typeof t.id === 'string' ? t.id : '';
+    const label = typeof t.label === 'string' ? t.label.trim() : '';
+    const url = https(t.url);
+    if (!id || id.length > LIMITS.id || !label || label.length > LIMITS.label || !url || url.length > LIMITS.url) return null;
+    const aliases = (Array.isArray(t.aliases) ? t.aliases : [])
+        .filter((a) => typeof a === 'string' && a.trim() && a.length <= LIMITS.alias).slice(0, LIMITS.aliases);
+    const out = { id, label, aliases, url, summary: clip(t.summary, LIMITS.summary), site: clip(t.site, LIMITS.site), kind: clip(t.kind, LIMITS.kind) };
+    const sameAs = https(t.sameAs);
+    if (sameAs && sameAs.length <= LIMITS.url) out.sameAs = sameAs;
+    if (t.bareStart === true) out.bareStart = true;
+    return out;
+}
+
+/** Keep terms in order until the count or the reply's size would pass LIMITS. */
+function withinLimits(terms) {
+    const kept = [];
+    let bytes = 100;   // the reply's envelope: {"version":"…","count":N,"terms":[]}
+    for (const t of terms) {
+        if (kept.length >= LIMITS.terms) break;
+        bytes += Buffer.byteLength(JSON.stringify(t)) + 1;
+        if (bytes > LIMITS.bytes) break;
+        kept.push(t);
+    }
+    return kept;
+}
 
 function siteTerms(listed) {
     return (listed || []).filter((s) => s && s.status === 'open' && s.host).map((s) => {
@@ -70,7 +119,7 @@ function siteTerms(listed) {
 }
 
 function toolTerms(catalog) {
-    const tools = (catalog && Array.isArray(catalog.tools)) ? catalog.tools : [];
+    const tools = (catalog && Array.isArray(catalog.tools)) ? catalog.tools.slice(0, LIMITS.terms) : [];
     return tools.filter((t) => t && t.name && ONE_WORD_OK(t.name)).map((t) => {
         const host = t.hosts && (t.hosts.canonical || t.hosts.short);
         const url = https(t.url) || (host ? `https://${host}/` : null);
@@ -94,9 +143,11 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     async function loadAnswered() {
         if (!db) return;
         try {
-            const rows = await db.prepare("SELECT name, url, summary FROM term_requests WHERE status = 'done' AND url IS NOT NULL ORDER BY name_key").all();
+            // The most asked answers are kept when there are more than LIMITS.answered; served in name order.
+            const rows = await db.prepare(`SELECT name, url, summary FROM (SELECT name_key, name, url, summary FROM term_requests
+                WHERE status = 'done' AND url IS NOT NULL ORDER BY count DESC, name_key LIMIT ?) AS kept ORDER BY name_key`).all(LIMITS.answered);
             answered = rows.map((r) => ({ id: `concept:${key(r.name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`, label: r.name, aliases: [],
-                url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url);
+                url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url).slice(0, LIMITS.answered);
         } catch (err) { if (log.warn) log.warn(`[terms] answered requests: ${err && err.message}`); }
     }
     function productList() {
@@ -122,10 +173,11 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
             taken.add(k);
             docTerms.push(t);
         }
-        const all = [...base, ...docTerms, ...answered];
+        // Curated, sites, products, tools and approved answers come before harvested docs, so a cut drops docs first.
+        const all = [...base, ...answered, ...docTerms];
         const seen = new Set();
         const externalOk = (t) => t.site !== 'external' || !/(^|\.)openvibe\.[a-z]+$/i.test(new URL(t.url).hostname);
-        const terms = all.filter((t) => t && https(t.url) && externalOk(t) && !seen.has(t.id) && seen.add(t.id));
+        const terms = withinLimits(all.map(bounded).filter((t) => t && externalOk(t) && !seen.has(t.id) && seen.add(t.id)));
         const version = crypto.createHash('sha256').update(JSON.stringify(terms)).digest('base64url').slice(0, 16);
         return { version, terms, at: now() };
     }
@@ -149,17 +201,20 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     async function done(rawName, url, summary) {
         const k = key(rawName);
         if (!https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
+        if (url.length > LIMITS.url) return { ok: false, error: `an address of at most ${LIMITS.url} characters` };
         const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ?").run(url, clip(summary, 200) || null, k);
         await refresh();
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
     const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10);
+    /** Today's UTC day from this module's clock: the click limiter and the stored row use the same one. */
+    const today = () => dayOf(now());
     /** One follow of a term's link: bumps today's aggregate only. Unknown terms record nothing.
      *  The count comes back FROM the write (RETURNING), never a follow-up read: a read failure
      *  after the commit used to answer 503 and make the caller's retry count the click twice. */
     async function click(termId) {
         if (!get().terms.some((t) => t.id === termId)) return { ok: false };
-        const day = dayOf(now());
+        const day = today();
         const row = await db.prepare(`INSERT INTO term_clicks_daily (term_id, day, clicks) VALUES (?, ?::date, 1)
             ON CONFLICT (term_id, day) DO UPDATE SET clicks = term_clicks_daily.clicks + 1 RETURNING clicks`).get(termId, day);
         return { ok: true, term_id: termId, day, clicks: row ? Number(row.clicks) : 0 };
@@ -169,32 +224,38 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
      *  answer today=6 with last_30d=5. */
     async function clicks(termId) {
         if (!db) return { today: 0, last_30d: 0 };
-        const day = dayOf(now());
+        const day = today();
         const row = await db.prepare(`SELECT COALESCE(SUM(clicks), 0)::int AS last_30d,
                 COALESCE(MAX(clicks) FILTER (WHERE day = ?::date), 0)::int AS today
             FROM term_clicks_daily WHERE term_id = ? AND day BETWEEN ?::date - INTERVAL '29 days' AND ?::date`)
             .get(day, termId, day, day);
         return { today: row ? Number(row.today) : 0, last_30d: row ? Number(row.last_30d) : 0 };
     }
-    return { get, refresh, request, open, done, click, clicks, CURATED };
+    return { get, refresh, request, open, done, click, clicks, today, now, CURATED };
 }
 
 const CLICKS_PER_DAY = 30;
 
 /**
- * The click limit: 30 a day for each address and term, counted by openvibe-sdk/limits in fixed UTC-day windows.
- * The counters stay in this process and are capped at `maxActors` (default 50 000): past the cap the counter seen
- * least recently is dropped, one at a time, so a flood of new addresses or terms never empties everyone's count at
- * once and never locks new callers out. Addresses are held in memory only; nothing about a caller is stored.
+ * The per-process click limit: 30 clicks per address:term pair per day, counted by openvibe-sdk/limits in fixed UTC-day
+ * windows on the terms module's clock (`now`, createTerms({ now })), so the limiter's day is the stored row's day.
+ * The counters are kept in least-recently-clicked order and capped at `maxActors` (default 50,000): past the cap the
+ * pair clicked least recently is dropped, one at a time, rather than refusing a new one (refusing let 50,000
+ * addresses answer 429 to every other visitor until midnight). A pair that is still being clicked, refused or not,
+ * moves to the end of the order, so it keeps its count. A refusal is the SDK's 429 problem+json with Retry-After.
+ * Addresses are held in memory only; the counters start empty on every restart; nothing about a caller is stored.
  */
 function clickLimiter({ maxActors = 50_000, now } = {}) {
     const { createActorLimiter } = require('openvibe-sdk/limits');
     const addressOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
-    return createActorLimiter({ limits: { day: CLICKS_PER_DAY }, maxActors, standing: false,
-        actor: (req) => `ip:${addressOf(req)}|${String(req.params.id)}`, ...(now ? { now } : {}) })('network.terms.click');
+    const limiter = createActorLimiter({ limits: { day: CLICKS_PER_DAY }, maxActors, standing: false,
+        actor: (req) => `ip:${addressOf(req)}|${String(req.params.id)}`, ...(now ? { now } : {}) });
+    const limit = limiter('network.terms.click');
+    limit.stats = limiter.stats;   // { allowed, limited, actors }: how many pairs are held, never which
+    return limit;
 }
 
-function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), clickLimits = {} }) {
+function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), clicksLimit = clickLimiter({ now: terms.now }) }) {
     const r = express.Router();
     const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', Vary: 'Origin' });
     const perDay = new Map();
@@ -210,7 +271,7 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     });
     r.post('/request', requireAuth, express.json({ limit: '4kb' }), async (req, res) => {
         const who = req.user && (req.user.subject_id || req.user.id);
-        const day = new Date().toISOString().slice(0, 10);
+        const day = terms.today();
         const k = `${day}:${who}`;
         const n = (perDay.get(k) || 0) + 1;
         if (perDay.size > 50_000) perDay.clear();
@@ -234,8 +295,7 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
         if (!terms.get().terms.some((t) => t.id === String(req.params.id))) return res.status(404).json({ error: 'no such term' });
         return next();
     };
-    const clicksPerDay = clickLimiter(clickLimits);
-    r.post('/:id/click', knownTerm, clicksPerDay, async (req, res) => {
+    r.post('/:id/click', knownTerm, clicksLimit, async (req, res) => {
         const id = String(req.params.id);
         try {
             const out = await terms.click(id);
@@ -252,4 +312,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, clickLimiter, CLICKS_PER_DAY, CURATED, conceptName, siteTerms, toolTerms };
+module.exports = { createTerms, router, clickLimiter, CLICKS_PER_DAY, CURATED, LIMITS, bounded, conceptName, siteTerms, toolTerms };
