@@ -21,6 +21,11 @@
  * admin role that guards /api/admin/themes; a person sees and decides only the sections their role
  * opens, so this list never lets one product's reviewer approve another's. The theme decision is the
  * theme source's own (themes/routes.js reviewTheme: its reason rule and reviewed_by record). No alerts.
+ *
+ * App access requests are one more: a developer app's capability waiting in dev_grants. Today only the
+ * project's owner or admin approves one (developer/store.js decideGrant; staff do not), so the section
+ * lists only the requests of projects where the signed-in person holds that role, and each decision is
+ * decideGrant's own: its role check, allowance rule and dev_audit row. No alerts.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -28,6 +33,8 @@ const contracts = require('openvibe-contracts');
 const kit = require('openvibe-shared/kit');
 const shell = require('openvibe-shared/shell');
 const themeSource = require('../themes/routes');
+const devStore = require('../developer/store');
+const devPolicy = require('../developer/policy');
 
 const SITES = [
     { id: 'wiki', name: 'OpenVibe.Wiki', env: 'OV_WIKI_INTERNAL_URL', fallback: 'http://127.0.0.1:4800' },
@@ -38,11 +45,14 @@ const SITES = [
 const SITE_BY_ID = new Map(SITES.map((s) => [s.id, s]));
 // Network's own review category: read from its database, decided by its own function, admins only.
 const THEMES = Object.freeze({ id: 'themes', name: 'Community themes', empty: 'No theme waits for review.' });
+// Network's developer apps: decided by the project's owner or admin, through decideGrant.
+const GRANTS = Object.freeze({ id: 'grants', name: 'App access requests', empty: 'No app in your projects waits for access.' });
+const GRANT_ROWS = 500;           // a person's own projects; the oldest first
 const KIND_LABEL = Object.freeze({
     wiki_page: 'Wiki page', blog_draft: 'Blog draft', blog_post: 'Blog post',
-    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page', community_theme: 'Theme',
+    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page', community_theme: 'Theme', app_grant: 'App access',
 });
-const KINDS = new Set(Object.keys(KIND_LABEL).filter((k) => k !== 'community_theme'));   // what a publication may send
+const KINDS = new Set(Object.keys(KIND_LABEL).filter((k) => k !== 'community_theme' && k !== 'app_grant'));   // what a publication may send
 const DECISIONS = new Set(['approved', 'rejected']);
 const FIRST = 6;                  // per site before the rest fold behind "More (N)"
 const MAX_ITEMS = 2000;           // a service that answers too much cannot exhaust the page
@@ -150,6 +160,41 @@ async function collectThemes({ db, now = Date.now(), after = null }) {
     }
 }
 
+/** The access requests of every active project where `subject` is owner or admin, as inbox items, oldest first. */
+async function collectGrants({ db, subject, settings, now = Date.now() }) {
+    try {
+        const rows = await db.prepare(`SELECT g.app_id, g.capability, g.requested_by, g.requested_at, a.name AS app_name, a.environment,
+                    p.id AS project_id, p.name AS project_name, p.allowance, u.username AS asked_by
+                FROM dev_grants g JOIN dev_apps a ON a.id = g.app_id JOIN dev_projects p ON p.id = a.project_id
+                JOIN dev_project_members m ON m.project_id = p.id AND m.subject_id = ? AND m.role IN ('owner', 'admin')
+                LEFT JOIN users u ON g.requested_by = 'user:' || u.subject_id
+                WHERE g.status = 'requested' AND a.revoked_at IS NULL AND p.archived_at IS NULL
+                ORDER BY g.requested_at, g.app_id, g.capability LIMIT ?`).all(subject, GRANT_ROWS);
+        const items = rows.map((r) => {
+            const at = new Date(r.requested_at);
+            if (!Number.isFinite(at.getTime())) return null;
+            const cap = contracts.capabilities.get(r.capability);
+            // decideGrant's own allowance rule, said before the button: outside it, only Deny can work.
+            const inside = devPolicy.allowanceFor({ allowance: r.allowance }, { environment: r.environment }, settings).has(r.capability);
+            return {
+                site: GRANTS.id, kind: 'app_grant', id: r.capability, title: `${r.app_name} asks for ${r.capability}`.slice(0, 300),
+                revision: null, state: inside ? 'inside' : 'outside', ref: `${r.project_id}/${r.app_id}`, url: null, editUrl: null,
+                createdAt: at.toISOString(), age: ageText(at.toISOString(), now),
+                reasons: [
+                    { code: 'grant_requested', text: `${r.project_name} · ${r.environment} app · asked by ${r.asked_by || 'a member'}` },
+                    ...(cap && cap.description ? [{ code: 'capability', text: cap.description }] : []),
+                    inside ? { code: 'inside_allowance', text: 'Inside the project\'s allowance.' }
+                        : { code: 'beyond_allowance', text: 'Outside the project\'s allowance: staff must add it before it can be approved.' },
+                ],
+                reviewed: null,
+            };
+        }).filter(Boolean);
+        return { items, errors: [] };
+    } catch {
+        return { items: [], errors: [{ site: GRANTS.id, name: GRANTS.name, status: 0 }] };
+    }
+}
+
 function kindOf(kind) { return KIND_LABEL[kind] || kind; }
 
 function themeForms(item, csrf) {
@@ -163,8 +208,21 @@ function themeForms(item, csrf) {
     return `<span class="rq-actions">${approve}${reject}</span><small class="rq-what">${esc('Approving puts it in the public theme list. Rejecting keeps it private to its author, with your reason.')}</small>`;
 }
 
+function grantForms(item, csrf) {
+    const [project, app] = String(item.ref || '').split('/');
+    const base = { csrf, site: item.site, kind: item.kind, id: item.id, project: project || '', app: app || '' };
+    const approve = item.state === 'inside'
+        ? kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'approved' }, label: 'Approve access', icon: 'check', kind: 'primary', small: true }) : '';
+    const deny = kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'rejected' }, label: 'Deny', icon: 'ban', kind: 'quiet', small: true });
+    const what = item.state === 'inside'
+        ? 'Approving lets the app ask for this in its next token. Deny keeps it out.'
+        : 'Deny closes the request. It cannot be approved until staff add it to the project\'s allowance.';
+    return `<span class="rq-actions">${approve}${deny}</span><small class="rq-what">${esc(what)}</small>`;
+}
+
 function actionForms(item, csrf) {
     if (item.kind === 'community_theme') return themeForms(item, csrf);
+    if (item.kind === 'app_grant') return grantForms(item, csrf);
     const base = { csrf, site: item.site, kind: item.kind, id: item.id, revision: item.revision == null ? '' : String(item.revision), ref: item.ref || '', state: item.state || '' };
     // What Approve does, beside it (UI note #310, Codex 12-09: a draft offered "Approve (indexable)" with no word on
     // whether it publishes). Approving records a person's review: search engines may index the item; a draft stays a
@@ -180,7 +238,7 @@ function actionForms(item, csrf) {
 
 function itemRow(item, csrf) {
     const href = item.editUrl || item.url;
-    const title = `<a href="${esc(safeUrl(href))}">${esc(item.title)}</a>`;
+    const title = href ? `<a href="${esc(safeUrl(href))}">${esc(item.title)}</a>` : esc(item.title);
     const why = item.reasons.map((r) => r.text).join(' · ');
     // Which kind of review the item already had: a person's, or the AI editor's (with its date).
     const who = item.reviewed ? (item.reviewed.kind === 'ai_editor' ? 'the AI editor' : 'a person') : null;
@@ -225,14 +283,14 @@ function siteSection(site, items, csrf, paging = null) {
     return kit.section({ id: `rq-${site.id}`, title: site.name, count, note: count ? 'Oldest first' : '', body: list + more + pageLinks(site, items, paging) });
 }
 
-function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null, sources = SITES, total = items.length, paging = {} }) {
+function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null, sources = SITES, total = items.length, paging = {}, back = { href: '/admin', label: 'Admin' } }) {
     // Stacked sections, oldest waiting first; a site with nothing waiting sits at the end.
     const failed = new Set(errors.map((e) => e.site));
     const grouped = sources.filter((site) => !failed.has(site.id)).map((site) => ({ site, items: items.filter((i) => i.site === site.id) }))
         .sort((a, b) => (a.items[0] ? Date.parse(a.items[0].createdAt) : Infinity) - (b.items[0] ? Date.parse(b.items[0].createdAt) : Infinity));
     const stats = kit.stats([
         [total, 'waiting for review'],
-        ...sources.map((s) => [counts[s.id] || 0, s === THEMES ? 'Themes' : s.name.replace('OpenVibe.', '')]),
+        ...sources.map((s) => [counts[s.id] || 0, s === THEMES ? 'Themes' : s === GRANTS ? 'App access' : s.name.replace('OpenVibe.', '')]),
     ], { label: 'Review queue numbers' });
     const notices = [
         saved && saved.error ? kit.notice({ kind: 'error', text: saved.error }) : '',
@@ -240,10 +298,10 @@ function renderPage({ items, errors, counts, csrf, config, now = Date.now(), sav
         ...errors.map((e) => kit.notice({ kind: 'warn', text: `${e.name} did not answer${e.status ? ` (${e.status})` : ''}; its section is missing.` })),
     ].join('');
     const empty = !total && !errors.length
-        ? kit.empty({ title: 'Nothing is waiting', text: sources.includes(THEMES) && sources.length === 1 ? 'Every community theme has a decision.' : 'Every publication has a person\'s decision for its AI-written text.', icon: 'check' })
+        ? kit.empty({ title: 'Nothing is waiting', text: sources.length === 1 && sources[0] === GRANTS ? 'Every app access request in your projects has a decision.' : sources.includes(THEMES) && sources.length === 1 ? 'Every community theme has a decision.' : 'Every publication has a person\'s decision for its AI-written text.', icon: 'check' })
         : '';
     const body = `<main class="rq">
-${kit.head({ title: 'Review queue', sub: 'Everything waiting for a person, oldest first.', back: { href: '/admin', label: 'Admin' } })}
+${kit.head({ title: 'Review queue', sub: 'Everything waiting for a person, oldest first.', back })}
 ${notices}
 ${stats}
 ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, paging[site.id] || null)).join('\n')}
@@ -273,7 +331,7 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, 
 .rq .ovk-row-main{width:100%}
 .rq .ovk-row-trail{width:100%}
 .rq .ovk-row-top{flex-wrap:wrap}
-.rq .ovk-row-top strong{flex:1 1 100%;white-space:normal;overflow:visible;text-overflow:clip}
+.rq .ovk-row-top strong{flex:1 1 100%;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 .rq .ovk-row-top strong a{display:block;overflow-wrap:anywhere}
 .rq .ovk-row-sub>span:first-child{white-space:normal;overflow:visible}
 .rq-actions{justify-content:flex-start}
@@ -283,7 +341,7 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, 
 }
 </style>`,
         body,
-        navLinks: [{ label: 'Admin', href: '/admin' }],
+        navLinks: [{ label: back.label, href: back.href }],
         navbar: { service: 'network' },
         footer: { service: 'network', variant: 'compact' },
     });
@@ -311,7 +369,21 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     const editorial = (req) => Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, 'staff.editorial.manage'));
     // The same check as requireAdmin on /api/admin/themes: the theme source's reviewer role, not editorial staff's.
     const themeReviewer = (req) => Boolean(req.user && req.user.role === 'admin');
-    const anyReviewer = (req) => editorial(req) || themeReviewer(req);
+    const dbOf = (req) => (req.app.locals && req.app.locals.db) || db;
+    const devSettings = (req) => devPolicy.settings((req.app.locals && req.app.locals.config) || config);
+    // The role that approves an app's access today: owner or admin of an active project (decideGrant's need: 'admin').
+    // → the person as a developer actor, or null. Being site staff adds nothing here, as in decideGrant.
+    const grantActor = async (req) => {
+        if (req.rqGrantActor !== undefined) return req.rqGrantActor;
+        req.rqGrantActor = null;
+        if (!req.user) return null;
+        const d = await dbOf(req);
+        const actor = await devStore.actorOf(d, req.user).catch(() => null);
+        if (actor && await d.prepare(`SELECT 1 FROM dev_project_members m JOIN dev_projects p ON p.id = m.project_id
+                WHERE m.subject_id = ? AND m.role IN ('owner', 'admin') AND p.archived_at IS NULL LIMIT 1`).get(actor.subject)) req.rqGrantActor = actor;
+        return req.rqGrantActor;
+    };
+    const anyReviewer = async (req) => editorial(req) || themeReviewer(req) || Boolean(await grantActor(req));
     // Only the sections the person's own role opens: publications for editorial staff, themes for admins.
     // `themesAfter`: the theme page to show (the page's ?themes_after=); the totals always count every pending row.
     const gather = async (req, themesAfter = null) => {
@@ -325,6 +397,12 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             paging[THEMES.id] = { count: t.total, next: t.next, after: t.after };
             got.items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
         }
+        const actor = await grantActor(req);
+        if (actor) {
+            const g = await collectGrants({ db: await dbOf(req), subject: actor.subject, settings: devSettings(req), now: now() });
+            got.items.push(...g.items); got.errors.push(...g.errors); got.counts[GRANTS.id] = g.items.length; sources.push(GRANTS);
+            got.items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
+        }
         // The true number waiting: every publication item and every pending theme, not only this page's rows.
         const total = got.items.filter((i) => i.site !== THEMES.id).length + (got.counts[THEMES.id] || 0);
         return { ...got, sources, paging, total };
@@ -334,11 +412,11 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             name: 'network', service: 'network', title: 'Staff only', robots: 'noindex, nofollow',
             canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
             head: '<link rel="stylesheet" href="/shared/kit.css">',
-            body: `<main class="rq"><h1>Staff only</h1><p>Only OpenVibe editorial staff and admins use the review queue.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
+            body: `<main class="rq"><h1>Staff only</h1><p>Only OpenVibe editorial staff, admins and project owners use the review queue.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
             navLinks: [{ label: 'Admin', href: '/admin' }],
         }));
     };
-    const guard = [requireAuth, (req, res, next) => (anyReviewer(req) ? next() : refuse(req, res))];
+    const guard = [requireAuth, (req, res, next) => anyReviewer(req).then((ok) => (ok ? next() : refuse(req, res)), next)];
 
     router.get('/', guard, async (req, res, next) => {
         try {
@@ -350,6 +428,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             const failed = req.query.error ? { error: String(req.query.error).slice(0, 300) } : null;
             res.set('Cache-Control', 'no-store').type('html').send(renderPage({
                 ...got, csrf: csrfToken(req.user, key, now()), config, now: now(), saved: saved || failed,
+                back: editorial(req) || themeReviewer(req) ? { href: '/admin', label: 'Admin' } : { href: '/my', label: 'Account' },
             }));
         } catch (err) {
             next(err);
@@ -360,7 +439,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     // the oldest 49 days old, and nobody was told). Gathered like the page, with the reviewer's own token; a JSON
     // answer, so someone who is not editorial staff gets a 403 to read, not the staff-only page.
     router.get('/count', requireAuth, async (req, res, next) => {
-        if (!anyReviewer(req)) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage or admin required' });
+        if (!await anyReviewer(req)) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage or admin required' });
         try {
             const got = await gather(req);
             const oldest = got.items.length ? Date.parse(got.items[0].createdAt) : NaN;
@@ -392,6 +471,25 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
                 const [status, out] = await themeSource.reviewTheme(await ((req.app.locals && req.app.locals.db) || db), req.user.id, String(b.id), decision === 'approved' ? 'approve' : 'reject', b.note);
                 if (status !== 200) return back('error', String((out && out.error) || 'The theme was not saved.').slice(0, 300));
                 return back('saved', `${decision === 'approved' ? 'Approved' : 'Rejected'}: ${String(out.theme && out.theme.name || 'theme').slice(0, 100)}.`);
+            }
+            if (String(b.site || '') === GRANTS.id) {
+                // decideGrant decides: the project's owner or admin, inside the allowance, with its own dev_audit row.
+                const actor = await grantActor(req);
+                if (!actor) return back('error', 'Only a project\'s owner or admin decides its app access.');
+                const decision = String(b.decision || '');
+                const project = String(b.project || ''), appId = String(b.app || ''), capability = String(b.id || '');
+                if (String(b.kind || '') !== 'app_grant' || !project || !appId || !capability || !DECISIONS.has(decision)) return back('error', 'That item could not be read. Reload the queue and try again.');
+                // The first decision stands: a stale form never turns a denied or revoked request into an approval.
+                const d = await dbOf(req);
+                const cur = await d.prepare('SELECT g.status FROM dev_grants g JOIN dev_apps a ON a.id = g.app_id WHERE a.project_id = ? AND g.app_id = ? AND g.capability = ?').get(project, appId, capability);
+                if (cur && cur.status !== 'requested') return back('error', `This request was already ${cur.status}; nothing changed.`);
+                try {
+                    await devStore.decideGrant(d, actor, project, appId, capability, decision === 'approved' ? 'approved' : 'denied', { ctx: req.ov || {}, settings: devSettings(req) });
+                } catch (err) {
+                    if (err instanceof devStore.DevError) return back('error', String(err.detail || err.code).slice(0, 300));
+                    throw err;
+                }
+                return back('saved', `${decision === 'approved' ? 'Approved' : 'Denied'}: ${capability.slice(0, 100)}.`);
             }
             // Publications are editorial staff's to decide, whatever else the person may review.
             if (!editorial(req)) return back('error', 'Only editorial staff review the publications.');
@@ -448,4 +546,4 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     return router;
 }
 
-module.exports = { SITES, THEMES, KIND_LABEL, collect, collectThemes, itemOf, renderPage, createReviewQueueRouter, csrfToken, csrfOk, ageText };
+module.exports = { SITES, THEMES, GRANTS, KIND_LABEL, collect, collectThemes, collectGrants, itemOf, renderPage, createReviewQueueRouter, csrfToken, csrfOk, ageText };
