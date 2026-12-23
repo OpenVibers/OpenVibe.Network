@@ -16,7 +16,7 @@ const quiet = { log() {}, warn() {}, error() {} };
 (async () => {
     const before = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-stream-live-migrations-'));
     const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
-    const OURS = ['0128_stream_live_resume_proof.sql', '0129_stream_live_serialize.sql'];
+    const OURS = ['0130_stream_live_resume_proof.sql', '0131_stream_live_serialize.sql'];
     assert.ok(OURS.every((f) => files.includes(f)), 'our two migrations are named');
     const mainFiles = files.filter((f) => !OURS.includes(f));
     const mainMax = Math.max(...mainFiles.map((f) => Number(f.slice(0, f.indexOf('_')))));
@@ -39,20 +39,20 @@ const quiet = { log() {}, warn() {}, error() {} };
         const dry = await asOwner((db) => db.migrate({ dir: MIGRATIONS, log: quiet, dryRun: true }));
         assert.deepStrictEqual(dry.applied, []);
         assert.deepStrictEqual(dry.pending.map((m) => [m.id, m.name, m.phase]), [
-            ['0128', 'stream_live_resume_proof', 'expand'],
-            ['0129', 'stream_live_serialize', 'expand'],
+            ['0130', 'stream_live_resume_proof', 'expand'],
+            ['0131', 'stream_live_serialize', 'expand'],
         ], 'the two new migrations are pending after the current-main ledger, never refused as older');
         const first = await asOwner((db) => db.migrate({ dir: MIGRATIONS, log: quiet }));
         assert.deepStrictEqual(first.applied.map((m) => [m.id, m.name, m.phase]), [
-            ['0128', 'stream_live_resume_proof', 'expand'],
-            ['0129', 'stream_live_serialize', 'expand'],
+            ['0130', 'stream_live_resume_proof', 'expand'],
+            ['0131', 'stream_live_serialize', 'expand'],
         ]);
         assert.strictEqual(await hasTable('stream_live_ends'), true);
         assert.strictEqual(await hasTable('stream_live_locks'), true);
         const col = await t.db.prepare("SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'stream_live_announcements' AND column_name = 'broadcast_id'").get();
         assert.ok(col, 'stream_live_announcements gains broadcast_id');
         assert.deepStrictEqual((await asOwner((db) => db.migrate({ dir: MIGRATIONS, log: quiet }))).applied, [], 'already applied');
-        console.log('stream-live migrations: 0128/0129 upgrade a current-main ledger without being refused');
+        console.log('stream-live migrations: 0130/0131 upgrade a current-main ledger without being refused');
     } finally {
         await t.close();
         fs.rmSync(before, { recursive: true, force: true });
