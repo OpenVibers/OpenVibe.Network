@@ -255,8 +255,11 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
     if (inflight) return inflight;
     inflight = (async () => {
         const q = (owner, type) => `${SOURCES.search}/api/v1/search?owner=${owner}&type=${type}&limit=12`;
+        // The moment Live's answer arrived, not when this whole round ends: the other reads (two seconds each) and the
+        // view counts after them (three) would otherwise date the count up to five seconds later than Live said it.
+        let liveAnsweredAt = 0;
         const [live, vods, pastes, posts, work, codes, accounts, services, popularity, offers, entities] = await Promise.all([
-            getJson(`${SOURCES.live}/api/streams`, fetchImpl),
+            getJson(`${SOURCES.live}/api/streams`, fetchImpl).then((body) => { if (body) liveAnsweredAt = Date.now(); return body; }),
             getJson(`${SOURCES.live}/api/vods?limit=40`, fetchImpl),
             getJson(`${SOURCES.community}/api/pastes?limit=12`, fetchImpl),
             getJson(`${SOURCES.blog}/feed.json`, fetchImpl),
@@ -282,7 +285,7 @@ async function refresh({ fetch: fetchImpl = globalThis.fetch } = {}) {
             live: liveNow,
             liveCount: live ? liveRows(live).length : state.liveCount,
             // When Live last answered: a count older than two minutes is not "live now" (liveNow() below).
-            liveAt: live ? Date.now() : state.liveAt,
+            liveAt: live ? liveAnsweredAt : state.liveAt,
             recordings: recordingsNow,
             pastes: pastesNow,
             posts: posts ? blogPosts(posts) : state.posts,

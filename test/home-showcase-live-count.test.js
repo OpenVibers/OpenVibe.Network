@@ -71,6 +71,22 @@ const strip = (html) => {
         clock += 2 * 60_000 + 1;
         assert.ok(!/live now/.test(liveSlide(home.render().html)), 'the count expires with time, even from the page cache');
 
+        // Live answers at once, then the view counts after it take three seconds (their own bound): the count is dated
+        // by Live's answer, so it is gone two minutes after Live said it, not two minutes after the round ended.
+        const slowViews = async (url) => {
+            if (/\/api\/v1\/views\/counts/.test(String(url))) { clock += 3000; return { ok: false, json: async () => ({}) }; }
+            return stubFetch(url);
+        };
+        liveAnswer = { streams: streams(2).streams.map((s, i) => ({ ...s, id: i + 1 })) };
+        const answered = clock;
+        await activity.refresh({ fetch: slowViews });
+        assert.strictEqual(activity.peek().liveAt, answered, 'the count is dated when Live answered, not when the round ended');
+        liveAnswer = null;
+        clock = answered + 2 * 60_000 + 1;
+        await activity.refresh({ fetch: stubFetch });
+        assert.strictEqual(activity.liveNow(), null, 'two minutes after Live last said it, the count is no longer live now');
+        assert.ok(!/live now/.test(liveSlide(home.render().html)), 'the slide drops it on time');
+
         // Live answers that nobody is live: a known zero shows no number and no viewers.
         liveAnswer = streams(0);
         await activity.refresh({ fetch: stubFetch });
