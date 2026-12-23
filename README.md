@@ -511,7 +511,8 @@ provider's reason, never message content. A report never steps back: a late `del
 and only a complaint replaces a failure. A report that arrives before the send's row waits in
 `email_provider_reports` and is applied once when the row lands (a failure meanwhile counts as one stand-in
 `webhook:` row, which the send's row then replaces); unmatched reports are pruned after a day. The send's row and
-that merge are one transaction; a merge a crash or a failed statement left undone is finished by a sweep (after each
+that merge are one transaction, and a send and its report that overlap take the message id's lock in turn, so the
+second sees the first; a merge a crash or a failed statement left undone is finished by a sweep (after each
 report and every 10 minutes), so an email is never counted twice. Bounced, complained, failed and suppressed count as
 failed, once, in the admin panel and the open stats; in the admin summary a failure reported after the send is dated
 by when Network received the report (`outcome_received_at`), and every time there is read as UTC. Without the

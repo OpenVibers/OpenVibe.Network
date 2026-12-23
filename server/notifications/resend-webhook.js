@@ -50,18 +50,30 @@ function reportReason(evt, outcome) {
 }
 
 /**
+ * One writer at a time per Resend message id, until its transaction ends. Without it, a send's transaction and a
+ * report's transaction that overlap each miss the other's uncommitted row (read committed): the send's merge finds
+ * no report, the report's finds no send, both commit, and the email is its send beside a stand-in failure (or an
+ * Accepted row beside a waiting delivered report) until the sweep. With it, the second waits for the first to
+ * commit and then sees its rows. Two-key form, so it never meets a one-key lock (the migrations' own).
+ */
+async function lockReport(db, id) {
+    await db.prepare('SELECT pg_advisory_xact_lock(7805, hashtext(?))').get(id);
+}
+
+/**
  * Put the waiting report for one Resend message on its rows, once. Both sides call it after their own write (the
  * send after inserting its row, the webhook after keeping its report), so whichever runs second sees both and an
  * early, late or replayed report lands exactly once. When the send's row exists: its outcome takes the report if
  * stronger (with the report's receipt time), a stand-in webhook row for it is removed, and the report is removed
  * once the row holds it. The three writes are one transaction (a savepoint inside the caller's): an interrupted
  * merge leaves the report and the stand-in as they were, never a send that is counted twice, and reconcilePending()
- * finishes it later.
+ * finishes it later. The message id's lock (lockReport) is taken first and held until the caller commits.
  */
 async function reconcileReport(db, providerId) {
     const id = String(providerId || '').slice(0, 100);
     if (!id) return;
     await db.tx(async () => {
+        await lockReport(db, id);
         await db.prepare(`UPDATE email_delivery_log l SET outcome = r.outcome, outcome_at = r.outcome_at, outcome_reason = r.outcome_reason,
                 outcome_received_at = r.received_at
             FROM email_provider_reports r WHERE r.provider_id = ? AND l.provider_id = r.provider_id AND ${rankSql('l.outcome')} < ${rankSql('r.outcome')}`).run(id);
@@ -100,6 +112,7 @@ async function recordReport(db, evt, outcome, to, type) {
     if (!id) return false;
     const reason = reportReason(evt, outcome);
     await db.tx(async () => {
+        await lockReport(db, id);   // before the check for the send's row below: a send committing now is seen
         await db.prepare(`INSERT INTO email_provider_reports AS r (provider_id, outcome, outcome_at, outcome_reason) VALUES (?, ?, ?, ?)
             ON CONFLICT (provider_id) DO UPDATE SET outcome = excluded.outcome, outcome_at = excluded.outcome_at, outcome_reason = excluded.outcome_reason,
                 received_at = excluded.received_at
