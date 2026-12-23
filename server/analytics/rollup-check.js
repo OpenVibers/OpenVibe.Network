@@ -19,8 +19,9 @@
  *
  * WINDOW_DAYS stays inside the 7 days raw bot rows are kept (server/analytics/network.js RETENTION.botDays): a
  * day older than that would be counted again without its bot rows. Distinct visitors cannot be counted again
- * once the day's private hashes are deleted (ADR-021): a rebuilt day that had no row shows 0 visitors, and the
- * result lists it under visitors_unknown so the panel can say so.
+ * once the day's private hashes are deleted (ADR-021): a rebuilt day that had no row shows 0 visitors. It is marked
+ * once in analytics_visitors_unknown (migrations/0133), so every later check, a restart and the admin overview still
+ * list it under visitors_unknown, and the panel says so instead of showing a 0.
  */
 
 const DAY = 86400000;
@@ -90,17 +91,42 @@ function gapsOf({ hours, days }) {
 const describe = (g) => `${g.period} (${g.kind}) had ${g.rollup ? `${g.rollup.pageviews} page views and ${g.rollup.api_calls} API calls` : 'no row'}, `
     + `the raw requests ${g.raw.pageviews} and ${g.raw.api_calls}`;
 
+/** The days of the service marked "visitors not known", from a date on (all of them without one): ['YYYY-MM-DD']. */
+async function visitorsUnknown(db, service, { from = null, to = null } = {}) {
+    const rows = await db.many(`SELECT date FROM analytics_visitors_unknown WHERE service = $1
+        AND ($2::text IS NULL OR date >= $2) AND ($3::text IS NULL OR date <= $3) ORDER BY date`, [service, from, to]);
+    return rows.map((r) => String(r.date));
+}
+
+// A repair pass may meet a request saved meanwhile for a closed hour (a flush retried late): the verifying read
+// then finds a gap that was not there before. It is counted again once more; what still differs is incomplete.
+const REPAIR_ROUNDS = 2;
+
 /**
  * The checker. check({ repair }) reads, rebuilds what differs (repair, the default) and reads again; state() is
  * the last result: { checked_at, from, to, complete (true | false | null when it could not be checked), rebuilt,
- * incomplete, visitors_unknown, error }.
+ * incomplete, visitors_unknown, error }. visitors_unknown is every day of the window marked in
+ * analytics_visitors_unknown, by this check or an earlier one, here or in another process (the script).
  */
 function createRollupCheck(tracker, { now = Date.now, log = console } = {}) {
     if (typeof tracker?._aggregateHour !== 'function' || typeof tracker?._aggregateDay !== 'function') {
         throw new TypeError('createRollupCheck: the openvibe-shared tracker with _aggregateHour/_aggregateDay is required');
     }
     let last = null;
-    let running = null;
+    const running = new Map();                                  // repair true/false: a dry run never stands in for a repair
+
+    async function rebuild(g, marked) {
+        if (g.kind === 'day' && !g.rollup) {
+            // No row and no private visitor hashes left: the rebuilt day's visitors will read 0. Marked before the
+            // rebuild, once (two checks at once, or the script beside the service, write one row).
+            const v = await tracker.db.maybe('SELECT COUNT(*) AS n FROM analytics_visitor_days WHERE service = $1 AND day = $2', [tracker.service, g.period]);
+            if (!Number(v?.n)) {
+                await tracker.db.query('INSERT INTO analytics_visitors_unknown (service, date) VALUES ($1, $2) ON CONFLICT (service, date) DO NOTHING', [tracker.service, g.period]);
+                marked.add(g.period);
+            }
+        }
+        await (g.kind === 'hour' ? tracker._aggregateHour(g.period) : tracker._aggregateDay(g.period));
+    }
 
     async function run(repair) {
         const at = now();
@@ -108,23 +134,25 @@ function createRollupCheck(tracker, { now = Date.now, log = console } = {}) {
         try {
             const before = await readPeriods(tracker, at);
             Object.assign(result, { from: before.from, to: before.to });
-            const gaps = gapsOf(before);
-            if (repair && gaps.length) {
+            const key = (g) => `${g.kind}|${g.period}`;
+            let gaps = gapsOf(before);
+            const repaired = new Map();
+            const marked = new Set();
+            for (let round = 0; repair && gaps.length && round < REPAIR_ROUNDS; round++) {
                 for (const g of gaps) {
-                    if (g.kind === 'day' && !g.rollup) {
-                        const v = await tracker.db.maybe('SELECT COUNT(*) AS n FROM analytics_visitor_days WHERE service = $1 AND day = $2', [tracker.service, g.period]);
-                        if (!Number(v?.n)) result.visitors_unknown.push(g.period);
-                    }
-                    await (g.kind === 'hour' ? tracker._aggregateHour(g.period) : tracker._aggregateDay(g.period));
+                    await rebuild(g, marked);
+                    if (!repaired.has(key(g))) repaired.set(key(g), g);
                 }
-                const still = new Set(gapsOf(await readPeriods(tracker, at)).map((g) => `${g.kind}|${g.period}`));
-                for (const g of gaps) (still.has(`${g.kind}|${g.period}`) ? result.incomplete : result.rebuilt).push(g);
-            } else {
-                result.incomplete = gaps;
+                // Every gap of the verifying read is reported, also one that appeared during the repair.
+                gaps = gapsOf(await readPeriods(tracker, at));
             }
+            const still = new Set(gaps.map(key));
+            result.incomplete = gaps;
+            result.rebuilt = [...repaired.values()].filter((g) => !still.has(key(g)));
+            result.visitors_unknown = await visitorsUnknown(tracker.db, tracker.service, { from: result.from });
             result.complete = result.incomplete.length === 0;
             if (result.rebuilt.length) log.log(`[Analytics] rollups: ${result.rebuilt.length} incomplete period(s) counted again from the raw requests: ${result.rebuilt.map(describe).join('; ')}`
-                + (result.visitors_unknown.length ? `; visitors not known for ${result.visitors_unknown.join(', ')}` : ''));
+                + (marked.size ? `; visitors not known for ${[...marked].sort().join(', ')}` : ''));
             if (result.incomplete.length) log.warn(`[Analytics] rollups still incomplete: ${result.incomplete.map(describe).join('; ')}`);
         } catch (err) {
             // A failed check is "not checked", never "complete".
@@ -137,13 +165,14 @@ function createRollupCheck(tracker, { now = Date.now, log = console } = {}) {
     }
 
     return {
-        /** One check at a time: a second call while one runs gets the same promise. */
+        /** One check of a kind at a time: a second call of the same kind while one runs gets the same promise. */
         check({ repair = true } = {}) {
-            if (!running) running = run(repair).finally(() => { running = null; });
-            return running;
+            const mode = !!repair;
+            if (!running.has(mode)) running.set(mode, run(mode).finally(() => { running.delete(mode); }));
+            return running.get(mode);
         },
         state: () => last,
     };
 }
 
-module.exports = { WINDOW_DAYS, createRollupCheck, readPeriods, gapsOf };
+module.exports = { WINDOW_DAYS, createRollupCheck, readPeriods, gapsOf, visitorsUnknown };

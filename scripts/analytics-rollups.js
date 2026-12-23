@@ -31,6 +31,8 @@ async function main(argv = process.argv.slice(2), { db: injected, log = console,
     const tracker = require('../server/analytics/network').openAnalytics(db, { timers: false, now });
     const r = await require('../server/analytics/rollup-check').createRollupCheck(tracker, { now, log }).check({ repair: !!args.apply });
     if (r.error) { log.error(`the check could not run: ${r.error}`); return 1; }
+    // Marked in the database by any check, here or in the service: a rebuilt day whose visitors cannot be counted.
+    if (r.visitors_unknown.length) log.log(`visitors not known (their private visitor keys were already deleted): ${r.visitors_unknown.join(', ')}`);
     const list = (gaps) => gaps.map((g) => `  ${g.period} (${g.kind}): rollup ${g.rollup ? g.rollup.pageviews : 'none'}, raw ${g.raw.pageviews} page views`).join('\n');
     if (!args.apply) {
         log.log(r.incomplete.length ? `${r.incomplete.length} incomplete, ${r.from} to ${r.to}:\n${list(r.incomplete)}\nRe-run with --apply to count them again.`

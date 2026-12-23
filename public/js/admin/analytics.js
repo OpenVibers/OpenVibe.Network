@@ -195,18 +195,22 @@ async function loadFollowAlerts() {
 }
 
 // One line on OpenVibe.Network's own hourly and daily counts, checked every hour against the raw requests
-// (server/analytics/rollup-check.js). A check that could not run is said so, never shown as complete.
-function rollupHealthLine(r) {
+// (server/analytics/rollup-check.js). A check that could not run is said so, never shown as complete. `unknown` is the
+// overview's days whose visitors are not known (kept in the database): said in every case, also before the first
+// check after a start and after a check that rebuilt nothing.
+function rollupHealthLine(r, unknown) {
     const who = "OpenVibe.Network's own counts";
-    if (!r) return `${who} are checked 10 minutes after a start, then every hour.`;
-    if (r.complete == null) return `${who} could not be checked (${esc(r.error || 'no answer')}). The next check is within the hour.`;
+    const days = (list) => esc([...new Set(list.map((p) => String(p).slice(5, 10)))].join(', '));
+    const unknownDays = Array.isArray(unknown) ? unknown : (r?.visitors_unknown || []);
+    const visitors = unknownDays.length ? ` Visitors for ${days(unknownDays)} are not known: that day's private visitor keys were already deleted.` : '';
+    if (!r) return `${who} are checked 10 minutes after a start, then every hour.${visitors}`;
+    if (r.complete == null) return `${who} could not be checked (${esc(r.error || 'no answer')}). The next check is within the hour.${visitors}`;
     const at = esc(String(r.checked_at || '').slice(11, 16));
-    const periods = (list) => esc([...new Set(list.map((g) => g.period.slice(5, 10)))].join(', '));
+    const periods = (list) => days(list.map((g) => g.period));
     let line = r.complete ? `${who}, ${esc(r.from.slice(5))} to ${esc(r.to.slice(5))}: every day is complete (checked ${at} UTC).`
         : `${who} are still incomplete for ${periods(r.incomplete)} (checked ${at} UTC). The next check is within the hour.`;
     if (r.rebuilt?.length) line += ` Counted again from the raw requests: ${periods(r.rebuilt)}.`;
-    if (r.visitors_unknown?.length) line += ` Visitors for ${periods(r.visitors_unknown.map((period) => ({ period })))} are not known: that day's private visitor keys were already deleted.`;
-    return line;
+    return line + visitors;
 }
 
 async function loadAnalyticsOverview() {
@@ -216,18 +220,23 @@ async function loadAnalyticsOverview() {
     const period = getAnalyticsPeriod();
     const statsEl = document.getElementById('analytics-stats');
     statsEl.innerHTML = '<div class="loading">Loading analytics...</div>';
+    // The counts line belongs to one answer: cleared while loading, and never left from an earlier one above an error.
+    const rollupsEl = document.getElementById('analytics-rollups');
+    if (rollupsEl) rollupsEl.innerHTML = '';
     try {
         const data = await api(`/api/admin/analytics/overview?${period.qs}`);
         const ov = data.overview;
         const t = ov.totals || {};
-        const rollupsEl = document.getElementById('analytics-rollups');
-        if (rollupsEl) rollupsEl.innerHTML = rollupHealthLine(ov.rollups);
+        if (rollupsEl) rollupsEl.innerHTML = rollupHealthLine(ov.rollups, ov.visitors_unknown);
+        // A day whose visitors are not known is a gap in the visitor lines, not a 0.
+        const visitorsOf = (d) => (d.visitors_unknown ? null : (d.unique_visitors || 0));
+        const someVisitorsUnknown = (ov.visitors_unknown || []).length > 0;
         const bw = ov.bandwidth || {};
 
         statsEl.innerHTML = [
             { icon: 'fa-eye', label: 'Page Views', value: fmtNum(t.total_pageviews) },
             { icon: 'fa-code', label: 'API Calls', value: fmtNum(t.total_api_calls) },
-            { icon: 'fa-users', label: 'Unique Visitors', value: fmtNum(t.total_unique_visitors) },
+            { icon: 'fa-users', label: someVisitorsUnknown ? 'Unique Visitors (some days not known)' : 'Unique Visitors', value: fmtNum(t.total_unique_visitors) },
             { icon: 'fa-id-card', label: 'Sessions', value: fmtNum(ov.sessionCount || 0) },
             { icon: 'fa-robot', label: 'Bot Hits', value: fmtNum(t.total_bot_hits) },
             { icon: 'fa-circle-exclamation', label: 'Errors', value: fmtNum(t.total_errors) },
@@ -266,7 +275,7 @@ async function loadAnalyticsOverview() {
                     datasets: [
                         { label: 'Page Views', data: trendData.map(d => d.pageviews), borderColor: CHART_COLORS.accent, backgroundColor: 'rgba(139,92,246,0.1)', fill: true, tension: 0.3 },
                         { label: 'API Calls', data: trendData.map(d => d.api_calls), borderColor: CHART_COLORS.info, backgroundColor: 'rgba(52,152,219,0.1)', fill: true, tension: 0.3 },
-                        { label: 'Visitors', data: trendData.map(d => d.unique_visitors), borderColor: CHART_COLORS.success, backgroundColor: 'rgba(46,204,113,0.1)', fill: true, tension: 0.3 },
+                        { label: 'Visitors', data: trendData.map(visitorsOf), borderColor: CHART_COLORS.success, backgroundColor: 'rgba(46,204,113,0.1)', fill: true, tension: 0.3 },
                     ],
                 },
                 options: { scales: { x: {}, y: { beginAtZero: true } } },
@@ -297,7 +306,7 @@ async function loadAnalyticsOverview() {
                 data: {
                     labels: trendLabels,
                     datasets: [
-                        { label: 'Unique Visitors', data: trendData.map(d => d.unique_visitors || 0), borderColor: CHART_COLORS.success, backgroundColor: 'rgba(46,204,113,0.15)', fill: true, tension: 0.3, pointRadius: 3 },
+                        { label: 'Unique Visitors', data: trendData.map(visitorsOf), borderColor: CHART_COLORS.success, backgroundColor: 'rgba(46,204,113,0.15)', fill: true, tension: 0.3, pointRadius: 3 },
                     ],
                 },
                 options: {
@@ -435,6 +444,7 @@ async function loadAnalyticsOverview() {
 
     } catch (e) {
         statsEl.innerHTML = `<p class="muted">Error: ${esc(e.message)}</p>`;
+        if (rollupsEl) rollupsEl.innerHTML = `OpenVibe.Network's own counts are not shown: the overview could not be loaded (${esc(e.message)}).`;
     }
 }
 

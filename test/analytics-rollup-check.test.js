@@ -6,7 +6,10 @@
 //  - a late request: saved for a day after its last pass; the check counts the day and the hour again;
 //  - a double run: twice, and twice at once beside the tracker's own pass, counts nothing twice;
 //  - the bot window: a day older than the raw bot rows is never counted again (its bot hits would become 0);
-//  - a failed read is "not checked", never "complete"; the admin overview carries the result.
+//  - a failed read is "not checked", never "complete"; the admin overview carries the result;
+//  - review of 6f3899d0: "visitors not known" stays across checks, restarts and script repairs (overview, line,
+//    chart); a gap that appears during a repair is counted or reported; a refused reload leaves no old line; a
+//    dry run never stands in for a repair.
 //   node test/analytics-rollup-check.test.js
 const assert = require('assert');
 const http = require('http');
@@ -38,7 +41,7 @@ const T = (s) => Date.parse(s);
     const day = async (date) => db.maybe('SELECT pageviews::int AS pageviews, api_calls::int AS api_calls, bot_hits::int AS bot_hits FROM analytics_daily WHERE service = $1 AND date = $2', [SVC, date]);
     const hour = async (h) => db.maybe('SELECT pageviews::int AS pageviews FROM analytics_hourly WHERE service = $1 AND hour = $2', [SVC, h]);
     const hoursSum = async (date) => Number((await db.maybe("SELECT COALESCE(SUM(pageviews), 0)::int AS n FROM analytics_hourly WHERE service = $1 AND hour LIKE $2", [SVC, date + '%'])).n);
-    const reset = async () => { for (const t of ['analytics_events', 'analytics_hourly', 'analytics_daily', 'analytics_visitor_days']) await db.query(`DELETE FROM ${t}`); };
+    const reset = async () => { for (const t of ['analytics_events', 'analytics_hourly', 'analytics_daily', 'analytics_visitor_days', 'analytics_visitors_unknown']) await db.query(`DELETE FROM ${t}`); };
 
     await check('a missed day: the tracker leaves it half counted, the check counts it and its hours again', async () => {
         await reset();
@@ -173,7 +176,7 @@ const T = (s) => Date.parse(s);
     await check('the admin line says complete, rebuilt, still incomplete or not checked, in plain words', async () => {
         const fs = require('fs');
         const js = fs.readFileSync(require('path').join(__dirname, '../public/js/admin/analytics.js'), 'utf8');
-        const src = js.match(/function rollupHealthLine\(r\) \{[\s\S]*?\n\}\n/)[0];
+        const src = js.match(/function rollupHealthLine\(r, unknown\) \{[\s\S]*?\n\}\n/)[0];
         const esc = (v) => String(v).replace(/</g, '&lt;');
         const line = new Function('esc', `${src}; return rollupHealthLine;`)(esc);
         const base = { checked_at: '2026-12-23T10:10:00.000Z', from: '2026-12-17', to: '2026-12-22', rebuilt: [], incomplete: [], visitors_unknown: [] };
@@ -184,7 +187,146 @@ const T = (s) => Date.parse(s);
         assert.match(line({ ...base, complete: null, error: '<b>down' }), /could not be checked \(&lt;b>down\)/);
         assert.doesNotMatch(line({ ...base, complete: null, error: 'x' }), /complete \(/);
         assert.match(fs.readFileSync(require('path').join(__dirname, '../public/admin.html'), 'utf8'), /id="analytics-rollups"/);
-        assert.match(js, /rollupsEl\.innerHTML = rollupHealthLine\(ov\.rollups\)/);
+        assert.match(js, /rollupsEl\.innerHTML = rollupHealthLine\(ov\.rollups, ov\.visitors_unknown\)/);
+    });
+
+
+    // ── Review of 6f3899d0 ──────────────────────────────────────────────────────────────────────────────────────
+    const closed = 'http://127.0.0.1:9';
+    const routeConfig = { services: { live: { internalUrl: closed }, tools: { internalUrl: closed }, games: { internalUrl: closed }, media: { internalUrl: closed } } };
+    const overview = async (state, { user = { id: 1, role: 'admin' } } = {}) => {
+        const requireAuth = (req, res, next) => { if (!user) return res.status(401).json({ ok: false }); req.user = user; next(); };
+        // The module keeps one express.Router(): a fresh copy per app, or the first app's gate would answer for all.
+        delete require.cache[require.resolve('../server/admin/analytics-routes')];
+        const app = express();
+        app.use('/api/admin/analytics', require('../server/admin/analytics-routes')(tracker(), requireAuth, routeConfig, { rollups: state }));
+        const server = http.createServer(app).listen(0);
+        try {
+            const res = await fetch(`http://127.0.0.1:${server.address().port}/api/admin/analytics/overview?days=7`);
+            return { status: res.status, body: await res.json() };
+        } finally { server.close(); }
+    };
+    // The admin page's script in a sandbox: the real loadAnalyticsOverview with a stubbed api, DOM and Chart.
+    const panel = () => {
+        const vm = require('vm');
+        const js = require('fs').readFileSync(require('path').join(__dirname, '../public/js/admin/analytics.js'), 'utf8');
+        const els = new Map();
+        const el = (id) => { if (!els.has(id)) els.set(id, { id, innerHTML: '', style: {}, value: id === 'analytics-period' ? '7' : undefined, classList: { add() {}, remove() {} } }); return els.get(id); };
+        const charts = {};
+        const ctx = {
+            console, Map, Set, Array, Object, String, Number, JSON, Math, Date, parseInt, Promise,
+            document: { getElementById: el, querySelectorAll: () => [] },
+            esc: (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'),
+            fmtBytes: (n) => `${n || 0} B`,
+            Chart: class { constructor(c, config) { charts[c.id] = config; } destroy() {} },
+            answer: null,
+        };
+        ctx.api = async (url) => { if (!url.startsWith('/api/admin/analytics/overview')) throw new Error('not in this test'); const a = ctx.answer; if (a instanceof Error) throw a; return a; };
+        vm.createContext(ctx);
+        vm.runInContext(js, ctx);
+        return { load: (answer) => { ctx.answer = answer; return vm.runInContext('loadAnalyticsOverview()', ctx); }, el, charts };
+    };
+
+    await check('visitors not known stay so across later checks, a restart and a script repair (overview, line, chart)', async () => {
+        await reset();
+        clock = T('2026-12-23T10:00:00Z');
+        await save('2026-12-20T15:00:00Z', { n: 9 });                    // no row, its private visitor keys long gone
+        const rc = createRollupCheck(tracker(), { now: () => clock, log: quiet });
+        assert.deepStrictEqual((await rc.check()).visitors_unknown, ['2026-12-20']);
+        const next = await rc.check();                                  // the next hourly check rebuilds nothing
+        assert.deepStrictEqual(next.rebuilt, []);
+        assert.deepStrictEqual(next.visitors_unknown, ['2026-12-20'], 'the next check keeps it');
+        const restarted = createRollupCheck(tracker(), { now: () => clock, log: quiet });
+        assert.deepStrictEqual((await restarted.check()).visitors_unknown, ['2026-12-20'], 'and so does the first check after a restart');
+        // The script in another process repairs another such day: the service's next check lists both.
+        await save('2026-12-21T08:00:00Z', { n: 3 });
+        const out = [];
+        assert.strictEqual(await require('../scripts/analytics-rollups').main(['--apply'], { db, log: { log: (l) => out.push(l), error: (l) => out.push(l), warn() {} }, now: () => clock }), 0);
+        assert.match(out.join('\n'), /visitors not known[^\n]*2026-12-20, 2026-12-21/);
+        const after = await rc.check();
+        assert.deepStrictEqual(after.visitors_unknown, ['2026-12-20', '2026-12-21']);
+        assert.strictEqual(after.complete, true);
+
+        // The overview reads them from the database: also before the first check after a start (state() null).
+        const { status, body } = await overview(() => null);
+        assert.strictEqual(status, 200);
+        assert.deepStrictEqual(body.overview.visitors_unknown, ['2026-12-20', '2026-12-21']);
+        assert.strictEqual(body.overview.dailyTrend.find((d) => d.date === '2026-12-20').visitors_unknown, true);
+        assert.strictEqual(body.overview.dailyTrend.find((d) => d.date === '2026-12-22'), undefined);
+
+        const p = panel();
+        await p.load({ ok: true, overview: { ...body.overview, rollups: after } });
+        const line = p.el('analytics-rollups').innerHTML;
+        assert.match(line, /every day is complete/);
+        assert.match(line, /Visitors for 12-20, 12-21 are not known/, line);
+        await p.load({ ok: true, overview: { ...body.overview, rollups: null } });
+        assert.match(p.el('analytics-rollups').innerHTML, /checked 10 minutes after a start[\s\S]*Visitors for 12-20, 12-21 are not known/);
+        const labels = p.charts['chart-visitors-trend'].data.labels;
+        const values = p.charts['chart-visitors-trend'].data.datasets[0].data;
+        assert.strictEqual(values[labels.indexOf('12-20')], null, 'a gap in the visitor chart, not a 0');
+        assert.strictEqual(p.charts['chart-traffic-trend'].data.datasets[2].data[labels.indexOf('12-20')], null);
+        assert.match(p.el('analytics-stats').innerHTML, /Unique Visitors \(some days not known\)/);
+    });
+
+    await check('the overview with its marks stays admin only: no session 401, a global moderator 403', async () => {
+        const none = await overview(() => ({ complete: true }), { user: null });
+        assert.strictEqual(none.status, 401);
+        const mod = await overview(() => ({ complete: true }), { user: { id: 2, role: 'global_mod' } });
+        assert.strictEqual(mod.status, 403);
+        assert.strictEqual(mod.body.overview, undefined);
+    });
+
+    await check('the service and the script at once mark a day once; a dry run never stands in for a repair', async () => {
+        await reset();
+        clock = T('2026-12-23T10:00:00Z');
+        await save('2026-12-19T12:00:00Z', { n: 4 });
+        const [a, b] = await Promise.all([createRollupCheck(tracker(), { now: () => clock, log: quiet }).check(),
+            createRollupCheck(tracker(), { now: () => clock, log: quiet }).check()]);
+        assert.deepStrictEqual([a.visitors_unknown, b.visitors_unknown], [['2026-12-19'], ['2026-12-19']]);
+        assert.strictEqual(Number((await db.maybe('SELECT COUNT(*) AS n FROM analytics_visitors_unknown')).n), 1);
+        await save('2026-12-21T12:00:00Z', { n: 2 });
+        const rc = createRollupCheck(tracker(), { now: () => clock, log: quiet });
+        const [dry, fix] = await Promise.all([rc.check({ repair: false }), rc.check()]);
+        assert.notStrictEqual(dry, fix);
+        assert.deepStrictEqual(dry.rebuilt, []);
+        assert.strictEqual((await day('2026-12-21')).pageviews, 2, 'the repair asked for while a dry run ran did repair');
+        assert.strictEqual(fix.complete, true);
+    });
+
+    await check('a gap that appears during a repair is counted again, or reported, never "complete" untouched', async () => {
+        await reset();
+        clock = T('2026-12-23T10:00:00Z');
+        await save('2026-12-20T15:00:00Z', { n: 9 });
+        const t = tracker();
+        const own = t._aggregateDay.bind(t);
+        let late = 1;                                                    // one late request lands during the repair
+        t._aggregateDay = async (d) => { if (late-- > 0) await save('2026-12-19T09:00:00Z', { n: 2 }); return own(d); };
+        const once = await createRollupCheck(t, { now: () => clock, log: quiet }).check();
+        assert.strictEqual(once.complete, true);
+        assert.ok(once.rebuilt.some((g) => g.kind === 'day' && g.period === '2026-12-19'), JSON.stringify(once.rebuilt));
+        assert.strictEqual((await day('2026-12-19')).pageviews, 2);
+        assert.strictEqual((await hour('2026-12-19 09:00:00')).pageviews, 2);
+
+        late = Infinity;                                                 // late requests keep landing on 12-18
+        t._aggregateDay = async (d) => { await own(d); if (late-- > 0) await save('2026-12-18T09:00:00Z'); };
+        await save('2026-12-21T15:00:00Z', { n: 1 });
+        const lines = [];
+        const busy = await createRollupCheck(t, { now: () => clock, log: { log() {}, warn: (l) => lines.push(l) } }).check();
+        assert.strictEqual(busy.complete, false);
+        assert.ok(busy.incomplete.some((g) => g.kind === 'day' && g.period === '2026-12-18'), JSON.stringify(busy.incomplete));
+        assert.ok(lines.some((l) => /still incomplete: 2026-12-18/.test(l)), lines.join('\n'));
+    });
+
+    await check('a refused reload after a good one leaves no old "complete" above the error', async () => {
+        const p = panel();
+        const good = { checked_at: '2026-12-23T10:10:00.000Z', from: '2026-12-17', to: '2026-12-22', complete: true, rebuilt: [], incomplete: [], visitors_unknown: [] };
+        await p.load({ ok: true, overview: { totals: {}, services: [], dailyTrend: [], rollups: good, visitors_unknown: [] } });
+        assert.match(p.el('analytics-rollups').innerHTML, /every day is complete/);
+        await p.load(new Error('Admin access required'));
+        assert.match(p.el('analytics-stats').innerHTML, /Error: Admin access required/);
+        const line = p.el('analytics-rollups').innerHTML;
+        assert.doesNotMatch(line, /complete/);
+        assert.match(line, /not shown: the overview could not be loaded \(Admin access required\)/);
     });
 
     console.log(failures ? `\n${failures} failed` : '\nall passed');
