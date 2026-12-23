@@ -147,20 +147,28 @@ class EmailService {
     /**
      * The theme a person's mail is drawn in, read at send time: their own look for the notice's site, else their
      * account's look, as { mode, variables }. null (the default theme) for no person, an unknown theme or a failed read.
+     * As the sites paint it (/api/themes/me/active and the shared theme loader): the person's own colours lie over the
+     * theme they picked, and only a theme they may still load (approved and public, or their own; GET /api/themes/:id):
+     * one its author withdrew is not handed to anyone else.
      */
     async _themeOf(userId, service) {
         if (userId == null) return null;
         const row = async (sql, ...args) => { try { return await this.db.prepare(sql).get(...args); } catch { return null; } };
-        const pick = (r) => {
-            if (!r || !r.variables) return null;
-            let variables = r.variables;
-            if (typeof variables === 'string') { try { variables = JSON.parse(variables); } catch { return null; } }
-            return variables && typeof variables === 'object' ? { mode: r.mode === 'light' ? 'light' : 'dark', variables } : null;
+        const json = (v) => {
+            if (typeof v === 'string') { try { v = JSON.parse(v); } catch { return null; } }
+            return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
         };
-        const site = service ? pick(await row(`SELECT t.mode, t.variables FROM user_theme_site_overrides o
-            JOIN themes t ON t.id = o.theme_id OR t.slug = o.theme_id WHERE o.user_id = ? AND o.service = ?`, userId, service)) : null;
-        return site || pick(await row(`SELECT t.mode, t.variables FROM user_preferences p
-            JOIN themes t ON t.id = p.theme_id OR t.slug = p.theme_id WHERE p.user_id = ?`, userId));
+        const pick = (r) => {
+            const variables = r ? json(r.variables) : null;
+            if (!variables) return null;
+            const custom = json(r.custom);
+            return { mode: r.mode === 'light' ? 'light' : 'dark', variables: custom ? { ...variables, ...custom } : variables };
+        };
+        const seen = "((t.is_public = 1 AND t.review_status = 'approved') OR t.author_id = ?)";
+        const site = service ? pick(await row(`SELECT t.mode, t.variables, o.custom_variables AS custom FROM user_theme_site_overrides o
+            JOIN themes t ON (t.id = o.theme_id OR t.slug = o.theme_id) AND ${seen} WHERE o.user_id = ? AND o.service = ?`, userId, userId, service)) : null;
+        return site || pick(await row(`SELECT t.mode, t.variables, p.custom_theme_variables AS custom FROM user_preferences p
+            JOIN themes t ON (t.id = p.theme_id OR t.slug = p.theme_id) AND ${seen} WHERE p.user_id = ?`, userId, userId));
     }
 
     async _sendEmail({ to, subject, htmlBody, textBody, emailType = 'generic', userId = null, notificationId = null, metadata = null, fromEmail = null }) {

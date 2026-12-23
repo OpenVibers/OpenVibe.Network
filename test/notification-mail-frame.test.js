@@ -109,7 +109,7 @@ const scheme = (html) => (/<meta name="color-scheme" content="(\w+)">/.exec(html
     await email.sendDigestEmail({ to: 'a@example.test', userId: 3, period: 'daily', total: 3,
         items: [{ title: 'Ann followed you', service: 'live', url: 'https://openvibe.live/ann' }, { title: 'New reply', service: 'chat' }] });
     assert.strictEqual(scheme(sent[0].htmlBody), 'light', 'the account theme (daylight) for a digest');
-    assert.ok(sent[0].htmlBody.includes('Ann followed you') && sent[0].htmlBody.includes('and 1 more'));
+    assert.ok(sent[0].htmlBody.includes('Ann followed you') && sent[0].htmlBody.includes('and 1 newer'));
     assert.match(sent[0].textBody, /because you chose a digest/);
 
     // A failed theme read is the default theme, not a lost mail.
@@ -119,6 +119,44 @@ const scheme = (html) => (/<meta name="color-scheme" content="(\w+)">/.exec(html
     sent.length = 0;
     assert.strictEqual(await broken.sendNotificationEmail({ to: 'a@example.test', notification: { user_id: 1, title: 'T', priority: 'normal' } }), true);
     assert.strictEqual(scheme(sent[0].htmlBody), 'dark');
+
+    // ── The theme the sites paint, not only its name ─────────────────────────────────────────────
+    // The sites lay a person's own colours over the theme they picked (/api/themes/me/active custom_variables, the
+    // shared theme loader): the mail does too, for the account and for a site's override.
+    await db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (4, 'tinted', 'x', 'user'), (5, 'maker', 'x', 'user'), (6, 'picker', 'x', 'user'), (7, 'reader', 'x', 'user')").run();
+    await db.prepare(`INSERT INTO user_preferences (user_id, theme_id, custom_theme_variables) VALUES (4, 'daylight', '{"--bg-primary":"#123456"}')`).run();
+    await db.prepare(`INSERT INTO user_theme_site_overrides (user_id, service, theme_id, custom_variables) VALUES (4, 'games', 'daylight', '{"--bg-primary":"#654321"}'::jsonb)`).run();
+    m = await mailOf({ user_id: 4, priority: 'normal', service: 'live', title: 'T' });
+    assert.ok(m.htmlBody.includes('background:#123456'), 'the account\'s own colours over its theme');
+    assert.strictEqual(scheme(m.htmlBody), 'light');
+    m = await mailOf({ user_id: 4, priority: 'normal', service: 'games', title: 'T' });
+    assert.ok(m.htmlBody.includes('background:#654321'), 'the site override\'s own colours over its theme');
+
+    // A theme its author withdrew (private, or not approved) is not handed to anyone else: the sites' catalog answers
+    // 404 for it (GET /api/themes/:id), so the mail falls back to the default theme. Its author still sees it.
+    const ghost = { '--bg-primary': '#abcdef', '--text-primary': '#111111' };
+    await db.prepare("INSERT INTO themes (id, name, slug, author_id, mode, variables, is_public, review_status) VALUES ('ghost', 'Ghost', 'ghost', 5, 'light', ?, 0, 'pending')").run(JSON.stringify(ghost));
+    await db.prepare("INSERT INTO user_preferences (user_id, theme_id) VALUES (5, 'ghost'), (6, 'ghost')").run();
+    m = await mailOf({ user_id: 5, priority: 'normal', title: 'T' });
+    assert.ok(m.htmlBody.includes('background:#abcdef'), 'the author\'s own unpublished theme');
+    m = await mailOf({ user_id: 6, priority: 'normal', title: 'T' });
+    assert.ok(!m.htmlBody.includes('#abcdef') && m.htmlBody.includes(`background:${bg('vibe')}`), 'a withdrawn theme is not used for someone else');
+
+    // ── The digest says which notices it lists: the queue hands it the oldest first ────────────────
+    const { runDigests, LIST_LIMIT } = require('../server/notifications/digest');
+    await db.prepare("UPDATE users SET email = 'r@example.test', email_verified = 1 WHERE id = 7").run();
+    await db.prepare("INSERT INTO notification_preferences (user_id, category, enabled, email, digest) VALUES (7, 'social', 1, 1, 'hourly')").run();
+    for (let i = 0; i < LIST_LIMIT + 3; i += 1) {
+        await db.prepare("INSERT INTO notifications (id, user_id, type, category, priority, title, created_at) VALUES (?, 7, 'NEW_FOLLOWER', 'social', 'normal', ?, ?)")
+            .run(`d${i}`, `Notice ${String(i).padStart(2, '0')}`, `2026-11-10 09:${String(i).padStart(2, '0')}:00`);
+    }
+    sent.length = 0;
+    const out = await runDigests(Date.parse('2026-11-10T12:00:00Z'), { db, notificationService: {}, emailService: { ready: Promise.resolve(), isEnabled: true, sendDigestEmail: (o) => email.sendDigestEmail(o) } });
+    assert.strictEqual(out.sent, 1);
+    const digest = sent[0];
+    assert.ok(digest.textBody.includes('Notice 00') && !digest.textBody.includes(`Notice ${LIST_LIMIT}`), 'the oldest are listed');
+    assert.ok(!/newest/i.test(digest.htmlBody + digest.textBody), 'it does not call the oldest the newest');
+    assert.match(digest.textBody, new RegExp(`The oldest ${LIST_LIMIT} are here, and 3 newer`));
 
     assert.strictEqual(reached, 0, 'no mail reached the provider');
     console.log('notification mail frame: all checks passed');

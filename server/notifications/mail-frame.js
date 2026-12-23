@@ -90,7 +90,10 @@ function notificationMail({ notification, theme = null, why = null }) {
     });
 }
 
-/** One digest mail: { html, text }. Each item is a notification row (title, service, url). */
+/**
+ * One digest mail: { html, text }. Each item is a notification row (title, service, url), oldest first as the digest
+ * job hands them over (server/notifications/digest.js), so a cut list holds the oldest and the rest are newer.
+ */
 function digestMail({ items = [], total = items.length, theme = null }) {
     const count = Number(total) || 0;
     const more = Math.max(0, count - items.length);
@@ -98,7 +101,7 @@ function digestMail({ items = [], total = items.length, theme = null }) {
         theme,
         site: SITE,
         title: `Your OpenVibe digest: ${count} new`,
-        lead: more ? `The newest ${items.length} are here, and ${more} more wait in your notifications.` : null,
+        lead: more ? `The oldest ${items.length} are here, and ${more} newer wait in your notifications.` : null,
         facts: items.map((n) => ({ label: n.service ? String(n.service) : 'OpenVibe', value: String(n.title || 'Notification'), ...(href(n.url) ? { href: href(n.url) } : {}) })),
         actions: [{ label: 'Open your notifications', href: `${HOME}/notifications` }],
         why: 'You get this because you chose a digest for these notices.',
