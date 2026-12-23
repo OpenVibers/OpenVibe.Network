@@ -147,11 +147,7 @@ async function loadUser() {
             loadNotifPrefs(); loadQuietHours();
             loadLinked();
             loadSignInMethods();
-            loadSessions();
-            loadMfaSettings();
-            loadPasskeySettings();
-            loadApps();
-            loadBlocks();
+            loadSecurityCards();
             loadAnonInfo();
             loadEmailStatus();
             loadRecentTools();

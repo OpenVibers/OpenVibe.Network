@@ -492,6 +492,12 @@ async function removeHistoryItem(ev, id) {
     try { await apiFetch('/api/history/' + id, { method: 'DELETE' }); if (el) { el.style.transition = 'opacity .2s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 200); } } catch (e) { toast(e.message, 'error'); }
 }
 
+// The Security section's cards, in page order and two reads at a time (plan new 32). All five used to start at once
+// with the rest of the page, so a phone and a desktop on one address went over the request limit.
+function loadSecurityCards() {
+    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions, loadApps, loadBlocks], SECURITY_READS_AT_ONCE);
+}
+
 // Sessions
 async function loadSessions() {
     if (isAnonSession()) {
