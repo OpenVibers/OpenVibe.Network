@@ -4,7 +4,10 @@
 // photo, a default bio, a punctuation-free name where the form takes dots, or a page that cannot be read is never done.
 const assert = require('assert');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const { execFileSync, spawnSync } = require('child_process');
 const outside = require('../server/profile/brand-outside');
 
 const BIO = 'OpenVibe.Network: one account for every OpenVibe site, live streams, chat and tools.';
@@ -38,6 +41,19 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
         { service: 'github', id: 'OpenVibers', name: 'OpenVibe.Network' },
     ], 'known services only, valid ids, one each');
     assert.strictEqual(outside.parseList(Array.from({ length: 30 }, (_, i) => `github:a${i}=N`).join(',')).length, 20);
+
+    // Every entry that is not read is named, so a list is never called complete with one of its accounts dropped.
+    const parsed = outside.readList('github:OpenVibers=OpenVibe.Network, telegram:Open.Vibe=OpenVibe.Help, myspace:x=Y, nonsense,'
+        + ' github:openvibers=OpenVibe.Network, github:OPENVIBERS=Another, ,');
+    assert.deepStrictEqual(parsed.list, [{ service: 'github', id: 'OpenVibers', name: 'OpenVibe.Network' }]);
+    assert.deepStrictEqual(parsed.skipped.map((x) => x.entry), ['telegram:Open.Vibe=OpenVibe.Help', 'myspace:x=Y', 'nonsense', 'github:OPENVIBERS=Another'],
+        'a bad id, an unknown service, a malformed entry and a conflicting duplicate are each named; an identical duplicate and empty parts are not');
+    const many = outside.readList(Array.from({ length: 22 }, (_, i) => `github:a${i}=N`).join(','));
+    assert.deepStrictEqual(many.skipped.map((x) => x.entry), ['github:a20=N', 'github:a21=N'], 'entries over the limit are named, not dropped');
+    assert.match(many.skipped[0].why, /more than 20/);
+    // Discord invite codes are case-sensitive: two codes that differ only in capitals are two invites, both read.
+    assert.deepStrictEqual(outside.parseList('discord:AbCdEf=OpenVibe.Network,discord:abcdef=OpenVibe.Network').map((x) => x.id), ['AbCdEf', 'abcdef']);
+    assert.strictEqual(outside.parseList('telegram:OpenVibeBot=A,telegram:openvibebot=A').length, 1, 'Telegram usernames are not');
 
     // ── Every service records its picture slots and its name rule ──
     for (const [id, s] of Object.entries(outside.SERVICES)) {
@@ -73,7 +89,8 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
         [inv('temp')]: { expires_at: '2026-12-29T00:00:00+00:00', guild: { id: '43', name: 'OpenVibe Network', icon: null, banner: null, splash: null, description: null, features: ['BANNER'] } },
         'https://t.me/OpenVibeBot': tgPage({ title: 'OpenVibe.Network', description: BIO, image: 'https://cdn4.telesco.pe/file/brand.jpg' }),
         'https://t.me/OpenVibeHelpBot': tgPage({ title: 'OpenVibe.Help', description: 'You can contact @OpenVibeHelpBot right away.', image: 'https://telegram.org/img/t_logo.png' }),
-        'https://t.me/NobodyHere': '<html><head><meta property="og:title" content="Telegram: Contact @NobodyHere"></head></html>',
+        'https://t.me/NobodyHere': '<html><head><meta property="og:title" content="Telegram: Contact @NobodyHere">'
+            + '<meta property="og:image" content="https://telegram.org/img/t_logo_2x.png"><meta property="og:description" content=""></head></html>',
         'https://api.github.com/users/OpenVibers': { login: 'OpenVibers', type: 'Organization' },
         'https://api.github.com/orgs/OpenVibers': { login: 'OpenVibers', name: 'OpenVibe Network', avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4', description: BIO, blog: 'https://openvibe.network', is_verified: false },
         'https://api.github.com/users/someone': { login: 'someone', type: 'User', name: 'OpenVibe', avatar_url: 'https://avatars.githubusercontent.com/u/2?v=4', bio: 'todo', blog: 'openvibe.network' },
@@ -120,6 +137,16 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
     assert.strictEqual(ghBroken.state, 'unread', 'a page that cannot be read is never done');
     assert.match(ghBroken.say, /403/);
 
+    // A 200 that is not a Telegram profile page (a check page, an error page, an answer cut off) is not read, and never
+    // "no such account": only Telegram's own "Contact @name" page for that name says the account is not there.
+    const tgOdd = web({
+        'https://t.me/OpenVibeBot': '<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>',
+        'https://t.me/OpenVibeHelpBot': '<html><head><meta property="og:title" content="OpenVibe.Help">',
+        'https://t.me/OtherName': '<html><head><meta property="og:title" content="Telegram: Contact @SomeoneElse"></head></html>',
+    });
+    const odd = await outside.readBack(outside.parseList('telegram:OpenVibeBot=OpenVibe.Network,telegram:OpenVibeHelpBot=OpenVibe.Help,telegram:OtherName=X'), { get: tgOdd.get });
+    assert.deepStrictEqual(odd.map((a) => a.state), ['unread', 'unread', 'unread'], JSON.stringify(odd.map((a) => a.say)));
+
     // Only signed-out reads of public addresses on the three services.
     const hosts = new Set(calls.map((c) => new URL(c.url).host));
     assert.deepStrictEqual([...hosts].sort(), ['api.github.com', 'discord.com', 't.me']);
@@ -131,6 +158,37 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
     assert.strictEqual(seen[0].method, 'GET');
     assert.ok(!('credentials' in seen[0]) && !('body' in seen[0]) && !seen[0].headers.Authorization && !seen[0].headers.Cookie);
 
+    // fetchGet asks only the three https hosts, follows a redirect by hand only on the same host, and caps the body.
+    const hops = [];
+    const answers = {
+        'https://api.github.com/users/Renamed': () => new Response(null, { status: 301, headers: { location: '/user/7' } }),
+        'https://api.github.com/user/7': () => new Response('{"login":"NewName"}', { status: 200 }),
+        'https://t.me/Moved': () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/page' } }),
+        'https://t.me/Plain': () => new Response(null, { status: 302, headers: { location: 'http://t.me/Plain' } }),
+        'https://t.me/Huge': () => new Response('x'.repeat(2 * 1024 * 1024), { status: 200 }),
+    };
+    const hopGet = outside.fetchGet(async (url, opts) => { hops.push({ url, redirect: opts.redirect }); return answers[url](); });
+    assert.deepStrictEqual((await hopGet('https://api.github.com/users/Renamed', 'json')).body, { login: 'NewName' }, 'a same-host move is followed');
+    const moved = await hopGet('https://t.me/Moved', 'text');
+    assert.deepStrictEqual([moved.status, moved.body], [302, null], 'a redirect off the host is not followed');
+    assert.strictEqual((await hopGet('https://t.me/Plain', 'text')).status, 302, 'nor one down to plain http');
+    assert.ok(!hops.some((h) => !h.url.startsWith('https://api.github.com/') && !h.url.startsWith('https://t.me/')), JSON.stringify(hops));
+    assert.ok(hops.every((h) => h.redirect === 'manual'), 'fetch itself never follows a redirect');
+    await assert.rejects(hopGet('https://t.me/Huge', 'text'), /more than 1048576 bytes/);
+    await assert.rejects(hopGet('https://example.com/x', 'text'), /refused to read example\.com/);
+    await assert.rejects(hopGet('http://t.me/x', 'text'), /refused/);
+    const hopsBefore = hops.length;
+    await assert.rejects(hopGet('https://api.github.com.evil.example/users/x', 'json'), /refused/);
+    assert.strictEqual(hops.length, hopsBefore, 'a refused host is never asked');
+
+    // A slow upstream: one timeout covers the body too (a local server that sends the head and then stops).
+    const stall = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.write('<html>'); });
+    await new Promise((r) => stall.listen(0, '127.0.0.1', r));
+    const slowGet = outside.fetchGet((url, opts) => fetch(`http://127.0.0.1:${stall.address().port}/`, opts), { timeoutMs: 150 });
+    await assert.rejects(slowGet('https://t.me/Slow', 'text'), (e) => e.name === 'TimeoutError' || e.name === 'AbortError');
+    stall.closeAllConnections();
+    await new Promise((r) => stall.close(r));
+
     // ── The script: nothing listed reads nothing ──
     const script = path.join(__dirname, '..', 'scripts', 'brand-outside-check.js');
     const env = { ...process.env, NETWORK_BRAND_OUTSIDE: '' };
@@ -138,6 +196,23 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
     let bad;
     try { execFileSync(process.execPath, [script, 'myspace:x=Y'], { env, encoding: 'utf8' }); } catch (e) { bad = e; }
     assert.strictEqual(bad && bad.status, 2, 'a list with nothing usable');
+
+    // A list with one unusable entry: the rest are read, the entry is named, and the exit is never 0 (complete).
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brand-outside-'));
+    const stub = path.join(dir, 'fetch-stub.js');
+    fs.writeFileSync(stub, `globalThis.fetch = async (url) => {
+        if (url === 'https://api.github.com/users/OpenVibers') return new Response(JSON.stringify({ login: 'OpenVibers', type: 'User',
+            name: 'OpenVibe.Network', avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4', bio: ${JSON.stringify(BIO)}, blog: 'https://openvibe.network' }));
+        throw new Error('unexpected ' + url);
+    };\n`);
+    const ran = (list) => spawnSync(process.execPath, ['-r', stub, script, list], { env, encoding: 'utf8' });
+    const fine = ran('github:OpenVibers=OpenVibe.Network');
+    assert.strictEqual(fine.status, 0, fine.stdout + fine.stderr);
+    const dropped = ran('github:OpenVibers=OpenVibe.Network,telegram:Open.Vibe=OpenVibe.Help');
+    assert.strictEqual(dropped.status, 2, `an account dropped unread is not a complete list: ${dropped.stdout}${dropped.stderr}`);
+    assert.match(dropped.stdout, /Not read: telegram:Open\.Vibe=OpenVibe\.Help \(not a valid telegram id\)/);
+    assert.match(dropped.stdout, /GitHub account OpenVibers: COMPLETE/, 'the usable entries are still read');
+    fs.rmSync(dir, { recursive: true, force: true });
 
     console.log('brand-outside: Discord, Telegram and GitHub brand accounts are read back field by field, with each service\'s slots and name rule');
 })().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });

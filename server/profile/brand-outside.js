@@ -18,6 +18,7 @@ const SERVICES = {
     discord: {
         label: 'Discord server',
         id_re: /^[A-Za-z0-9-]{2,32}$/,
+        same_id: (id) => id, // invite codes are case-sensitive: AbCd and abcd are two invites
         page: (id) => `https://discord.com/invite/${id}`,
         name_rule: { punctuation: true, say: 'A server name may hold dots, so only the exact name is done.' },
         slots: {
@@ -29,6 +30,7 @@ const SERVICES = {
     telegram: {
         label: 'Telegram account',
         id_re: /^[A-Za-z][A-Za-z0-9_]{3,31}$/,
+        same_id: (id) => id.toLowerCase(),
         page: (id) => `https://t.me/${id}`,
         name_rule: { punctuation: true, say: 'A Telegram name may hold dots (the @username may not), so only the exact name is done.' },
         slots: { photo: { seen: 'the t.me page at 122 px and chat lists at about 50 px, round', upload: 'at least 512 x 512' } },
@@ -36,28 +38,45 @@ const SERVICES = {
     github: {
         label: 'GitHub account',
         id_re: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/,
+        same_id: (id) => id.toLowerCase(),
         page: (id) => `https://github.com/${id}`,
         name_rule: { punctuation: true, say: 'A GitHub name may hold dots (the login may not), so only the exact name is done.' },
         slots: { avatar: { seen: 'the profile page at about 100 to 260 px and beside names at 20 px, rounded', upload: 'at least 500 x 500' } },
     },
 };
 
-/** 'discord:abc=Name, github:x=Name' → [{ service, id, name }]: known services, one each, at most 20. */
-function parseList(raw) {
-    const out = [];
-    const seen = new Set();
+/**
+ * 'discord:abc=Name, github:x=Name' → { list: [{ service, id, name }], skipped: [{ entry, why }] }: known services, one
+ * each, at most 20. Every entry that is not read is named in skipped, so a list is never reported complete while one of
+ * its accounts was dropped unread.
+ */
+function readList(raw) {
+    const list = [];
+    const skipped = [];
+    const seen = new Map();
     for (const part of String(raw || '').split(',')) {
-        const m = /^\s*([a-z]+):([^=\s]+)\s*=\s*(\S(?:.*\S)?)\s*$/.exec(part);
+        const entry = part.trim();
+        if (!entry) continue;
+        const m = /^([a-z]+):([^=\s]+)\s*=\s*(\S(?:.*\S)?)$/.exec(entry);
         const svc = m && SERVICES[m[1]];
-        if (!svc || !svc.id_re.test(m[2]) || m[3].length > 64) continue;
-        const key = `${m[1]}:${m[2].toLowerCase()}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({ service: m[1], id: m[2], name: m[3] });
-        if (out.length >= MAX) break;
+        let why = '';
+        if (!m) why = 'not service:id=Name';
+        else if (!svc) why = `unknown service ${m[1]} (discord, telegram or github)`;
+        else if (!svc.id_re.test(m[2])) why = `not a valid ${m[1]} id`;
+        else if (m[3].length > 64) why = 'the name is longer than 64 characters';
+        if (why) { skipped.push({ entry, why }); continue; }
+        const key = `${m[1]}:${svc.same_id(m[2])}`;
+        if (seen.has(key)) {
+            if (seen.get(key) !== m[3]) skipped.push({ entry, why: `listed again with another name (${seen.get(key)})` });
+            continue;
+        }
+        if (list.length >= MAX) { skipped.push({ entry, why: `more than ${MAX} accounts are listed` }); continue; }
+        seen.set(key, m[3]);
+        list.push({ service: m[1], id: m[2], name: m[3] });
     }
-    return out;
+    return { list, skipped };
 }
+const parseList = (raw) => readList(raw).list;
 
 const field = (name, state, shown, say) => ({ field: name, state, shown, say });
 const fallbackName = (name) => name.replace(/[^A-Za-z0-9]+/g, ' ').trim();
@@ -156,8 +175,10 @@ const READERS = {
         const r = await get(`https://t.me/${encodeURIComponent(id)}`, 'text');
         if (r.status !== 200) throw new Error(`Telegram answered ${r.status}`);
         const title = meta(r.body, 'og:title');
-        // A username nobody holds still answers 200, titled "Telegram: Contact @name" and with no page title block.
-        if (!title || /^Telegram: Contact @/.test(title) || !/tgme_page_title/.test(r.body)) return null;
+        // A username nobody holds still answers 200, titled "Telegram: Contact @name" and with no page title block. Only
+        // that page says the account is not there; any other page (a check, an error, a cut-off answer) is not read.
+        if (title.toLowerCase() === `telegram: contact @${id.toLowerCase()}` && !/tgme_page_title/.test(r.body)) return null;
+        if (!title || !/tgme_page_title/.test(r.body)) throw new Error('Telegram answered a page that is not a profile');
         return { title, description: meta(r.body, 'og:description'), image: meta(r.body, 'og:image') };
     },
     async github(get, id) {
@@ -182,17 +203,61 @@ function verdict(want, facts) {
     return { ...base, state: counted.every((f) => f.state === 'ok') ? 'complete' : 'partial', fields };
 }
 
-/** A GET helper over fetch: no cookies, no sign-in, 10 seconds at most. */
-function fetchGet(fetchImpl = fetch) {
-    return async (url, kind) => {
-        const res = await fetchImpl(url, {
-            method: 'GET', redirect: 'follow', signal: AbortSignal.timeout(10000),
-            headers: { 'User-Agent': 'OpenVibe.Network brand readback', Accept: kind === 'json' ? 'application/json' : 'text/html' },
-        });
+const HOSTS = new Set(['discord.com', 't.me', 'api.github.com']);
+const MAX_HOPS = 3;
+const MAX_BYTES = 1024 * 1024;
+
+/** The body as text, at most maxBytes: a longer answer is refused, not read to the end. */
+async function cappedText(res, maxBytes) {
+    if (!res.body || typeof res.body.getReader !== 'function') {
         const text = await res.text();
-        let body = text;
-        if (kind === 'json') { try { body = JSON.parse(text); } catch { body = null; } }
-        return { status: res.status, body };
+        if (Buffer.byteLength(text) > maxBytes) throw new Error(`answered more than ${maxBytes} bytes`);
+        return text;
+    }
+    const reader = res.body.getReader();
+    const parts = [];
+    let size = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) { reader.cancel().catch(() => {}); throw new Error(`answered more than ${maxBytes} bytes`); }
+        parts.push(Buffer.from(value));
+    }
+    return Buffer.concat(parts).toString('utf8');
+}
+
+/**
+ * A GET helper over fetch: no cookies, no sign-in. Only the three services' fixed https hosts are asked; a redirect is
+ * followed by hand only to the same host (GitHub moves a renamed login, at most three hops), never off it. One timeout
+ * covers every hop and the body, and a body over 1 MB is refused.
+ */
+function fetchGet(fetchImpl = fetch, { timeoutMs = 10000, maxBytes = MAX_BYTES } = {}) {
+    return async (url, kind) => {
+        const signal = AbortSignal.timeout(timeoutMs);
+        let at = new URL(url);
+        for (let hop = 0; ; hop++) {
+            if (at.protocol !== 'https:' || !HOSTS.has(at.host)) throw new Error(`refused to read ${at.host}`);
+            const res = await fetchImpl(at.href, {
+                method: 'GET', redirect: 'manual', signal,
+                headers: { 'User-Agent': 'OpenVibe.Network brand readback', Accept: kind === 'json' ? 'application/json' : 'text/html' },
+            });
+            const to = res.status >= 300 && res.status < 400 && res.headers && res.headers.get('location');
+            if (to) {
+                const next = new URL(to, at);
+                if (hop >= MAX_HOPS || next.protocol !== 'https:' || next.host !== at.host) {
+                    if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(() => {});
+                    return { status: res.status, body: null };
+                }
+                if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(() => {});
+                at = next;
+                continue;
+            }
+            const text = await cappedText(res, maxBytes);
+            let body = text;
+            if (kind === 'json') { try { body = JSON.parse(text); } catch { body = null; } }
+            return { status: res.status, body };
+        }
     };
 }
 
@@ -208,4 +273,4 @@ async function readBack(list, { get = fetchGet() } = {}) {
     return out;
 }
 
-module.exports = { SERVICES, parseList, judgeName, verdict, readBack, fetchGet };
+module.exports = { SERVICES, readList, parseList, judgeName, verdict, readBack, fetchGet };

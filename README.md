@@ -785,7 +785,8 @@ Google-style account management supporting up to 5 accounts:
   github:<login>=OpenVibe.Network` (or the same list, comma-separated, in `NETWORK_BRAND_OUTSIDE`) reads each brand
   account's public page signed out and judges it field by field (`server/profile/brand-outside.js`): name by the
   service's own punctuation rule, each picture slot with where it is seen, description, invite or link, verified
-  badge. Read only; nothing listed reads nothing. Exit 0 when every account is complete, 1 when one is not.
+  badge. Read only; nothing listed reads nothing. Exit 0 when every account is complete, 1 when one is not, 2 when
+  an entry of the list cannot be used (each is named; the rest are still read).
 - `GET /api/v1/status/slo` returns the proposed SLO categories, as does
   [docs/slo.md](docs/slo.md) / [docs/slo.json](docs/slo.json).
 
