@@ -142,6 +142,7 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 /* .form-field label (uppercase field names) must not restyle a checkbox's sentence, nor stretch its box full width */
 .data-check,.form-field label.data-check{display:flex;gap:8px;align-items:flex-start;font-size:13px;font-weight:400;color:var(--text-secondary);line-height:1.5;text-transform:none;letter-spacing:normal;margin-bottom:0}
 .data-check input,.form-field .data-check input{flex:none;width:auto;min-height:0;margin-top:3px;accent-color:var(--accent)}
+@media (pointer:coarse){#ai-activity-card .data-check{min-height:44px;padding:6px 0}}
 .data-status{align-self:center;font-size:12px;color:var(--text-secondary)}
 .module-row{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--border)}
 .module-row:first-child{border-top:0}
@@ -1002,3 +1003,6 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
    wraps. Theme tokens only; a 44 px target everywhere, since the Security section is mostly opened on phones. */
 .load-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .load-failed .load-again { min-height: 44px; }
+
+/* An Active Sessions row (my/security.js loadSessions): a long device name wraps instead of pushing Revoke off a phone. */
+.session-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
