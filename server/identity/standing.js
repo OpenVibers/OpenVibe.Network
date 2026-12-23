@@ -39,8 +39,8 @@
  * stands for a week, else it is unknown. A confirmed zero of one source lowers the level even while the other cannot be
  * read; a source that cannot be read keeps its own last value, not the whole last level. Only when a source has no
  * reading at all (a restart forgets them) may the level the person's verified session carries stand in for it, as far
- * as that source could explain it, for a week from when it was last read (`stn_at`), and never against a definite
- * demotion (a ban, a sanction, an unverified email, a changed role).
+ * as that source could explain it, for a week from when it was last read (`stn_at`), only when that was before this
+ * process began, and never against a definite demotion (a ban, a sanction, an unverified email, a changed role).
  *
  * The hard limits stay outside it: a site's disk guard, concurrency, and every limit on people who are not signed in.
  */
@@ -201,6 +201,9 @@ async function readVibes(subject, authorization, { fetchImpl = fetch, billingUrl
 function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 30 * 60 * 1000, log = console } = {}) {
     const cache = new Map();   // subject → { level, why, reasons, at, holdings?, confirmed: { level, why, at } | null }
     const pending = new Set();
+    // When this process began: what was read before it is what a restart forgot (the Vibes readings, the looks). A
+    // level read since is in this process's own memory, so a source with no reading here did not give it.
+    const startedAt = now();
     // What the person holds: OpenCoins from Network's ledger, Vibes from their last own-token reading. Each is a number
     // only when it is known: null when it could not be read (a ledger error, no reading of their Vibes this week), so
     // an unknown is never counted as none (review of #1591). vibesUnit: their wallet's rate and scale, for the guidance.
@@ -328,7 +331,8 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
      * A fresh look, kept for the token. Each source of what is held keeps its own last reading (compute). A source with
      * no reading at all is never counted as none: the level the person's verified session carried (prior), or one kept
      * from it before, stands as far as that source could raise it (Vibes to Trusted, OpenCoins to Regular), for a week
-     * from when it was read. A definite demotion (compute returning before what is held) is never masked.
+     * from when it was read, and only when it was read before this process began (what a restart forgot). A definite
+     * demotion (compute returning before what is held) is never masked.
      */
     async function refresh(user, { prior = null } = {}) {
         const key = user && user.subject_id;
@@ -342,7 +346,11 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
             const t = now();
             const before = prev && prev.kept && prev.kept.role === String(user.role) ? prev.kept : null;
             for (const k of [before, priorOf(prior, user)]) {
-                if (!k || k.at > t + 60000 || t - k.at >= WEEK) continue;
+                // Only evidence a restart forgot (read a whole second before this process began: stn_at is in seconds).
+                // A level this process read and signed is no stand-in for a source never read here (independent
+                // enforcement check of #1591: OpenCoins spent to a confirmed zero, a passkey removed or go-lives
+                // withdrawn kept the session's higher level for a week while the Vibes were simply never read).
+                if (!k || k.at > startedAt - 1000 || t - k.at >= WEEK) continue;
                 const l = Math.min(k.level, cap);
                 if (l > level || (kept && l === kept.level && k.at > kept.at)) { kept = { level: l, at: k.at, role: String(user.role) }; level = l; }
             }

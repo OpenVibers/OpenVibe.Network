@@ -194,6 +194,67 @@ const { createStanding, LEVELS } = require('../server/identity/standing');
     assert.strictEqual(await readVibes('usr_01KKT9AC60KM7CRTB3WN1Z8Q0F', 'Bearer t', { billingUrl: 'http://b.test', fetchImpl: async () => ({ ok: true, json: async () => ({ credit: null }) }) }), false);
     assert.strictEqual(await readVibes('usr_01KKT9AC60KM7CRTB3WN1Z8Q0F', 'Bearer t', { billingUrl: 'http://b.test', fetchImpl: async () => ({ ok: true, json: async () => ({ credit: 0 }) }) }), true);
 
+    // (Independent enforcement check of #1591) The session's own stn stands in only for evidence a restart forgot. A
+    // level this process read and signed itself is no stand-in for Vibes that were simply never read (most people's
+    // case): a confirmed zero of OpenCoins, a passkey removed or go-lives withdrawn lowers the renewed token at once.
+    {
+        const routes = require('../server/auth/routes');
+        const jwt = require('jsonwebtoken');
+        const cfg = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
+        const { setShared } = require('../server/identity/standing');
+        let pk = 0;
+        let lives = 0;
+        let h = null;
+        const fake = { prepare: (sql) => ({ get: async () => (/moderation_audit/.test(sql) ? { n: 0 } : /feed_items/.test(sql) ? { rec: lives, st: lives }
+            : /user_passkeys/.test(sql) ? { n: pk } : {}) }) };
+        const warm = createStanding({ db: fake, now: () => now, holdings: async () => h, log: null });
+        setShared(warm);
+        // What a renewal does (server/auth/session.js): a fresh look with the verified claims, then the token signed.
+        const renew = async (u, claims) => {
+            await require('../server/identity/standing').readyForToken(u, claims);
+            return jwt.decode(routes.signToken(u, 'standing-test-key', cfg, { renew: claims }));
+        };
+        const acct = (k) => ({ ...user({ subject_id: `usr_01KKT9AC60KM7CRTB3WN1Z8T0${k}`, created_at: ago(10) }), username: `standing${k}` });
+        // OpenCoins: Regular by 1,500 held, Vibes never read; then spent to a confirmed zero.
+        let ua = acct(1);
+        h = { opencoins: 1500, vibesValue: null };
+        let claims = await renew(ua, { sub: 1, id: 1, role: 'user', stn: 2, iat: Math.floor(now / 1000) - 60 });
+        assert.strictEqual(claims.stn, 3, 'Regular by OpenCoins');
+        h = { opencoins: 0, vibesValue: null };
+        claims = await renew(ua, claims);
+        assert.strictEqual(claims.stn, 2, 'OpenCoins confirmed zero: the session this process signed is no stand-in for Vibes never read');
+        v = await warm.view(ua, { prior: claims });
+        assert.ok(!v.why.some((w) => w.code === 'kept'), JSON.stringify(v.why));
+        // A passkey removed.
+        ua = acct(2);
+        h = { opencoins: 0, vibesValue: null };
+        pk = 1;
+        claims = await renew(ua, { sub: 1, id: 1, role: 'user', stn: 2, iat: Math.floor(now / 1000) - 60 });
+        assert.strictEqual(claims.stn, 3, 'Regular by a passkey');
+        pk = 0;
+        claims = await renew(ua, claims);
+        assert.strictEqual(claims.stn, 2, 'a passkey removed lowers it');
+        // Twenty go-lives withdrawn.
+        ua = acct(3);
+        lives = 20;
+        claims = await renew(ua, { sub: 1, id: 1, role: 'user', stn: 2, iat: Math.floor(now / 1000) - 60 });
+        assert.strictEqual(claims.stn, 4, 'Trusted by go-lives');
+        lives = 0;
+        claims = await renew(ua, claims);
+        assert.strictEqual(claims.stn, 2, 'go-lives withdrawn lower it');
+        assert.strictEqual(warm.levelFor(ua), 2);
+        // What a restart forgot still stands: a level read before this process began, for a week from then.
+        ua = acct(4);
+        h = { opencoins: 0, vibesValue: null };
+        const before = Math.floor((now - 2 * day) / 1000);
+        claims = await renew(ua, { sub: 1, id: 1, role: 'user', stn: 4, stn_at: before, iat: Math.floor(now / 1000) - 60 });
+        assert.deepStrictEqual([claims.stn, claims.stn_at], [4, before], 'a level read before the restart stands for the Vibes it forgot');
+        // ...and keeps standing on the next renewal in the same process, from the same reading.
+        claims = await renew(ua, claims);
+        assert.deepStrictEqual([claims.stn, claims.stn_at], [4, before]);
+        setShared(null);
+    }
+
     // Every session token carries it.
     const routes = require('../server/auth/routes');
     assert.ok(/stn: require\('\.\.\/identity\/standing'\)\.levelForToken\(user\)/.test(require('fs').readFileSync(require.resolve('../server/auth/routes'), 'utf8')));
