@@ -68,8 +68,13 @@ const PROBLEMS = Object.freeze({
 const PROBLEM_STALE_DAYS = 30;
 const PROBLEMS_READ = 500;
 const ROW_ID_RE = /^[a-z][a-z0-9-]{0,40}\/[a-z][a-z0-9._-]{0,100}\/[A-Za-z0-9._-]{1,100}$/;
-// No account identifiers in a note (cleanup-review: surface the step without keeping the owner's account ids).
-const IDENTIFIER_RE = /[^\s@]+@[^\s@]+\.[^\s@]+|\d(?: ?\d){6,}/;
+// No account identifiers in a note (cleanup-review: surface the step without keeping the owner's account ids): an email,
+// or 7 or more digits, also written in groups ("1234-5678-9012", how AWS shows an account; "123.456.789"). A date is
+// not an identifier ("Asked on 2026-12-08", "12/08/2026"), so dates are taken out before the digits are counted.
+const IDENTIFIER_RE = /[^\s@]+@[^\s@]+\.[^\s@]+|\d(?:[ ._/-]?\d){6,}/;
+const DATE_RE = /\b(?:\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|[12]\d|3[01])[./-](?:\d{4}|\d{2}))\b/g;
+const hasIdentifier = (note) => IDENTIFIER_RE.test(String(note).replace(DATE_RE, ' '));
+const isProblem = (kind) => typeof kind === 'string' && Object.hasOwn(PROBLEMS, kind);
 
 const DONE = Object.freeze({
     type: ['object', 'null'],
@@ -176,7 +181,7 @@ async function latestProblems(db) {
         try { d = JSON.parse(r.details); } catch { continue; }
         if (!d || typeof d.id !== 'string' || seen.has(d.id)) continue;
         seen.add(d.id);
-        if (PROBLEMS[d.kind] && day(d.noted_at)) out.set(d.id, { kind: d.kind, note: text(d.note, 160) || null, noted_at: d.noted_at });
+        if (isProblem(d.kind) && day(d.noted_at)) out.set(d.id, { kind: d.kind, note: text(d.note, 160) || null, noted_at: d.noted_at });
     }
     return out;
 }
@@ -184,14 +189,17 @@ async function latestProblems(db) {
 /**
  * Put each noted provider problem on its row. Only a Needed or Not working row takes one: a connected row works and an
  * optional one asks nothing. A note newer than PROBLEM_STALE_DAYS makes the row Provider; an older one stays on the row
- * (stale) and the row is what it was, so the owner looks again instead of trusting old evidence.
+ * (stale) and the row is what it was, so the owner looks again instead of trusting old evidence. A test newer than the
+ * note is newer evidence too: the key was saved or tried again since, so its failure is said, not hidden under the note.
  */
 function applyProblems(rows, problems, nowMs = Date.now()) {
     for (const r of rows) {
         const p = problems.get(r.id);
         if (!p || (r.state !== 'needed' && r.state !== 'not_working')) continue;
-        const days = Math.max(0, Math.floor((nowMs - Date.parse(p.noted_at)) / 86400000));
-        const stale = days >= PROBLEM_STALE_DAYS;
+        const notedMs = Date.parse(p.noted_at);
+        const days = Math.max(0, Math.floor((nowMs - notedMs) / 86400000));
+        const testedMs = r.last_test ? Date.parse(r.last_test.at || '') : NaN;
+        const stale = days >= PROBLEM_STALE_DAYS || (Number.isFinite(testedMs) && testedMs > notedMs);
         r.problem = { kind: p.kind, label: PROBLEMS[p.kind], note: p.note, since: day(p.noted_at), days, stale };
         if (!stale) r.state = 'provider';
     }
@@ -470,9 +478,9 @@ function createSetupRoutes(opts = {}) {
             const kind = body.kind === null ? null : String(body.kind || '');
             const note = text(body.note, 200);
             if (!ROW_ID_RE.test(id)) return send(res, 400, { ok: false, error: 'Say which Setup row', code: 'setup.bad_request' });
-            if (kind !== null && !PROBLEMS[kind]) return send(res, 400, { ok: false, error: `Say what the problem is: ${Object.keys(PROBLEMS).join(', ')}`, code: 'setup.bad_request' });
+            if (kind !== null && !isProblem(kind)) return send(res, 400, { ok: false, error: `Say what the problem is: ${Object.keys(PROBLEMS).join(', ')}`, code: 'setup.bad_request' });
             if (note.length > 160) return send(res, 400, { ok: false, error: 'Keep the note under 160 letters', code: 'setup.bad_request' });
-            if (IDENTIFIER_RE.test(note)) return send(res, 400, { ok: false, error: 'Leave account numbers and email addresses out of the note', code: 'setup.identifier_in_note' });
+            if (hasIdentifier(note)) return send(res, 400, { ok: false, error: 'Leave account numbers and email addresses out of the note', code: 'setup.identifier_in_note' });
             const at = new Date(now()).toISOString();
             const details = kind === null ? { id, cleared: true, at } : { id, kind, note: note || null, noted_at: at };
             await dbOf(req).prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'setup_problem', JSON.stringify(details));

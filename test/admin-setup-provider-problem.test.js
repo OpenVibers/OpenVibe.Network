@@ -59,6 +59,17 @@ const old = build({ 'domains/domains.registrars2/cloud.key': { kind: 'waiting_bi
 assert.strictEqual(by(old, 'Cloud API key').state, 'needed');
 assert.strictEqual(by(old, 'Cloud API key').problem.stale, true);
 assert.strictEqual(checklist(old).counts.actions, before.counts.actions);
+// a key saved or tried again after the note is newer evidence: its failed test is said, not hidden under the note
+const { triedDigest } = require('../server/admin/ai-config-proxy');
+const tried = { title: 'Tried key', type: 'string', 'x-required-for': 'Renting servers', 'x-owner-input': { group: 'domains', test: true } };
+const triedNs = { namespace: 'domains.tried', values: { k: 'v1' } };
+const failed = (when) => new Map([['domains|domains.tried|k', { passed: false, message: 'The key was refused', at: when, tried: triedDigest('domains', 'domains.tried', 'k', 'v1', null) }]]);
+const noted = new Map([['domains/domains.tried/k', { kind: 'waiting_billing', note: null, noted_at: at(7) }]]);
+const later = applyProblems([keyRow('domains', triedNs, 'k', tried, failed(at(1)))], noted, NOW)[0];
+assert.strictEqual(later.state, 'not_working', 'a test after the note decides the row');
+assert.strictEqual(later.problem.stale, true, 'the older note asks to be looked at again');
+const earlier = applyProblems([keyRow('domains', triedNs, 'k', tried, failed(at(8)))], noted, NOW)[0];
+assert.strictEqual(earlier.state, 'provider', 'a note after the failed test still holds');
 // a connected or optional row takes no note: it asks nothing
 const done = applyProblems([taskRow('dmca_agent', TASKS_SCHEMA.properties.dmca_agent, { done_at: at(1), done_by: 'owner' })],
     new Map([['network/network.setup/dmca_agent', { kind: 'captcha_broken', note: null, noted_at: at(1) }]]), NOW);
@@ -87,6 +98,7 @@ const G = require('../public/js/admin/guide-rules.js');
 const legal = G.build({ setup: list, ai: null, machines: null, access: {}, progress: {} }).steps.find((s) => s.id === 'keys-legal');
 assert.strictEqual(legal.count, list.groups.find((g) => g.id === 'legal').counts.actions, 'the guide counts the same');
 assert.ok(/1 waits on the provider/.test(legal.plain), legal.plain);
+assert.ok(S.setupStateLine(later).includes('test failed') && S.setupStateLine(later).includes('The key was refused') && S.setupStateLine(later).includes('Look whether it still holds'), S.setupStateLine(later));
 assert.ok(legal.rows.includes(ncmec), 'the guide still shows the row');
 
 // ── The route: owner only, no identifiers, a clear puts the row back ──
@@ -105,11 +117,13 @@ assert.ok(legal.rows.includes(ncmec), 'the guide still shows the row');
 
         let r = await w.call('staff', 'POST', '/api/admin/setup/problems', { id: ncmec, kind: 'captcha_broken' });
         assert.strictEqual(r.status, 403, 'a plain admin cannot note one');
-        r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind: 'try_again' });
-        assert.strictEqual(r.status, 400);
+        for (const kind of ['try_again', 'toString', '__proto__', 'constructor', 'hasOwnProperty']) {
+            r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind });
+            assert.strictEqual(r.status, 400, kind);
+        }
         r = await call('POST', '/api/admin/setup/problems', { id: '../x', kind: 'captcha_broken' });
         assert.strictEqual(r.status, 400);
-        for (const note of ['Their reply went to owner@example.com', 'Account 1234 5678 9012 is on hold']) {
+        for (const note of ['Their reply went to owner@example.com', 'Account 1234 5678 9012 is on hold', 'IAM for 1234-5678-9012 is pending', 'Case 123.456.789 opened', 'Ref 1234567']) {
             r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind: 'waiting_identity', note });
             assert.strictEqual(r.status, 400, note);
             assert.strictEqual(r.body.code, 'setup.identifier_in_note');
@@ -119,6 +133,8 @@ assert.ok(legal.rows.includes(ncmec), 'the guide still shows the row');
         const asked = r.body.counts.actions;
         assert.strictEqual(rowOf(r.body, ncmec).state, 'needed', 'a refused note changed nothing');
 
+        r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind: 'waiting_identity', note: 'Asked on 12/08/2026' });
+        assert.strictEqual(r.status, 200, 'a date is not an account number');
         r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind: 'waiting_identity', note: 'Asked on 2026-12-08' });
         assert.strictEqual(r.status, 200);
         r = await call('GET', '/api/admin/setup');
@@ -135,7 +151,7 @@ assert.ok(legal.rows.includes(ncmec), 'the guide still shows the row');
         assert.strictEqual(rowOf(r.body, ncmec).problem, undefined);
         assert.strictEqual(r.body.counts.actions, asked);
         const kept = await w.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'setup_problem'").get();
-        assert.strictEqual(Number(kept.n), 2, 'each note and each clear is one audit row; a refused one is none');
+        assert.strictEqual(Number(kept.n), 3, 'each note and each clear is one audit row; a refused one is none');
     } finally {
         if (w) await w.stop();
     }
