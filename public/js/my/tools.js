@@ -74,7 +74,29 @@ async function loadRecentTools() {
 // AI & Data: the ai.preferences user module (read by OpenVibe.AI for runs made on your behalf) and the list
 // of every module record kept with this account (GET /api/modules), each deletable, all downloadable.
 let aiPrefsRecord = null, modulesExport = null;
+async function loadAiActivityPrefs() {
+    const status = document.getElementById('ai-activity-prefs-status');
+    try {
+        const me = await apiFetch('/api/auth/me');
+        const p = (me && me.preferences && me.preferences.ai_activity) || {};
+        const a = document.getElementById('pref-show-ai-activity'), l = document.getElementById('pref-show-me-as-lender');
+        if (a) a.checked = p.show_ai_activity === true;
+        if (l) l.checked = p.show_me_as_lender === true;
+    } catch { if (status) status.textContent = 'Could not load your AI activity choices.'; }
+}
+async function saveAiActivityPrefs() {
+    const status = document.getElementById('ai-activity-prefs-status');
+    const a = document.getElementById('pref-show-ai-activity'), l = document.getElementById('pref-show-me-as-lender');
+    try {
+        await apiFetch('/api/auth/me/preferences', { method: 'PUT', body: JSON.stringify({ ai_activity: { show_ai_activity: !!(a && a.checked), show_me_as_lender: !!(l && l.checked) } }) });
+        if (status) { status.textContent = 'Saved.'; setTimeout(() => { if (status.textContent === 'Saved.') status.textContent = ''; }, 2000); }
+    } catch (e) {
+        if (status) status.textContent = e.message || 'Could not save. Try again.';
+        loadAiActivityPrefs();
+    }
+}
 async function loadDataSection() {
+    loadAiActivityPrefs();
     const status = document.getElementById('ai-prefs-status');
     try {
         aiPrefsRecord = await apiFetch('/api/modules/ai.preferences').catch((e) => { if (e.status === 404) return { revision: 0, data: {} }; throw e; });

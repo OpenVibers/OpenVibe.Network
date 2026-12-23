@@ -211,18 +211,25 @@
             // Saved but not tested (plan 332): not done and not "All connected" until a test of each passes.
             const untested = rows.filter((r) => r.state === 'untested');
             const optional = rows.filter((r) => r.state === 'optional');
-            const toTest = untested.length ? ` ${untested.length} saved key${untested.length === 1 ? ' is' : 's are'} not tested yet: press Test on ${untested.length === 1 ? 'it' : 'each'} below.` : '';
+            // What waits on the owner's input, counted as Setup counts it (plan new 381): a Needed row, a dependent step (one
+            // sign-up's other keys, a to-do that follows another) once with the row it follows. A key whose last test
+            // failed is an error, not one more thing to give: it is said apart, as Setup's "N not working".
+            const acts = rows.filter((r) => r.state === 'needed' && !r.after).length;
+            const broken = rows.filter((r) => r.state === 'not_working').length;
+            const waits = acts ? `${acts} thing${acts === 1 ? '' : 's'} here wait${acts === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : '';
+            const fails = broken ? `${broken} ${broken === 1 ? 'is' : 'are'} set but not working: the last test failed, and the row says why. Fix it there and test again.` : '';
+            // A saved key whose test has not passed yet (plan 332) is neither an action nor done: said apart, with its Test.
+            const toTest = untested.length ? `${untested.length} saved key${untested.length === 1 ? ' is' : 's are'} not tested yet: press Test on ${untested.length === 1 ? 'it' : 'each'} below.` : '';
             steps.push(step(`keys-${g.id}`, 'Keys and accounts', g.label,
-                needed.length ? `${needed.length} thing${needed.length === 1 ? '' : 's'} here wait${needed.length === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.${toTest}`
-                    : untested.length ? toTest.trim()
-                        : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
+                acts || broken || untested.length ? [waits, fails, toTest].filter(Boolean).join(' ') : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
                 {
-                    state: needed.length ? 'needs_you' : untested.length ? 'todo' : optional.length ? 'optional' : 'done',
+                    state: acts ? 'needs_you' : broken || untested.length ? 'todo' : optional.length ? 'optional' : 'done',
                     // The rows themselves (11-14, the owner: "bring you to a place to actually configure it while also having a
                     // link to where to actually obtain it"): the guide draws them with the Setup tab's field, Save, Test and
                     // "Where to get it". Waiting first, then the ones to test, then the optional ones, then what is set.
                     rows: [...needed, ...untested, ...optional, ...rows.filter((r) => r.state === 'connected')].map((r) => r.id),
-                    count: needed.length,
+                    count: acts,
+                    broken,
                     untested: untested.length,
                     open: { label: 'Open in Setup', href: `/admin/setup#${g.id}` },
                 }));
@@ -234,7 +241,7 @@
         const open = counted.filter((s) => s.state === 'todo' || s.state === 'needs_you');
         steps.push(step('finish', 'Finish', open.length ? 'What is left' : 'All set',
             open.length ? `${done} of ${counted.length} steps are done. These still want you:` : 'Everything the guide covers is set up. Come back any time: it rereads the live state each time.',
-            { state: open.length ? 'todo' : 'done', items: open.map((s) => ({ text: s.count ? `${s.title} · ${s.count} waiting` : s.untested ? `${s.title} · ${s.untested} to test` : s.items && s.items.length ? `${s.title} · ${s.items.length} to do` : s.title, step: s.id, state: s.state })) }));
+            { state: open.length ? 'todo' : 'done', items: open.map((s) => ({ text: s.count || s.broken || s.untested ? `${s.title} · ${[s.count ? `${s.count} waiting` : '', s.broken ? `${s.broken} not working` : '', s.untested ? `${s.untested} to test` : ''].filter(Boolean).join(', ')}` : s.items && s.items.length ? `${s.title} · ${s.items.length} to do` : s.title, step: s.id, state: s.state })) }));
         const next = steps.find((s) => s.id !== 'welcome' && (s.state === 'todo' || s.state === 'needs_you')) || null;
         return { steps, done, total: counted.length, next: next ? next.id : 'finish' };
     }
