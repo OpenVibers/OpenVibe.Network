@@ -211,7 +211,7 @@
                 if (Date.now() < nextStreamAt) return; // periodic GET while the stream is unavailable
                 triedStream = true;
                 arm(8000);                     // initial stream frame, not just headers
-                lifetime = setTimeout(() => lease.abort(), 5 * 60000 + 5000);
+                lifetime = setTimeout(() => { ended = true; lease.abort(); }, 5 * 60000 + 5000); // the page's own cap is planned too
                 await readStream(fetchImpl, lease.signal, snapshot => {
                     if (active !== lease || lease.signal.aborted) return;
                     if (snapshot) {
