@@ -122,15 +122,37 @@ async function loadNotifPrefs() {
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
-    } catch (err) { console.error('Failed to load notif prefs:', err); }
+    } catch (err) {
+        console.error('Failed to load notif prefs:', err);
+        // A failed read says so and offers Try again: column names over no rows looked like a page with no settings.
+        if (render !== _prefRender) return;
+        const grid = document.getElementById('notif-prefs');
+        if (!grid) return;
+        grid.querySelectorAll('.notif-load').forEach(r => r.remove());
+        grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
+        showLoadFailed(grid.querySelector('.notif-load'), 'your notification settings', err, () => loadNotifPrefs());
+    }
 }
 
+// A digest choice that fails is read back: the menu shows what the server holds, and says when that is not the choice.
 async function setDigest(sel) {
     const before = sel.dataset.was || 'off';
+    const chosen = sel.value;
     try {
-        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: sel.dataset.cat, digest: sel.value }) });
-        sel.dataset.was = sel.value;
-    } catch (err) { sel.value = before; }
+        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: sel.dataset.cat, digest: chosen }) });
+        sel.dataset.was = chosen;
+    } catch (err) {
+        let held = null;
+        try {
+            const data = await apiFetch('/api/notifications/preferences');
+            const p = (data.preferences || []).find((r) => r.category === sel.dataset.cat);
+            held = p && ['hourly', 'daily', 'weekly'].includes(p.digest) ? p.digest : 'off';
+        } catch (e) { held = null; }
+        if (held === null) { sel.value = before; toast('Not confirmed: reload to see how these emails come.', 'error'); return; }
+        sel.value = held;
+        sel.dataset.was = held;
+        if (held !== chosen) toast('Not saved: ' + (err && err.message ? err.message : 'try again'), 'error');
+    }
 }
 
 // Quiet hours: the person's window in their own time zone (Network keeps it; the bell and email follow it).
@@ -138,13 +160,23 @@ async function loadQuietHours() {
     if (isAnonSession()) return;
     const form = document.getElementById('quiet-form');
     if (!form || form.dataset.ready) return;
+    // A failed read hides the form until Try again works: showing "Off" with the default hours was not what the
+    // person had, and saving that form would have replaced their window.
+    let q = null;
+    try { q = await apiFetch('/api/notifications/quiet-hours'); } catch (e) {
+        form.style.display = 'none';   // not hidden: .quiet-form's display:grid would win over it
+        let box = document.getElementById('quiet-load');
+        if (!box) { box = document.createElement('div'); box.id = 'quiet-load'; form.after(box); }
+        showLoadFailed(box, 'your quiet hours', e, () => loadQuietHours());
+        return;
+    }
+    document.getElementById('quiet-load')?.remove();
+    form.style.display = '';
     const tzSel = document.getElementById('quiet-tz');
     const device = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { return 'UTC'; } })();
     let zones = [];
     try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) { zones = [device, 'UTC']; }
     if (!zones.includes('UTC')) zones.unshift('UTC');
-    let q = null;
-    try { q = await apiFetch('/api/notifications/quiet-hours'); } catch (e) { q = null; }
     const tz = q && q.enabled ? q.tz : device;
     if (!zones.includes(tz)) zones.unshift(tz);
     tzSel.textContent = '';
