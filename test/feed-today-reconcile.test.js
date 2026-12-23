@@ -672,6 +672,58 @@ const NOW = Date.parse('2026-12-21T12:00:00.000Z');
         assert.deepStrictEqual(strip(await rows()), [], 'both withdrawn cards leave the feed');
         assert.deepStrictEqual(await receipts(), [permReceipt('tev_PF_NEIGHBOR')], 'an erased owner leaves no receipt; an active one stays reversible');
 
+        // (9) The Today deployed before #379 is live: GET /api/v1/events/:id has no feed_status handler, ignores the
+        // query and the Bearer, and answers the ordinary wire (a public cancelled event is a well-formed 200 with
+        // status 'cancelled'; followers-only and deleted events are 404 today.not_found). A cancelled wire hides the
+        // card reversibly and keeps its position receipt; an unknown 404 keeps both card and receipt; only Today's
+        // authenticated `removed` receipt (the #379 live gate) purges the receipt.
+        await reset();
+        const mainAt = '2026-12-04T09:00:00.000Z';
+        const mainStarts = new Date(NOW + 86400000).toISOString();
+        for (const id of ['tev_MAIN_CANCEL', 'tev_MAIN_GONE', 'tev_MAIN_KEPT']) await seed(id, `Legacy ${id}`, mainStarts, mainAt);
+        await seed('tev_MAIN_TOMB', 'Legacy tomb', mainStarts, mainAt);
+        await store.removeItem(db, 'today', 'event', 'tev_MAIN_TOMB');
+        const mainIds = new Map((await db.prepare("SELECT id, source_id FROM feed_items WHERE source_service = 'today'").all())
+            .map((r) => [r.source_id, Number(r.id)]));
+        const tombFeedId = Number((await db.prepare('SELECT feed_id FROM feed_today_tombstones WHERE source_id = ?').get('tev_MAIN_TOMB')).feed_id);
+        const todayMainRows = {
+            tev_MAIN_CANCEL: event('tev_MAIN_CANCEL', { status: 'cancelled', starts_at: mainStarts, created_at: mainAt }),
+            tev_MAIN_KEPT: event('tev_MAIN_KEPT', { starts_at: mainStarts, created_at: mainAt }),
+        };
+        const todayMain = async (id) => {
+            const row = todayMainRows[id];
+            if (!row || row.visibility === 'followers') return json({ code: 'today.not_found', message: 'No such event.' }, 404);
+            return json(row);
+        };
+        const positionOf = async (id) => {
+            const t = await db.prepare('SELECT feed_id, occurred_at FROM feed_today_tombstones WHERE source_id = ?').get(id);
+            return t ? [Number(t.feed_id), new Date(t.occurred_at).toISOString()] : null;
+        };
+        for (let pass = 0; pass < 2; pass++) {
+            await makeSource(makeFetch({ byId: todayMain })).todayEvents();
+            assert.deepStrictEqual(strip(await rows()), ['tev_MAIN_GONE', 'tev_MAIN_KEPT'],
+                `pass ${pass}: a well-formed cancelled wire removes its card; unknown 404 and public cards stay`);
+            assert.deepStrictEqual(await positionOf('tev_MAIN_CANCEL'), [mainIds.get('tev_MAIN_CANCEL'), mainAt],
+                `pass ${pass}: the cancelled card keeps its original position receipt`);
+            assert.deepStrictEqual(await positionOf('tev_MAIN_TOMB'), [tombFeedId, mainAt],
+                `pass ${pass}: an unknown 404 keeps an existing position receipt`);
+            assert.strictEqual(await positionOf('tev_MAIN_GONE'), null, `pass ${pass}: an unknown 404 card is not turned into a receipt`);
+        }
+        // The cancellation is reversed: the event returns public and the card comes back at its original position.
+        todayMainRows.tev_MAIN_CANCEL = event('tev_MAIN_CANCEL', { starts_at: mainStarts, created_at: '2026-12-20T00:00:00.000Z' });
+        await makeSource(makeFetch({ byId: todayMain })).todayEvents();
+        const backCancel = await db.prepare("SELECT id, occurred_at FROM feed_items WHERE source_service = 'today' AND source_id = 'tev_MAIN_CANCEL'").get();
+        assert.deepStrictEqual([Number(backCancel.id), new Date(backCancel.occurred_at).toISOString()], [mainIds.get('tev_MAIN_CANCEL'), mainAt],
+            'an un-cancelled event returns at its original feed id and time');
+        // Cancelled again, then Today #379 goes live: only its authenticated removed receipt purges the receipt.
+        todayMainRows.tev_MAIN_CANCEL = event('tev_MAIN_CANCEL', { status: 'cancelled', starts_at: mainStarts, created_at: mainAt });
+        await makeSource(makeFetch({ byId: todayMain })).todayEvents();
+        assert.deepStrictEqual(await positionOf('tev_MAIN_CANCEL'), [mainIds.get('tev_MAIN_CANCEL'), mainAt], 'cancelled again keeps the receipt');
+        await makeSource(makeFetch({ byId: async (id) => (id === 'tev_MAIN_CANCEL' ? json(receipt(id, 'removed')) : todayMain(id)) })).todayEvents();
+        assert.strictEqual(await positionOf('tev_MAIN_CANCEL'), null, 'an authenticated removed receipt purges the cancelled position');
+        assert.deepStrictEqual(await positionOf('tev_MAIN_TOMB'), [tombFeedId, mainAt], 'the unknown 404 receipt still survives');
+        assert.deepStrictEqual(strip(await rows()), ['tev_MAIN_GONE', 'tev_MAIN_KEPT'], 'unknown 404 and public cards survive every pass');
+
         console.log('feed-today-reconcile: explicit Today results, cursor/budget advancement, tombstones and original-position restoration');
         process.exit(0);
     } catch (err) {

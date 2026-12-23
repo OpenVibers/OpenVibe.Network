@@ -271,8 +271,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             }
             // A public event returned by feed_status keeps the normal public event shape.
             if (typeof body.title !== 'string' || !body.title.trim() || !Number.isFinite(Date.parse(String(body.starts_at || '')))) return { kind: 'unavailable' };
+            if (typeof body.status !== 'string' || !TODAY_STATUSES.has(body.status)) return { kind: 'unavailable' };
+            // A Today without the feed_status handler (before #379 is live) answers by-ID with the ordinary event
+            // wire, cancelled events included. A well-formed cancelled wire hides the card reversibly; it is not a
+            // verified removal, so the saved position stays until Today's authenticated `removed` receipt says so.
+            if (body.status === 'cancelled' && (body.visibility === 'public' || body.visibility === 'followers')) return { kind: 'cancelled' };
             if (body.visibility !== 'public') return { kind: 'unavailable' };
-            if (typeof body.status !== 'string' || !TODAY_STATUSES.has(body.status) || body.status === 'cancelled') return { kind: 'unavailable' };
             return { kind: 'public', event: body };
         } catch {
             return { kind: 'unavailable' };
@@ -364,8 +368,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                             // any already-hidden receipt. This is the only path that erases a saved position.
                             await store.purgeTodayEvent(db, id);
                             tombstoneIds.delete(id);
-                        } else if (result.kind === 'hidden') {
-                            // Verified reversible hide: remove the active card and keep one recoverable position receipt.
+                        } else if (result.kind === 'hidden' || result.kind === 'cancelled') {
+                            // Verified reversible hide, or a well-formed cancelled event wire: remove the active card
+                            // and keep one recoverable position receipt (store.removeItem never purges one here).
                             await store.removeItem(db, 'today', 'event', id);
                         } else if (result.kind === 'public') {
                             const starts = Date.parse(String(result.event.starts_at || ''));
