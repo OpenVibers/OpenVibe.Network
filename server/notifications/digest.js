@@ -6,7 +6,11 @@
 // this job groups its unread, undismissed notifications and sends one
 // email when the period is due, then marks them emailed. Critical
 // notifications never wait here (the queue emails them at once).
-// Quiet hours always win: no digest is sent inside them.
+// Quiet hours always win: no digest is sent inside them. An explicit
+// Email off for the category wins over its digest: nothing is mailed, and
+// its items are let go (marked emailed) so turning Email on later does not
+// mail what came while it was off. The person's choices are read again
+// right before each send.
 // ═══════════════════════════════════════════════════════════════
 
 const { inQuiet, zoned, rowToConfig } = require('./quiet-hours');
@@ -24,6 +28,11 @@ function parseStamp(value) {
     const text = String(value);
     const ms = Date.parse(text.includes('T') ? text : `${text.replace(' ', 'T')}Z`);
     return Number.isFinite(ms) ? ms : null;
+}
+
+/** An explicit Email off (0, as a number or the string the database hands back); NULL is no choice. */
+function emailOff(value) {
+    return value != null && Number(value) === 0;
 }
 
 /** ov_now()'s shape: UTC 'YYYY-MM-DD HH:MM:SS'. */
@@ -63,7 +72,7 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
     const rows = await db.prepare(`
         SELECT n.id, n.user_id, n.type, n.category, n.priority, n.title, n.message, n.service, n.url, n.created_at,
                u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at,
-               p.digest AS digest_period,
+               p.digest AS digest_period, p.email AS email_choice,
                q.enabled AS quiet_enabled, q.start_min AS quiet_start, q.end_min AS quiet_end, q.tz AS quiet_tz,
                r.last_sent_at
           FROM notifications n
@@ -78,8 +87,22 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
     `).all();
     if (!rows.length) return { sent: 0, skipped: 0 };
 
+    // Email off for the category (an explicit 0; NULL is no choice, and picking a digest is the opt-in): let the
+    // item go, only while the category still says Email off at this write.
+    const letGo = db.prepare(`
+        UPDATE notifications SET is_emailed = 1
+         WHERE id = ? AND is_emailed = 0
+           AND EXISTS (SELECT 1 FROM notification_preferences p
+                        WHERE p.user_id = notifications.user_id AND p.category = notifications.category AND p.email = 0)
+    `);
+    const choicesNow = db.prepare('SELECT category, enabled, email, digest FROM notification_preferences WHERE user_id = ?');
+
     const users = new Map();
     for (const row of rows) {
+        if (emailOff(row.email_choice)) {
+            try { await letGo.run(row.id); } catch (err) { console.warn(`[Digest] let go ${row.id} failed:`, err.message); }
+            continue;
+        }
         const key = String(row.user_id);
         let entry = users.get(key);
         if (!entry) {
@@ -120,17 +143,26 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
                     if (!digestDue(period, entry.lastSent.get(period), nowMs, entry.quiet.tz)) continue;
                     const cap = notificationService.emailCaps ? await notificationService.emailCaps(user.user_id) : null;
                     if (cap === 'user-cap' || cap === 'global-cap') { skipped++; continue; }
+                    // Read again right before the send: a choice saved while this run mailed someone else holds
+                    // this digest (an item left out stays for the next run, which lets it go or the queue sends it).
+                    const now = new Map((await choicesNow.all(user.user_id)).map((p) => [p.category, p]));
+                    const keep = items.filter((item) => {
+                        const p = now.get(item.category);
+                        return !!p && Number(p.enabled) === 1 && p.digest === period && !emailOff(p.email);
+                    });
+                    if (!keep.length) { skipped++; continue; }
+                    if (notificationService.inQuietHours && await notificationService.inQuietHours(user.user_id, nowMs)) { skipped++; continue; }
                     const ok = await emailService.sendDigestEmail({
                         to: user.email,
                         username: user.display_name || user.username,
                         userId: user.user_id,
                         period,
-                        items: items.slice(0, LIST_LIMIT),
-                        total: items.length,
+                        items: keep.slice(0, LIST_LIMIT),
+                        total: keep.length,
                     });
                     if (!ok) { skipped++; continue; }
                     await db.tx(async () => {
-                        for (const item of items) await markEmailed.run(item.id);
+                        for (const item of keep) await markEmailed.run(item.id);
                         await upsertRun.run(user.user_id, period, stamp(nowMs));
                     });
                     sent++;

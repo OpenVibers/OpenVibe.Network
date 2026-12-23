@@ -642,14 +642,15 @@ class NotificationService {
      * Whether a browser push for this category is held back, read from the database each time it is asked (at
      * dispatch, never a row read earlier). The person's own "push off" for the category always holds it (the
      * bell still has the notice, as an explicit "email off" does for mail); otherwise quiet hours hold it,
-     * except a critical notice, which breaks through. A choice that cannot be read holds the push.
+     * except a critical notice, which breaks through. A choice or a quiet window that cannot be read holds the
+     * push (the bell has it), as the email queue holds that mail.
      */
     async pushHeld(userId, category, priority) {
         let pref;
         try { pref = await this._getPrefByCategory.get(userId, category); } catch { return true; }
         if (pref && pref.push != null && Number(pref.push) === 0) return true;
         if (priority === PRIORITY.CRITICAL) return false;
-        try { return await this.inQuietHours(userId); } catch { return false; /* no quiet window */ }
+        try { return await this.inQuietHours(userId); } catch { return true; /* unreadable: hold, never "no window" */ }
     }
 
     /**

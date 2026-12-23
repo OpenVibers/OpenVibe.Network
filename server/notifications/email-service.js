@@ -324,10 +324,12 @@ class EmailService {
                 if (!digest) await notifService.markEmailed(notif.id);
                 continue;
             }
-            // Quiet hours hold a normal email until the window ends; a critical one breaks through.
-            if (notif.priority !== 'critical' && notifService.inQuietHours && await notifService.inQuietHours(notif.user_id)) {
-                skipped++;
-                continue;
+            // Quiet hours hold a normal email until the window ends; a critical one breaks through. A window that
+            // cannot be read holds this one email for the next pass, never "no window", and the queue goes on.
+            if (notif.priority !== 'critical' && notifService.inQuietHours) {
+                let quiet = true;
+                try { quiet = await notifService.inQuietHours(notif.user_id); } catch { /* unreadable: hold */ }
+                if (quiet) { skipped++; continue; }
             }
             const why = notifService.emailGuard ? await notifService.emailGuard(notif) : null;
             if (why) {
