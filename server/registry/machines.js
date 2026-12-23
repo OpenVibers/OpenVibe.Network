@@ -12,9 +12,12 @@
  *   POST   /api/v1/machines/pairings    network.machines.manage → 201 { pairing }
  *   PATCH  /api/v1/machines/:id         network.machines.manage → { machine }                (a new name)
  *   PUT    /api/v1/machines/:id/roles   network.machines.manage → { machine }                (the whole set)
+ *   POST   /api/v1/machines/:id/roles/:role                     → { machine, stale? }  (one role on or off, own session)
  *   POST   /api/v1/machines/:id/revoke  network.machines.manage → { machine }
  *   POST   /api/v1/machines/:id/agent-computer, /watch-probe, /ai-models, /shared-desks, /shared-desktops, /shared-jobs
- *                                                                          → { machine } (own session)
+ *                                                                          → { machine, stale? } (own session)
+ *          The switches take { on, intent?: { view, seq } }: one switch at a time, the newest tap of a page wins
+ *          (registry/switch-intents.js); `stale` says a newer tap of that page already came, so this one changed nothing.
  *   POST   /api/v1/machines/:id/screen  network.machines.manage → 201 { machine_id, … } (the live screen)
  *   GET    /api/v1/machines/:id/screen  network.machines.read   → { live, signaling_url, … }
  *   DELETE /api/v1/machines/:id/screen  network.machines.manage → { stopped }
@@ -39,8 +42,12 @@
 const express = require('express');
 const QRCode = require('qrcode');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const config = require('../config');
 const { capabilities, http, ids, serviceAuth, validate } = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
+const switchIntents = require('./switch-intents');
 
 const READ = 'network.machines.read';
 const MANAGE = 'network.machines.manage';
@@ -52,6 +59,9 @@ const MACHINE = /^dev_[0-9A-HJKMNP-TV-Z]{26}$/;
 const PRINCIPAL = /^lnk_[0-9A-HJKMNP-TV-Z]{26}$/;
 const KINDS = new Set(['onboard', 'bridge', 'server']);
 const TOKEN_TTL_S = 300;
+// How long a call to Bot may take, and how long the person waits for a switch's change (which itself is never cut off).
+const BOT_WAIT_MS = 8000;
+const SETTLE = { settle: true };
 
 /**
  * The catalogue of machine roles, for a pin that does not carry the products' manifests. This checkout pins
@@ -227,8 +237,12 @@ function createBotClient({ baseUrl, privateKey, issuer, fetchImpl = globalThis.f
     /**
      * One call to Bot, as the person. Bot's own refusals are passed through (404 for a machine that is not the
      * person's, 422 for a role it does not know, 403 for a missing capability); anything else is an outage.
+     *
+     * An owner's switch (`settle`) is not cut off after 8 seconds: Bot would still apply a change Network had stopped
+     * waiting for, after the next one, and the older tap would land over a newer saved one (review of #1609, 12-22).
+     * The route answers the person in time itself (registry/switch-intents.js), while the change ends at Bot.
      */
-    async function call(method, path, body, subject) {
+    async function call(method, path, body, subject, { settle = false } = {}) {
         let res;
         try {
             res = await fetchImpl(`${baseUrl}${path}`, {
@@ -238,7 +252,7 @@ function createBotClient({ baseUrl, privateKey, issuer, fetchImpl = globalThis.f
                     'X-OV-Subject': subject, ...(body ? { 'Content-Type': 'application/json' } : {}),
                 },
                 ...(body ? { body: JSON.stringify(body) } : {}),
-                signal: AbortSignal.timeout(8000),
+                ...(settle ? {} : { signal: AbortSignal.timeout(BOT_WAIT_MS) }),
             });
         } catch (e) {
             throw Object.assign(new Error(`Bot did not answer for the machine: ${e.message}`), { status: 503, code: 'registry.bot_unavailable' });
@@ -255,17 +269,17 @@ function createBotClient({ baseUrl, privateKey, issuer, fetchImpl = globalThis.f
         list: (subject) => call('GET', '/api/v1/machines', null, subject),
         get: (subject, id) => call('GET', `/api/v1/machines/${encodeURIComponent(id)}`, null, subject),
         rename: (subject, id, name) => call('PATCH', `/api/v1/machines/${encodeURIComponent(id)}`, { name }, subject),
-        roles: (subject, id, roles) => call('PUT', `/api/v1/machines/${encodeURIComponent(id)}/roles`, { roles }, subject),
+        roles: (subject, id, roles) => call('PUT', `/api/v1/machines/${encodeURIComponent(id)}/roles`, { roles }, subject, SETTLE),
         revoke: (subject, id) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/revoke`, {}, subject),
         pairing: (subject) => call('POST', '/api/v1/machines/pairings', {}, subject),
         // The owner's switches and the live screen (the Link hub's machine card). Bot still owns every check:
         // a machine that is not the person's is 404 before any of these do anything.
-        agentComputer: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/agent-computer`, { on: !!on }, subject),
-        watchProbe: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/watch-probe`, { on: !!on }, subject),
-        aiModels: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/ai-models`, { on: !!on }, subject),
-        sharedDesks: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desks`, { on: !!on }, subject),
-        sharedDesktops: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desktops`, { on: !!on }, subject),
-        sharedJobs: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-jobs`, { on: !!on }, subject),
+        agentComputer: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/agent-computer`, { on: !!on }, subject, SETTLE),
+        watchProbe: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/watch-probe`, { on: !!on }, subject, SETTLE),
+        aiModels: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/ai-models`, { on: !!on }, subject, SETTLE),
+        sharedDesks: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desks`, { on: !!on }, subject, SETTLE),
+        sharedDesktops: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-desktops`, { on: !!on }, subject, SETTLE),
+        sharedJobs: (subject, id, on) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/shared-jobs`, { on: !!on }, subject, SETTLE),
         screenStart: (subject, id, body) => call('POST', `/api/v1/machines/${encodeURIComponent(id)}/screen`, body || {}, subject),
         screenState: (subject, id) => call('GET', `/api/v1/machines/${encodeURIComponent(id)}/screen`, null, subject),
         screenStop: (subject, id) => call('DELETE', `/api/v1/machines/${encodeURIComponent(id)}/screen`, null, subject),
@@ -299,13 +313,97 @@ function envelope(type, { actor, subject, payload, at }) {
  * Publish a machine event into the outbox (OpenVibe.Events). The payload contracts are Contracts 0.261.0: the
  * envelope is checked against its contract here, the payload by the tests.
  */
-async function publish(db, type, { actor, subject, payload, at }) {
-    const env = envelope(type, { actor, subject, payload, at });
-    const v = validate('events.event-envelope@1', env);
-    if (!v.valid) throw new Error(`machines: bad event ${JSON.stringify((v.errors || []).slice(0, 3))}`);
+async function publish(db, type, event) {
+    const env = checked(type, event);
     await eventRelay.writerFor(db).enqueue(db, env);
     return env;
 }
+
+function checked(type, event) {
+    const env = envelope(type, event);
+    const v = validate('events.event-envelope@1', env);
+    if (!v.valid) throw new Error(`machines: bad event ${JSON.stringify((v.errors || []).slice(0, 3))}`);
+    return env;
+}
+
+/**
+ * The event of a change Bot has already made (12-23, review of #1609: the outbox write failed after Bot had saved a role, the
+ * page's retry found the role set and said "Saved", and nobody was ever told of the change). The change stands, so the person
+ * is answered as saved and the event is owed: it is written again until the outbox takes it, in the order the changes were
+ * made and with the event_id it was made with. What is owed is also written to a file beside the server's other data, so a
+ * stop, a deploy or a crash while the database is away does not lose it: the next start takes it up again (resumeOwed,
+ * server/index.js). An event written twice that way is one event: the outbox keeps one row for each event_id.
+ *
+ *   tell(db, type, event) → once the event is written, or owed and logged; it throws only for a malformed event
+ *   tell.flush()          → once everything owed was tried again
+ *   tell.resume(db)       → the same for what an earlier process still owed
+ */
+function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(db).enqueue(db, env), after = (ms, fn) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); }, log = console } = {}) {
+    const owed = [];   // [db, envelope, on disk already]
+    let last = Promise.resolve(), wait = 1000, planned = false, begun = false, journal = file ? 'unread' : 'none';   // unread | empty | holds
+    /** What an earlier process owed, before anything this one made. A journal that cannot be read now is asked again next time. */
+    async function readJournal(db) {
+        if (journal !== 'unread' || !db) return;
+        let text;
+        try { text = await fs.promises.readFile(file, 'utf8'); } catch (e) {
+            if (e.code === 'ENOENT') journal = 'empty';
+            else log.error(`[machines] what an earlier process owed could not be read: ${e.message}`);
+            return;
+        }
+        const left = [];
+        for (const line of text.split('\n')) {
+            let env = null;
+            try { env = JSON.parse(line); } catch { if (line.trim()) log.error('[machines] a line of what an earlier process owed could not be read: left out'); }
+            if (env && validate('events.event-envelope@1', env).valid && ![...left, ...owed].some(([, x]) => x.event_id === env.event_id)) left.push([db, env, true]);
+        }
+        owed.unshift(...left);
+        journal = 'holds';
+    }
+    /**
+     * Events are only ever added to the journal, one a line, and it goes when nothing is owed: a journal that could not be read
+     * is never written over. When the disk refuses too they are kept here and written with the next try, and the log says so.
+     */
+    async function keep() {
+        if (!file) return;
+        try {
+            const fresh = owed.filter((x) => !x[2]);
+            if (fresh.length) {
+                await fs.promises.mkdir(path.dirname(file), { recursive: true });
+                // The first one starts a line of its own: a crash may have cut the last line of the process before.
+                await fs.promises.appendFile(file, `${begun ? '' : '\n'}${fresh.map(([, env]) => `${JSON.stringify(env)}\n`).join('')}`, { mode: 0o600 });
+                begun = true;
+                for (const x of fresh) x[2] = true;
+                if (journal === 'empty') journal = 'holds';
+            } else if (!owed.length && journal === 'holds') { await fs.promises.rm(file, { force: true }); journal = 'empty'; }
+        } catch (e) { log.error(`[machines] ${owed.length} event(s) owed could not be kept on disk: ${e.message}`); }
+    }
+    async function drain(db) {
+        await readJournal(db || (owed[0] && owed[0][0]));
+        try {
+            while (owed.length) {
+                // The outbox keeps one row for each event_id: one an earlier process wrote just before it stopped is written.
+                try { await write(owed[0][0], owed[0][1]); } catch (e) { if (e.code !== '23505') throw e; }
+                owed.shift();
+            }
+            wait = 1000;
+            await keep();
+        } catch (e) {
+            await keep();
+            log.error(`[machines] ${owed.length} event(s) not written yet (${owed[0][1].event_type}): ${e.message}`);
+            if (!planned) { planned = true; after(wait, () => { planned = false; return tell.flush(); }); wait = Math.min(wait * 2, 60_000); }
+        }
+    }
+    async function tell(db, type, event) {
+        owed.push([db, checked(type, event), false]);
+        await tell.flush();
+    }
+    tell.flush = (db) => (last = last.then(() => drain(db)));   // one at a time, each after what was asked before it
+    tell.resume = (db) => tell.flush(db);
+    return tell;
+}
+const sharedTell = createTeller({ file: path.join(path.resolve(config.dataDir), 'machine-events-owed.json') });
+const flushOwed = () => sharedTell.flush();
+const resumeOwed = (db) => sharedTell.resume(db);
 
 /**
  * The guard for a hub route: the person's own session, or a token that names a person and holds the capability.
@@ -364,7 +462,7 @@ function hubGuard(capability, { db, publicKey, issuer, requireAuth }) {
  *   publicKey    Network's public key (the app tokens are signed by Network)
  *   issuer       Network's issuer (the same string its tokens carry)
  */
-function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.locals.db, now = () => Date.now() }) {
+function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.locals.db, now = () => Date.now(), intents = switchIntents.shared, tell = sharedTell }) {
     const hub = express.Router();
     const compute = express.Router();
     hub.use(http.middleware());
@@ -506,22 +604,62 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         res.json({ machine: machineOf(out && out.machine) });
     }));
 
-    // The machine's roles for the network: the whole set, not a change. A role outside the catalogue is refused.
+    /** A switch's { on }: true or false, nothing else. */
+    const booleanOn = (req) => {
+        const on = (req.body || {}).on;
+        if (typeof on !== 'boolean') throw new MachineError(422, 'registry.invalid_switch', 'on is true or false');
+        return on;
+    };
+
+    // The machine's roles for the network. Bot keeps them as one list, so every change to it goes through one queue per
+    // machine: a change reads the list as it is then and writes it back before the next one reads (two tabs, or a tab
+    // and a phone, each turning on a different role at the same moment both count).
+    const rolesKey = (subject, id) => `${subject}|${id}|roles`;
+    async function setRoles(req, subject, id, roles) {
+        const out = await bot.roles(subject, id, roles);
+        const machine = machineOf(out && out.machine);
+        await tell(req.app.locals.db, 'network.machine.roles_changed', {
+            actor: actorOf(req, subject),
+            subject: { type: 'machine', id: machine.id },
+            payload: { machine_id: machine.id, owner: subject, roles: machine.roles, at: new Date(now()).toISOString() },
+            at: new Date(now()).toISOString(),
+        });
+        return machine;
+    }
+    // The whole set, not a change (the admin guide applies a plan this way). A role outside the catalogue is refused.
     hub.put('/:id/roles', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
         const subject = await subjectOf(req);
         const roles = normaliseRoles((req.body || {}).roles);
         if (!roles) throw new MachineError(422, 'registry.unknown_role', 'that is not a machine role');
         const id = machineId(req);
-        const out = await bot.roles(subject, id, roles);
-        const machine = machineOf(out && out.machine);
-        await publish(req.app.locals.db, 'network.machine.roles_changed', {
-            actor: actorOf(req, subject),
-            subject: { type: 'machine', id: machine.id },
-            payload: { machine_id: machine.id, owner: subject, roles: machine.roles, at: new Date(now()).toISOString() },
-            at: new Date(now()).toISOString(),
-        });
-        res.json({ machine });
+        const key = rolesKey(subject, id);
+        // Every role is set by it: a page's tap sent again after this changes nothing (switch-intents.js).
+        for (const r of roleIds()) intents.stale(key, `role:${r}`, null);
+        res.json({ machine: await intents.serial(key, () => setRoles(req, subject, id, roles), { wait: BOT_WAIT_MS }) });
+    }));
+    // One role on or off, onto the list as it is right then (the card's switches). Nothing else in the list moves.
+    hub.post('/:id/roles/:role', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
+        res.set('Cache-Control', 'private, no-store');
+        const subject = await subjectOf(req);
+        const id = machineId(req);
+        const role = String(req.params.role || '');
+        if (!isKnownRole(role)) throw new MachineError(422, 'registry.unknown_role', 'that is not a machine role');
+        const on = booleanOn(req);
+        const intent = switchIntents.intentOf(req.body);
+        const key = rolesKey(subject, id);
+        const stale = intents.stale(key, `role:${role}`, intent);   // counted as it arrives, before the queue
+        const out = await intents.serial(key, async () => {
+            // The list is written back whole: an answer without one is an outage, not "no roles" (writing [role] back
+            // would turn every other role off).
+            const got = ((await bot.get(subject, id)) || {}).machine;
+            if (!got || typeof got !== 'object' || !Array.isArray(got.roles)) throw new MachineError(503, 'registry.bot_unavailable', 'Bot did not say which roles the machine has: nothing changed');
+            const current = machineOf(got);
+            if (stale || current.roles.includes(role) === on) return { machine: current, stale };
+            const roles = on ? [...current.roles, role] : current.roles.filter((r) => r !== role);
+            return { machine: await setRoles(req, subject, id, roles), stale: false };
+        }, { wait: BOT_WAIT_MS });
+        res.json({ machine: out.machine, ...(out.stale ? { stale: true } : {}) });
     }));
 
     // The machine is no longer the person's: its credential dies at Bot, and its principal on Network with it.
@@ -533,7 +671,7 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const machine = machineOf(out && out.machine);
         const at = new Date(now()).toISOString();
         const reason = typeof (req.body || {}).reason === 'string' ? (req.body.reason).trim().slice(0, 500) : '';
-        await publish(req.app.locals.db, 'network.machine.revoked', {
+        await tell(req.app.locals.db, 'network.machine.revoked', {
             actor: actorOf(req, subject),
             subject: { type: 'machine', id: machine.id },
             payload: {
@@ -550,58 +688,32 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
     // Bot owns every check (the machine is the person's own, 404 otherwise; a switch is the owner's). The hub
     // answers only from the person's own session: an app or a run acting for them may read and rename and revoke,
     // but it may not turn on what an agent may do with the computer, show its screen, or hand its desks out.
-    const booleanOn = (req) => {
-        const on = (req.body || {}).on;
-        if (typeof on !== 'boolean') throw new MachineError(422, 'registry.invalid_switch', 'on is true or false');
-        return on;
-    };
-    hub.post('/:id/agent-computer', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
+    // One switch at a time per machine and switch, and a page's older tap never lands after its newer one
+    // (registry/switch-intents.js): a page closing with a save still on its way leaves the newest tap saved.
+    const switchRoute = (route, change) => hub.post(`/:id/${route}`, manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
         const subject = await subjectOf(req);
+        const id = machineId(req);
         const on = booleanOn(req);
-        const out = await bot.agentComputer(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
+        const intent = switchIntents.intentOf(req.body);
+        const key = `${subject}|${id}|${route}`;
+        const stale = intents.stale(key, route, intent);
+        const out = await intents.serial(key, async () => (stale
+            ? { ...((await bot.get(subject, id)) || {}), stale: true }
+            : change(subject, id, on)), { wait: BOT_WAIT_MS });
+        res.json({ machine: machineOf((out && out.machine) || {}), ...(out && out.stale ? { stale: true } : {}) });
     }));
-    hub.post('/:id/watch-probe', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.watchProbe(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
+    switchRoute('agent-computer', (...a) => bot.agentComputer(...a));
+    switchRoute('watch-probe', (...a) => bot.watchProbe(...a));
     // 2026-11-12: "Use the AI models on this computer" and "Lend browsers to other people's agents". Bot refuses to lend
     // the desks of a computer that does not keep each one in a sandbox of its own (409 bot.desks_not_sandboxed).
-    hub.post('/:id/ai-models', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.aiModels(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
-    hub.post('/:id/shared-desks', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.sharedDesks(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
+    switchRoute('ai-models', (...a) => bot.aiModels(...a));
+    switchRoute('shared-desks', (...a) => bot.sharedDesks(...a));
     // 2026-11-14 (the owner: "desktop agents and running codes sessions and agents … shared for all users"): lend whole
     // desktops, and run other people's coding tasks and agents. Bot refuses each where the machine's Link cannot keep
     // that work in a sandbox of its own (409 bot.desktops_not_lent, bot.worker_not_shared).
-    hub.post('/:id/shared-desktops', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.sharedDesktops(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
-    hub.post('/:id/shared-jobs', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
-        res.set('Cache-Control', 'private, no-store');
-        const subject = await subjectOf(req);
-        const on = booleanOn(req);
-        const out = await bot.sharedJobs(subject, machineId(req), on);
-        res.json({ machine: machineOf(out && out.machine) });
-    }));
+    switchRoute('shared-desktops', (...a) => bot.sharedDesktops(...a));
+    switchRoute('shared-jobs', (...a) => bot.sharedJobs(...a));
 
     // The live screen, to the owner only: Start (10 minutes by Bot's default), the state the page polls, Stop, and
     // the owner's own mouse and keyboard while it is shown. `signaling_url` is a viewer credential, so it never
@@ -784,4 +896,4 @@ function internalRouters({ guard, now = () => Date.now() }) {
     return { internal };
 }
 
-module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, runningOf, createBotClient, hubGuard, routers, internalRouters, publish, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
+module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, runningOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, flushOwed, resumeOwed, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
