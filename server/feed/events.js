@@ -90,7 +90,10 @@ function withdrawalOf(event) {
     const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
     if (m[1] === 'wiki.page') {
         const id = idOf(event, p, 'page_id');
-        return { items: [], remove: [{ service: 'wiki', type: 'post', id }, { service: 'wiki', type: 'page', id }] };
+        // `at`: the withdrawal is remembered as of the event's time (store.withdrawItem), so Wiki's search read, which
+        // cannot see the gate, does not put a held or deleted page back; Wiki's next public event for it does.
+        const at = store.iso(event.timestamp) || new Date().toISOString();
+        return { items: [], remove: [{ service: 'wiki', type: 'post', id }, { service: 'wiki', type: 'page', id, at }] };
     }
     const url = urlOf(p);
     return { items: [], remove: [{ service: 'blog', type: 'post', id: idOf(event, p, 'post_id') }, ...(url ? [{ service: 'blog', type: 'post', url }] : [])] };
@@ -270,11 +273,14 @@ async function apply(db, mapped) {
             n++;
             continue;
         }
-        await store.upsertItem(db, it);
+        // A card its producer withdrew (store.withdrawItem) comes back only on a public event newer than the withdrawal.
+        const res = await store.relistItem(db, it);
+        if (res && res.skipped) continue;
         n++;
     }
     for (const r of mapped.remove) {
         if (r.url) await store.removeByUrl(db, r.service, r.type, r.url);
+        else if (r.at) await store.withdrawItem(db, r.service, r.type, r.id, r.at);
         else await store.removeItem(db, r.service, r.type, r.id);
     }
     return n;

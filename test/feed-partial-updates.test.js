@@ -138,10 +138,42 @@ const respond = (body) => ({ ok: true, status: 200, async json() { return body; 
     await send('wiki.page.deleted', { canonical_url: null, publication_state: 'deleted', indexability: null, space: 'food', slug: 'pg_sourdough', visibility: 'public' },
         { visibility: 'internal', subject: { type: 'page', id: 'pg_sourdough', revision: 2 } });
     assert.deepStrictEqual(await rowsAt('wiki', 'https://openvibe.wiki/food/pg_sourdough'), [], 'wiki.page.deleted takes out the search read\'s row');
-    // The search read showing a page no longer indexable removes the Events row for it.
+    // A page the author marked noindex is still listed (Publishing's gate: noindex_requested keeps it out of search
+    // engines, not out of feeds, and Wiki sends its events public): the search read leaves its card where it is.
     routes = { '/api/v1/search': { results: [page('pg_rye', { title: 'Rye bread', noindex: true })] } };
     await sources.wikiPages();
+    assert.deepStrictEqual((await rowsAt('wiki', 'https://openvibe.wiki/food/pg_rye')).map((x) => x.source_type), ['page'], 'noindex is not a withdrawal');
+    // The search read showing a page no longer published or public removes the Events row for it.
+    routes = { '/api/v1/search': { results: [page('pg_rye', { title: 'Rye bread', visibility: 'members' })] } };
+    await sources.wikiPages();
     assert.deepStrictEqual(await rowsAt('wiki', 'https://openvibe.wiki/food/pg_rye'), [], 'a page the read shows withdrawn leaves under its producer id');
+
+    // A withdrawal sticks until Wiki lists the page again (independent retention/withdrawal check). Wiki's gate can hold a
+    // published public page back (a rejected AI review): its wiki.page.updated is internal, but the search read still
+    // returns the page as published and public, and a read fetched before a deletion can be written after it. Neither
+    // read, nor a public event older than the withdrawal, brings the card back; Wiki's next public event does.
+    const wikiPub = (type, id, { at, visibility = 'public', title = 'Held page' } = {}) => send(type, { canonical_url: `https://openvibe.wiki/food/${id}`,
+        publication_state: 'published', indexability: { decision: visibility === 'public' ? 'index' : 'noindex', reasons: visibility === 'public' ? [] : ['ai_generated_unreviewed'] },
+        space: 'food', slug: id, title, visibility: 'public' }, { at, visibility, subject: { type: 'page', id, revision: 2 } });
+    const held = () => rowsAt('wiki', 'https://openvibe.wiki/food/pg_held');
+    await wikiPub('wiki.page.published', 'pg_held', { at: ago(40) });
+    assert.strictEqual((await held()).length, 1);
+    await wikiPub('wiki.page.updated', 'pg_held', { at: ago(30), visibility: 'internal' });
+    assert.deepStrictEqual(await held(), [], 'held by the gate: out');
+    routes = { '/api/v1/search': { results: [page('pg_held', { title: 'Held page' })] } };
+    await sources.wikiPages();
+    assert.deepStrictEqual(await held(), [], 'the search read does not bring a held page back');
+    await wikiPub('wiki.page.updated', 'pg_held', { at: ago(35), title: 'Held page, older' });
+    assert.deepStrictEqual(await held(), [], 'a public event older than the withdrawal does not bring it back');
+    await wikiPub('wiki.page.updated', 'pg_held', { at: ago(20), title: 'Held page, approved' });
+    assert.deepStrictEqual((await held()).map((x) => x.title), ['Held page, approved'], 'listed again: back');
+    await sources.wikiPages();
+    assert.deepStrictEqual((await held()).map((x) => x.title), ['Held page'], 'and the read refreshes it again');
+    // A read made before a deletion and written after it.
+    await send('wiki.page.deleted', { canonical_url: null, publication_state: 'deleted', indexability: null, space: 'food', slug: 'pg_held', visibility: 'public' },
+        { at: ago(1), visibility: 'internal', subject: { type: 'page', id: 'pg_held', revision: 2 } });
+    await sources.wikiPages();
+    assert.deepStrictEqual(await held(), [], 'a stale read does not bring a deleted page back');
 
     // ── 4. Pictures, as Pics really sends them ───────────────────────────────────────────────────────────────────────
     assert.deepStrictEqual(eventToItems(envelope('mediahub.picture.uploaded', { picture: 'pic_01ARZ3NDEKTSV4RRFFQ69G5FAV', owner: { type: 'user', id: A }, uploaded_at: ago(5) },

@@ -301,6 +301,67 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
     });
 }
 
+/**
+ * A withdrawal that sticks (migrations/0132_feed_withdrawals.sql). Wiki's search read cannot see Wiki's listing gate, so
+ * a page the gate holds back, or one deleted after a read fetched it, would come back on the next read. Every writer of
+ * one such card takes the same per-card lock (the ledger row, created on first touch) before it writes, so a read and a
+ * withdrawal at once end withdrawn whichever commits last.
+ */
+const STICKY = new Set(['wiki:page']);
+const sticky = (service, type) => STICKY.has(`${service}:${type}`);
+
+async function lockWithdrawal(db, service, type, id) {
+    await db.prepare(`INSERT INTO feed_withdrawals (source_service, source_type, source_id) VALUES (?, ?, ?)
+        ON CONFLICT (source_service, source_type, source_id) DO NOTHING`).run(service, type, String(id));
+    return await db.prepare(`SELECT withdrawn, withdrawn_at FROM feed_withdrawals WHERE source_service = ? AND source_type = ? AND source_id = ?
+        FOR UPDATE`).get(service, type, String(id));
+}
+
+/** The producer took it out (an internal or tombstone event at `at`): remove the card and remember it. */
+async function withdrawItem(db, service, type, id, at) {
+    if (!sticky(service, type)) return await removeItem(db, service, type, id);
+    return await db.tx(async () => {
+        const state = await lockWithdrawal(db, service, type, id);
+        const when = contentAt(at);
+        // A replayed or late withdrawal never moves the mark back in time.
+        if (!state.withdrawn_at || ms(state.withdrawn_at) < ms(when)) {
+            await db.prepare(`UPDATE feed_withdrawals SET withdrawn = true, withdrawn_at = ?, updated_at = now()
+                WHERE source_service = ? AND source_type = ? AND source_id = ?`).run(when, service, type, String(id));
+        } else {
+            await db.prepare(`UPDATE feed_withdrawals SET withdrawn = true, updated_at = now()
+                WHERE source_service = ? AND source_type = ? AND source_id = ?`).run(service, type, String(id));
+        }
+        return await removeItem(db, service, type, id);
+    });
+}
+
+/**
+ * The producer lists it (a public event, `it.content_at` its time): a newer one than the withdrawal clears it and writes
+ * the card; an older one changes nothing. → upsertItem's result, or { item: null, created: false, skipped: true }
+ */
+async function relistItem(db, it) {
+    if (!sticky(it.source_service, it.source_type)) return await upsertItem(db, it);
+    return await db.tx(async () => {
+        const state = await lockWithdrawal(db, it.source_service, it.source_type, it.source_id);
+        if (state.withdrawn) {
+            if (state.withdrawn_at && ms(contentAt(it.content_at)) <= ms(state.withdrawn_at)) return { item: null, created: false, skipped: true };
+            await db.prepare(`UPDATE feed_withdrawals SET withdrawn = false, updated_at = now()
+                WHERE source_service = ? AND source_type = ? AND source_id = ?`).run(it.source_service, it.source_type, String(it.source_id));
+        }
+        return await upsertItem(db, it);
+    });
+}
+
+/** A read that cannot see the producer's listing decision: it refreshes a card, but never brings a withdrawn one back. */
+async function upsertUnlessWithdrawn(db, it) {
+    if (!sticky(it.source_service, it.source_type)) return await upsertItem(db, it);
+    return await db.tx(async () => {
+        const state = await lockWithdrawal(db, it.source_service, it.source_type, it.source_id);
+        if (state.withdrawn) return { item: null, created: false, skipped: true };
+        return await upsertItem(db, it);
+    });
+}
+
 /** Remove one source's rows of a type at an address (a withdrawal that names the page, not the id a read keyed it by). */
 async function removeByUrl(db, service, type, url) {
     const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND url = ?').run(service, type, String(url));
@@ -550,4 +611,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeByUrl, removeMissing, confirmMissing, clearMisses, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeByUrl, withdrawItem, relistItem, upsertUnlessWithdrawn, removeMissing, confirmMissing, clearMisses, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };

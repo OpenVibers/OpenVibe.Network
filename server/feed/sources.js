@@ -706,23 +706,28 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         for (const p of (Array.isArray(out.results) ? out.results : [])) {
             if (!p) continue;
             // The page's id is the one Wiki's events name it by (the envelope subject, pg_…): its card is one row,
-            // wiki/page/<id>, whichever wrote it first, and a page the search shows as no longer published, public or
-            // indexable leaves the feed (with a wiki/post row an earlier release wrote).
+            // wiki/page/<id>, whichever wrote it first, and a page the search shows as no longer published or public
+            // leaves the feed (with a wiki/post row an earlier release wrote). A noindex page is still listed (Publishing's
+            // gate: noindex_requested keeps it out of search engines, not out of feeds, and Wiki's events for it are
+            // public): this read does not add one, as before, and leaves the card its events wrote.
             const id = clean(p.id, 100);
-            if (p.state !== 'published' || p.visibility !== 'public' || p.noindex) {
+            if (p.state !== 'published' || p.visibility !== 'public') {
                 if (/^[A-Za-z0-9_.:-]{1,100}$/.test(id)) {
                     await store.removeItem(db, 'wiki', 'page', id);
                     await store.removeItem(db, 'wiki', 'post', id);
                 }
                 continue;
             }
+            if (p.noindex) continue;
             const at = sqlFrom(p.revision_published_at || p.published_at || p.updated_at);
             if (!at || Date.parse(at) < since) continue;
             const url = https(p.url);
             const title = clean(p.title, 300);
             if (!url || !title) continue;
             // This read never sets a card's words (it leaves them to the page's own events): the card keeps what it has.
-            const r = await upsert({ source_service: 'wiki', source_type: 'page', source_id: id, kind: 'wiki',
+            // Nor can it see Wiki's listing gate: a page Wiki's events withdrew (held back, deleted after this read was
+            // fetched) stays out until Wiki lists it again (store.upsertUnlessWithdrawn).
+            const r = await store.upsertUnlessWithdrawn(db, { source_service: 'wiki', source_type: 'page', source_id: id, kind: 'wiki',
                 title, text: '', keep: ['text'], url, site: 'wiki', site_name: 'Wiki',
                 actor_subject: null, origin: 'system', label: 'Wiki', occurred_at: at, touch: true });
             if (r.created) created++;
