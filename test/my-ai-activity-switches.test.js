@@ -12,6 +12,10 @@
 //      run here for real): another tab switching to B before AI & Data is opened never makes B the card's owner.
 //   6. (review of #1665, point 3) Against the real server routes: an opt-in that timed out here and reaches the server
 //      after the opt-out that followed it was saved is refused, so the consent stays off.
+//   7. (review of 2c8208cf, point 2) A save names the verified owner; a token of another person put in place while the
+//      account entry still names the owner writes nothing and locks the card.
+//   8. (review of 2c8208cf, point 3) An opt-in refused because another tab changed the switch since is not sent again
+//      without a fresh click; a refused opt-out still is.
 //   node test/my-ai-activity-switches.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -75,6 +79,7 @@ function page({ header = true } = {}) {
                     if (!account) return resolve(response(401, { error: 'Unauthorized' }));
                     if (how === 'fail') return resolve(response(500, { error: 'Server error' }));
                     if (how === '504') return resolve(response(504, {}));
+                    if (req.method === 'PUT' && req.body.expect_user_id !== undefined && String(req.body.expect_user_id) !== account.id) return resolve(response(409, { error: 'This page belongs to another account. Reload it.', code: 'preferences.account_mismatch' }));
                     if (req.method === 'PUT') { Object.assign(account.prefs, req.body.ai_activity); return resolve(response(200, { ok: true, ai_activity: { ...account.prefs } })); }
                     return resolve(response(200, { user: { id: account.id }, preferences: { ai_activity: snapshot } }));
                 };
@@ -384,6 +389,7 @@ async function realServer() {
     const db = getDb();
     console.log = log;
     await db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (91, 'mae', 'x', 'user') ON CONFLICT DO NOTHING").run();
+    await db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (92, 'bo', 'x', 'user') ON CONFLICT DO NOTHING").run();
     const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
     const cfg = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
     const { signToken } = require('../server/auth/routes');
@@ -394,7 +400,8 @@ async function realServer() {
     const server = http.createServer(app);
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const token = signToken(await db.prepare('SELECT * FROM users WHERE id = ?').get(91), keys.privateKey, cfg);
-    return { db, server, token, base: `http://127.0.0.1:${server.address().port}` };
+    const tokenB = signToken(await db.prepare('SELECT * FROM users WHERE id = ?').get(92), keys.privateKey, cfg);
+    return { db, server, token, tokenB, base: `http://127.0.0.1:${server.address().port}` };
 }
 cases.push(['point 3 (review): a timed-out opt-in that reaches the server after the opt-out is not stored', async () => {
     const real = await realServer();
@@ -437,6 +444,88 @@ cases.push(['point 3 (review): a timed-out opt-in that reaches the server after 
             assert.deepStrictEqual([a.checked, a.indeterminate], [false, false], `${order}: the box shows off`);
             assert.strictEqual(status(), 'Saved.', `${order}: and "Saved." is true`);
         }
+    } finally {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+        real.server.close();
+    }
+}]);
+// A page of account 91 (the header verified it) on the real server; fetch is forwarded unless hold() names the request.
+function realPage(real, hold = () => false) {
+    const p = page({ header: false });
+    p.switchTo(real.token, '91');
+    vm.runInContext(`myPageAccount = { active: '91', token: ${JSON.stringify(real.token)}, userId: '91' };`, p.ctx);
+    p.sent = []; p.held = [];
+    p.ctx.fetch = (url, init) => {
+        const req = { method: init.method || 'GET', token: String(init.headers.Authorization || '').replace(/^Bearer /, ''), body: init.body ? JSON.parse(init.body) : null };
+        p.sent.push(req);
+        const go = () => fetch(real.base + url.slice(p.ctx.API.length), { method: init.method, headers: init.headers, body: init.body });
+        if (!hold(req)) return go();
+        return new Promise((resolve, reject) => p.held.push(() => go().then(resolve, reject)));
+    };
+    return p;
+}
+const storedFor = async (real, token) => (await (await fetch(real.base + '/api/auth/me', { headers: { authorization: `Bearer ${token}` } })).json()).preferences.ai_activity;
+cases.push(['point 2 (review 2c8208cf): a save is bound to the verified owner, not to whatever token is stored', async () => {
+    // The card of account 91 is loaded; then the stored token becomes account 92's while the account entry still
+    // says 91 (a late password-change answer or another tab rewrote only the token). Before: the opt-in click went
+    // out with 92's token, set 92's public attribution on and showed "Saved.".
+    const real = await realServer();
+    try {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id IN (91, 92)').run();
+        const { ctx, a, l, sent, status, switchTo } = realPage(real);
+        await ctx.loadAiActivityPrefs();
+        assert.strictEqual(a.disabled, false, 'loaded');
+        switchTo(real.tokenB, '91');
+        a.checked = true; await ctx.saveAiActivityPrefs(a);
+        const put = sent.filter((r) => r.method === 'PUT');
+        assert.strictEqual(put.length, 1);
+        assert.deepStrictEqual(await storedFor(real, real.tokenB), { show_ai_activity: false, show_me_as_lender: false }, 'the other person is not opted in');
+        assert.deepStrictEqual(await storedFor(real, real.token), { show_ai_activity: false, show_me_as_lender: false }, 'nor is the owner, who never got this click');
+        assert.strictEqual(put[0].body.expect_user_id, '91', 'the save names the verified owner');
+        assert.notStrictEqual(status(), 'Saved.');
+        assert.ok(/switched accounts/.test(status()), status());
+        assert.deepStrictEqual([a.checked, a.disabled, l.disabled], [false, true, true], 'the box goes back and the card is locked');
+        // The owner's own renewed session is still accepted.
+        switchTo(real.token, '91');
+        const ok = await fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { show_me_as_lender: true }, expect_user_id: '91' }) });
+        assert.strictEqual(ok.status, 200);
+        const bad = await fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ feed_previews: 'off', expect_user_id: { id: 91 } }) });
+        assert.strictEqual(bad.status, 400, 'a malformed owner is refused');
+    } finally {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id IN (91, 92)').run();
+        real.server.close();
+    }
+}]);
+cases.push(['point 3 (review 2c8208cf): a conflicting opt-in from another tab is not retried without a fresh click', async () => {
+    // Tab 1's opt-in is held; tab 2 turns the switch on, then off ("Saved."). Tab 1's opt-in then reaches the server
+    // on the revision it loaded and is refused. Before: tab 1 sent it again on the new revision and turned the consent
+    // back on while tab 2 said it was off.
+    const real = await realServer();
+    try {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+        let holdNext = false;
+        const one = realPage(real, (r) => r.method === 'PUT' && holdNext && !(holdNext = false));
+        const two = realPage(real);
+        await one.ctx.loadAiActivityPrefs();
+        await two.ctx.loadAiActivityPrefs();
+        holdNext = true;
+        one.a.checked = true; const clicked = one.ctx.saveAiActivityPrefs(one.a);
+        await settle();
+        assert.strictEqual(one.held.length, 1, 'tab 1\'s opt-in is on the wire');
+        two.a.checked = true; await two.ctx.saveAiActivityPrefs(two.a);
+        two.a.checked = false; await two.ctx.saveAiActivityPrefs(two.a);
+        assert.strictEqual(two.status(), 'Saved.');
+        one.held[0]();
+        await clicked;
+        assert.strictEqual(one.sent.filter((r) => r.method === 'PUT').length, 1, 'the refused opt-in is not sent again');
+        assert.strictEqual((await storedFor(real, real.token)).show_ai_activity, false, 'the consent tab 2 withdrew stays off');
+        assert.deepStrictEqual([one.a.checked, one.a.indeterminate], [false, false], 'tab 1 shows the account\'s off');
+        assert.notStrictEqual(one.status(), 'Saved.');
+        assert.ok(/another tab or on another device and is off/.test(one.status()), one.status());
+        // A fresh click is a new choice: it is stored.
+        one.a.checked = true; await one.ctx.saveAiActivityPrefs(one.a);
+        assert.strictEqual((await storedFor(real, real.token)).show_ai_activity, true, 'a fresh click turns it on');
+        assert.strictEqual(one.status(), 'Saved.');
     } finally {
         await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
         real.server.close();

@@ -441,6 +441,17 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
         return res.status(400).json({ error: 'ai_activity_if_rev needs ai_activity', code: 'preferences.ai_activity' });
     }
     const userId = req.user.sub || req.user.id;
+    // expect_user_id: the account the page verified as its own (the /my header). A session that is someone else's (a
+    // token another tab or a late answer put in place while the account entry still names the page's account) is
+    // refused before anything is written, so one person's click never sets another person's choices.
+    if (body.expect_user_id !== undefined) {
+        if (typeof body.expect_user_id !== 'string' && !Number.isSafeInteger(body.expect_user_id)) {
+            return res.status(400).json({ error: 'expect_user_id must be an account id', code: 'preferences.invalid' });
+        }
+        if (String(body.expect_user_id) !== String(req.user.id)) {
+            return res.status(409).set('Cache-Control', 'private, no-store').json({ error: 'This page belongs to another account. Reload it.', code: 'preferences.account_mismatch' });
+        }
+    }
     const out = { ok: true };
     // The AI activity choices first: a write refused as older than the stored one changes nothing, the feed choice
     // beside it included. ai_activity_if_rev is optional, so a page loaded before this release still saves.

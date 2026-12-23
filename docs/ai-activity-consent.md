@@ -10,7 +10,11 @@
 revision it was based on (`ai_activity_if_rev`) is stored only if no other write of
 that switch was stored since, otherwise it answers `409 preferences.ai_activity_stale`
 with the stored choices and changes nothing, so a save that arrives late never
-undoes a newer one.
+undoes a newer one. `/my` sends a refused turn-off again on the stored revision,
+but never a refused turn-on: that needs a fresh click, so another tab's withdrawal
+is not undone. A write may name `expect_user_id`, the account the page verified;
+for any other session it answers `409 preferences.account_mismatch` and stores
+nothing (`/my` always names its header's account).
 
 Approved first-party AI-activity callers (`live`, `ai`, `blog`, `bot`, `media`)
 holding the dedicated `network.ai_activity.read` grant recheck the choices for one

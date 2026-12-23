@@ -187,32 +187,56 @@ function saveAiActivityPrefs(input) {
     }
     input.indeterminate = false;
     aiActivityStatus('Saving…');
+    // The verified owner (the header's account) goes with the save: the server refuses it for any other session, so a
+    // token of another person that replaced this one while the account entry still names the owner writes nothing.
+    const ownerId = String(aiActivityOwner.userId);
     const run = async () => {
         const settled = () => { if (aiActivityPending[key] && aiActivityPending[key].run === run) delete aiActivityPending[key]; };
         const wire = (n) => { aiActivityInFlight[key] = (aiActivityInFlight[key] || 0) + n; aiActivityWrites[key] = (aiActivityWrites[key] || 0) + 1; };
         wire(1);
         const send = () => apiFetch('/api/auth/me/preferences', { method: 'PUT', token: account.token, body: JSON.stringify({
             ai_activity: { [key]: value },
+            expect_user_id: ownerId,
             ...(Number.isSafeInteger(aiActivityRev[key]) ? { ai_activity_if_rev: { [key]: aiActivityRev[key] } } : {}),
         }) });
         const keepRev = (answer) => { const rev = answer && answer.ai_activity_rev && answer.ai_activity_rev[key]; if (Number.isSafeInteger(rev)) aiActivityRev[key] = rev; };
-        let failed = null;
+        let failed = null, changed = null;
+        const stale = (e) => e.status === 409 && e.code === 'preferences.ai_activity_stale' && e.data && e.data.ai_activity_rev;
         try {
             let saved;
             try { saved = await send(); }
             catch (e) {
-                // 409: another save of this switch was stored since this page saw it (another device, or this page's
-                // own save that got no answer and arrived late). This click is newer than either: sent once more on
-                // the revision stored now. A second refusal is shown as unconfirmed.
-                if (e.status !== 409 || !e.data || !e.data.ai_activity_rev) throw e;
+                // 409 stale: another save of this switch was stored since this page saw it (another tab or device, or
+                // this page's own save that got no answer and arrived late). A turn-off is sent once more on the
+                // revision stored now: withdrawing consent never waits for a click. A turn-on is not: another tab may
+                // have turned it off after this page's click, and only a fresh click here may turn it back on.
+                if (!stale(e)) throw e;
                 keepRev(e.data);
-                saved = await send();
+                if (value) changed = e.data;
+                else saved = await send();
             }
-            keepRev(saved);
+            if (!changed) keepRev(saved);
         }
         catch (e) { failed = e; }
         finally { wire(-1); }
         settled();
+        if (changed) {
+            // Not stored: the box shows what the account holds now (unless a newer click of it waits), and says so.
+            const on = !!(changed.ai_activity && changed.ai_activity[key] === true);
+            delete aiActivityUnresolved[key];
+            delete aiActivityUnanswered[key];
+            if (!(key in aiActivityPending)) input.checked = on;
+            aiActivityPaint(input.id, key);
+            aiActivityStatus(aiActivityUnresolvedText() || ('“' + AI_ACTIVITY_NAMES[key] + '” was changed in another tab or on another device and is ' + (on ? 'on.' : 'off. Turn it on again to save it.')));
+            return;
+        }
+        if (failed && failed.status === 409 && failed.code === 'preferences.account_mismatch') {
+            // The session is another person's now: nothing was stored, and the card locks until a reload.
+            if (!(key in aiActivityPending)) input.checked = !value;
+            input.indeterminate = false;
+            aiActivitySwitched();
+            return;
+        }
         if (!failed) {
             delete aiActivityUnresolved[key];
             delete aiActivityUnanswered[key];
