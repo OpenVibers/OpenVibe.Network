@@ -211,6 +211,43 @@ const accountData = require('../server/identity/account-data');
         assert.strictEqual(Number(n), m.MAX_PER_PERSON, `adds at once stop at ${m.MAX_PER_PERSON}`);
     }
 
+    // A request that passed sign-in, then waited while the account was erased, folded away or banned, writes nothing.
+    {
+        const made = [];
+        for (const name of ['fay', 'gil', 'hal']) {
+            const subject = `usr_${ids.ulid()}`;
+            const username = `T167${name}${Date.now().toString(36)}`;
+            await db.prepare("INSERT INTO users (username, password_hash, display_name, subject_id, role) VALUES (?, 'x', ?, ?, 'user')").run(username, username, subject);
+            made.push(await db.prepare('SELECT * FROM users WHERE subject_id = ?').get(subject));
+        }
+        const [fay, gil, hal] = made;
+        const countOf = async (subject) => Number((await db.prepare('SELECT count(*) AS n FROM mesh_domains WHERE subject = ?').get(subject)).n);
+        // Fay's add waits on her account while her erasure commits; it must not leave a domain behind for the tombstone.
+        const fayDel = `del_${ids.ulid()}`;
+        await db.prepare(`INSERT INTO account_deletions (id, user_id, subject, status, requested_at, delete_after) VALUES (?, ?, ?, 'scheduled', ?, ?)`)
+            .run(fayDel, fay.id, fay.subject_id, '2026-10-30T12:00:00.000Z', '2026-11-29T12:00:00.000Z');
+        assert.ok(await accountData.erase(db, await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(fayDel), { now: Date.parse('2026-11-29T12:00:00Z') }));
+        const late = await m.add(db, fay.subject_id, 'late.fay-vibe.dev').then(() => null, (err) => err);
+        assert.ok(late instanceof m.MeshDomainError && late.status === 403, 'an add after the erasure is refused');
+        assert.strictEqual(await countOf(fay.subject_id), 0, 'and the erased person holds no domain');
+
+        // Gil's check is out when his account is folded into Hal's; Hal's check is out when he is banned.
+        for (const [who, change] of [
+            [gil, () => db.prepare('UPDATE users SET merged_into = ? WHERE id = ?').run(hal.id, gil.id)],
+            [hal, () => db.prepare("UPDATE users SET is_banned = 1, ban_reason = 'test' WHERE id = ?").run(hal.id)],
+        ]) {
+            const row = (await m.add(db, who.subject_id, `${who.username.toLowerCase()}.vibe-late.dev`)).row;
+            const slow = held([`${m.VALUE_PREFIX}${row.token}`]);
+            const check = m.verify(db, who.subject_id, row.id, { resolver: slow.resolver }).then(() => null, (err) => err);
+            while (!slow.asked()) await tick();
+            await change();
+            slow.release();
+            const err = await check;
+            assert.ok(err instanceof m.MeshDomainError && err.status === 403, `a check that comes back after the account changed is refused (${who.username})`);
+            assert.strictEqual(await statusOf(row.id), 'pending', 'and proves nothing');
+        }
+    }
+
     // Export carries the domain and its state, never the value; erasure removes the rows.
     const part = await accountData.networkPart(db, ada.id);
     const file = part.files.find((f) => f.name === 'mesh_domains.json');

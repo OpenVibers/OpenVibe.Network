@@ -90,6 +90,19 @@ async function subjectOf(db, user) {
     return sid;
 }
 
+/**
+ * The account behind subject, locked, still able to act: sign-in was checked when the request came in, but an
+ * erasure, a fold into another account or a ban can commit while the request waits (on this lock or on DNS). Erasure
+ * locks the same users row before it removes the rows, so a write after this check cannot outlive it.
+ */
+async function liveAccount(db, subject, lock) {
+    const row = await db.prepare(`SELECT id, deleted_at, merged_into, is_anon, is_banned FROM users WHERE subject_id = ? ${lock}`).get(subject);
+    if (!row || row.deleted_at || row.merged_into || row.is_anon || row.is_banned) {
+        throw new MeshDomainError(403, 'mesh_domains.account_inactive', 'this account can no longer add or prove a domain');
+    }
+    return row;
+}
+
 async function ownRow(db, subject, id) {
     const row = ID_RE.test(String(id || '')) ? await db.prepare('SELECT * FROM mesh_domains WHERE id = ? AND subject = ?').get(id, subject) : null;
     if (!row) throw new MeshDomainError(404, 'mesh_domains.not_found', 'no such domain');
@@ -105,7 +118,7 @@ async function add(db, subject, raw) {
     const domain = normalizeDomain(raw);
     // One add per person at a time (the account's row locked), so adds at once stay within the limit.
     return await db.tx(async () => {
-        await db.prepare('SELECT id FROM users WHERE subject_id = ? FOR UPDATE').get(subject);
+        await liveAccount(db, subject, 'FOR UPDATE');
         const had = await db.prepare('SELECT * FROM mesh_domains WHERE subject = ? AND domain = ?').get(subject, domain);
         if (had) return { created: false, row: had };
         const { n } = await db.prepare('SELECT count(*) AS n FROM mesh_domains WHERE subject = ?').get(subject);
@@ -142,6 +155,7 @@ async function verify(db, subject, id, { resolver = dns, now = Date.now() } = {}
         return await ownRow(db, subject, row.id);
     }
     await db.tx(async () => {
+        await liveAccount(db, subject, 'FOR SHARE');
         const mine = await db.prepare('SELECT * FROM mesh_domains WHERE id = ? AND subject = ? FOR UPDATE').get(row.id, subject);
         if (!mine) throw new MeshDomainError(404, 'mesh_domains.not_found', 'no such domain');
         if (mine.status === 'verified') {
