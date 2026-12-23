@@ -13,6 +13,7 @@ const contracts = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
 const { inQuiet, parseTime, validTimeZone, rowToConfig, configToView } = require('./quiet-hours');
 const { DIGEST_PERIODS } = require('./digest');
+const emailLimits = require('./email-limits');
 
 // Staff and platform notices: never hidden by a block.
 const BLOCK_EXEMPT_CATEGORIES = new Set(['moderation', 'system', 'admin']);
@@ -755,12 +756,13 @@ class NotificationService {
      * The daily caps, shared by the queue and the digest: 'user-cap', 'global-cap' or null.
      *  - user cap: site_settings email_user_daily_cap (default 30)
      *  - global cap: site_settings email_daily_cap (default 2000)
+     * Read through ./email-limits.js, the same reading Setup shows.
      */
     async emailCaps(userId) {
         try {
-            const userCap = parseInt(await this.db.getSetting?.('email_user_daily_cap'), 10) || 30;
+            const userCap = await emailLimits.appliedLimit(this.db, 'email_user_daily_cap');
             if (((await this._emailsSentToUserToday.get(userId))?.c || 0) >= userCap) return 'user-cap';
-            const globalCap = parseInt(await this.db.getSetting?.('email_daily_cap'), 10) || 2000;
+            const globalCap = await emailLimits.appliedLimit(this.db, 'email_daily_cap');
             if (((await this._emailsSentToday.get())?.c || 0) >= globalCap) return 'global-cap';
         } catch { /* guards are best-effort */ }
         return null;

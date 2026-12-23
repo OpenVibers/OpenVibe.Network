@@ -20,6 +20,19 @@ const ADMIN_SETTING_COPY = {
         "Keep notifications (days)",
         "Notifications older than this are removed; the default is 90 days. Higher keeps more history, lower removes it sooner; removed history cannot be restored here."
     ],
+    // The same names as Setup's read-only "Email limits" (plan new 332), where the limit that applies is shown.
+    "email_user_daily_cap": [
+        "Emails to one person a day",
+        "Notification and digest emails one person can get in 24 hours; the default is 30. Checked before the total. Blank or 0 means the default."
+    ],
+    "email_daily_cap": [
+        "Emails in total a day",
+        "Notification and digest emails everyone together can get in 24 hours; the default is 2000. For one person the lower of this and the per-person limit wins. Blank or 0 means the default."
+    ],
+    "email_verify_user_daily_cap": [
+        "Address checks per person a day",
+        "Emails that confirm a person's address in 24 hours; the default is 6. A limit of its own. Blank or 0 means the default."
+    ],
     "notification_email_critical_only": [
         "Email only urgent notifications",
         "Limits notification emails to critical messages; the default is on. Turn it off to allow other notification priorities by email."

@@ -196,6 +196,7 @@ function setupRender(root) {
         : '';
     root.innerHTML = setupHead(summary)
         + (d.rows.length ? groups : '<p class="muted">No service asks anything of you yet. When one publishes its settings, its keys appear here.</p>')
+        + setupLimitsHtml(d.email_limits)
         + empty + reach
         + '<p class="setup-foot muted">Network\'s own email and Discord keys are on the <a href="/admin/settings">Settings</a> tab; the AI providers\' keys are also on the <a href="/admin/ai">AI</a> tab.</p>';
     for (const li of root.querySelectorAll('[data-setup-row]')) setupAttachControls(li);
@@ -207,6 +208,39 @@ function setupRender(root) {
         if (li) setupShowResult(li, 'Ready. It saves when you confirm it\'s you (the bar at the top).', 'muted');
     }
     if (window.OVForms && window.OVForms.enhance) window.OVForms.enhance(root);
+}
+
+/**
+ * Which email limit applies (plan new 332): Network's three daily email limits as the senders read them, read only.
+ * A saved 0 or a word falls back to the default, so the saved number and the one that applies can differ; for one
+ * person the lower of the person and total limits wins. Changing a limit stays on the Settings tab.
+ */
+function setupLimitsHtml(e) {
+    if (!e || !Array.isArray(e.limits) || !e.limits.length) return '';
+    const n = (v) => Number(v).toLocaleString('en-US');
+    const words = (l) => {
+        const now = l.applies < 1 ? 'Applies: none are sent' : 'Applies: ' + n(l.applies) + ' a day';
+        if (l.source === 'saved') return now + ' (saved on Settings).';
+        if (l.source === 'ignored') return now + ' (the default: the saved "' + l.saved + '" does not count).';
+        return now + ' (the default; nothing is saved).';
+    };
+    const chip = { saved: ['Saved', 'ok'], ignored: ['Default', 'warn'], unset: ['Default', 'muted'] };
+    const rows = e.limits.map((l) => {
+        const [word, tone] = chip[l.source] || chip.unset;
+        const sent = l.key === 'email_daily_cap' && typeof e.sent_24h === 'number' ? ' ' + n(e.sent_24h) + ' sent in the last 24 hours.' : '';
+        return '<li class="setup-row is-limit is-' + (l.source === 'ignored' ? 'not_working' : 'connected') + '" data-limit="' + esc(l.key) + '">'
+            + '<div class="setup-row-main"><div class="setup-row-title"><strong>' + esc(l.title) + '</strong> <span class="setup-state is-' + tone + '">' + esc(word) + '</span></div>'
+            + '<p class="setup-purpose">' + esc(l.what) + '</p>'
+            + '<p class="setup-state-line is-' + tone + '">' + esc(words(l) + sent) + '</p>'
+            + '<p class="setup-from"><code>' + esc(l.key) + '</code></p></div></li>';
+    }).join('');
+    const lead = e.per_person < 1 ? 'No notification emails are sent: a limit is below 1.'
+        : 'For one person the lower limit wins: at most ' + n(e.per_person) + ' notification emails a day.';
+    return '<section class="setup-group setup-limits" id="setup-email-limits" aria-labelledby="setup-limits-h">'
+        + '<h3 id="setup-limits-h">Email limits <span class="setup-state is-muted">Read only</span></h3>'
+        + '<p class="setup-limits-lead" role="note"><strong>' + esc(lead) + '</strong> The first two hold back only notification and digest emails; sign-in and password emails always go.</p>'
+        + '<ol class="setup-rows">' + rows + '</ol>'
+        + '<p class="setup-limits-change"><a class="btn btn-secondary btn-sm" href="/admin/settings">Change on Settings</a></p></section>';
 }
 
 function setupRowHtml(row) {
