@@ -5,7 +5,25 @@
 `show_me_as_lender` are on. The account switches live in
 `user_preferences.site_prefs.ai_activity` (both off by default; account writes and
 `GET /api/auth/me preferences.ai_activity` are owned by
-`server/preferences/ai-activity.js`).
+`server/preferences/ai-activity.js`). Each switch carries a revision
+(`preferences.ai_activity_rev`); a `PUT /api/auth/me/preferences` that names the
+revision it was based on (`ai_activity_if_rev`) is stored only if no other write of
+that switch was stored since, otherwise it answers `409 preferences.ai_activity_stale`
+with the stored choices and changes nothing, so a save that arrives late never
+undoes a newer one. A write that turns a switch on without naming that switch's
+revision (a page loaded before revisions, which sends both switches as its boxes
+showed) is stored only if the switch is already on or was never stored; over a
+stored off it gets the same 409 and asks for a reload, so a stale tab never turns
+a withdrawn consent back on. `/my` sends a refused turn-off again on the stored revision,
+but never a refused turn-on: that needs a fresh click, so another tab's withdrawal
+is not undone. A turn-on clicked before a refusal of that switch (queued behind the
+refused save) is not sent either: only a click made after it turns the switch on. A write may name `expect_user_id`, the account the page verified;
+for any other session it answers `409 preferences.account_mismatch` and stores
+nothing (`/my` always names its header's account). A write that turns a switch on
+without naming the account is stored only if the account already holds it on
+(otherwise the same `409 preferences.ai_activity_stale` asking for a reload): a page
+from before this release whose token was replaced by another person's would
+otherwise turn on a switch that person never set.
 
 Approved first-party AI-activity callers (`live`, `ai`, `blog`, `bot`, `media`)
 holding the dedicated `network.ai_activity.read` grant recheck the choices for one
