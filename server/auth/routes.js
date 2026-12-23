@@ -457,7 +457,8 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
     // beside it included. ai_activity_if_rev is optional, so a page loaded before this release still saves,
     // except a turn-on of a switch the account holds off (it needs the revision; server/preferences/ai-activity.js).
     if (hasAi) {
-        const saved = await aiActivity.writeChecked(db, userId, normalizedAi, ifRev);
+        // owner: the page named this account (checked above). A write without it turns on only a switch already on.
+        const saved = await aiActivity.writeChecked(db, userId, normalizedAi, ifRev, { owner: body.expect_user_id !== undefined });
         if (saved.stale) {
             // needsRevision: a turn-on without the switch's revision (a page from before revisions) over a stored off.
             const error = saved.needsRevision ? 'This page is out of date. Reload it to turn this choice on.' : 'This choice was changed since this page loaded it.';

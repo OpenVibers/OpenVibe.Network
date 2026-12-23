@@ -543,7 +543,7 @@ cases.push(['point 3 (review 28eae1be): an opt-in queued before a conflict on th
     const real = await realServer();
     try {
         await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
-        const on = await fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { show_ai_activity: true } }) });
+        const on = await fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { show_ai_activity: true }, expect_user_id: '91' }) });
         assert.strictEqual(on.status, 200);
         let holdNext = false;
         const one = realPage(real, (r) => r.method === 'PUT' && holdNext && !(holdNext = false));
@@ -598,7 +598,10 @@ cases.push(['point 2 (review 006a9f18): an old tab\'s stale opt-in does not undo
         const oldTab = { show_ai_activity: true, show_me_as_lender: false };
         const oldSave = () => fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { ...oldTab } }) })
             .then(async (r) => ({ status: r.status, body: await r.json() }));
-        assert.strictEqual((await oldSave()).status, 200, 'the old tab turned activity on');
+        // Activity was turned on by a page that names its account (an old page cannot turn on a switch never stored).
+        const seed = await fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { ...oldTab }, expect_user_id: '91' }) });
+        assert.strictEqual(seed.status, 200, 'activity is on');
+        assert.strictEqual((await oldSave()).status, 200, 'the old tab may resend an on the account holds');
         const two = realPage(real);
         await two.ctx.loadAiActivityPrefs();
         assert.strictEqual(two.a.checked, true);
@@ -624,7 +627,7 @@ cases.push(['minor (review 006a9f18): a skipped opt-in keeps the other switch\'s
     const real = await realServer();
     try {
         await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
-        const on = await fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { show_ai_activity: true } }) });
+        const on = await fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { show_ai_activity: true }, expect_user_id: '91' }) });
         assert.strictEqual(on.status, 200);
         let holdNext = false;
         const one = realPage(real, (r) => r.method === 'PUT' && holdNext && !(holdNext = false));

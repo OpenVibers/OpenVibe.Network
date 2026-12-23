@@ -19,7 +19,11 @@ but never a refused turn-on: that needs a fresh click, so another tab's withdraw
 is not undone. A turn-on clicked before a refusal of that switch (queued behind the
 refused save) is not sent either: only a click made after it turns the switch on. A write may name `expect_user_id`, the account the page verified;
 for any other session it answers `409 preferences.account_mismatch` and stores
-nothing (`/my` always names its header's account).
+nothing (`/my` always names its header's account). A write that turns a switch on
+without naming the account is stored only if the account already holds it on
+(otherwise the same `409 preferences.ai_activity_stale` asking for a reload): a page
+from before this release whose token was replaced by another person's would
+otherwise turn on a switch that person never set.
 
 Approved first-party AI-activity callers (`live`, `ai`, `blog`, `bot`, `media`)
 holding the dedicated `network.ai_activity.read` grant recheck the choices for one

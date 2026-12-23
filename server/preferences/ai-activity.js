@@ -91,16 +91,26 @@ const revOf = (k) => `(CASE WHEN jsonb_typeof(${objectAt('ai_activity_rev')}->'$
  * lender click would otherwise send its stale activity `true` and switch public attribution back on (review of
  * 006a9f18, point 2). Such a write is refused whole ({ stale: true, needsRevision: true }); turning a withdrawn choice
  * back on needs the current revision, which only a page that read it sends.
+ *
+ * owner: the write named the account its page verified, and the session is that account (PUT /api/auth/me/preferences
+ * checks expect_user_id before calling). Without it a choice may be turned on only if the account already holds it
+ * on. A page from before this release sends both switches and no owner: after another person's token replaced its
+ * own (the multi-account entry), its click carried activity `true` to that other account, and a switch the other
+ * person never stored was turned on, so they were publicly attributed without opting in (review of 02753264, point
+ * 2). Off and an on the account already holds need no owner; withdrawing never waits.
  */
-async function writeChecked(db, userId, patch, ifRev = null) {
+async function writeChecked(db, userId, patch, ifRev = null, { owner = false } = {}) {
     const next = normalizePatch(patch);
     const base = ifRev ? normalizeIfRev(ifRev, next) : null;
     for (const k of [...Object.keys(next), ...Object.keys(base || {})]) if (!KEYS.includes(k)) throw new Error('unknown AI activity choice');   // only fixed names reach the SQL
     await db.prepare(`INSERT INTO user_preferences (user_id, site_prefs, updated_at) VALUES (?, '{}', ov_now()) ON CONFLICT(user_id) DO NOTHING`).run(userId);
     const bumps = Object.keys(next).map((k) => `'${k}', GREATEST(${revOf(k)} + 1, floor(extract(epoch from clock_timestamp()) * 1000)::numeric)`).join(', ');
-    const blindOn = Object.keys(next).filter((k) => next[k] === true && !(base && k in base));
+    const turnsOn = Object.keys(next).filter((k) => next[k] === true);
+    const unowned = owner === true ? [] : turnsOn;   // no verified owner: only an on the account already holds
+    const blindOn = turnsOn.filter((k) => !unowned.includes(k) && !(base && k in base));
     const checks = [
         ...Object.keys(base || {}).map((k) => `AND ${revOf(k)} = ?::numeric`),
+        ...unowned.map((k) => `AND ${objectAt('ai_activity')}->'${k}' = 'true'::jsonb`),
         ...blindOn.map((k) => `AND (${objectAt('ai_activity')}->'${k}' = 'true'::jsonb OR (${objectAt('ai_activity')}->'${k}' IS NULL AND ${revOf(k)} = 0))`),
     ].join(' ');
     const row = await db.prepare(`UPDATE user_preferences SET site_prefs = (${PREFS} || jsonb_build_object(
@@ -111,15 +121,17 @@ async function writeChecked(db, userId, patch, ifRev = null) {
         .get(JSON.stringify(next), userId, ...Object.values(base || {}).map(String));
     if (!row) {
         const state = await readState(db, userId);
-        return { stale: true, needsRevision: blindOn.some((k) => state.choices[k] !== true), ...state };
+        const needsOwner = unowned.some((k) => state.choices[k] !== true);
+        return { stale: true, needsOwner, needsRevision: needsOwner || blindOn.some((k) => state.choices[k] !== true), ...state };
     }
     let prefs = {};
     try { prefs = JSON.parse(row.site_prefs); } catch { prefs = {}; }
     return { stale: false, choices: storedChoices(prefs), revs: storedRevs(prefs) };
 }
 
+/** A server-side write for an account the caller names itself (no session that could be someone else's). */
 async function write(db, userId, patch) {
-    const saved = await writeChecked(db, userId, patch);
+    const saved = await writeChecked(db, userId, patch, null, { owner: true });
     if (saved.stale) throw Object.assign(new Error('a withdrawn AI activity choice is turned on only with its revision'), { status: 409 });
     return saved.choices;
 }
