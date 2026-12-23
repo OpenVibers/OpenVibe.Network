@@ -10,6 +10,8 @@
  * rebuilt when that changes: every open site (its OpenVibe.<Name>, "OpenVibe <Name>" and host), every tool in the Tools
  * catalog (multi-word names only: a one-word tool name is too often an ordinary word), the features and pages listed in
  * CURATED below, and every concept whose term request has been answered with an OpenVibe page (OpenVibe.Wiki, piece 3).
+ * OpenVibe.Wiki articles handed in as `wiki` (seeds.wikiTerms: public titles, redirect titles as aliases) join after
+ * those and before harvested docs pages; nothing hands them in yet, so production serves no Wiki article terms.
  * openvibe-shared/ov-terms.js links them; this serves them.
  *
  *   GET  /api/v1/terms                 { version, terms: [{ id, label, aliases, url, summary, site, kind, sameAs? }] }
@@ -125,7 +127,27 @@ function conceptName(raw) {
     return name;
 }
 
-function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(), log = console } = {}) {
+/** Terms from a seeding source whose id and label are still free; an alias another term already uses is dropped. */
+function joinUnclaimed(list, taken, ids, max) {
+    const out = [];
+    for (const t of list.slice(0, max)) {
+        if (!t || !t.id || !https(t.url) || ids.has(t.id)) continue;
+        const k = key(t.label);
+        if (!k || taken.has(k)) continue;
+        ids.add(t.id);
+        taken.add(k);
+        const aliases = [];
+        for (const a of Array.isArray(t.aliases) ? t.aliases : []) {
+            if (typeof a !== 'string' || !key(a) || taken.has(key(a))) continue;
+            taken.add(key(a));
+            aliases.push(a);
+        }
+        out.push({ ...t, aliases });
+    }
+    return out;
+}
+
+function createTerms({ db, sites, catalog, products, docs, wiki, now = () => Date.now(), log = console } = {}) {
     let cached = null;
     let answered = [];   // done requests: concept terms with an OpenVibe page
     async function loadAnswered() {
@@ -146,23 +168,17 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         const listed = typeof sites === 'function' ? sites() : sites;
         const cat = catalog && typeof catalog.peek === 'function' ? catalog.peek().catalog || catalog.peek() : catalog;
         const base = [...CURATED, ...siteTerms(listed), ...seeds.productTerms(productList(), listed), ...toolTerms(cat)];
-        const docList = docs && typeof docs.terms === 'function' ? docs.terms() : (Array.isArray(docs) ? docs : []);
-        // Approved Wiki answers and curated/base terms keep their labels and aliases: harvested docs never override
-        // an existing term (curated, site, product, tool or an approved Wiki page) by normalized title or alias.
+        const listOf = (src) => (src && typeof src.terms === 'function' ? src.terms() : (Array.isArray(src) ? src : []));
+        // Curated/base terms and approved Wiki answers keep their labels and aliases: Wiki article titles and
+        // redirects join next, then harvested docs, and neither ever overrides a term already in the registry
+        // by normalized title or alias (a Wiki redirect that names a curated term is dropped from its aliases).
         const taken = new Set([...base, ...answered].flatMap((t) => [key(t.label), ...((t.aliases || []).map(key))]));
-        const baseIds = new Set(base.map((t) => t.id));
-        const docTerms = [];
-        const seenDoc = new Set();
-        for (const t of Array.isArray(docList) ? docList.slice(0, 1000) : []) {
-            if (!t || !t.id || !https(t.url) || baseIds.has(t.id) || seenDoc.has(t.id)) continue;
-            const k = key(t.label);
-            if (!k || taken.has(k)) continue;
-            seenDoc.add(t.id);
-            taken.add(k);
-            docTerms.push(t);
-        }
-        // Curated, sites, products, tools and approved answers come before harvested docs, so a cut drops docs first.
-        const all = [...base, ...answered, ...docTerms];
+        const ids = new Set([...base, ...answered].map((t) => t.id));
+        const wikiTerms = joinUnclaimed(listOf(wiki), taken, ids, 2000);
+        const docTerms = joinUnclaimed(listOf(docs), taken, ids, 1000);
+        // Curated, sites, products, tools, approved answers and Wiki articles come before harvested docs, so a cut
+        // drops docs first.
+        const all = [...base, ...answered, ...wikiTerms, ...docTerms];
         const seen = new Set();
         const externalOk = (t) => t.site !== 'external' || !/(^|\.)openvibe\.[a-z]+$/i.test(new URL(t.url).hostname);
         const terms = withinLimits(all.map(bounded).filter((t) => t && externalOk(t) && !seen.has(t.id) && seen.add(t.id)));

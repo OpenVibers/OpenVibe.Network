@@ -1,8 +1,8 @@
 'use strict';
 /**
  * OpenVibe Terms seeding sources beyond the open-site list, Tools catalog and CURATED list
- * (plan-link-graph-1218 piece 2): product domains from OpenVibe.Contracts and each open site's published
- * documentation pages, read from that site's own /llms.txt docs list.
+ * (plan-link-graph-1218 piece 2): product domains from OpenVibe.Contracts, OpenVibe.Wiki article titles and
+ * redirects, and each open site's published documentation pages, read from that site's own /llms.txt docs list.
  *
  * The owner, 12-18: "links like this … Connect … actually link to the site that it's on, or Mac and Linux
  * installer link to a relevant installer, or Tailscale Funnel or Cloudflare Tunnel would link to a wiki article
@@ -76,6 +76,63 @@ function productTerms(products, listed) {
         });
     }
     return out;
+}
+
+// Wiki article terms: a person's or a bare name's article never becomes an automatic link anywhere it is named.
+const WIKI_NO_LINK_KINDS = /^(?:person|people|user|profile|name|account|member)$/i;
+const WIKI_PATH = /^\/w\/[A-Za-z0-9._~%-]{1,64}\/[A-Za-z0-9._~%-]{1,200}$/;
+const WIKI_TERMS_MAX = 1000;
+const WIKI_ALIASES_MAX = 8;
+
+/** A Wiki title or redirect title fit to be linked: two or more words, plain text, not a handle or a slug. */
+function wikiLabel(raw) {
+    if (typeof raw !== 'string' || /[<>]/.test(raw)) return null;
+    const label = plain(raw.replace(/[`*_]/g, ''), 80);
+    if (label.length < 3 || !/\s/.test(label) || /^@|[{}\\]|https?:/i.test(label)) return null;
+    return label;
+}
+
+/**
+ * OpenVibe.Wiki articles as concept terms: each public article's title, with the titles that redirect to it as
+ * aliases. Only https pages on the Wiki's own host at /w/<space>/<slug> are kept, at their exact canonical path:
+ * the path's case is kept and a literal /index page is its own article, never folded into its parent. An entry
+ * for a path already seen is a genuine alias of that article (its title joins the aliases), never a second term;
+ * a later article whose title another article already claimed is left out. Private, unindexable, person and name
+ * articles stay out, so name and person auto-linking stays off. The registry adds these after its curated, site,
+ * product, tool and approved terms, so none of those ever loses its label or alias to a Wiki title.
+ */
+function wikiTerms(catalogue, { host = 'openvibe.wiki' } = {}) {
+    const list = Array.isArray(catalogue) ? catalogue : (catalogue && Array.isArray(catalogue.pages) ? catalogue.pages : []);
+    const wikiHost = String(host || '').toLowerCase();
+    const byPath = new Map();
+    const claimed = new Set();
+    for (const e of list.slice(0, WIKI_TERMS_MAX * 2)) {
+        if (!e || typeof e !== 'object' || typeof e.url !== 'string') continue;
+        if ((e.visibility != null && e.visibility !== 'public') || e.indexable === false || e.public === false) continue;
+        if (WIKI_NO_LINK_KINDS.test(String(e.kind || e.type || ''))) continue;
+        let u;
+        try { u = new URL(e.url); } catch { continue; }
+        if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hostname.toLowerCase() !== wikiHost) continue;
+        if (!WIKI_PATH.test(u.pathname) || /(?:^|\/)\.\.?(?:\/|$)/.test(u.pathname)) continue;
+        const path = u.pathname;
+        const names = [e.title, ...(Array.isArray(e.redirects) ? e.redirects : [])].map(wikiLabel);
+        let t = byPath.get(path);
+        if (!t) {
+            if (!names[0] || claimed.has(key(names[0])) || byPath.size >= WIKI_TERMS_MAX) continue;
+            const slug = path.slice(3).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'page';
+            const pathHash = crypto.createHash('sha256').update(path).digest('hex').slice(0, 10);
+            t = { id: `wiki:${slug}-${pathHash}`, label: names[0], aliases: [], url: `https://${wikiHost}${path}`,
+                summary: plain(e.summary, 160) || 'An article on OpenVibe.Wiki', site: 'wiki', kind: 'concept' };
+            claimed.add(key(t.label));
+            byPath.set(path, t);
+        }
+        for (const name of names) {
+            if (!name || claimed.has(key(name)) || t.aliases.length >= WIKI_ALIASES_MAX) continue;
+            claimed.add(key(name));
+            t.aliases.push(name);
+        }
+    }
+    return [...byPath.values()];
 }
 
 // Only relevant Markdown blocks: the same outside-code lines feed both discovery and the HTML check.
@@ -385,6 +442,6 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
 }
 
 module.exports = {
-    productTerms, parseDocLinks, createDocsSource, guardedGet,
+    productTerms, wikiTerms, parseDocLinks, createDocsSource, guardedGet,
     DOCS_PER_SITE, DOCS_SITES_MAX, DOCS_BYTES_MAX, DOCS_TIMEOUT_MS, DOCS_AT_ONCE, DOCS_REFRESH_MS,
 };
