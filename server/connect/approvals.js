@@ -12,6 +12,13 @@
  *
  * The summary is what the person reads: the app, the action and what it touches. The input itself is
  * not in the summary; only its digest is kept, so the same input can be recognised later.
+ *
+ * A resumed request (with `resume`, off unless CONNECT_APPROVAL_RESUME=1): the same person, caller, app,
+ * action and input digest asked again while the first ask is still fresh gets the first ask back instead
+ * of a second one: still pending, the line the person already sees; approved and not yet used, that
+ * approval; denied, that no. Fresh means before the row's own expiry and created within the current TTL,
+ * so a shorter policy shortens an older row and nothing ever extends one. An approval runs one action:
+ * the wait that sees it approved spends it (`used_at`), and a spent one is never resumed.
  */
 const crypto = require('crypto');
 const { newId } = require('./ids');
@@ -34,7 +41,7 @@ function view(row) {
     return {
         id: row.id, app: row.app, action: row.action, summary: row.summary, state: row.state,
         created_at: row.created_at, expires_at: row.expires_at, decided_at: row.decided_at || null,
-        caller_id: row.caller_id,
+        used_at: row.used_at || null, caller_id: row.caller_id,
     };
 }
 
@@ -63,15 +70,30 @@ async function list(db, subject, { state = null } = {}) {
     return rows.map(view);
 }
 
-/** Write the request down and let the caller wait. */
-async function request(db, { subject, callerId, app, action, summary, input, ttlMs = DEFAULT_TTL_MS }) {
-    const id = newId('cap');
+/** The earlier, still fresh ask for this same request, or null. */
+async function resumable(db, { subject, callerId, app, action, digest, at, ttlMs }) {
+    const since = new Date(Date.parse(at) - ttlMs).toISOString();
+    return await db.prepare(`SELECT * FROM connect_approvals
+            WHERE subject = ? AND caller_id = ? AND app = ? AND action = ? AND input_digest = ? AND expires_at > ? AND created_at > ?
+              AND (state IN ('pending', 'denied') OR (state = 'approved' AND used_at IS NULL))
+            ORDER BY created_at DESC, id DESC LIMIT 1`)
+        .get(subject, callerId, app, action, digest, at, since) || null;
+}
+
+/** Write the request down and let the caller wait; with `resume`, a fresh earlier ask for the same input comes back. */
+async function request(db, { subject, callerId, app, action, summary, input, ttlMs = DEFAULT_TTL_MS, resume = false }) {
     const at = nowIso();
+    const digest = digestOf(input);
+    if (resume) {
+        const earlier = await resumable(db, { subject, callerId, app, action, digest, at, ttlMs });
+        if (earlier) return { ...view(earlier), resumed: true };
+    }
+    const id = newId('cap');
     const expires = new Date(Date.parse(at) + ttlMs).toISOString();
     await db.prepare(`INSERT INTO connect_approvals (id, subject, caller_id, app, action, summary, input_digest, state, created_at, expires_at)
                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
-        .run(id, subject, callerId, app, action, String(summary || `${app}.${action}`).slice(0, 500), digestOf(input), at, expires);
-    return view(await db.prepare('SELECT * FROM connect_approvals WHERE id = ?').get(id));
+        .run(id, subject, callerId, app, action, String(summary || `${app}.${action}`).slice(0, 500), digest, at, expires);
+    return { ...view(await db.prepare('SELECT * FROM connect_approvals WHERE id = ?').get(id)), resumed: false };
 }
 
 /** The person decides. Only a pending request can be decided, and only by its owner. */
@@ -89,14 +111,19 @@ async function decide(db, subject, id, decision) {
 }
 
 /**
- * Wait for the answer. → { state: 'approved' | 'denied' | 'expired' }
- * A request past its expiry is expired, whether or not anyone noticed.
+ * Wait for the answer. → { state: 'approved' | 'denied' | 'expired' | 'pending' | 'used' }
+ * A request past its expiry is expired, whether or not anyone noticed. An approval is spent by the wait
+ * that sees it: one approval, one action; a second waiter on the same row gets 'used', not a second run.
  */
 async function wait(db, id, { timeoutMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS, now = () => Date.now() } = {}) {
     const start = now();
     for (;;) {
         const row = await db.prepare('SELECT * FROM connect_approvals WHERE id = ?').get(String(id));
         if (!row) return { state: 'expired' };
+        if (row.state === 'approved') {
+            const r = await db.prepare("UPDATE connect_approvals SET used_at = ? WHERE id = ? AND state = 'approved' AND used_at IS NULL").run(nowIso(), row.id);
+            return { state: r.changes ? 'approved' : 'used' };
+        }
         if (row.state !== 'pending') return { state: row.state };
         if (row.expires_at <= nowIso()) {
             await db.prepare("UPDATE connect_approvals SET state = 'expired' WHERE id = ? AND state = 'pending'").run(row.id);

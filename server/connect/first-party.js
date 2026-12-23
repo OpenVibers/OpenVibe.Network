@@ -44,7 +44,7 @@ const FIRST_PARTY = Object.freeze({
 const isFirstParty = (app) => Object.prototype.hasOwnProperty.call(FIRST_PARTY, String(app || ''));
 const TTL_SEC = 600;
 
-function createFirstParty({ db, privateKey, issuer, approvals, writeLog = null, approvalWaitMs, now = () => Date.now(), log = console } = {}) {
+function createFirstParty({ db, privateKey, issuer, approvals, writeLog = null, approvalWaitMs, approvalResume = false, now = () => Date.now(), log = console } = {}) {
     const canSign = !!(privateKey && String(privateKey).includes('BEGIN') && issuer);
 
     async function grantOf(who, app) {
@@ -80,7 +80,7 @@ function createFirstParty({ db, privateKey, issuer, approvals, writeLog = null, 
         const def = { key: app, name: FIRST_PARTY[app].name };
         const approval = await approvals.request(db, {
             subject: who.subject, callerId: who.caller.id, app, action,
-            summary: approvals.summaryOf(def, { name: action, title: `${tool} in ${FIRST_PARTY[app].name}` }, input || {}), input: input || {},
+            summary: approvals.summaryOf(def, { name: action, title: `${tool} in ${FIRST_PARTY[app].name}` }, input || {}), input: input || {}, resume: approvalResume,
         });
         const decided = await approvals.wait(db, approval.id, approvalWaitMs ? { timeoutMs: approvalWaitMs } : {});
         if (decided.state === 'approved') return { ok: true };
