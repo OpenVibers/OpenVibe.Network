@@ -33,7 +33,9 @@
  * Reasons never carry an amount held or a role: `why` is a list of codes ({ code, n? }, n only for counts of days,
  * go-lives and sanctions), `reasons` the same in words. `steps` never carries one either: only days to wait, go-lives
  * and the thresholds of POLICY (Vibes in the units the person's own wallet shows). What could not be read is never
- * counted as none held: the level is not lowered for it.
+ * counted as none held: the level is not lowered for it. Nor is a query that failed (the moderation log, go-lives,
+ * passkeys) read as none: that look is incomplete, what stood before stands as far as the failure could explain it
+ * (stand), and the view is unavailable.
  *
  * What is held is kept per source (review of #1591): each of OpenCoins and Vibes is read now, else its last reading
  * stands for a week, else it is unknown. A confirmed zero of one source lowers the level even while the other cannot be
@@ -247,6 +249,11 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
         if (b.level === 0 || b.level === 4 || !user || !user.subject_id) return { level: b.level, why: b.why, facts };
         let { level } = b;
         const why = [...b.why];
+        // A query that failed is not "none": no sanction, no go-live, no passkey would each be a guess (refresh stands
+        // on the last complete look instead). cap: the most a source that failed could give; below it the look is open.
+        let sanctionsFailed = false;
+        let cap = 0;
+        const incomplete = () => (sanctionsFailed || level < cap ? { incomplete: { sanctions: sanctionsFailed, cap } } : {});
         const since = new Date(now() - POLICY.sanctionDays * DAY).toISOString();
         try {
             const s = await db.prepare(`SELECT COUNT(*) AS n, MAX(occurred_at) AS last FROM moderation_audit WHERE target_subject = ? AND occurred_at > ?
@@ -255,8 +262,8 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
                 const last = s.last instanceof Date ? s.last.getTime() : Date.parse(String(s.last || ''));
                 return { level: 0, why: [{ code: 'sanctions', n: Number(s.n) }], facts: { ...facts, lastSanction: Number.isFinite(last) ? last : null } };
             }
-        } catch { /* no moderation log here: nothing against them */ }
-        if (level < 2) return { level, why, facts };
+        } catch { sanctionsFailed = true; }
+        if (level < 2) return { level, why, facts, ...incomplete() };
         try {
             // Each broadcast leaves a recording in the feed (and a stream item while on air): the larger count is the go-lives.
             const lives = await db.prepare(`SELECT SUM(CASE WHEN source_type = 'recording' THEN 1 ELSE 0 END) AS rec,
@@ -266,13 +273,13 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
             facts.goLives = n;
             if (n >= POLICY.trustedGoLives) { level = Math.max(level, 4); why.push({ code: 'went_live', n }); }
             else if (n >= POLICY.regularGoLives) { level = Math.max(level, 3); why.push({ code: 'went_live', n }); }
-        } catch { /* no feed here */ }
+        } catch { cap = 4; }
         try {
             const pk = await db.prepare('SELECT COUNT(*) AS n FROM user_passkeys WHERE user_id = ?').get(user.id);
             facts.hasPasskey = Number(pk && pk.n) > 0;
             if (facts.hasPasskey && facts.age >= POLICY.passkeyDays * DAY) { level = Math.max(level, 3); why.push({ code: 'passkey' }); }
-        } catch { /* no passkeys here */ }
-        if (level >= 4) return { level, why, facts };
+        } catch { if (facts.age >= POLICY.passkeyDays * DAY) cap = Math.max(cap, 3); }
+        if (level >= 4) return { level, why, facts, ...incomplete() };
         // What is held raises the level; the amount is never said. Each source on its own: read now, else its last
         // reading (a week), else unknown. Unknown is not none, and a confirmed zero is.
         const t = now();
@@ -309,7 +316,7 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
         if (level > before) evidenceAt = Math.max(...[lv === level ? eff.vibes.at : -Infinity, lc === level ? eff.opencoins.at : -Infinity]);
         // At the top by what is read now, what could not be read changes nothing.
         const levelNow = Math.max(before, cur.vibes == null ? 0 : fromVibes({ value: cur.vibes }), cur.opencoins == null ? 0 : fromCoins({ value: cur.opencoins }));
-        return { level, why, facts, held: { known, unknown, evidenceAt }, ...(unread && levelNow < 4 ? { holdings: 'unavailable' } : {}) };
+        return { level, why, facts, held: { known, unknown, evidenceAt }, ...(unread && levelNow < 4 ? { holdings: 'unavailable' } : {}), ...incomplete() };
     }
 
     /**
@@ -356,13 +363,45 @@ function createStanding({ db, holdings = null, now = () => Date.now(), ttlMs = 3
             }
             if (kept) { why = [...why, { code: 'kept' }]; evidenceAt = kept.at; }
         }
+        if (c.incomplete) return stand(user, prev, prior, { ...c, level, why }, kept);
         const s = { ...said(level, why), steps: guide(level, c.facts), ...(c.holdings ? { holdings: c.holdings } : {}) };
         if (key) {
             cache.delete(key);
-            cache.set(key, { ...s, at: now(), evidenceAt, known: c.held ? c.held.known : (prev && prev.known) || null, kept });
+            cache.set(key, { ...s, at: now(), evidenceAt, known: c.held ? c.held.known : (prev && prev.known) || null, kept, role: String(user.role) });
             if (cache.size > 50000) cache.delete(cache.keys().next().value);
         }
         return s;
+    }
+
+    /**
+     * A look whose evidence could not all be read (the moderation log, go-lives or passkeys failed): it is no look, so
+     * an error never lifts a sanction nor drops a level (#1591: a renewal during a failed moderation-log read signed a
+     * sanctioned account as a Regular). What stood (the last complete look, else the level the person's own verified
+     * session carries, within a week of its evidence) is kept only as far as what failed could explain it: with the
+     * moderation log unread it never rises above what is read now (a sanction seen stays, an unverified email still
+     * lowers it); with go-lives or passkeys unread it stands up to what they could give (Trusted, Regular), never
+     * below what is read now. With nothing that stood, what is read now. Kept for the token (and retried at its next
+     * signing), then thrown: the page says its standing is unavailable.
+     */
+    function stand(user, prev, prior, c, kept) {
+        const key = user.subject_id;
+        const b = base(user);
+        const t = now();
+        let last = null;
+        const prevAt = prev ? (Number.isFinite(prev.evidenceAt) ? prev.evidenceAt : prev.at) : NaN;
+        if (prev && prev.role === String(user.role) && prevAt <= t && t - prevAt < WEEK) last = { level: prev.level, why: prev.why, at: prevAt };
+        else {
+            const p = priorOf(prior, user);
+            if (p && p.at <= t && t - p.at < WEEK) last = { level: p.level, why: [...b.why, { code: 'kept' }], at: p.at };
+        }
+        const hi = Math.max(c.level, c.incomplete.cap);
+        const level = !last ? c.level : c.incomplete.sanctions ? Math.min(last.level, hi) : Math.max(c.level, Math.min(last.level, hi));
+        const why = last && level === last.level ? last.why : level === c.level ? c.why : [...c.why, { code: 'kept' }];
+        cache.delete(key);
+        cache.set(key, { ...said(level, why), steps: guide(level, c.facts), at: -Infinity, evidenceAt: last && level === last.level ? last.at : t,
+            known: c.held ? c.held.known : (prev && prev.known) || null, kept: kept || (prev && prev.kept) || null, role: String(user.role), incomplete: true });
+        if (cache.size > 50000) cache.delete(cache.keys().next().value);
+        throw new Error('the standing look could not read all of its evidence');
     }
 
     function levelFor(user) {

@@ -255,6 +255,154 @@ const { createStanding, LEVELS } = require('../server/identity/standing');
         setShared(null);
     }
 
+    // (Standing check of #1591, A) A failed evidence query is not none. The moderation log, the go-lives or the
+    // passkeys could not be read: a renewal during that kept a sanctioned account as a Regular (×4 on every site), and
+    // dropped a Trusted one to Member. The last complete look stands (else the session's own level, for a week from
+    // its evidence), and the page is told the standing is unavailable.
+    {
+        const std = require('../server/identity/standing');
+        const routesA = require('../server/auth/routes');
+        const jwtA = require('jsonwebtoken');
+        const cfgA = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
+        const fail = { mod: false, lives: false, pk: false };
+        let livesN = 0;
+        const flaky = { prepare: (sql) => ({ get: async () => {
+            if (/moderation_audit/.test(sql)) { if (fail.mod) throw new Error('statement timeout'); return sanctioned ? { n: 1, last: ago(10) } : { n: 0 }; }
+            if (/feed_items/.test(sql)) { if (fail.lives) throw new Error('statement timeout'); return { rec: livesN, st: livesN }; }
+            if (/user_passkeys/.test(sql)) { if (fail.pk) throw new Error('statement timeout'); return { n: 0 }; }
+            return {};
+        } }) };
+        let sanctioned = true;
+        const st = createStanding({ db: flaky, now: () => now, holdings: async () => ({ opencoins: 0, vibesValue: 0 }), log: null });
+        std.setShared(st);
+        const renewA = async (u, claims) => { await std.readyForToken(u, claims); return jwtA.decode(routesA.signToken(u, 'standing-test-key', cfgA, { renew: claims })); };
+        const acctA = (k, o) => ({ ...user({ subject_id: `usr_01KKT9AC60KM7CRTB3WN1Z8U0${k}`, created_at: ago(40) }), username: `standinga${k}`, ...o });
+        const t0 = Math.floor(now / 1000);
+        // Sanctioned and seen so: a renewal while the moderation log cannot be read stays Limited.
+        let ua = acctA(1);
+        let claims = await renewA(ua, { sub: 1, id: 1, role: 'user', stn: 3, iat: t0 - 60 });
+        assert.strictEqual(claims.stn, 0, 'a sanction found: Limited');
+        fail.mod = true;
+        claims = await renewA(ua, claims);
+        assert.strictEqual(claims.stn, 0, 'the moderation log unreadable: the sanction is not lifted by an error');
+        await assert.rejects(st.view(ua, { prior: claims }), /could not read all of its evidence/, 'the page is told it is unavailable, not a level');
+        claims = await renewA(ua, claims);
+        assert.strictEqual(claims.stn, 0, 'nor on the next renewal');
+        // Cold (a restart: no look here yet): the person's own verified session, Limited, stands; not their fields (3).
+        const cold = createStanding({ db: flaky, now: () => now, holdings: async () => ({ opencoins: 0, vibesValue: 0 }), log: null });
+        std.setShared(cold);
+        ua = acctA(2);
+        claims = await renewA(ua, { sub: 1, id: 1, role: 'user', stn: 0, stn_at: t0 - 3600, iat: t0 - 60 });
+        assert.strictEqual(claims.stn, 0, 'cold: the session\'s Limited stands while the log cannot be read');
+        // ...but only the person's own session, and not past a week from its evidence.
+        assert.strictEqual((await renewA(acctA(3), { sub: 2, id: 2, role: 'user', stn: 0, stn_at: t0 - 3600, iat: t0 - 60 })).stn, 3, 'another account\'s token is no evidence');
+        assert.strictEqual((await renewA(acctA(4), { sub: 1, id: 1, role: 'user', stn: 0, stn_at: t0 - 8 * 86400, iat: t0 - 60 })).stn, 3, 'a week on, the fields alone');
+        // An unverified email now still lowers it: what the account's own fields say is not masked.
+        assert.strictEqual((await renewA(acctA(5, { email_verified: 0 }), { sub: 1, id: 1, role: 'user', stn: 3, stn_at: t0 - 3600, iat: t0 - 60 })).stn, 1);
+        // The log readable again: the look is complete, and a sanction gone (here: none found) is lifted.
+        fail.mod = false;
+        sanctioned = false;
+        assert.strictEqual((await renewA(acctA(2), claims)).stn, 3, 'readable again: what is read now');
+        // Twenty go-lives: a renewal while the feed (or the passkeys) cannot be read keeps Trusted, not Member.
+        std.setShared(st);
+        const ub = acctA(6, { created_at: ago(10) });
+        livesN = 20;
+        claims = await renewA(ub, { sub: 1, id: 1, role: 'user', stn: 2, iat: t0 - 60 });
+        assert.strictEqual(claims.stn, 4, 'Trusted by go-lives');
+        fail.lives = true;
+        assert.strictEqual((claims = await renewA(ub, claims)).stn, 4, 'the feed unreadable: not dropped to Member');
+        fail.lives = false;
+        fail.pk = true;
+        livesN = 0;
+        assert.strictEqual((claims = await renewA(ub, claims)).stn, 3, 'go-lives withdrawn are read; an unread passkey keeps at most what a passkey gives');
+        fail.pk = false;
+        assert.strictEqual((await renewA(ub, claims)).stn, 2, 'all read again: Member');
+        fail.pk = false;
+        std.setShared(null);
+    }
+
+    // (Standing check of #1591, B) The standing look a renewal now waits for is followed by the account checked again:
+    // a ban (or a sign-out everywhere) that landed while it waited got a fresh token anyway, signed after the
+    // revocation so no site refused it, and prompt=none even issued a sign-in code. Every path that signs again.
+    {
+        const express = require('express');
+        const cookieParser = require('cookie-parser');
+        const http = require('http');
+        const jwtB = require('jsonwebtoken');
+        const std = require('../server/identity/standing');
+        const revocation = require('../server/auth/revocation');
+        const { newUserSubjectId } = require('../server/identity/subjects');
+        const KEYB = 'standing-race-test-key';
+        const ISS = 'https://openvibe.network';
+        const app = express();
+        app.use(express.json());
+        app.use(cookieParser());
+        Object.assign(app.locals, { db, privateKey: KEYB, publicKey: KEYB,
+            config: { baseUrl: ISS, loginUrl: ISS, networkUrl: ISS, jwt: { issuer: ISS, accessTokenExpiry: '1h', refreshTokenExpiry: '30d' } } });
+        app.use('/oauth', require('../server/auth/oauth-routes'));
+        app.use('/api/auth', require('../server/auth/routes'));
+        app.use('/api/themes', require('../server/themes/routes'));
+        // While the standing look reads the moderation log, staff ban the account (server/admin/routes.js: the flag,
+        // then every token revoked).
+        let banDuringLook = null;
+        const slow = { prepare: (sql) => (/moderation_audit/.test(sql) ? { get: async (...a) => {
+            const id = banDuringLook;
+            banDuringLook = null;
+            if (id) {
+                await db.prepare('UPDATE users SET is_banned = 1 WHERE id = ?').run(id);
+                await revocation.revokeTokens(db, id, { reason: 'banned' });
+            }
+            return db.prepare(sql).get(...a);
+        } } : db.prepare(sql)) };
+        std.setShared(createStanding({ db: slow, log: null }));
+        const server = http.createServer(app);
+        await new Promise((r) => server.listen(0, '127.0.0.1', r));
+        const base = `http://127.0.0.1:${server.address().port}`;
+        let k = 0;
+        const person = async () => {
+            k++;
+            return db.prepare("INSERT INTO users (username, password_hash, subject_id, email_verified, created_at) VALUES (?, 'x', ?, 1, '2026-01-01 00:00:00') RETURNING *")
+                .get(`standingrace${k}`, newUserSubjectId());
+        };
+        const T = Math.floor(Date.now() / 1000);
+        // expired: past its exp, within the renewal grace (renewed); live: fresh (only the route itself signs again)
+        const tok = (u, expired) => jwtB.sign({ sub: u.id, id: u.id, subject_id: u.subject_id, username: u.username, role: u.role, stn: 2,
+            iat: expired ? T - 7200 : T - 60, exp: expired ? T - 3600 : T + 3600 }, KEYB, { algorithm: 'HS256', issuer: ISS });
+        const call = async (method, p, { bearer, cookie, body } = {}) => {
+            const r = await fetch(base + p, { method, redirect: 'manual', headers: { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+                ...(cookie ? { cookie: `ov_token=${cookie}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+            const text = await r.text();
+            let json = null;
+            try { json = JSON.parse(text); } catch { /* a redirect */ }
+            return { status: r.status, renewed: r.headers.get('x-ov-token'), location: r.headers.get('location'), body: json };
+        };
+        const REDIRECT = 'https://openvibe.live/api/auth/callback';
+        const authorize = `/oauth/authorize?${new URLSearchParams({ client_id: 'live', redirect_uri: REDIRECT, response_type: 'code', scope: 'profile', state: 's', prompt: 'none' })}`;
+        const paths = {
+            'requireAuth renewal': async (u, ban) => { const r = await call('GET', '/api/auth/sessions', { bearer: tok(u, true) }); return { ok: r.status === 200, token: r.renewed, r }; },
+            'POST /api/auth/refresh': async (u) => { const r = await call('POST', '/api/auth/refresh', { bearer: tok(u, true), body: {} }); return { ok: r.status === 200, token: r.body && r.body.token, r }; },
+            'prompt=none': async (u) => { const r = await call('GET', authorize, { cookie: tok(u, true) }); const loc = new URL(r.location || 'x:/'); return { ok: !!loc.searchParams.get('code'), token: loc.searchParams.get('code'), r }; },
+            'themes optional auth': async (u) => { const r = await call('GET', '/api/themes/no-such-theme', { bearer: tok(u, true) }); return { ok: !!r.renewed, token: r.renewed, r }; },
+            'POST /api/auth/sessions': async (u) => { const r = await call('POST', '/api/auth/sessions', { bearer: tok(u, false), body: { device_name: 'x' } }); return { ok: r.status === 200, token: r.body && r.body.token, r }; },
+            'DELETE /api/auth/sessions': async (u) => { const r = await call('DELETE', '/api/auth/sessions', { bearer: tok(u, false) }); return { ok: r.status === 200, token: r.body && r.body.token, r }; },
+        };
+        const signedBanned = [];
+        for (const [name, run] of Object.entries(paths)) {
+            const ctl = await run(await person());
+            assert.ok(ctl.ok && ctl.token, `${name}: an account in good standing is signed again (${JSON.stringify(ctl.r)})`);
+            const u = await person();
+            banDuringLook = u.id;
+            const out = await run(u);
+            assert.strictEqual(banDuringLook, null, `${name}: the look ran`);
+            if (out.ok || out.token) signedBanned.push(name);
+        }
+        assert.deepStrictEqual(signedBanned, [], 'banned while the look waited: no fresh token or sign-in code on any path');
+        const orphan = await db.prepare("SELECT COUNT(*) AS n FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE u.is_banned = 1 AND u.username LIKE 'standingrace%'").get();
+        assert.strictEqual(Number(orphan.n), 0, 'no session row is made for an account banned meanwhile');
+        server.close();
+        std.setShared(null);
+    }
+
     // Every session token carries it.
     const routes = require('../server/auth/routes');
     assert.ok(/stn: require\('\.\.\/identity\/standing'\)\.levelForToken\(user\)/.test(require('fs').readFileSync(require.resolve('../server/auth/routes'), 'utf8')));

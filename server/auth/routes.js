@@ -376,16 +376,18 @@ router.post('/refresh', async (req, res) => {
         if (tokenIat < validAfter) return res.status(401).json({ error: 'Token revoked' });
     }
 
-    // Issue fresh token (a renewal: the sign-in time stays), carrying the standing read now
-    await require('../identity/standing').readyForToken(user, decoded);
-    const newToken = signToken(user, req.app.locals.privateKey, config, { renew: decoded });
+    // Issue fresh token (a renewal: the sign-in time stays), carrying the standing read now; the account is checked
+    // again after that look waited (a ban or a sign-out everywhere meanwhile gets no fresh token)
+    const again = await require('./session').readyToRenew(db, user, decoded);
+    if (again.error) return res.status(again.status).json({ error: again.error });
+    const newToken = signToken(again.user, req.app.locals.privateKey, config, { renew: decoded });
 
     // Update session cookies — host-only on openvibe.network (NO Domain attribute)
     require('./session').setSessionCookies(res, newToken);
 
     res.json({
         token: newToken,
-        user: sanitizeUser(user),
+        user: sanitizeUser(again.user),
         expires_in: 86400,
     });
 });
@@ -808,6 +810,9 @@ function sessionDeviceName(value) {
 router.post('/sessions', requireAuth, async (req, res) => {
     const db = await getDb(req);
     const config = getConfig(req);
+    // The standing the new token carries, read now; the account is checked again after that look waited.
+    const again = await require('./session').readyToRenew(db, req.user, req.tokenClaims);
+    if (again.error) return res.status(again.status).json({ error: again.error });
 
     const sessionToken = uuidv4();
     // Plain text of at most 100 characters, like the User-Agent fallback: never an object, never a page of markup.
@@ -821,8 +826,7 @@ router.post('/sessions', requireAuth, async (req, res) => {
     `).run(req.user.id, sessionToken, deviceName, ip, req.headers['user-agent'] || '', expiresAt);
 
     // Issue a JWT for this session (the sign-in time stays), carrying the standing read now
-    await require('../identity/standing').readyForToken(req.user, req.tokenClaims);
-    const token = signToken(req.user, req.app.locals.privateKey, config, { renew: req.tokenClaims || {} });
+    const token = signToken(again.user, req.app.locals.privateKey, config, { renew: req.tokenClaims || {} });
 
     res.json({ ok: true, session_token: sessionToken, token });
 });
@@ -846,10 +850,11 @@ router.delete('/sessions', requireAuth, async (req, res) => {
     const active = (await db.prepare('SELECT COUNT(*) AS n FROM user_sessions WHERE user_id = ? AND is_active = 1').get(req.user.id)).n;
     await revocation.revokeTokens(db, req.user.id, { reason: 'signed_out_everywhere', ctx: req.ov });
     revocation.kick(db);
-    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     res.set('Cache-Control', 'no-store');
-    await require('../identity/standing').readyForToken(user, req.tokenClaims);
-    res.json({ ok: true, revoked: active, token: signToken(user, req.app.locals.privateKey, getConfig(req), { renew: req.tokenClaims || {} }) });
+    // The standing the fresh token carries, then the account read again (the revocation above is this request's own).
+    const again = await require('./session').readyToRenew(db, req.user, req.tokenClaims, { revocation: false });
+    if (again.error) return res.status(again.status).json({ error: again.error });
+    res.json({ ok: true, revoked: active, token: signToken(again.user, req.app.locals.privateKey, getConfig(req), { renew: req.tokenClaims || {} }) });
 });
 
 // ── Signed-in apps (public OAuth clients) ────────────────────
