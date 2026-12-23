@@ -1516,9 +1516,17 @@ app.get(['/admin', '/admin/*'], (req, res) => {
     lookBoot.send(res, 'admin.html');
 });
 
-// The direct feed entry: send readers to the same public feed the menu consumes.
+// The direct feed entry. A person typing openvibe.network/feed (a page load) gets the home with the menu's Feed open
+// (#ov-menu=feed), which has a visible Close, Escape and Back and the home under it (plan 83); raw JSON had none of them.
+// A script, a reader or curl (not asking for a page) still gets the same public feed the menu consumes, filters kept.
 if (feedApi) app.get('/feed/coupons', feedApi.handleCouponOffers);
-app.get('/feed', (req, res) => res.redirect(302, '/api/v1/feed' + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '')));
+app.get('/feed', (req, res) => {
+    res.vary('Accept').vary('Sec-Fetch-Dest');
+    const dest = String(req.get('sec-fetch-dest') || '');
+    const page = dest ? dest === 'document' && req.accepts(['json', 'html']) === 'html' : req.accepts(['json', 'html']) === 'html';
+    if (page) return res.redirect(302, '/#ov-menu=feed');
+    return res.redirect(302, '/api/v1/feed' + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''));
+});
 
 // Anything no route above answered is a 404: JSON under /api, /internal and /oauth, otherwise a small
 // noindex page (server/not-found.js). The account hub is served only at its own paths.
