@@ -127,7 +127,27 @@ async function main() {
     } });
     assert.deepEqual(await watchPage(lost, 2600), { states: ['ready', 'unavailable'], cards: 0 }, 'a reader lost mid-stream clears the counts');
 
-    console.log('AI activity page: planned stream close keeps the board, a failed read shows unavailable, shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
+    // The page caps each stream itself at 5 minutes + 5 s, in case the server's own close never
+    // arrives. That cap is planned too: when it fires after a valid frame, the counts stay. Only
+    // the page's cap is shortened (305 s to 150 ms); the stream below sends a frame, then
+    // keepalives, and never closes by itself.
+    const capped = express();
+    let streams = 0, closedByPage = 0;
+    capped.get('/api/v1/ai/activity', (req, res) => res.json(body([bucket])));
+    capped.get('/api/v1/ai/activity/stream', (req, res) => {
+        streams++;
+        res.type('text/event-stream').write('event: activity\ndata: ' + JSON.stringify(body([bucket])) + '\n\n');
+        const keepalive = setInterval(() => res.write(': keep-alive\n\n'), 25);
+        res.once('close', () => { clearInterval(keepalive); closedByPage++; });
+    });
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms === 5 * 60000 + 5000 ? 150 : ms, ...rest);
+    let pageCap;
+    try { pageCap = await watchPage(capped, 500); } finally { globalThis.setTimeout = realSetTimeout; }
+    assert.deepEqual({ streams, closedByPage }, { streams: 1, closedByPage: 1 }, 'the page closed its stream at its own cap');
+    assert.deepEqual(pageCap, { states: ['ready'], cards: 1 }, "the page's own stream cap keeps the counts on screen");
+
+    console.log('AI activity page: a planned stream close and the page cap keep the board, a failed read shows unavailable, shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
 }
 
 main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
