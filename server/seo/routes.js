@@ -65,12 +65,13 @@ async function networkLeafSitemaps(db) {
 // This is a cross-site sitemap directory for crawlers and agents, not a Google sitemap submission: Google
 // index rules require each sitemap index to stay within one site, so each site's own sitemap is submitted
 // under its verified Search Console property (its own robots.txt names it). Keep this out of robots.txt.
+/** The hosts the cross-site directory lists: every open site. scripts/indexing-inventory.js audits the same list. */
+const directoryHosts = (list = LISTED) => list.filter((site) => site.status === 'open').map((site) => site.host);
 async function sitemapIndexXml({ db = null } = {}) {
     const maps = [];
-    for (const site of LISTED) {
-        if (site.status !== 'open') continue;
-        if (site.host === 'openvibe.network') maps.push(...await networkLeafSitemaps(db));
-        else for (const loc of leafSitemapUrls(site.host)) maps.push({ loc });
+    for (const host of directoryHosts()) {
+        if (host === 'openvibe.network') maps.push(...await networkLeafSitemaps(db));
+        else for (const loc of leafSitemapUrls(host)) maps.push({ loc });
     }
     return seo.sitemapIndexXml(maps);
 }
@@ -146,4 +147,4 @@ function createSeoRoutes({ release = null, db = null } = {}) {
     return r;
 }
 
-module.exports = { createSeoRoutes, robotsTxt, sitemapXml, sitemapIndexXml, leafSitemapUrls, LEAF_SITEMAPS, LEAF_SITEMAPS_VERIFIED, PAGES, HOST };
+module.exports = { createSeoRoutes, robotsTxt, sitemapXml, sitemapIndexXml, directoryHosts, leafSitemapUrls, LEAF_SITEMAPS, LEAF_SITEMAPS_VERIFIED, PAGES, HOST };

@@ -18,6 +18,23 @@ and the drafts for the places that need a human account.
 
 Nothing here needs an account with anyone. It is fetched and cited by whoever crawls it.
 
+## Checking what a crawler is offered
+
+`node scripts/indexing-inventory.js [--host openvibe.live]… [--sample 10] [--json]` reads each host that
+`/sitemap-index.xml` lists: its robots.txt, the sitemaps robots.txt names, the home page and an evenly spaced sample
+of sitemap addresses (the first and the last included). It sends GET requests one at a time, does not follow
+redirects and changes nothing. Each address gets one reason, with at most ten examples per reason:
+
+- **fix**: robots-blocked, soft-404 (a 200 with a not-found page), noindex (meta robots/googlebot or X-Robots-Tag;
+  an `OpenVibeBot:` rule does not count), canonical-elsewhere (a duplicate), not-found, auth (401/403), post-only
+  (405 that allows POST only), other-status, off-host, and a missing, invalid or unnamed sitemap.
+- **check again**: 5xx or 429, a timeout, a failed request, a failed robots.txt (no page is checked then, as a
+  crawler stops) or a failed sitemap. A failure is never counted as "nothing found".
+- **low**: a redirect, a redirecting robots.txt or sitemap, an empty sitemap.
+
+It exits 0 when nothing is left, 1 when something is to fix, 2 when only failures that may pass are left. Search
+Console and Bing coverage is not read: an address with no reason here can still be unindexed.
+
 ## Owner-only steps (accounts are yours)
 
 1. **Social preview images** (the GitHub API cannot set them): open each repository's Settings → Social preview and
