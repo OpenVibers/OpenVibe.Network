@@ -280,7 +280,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     const blockedEitherWay = db.prepare(`SELECT 1 AS blocked FROM user_blocks WHERE active = 1
         AND ((blocker_subject = ? AND blocked_subject = ?) OR (blocker_subject = ? AND blocked_subject = ?)) LIMIT 1`);
 
-    // The latest version of each Today stream (migrations/0130): Events may deliver a stream's schedule after its edit or
+    // The latest version of each Today stream (migrations/0132): Events may deliver a stream's schedule after its edit or
     // its cancellation, and a failed delivery comes back later. The row keeps the highest seq and a cancellation for
     // good, and the three handlers take the stream's lock first, so a schedule and a cancellation in flight together
     // cannot both commit as if the other had not happened.
