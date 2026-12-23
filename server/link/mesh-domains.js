@@ -13,12 +13,13 @@
  *   POST   /api/v1/mesh/domains/:id/verify   look the record up now
  *   DELETE /api/v1/mesh/domains/:id          remove one
  *
- * Off unless NETWORK_MESH_DOMAINS is on; off means the route is not mounted.
+ * Off unless NETWORK_MESH_DOMAINS is on; off means the route is not mounted and the daily check does not run.
  *
  * Rules: guests have none; each value is random and belongs to one person and one domain; one account
  * holds a verified domain at a time; a check that no longer finds the record takes the proof away;
  * when a second account proves a domain, the first account's proof ends only if its own record is
- * gone (both records published is a conflict, decided by whoever controls the DNS removing one).
+ * gone (both records published is a conflict, decided by whoever controls the DNS removing one). Verified domains
+ * are looked up again once a day, and a record gone for NETWORK_MESH_DOMAIN_LAPSE_DAYS ends the proof (recheck).
  */
 const crypto = require('crypto');
 const dns = require('dns').promises;
@@ -33,6 +34,9 @@ const VALUE_PREFIX = 'openvibe-verify=';
 const MAX_PER_PERSON = 20;
 const CHECK_EVERY_MS = 10_000;
 const DNS_TIMEOUT_MS = 5000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const RECHECK_EVERY_MS = 60 * 60 * 1000;
+const RECHECK_BATCH = 100;
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ID_RE = /^mdom_[0-9A-HJKMNP-TV-Z]{26}$/;
 // Endings no one can register (RFC 6761, 6762, 7686, 8375, 9476) or that only name a private network.
@@ -40,6 +44,12 @@ const SPECIAL_ENDINGS = ['localhost', 'local', 'lan', 'home', 'internal', 'intra
 const EXAMPLE_DOMAINS = ['example.com', 'example.net', 'example.org'];
 
 const isEnabled = (env = process.env) => /^(1|true|on|yes)$/i.test(String(env.NETWORK_MESH_DOMAINS || ''));
+/** Days the record may be gone before the proof ends: 1 to 90, 7 when unset or not a whole number (Space's default). */
+const lapseDaysOf = (env = process.env) => {
+    const raw = String(env.NETWORK_MESH_DOMAIN_LAPSE_DAYS || '').trim();
+    const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    return n >= 1 && n <= 90 ? n : 7;
+};
 
 class MeshDomainError extends Error {
     constructor(status, code, detail) { super(detail); this.status = status; this.code = code; }
@@ -66,7 +76,8 @@ const recordOf = (row) => ({ type: 'TXT', name: `${RECORD_PREFIX}${row.domain}`,
 /** What the person sees: never another person's row, and nothing here is turned on. */
 const present = (row) => ({
     id: row.id, domain: row.domain, status: row.status, record: recordOf(row), note: row.note || null,
-    created_at: row.created_at, checked_at: row.checked_at || null, verified_at: row.verified_at || null, in_use: false,
+    created_at: row.created_at, checked_at: row.checked_at || null, verified_at: row.verified_at || null,
+    record_gone_since: row.record_missing_since || null, in_use: false,
 });
 
 /** Every TXT value at name (chunks joined), [] when there is none; throws on a failed lookup. */
@@ -151,7 +162,7 @@ async function verify(db, subject, id, { resolver = dns, now = Date.now() } = {}
     }
     if (!values.includes(recordOf(row).value)) {
         const note = values.length ? `${name} has TXT records, but not this value` : `no TXT record at ${name} yet`;
-        await db.prepare("UPDATE mesh_domains SET status = 'pending', verified_at = NULL, note = ? WHERE id = ? AND (verified_at IS NULL OR verified_at <= ?)").run(note, row.id, at);
+        await db.prepare("UPDATE mesh_domains SET status = 'pending', verified_at = NULL, record_missing_since = NULL, note = ? WHERE id = ? AND (verified_at IS NULL OR verified_at <= ?)").run(note, row.id, at);
         return await ownRow(db, subject, row.id);
     }
     await db.tx(async () => {
@@ -159,7 +170,7 @@ async function verify(db, subject, id, { resolver = dns, now = Date.now() } = {}
         const mine = await db.prepare('SELECT * FROM mesh_domains WHERE id = ? AND subject = ? FOR UPDATE').get(row.id, subject);
         if (!mine) throw new MeshDomainError(404, 'mesh_domains.not_found', 'no such domain');
         if (mine.status === 'verified') {
-            await db.prepare('UPDATE mesh_domains SET note = NULL WHERE id = ?').run(row.id);
+            await db.prepare('UPDATE mesh_domains SET note = NULL, record_missing_since = NULL WHERE id = ?').run(row.id);
             return;
         }
         const other = await db.prepare("SELECT * FROM mesh_domains WHERE domain = ? AND status = 'verified' AND id <> ? FOR UPDATE").get(row.domain, row.id);
@@ -170,15 +181,84 @@ async function verify(db, subject, id, { resolver = dns, now = Date.now() } = {}
             throw new MeshDomainError(409, 'mesh_domains.taken', `another account proved ${row.domain} while this check ran; check again`);
         }
         if (other) {
-            await db.prepare("UPDATE mesh_domains SET status = 'pending', verified_at = NULL, note = ?, checked_at = ? WHERE id = ?")
+            await db.prepare("UPDATE mesh_domains SET status = 'pending', verified_at = NULL, record_missing_since = NULL, note = ?, checked_at = ? WHERE id = ?")
                 .run(`another account proved ${row.domain} and your record is gone`, at, other.id);
         }
-        await db.prepare("UPDATE mesh_domains SET status = 'verified', verified_at = ?, note = NULL WHERE id = ?").run(at, row.id);
+        await db.prepare("UPDATE mesh_domains SET status = 'verified', verified_at = ?, record_missing_since = NULL, note = NULL WHERE id = ?").run(at, row.id);
     }).catch((err) => {
         if (err && err.code === '23505') throw new MeshDomainError(409, 'mesh_domains.taken', `another account proved ${row.domain} at the same moment; check again`);
         throw err;
     });
     return await ownRow(db, subject, row.id);
+}
+
+/**
+ * The daily check of verified domains, as Space does for its custom domains. Each verified row not checked for a day
+ * is looked up again: the record there clears the count, the record gone starts it (record_missing_since), and a
+ * record gone for lapseDays ends the proof (status 'lapsed', the domain free for whoever publishes a value next).
+ * A failed lookup is not "gone": only the note changes and the next day tries again. Each row is claimed before its
+ * lookup (two passes at once look it up once), and an answer is kept only while the row is still the verified row it
+ * claimed: an owner's check, a removal or another account's proof in the meantime wins.
+ */
+async function recheck(db, { resolver = dns, now = Date.now(), lapseDays = lapseDaysOf(), limit = RECHECK_BATCH } = {}) {
+    const out = { checked: 0, present: 0, missing: 0, lapsed: 0, failed: 0 };
+    const at = new Date(now).toISOString();
+    const due = new Date(now - DAY_MS).toISOString();
+    const rows = await db.prepare("SELECT * FROM mesh_domains WHERE status = 'verified' AND (checked_at IS NULL OR checked_at <= ?) ORDER BY checked_at NULLS FIRST, id LIMIT ?").all(due, limit);
+    for (const row of rows) {
+        try {
+            const claimed = await db.prepare("UPDATE mesh_domains SET checked_at = ? WHERE id = ? AND status = 'verified' AND (checked_at IS NULL OR checked_at <= ?)").run(at, row.id, due);
+            if (!Number(claimed.changes)) continue;
+            out.checked++;
+            const name = `${RECORD_PREFIX}${row.domain}`;
+            let values;
+            try { values = await txtValues(resolver, name); } catch (err) {
+                out.failed++;
+                await db.prepare("UPDATE mesh_domains SET note = ? WHERE id = ? AND status = 'verified' AND checked_at = ?")
+                    .run(`the daily lookup of ${name} failed (${(err && err.code) || 'error'}); nothing changed, it runs again tomorrow`, row.id, at);
+                continue;
+            }
+            if (values.includes(recordOf(row).value)) {
+                out.present++;
+                await db.prepare("UPDATE mesh_domains SET record_missing_since = NULL, note = NULL WHERE id = ? AND status = 'verified' AND checked_at = ?").run(row.id, at);
+                continue;
+            }
+            const result = await db.tx(async () => {
+                const mine = await db.prepare('SELECT * FROM mesh_domains WHERE id = ? FOR UPDATE').get(row.id);
+                if (!mine || mine.status !== 'verified' || mine.checked_at !== at) return null;
+                const since = mine.record_missing_since || at;
+                if (now - Date.parse(since) >= lapseDays * DAY_MS) {
+                    await db.prepare("UPDATE mesh_domains SET status = 'lapsed', verified_at = NULL, record_missing_since = NULL, note = ? WHERE id = ?")
+                        .run(`the TXT record at ${name} has been gone for ${lapseDays} days, so the proof ended; publish it again and check`, row.id);
+                    await db.prepare("INSERT INTO audit_log (user_id, action, details) SELECT id, 'mesh_domain_lapsed', ? FROM users WHERE subject_id = ?")
+                        .run(JSON.stringify({ id: row.id, domain: row.domain, status: 'lapsed', gone_since: since }), mine.subject);
+                    return 'lapsed';
+                }
+                await db.prepare('UPDATE mesh_domains SET record_missing_since = ?, note = ? WHERE id = ?')
+                    .run(since, `the TXT record at ${name} is gone; put it back within ${lapseDays} days of ${since.slice(0, 10)} or the proof ends`, row.id);
+                return 'missing';
+            });
+            if (result) out[result]++;
+        } catch (err) { out.failed++; console.error('[MeshDomains] daily check:', row.id, err.message); }
+    }
+    return out;
+}
+
+/** Starts the hourly pass of recheck (each row is due once a day) when the switch is on; nothing runs when it is off. */
+function startRecheck(db, timers, { env = process.env, log = console } = {}) {
+    if (!isEnabled(env)) return false;
+    const lapseDays = lapseDaysOf(env);
+    let running = false;
+    const pass = async () => {
+        if (running) return;
+        running = true;
+        try {
+            const n = await recheck(db, { lapseDays });
+            if (n.missing || n.lapsed || n.failed) log.log(`[MeshDomains] daily check: ${JSON.stringify(n)}`);
+        } catch (err) { log.warn('[MeshDomains] daily check failed:', err.message); } finally { running = false; }
+    };
+    timers.push(setTimeout(pass, 10 * 60 * 1000), setInterval(pass, RECHECK_EVERY_MS));
+    return true;
 }
 
 async function remove(db, subject, id) {
@@ -223,4 +303,7 @@ function router(requireAuth, { resolver = dns } = {}) {
     return r;
 }
 
-module.exports = { isEnabled, normalizeDomain, add, verify, remove, list, present, router, MeshDomainError, RECORD_PREFIX, VALUE_PREFIX, MAX_PER_PERSON, CHECK_EVERY_MS };
+module.exports = {
+    isEnabled, lapseDaysOf, normalizeDomain, add, verify, recheck, startRecheck, remove, list, present, router, MeshDomainError,
+    RECORD_PREFIX, VALUE_PREFIX, MAX_PER_PERSON, CHECK_EVERY_MS, DAY_MS,
+};
