@@ -20,9 +20,16 @@
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
  * Never a person: a request that looks like a username or a person's name is refused.
+ *
+ * Bounded (plan 197): the sites that read this list refuse a whole reply that is too large or too long
+ * (openvibe-shared/ov-terms-linker: 2 MiB, 10,000 terms) and drop a term whose fields are too long (OpenVibe.Live's
+ * glossary: 500-character URLs). So the registry stays well inside the strictest of them (LIMITS): each term's fields
+ * are bounded or the term is left out, answered concepts are capped (most asked kept), and the list is cut from its
+ * end, so curated features, sites, products, tools and answered concepts are kept before harvested docs pages.
  */
 const crypto = require('crypto');
 const express = require('express');
+const seeds = require('./seeds');
 
 // Features and pages worth a link wherever they are named. Every URL was checked 12-18.
 const CURATED = [
@@ -39,12 +46,57 @@ const CURATED = [
     { id: 'how-it-works', label: 'How OpenVibe works', aliases: ['How it works page'], url: 'https://openvibe.network/how-it-works', summary: 'Where OpenVibe runs and what a page does on your device', site: 'network', kind: 'page' },
     { id: 'machine-list', label: 'public machine list', aliases: ['official nodes', 'official machines', 'community machines', 'community computers'], url: 'https://openvibe.network/how-it-works#where-openvibe-runs', summary: 'Every machine that does work for other people', site: 'network', kind: 'page' },
     { id: 'all-sites', label: 'every OpenVibe site', aliases: ['all OpenVibe sites'], url: 'https://openvibe.network/sites', summary: 'Every site, grouped by what you came to do', site: 'network', kind: 'page' },
+    // External concepts: authoritative documentation pages, never OpenVibe property; they only need a link and one sourced line.
+    { id: 'oauth2', label: 'OAuth 2.0', aliases: ['OAuth'], url: 'https://www.rfc-editor.org/rfc/rfc6749', summary: 'An open standard for letting a person sign in to a site without giving it their password', site: 'external', kind: 'concept' },
+    { id: 'webauthn', label: 'WebAuthn', aliases: ['passkeys', 'passkey'], url: 'https://www.w3.org/TR/webauthn-2/', summary: 'The web standard for signing in with a passkey or a security key', site: 'external', kind: 'concept' },
+    { id: 'webrtc', label: 'WebRTC', aliases: [], url: 'https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API', summary: 'The browser standard for live audio, video and data between people', site: 'external', kind: 'concept' },
+    { id: 'hls', label: 'HLS', aliases: ['HTTP Live Streaming'], url: 'https://www.rfc-editor.org/rfc/rfc8216', summary: 'The segmented HTTP video format a player follows through a playlist', site: 'external', kind: 'concept' },
+    { id: 'json-ld', label: 'JSON-LD', aliases: [], url: 'https://www.w3.org/TR/json-ld11/', summary: 'A way to write linked data as JSON so a page is readable as structured facts', site: 'external', kind: 'concept' },
+    { id: 'llms-txt', label: 'llms.txt', aliases: [], url: 'https://llmstxt.org/', summary: 'A plain-text index a site publishes for AI agents at /llms.txt', site: 'external', kind: 'concept' },
+    { id: 'activitypub', label: 'ActivityPub', aliases: [], url: 'https://www.w3.org/TR/activitypub/', summary: 'The open protocol for sharing posts between independently run social servers', site: 'external', kind: 'concept' },
+    { id: 'rss', label: 'RSS', aliases: ['RSS feed'], url: 'https://www.rssboard.org/rss-specification', summary: 'An XML feed format for subscribing to a site\'s new items', site: 'external', kind: 'concept' },
+    { id: 'webp', label: 'WebP', aliases: [], url: 'https://developers.google.com/speed/webp', summary: 'An image format for photos and screenshots on the web', site: 'external', kind: 'concept' },
+    { id: 'avif', label: 'AVIF', aliases: [], url: 'https://aomediacodec.github.io/av1-avif/', summary: 'An image format built on AV1 video compression', site: 'external', kind: 'concept' },
+    { id: 'json-schema', label: 'JSON Schema', aliases: [], url: 'https://json-schema.org/', summary: 'A shared vocabulary for describing and validating JSON documents', site: 'external', kind: 'concept' },
 ];
+
+// Half of what the shared reader accepts, and the field lengths of the strictest site reader.
+const LIMITS = Object.freeze({ terms: 5000, bytes: 1024 * 1024, answered: 2000, aliases: 32,
+    id: 120, label: 120, alias: 120, url: 500, summary: 240, site: 40, kind: 40 });
 
 const ONE_WORD_OK = (s) => /\s/.test(s);
 const https = (u) => (/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[^\s"<>]*)?$/i.test(String(u || '')) ? String(u) : null);
 const key = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const clip = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
+
+/** The term as served: known fields only, each within LIMITS; null when its id, label or URL is too long to keep. */
+function bounded(t) {
+    if (!t || typeof t !== 'object') return null;
+    const id = typeof t.id === 'string' ? t.id : '';
+    const label = typeof t.label === 'string' ? t.label.trim() : '';
+    const url = https(t.url);
+    if (!id || id.length > LIMITS.id || !label || label.length > LIMITS.label || !url || url.length > LIMITS.url) return null;
+    const aliases = (Array.isArray(t.aliases) ? t.aliases : [])
+        .filter((a) => typeof a === 'string' && a.trim() && a.length <= LIMITS.alias).slice(0, LIMITS.aliases);
+    const out = { id, label, aliases, url, summary: clip(t.summary, LIMITS.summary), site: clip(t.site, LIMITS.site), kind: clip(t.kind, LIMITS.kind) };
+    const sameAs = https(t.sameAs);
+    if (sameAs && sameAs.length <= LIMITS.url) out.sameAs = sameAs;
+    if (t.bareStart === true) out.bareStart = true;
+    return out;
+}
+
+/** Keep terms in order until the count or the reply's size would pass LIMITS. */
+function withinLimits(terms) {
+    const kept = [];
+    let bytes = 100;   // the reply's envelope: {"version":"…","count":N,"terms":[]}
+    for (const t of terms) {
+        if (kept.length >= LIMITS.terms) break;
+        bytes += Buffer.byteLength(JSON.stringify(t)) + 1;
+        if (bytes > LIMITS.bytes) break;
+        kept.push(t);
+    }
+    return kept;
+}
 
 function siteTerms(listed) {
     return (listed || []).filter((s) => s && s.status === 'open' && s.host).map((s) => {
@@ -55,7 +107,7 @@ function siteTerms(listed) {
 }
 
 function toolTerms(catalog) {
-    const tools = (catalog && Array.isArray(catalog.tools)) ? catalog.tools : [];
+    const tools = (catalog && Array.isArray(catalog.tools)) ? catalog.tools.slice(0, LIMITS.terms) : [];
     return tools.filter((t) => t && t.name && ONE_WORD_OK(t.name)).map((t) => {
         const host = t.hosts && (t.hosts.canonical || t.hosts.short);
         const url = https(t.url) || (host ? `https://${host}/` : null);
@@ -73,23 +125,47 @@ function conceptName(raw) {
     return name;
 }
 
-function createTerms({ db, sites, catalog, now = () => Date.now(), log = console } = {}) {
+function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(), log = console } = {}) {
     let cached = null;
     let answered = [];   // done requests: concept terms with an OpenVibe page
     async function loadAnswered() {
         if (!db) return;
         try {
-            const rows = await db.prepare("SELECT name, url, summary FROM term_requests WHERE status = 'done' AND url IS NOT NULL ORDER BY name_key").all();
+            // The most asked answers are kept when there are more than LIMITS.answered; served in name order.
+            const rows = await db.prepare(`SELECT name, url, summary FROM (SELECT name_key, name, url, summary FROM term_requests
+                WHERE status = 'done' AND url IS NOT NULL ORDER BY count DESC, name_key LIMIT ?) AS kept ORDER BY name_key`).all(LIMITS.answered);
             answered = rows.map((r) => ({ id: `concept:${key(r.name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`, label: r.name, aliases: [],
-                url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url);
+                url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url).slice(0, LIMITS.answered);
         } catch (err) { if (log.warn) log.warn(`[terms] answered requests: ${err && err.message}`); }
+    }
+    function productList() {
+        if (products !== undefined) return products;
+        try { return require('openvibe-contracts').products.manifests; } catch { return []; }
     }
     function build() {
         const listed = typeof sites === 'function' ? sites() : sites;
         const cat = catalog && typeof catalog.peek === 'function' ? catalog.peek().catalog || catalog.peek() : catalog;
-        const all = [...CURATED, ...siteTerms(listed), ...toolTerms(cat), ...answered];
+        const base = [...CURATED, ...siteTerms(listed), ...seeds.productTerms(productList(), listed), ...toolTerms(cat)];
+        const docList = docs && typeof docs.terms === 'function' ? docs.terms() : (Array.isArray(docs) ? docs : []);
+        // Approved Wiki answers and curated/base terms keep their labels and aliases: harvested docs never override
+        // an existing term (curated, site, product, tool or an approved Wiki page) by normalized title or alias.
+        const taken = new Set([...base, ...answered].flatMap((t) => [key(t.label), ...((t.aliases || []).map(key))]));
+        const baseIds = new Set(base.map((t) => t.id));
+        const docTerms = [];
+        const seenDoc = new Set();
+        for (const t of Array.isArray(docList) ? docList.slice(0, 1000) : []) {
+            if (!t || !t.id || !https(t.url) || baseIds.has(t.id) || seenDoc.has(t.id)) continue;
+            const k = key(t.label);
+            if (!k || taken.has(k)) continue;
+            seenDoc.add(t.id);
+            taken.add(k);
+            docTerms.push(t);
+        }
+        // Curated, sites, products, tools and approved answers come before harvested docs, so a cut drops docs first.
+        const all = [...base, ...answered, ...docTerms];
         const seen = new Set();
-        const terms = all.filter((t) => t && https(t.url) && !seen.has(t.id) && seen.add(t.id));
+        const externalOk = (t) => t.site !== 'external' || !/(^|\.)openvibe\.[a-z]+$/i.test(new URL(t.url).hostname);
+        const terms = withinLimits(all.map(bounded).filter((t) => t && externalOk(t) && !seen.has(t.id) && seen.add(t.id)));
         const version = crypto.createHash('sha256').update(JSON.stringify(terms)).digest('base64url').slice(0, 16);
         return { version, terms, at: now() };
     }
@@ -113,6 +189,7 @@ function createTerms({ db, sites, catalog, now = () => Date.now(), log = console
     async function done(rawName, url, summary) {
         const k = key(rawName);
         if (!https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
+        if (url.length > LIMITS.url) return { ok: false, error: `an address of at most ${LIMITS.url} characters` };
         const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ?").run(url, clip(summary, 200) || null, k);
         await refresh();
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
@@ -162,4 +239,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, CURATED, conceptName, siteTerms, toolTerms };
+module.exports = { createTerms, router, CURATED, LIMITS, bounded, conceptName, siteTerms, toolTerms };

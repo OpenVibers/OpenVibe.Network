@@ -83,7 +83,9 @@ async function getPublicKey() {
 }
 
 /**
- * Save a push subscription for a user.
+ * Save a push subscription for a user. created_at is when this person registered this device: the browser posting the
+ * same endpoint again (a refresh, the bell's switch on a device already on) keeps it, so a refresh never reads as a
+ * device just turned on (server/push/follow-uptake.js); an endpoint that moves to another person starts again.
  */
 async function subscribe(userId, subscription) {
     if (!_db) throw new Error('Push service not initialized');
@@ -94,7 +96,8 @@ async function subscribe(userId, subscription) {
     const stmt = _db.prepare(`
         INSERT INTO push_subscriptions (user_id, endpoint, keys_p256dh, keys_auth, user_agent, created_at)
         VALUES (?, ?, ?, ?, ?, ov_now())
-        ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, keys_p256dh = excluded.keys_p256dh, keys_auth = excluded.keys_auth, user_agent = excluded.user_agent, created_at = excluded.created_at
+        ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, keys_p256dh = excluded.keys_p256dh, keys_auth = excluded.keys_auth, user_agent = excluded.user_agent,
+            created_at = CASE WHEN push_subscriptions.user_id = excluded.user_id THEN push_subscriptions.created_at ELSE excluded.created_at END
     `);
     await stmt.run(userId, subscription.endpoint, subscription.keys.p256dh, subscription.keys.auth, subscription.userAgent || null);
 }
@@ -119,12 +122,20 @@ async function unsubscribeAll(userId) {
  * Send a push notification to all subscriptions for a user.
  * @param {number} userId
  * @param {{ title: string, message: string, icon?: string, url?: string, tag?: string }} payload
+ * @param {{ held?: () => Promise<boolean> }} [opts] held: asked once right before anything is sent (after the
+ *   subscriptions are read), so a choice the person saved a moment ago still holds this push; true, or an
+ *   error, sends nothing.
  */
-async function sendPush(userId, payload) {
+async function sendPush(userId, payload, { held } = {}) {
     if (!webpush || !_db) return;
 
     const subs = await _db.prepare('SELECT * FROM push_subscriptions WHERE user_id = ?').all(userId);
     if (!subs.length) return;
+    if (held) {
+        let hold = true;
+        try { hold = !!(await held()); } catch { /* unreadable: hold */ }
+        if (hold) return;
+    }
 
     const pushPayload = JSON.stringify({
         title: payload.title || 'OpenVibe.Live',
