@@ -344,10 +344,13 @@ function serviceSubject(req, body = null) {
     return subject;
 }
 
-/** An account subject still exists as a live account; tombstoned and folded-away subjects cannot act. */
+/**
+ * An account subject still exists as a live account; tombstoned, folded-away and banned subjects cannot act. A banned
+ * person can no longer sign in to see or revoke a grant, so a site must not keep using their accounts through it.
+ */
 async function activeSubject(db, subject, { lock = false } = {}) {
-    const row = await db.prepare(`SELECT id, subject_id, deleted_at, merged_into, is_anon FROM users WHERE subject_id = ?${lock ? ' FOR UPDATE' : ''}`).get(subject);
-    if (!row || row.deleted_at || row.merged_into || row.is_anon) fail(403, 'connections.subject_inactive', 'the named subject is not an active account');
+    const row = await db.prepare(`SELECT id, subject_id, deleted_at, merged_into, is_anon, is_banned FROM users WHERE subject_id = ?${lock ? ' FOR UPDATE' : ''}`).get(subject);
+    if (!row || row.deleted_at || row.merged_into || Number(row.is_anon) || Number(row.is_banned)) fail(403, 'connections.subject_inactive', 'the named subject is not an active account');
     return row;
 }
 
@@ -633,7 +636,7 @@ function router({ requireAuth, now = () => Date.now(), maxPerPlatform = MAX_PER_
             const rows = await db.prepare(`SELECT c.id, c.subject_id, c.platform, c.account_id, c.label, c.avatar, c.secret_enc, c.scopes, c.state, c.created_at, c.updated_at, c.used_at
                 FROM connections c WHERE c.subject_id = ? AND c.platform IN (${platforms.map(() => '?').join(',')})
                 AND EXISTS (SELECT 1 FROM connection_grants g WHERE g.subject_id = c.subject_id AND g.site = ? AND g.platform = c.platform AND g.capability = 'connections.use' AND g.revoked_at IS NULL)
-                AND EXISTS (SELECT 1 FROM users u WHERE u.subject_id = c.subject_id AND u.deleted_at IS NULL AND u.merged_into IS NULL AND COALESCE(u.is_anon, 0) = 0)
+                AND EXISTS (SELECT 1 FROM users u WHERE u.subject_id = c.subject_id AND u.deleted_at IS NULL AND u.merged_into IS NULL AND COALESCE(u.is_anon, 0) = 0 AND COALESCE(u.is_banned, 0) = 0)
                 ORDER BY c.platform, c.id`).all(subject, ...platforms, req.connectionSite);
             return res.json({ connections: rows.map((row) => connectionView(row, req.app.locals.config)) });
         }

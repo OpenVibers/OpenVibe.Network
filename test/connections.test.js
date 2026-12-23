@@ -504,6 +504,30 @@ const { getDb } = require('../server/db/database');
             config.secrets.key = SECRETS_KEY;
         }
 
+        // A banned person's linked accounts cannot be used by a site through a grant they made before the ban: the
+        // person can no longer sign in to see or revoke it, so Network refuses the site like any other inactive account.
+        const FRANK = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPF';
+        await db.prepare("INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES (36, 'connfrank', 'Frank', 'x', ?, 'user')").run(FRANK);
+        const frank = await as(36);
+        assert.strictEqual((await reviewCall('POST', '/api/v1/connections/grants', { headers: frank, body: { site: 'live', platform: 'twitch' } })).status, 201);
+        const frankConn = await reviewCall('POST', '/api/v1/connections', { headers: frank, body: { platform: 'twitch', account_id: 'frank-tw', secret: 'frank-secret' } });
+        assert.strictEqual(frankConn.status, 201, frankConn.text);
+        const asLiveForFrank = { authorization: `Bearer ${svc('live')}`, 'x-ov-subject': FRANK };
+        assert.strictEqual((await reviewCall('GET', '/api/v1/connections', { headers: asLiveForFrank })).status, 200, 'the granted site reads before the ban');
+        await db.prepare('UPDATE users SET is_banned = 1 WHERE id = 36').run();
+        for (const [method, path, body] of [
+            ['GET', '/api/v1/connections', undefined],
+            ['GET', '/api/v1/connections?platform=twitch', undefined],
+            ['POST', '/api/v1/connections', { platform: 'twitch', account_id: 'frank-tw-2', secret: 'x' }],
+            ['PATCH', `/api/v1/connections/${frankConn.body.connection.id}`, { label: 'Changed' }],
+            ['DELETE', `/api/v1/connections/${frankConn.body.connection.id}?platform=twitch`, undefined],
+        ]) {
+            const res = await reviewCall(method, path, { headers: asLiveForFrank, body });
+            assert.deepStrictEqual([res.status, res.body && res.body.code], [403, 'connections.subject_inactive'], `${method} ${path} for a banned person is refused`);
+        }
+        const frankRow = await db.prepare('SELECT label FROM connections WHERE id = ?').get(frankConn.body.connection.id);
+        assert.ok(frankRow && frankRow.label == null, 'the banned person\'s connection is left untouched');
+
         // Finding 1: a tombstoned subject is refused at the operation even with a live grant row left behind.
         await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'twitch', 'connections.use')").run(DAVE);
         await db.prepare('UPDATE users SET merged_into = 31 WHERE subject_id = ?').run(DAVE);
