@@ -14,13 +14,20 @@ assert.ok(html.includes('id="sec-term-requests"') && html.includes('id="term-req
 assert.ok(html.includes('<script src="/js/admin/term-requests.js" defer></script>'), 'its script');
 assert.ok(/'term-requests':\s*\(\)\s*=>\s*loadTermRequests\(\)/.test(read('public/js/admin/boot.js')), 'the tab has its loader');
 
-const els = {
-    'term-requests-content': { innerHTML: '' },
-    'tr-url-0': { value: 'https://openvibe.wiki/tailscale-funnel' },
-    'tr-summary-0': { value: 'Publish a local port to the web' },
-    'tr-url-1': { value: '' },
-    'tr-summary-1': { value: '' },
+// A small DOM: writing the list's HTML replaces the row inputs with new ones carrying the rendered values, the
+// way a browser does, so a draft only survives a re-render if the script carried it over.
+const unesc = (v) => v.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+const els = {};
+let contentHtml = '';
+els['term-requests-content'] = {
+    get innerHTML() { return contentHtml; },
+    set innerHTML(v) {
+        contentHtml = v;
+        for (const id of Object.keys(els)) if (id.startsWith('tr-')) delete els[id];
+        for (const m of v.matchAll(/<input\b[^>]*\bid="([^"]+)"[^>]*\bvalue="([^"]*)"/g)) els[m[1]] = { value: unesc(m[2]) };
+    },
 };
+const deferred = () => { let resolve; let reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const calls = [];
 const toasts = [];
 let answer = null;
@@ -42,6 +49,8 @@ vm.runInContext(read('public/js/admin/term-requests.js'), ctx);
         { name: 'Cloudflare Tunnel', count: 2, first_at: '2026-12-18 11:00:00', last_at: '2026-12-18 12:00:00' },
     ] };
     await ctx.loadTermRequests();
+    els['tr-url-0'].value = 'https://openvibe.wiki/tailscale-funnel';
+    els['tr-summary-0'].value = 'Publish a local port to the web';
     assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[0])), ['/api/v1/terms/requests?limit=100', { cache: 'no-store' }], 'the open requests, most asked first, never served from cache');
     const out = els['term-requests-content'].innerHTML;
     assert.ok(out.includes('Tailscale &lt;Funnel&gt;') && !out.includes('Tailscale <Funnel>'), 'names are escaped');
@@ -55,6 +64,7 @@ vm.runInContext(read('public/js/admin/term-requests.js'), ctx);
     assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[2])), ['/api/v1/terms/requests?limit=100', { cache: 'no-store' }], 'the list reloads after answering');
 
     // Unsaved drafts on other rows survive the refresh an answer triggers.
+    els['tr-url-0'].value = 'https://openvibe.wiki/tailscale-funnel';
     els['tr-url-1'].value = 'https://openvibe.wiki/cloudflare-tunnel';
     els['tr-summary-1'].value = 'Tunnel a local service';
     await ctx.answerTermRequest(0);
@@ -68,6 +78,74 @@ vm.runInContext(read('public/js/admin/term-requests.js'), ctx);
     await ctx.answerTermRequest(0);
     assert.ok(toasts.some(([m, k]) => k === 'error' && m.includes('already answered')), 'the conflict is reported');
     assert.ok(calls.slice(beforeConflict).some(([p]) => String(p).includes('/api/v1/terms/requests?')), 'the list refreshes after a conflict');
+
+    const X = { name: 'Tailscale Funnel', count: 4, first_at: '2026-12-18 10:00:00', last_at: '2026-12-19 10:00:00' };
+    const Y = { name: 'Cloudflare Tunnel', count: 2, first_at: '2026-12-18 11:00:00', last_at: '2026-12-18 12:00:00' };
+    const Z = { name: 'Reverse Proxy', count: 1, first_at: '2026-12-18 11:00:00', last_at: '2026-12-18 12:00:00' };
+    const shown = () => els['term-requests-content'].innerHTML;
+
+    // out-of-order-refresh: the tab's list request (sent before the answer) returns after the refresh the answer
+    // triggered. The older, pre-answer list must not repaint the resolved row as open.
+    {
+        answer = { requests: [X, Y] };
+        await ctx.loadTermRequests();
+        const slow = deferred();
+        answer = () => slow.promise;
+        const early = ctx.loadTermRequests();          // e.g. the tab clicked again: still sees X open
+        answer = (p) => (String(p).includes('/done') ? { ok: true } : { requests: [Y] });
+        els['tr-url-0'].value = 'https://openvibe.wiki/tailscale-funnel';
+        await ctx.answerTermRequest(0);                // answers X; its own refresh shows only Y
+        assert.ok(!shown().includes('Tailscale Funnel') && shown().includes('Cloudflare Tunnel'), 'the refresh after the answer shows X resolved');
+        slow.resolve({ requests: [X, Y] });            // the older request answers last
+        await early;
+        assert.ok(!shown().includes('Tailscale Funnel'), 'out-of-order-refresh: an older list returning late does not bring the resolved row back');
+        assert.ok(shown().includes('answerTermRequest(0)') && !shown().includes('answerTermRequest(1)'), 'the rows on screen are the newest list');
+        const posted = calls.length;
+        answer = (p) => (String(p).includes('/done') ? { ok: true } : { requests: [] });
+        els['tr-url-0'].value = 'https://openvibe.wiki/cloudflare-tunnel';
+        await ctx.answerTermRequest(0);
+        assert.strictEqual(calls[posted][1].body.name, 'Cloudflare Tunnel', 'row 0 answers the row shown, not the stale list\'s row 0');
+    }
+
+    // drafts-during-refresh-retry-return: an unrelated row's latest draft survives a refresh that reorders the
+    // list while the draft is being typed, a refresh that fails (and its retry), and a refresh where the row is
+    // briefly absent and then returns.
+    {
+        answer = { requests: [X, Y] };
+        await ctx.loadTermRequests();
+        els['tr-url-1'].value = 'https://openvibe.wiki/cloudflare-old';
+        const slow = deferred();
+        answer = () => slow.promise;
+        const pending = ctx.loadTermRequests();
+        els['tr-url-1'].value = 'https://openvibe.wiki/cloudflare-tunnel';   // typed while the refresh is in flight
+        els['tr-summary-1'].value = 'Tunnel a local service';
+        slow.resolve({ requests: [Y, X] });                                  // reordered: Y is now row 0
+        await pending;
+        assert.strictEqual(els['tr-url-0'].value, 'https://openvibe.wiki/cloudflare-tunnel', 'the latest draft follows its row through a reorder');
+        assert.strictEqual(els['tr-summary-0'].value, 'Tunnel a local service', 'the latest summary draft follows its row');
+        assert.strictEqual(els['tr-url-1'].value, '', 'the other row has no draft');
+
+        answer = () => { throw new Error('down'); };
+        await ctx.loadTermRequests();
+        assert.ok(shown().includes('Could not load'), 'the failed refresh says so');
+        answer = { requests: [Y, X] };
+        await ctx.loadTermRequests();                                        // the retry
+        assert.strictEqual(els['tr-url-0'].value, 'https://openvibe.wiki/cloudflare-tunnel', 'the draft survives a failed refresh and its retry');
+        assert.strictEqual(els['tr-summary-0'].value, 'Tunnel a local service', 'the summary draft survives a failed refresh');
+
+        answer = { requests: [X, Z] };
+        await ctx.loadTermRequests();                                        // Y briefly absent
+        assert.ok(!shown().includes('Cloudflare Tunnel'), 'Y is absent from this list');
+        answer = { requests: [X, Y, Z] };
+        await ctx.loadTermRequests();                                        // and back
+        assert.strictEqual(els['tr-url-1'].value, 'https://openvibe.wiki/cloudflare-tunnel', 'the draft returns with its row');
+        assert.strictEqual(els['tr-summary-1'].value, 'Tunnel a local service', 'the summary draft returns with its row');
+
+        els['tr-url-1'].value = '';
+        els['tr-summary-1'].value = '';
+        await ctx.loadTermRequests();
+        assert.strictEqual(els['tr-url-1'].value, '', 'a draft the admin cleared stays cleared');
+    }
 
     answer = { requests: [] };
     await ctx.loadTermRequests();
