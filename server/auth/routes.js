@@ -797,7 +797,9 @@ router.post('/sessions', requireAuth, async (req, res) => {
     const config = getConfig(req);
 
     const sessionToken = uuidv4();
-    const deviceName = req.body.device_name || req.headers['user-agent']?.slice(0, 100) || 'Unknown';
+    // Plain text of at most 100 characters, like the User-Agent fallback: never an object, never a page of markup.
+    const named = typeof req.body?.device_name === 'string' ? req.body.device_name.trim().slice(0, 100) : '';
+    const deviceName = named || req.headers['user-agent']?.slice(0, 100) || 'Unknown';
     const ip = req.ip;
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(); // 30 days
 
