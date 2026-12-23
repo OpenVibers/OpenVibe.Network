@@ -99,14 +99,17 @@ const { exportStatusLines } = require('../public/js/my/export-status');
         const [a, b] = table === 'user_blocks' ? ['blocker_subject', 'blocked_subject'] : ['muter_subject', 'muted_subject'];
         await db.prepare(`INSERT INTO ${table} (${a}, ${b}) SELECT ?, 'usr_' || lpad(g::text, 26, '0') FROM generate_series(1, 5001) g`).run(many.subject_id);
     }
+    // Main's Today streams file (today_event_states, #1592) is one of Network's limited reads too: a cut there is named.
+    await db.prepare(`INSERT INTO today_event_states (today_event_id, owner_subject, seq, status) SELECT 'te_' || g, ?, 1, 'scheduled' FROM generate_series(1, 5001) g`).run(many.subject_id);
     const own = await build(many, ['chat'], { chat: { files: [{ name: 'messages.json', content: [] }], truncated: [] } });
     assert.equal(JSON.parse(own.files['network/blocks.json'].toString()).length, 5000, 'the file holds the first 5000 rows');
-    assert.deepEqual(svc(own.view, 'network').truncated, ['blocks.json', 'mutes.json'], "Network names its own cut files");
-    assert.match(own.readme, /^network: CUT, \d+ file\(s\); cut at the service's row limit: blocks\.json, mutes\.json$/m);
+    assert.equal(JSON.parse(own.files['network/today_streams.json'].toString()).length, 5000, 'the Today streams file holds the first 5000 rows');
+    assert.deepEqual(svc(own.view, 'network').truncated, ['blocks.json', 'mutes.json', 'today_streams.json'], "Network names its own cut files");
+    assert.match(own.readme, /^network: CUT, \d+ file\(s\); cut at the service's row limit: blocks\.json, mutes\.json, today_streams\.json$/m);
     assert.match(own.readme, /^Cut files: network cut some files/m);
     assert.ok(!/Complete:|network: COMPLETE|none said/.test(own.readme), 'a cut Network is never called complete');
     assert.match(own.notice, /cut at a limit/);
-    assert.deepEqual(exportStatusLines(own.view.services), ['Cut at a limit, so these files are not whole: network (blocks.json, mutes.json).']);
+    assert.deepEqual(exportStatusLines(own.view.services), ['Cut at a limit, so these files are not whole: network (blocks.json, mutes.json, today_streams.json).']);
 
     // An older export (built before services[].truncated) still reads without a claim either way.
     assert.deepEqual(exportStatusLines([{ service: 'chat', status: 'received', files: 1, bytes: 2 }]), ['Every service answered, and none said a file was cut.']);

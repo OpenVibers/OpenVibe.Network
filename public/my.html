@@ -186,6 +186,13 @@
                 <pre tabindex="0" id="account-id-value"><code>Loading…</code></pre>
             </div>
         </div>
+        <!-- Your standing (plan card 07 ID-03): the person's own level from /api/v1/me/standing, my/standing.js. -->
+        <section class="card" id="standing-card" aria-labelledby="standing-title" hidden>
+            <h3 id="standing-title"><span class="icon"><i class="fa-solid fa-signal"></i></span> Your standing</h3>
+            <p>Every OpenVibe site scales your limits by the level your session carries. It changes how much you can do, not what you may do, and only you see it here.</p>
+            <div id="standing-body" role="status"><p class="muted">Loading your standing…</p></div>
+            <p class="muted">Some limits stay the same at every level: file size, disk space, how many things run at once, and limits for apps, services and people who are not signed in. A site may also cap a limit that grows, so it can stop short of the full multiple.</p>
+        </section>
         <div class="card" id="avatar-card">
             <h3><span class="icon"><i class="fa-solid fa-user-circle"></i></span> Avatar</h3>
             <p class="muted" style="margin-top:0">One picture for every OpenVibe site. Choose a photo from your phone or computer, or paste a link to one (one of <a href="https://openvibe.community/my" target="_blank" rel="noopener">your pastes</a>, or any picture): we clean it and keep it on <b>openvibe.media</b>.</p>
@@ -736,6 +743,7 @@
 <script src="/js/my/export-status.js" defer></script>
 <script src="/js/my/profile.js" defer></script>
 <script src="/js/my/username.js" defer></script>
+<script src="/js/my/standing.js" defer></script>
 <script src="/js/my/emails.js" defer></script>
 <script src="/js/my/consent.js" defer></script>
 <script src="/js/my/labels.js" defer></script>
