@@ -389,19 +389,57 @@
         }
     }
 
+    // The card's plan is one account's: `member.who` is the account it shows a plan for (null: the card shows the offer,
+    // as the page is served). Each read is for the account signed in when it went out; a later read wins over an earlier.
+    // `member.seen` is the account the last read went out for.
+    const member = { who: null, seen: undefined, offer: null, asked: 0 };
+
+    /** Put the card back to the offer the page was served with: no account's plan or renewal date on it. */
+    function memberOffer() {
+        const amount = $('w-member-amount');
+        const line = $('w-member-line');
+        const go = $('w-member-open');
+        if (!member.offer) return;
+        amount.textContent = member.offer.amount;
+        line.textContent = member.offer.line;
+        if (go) go.textContent = member.offer.go;
+        member.who = null;
+    }
+
     async function paintMember() {
         const amount = $('w-member-amount');
         const line = $('w-member-line');
         if (!amount) return;
-        try {
-            const out = await W.api('/api/wallet/membership');
-            const m = out && out.membership;
-            if (m) {
-                amount.textContent = m.plan === 'pro' ? 'Pro' : 'Plus';
-                line.textContent = `${m.status === 'cancelled' ? 'Ends' : 'Renews'} ${new Date(m.period_end).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
-                $('w-member-open').textContent = 'Manage';
+        if (!member.offer) member.offer = { amount: amount.textContent, line: line.textContent, go: ($('w-member-open') || {}).textContent };
+        const ask = ++member.asked;
+        for (let tries = 0; tries < 3; tries++) {
+            const who = W.account();
+            member.seen = who;
+            // Another account's plan is never left on the card while this one is read.
+            if (member.who !== null && member.who !== who) memberOffer();
+            let out;
+            try {
+                out = await W.api('/api/wallet/membership');
+            } catch {
+                if (ask !== member.asked) return;
+                if (W.account() !== who) continue;
+                // Nothing read: the card keeps this account's own plan, and nobody else's.
+                if (member.who !== who) memberOffer();
+                return;
             }
-        } catch { /* the card keeps its offer */ }
+            if (ask !== member.asked) return;
+            // An answer read across a change of account may be either account's: it is dropped and read again.
+            if (W.account() !== who) continue;
+            const m = out && out.membership;
+            if (!m) { memberOffer(); return; }
+            amount.textContent = m.plan === 'pro' ? 'Pro' : 'Plus';
+            line.textContent = `${m.status === 'cancelled' ? 'Ends' : 'Renews'} ${new Date(m.period_end).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+            $('w-member-open').textContent = 'Manage';
+            member.who = who;
+            return;
+        }
+        // The account kept changing while it was read: the card shows nobody's plan.
+        memberOffer();
     }
 
     function openVibes() {
@@ -487,6 +525,11 @@
         const memberBtn = $('w-member-open');
         if (memberBtn && window.OVWalletMembership) memberBtn.addEventListener('click', () => window.OVWalletMembership.open({ onDone: () => { load(); paintMember(); }, onGetVibes: openVibes }));
         paintMember();
+        // Another tab signs in to another account (or out): the card drops the plan it shows and reads the one signed
+        // in now. A tab only learns of it from the storage event, or when the person comes back to it.
+        const recheck = () => { if (member.seen !== W.account()) paintMember(); };
+        window.addEventListener('storage', recheck);
+        window.addEventListener('focus', recheck);
     }
 
     (async function start() {

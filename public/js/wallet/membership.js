@@ -35,17 +35,8 @@
     const dollars = (cents) => `$${(Number(cents) / 100).toFixed(2).replace(/\.00$/, '')}`;
     const day = (iso) => { try { return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch { return String(iso).slice(0, 10); } };
     const key = () => `mbr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-    /** The account the token is for (its sub; a refreshed token keeps it), or the token itself if it is not a JWT. */
-    const account = () => {
-        const t = typeof W.token === 'function' ? W.token() : null;
-        if (!t) return null;
-        try {
-            const part = String(t.split('.')[1] || '').replace(/-/g, '+').replace(/_/g, '/');
-            const sub = JSON.parse(root.atob(part + '='.repeat((4 - part.length % 4) % 4))).sub;
-            if (sub != null && sub !== '') return String(sub);
-        } catch { /* not a JWT */ }
-        return t;
-    };
+    /** The account signed in now (common.js: the token's subject; null for a guest). */
+    const account = () => (typeof W.account === 'function' ? W.account() : null);
     /** The membership state a kept key belongs to. */
     const stateOf = (m) => (m ? `${m.plan}|${m.status}|${m.period_end}` : 'none');
     const isOn = (m, plan) => Boolean(m && m.plan === plan && m.status === 'active');
@@ -152,6 +143,18 @@
         sheet.querySelector('#w-member-now').replaceChildren();
         sheet.querySelector('#w-plans').replaceChildren();
         shown = { who: null, state: null, offers: {} };
+    }
+
+    /**
+     * The sheet shows another account's membership than the one signed in now (another tab signed in to another
+     * account, or signed out): empty it at once, plan, renewal date, buttons and the last word said, so nothing of the
+     * account it was read for is on screen while the one signed in now is read.
+     */
+    function forOther() {
+        if (!sheet || shown.who === account()) return false;
+        blank();
+        say('');
+        return true;
     }
 
     /**
@@ -286,8 +289,18 @@
         build();
         onDone = options.onDone || null;
         onGetVibes = options.onGetVibes || null;
+        // Opened again after another account was signed in: what it last showed is not shown while this one is read.
+        forOther();
         if (!sheet.open) sheet.showModal();
         load();
+    }
+
+    // Another tab signs in to another account (or out) while the sheet is open: empty it and read the one signed in now.
+    // A tab only learns of it from the storage event, or when the person comes back to it.
+    function changed() { if (forOther() && sheet.open) load(); }
+    if (typeof root.addEventListener === 'function') {
+        root.addEventListener('storage', changed);
+        root.addEventListener('focus', changed);
     }
 
     root.OVWalletMembership = { open, close() { if (sheet && sheet.open) sheet.close(); } };

@@ -14,6 +14,16 @@ const vm = require('node:vm');
 const { parseHTML } = require('linkedom');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'wallet', 'membership.js'), 'utf8');
+const commonSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'wallet', 'common.js'), 'utf8');
+// Network's own check before a join goes out (server/wallet/routes.js): the price read now against the approved one.
+const { priceRefusal } = require('../server/wallet/routes');
+/** The wallet's real account() (common.js) over a token the test sets: the token's subject, as a page reads it. */
+function accountOf(token) {
+    const store = { getItem: (k) => (k === 'ov_token' ? token() : null) };
+    const window = { location: { origin: 'https://openvibe.network' }, atob };
+    vm.runInNewContext(commonSource, { window, localStorage: store, document: { cookie: '' }, atob, URL });
+    return window.OVWallet.account;
+}
 const tick = async (n = 20) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 const PLANS = [{ plan: 'plus', price_cents: 500, vibes: 5 }, { plan: 'pro', price_cents: 1000, vibes: 10 }];
 
@@ -25,6 +35,7 @@ function sheet(answer) {
     let membership = null;
     window.OVWallet = {
         token: () => `h.${Buffer.from(JSON.stringify({ sub: 'usr_a' })).toString('base64url')}.s`,
+        account: accountOf(() => `h.${Buffer.from(JSON.stringify({ sub: 'usr_a' })).toString('base64url')}.s`),
         api: async (url, options = {}) => {
             if (options.method !== 'POST') return { membership, credit_bits: 5000, plans: PLANS };
             posts.push({ url, ...options.body });
@@ -97,7 +108,7 @@ function sheet(answer) {
         const end = () => new Date(Date.UTC(2027, months++, 22)).toISOString();
         const lost = () => Object.assign(new Error('That part of your wallet could not load just now. Try again in a moment.'), { status: 502 });
         const server = {
-            members, posts, charges: 0, charged: [],
+            members, posts, charges: 0, charged: [], refused: [],
             plans: PLANS.map((p) => ({ ...p })),
             price(plan, cents, vibes) { const p = server.plans.find((x) => x.plan === plan); p.price_cents = cents; p.vibes = vibes; },
             loseNext(charged = true) { lose = charged; },
@@ -123,15 +134,14 @@ function sheet(answer) {
                 if (onPost) { const f = onPost; onPost = null; f(); }
                 posts.push({ url, who: me, ...options.body });
                 if (url.endsWith('/cancel')) return server.cancel(me);
+                if (!url.endsWith('/cancel') && options.body.plan) {
+                    // Network reads the plan's price for the person and sends the join only within what was approved
+                    // (routes.js priceRefusal, the real one); Billing's join itself charges the price it reads then.
+                    const refused = priceRefusal(server.plans.find((x) => x.plan === options.body.plan), options.body.max_price_cents, options.body.max_vibes, Date.now());
+                    if (refused) { server.refused.push({ who: me, ...options.body }); throw Object.assign(new Error(refused), { status: 409 }); }
+                }
                 const l = lose; lose = null;
                 if (l === false) throw lost();
-                // Billing's charge prices the join again and refuses it above the price the person approved (the
-                // bound Network passes through); a replayed key is answered before any price.
-                const k = `me-membership:${me}:${options.body.idempotency_key}`;
-                const p = server.plans.find((x) => x.plan === options.body.plan);
-                if (!ledger.has(k) && (!(p.price_cents <= options.body.max_price_cents) || !(p.vibes <= options.body.max_vibes))) {
-                    throw Object.assign(new Error(`The price of this plan is now ${p.price_cents / 100} dollars a month. Nothing was charged.`), { status: 409 });
-                }
                 const out = server.join(me, options.body.plan, options.body.idempotency_key);
                 if (l === true) throw lost();
                 return out;
@@ -147,8 +157,14 @@ function sheet(answer) {
         const { document } = page;
         page.window.HTMLElement.prototype.showModal = function () { this.setAttribute('open', ''); };
         page.window.HTMLElement.prototype.close = function () { this.removeAttribute('open'); };
+        // A dialog's `open` as a browser has it (linkedom has none): whether it is shown.
+        Object.defineProperty(page.window.HTMLElement.prototype, 'open', { configurable: true, get() { return this.hasAttribute('open'); } });
         // linkedom keeps a window's own properties in one place for every document, so each tab has its own window.
-        const window = { atob, OVWallet: { token: () => tokenNow, api: async (url, options) => server.handle(who(), url, options) } };
+        const listeners = {};
+        const window = {
+            atob, OVWallet: { token: () => tokenNow, account: accountOf(() => tokenNow), api: async (url, options) => server.handle(who(), url, options) },
+            addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); },
+        };
         vm.runInNewContext(source, { window, document, Intl, Date, Math, Number, String, atob });
         const button = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent === text);
         const open = async () => { window.OVWalletMembership.close(); window.OVWalletMembership.open(); await tick(); };
@@ -156,6 +172,8 @@ function sheet(answer) {
         return {
             window, document, button, open, press, reopen: open,
             signIn(s, n) { tokenNow = jwt(s, n); },
+            // Another tab wrote the shared token: the browser tells this one with a storage event.
+            async storage() { for (const fn of listeners.storage || []) fn({ key: 'ov_token' }); await tick(); },
             state: () => document.querySelector('#w-member-state').textContent,
         };
     }
@@ -513,8 +531,9 @@ function sheet(answer) {
     }
 
     // The review's point 3 (12-23): the sheet and the read before the ask both say Plus is $5; the promotion ends
-    // between that read and Billing's charge. The ask carries the $5 (5 Vibes) the person approved, Billing refuses the
-    // $7 instead of debiting it, and the sheet shows $7 for a new press.
+    // between that read and the join. The ask carries the $5 (5 Vibes) the person approved; Network reads $7 right
+    // before the join and refuses it (Billing's join does not read the limits, so it must never get it), nothing is
+    // debited, and the sheet shows $7 for a new press.
     {
         const b = billing();
         const t = tab(b);
@@ -525,12 +544,46 @@ function sheet(answer) {
         assert.equal(b.posts[0].max_price_cents, 500, 'the join carries the price the person approved');
         assert.equal(b.posts[0].max_vibes, 5, 'and the Vibes it takes');
         assert.deepEqual(b.charged, [], 'nothing is debited above the approved price');
+        assert.equal(b.refused.length, 1, 'Network refused the join: it never reached Billing');
         assert.match(t.state(), /Nothing was charged/);
         assert.match(t.document.querySelector('.w-plan .w-plan-price').textContent, /^\$7 a month/, 'the sheet now shows $7');
         await t.press('Join Plus');
         assert.equal(b.posts[1].max_price_cents, 700);
         assert.deepEqual(b.charged, [{ who: 'usr_a', plan: 'plus', cents: 700 }], 'pressed again on $7, $7 is charged');
         assert.equal(t.state(), 'Welcome to Plus.');
+    }
+
+    // The review's point 2 (12-23): A is on Pro and has the sheet open; B is signed in from another tab. Reopened (or
+    // told by the browser that the account changed) the sheet must not show A's Pro and renewal date while B's read is
+    // out: it is empty until B's own membership is read.
+    for (const how of ['reopen', 'storage']) {
+        const b = billing();
+        b.join('usr_a', 'pro', 'a1');
+        const t = tab(b);
+        await t.open();
+        assert.match(t.document.querySelector('#w-member-now').textContent, /Pro/, "A's own sheet shows A's Pro");
+        // B's read is held until the test lets it go, so what is on screen meanwhile is seen.
+        let release;
+        const held = new Promise((r) => { release = r; });
+        const handle = b.handle;
+        let during = null;
+        b.handle = async (me, url, options = {}) => {
+            if (options.method !== 'POST' && me === 'usr_b' && during == null) {
+                during = { now: t.document.querySelector('#w-member-now').textContent, plans: t.document.querySelectorAll('.w-plan').length, stop: Boolean(t.button('Stop renewing')) };
+                await held;
+            }
+            return handle(me, url, options);
+        };
+        t.signIn('usr_b', 2);
+        if (how === 'reopen') { t.window.OVWalletMembership.close(); t.window.OVWalletMembership.open(); await tick(); } else await t.storage();
+        assert.ok(during, `${how}: B's membership is read`);
+        assert.equal(during.now, '', `${how}: A's Pro and renewal date are not shown while B's read is out`);
+        assert.equal(during.plans, 0, `${how}: none of A's buttons are left`);
+        assert.equal(during.stop, false, `${how}: no Stop for A's membership`);
+        release();
+        await tick();
+        assert.doesNotMatch(t.document.querySelector('#w-member-now').textContent, /Pro|Renews|renews/, `${how}: B's own sheet`);
+        assert.ok(t.button('Join Plus') && t.button('Join Pro'), `${how}: B has no membership: both plans to join`);
     }
 
     console.log('wallet-membership-retry: a join asked again keeps its key only from the state it was made from; Welcome only when Billing shows the plan on; another account gets its own key');

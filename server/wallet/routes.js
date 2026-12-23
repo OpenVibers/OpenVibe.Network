@@ -119,6 +119,39 @@ function relay(res, out, detail) {
     return problem(res, 502, 'billing.unavailable', detail);
 }
 
+// A promotion that ends this close to a join may end before Billing charges it (Network waits TIMEOUT_MS, Billing
+// may finish later): a join resting on it is not sent.
+const PROMOTION_GUARD_MS = 60_000;
+const plainDollars = (cents) => `$${(Number(cents) / 100).toFixed(2).replace(/\.00$/, '')}`;
+
+/** The plan as Billing offers it now, only the fields the sheet shows. */
+function publicOffer(p) {
+    return { plan: p.plan, price_cents: Number(p.price_cents), vibes: Number(p.vibes) };
+}
+
+/**
+ * Why a membership join must not be sent at the approved price, or null if it may: the plan is not offered, its price
+ * or the Vibes it takes are above what the person approved, or a promotion it rests on ends within PROMOTION_GUARD_MS.
+ */
+function priceRefusal(offer, maxCents, maxVibes, nowMs) {
+    if (!offer) return 'This plan is not offered just now. Nothing was charged.';
+    const cents = Number(offer.price_cents);
+    const vibes = Math.round(Number(offer.vibes) * 100);
+    if (!Number.isFinite(cents) || !Number.isFinite(vibes)) return 'The price of this plan could not be checked. Nothing was charged.';
+    if (cents > maxCents || vibes > Math.round(maxVibes * 100)) {
+        return `The price of this plan is now ${plainDollars(cents)} a month (${(vibes / 100).toFixed(2).replace(/\.00$/, '')} Vibes). Nothing was charged.`;
+    }
+    const promo = offer.promotion;
+    const full = offer.full_price_cents == null ? cents : Number(offer.full_price_cents);
+    if (promo && full > maxCents) {
+        const ends = Date.parse(String(promo.ends_at || ''));
+        if (!Number.isFinite(ends) || ends - nowMs < PROMOTION_GUARD_MS) {
+            return `The offer on this plan ends now; after it the price is ${plainDollars(full)} a month. Nothing was charged.`;
+        }
+    }
+    return null;
+}
+
 function needsSignIn(res, out) {
     return out && (out.status === 401 || out.status === 403);
 }
@@ -611,13 +644,26 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
         const key = String(b.idempotency_key || '').trim();
         if (!KEY_RE.test(key)) return problem(res, 422, 'wallet.invalid_key', 'idempotency_key is 8-128 letters, digits, dot, colon, underscore or dash');
         // The price the person approved on the sheet (its dollars and the Vibes it takes) is the most this join may
-        // debit; Billing prices it again in its charge and refuses it above this. A join without it is never sent.
+        // debit. A join without it is never sent, and Network checks it against Billing's price right before the join
+        // goes out (below): Billing's join prices the plan again when it charges and does not read these limits yet.
         const maxCents = b.max_price_cents;
         if (!Number.isSafeInteger(maxCents) || maxCents < 0) return problem(res, 422, 'wallet.invalid_amount', 'max_price_cents is the price approved, a whole number of cents');
         const maxVibes = b.max_vibes;
         if (typeof maxVibes !== 'number' || !Number.isFinite(maxVibes) || maxVibes < 0 || !Number.isSafeInteger(Math.round(maxVibes * 100)) || Math.abs(maxVibes * 100 - Math.round(maxVibes * 100)) > 1e-6) {
             return problem(res, 422, 'wallet.invalid_amount', 'max_vibes is the Vibes approved, at most two decimals');
         }
+        // Billing debits the price it reads when it charges. So the plan's price is read for this person now, and the
+        // join is sent only if that price is within what they approved, and no promotion it rests on ends before
+        // Billing could have charged (a promotion that ends after the approval would otherwise debit the full price).
+        // Nothing read, nothing sent: a join is never charged on a price nobody checked.
+        let offer;
+        try {
+            const now = await ask(`${billingUrl}/api/me/membership`, { authorization: personToken(req), timeoutMs: 4000 });
+            if (now.status < 200 || now.status >= 300) return relay(res, now, 'the membership price could not be checked; nothing was charged');
+            offer = ((now.body && Array.isArray(now.body.plans)) ? now.body.plans : []).find((p) => p && p.plan === plan);
+        } catch { return problem(res, 502, 'billing.unavailable', 'the membership price could not be checked; nothing was charged'); }
+        const refused = priceRefusal(offer, maxCents, maxVibes, Date.now());
+        if (refused) return cacheHeaders(res).status(409).json({ error: 'wallet.price_changed', detail: refused, plan: offer ? publicOffer(offer) : null });
         try {
             const out = await ask(`${billingUrl}/api/me/membership`, {
                 authorization: personToken(req), method: 'POST',
@@ -696,6 +742,7 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
 };
 
 module.exports.mapActivity = mapActivity;
+module.exports.priceRefusal = priceRefusal;
 module.exports.describe = describe;
 module.exports.enrichCharge = enrichCharge;
 module.exports.mapPersonActivity = mapPersonActivity;
