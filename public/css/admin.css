@@ -430,6 +430,13 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .setup-empty,.setup-foot{font-size:12.5px;line-height:1.55;margin:4px 0 12px;max-width:820px}
 .setup-foot a{color:var(--accent-light)}
 .setup-services ul{margin:6px 0 0 18px;font-size:12.5px;line-height:1.7;color:var(--text-secondary)}
+.setup-down{margin:0 0 18px;padding:10px 14px;border-radius:10px;border:1px solid color-mix(in srgb,var(--warning) 45%,var(--border));background:color-mix(in srgb,var(--warning) 8%,transparent);font-size:13px;line-height:1.5}
+.setup-down p{margin:0 0 6px}
+.setup-down ul{list-style:none;display:grid;gap:8px;margin:0;padding:0}
+.setup-down li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;min-width:0}
+.setup-down li>span{flex:1 1 220px;min-width:0;overflow-wrap:anywhere;color:var(--text-secondary)}
+.setup-kept{font-size:12px;line-height:1.5;margin-top:4px;color:var(--warning-text,var(--warning))}
+@media(pointer:coarse){.setup-down .btn{min-height:44px}}
 
 @media(max-width:800px){.setup-row{grid-template-columns:minmax(0,1fr)}.setup-row.is-step{margin-left:10px}}
 /* Phones: every control at least 44 px, nothing wider than the screen. */
