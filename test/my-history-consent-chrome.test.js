@@ -147,6 +147,17 @@ const saved = (o = {}) => { const r = { ok: true, paused: false, agents_allowed:
         assert.strictEqual(s.calls[2], 'GET /api/history', 'and the stored settings are read again');
         s = await answer(2, read());
         assert.deepStrictEqual([s.agents.checked, s.agents.unknown, s.note], [false, false, null]);
+
+        // 8. The forget signal (plan 372): turning agents off says agents were told to forget what they read.
+        await fresh();
+        await load();
+        s = await answer(0, read({ agents_allowed: true, agents_last_read: { at: '2026-12-20T10:00:00.000Z', items: 3, reads: 2 } }));
+        assert.ok(!/forget/.test(s.note), 'nothing to forget yet');
+        await click('hist-agents');
+        s = await answer(1, saved({ agents_allowed: false, agents_forgot_at: '2026-12-21T09:00:00Z' }));
+        assert.match(s.note, /^Agents are off\. An agent last read 3 items .+ Agents were told to forget what they read on .+\.$/, 'the stop shows at once');
+        s = await answer(2, read({ agents_allowed: false, agents_last_read: { at: '2026-12-20T10:00:00.000Z', items: 3, reads: 2 }, agents_forgot_at: '2026-12-21T09:00:00Z' }));
+        assert.match(s.note, /Agents were told to forget what they read on /, 'and stays after the list is read again');
         console.log('my-history-consent-chrome: older reads never replace newer settings; a failed read shows them as unknown');
     } finally {
         await browser.close();
