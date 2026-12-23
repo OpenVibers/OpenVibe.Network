@@ -16,7 +16,8 @@
  *                                      public, CORS *, ETag = version, kept 5 minutes
  *   GET  /api/v1/terms/:id             one term
  *   POST /api/v1/terms/request         { name, context_url? } a concept that needs a page (signed in; 30 a day each)
- *   POST /api/v1/terms/:id/click       one follow of a term link's card (public; aggregate count only)
+ *   POST /api/v1/terms/:id/click       one follow of a term link's card (public; aggregate count only; 30 a day for
+ *                                      each address and term)
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
@@ -178,7 +179,22 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     return { get, refresh, request, open, done, click, clicks, CURATED };
 }
 
-function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {
+const CLICKS_PER_DAY = 30;
+
+/**
+ * The click limit: 30 a day for each address and term, counted by openvibe-sdk/limits in fixed UTC-day windows.
+ * The counters stay in this process and are capped at `maxActors` (default 50 000): past the cap the counter seen
+ * least recently is dropped, one at a time, so a flood of new addresses or terms never empties everyone's count at
+ * once and never locks new callers out. Addresses are held in memory only; nothing about a caller is stored.
+ */
+function clickLimiter({ maxActors = 50_000, now } = {}) {
+    const { createActorLimiter } = require('openvibe-sdk/limits');
+    const addressOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
+    return createActorLimiter({ limits: { day: CLICKS_PER_DAY }, maxActors, standing: false,
+        actor: (req) => `ip:${addressOf(req)}|${String(req.params.id)}`, ...(now ? { now } : {}) })('network.terms.click');
+}
+
+function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), clickLimits = {} }) {
     const r = express.Router();
     const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', Vary: 'Origin' });
     const perDay = new Map();
@@ -212,20 +228,15 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
             res.status(out.ok ? 200 : 400).json(out);
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
-    const clickPerDay = new Map();
-    let clickDay = '';
-    r.post('/:id/click', async (req, res) => {
+    // Look the term up first: an unknown id is answered 404 and never reaches the counter.
+    const knownTerm = (req, res, next) => {
         cors(res);
+        if (!terms.get().terms.some((t) => t.id === String(req.params.id))) return res.status(404).json({ error: 'no such term' });
+        return next();
+    };
+    const clicksPerDay = clickLimiter(clickLimits);
+    r.post('/:id/click', knownTerm, clicksPerDay, async (req, res) => {
         const id = String(req.params.id);
-        if (!terms.get().terms.some((t) => t.id === id)) return res.status(404).json({ error: 'no such term' });
-        const addr = req.ip || (req.socket && req.socket.remoteAddress) || '';
-        const day = new Date().toISOString().slice(0, 10);
-        if (clickDay !== day) { clickDay = day; clickPerDay.clear(); }
-        const k = `${addr}:${id}`;
-        if (!clickPerDay.has(k) && clickPerDay.size >= 50_000) return res.status(429).json({ error: 'click limit for today' });
-        const n = (clickPerDay.get(k) || 0) + 1;
-        clickPerDay.set(k, n);
-        if (n > 30) return res.status(429).json({ error: 'click limit for today' });
         try {
             const out = await terms.click(id);
             return out.ok ? res.json(out) : res.status(404).json({ error: 'no such term' });
@@ -241,4 +252,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, CURATED, conceptName, siteTerms, toolTerms };
+module.exports = { createTerms, router, clickLimiter, CLICKS_PER_DAY, CURATED, conceptName, siteTerms, toolTerms };

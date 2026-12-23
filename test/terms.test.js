@@ -158,6 +158,35 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await post('/requests/done', { name: 'Cloudflare Tunnel', url: 'https://openvibe.wiki/x' }, 'Bearer ok')).status, 403, 'only staff answer');
         assert.deepStrictEqual((await fetch(`${base}/requests`).then((x) => x.json())).requests.map((x) => x.name), ['Cloudflare Tunnel']);
     } finally { server.close(); }
+    // Click limits (plan 330): the term is looked up before anything is counted, and the counters are the SDK's
+    // bounded per-address, per-term ones in UTC-day windows, so filling them never resets or locks out anyone else.
+    {
+        let clock = Date.UTC(2026, 11, 22, 12, 0, 0);
+        const limitedApp = express();
+        limitedApp.set('trust proxy', true);   // X-Forwarded-For stands in for distinct addresses
+        limitedApp.use('/api/v1/terms', T.router({ terms, requireAuth, clickLimits: { maxActors: 3, now: () => clock } }));
+        const ls = http.createServer(limitedApp).listen(0);
+        const lb = `http://127.0.0.1:${ls.address().port}/api/v1/terms`;
+        const click = (id, addr) => fetch(`${lb}/${encodeURIComponent(id)}/click`, { method: 'POST', headers: { 'x-forwarded-for': addr } });
+        try {
+            for (let i = 0; i < 40; i++) assert.strictEqual((await click(`not-a-term-${i}`, '198.51.100.1')).status, 404, 'an unknown term is refused before it is counted');
+            for (let i = 0; i < T.CLICKS_PER_DAY; i++) assert.strictEqual((await click('whip', '198.51.100.1')).status, 200, `click ${i + 1} of the day counts, unknown ids used none`);
+            let over = await click('whip', '198.51.100.1');
+            assert.strictEqual(over.status, 429, 'the 31st click of the day from one address on one term is refused');
+            assert.strictEqual(over.headers.get('access-control-allow-origin'), '*', 'a browser can read the refusal');
+            assert.strictEqual((await over.json()).error, 'rate_limited');
+            assert.strictEqual(Number(over.headers.get('retry-after')), 12 * 3600, 'Retry-After points at the next UTC midnight');
+            assert.strictEqual((await click('connect', '198.51.100.1')).status, 200, 'the same address keeps its own limit on another term');
+            assert.strictEqual((await click('whip', '198.51.100.2')).status, 200, 'another address keeps its own limit on the same term');
+            // The cap (3 counters) is full: a new address is still served, and the least recently seen counter goes,
+            // not the one still being refused.
+            assert.strictEqual((await click('whip', '198.51.100.1')).status, 429);
+            assert.strictEqual((await click('whip', '198.51.100.3')).status, 200, 'a new address is not locked out when the counters are full');
+            assert.strictEqual((await click('whip', '198.51.100.1')).status, 429, 'new addresses at the cap do not reset a caller who keeps clicking');
+            clock = Date.UTC(2026, 11, 23, 0, 0, 1);
+            assert.strictEqual((await click('whip', '198.51.100.1')).status, 200, 'a new UTC day gives a fresh 30');
+        } finally { ls.close(); }
+    }
     // Mounted on the network.
     assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8'), /app\.use\('\/api\/v1\/terms', require\('\.\/terms'\)\.router\(\{ terms, requireAuth \}\)\)/);
     console.log('terms: sites, tools and curated features are terms; requests are concepts, counted, answered by an OpenVibe page; public read with an ETag');
