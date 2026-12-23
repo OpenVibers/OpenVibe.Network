@@ -163,10 +163,11 @@ function limiter() {
     };
 }
 
-function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'http://127.0.0.1:4700', selfToken = null, fetchImpl = globalThis.fetch } = {}) {
+function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'http://127.0.0.1:4700', selfToken = null, fetchImpl = globalThis.fetch, baseUrl = '' } = {}) {
     if (!db) throw new TypeError('createLayouts: db is required');
     const allow = limiter();
     const at = () => now();
+    const site = String(baseUrl || '').replace(/\/+$/, '');
 
     const rowFor = async (subject, id) => await db.prepare('SELECT * FROM ui_layouts WHERE id = ? AND subject_id = ?').get(id, subject);
     const activeRow = async (subject, surface, device) => await db.prepare('SELECT * FROM ui_layouts WHERE subject_id = ? AND surface = ? AND device = ? AND active').get(subject, surface, device);
@@ -309,7 +310,9 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
                 .run(token, JSON.stringify({ ...doc, sharing: 'link' }), revision, stamp, id);
             await queue(db, user.subject_id, { surface: row.surface, device: row.device, layout_id: id, change: 'shared', revision, sharing: 'link' }, stamp);
             const out = layoutOf(await db.prepare('SELECT * FROM ui_layouts WHERE id = ?').get(id));
-            return { layout: out, token, url: `/api/v1/layouts/shared/${token}` };
+            // url is the page a person opens (server/layouts/page.js); api_url is the same layout as JSON. The page is
+            // absolute on Network's own address, so a product that proxies the share never turns it into its own host.
+            return { layout: out, token, url: `${site}/layouts/s/${token}`, api_url: `/api/v1/layouts/shared/${token}` };
         });
     }
 
@@ -607,4 +610,4 @@ function serviceRouter({ layouts }) {
     return r;
 }
 
-module.exports = { createLayouts, router, publicRouter, serviceRouter, serviceGuard, CONTRACT, EVENT_TYPE, SERVICE_CAPABILITY, MAX_SAVED };
+module.exports = { createLayouts, router, publicRouter, serviceRouter, serviceGuard, CONTRACT, EVENT_TYPE, SERVICE_CAPABILITY, MAX_SAVED, SURFACE_RE, DEVICES };

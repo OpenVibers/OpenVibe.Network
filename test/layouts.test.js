@@ -195,9 +195,10 @@ try {
     assert.strictEqual(r.status, 200);
     assert.strictEqual(r.body.layout.sharing, 'link');
     assert.match(r.body.token, /^[A-Za-z0-9_-]{24,64}$/);
-    assert.strictEqual(r.body.url, `/api/v1/layouts/shared/${r.body.token}`);
+    assert.strictEqual(r.body.url, `/layouts/s/${r.body.token}`, 'the link a person opens is the page');
+    assert.strictEqual(r.body.api_url, `/api/v1/layouts/shared/${r.body.token}`);
     const shareToken = r.body.token;
-    const shared = await call('GET', r.body.url, undefined, { token: null });
+    const shared = await call('GET', r.body.api_url, undefined, { token: null });
     assert.strictEqual(shared.status, 200);
     assert.strictEqual(shared.body.layout.author.name, 'layoutana');
     assert.strictEqual(shared.body.layout.author.subject, undefined, 'no account in a share link');
