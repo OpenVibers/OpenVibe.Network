@@ -11,11 +11,12 @@ const KINDS = new Set(['agent_work', 'ai_run', 'ai_clip', 'chat_summary', 'blog_
 const ROW_KEYS = new Set(['site', 'kind', 'hour', 'count', 'visibility', 'public_verified', 'finalized']);
 const MAX_BUCKETS = SITES.size * KINDS.size * WINDOW_HOURS;
 const UTC_HOUR = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):00:00\.000Z$/;
+const UNAVAILABLE = Symbol('ai.activity_unavailable');
 
 function project(rows, to) {
     const buckets = new Map(), duplicate = new Set();
     const from = to - WINDOW_HOURS * HOUR;
-    if (Array.isArray(rows) && rows.length <= MAX_BUCKETS) for (const row of rows) {
+    for (const row of rows) {
         if (!row || typeof row !== 'object' || Object.keys(row).some(key => !ROW_KEYS.has(key))
             || row.visibility !== 'public' || row.public_verified !== true || row.finalized !== true
             || !SITES.has(row.site) || !KINDS.has(row.kind)
@@ -50,12 +51,15 @@ function mount(app, {
             const rows = await Promise.race([
                 Promise.resolve().then(() => readClosedPublicRollups({ from: to - WINDOW_HOURS * HOUR, to, signal: controller.signal })),
                 new Promise(resolve => {
-                    timer = setTimeout(() => { controller.abort(); resolve([]); }, readMs);
+                    timer = setTimeout(() => { controller.abort(); resolve(UNAVAILABLE); }, readMs);
                     timer.unref();
                 }),
             ]);
+            // A failed, late or malformed read is an outage, never "nothing was published".
+            // An answer that arrives after the timeout is dropped with the aborted read.
+            if (!Array.isArray(rows) || rows.length > MAX_BUCKETS) return UNAVAILABLE;
             return project(rows, to);
-        } catch { return project([], to); }
+        } catch { return UNAVAILABLE; }
         finally { clearTimeout(timer); }
     }
     function headers(req, res, next) {
@@ -65,7 +69,9 @@ function mount(app, {
     }
 
     app.get(MOUNT, headers, async (req, res) => {
-        res.json(await snapshot());
+        const current = await snapshot();
+        if (current === UNAVAILABLE) return res.set('Retry-After', '15').status(503).json({ error: 'ai.activity_unavailable' });
+        res.json(current);
     });
     app.get(MOUNT + '/stream', headers, (req, res) => {
         if (req.method === 'HEAD') return res.type('text/event-stream').end();
@@ -95,8 +101,12 @@ function mount(app, {
             if (busy || waitingForDrain || stopped) return;
             busy = true;
             try {
-                const next = JSON.stringify(await snapshot());
+                const current = await snapshot();
                 if (stopped) return;
+                // No frame for an outage: an empty frame would read as "nothing published". The
+                // client's next GET answers 503 and shows the outage instead of stale counts.
+                if (current === UNAVAILABLE) return end();
+                const next = JSON.stringify(current);
                 const frame = next === last ? ': keep-alive\n\n' : 'event: activity\ndata: ' + next + '\n\n';
                 last = next;
                 // A false result means these bytes were queued, not rejected. Hold at most one frame

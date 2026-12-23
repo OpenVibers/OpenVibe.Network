@@ -185,14 +185,56 @@ process.on('exit', () => {
     assert.equal(second.destroyed, true, 'deadline closes a stuck socket rather than trying to flush it');
     assert.equal(second.listenerCount('drain'), 0, 'deadline removes the pending drain listener');
 
-    await serve({ readClosedPublicRollups: async () => { throw new Error('synthetic read failure'); } }, async url => {
-        assert.deepEqual(await (await fetch(url)).json(), empty);
-        await frames(url, async next => assert.deepEqual(await next(), empty));
+    // A read that fails, hangs, answers late or answers garbage is an outage, not an empty window:
+    // GET says 503 unavailable and the stream ends without an activity frame.
+    async function unavailable(url, what) {
+        const rest = await fetch(url, { signal: AbortSignal.timeout(1000) });
+        assert.equal(rest.status, 503, what + ': GET is unavailable, not an empty list');
+        assert.equal(rest.headers.get('retry-after'), '15');
+        assert.match(rest.headers.get('cache-control'), /no-store/);
+        assert.deepEqual(await rest.json(), { error: 'ai.activity_unavailable' });
+    }
+    async function streamText(url) {
+        const response = await fetch(url + '/stream', { signal: AbortSignal.timeout(1500) });
+        assert.equal(response.status, 200);
+        return response.text(); // resolves only once the server ends the stream
+    }
+    const failing = [
+        ['a failed read', { readClosedPublicRollups: async () => { throw new Error('synthetic read failure'); } }],
+        ['a read past the timeout', { readMs: 30, readClosedPublicRollups: () => new Promise(() => {}) }],
+        ['an answer after the timeout', { readMs: 30, readClosedPublicRollups: () => new Promise(resolve => setTimeout(resolve, 120, [completed, { ...completed, kind: 'chat_summary', count: 3 }])) }],
+        ['a missing answer', { readClosedPublicRollups: async () => undefined }],
+        ['an oversized answer', { readClosedPublicRollups: async () => Array.from({ length: 1153 }, () => completed) }],
+    ];
+    for (const [what, opts] of failing) await serve(opts, async url => {
+        await unavailable(url, what);
+        assert.equal(await within(2000, streamText(url), what + ' stream end'), '', what + ': the stream ends with no frame');
     });
-    await serve({ readMs: 30, readClosedPublicRollups: () => new Promise(() => {}) }, async url => {
-        assert.deepEqual(await (await fetch(url, { signal: AbortSignal.timeout(500) })).json(), empty);
-        await frames(url, async next => assert.deepEqual(await next(), empty));
+    let late = [completed, { ...completed, kind: 'chat_summary', count: 3 }];
+    await serve({ readMs: 30, readClosedPublicRollups: () => new Promise(resolve => setTimeout(resolve, 120, late)) }, async url => {
+        await unavailable(url, 'a late answer');
+        late = null;
+        await within(800, new Promise(resolve => setTimeout(resolve, 200)), 'the late answer arriving');
+        await unavailable(url, 'a late answer that already arrived'); // never cached or replayed afterwards
+    });
+
+    // Unavailable then recovered, on GET and on an open stream that loses its reader mid-way.
+    let down = true, reads = 0, published = [completed, { ...completed, kind: 'chat_summary', count: 3 }];
+    await serve({ readClosedPublicRollups: async () => { reads++; if (down) throw new Error('synthetic outage'); return published; } }, async url => {
+        await unavailable(url, 'before recovery');
+        down = false;
+        assert.deepEqual(await (await fetch(url)).json(), expected, 'the next read after recovery publishes again');
+        published = [];
+        assert.deepEqual(await (await fetch(url)).json(), empty, 'a real empty window still answers 200 with no buckets');
+        published = [completed, { ...completed, kind: 'chat_summary', count: 3 }];
+        const stream = streamText(url);
+        await within(800, (async () => { const start = reads; while (reads < start + 2) await new Promise(r => setTimeout(r, 5)); })(), 'two stream reads');
+        down = true;
+        const text = await within(2000, stream, 'the stream end after the outage');
+        const sent = text.split('\n\n').filter(frame => frame.startsWith('event: activity'));
+        assert.ok(sent.length >= 1, 'the stream delivered its counts before the outage');
+        for (const frame of sent) assert.deepEqual(JSON.parse(frame.slice('event: activity\ndata: '.length)), expected, 'no empty frame is sent for an outage');
     });
     finished = true;
-    process.stdout.write('AI activity: REST/SSE projection parity, privacy floor, dense backpressure, withdrawals, disconnect/deadline and HEAD passed\n');
+    process.stdout.write('AI activity: REST/SSE projection parity, privacy floor, dense backpressure, withdrawals, disconnect/deadline, HEAD and unavailable/recover passed\n');
 })().catch(err => { console.error(err); process.exitCode = 1; });

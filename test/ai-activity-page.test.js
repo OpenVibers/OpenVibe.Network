@@ -114,7 +114,20 @@ async function main() {
     });
     assert.deepEqual(await watchPage(cut, 300), { states: ['ready', 'unavailable'], cards: 0 }, 'a broken stream still shows unavailable');
 
-    console.log('AI activity page: planned stream close keeps the board, shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
+    // A rollup read that fails is an outage on the page, never "No public counts were published".
+    const down = express();
+    mountApi(down, { clock: () => Date.parse('2026-12-19T12:34:00Z'), intervalMs: 25, readClosedPublicRollups: async () => { throw new Error('synthetic read failure'); } });
+    assert.deepEqual(await watchPage(down, 300), { states: ['unavailable'], cards: 0 }, 'a failed read shows unavailable, not an empty window');
+    // Counts on screen, then the reader fails: the board clears and says unavailable at the next check.
+    let reads = 0;
+    const lost = express();
+    mountApi(lost, { clock: () => Date.parse('2026-12-19T12:34:00Z'), intervalMs: 25, readClosedPublicRollups: async () => {
+        if (++reads > 3) throw new Error('synthetic read failure');
+        return [rollup];
+    } });
+    assert.deepEqual(await watchPage(lost, 2600), { states: ['ready', 'unavailable'], cards: 0 }, 'a reader lost mid-stream clears the counts');
+
+    console.log('AI activity page: planned stream close keeps the board, a failed read shows unavailable, shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
 }
 
 main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
