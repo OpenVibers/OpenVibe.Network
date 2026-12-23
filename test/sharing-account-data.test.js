@@ -9,7 +9,7 @@
 //   - late or replayed share events naming an erased account write nothing back, also when the event and the
 //     erasure run at the same time;
 //   - an @name check whose request was signed in before the erasure committed is neither kept nor answered;
-//   - accounts erased before this release: migrations/0132 removes the rows they left.
+//   - accounts erased before this release: migrations/0133 removes the rows they left.
 //   node test/sharing-account-data.test.js
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -157,7 +157,7 @@ const http = require('node:http');
     await store.recordNameCheck(db, fay.id, 'eve');
     assert.equal(await rowsAbout([fay.subject_id]), 3);
     const before = await rowsAbout([eve.subject_id, bob.subject_id]);
-    await db.prepare(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0132_sharing_erased_accounts.sql'), 'utf8')).run();
+    await db.prepare(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0133_sharing_erased_accounts.sql'), 'utf8')).run();
     assert.equal(await rowsAbout([fay.subject_id]), 0, 'rows an earlier erasure left are gone');
     assert.equal(await count('SELECT count(*)::int AS n FROM share_name_checks WHERE user_id = ?', [fay.id]), 0);
     assert.equal(await rowsAbout([eve.subject_id, bob.subject_id]), before - 3, "only Fay's rows went");

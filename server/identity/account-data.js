@@ -331,6 +331,8 @@ async function networkPart(db, userId) {
     add('sharing.json', {
         shared_with_me: sharedWithMe.rows, shared_by_me: sharedByMe.rows, transfers: transfers.rows, name_checks: nameChecks.rows,
     }, sharedWithMe.truncated || sharedByMe.truncated || transfers.truncated || nameChecks.truncated);
+    // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
+    add('today_streams.json', (await rowsOf(db, 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
     add('developer_projects.json', {
         owned: (await rowsOf(db, 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
         memberships: (await rowsOf(db, 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
@@ -565,6 +567,8 @@ async function eraseOnce(db, candidate, at, now) {
         // People's own controls (2026-11-11): the layouts they made, and their share links, go with them.
         await del('ui_layouts', `subject_id IN ${inS}`, subjects, 'ui_layouts');
         await del('user_follows', `follower_subject IN ${inS} OR target_id IN ${inS}`, [...subjects, ...subjects], 'follows');
+        // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
+        await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');
