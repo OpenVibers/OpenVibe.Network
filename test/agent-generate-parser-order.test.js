@@ -39,3 +39,13 @@ assert.deepEqual(parsers('QUERY', '/.well-known/search'), [], 'search owns the r
 assert.deepEqual(parsers('POST', '/api/v1/agent/generate', true), [], 'generator owns its claimed body');
 assert.deepEqual(parsers('POST', '/API/V1/Connections'), [], 'connections owns its body');
 assert.deepEqual(parsers('POST', '/ordinary'), ['1mb', 'form']);
+
+// Main's reasons for the search and Connections exclusions stay beside the code they explain (a merge once
+// replaced them with the generator's summary).
+const block = source.slice(start, end);
+for (const line of [
+    '// QUERY bodies belong to the search facade, which reads plain text or JSON itself as raw UTF-8. Leaving them',
+    '// to the generic parsers replaces a text/plain body with {} before the facade can read it.',
+    '// Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.',
+    '// Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).',
+]) assert.ok(block.includes(line), `server/index.js keeps: ${line}`);

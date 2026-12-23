@@ -192,21 +192,24 @@ if (analyticsP1) app.use(analyticsP1Routes.MOUNT, analyticsP1);
 const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
 const formBody = express.urlencoded({ extended: true });
-// Connections and the hosted generator own their body limits and JSON errors. Neither global
-// parser may parse these requests first. Express matches these paths case-insensitively. The
-// generator marks its own requests through its real mount and route (claimBody), so the exclusion
-// covers every path Express routes to it, not a pattern that could drift from that.
+const isConnectionsRequest = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path);
+// The hosted agent generator owns its 64 KiB JSON parser and error shape too. It marks its own requests through its
+// real mount and route (claimBody), so the exclusion covers every path Express routes to it (any casing, a trailing
+// slash), not a pattern that could drift from that.
 const agentGenerate = require('./agent-generate');
 app.use(agentGenerate.MOUNT, agentGenerate.claimBody());
-// The search facade also reads QUERY bodies itself as raw UTF-8.
-const ownsBody = (req) => req.method === 'QUERY'
-    || /^\/api\/v1\/connections(?:\/|$)/i.test(req.path) || agentGenerate.ownsBody(req);
 app.use((req, res, next) => {
-    if (ownsBody(req)) return next();
+    // QUERY bodies belong to the search facade, which reads plain text or JSON itself as raw UTF-8. Leaving them
+    // to the generic parsers replaces a text/plain body with {} before the facade can read it.
+    if (req.method === 'QUERY') return next();
+    // Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.
+    // Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).
+    if (isConnectionsRequest(req)) return next();
+    if (agentGenerate.ownsBody(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use((req, res, next) => (ownsBody(req) ? next() : formBody(req, res, next)));
+app.use((req, res, next) => (req.method === 'QUERY' || isConnectionsRequest(req) || agentGenerate.ownsBody(req) ? next() : formBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.
