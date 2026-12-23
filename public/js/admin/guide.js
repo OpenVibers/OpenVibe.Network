@@ -73,7 +73,7 @@ function guideRows(s) {
         }
         return wrap;
     };
-    const waiting = rows.filter((r) => r.state === 'needed' || r.state === 'not_working');
+    const waiting = rows.filter((r) => r.state === 'needed' || r.state === 'not_working' || r.state === 'provider');
     const later = rows.filter((r) => r.state === 'optional');
     const set = rows.filter((r) => r.state === 'connected');
     if (waiting.length) box.append(part(waiting));

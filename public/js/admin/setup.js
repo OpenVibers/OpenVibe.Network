@@ -11,6 +11,7 @@
 const SETUP = { data: null, loading: false };
 const SETUP_STATE = {
     needed: { label: 'Needed', tone: 'bad' },
+    provider: { label: 'Provider problem', tone: 'warn' },
     not_working: { label: 'Not working', tone: 'warn' },
     connected: { label: 'Connected', tone: 'ok' },
     optional: { label: 'Optional', tone: 'muted' },
@@ -44,6 +45,7 @@ function setupSummary(c) {
         c.not_working + ' not working',
         c.connected + ' connected',
     ];
+    if (c.provider) parts.splice(1, 0, c.provider + ' waiting on the provider');
     if (c.optional) parts.push(c.optional + ' optional');
     return parts.join(' · ');
 }
@@ -67,8 +69,29 @@ function setupDay(d) {
     return mon + ' ' + (+m[3]) + (+m[1] === new Date().getFullYear() ? '' : ', ' + m[1]);
 }
 
-/** The state line in words: what waits, what failed, what is set. */
+/**
+ * A provider problem in words (plan new 381): what the owner noted, since when, and that retrying is not the answer.
+ * An old note (30 days or more) asks the owner to look again instead: old evidence is not current.
+ */
+function setupProblemLine(row) {
+    const p = row.problem;
+    const when = setupDay(p.since) + (p.days ? ', ' + setupPlural(p.days, 'day', 'days') + ' ago' : ', today');
+    const note = p.note ? ' Your note: ' + p.note : '';
+    if (p.stale) return 'You noted "' + p.label + '" on ' + when + '. Look whether it still holds, then note it again or clear it.' + note;
+    const what = p.kind === 'issuance_discontinued' ? 'There is nothing to get there now: pick another option, or leave it.'
+        : p.kind === 'captcha_broken' ? 'The provider has to fix it: trying again does not help.'
+            : 'You asked; the provider decides. Nothing to do here until it answers.';
+    return p.label + ' (noted ' + when + '). ' + what + note;
+}
+
+/** The state line in words: what waits, what failed, what is set, and a provider problem noted on it. */
 function setupStateLine(row) {
+    if (row.problem && row.state === 'provider') return setupProblemLine(row);
+    const base = setupStateBase(row);
+    return row.problem && row.problem.stale ? (base ? base + ' ' : '') + setupProblemLine(row) : base;
+}
+
+function setupStateBase(row) {
     if (row.after && row.state === 'needed') {
         // a dependent step (plan new 381): it is done with, or after, the row above, never as an action of its own
         return row.after.why === 'first' ? 'Waits on "' + row.after.title + '" above: do that first.'
@@ -168,7 +191,7 @@ function setupHead(summary) {
         + '<h2><i class="fa-solid fa-list-check" aria-hidden="true"></i> Setup</h2>'
         + '<p class="muted">Everything only you can give OpenVibe: keys, accounts, limits and a few registrations, from every part of the network. Come here when something says it needs you, or when you change a key or an account.</p>'
         + (summary ? '<p class="setup-summary" role="status">' + summary + '</p>' : '')
-        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Not working, Connected and Optional mean?') + '</p>'
+        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Provider problem, Not working, Connected and Optional mean?') + '</p>'
         + '<div id="setup-fresh" class="pai-fresh" hidden><i class="fa-solid fa-lock" aria-hidden="true"></i> <span>Confirm it\'s you to change keys and money settings.</span> <a class="btn btn-primary" href="' + SETUP_SIGN_IN + '">Sign in again</a> ' + glossaryLink('fresh-sign-in') + '</div>'
         + '</header>';
 }
@@ -183,6 +206,7 @@ function setupRender(root) {
         const acts = setupActions(g.counts);
         if (acts) counts.push('<span class="setup-count is-bad">' + setupPlural(acts, 'needs you', 'need you') + '</span>');
         if (g.counts.not_working) counts.push('<span class="setup-count is-warn">' + g.counts.not_working + ' not working</span>');
+        if (g.counts.provider) counts.push('<span class="setup-count is-muted">' + g.counts.provider + ' waiting on the provider</span>');
         return '<section class="setup-group" id="setup-group-' + esc(g.id) + '" aria-labelledby="setup-group-h-' + esc(g.id) + '">'
             + '<h3 id="setup-group-h-' + esc(g.id) + '">' + esc(g.label) + ' ' + counts.join(' ') + '</h3>'
             + '<ol class="setup-rows">' + g.rows.map(setupRowHtml).join('') + '</ol></section>';
@@ -261,7 +285,7 @@ function setupRowOf(el) {
 }
 
 /** The icon each action wears (plan §Z.1.4: every action in the admin panel wears one). */
-const SETUP_BUTTON_ICONS = { 'Let my agent do it': 'fa-wand-magic-sparkles', 'Mark done': 'fa-check', 'Mark not done': 'fa-rotate', 'Test': 'fa-flask', 'Save': 'fa-floppy-disk', 'Remove': 'fa-trash' };
+const SETUP_BUTTON_ICONS = { 'The provider has a problem': 'fa-triangle-exclamation', 'Change the note': 'fa-pen', 'It works again': 'fa-rotate', 'Let my agent do it': 'fa-wand-magic-sparkles', 'Mark done': 'fa-check', 'Mark not done': 'fa-rotate', 'Test': 'fa-flask', 'Save': 'fa-floppy-disk', 'Remove': 'fa-trash' };
 
 function setupButton(text, act, cls) {
     const b = document.createElement('button');
@@ -281,6 +305,7 @@ function setupAttachControls(li) {
     box.textContent = '';
     if (row.kind === 'task') {
         box.append(row.done ? setupButton('Mark not done', 'undo') : setupButton('Mark done', 'done', 'btn-primary'));
+        setupProblemButtons(box, row);
         return;
     }
     if (row.pinned) {
@@ -341,6 +366,54 @@ function setupAttachControls(li) {
     // saves it here (a one-time grant for this row; the key never reaches the agent's words).
     if (setupAgentProvider(row)) more.append(setupButton('Let my agent do it', 'agent'));
     if (more.childNodes.length) box.append(more);
+    setupProblemButtons(box, row);
+}
+
+/** A Needed, Not working or Provider row can carry the owner's dated note of a provider problem (plan new 381). */
+function setupProblemButtons(box, row) {
+    if (!['needed', 'not_working', 'provider'].includes(row.state) || (row.after && row.state === 'needed')) return;
+    const p = document.createElement('div');
+    p.className = 'setup-more-actions';
+    if (row.problem) p.append(setupButton('It works again', 'problem-clear'), setupButton('Change the note', 'problem'));
+    else p.append(setupButton('The provider has a problem', 'problem'));
+    box.append(p);
+}
+
+/** The note's form, built as DOM nodes: what the problem is and a short note, never an account number. */
+function setupProblemForm(li, row) {
+    const box = li.querySelector('[data-setup-actions]');
+    if (!box || box.querySelector('.setup-problem')) return;
+    const kinds = (SETUP.data && SETUP.data.problem_kinds) || {};
+    const form = document.createElement('form');
+    form.className = 'setup-problem';
+    const id = 'setup-pb-' + row.id.replace(/[^a-z0-9]/gi, '-');
+    const l1 = document.createElement('label'); l1.htmlFor = id; l1.className = 'setup-input-label'; l1.textContent = 'What is wrong at the provider';
+    const sel = document.createElement('select'); sel.id = id;
+    for (const [k, words] of Object.entries(kinds)) { const o = document.createElement('option'); o.value = k; o.textContent = words; sel.append(o); }
+    if (row.problem && kinds[row.problem.kind]) sel.value = row.problem.kind;
+    const l2 = document.createElement('label'); l2.htmlFor = id + '-n'; l2.className = 'setup-input-label'; l2.textContent = 'Note (optional, no account numbers)';
+    const note = document.createElement('input'); note.id = id + '-n'; note.type = 'text'; note.maxLength = 160; note.autocomplete = 'off';
+    note.value = row.problem && row.problem.note ? row.problem.note : '';
+    const save = setupButton('Save the note', 'problem-save', 'btn-primary'); save.type = 'submit';
+    const cancel = setupButton('Cancel', 'problem-cancel');
+    cancel.addEventListener('click', () => form.remove());
+    const acts = document.createElement('div'); acts.className = 'setup-more-actions'; acts.append(save, cancel);
+    form.append(l1, sel, l2, note, acts);
+    form.addEventListener('submit', (ev) => { ev.preventDefault(); setupProblemSave(li, row, sel.value, note.value, save); });
+    box.append(form);
+    sel.focus();
+}
+
+async function setupProblemSave(li, row, kind, note, button) {
+    button.disabled = true;
+    try {
+        await api('/api/admin/setup/problems', { method: 'POST', body: { id: row.id, kind, note: kind ? note : '' } });
+        toast(row.title + (kind ? ': provider problem noted' : ': note cleared'), 'success');
+        await loadSetup();
+    } catch (err) {
+        setupShowResult(li, err.message || 'The note was not saved.', 'bad');
+        button.disabled = false;
+    }
 }
 
 // The providers whose new keys OpenVibe.Actor can read from their page (Network server/admin/setup-grants.js).
@@ -581,6 +654,8 @@ async function setupClick(ev) {
     if (act === 'remove') return setupRemove(li, row, button);
     if (act === 'done' || act === 'undo') return setupTask(li, row, button, act === 'done');
     if (act === 'agent') return setupAgent(li, row, button);
+    if (act === 'problem') return setupProblemForm(li, row);
+    if (act === 'problem-clear') return setupProblemSave(li, row, null, '', button);
 }
 
 async function setupTest(li, row, button) {

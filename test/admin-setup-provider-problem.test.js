@@ -1,0 +1,143 @@
+'use strict';
+// Setup: a dated provider problem (plan new 381; setup-sweep-2026-12-08: "a provider-owned broken CAPTCHA isn't solved
+// by asking the owner to retry"; discontinued issuance; waiting on IAM, billing or identity approval). The owner notes
+// it on a Needed or Not working row; the row is then Provider, says since when and why, is no longer one more thing
+// that needs the owner, and its dependent steps stay under it. A note 30 days old asks the owner to look again. A note
+// holds no account identifier, only the owner can write one, and a clear puts the row back.
+//   node test/admin-setup-provider-problem.test.js
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const jwt = require('jsonwebtoken');
+const { keyRow, taskRow, settleAlternatives, settleDependents, applyProblems, checklist, TASKS_SCHEMA, PROBLEMS } = require('../server/admin/setup');
+const { buildWorld } = require('./security-world');
+
+const DAY = 86400000;
+const NOW = Date.parse('2026-12-22T12:00:00Z');
+const field = (title, feature, account) => ({ title, type: 'string', 'x-group': account, 'x-required-for': feature, 'x-owner-input': { group: 'domains', unlocks: 'x', get_it_at: 'https://example.com/keys' } });
+const ns = { namespace: 'domains.registrars2', values: {}, schema: { properties: {
+    'reg.user': field('Registrar API user', 'Registering domains', 'Registrar'),
+    'reg.key': field('Registrar API key', 'Registering domains', 'Registrar'),
+    'cloud.key': field('Cloud API key', 'Renting servers', 'Cloud'),
+} } };
+const build = (problems) => {
+    const rows = settleDependents(settleAlternatives([
+        ...Object.entries(ns.schema.properties).map(([k, p]) => keyRow('domains', ns, k, p, new Map())),
+        ...Object.entries(TASKS_SCHEMA.properties).map(([k, p]) => taskRow(k, p, null)),
+    ]));
+    return applyProblems(rows, new Map(Object.entries(problems)), NOW);
+};
+const by = (rows, title) => rows.find((r) => r.title === title);
+const ncmec = 'network/network.setup/ncmec_registration';
+const at = (days) => new Date(NOW - days * DAY).toISOString();
+
+// ── Before: every row asks ──
+const before = checklist(build({}));
+assert.strictEqual(before.counts.provider, 0);
+
+// ── A broken CAPTCHA on the registrar's sign-up, and NCMEC deciding an identity check ──
+const rows = build({
+    'domains/domains.registrars2/reg.user': { kind: 'captcha_broken', note: 'The sign-up CAPTCHA never loads', noted_at: at(3) },
+    [ncmec]: { kind: 'waiting_identity', note: null, noted_at: at(0) },
+});
+const user = by(rows, 'Registrar API user');
+assert.strictEqual(user.state, 'provider', 'a noted provider problem is its own state');
+assert.deepStrictEqual(user.problem, { kind: 'captcha_broken', label: PROBLEMS.captcha_broken, note: 'The sign-up CAPTCHA never loads', since: '2026-12-19', days: 3, stale: false });
+assert.strictEqual(by(rows, 'Registrar API key').after.id, user.id, 'the same sign-up\'s other key stays under it');
+assert.strictEqual(by(rows, 'Turn on CSAM scanning').after.id, ncmec, 'scanning still waits on NCMEC');
+const list = checklist(rows);
+assert.strictEqual(list.counts.provider, 2);
+assert.strictEqual(list.counts.actions, before.counts.actions - 2, 'neither the registrar sign-up nor NCMEC (with scanning) asks the owner now');
+assert.strictEqual(list.counts.needed + list.counts.provider + list.counts.not_working + list.counts.connected + list.counts.optional, list.counts.total);
+const ids = list.rows.map((r) => r.id);
+assert.strictEqual(ids.indexOf('domains/domains.registrars2/reg.key'), ids.indexOf(user.id) + 1, 'the step is drawn under its lead');
+assert.ok(ids.indexOf(user.id) > ids.indexOf('domains/domains.registrars2/cloud.key'), 'Needed rows come first');
+
+// ── Old evidence is not current: 30 days on, the row asks again, with the note ──
+const old = build({ 'domains/domains.registrars2/cloud.key': { kind: 'waiting_billing', note: null, noted_at: at(45) } });
+assert.strictEqual(by(old, 'Cloud API key').state, 'needed');
+assert.strictEqual(by(old, 'Cloud API key').problem.stale, true);
+assert.strictEqual(checklist(old).counts.actions, before.counts.actions);
+// a connected or optional row takes no note: it asks nothing
+const done = applyProblems([taskRow('dmca_agent', TASKS_SCHEMA.properties.dmca_agent, { done_at: at(1), done_by: 'owner' })],
+    new Map([['network/network.setup/dmca_agent', { kind: 'captcha_broken', note: null, noted_at: at(1) }]]), NOW);
+assert.strictEqual(done[0].state, 'connected');
+assert.strictEqual(done[0].problem, undefined);
+
+// ── The page says it, dated, and never "try again" ──
+const dir = path.join(__dirname, '..', 'public', 'js', 'admin');
+const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
+const ctx = {
+    esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    timeAgo: () => '5m ago', currentUser: null, console, document: { addEventListener() {} }, location: { hash: '' },
+};
+vm.createContext(ctx);
+vm.runInContext(read('glossary.js') + '\n' + read('ai.js') + '\n' + read('setup.js') + '\n;globalThis.__s = { setupSummary, setupStateLine, setupRowHtml };', ctx);
+const S = ctx.__s;
+const year = new Date().getFullYear() === 2026 ? '' : ', 2026';
+assert.strictEqual(S.setupStateLine(user), `Its CAPTCHA is broken (noted Dec 19${year}, 3 days ago). The provider has to fix it: trying again does not help. Your note: The sign-up CAPTCHA never loads`);
+assert.strictEqual(S.setupStateLine(by(rows, 'Register with NCMEC\'s CyberTipline')), `Waiting on its identity check (noted Dec 22${year}, today). You asked; the provider decides. Nothing to do here until it answers.`);
+assert.strictEqual(S.setupStateLine(by(old, 'Cloud API key')), `Needed for renting servers. You noted "Waiting on its billing approval" on Nov 7${year}, 45 days ago. Look whether it still holds, then note it again or clear it.`);
+const html = S.setupRowHtml(user);
+assert.ok(html.includes('is-provider') && html.includes('>Provider problem<') && !html.includes('>Needed<'));
+assert.ok(html.indexOf('setup-get') > html.indexOf('<details'), 'the "Get it at" link folds under More: nothing to go and get now');
+assert.strictEqual(S.setupSummary(list.counts).split(' · ')[1], '2 waiting on the provider');
+const G = require('../public/js/admin/guide-rules.js');
+const legal = G.build({ setup: list, ai: null, machines: null, access: {}, progress: {} }).steps.find((s) => s.id === 'keys-legal');
+assert.strictEqual(legal.count, list.groups.find((g) => g.id === 'legal').counts.actions, 'the guide counts the same');
+assert.ok(/1 waits on the provider/.test(legal.plain), legal.plain);
+assert.ok(legal.rows.includes(ncmec), 'the guide still shows the row');
+
+// ── The route: owner only, no identifiers, a clear puts the row back ──
+(async () => {
+    const down = 'http://127.0.0.1:9';
+    const env = Object.fromEntries(['AI', 'CHAT', 'DEALS', 'BILLING', 'SERVICES', 'WATCH', 'BENCH', 'REPORT', 'HOST', 'CODES', 'ACTOR', 'CONNECT', 'WORK', 'SOURCES', 'DESIGN', 'DOMAINS', 'MEDIA']
+        .map((s) => [`OV_${s}_INTERNAL_URL`, down]));
+    let w = null;
+    try {
+        w = await buildWorld({ label: 'setup-problem', env });
+        const owner = w.users.owner;
+        const tok = jwt.sign({ sub: owner.id, id: owner.id, username: owner.username, subject_id: owner.subject, role: owner.role, auth_time: Math.floor(Date.now() / 1000) },
+            w.keys.privateKey, { algorithm: 'RS256', issuer: w.issuer, expiresIn: '1h' });
+        const call = (method, p, body) => w.call({ authorization: `Bearer ${tok}`, cookie: `ov_token=${tok}` }, method, p, body);
+        const rowOf = (b, id) => b.rows.find((x) => x.id === id);
+
+        let r = await w.call('staff', 'POST', '/api/admin/setup/problems', { id: ncmec, kind: 'captcha_broken' });
+        assert.strictEqual(r.status, 403, 'a plain admin cannot note one');
+        r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind: 'try_again' });
+        assert.strictEqual(r.status, 400);
+        r = await call('POST', '/api/admin/setup/problems', { id: '../x', kind: 'captcha_broken' });
+        assert.strictEqual(r.status, 400);
+        for (const note of ['Their reply went to owner@example.com', 'Account 1234 5678 9012 is on hold']) {
+            r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind: 'waiting_identity', note });
+            assert.strictEqual(r.status, 400, note);
+            assert.strictEqual(r.body.code, 'setup.identifier_in_note');
+        }
+        r = await call('GET', '/api/admin/setup');
+        assert.strictEqual(r.status, 200);
+        const asked = r.body.counts.actions;
+        assert.strictEqual(rowOf(r.body, ncmec).state, 'needed', 'a refused note changed nothing');
+
+        r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind: 'waiting_identity', note: 'Asked on 2026-12-08' });
+        assert.strictEqual(r.status, 200);
+        r = await call('GET', '/api/admin/setup');
+        assert.strictEqual(rowOf(r.body, ncmec).state, 'provider');
+        assert.strictEqual(rowOf(r.body, ncmec).problem.note, 'Asked on 2026-12-08');
+        assert.strictEqual(r.body.counts.actions, asked - 1, 'NCMEC and scanning no longer ask the owner');
+        assert.strictEqual(r.body.counts.provider, 1);
+        assert.strictEqual(r.body.problem_kinds.waiting_identity, PROBLEMS.waiting_identity);
+
+        r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind: null });
+        assert.strictEqual(r.status, 200);
+        r = await call('GET', '/api/admin/setup');
+        assert.strictEqual(rowOf(r.body, ncmec).state, 'needed', 'a clear puts the row back');
+        assert.strictEqual(rowOf(r.body, ncmec).problem, undefined);
+        assert.strictEqual(r.body.counts.actions, asked);
+        const kept = await w.db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'setup_problem'").get();
+        assert.strictEqual(Number(kept.n), 2, 'each note and each clear is one audit row; a refused one is none');
+    } finally {
+        if (w) await w.stop();
+    }
+    console.log('setup provider problems: a dated note stops the checklist asking, old notes ask again, no identifiers: passed');
+})().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });

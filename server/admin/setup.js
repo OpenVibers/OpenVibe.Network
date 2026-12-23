@@ -22,6 +22,15 @@
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
  * working row, counted in counts.not_working only.
+ * A provider problem (plan new 381; setup-sweep-2026-12-08: "a provider-owned broken CAPTCHA isn't solved by asking
+ * the owner to retry") is a dated note the owner keeps on a Needed or Not working row: the provider's CAPTCHA is
+ * broken, it stopped issuing these, or it is deciding an access, billing or identity approval. The row is then
+ *   Provider     what it waits on is the provider's, since the day noted: not an action, not an error
+ * until the note is 30 days old: then the row is what it was again, with "look whether it still holds", since old
+ * evidence is not current. A note is kept as a setup_problem audit row (newest wins, a clear is a row too), has no
+ * account identifiers (an email or a long number is refused), and nothing here retries, signs in or buys anything.
+ *
+ *   POST /api/admin/setup/problems        { id, kind, note? } notes one (kind null clears it)
  *
  * test/setup.test.js
  */
@@ -34,7 +43,7 @@ const { createServiceCaller, SERVICES, label, triedDigest } = require('./ai-conf
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
 const TESTS_READ = 1000;
-const STATES = ['needed', 'not_working', 'connected', 'optional'];
+const STATES = ['needed', 'provider', 'not_working', 'connected', 'optional'];
 const STATE_RANK = Object.fromEntries(STATES.map((s, i) => [s, i]));
 // The groups and their order come with openvibe-shared (config.OWNER_INPUT_GROUPS, 4.125.0). The same list is here
 // for a Network still pinned to an older release; a row with a group neither knows lands in "Other".
@@ -47,6 +56,20 @@ const GROUP_IDS = Object.keys(GROUPS);
 const KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 // A to-do that can only be done after another one: CSAM scanning is turned on with the email NCMEC gives at registration.
 const TASK_AFTER = Object.freeze({ csam_scanning: 'ncmec_registration' });
+
+// What a provider problem can be, and why it is not the owner's to retry. The wording is the page's (js/admin/setup.js).
+const PROBLEMS = Object.freeze({
+    captcha_broken: 'Its CAPTCHA is broken',
+    issuance_discontinued: 'It stopped giving these out',
+    waiting_iam: 'Waiting on its access approval',
+    waiting_billing: 'Waiting on its billing approval',
+    waiting_identity: 'Waiting on its identity check',
+});
+const PROBLEM_STALE_DAYS = 30;
+const PROBLEMS_READ = 500;
+const ROW_ID_RE = /^[a-z][a-z0-9-]{0,40}\/[a-z][a-z0-9._-]{0,100}\/[A-Za-z0-9._-]{1,100}$/;
+// No account identifiers in a note (cleanup-review: surface the step without keeping the owner's account ids).
+const IDENTIFIER_RE = /[^\s@]+@[^\s@]+\.[^\s@]+|\d(?: ?\d){6,}/;
 
 const DONE = Object.freeze({
     type: ['object', 'null'],
@@ -138,6 +161,41 @@ async function latestTests(db) {
         });
     }
     return out;
+}
+
+/** The newest provider problem note of each row (a setup_problem audit row); a cleared one is left out. */
+async function latestProblems(db) {
+    const out = new Map();
+    let rows = [];
+    try {
+        rows = await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_problem' ORDER BY id DESC LIMIT ?").all(PROBLEMS_READ);
+    } catch { rows = []; }
+    const seen = new Set();
+    for (const r of rows) {
+        let d;
+        try { d = JSON.parse(r.details); } catch { continue; }
+        if (!d || typeof d.id !== 'string' || seen.has(d.id)) continue;
+        seen.add(d.id);
+        if (PROBLEMS[d.kind] && day(d.noted_at)) out.set(d.id, { kind: d.kind, note: text(d.note, 160) || null, noted_at: d.noted_at });
+    }
+    return out;
+}
+
+/**
+ * Put each noted provider problem on its row. Only a Needed or Not working row takes one: a connected row works and an
+ * optional one asks nothing. A note newer than PROBLEM_STALE_DAYS makes the row Provider; an older one stays on the row
+ * (stale) and the row is what it was, so the owner looks again instead of trusting old evidence.
+ */
+function applyProblems(rows, problems, nowMs = Date.now()) {
+    for (const r of rows) {
+        const p = problems.get(r.id);
+        if (!p || (r.state !== 'needed' && r.state !== 'not_working')) continue;
+        const days = Math.max(0, Math.floor((nowMs - Date.parse(p.noted_at)) / 86400000));
+        const stale = days >= PROBLEM_STALE_DAYS;
+        r.problem = { kind: p.kind, label: PROBLEMS[p.kind], note: p.note, since: day(p.noted_at), days, stale };
+        if (!stale) r.state = 'provider';
+    }
+    return rows;
 }
 
 /**
@@ -331,11 +389,11 @@ function checklist(rows) {
     // actions: what really waits on the owner's input: Needed rows, a dependent step counted once with its lead. A Not
     // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it).
     const acts = (r) => r.state === 'needed' && !follows(r);
-    const counts = { needed: 0, not_working: 0, connected: 0, optional: 0, total: rows.length, actions: 0 };
+    const counts = { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, total: rows.length, actions: 0 };
     for (const r of rows) { counts[r.state] += 1; if (acts(r)) counts.actions += 1; }
     const groups = new Map();
     for (const r of sorted) {
-        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, not_working: 0, connected: 0, optional: 0, actions: 0 } });
+        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, actions: 0 } });
         const g = groups.get(r.group);
         g.rows.push(r);
         g.counts[r.state] += 1;
@@ -362,7 +420,7 @@ function createSetupRoutes(opts = {}) {
         try {
             const db = dbOf(req);
             const services = opts.services || SERVICES;
-            const [answers, tests, store] = await Promise.all([
+            const [answers, tests, store, problems] = await Promise.all([
                 Promise.all(services.map(async (service) => {
                     try { return { service, ...(await caller.serviceNamespaces(req, service, { timeout: LIST_TIMEOUT_MS })) }; } catch (err) {
                         log.warn(`[Setup] ${service}: ${err && err.message ? String(err.message).split('\n')[0].slice(0, 160) : 'failed'}`);
@@ -371,6 +429,7 @@ function createSetupRoutes(opts = {}) {
                 })),
                 latestTests(db),
                 tasksStore(db, log),
+                latestProblems(db),
             ]);
             const rows = [];
             const reach = [];
@@ -396,10 +455,31 @@ function createSetupRoutes(opts = {}) {
             const values = store.get();
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key]));
             settleDependents(rows);
-            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach });
+            applyProblems(rows, problems, now());
+            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'Setup could not be read', code: 'setup.internal' });
+        }
+    });
+
+    r.post('/problems', async (req, res) => {
+        try {
+            const body = req.body && typeof req.body === 'object' ? req.body : {};
+            const id = typeof body.id === 'string' ? body.id : '';
+            const kind = body.kind === null ? null : String(body.kind || '');
+            const note = text(body.note, 200);
+            if (!ROW_ID_RE.test(id)) return send(res, 400, { ok: false, error: 'Say which Setup row', code: 'setup.bad_request' });
+            if (kind !== null && !PROBLEMS[kind]) return send(res, 400, { ok: false, error: `Say what the problem is: ${Object.keys(PROBLEMS).join(', ')}`, code: 'setup.bad_request' });
+            if (note.length > 160) return send(res, 400, { ok: false, error: 'Keep the note under 160 letters', code: 'setup.bad_request' });
+            if (IDENTIFIER_RE.test(note)) return send(res, 400, { ok: false, error: 'Leave account numbers and email addresses out of the note', code: 'setup.identifier_in_note' });
+            const at = new Date(now()).toISOString();
+            const details = kind === null ? { id, cleared: true, at } : { id, kind, note: note || null, noted_at: at };
+            await dbOf(req).prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'setup_problem', JSON.stringify(details));
+            send(res, 200, { ok: true, problem: kind === null ? null : { kind, label: PROBLEMS[kind], note: note || null, since: day(at), days: 0, stale: false } });
+        } catch (err) {
+            log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
+            send(res, 500, { ok: false, error: 'The note could not be saved', code: 'setup.internal' });
         }
     });
 
@@ -431,4 +511,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
