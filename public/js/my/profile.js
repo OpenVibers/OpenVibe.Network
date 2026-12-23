@@ -474,8 +474,12 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
     e.preventDefault();
     try {
         if (isAnonSession()) return;
+        // The form shows the header's account (myPageAccount, set by loadUser): the save names it, and the server
+        // refuses it if another tab has switched this browser to someone else since.
+        if (!myPageAccount) return alert('Your account is still loading. Try again in a moment.');
         // Bio and privacy edits never write an identity, even when an older tab saves last.
         const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({
+            expect_user_id: myPageAccount.userId,
             bio: document.getElementById('pf-bio').value,
             email: document.getElementById('pf-email').value || undefined,
             profile_color: document.getElementById('pf-color').value,

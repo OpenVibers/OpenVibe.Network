@@ -6,9 +6,14 @@
 //   - PUT /api/auth/profile { online_listed: true } names them on the next read, false takes them out at once (the 30 s
 //     cache is not reused across the change), and only true or false is taken;
 //   - an opt-out that lands while a footer read is in flight is not named by that read;
-//   - "Show my status" off through PUT /api/v1/me/presence takes them out at once too.
+//   - "Show my status" off through PUT /api/v1/me/presence takes them out at once too;
+//   - (review of 90994e50) Edit Profile on /my, run here for real (public/js/my/profile.js with core.js's apiFetch):
+//     A's page saved after another tab switched this browser to B writes nothing on B (B is not named), and says so.
 //   node --import ./test/helpers/pg-preload.mjs test/frame-online-opt-in.test.js
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
 const { bootServer } = require('./helpers/boot-server');
 
 (async () => {
@@ -100,6 +105,53 @@ const { bootServer } = require('./helpers/boot-server');
     assert.deepStrictEqual(await named(), { members: 2, names: [] }, '"Show my status" off: counted, not named, at once');
     await call('/api/v1/me/presence', { method: 'PUT', token: ann, body: { show_status: true, state: 'invisible' } });
     assert.deepStrictEqual(await named(), { members: 2, names: [] }, 'Invisible: counted, not named');
+
+    // ── Edit Profile on A's page, after another tab switched this browser to B: nothing is written on B ──
+    {
+        const my = (f) => fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', f), 'utf8');
+        const core = my('core.js');
+        const profile = my('profile.js');
+        const fnSource = (name) => { const at = core.search(new RegExp(`^(async )?function ${name}\\(`, 'm')); assert.ok(at >= 0, name); return core.slice(at, core.indexOf('\n}\n', at) + 3); };
+        const from = profile.indexOf("document.getElementById('profile-form').addEventListener('submit'");
+        assert.ok(from >= 0, 'the Edit Profile submit handler');
+        const handler = profile.slice(from, profile.indexOf('\n});\n', from) + 5);
+        const idOf = async (token) => String((await call('/api/auth/me', { token })).data.user.id);
+        const annId = await idOf(ann), bobId = await idOf(bob);
+        const storage = new Map(Object.entries({ ov_token: ann, openvibe_active_account: annId,
+            openvibe_accounts: JSON.stringify([{ id: annId, token: ann }, { id: bobId, token: bob }]) }));
+        const els = { 'pf-bio': { value: 'Ann here' }, 'pf-email': { value: '' }, 'pf-color': { value: '#8b5cf6' }, 'pf-public': { checked: true }, 'pf-online-listed': { checked: true } };
+        let submit = null;
+        const alerts = [];
+        els['profile-form'] = { addEventListener: (type, fn) => { if (type === 'submit') submit = fn; } };
+        const ctx = vm.createContext({ console, URL, JSON, Promise, setTimeout, clearTimeout, AbortController, fetch,
+            alert: (m) => alerts.push(String(m)), isAnonSession: () => false, mergeProfileResponse() {}, renderHeader() {}, currentUser: null,
+            localStorage: { getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)) },
+            document: { cookie: '', getElementById: (id) => els[id] || null }, location: { protocol: 'http:' } });
+        vm.runInContext([`const MY_HOST = false; const API = ${JSON.stringify(srv.base)}; const API_CREDENTIALS = 'omit';`,
+            // The page as loadUser leaves it: its header is Ann's account.
+            `let myPageAccount = ${JSON.stringify({ active: annId, token: ann, userId: annId })};`,
+            ...['getStoredAccounts', 'getActiveAccount', '_getCookieToken', 'getAuthToken', 'retryWaitMs', 'fetchWithTimeout', 'apiFetch'].map(fnSource),
+            handler].join('\n'), ctx);
+        assert.strictEqual(typeof submit, 'function');
+        await call('/api/auth/profile', { method: 'PUT', token: ann, body: { online_listed: false } });
+        await call('/api/v1/me/presence', { method: 'PUT', token: ann, body: { state: 'auto' } });
+        // Another tab switches to Bob; then Save is pressed on Ann's page, "Show me in Who's online" on.
+        storage.set('ov_token', bob);
+        storage.set('openvibe_active_account', bobId);
+        await submit({ preventDefault() {} });
+        assert.ok(alerts.length === 1 && /another account/i.test(alerts[0]), `the page says it belongs to another account: ${JSON.stringify(alerts)}`);
+        const bobRow = await db.prepare('SELECT online_listed, bio FROM users WHERE id = ?').get(Number(bobId));
+        assert.strictEqual(Number(bobRow.online_listed), 0, "Ann's opt-in is never stored on Bob");
+        assert.notStrictEqual(bobRow.bio, 'Ann here', "nor Ann's bio");
+        assert.deepStrictEqual(await named(), { members: 2, names: [] }, 'Bob is not named to every visitor');
+        // Back on Ann (the page's own account): the same Save goes through and names her.
+        storage.set('ov_token', ann);
+        storage.set('openvibe_active_account', annId);
+        alerts.length = 0;
+        await submit({ preventDefault() {} });
+        assert.deepStrictEqual(alerts, ['Profile updated!']);
+        assert.deepStrictEqual(await named(), { members: 2, names: ['annlisted'] }, "Ann's own save names her");
+    }
 
     await srv.stop();
     console.log('frame-online-opt-in: the public footer list names only people who opted in, and an opt-out is never served from an older read');

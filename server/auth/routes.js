@@ -472,7 +472,19 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
 });
 
 // ── Update Profile ───────────────────────────────────────────
-router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name === undefined
+// expect_user_id: the account the /my page verified as its own (its header). Edit Profile carries "Show me in Who's
+// online": a save from A's page that leaves with B's session (another tab switched accounts) is refused before anything
+// is written, so A's choice never names B to every visitor.
+function profileOwner(req, res, next) {
+    const expected = req.body?.expect_user_id;
+    if (expected === undefined) return next();
+    if (typeof expected !== 'string' && !Number.isSafeInteger(expected)) return res.status(400).json({ error: 'expect_user_id must be an account id' });
+    if (String(expected) !== String(req.user.id)) {
+        return res.status(409).set('Cache-Control', 'private, no-store').json({ error: 'This page belongs to another account. Reload it.', code: 'profile.account_mismatch' });
+    }
+    next();
+}
+router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.display_name === undefined
     ? next() : usernameRoutes.guard(req, res, next), async (req, res) => {
     const db = await getDb(req);
     const { display_name, bio, avatar_url, email, profile_color, profile_public, online_listed, public_page_bio, public_page_links, public_page_places } = req.body;
