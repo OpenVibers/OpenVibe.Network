@@ -460,7 +460,7 @@ function aiSetupKeyBrief(r) {
     if (!f) return '';
     const t = (r.tested && r.tested.source) || null;
     if (f.locked) return ' · key locked';
-    if (!t) return ' · nothing tested';
+    if (!t) return r.code === 'setup.key_changed' ? ' · key changed while it ran' : ' · nothing tested';
     const which = t === 'vault' ? (Number.isInteger(r.tested.revision) ? ` · revision ${r.tested.revision}` : ' · saved key') : ' · settings file key';
     return which + (f.refused ? ' refused' : r.authorization === 'accepted' ? ' accepted' : ' not proven');
 }
@@ -586,8 +586,11 @@ async function testAllAiSetup() {
                 const body = { provider: selected.provider };
                 if (step.route) body.model = selected.model;
                 const r = await api(`/api/admin/ai/setup/test/${encodeURIComponent(step.id)}`, { method: 'POST', body });
-                passed++;
-                if (out) { out.textContent = `Answered${r.latency_ms ? ` in ${Math.round(r.latency_ms)} ms` : ''}${aiSetupKeyBrief(r)}`; out.className = `setup-done-out ${r && r.authorization === 'refused' ? 'bad' : 'ok'}`; }
+                // A job passes on an answer whose key was accepted, or from an AI that does not say (from before plan 35).
+                // A refused key fails, and one neither accepted nor refused is not painted as working.
+                const said = aiSetupKeyFacts(r) ? r.authorization : 'accepted';
+                if (said === 'refused') failed++; else passed++;
+                if (out) { out.textContent = `Answered${r.latency_ms ? ` in ${Math.round(r.latency_ms)} ms` : ''}${aiSetupKeyBrief(r)}`; out.className = `setup-done-out${said === 'refused' ? ' bad' : said === 'accepted' ? ' ok' : ''}`; }
             } catch (err) {
                 failed++;
                 if (out) { out.textContent = (err.message || 'Failed') + aiSetupKeyBrief(err && err.body); out.className = 'setup-done-out bad'; }

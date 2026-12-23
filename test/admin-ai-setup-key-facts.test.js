@@ -15,9 +15,10 @@ const el = (id) => (els[id] ||= { id, innerHTML: '', textContent: '', className:
 ['setup-main', 'setup-steps', 'setup-progress', 'setup-prov-out', 'setup-test-out', 'setup-test-status', 'setup-done-chat', 'setup-test-all'].forEach(el);
 let answer = null;          // (path) => a value, or a thrown error
 const calls = [];
+const toasts = [];
 const ctx = {
     esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
-    toast() {}, console, window: {},
+    toast(msg, type) { toasts.push([msg, type]); }, console, window: {},
     api: async (p) => { calls.push(p); return answer(p); },
     document: { getElementById: (id) => els[id] || null, querySelectorAll: () => [] },
 };
@@ -138,6 +139,29 @@ const text = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "
     answer = () => ({ ok: true, latency_ms: 40 });
     await S.testAllAiSetup();
     assert.strictEqual(els['setup-done-chat'].textContent, 'Answered in 40 ms');
+    assert.strictEqual(els['setup-done-chat'].className, 'setup-done-out ok', 'an AI from before still passes');
+    assert.deepStrictEqual(toasts.at(-1), ['All 1 ready jobs answered', undefined]);
+
+    // A key saved while the job's test ran: which value was sent is unknown, never "nothing tested".
+    answer = () => { throw problem(409, { code: 'setup.key_changed', error: 'the OpenAI key changed while it was tested', tested: { source: null, revision: null }, authorization: 'unknown' }); };
+    await S.testAllAiSetup();
+    assert.strictEqual(els['setup-done-chat'].textContent, 'the OpenAI key changed while it was tested · key changed while it ran');
+    assert.ok(!/nothing tested/.test(els['setup-done-chat'].textContent));
+
+    // An answer whose key was refused is not a passed job: the toast does not say every job answered.
+    answer = () => refused;
+    toasts.length = 0;
+    await S.testAllAiSetup();
+    assert.deepStrictEqual(toasts.at(-1), ['0 answered, 1 failed', 'warning'], 'a refused key is counted as failed');
+
+    // An answer whose key the provider neither accepted nor refused is not shown as a success.
+    answer = () => ({ ...refused, authorization: 'unknown' });
+    await S.testAllAiSetup();
+    assert.strictEqual(els['setup-done-chat'].textContent, 'Answered in 90 ms · revision 8 not proven');
+    assert.strictEqual(els['setup-done-chat'].className, 'setup-done-out', 'not proven is not painted as working');
+    answer = () => ({ ...refused, authorization: 'accepted' });
+    await S.testAllAiSetup();
+    assert.strictEqual(els['setup-done-chat'].className, 'setup-done-out ok');
 
     console.log('admin-ai-setup-key-facts: tested revision, provider answer, routing, saved and staged state, Key locked, late answers dropped');
 })().catch((err) => { console.error(err); process.exit(1); });
