@@ -25,7 +25,7 @@ function page() {
     const ctx = {
         document: { getElementById: (id) => els[id] || null },
         setTimeout: () => 0, console,
-        meAnswer: null, putDelay: [],
+        meAnswer: null, putDelay: [], putFail: [],
         apiFetch: async (p, opts) => {
             if (p === '/api/auth/me') { if (ctx.meAnswer instanceof Error) throw ctx.meAnswer; return { preferences: { ai_activity: { ...stored } } }; }
             if (p === '/api/auth/me/preferences') {
@@ -34,6 +34,7 @@ function page() {
                 const wait = ctx.putDelay.shift() || 0;   // a slow first answer
                 await new Promise((r) => setImmediate(r));
                 for (let i = 0; i < wait; i++) await new Promise((r) => setImmediate(r));
+                if (ctx.putFail.shift()) throw new Error('Server error');   // a 5xx: nothing stored
                 Object.assign(stored, body.ai_activity);   // the server applies it when it arrives
                 return { ok: true, ai_activity: { ...stored } };
             }
@@ -74,6 +75,21 @@ function page() {
         await Promise.all([first, second]);
         assert.deepStrictEqual(sent, [{ show_ai_activity: true }, { show_ai_activity: false }], 'one switch per save, in order');
         assert.deepStrictEqual({ ...stored }, { show_ai_activity: false, show_me_as_lender: true }, 'the last choice wins and the lender choice is untouched');
+        assert.strictEqual(els['ai-activity-prefs-status'].textContent, 'Saved.');
+    }
+    // A save that fails reloads the account's choices while the other switch's save still waits: that box keeps the
+    // choice being saved, so it never shows off while its save turns it on (and "Saved." is true of every box).
+    {
+        const { ctx, els, sent, stored } = page();
+        await ctx.loadAiActivityPrefs();
+        const a = els['pref-show-ai-activity'], l = els['pref-show-me-as-lender'];
+        ctx.putFail = [true, false];
+        a.checked = true; const first = ctx.saveAiActivityPrefs(a);
+        l.checked = true; const second = ctx.saveAiActivityPrefs(l);
+        await Promise.all([first, second]);
+        assert.deepStrictEqual(sent, [{ show_ai_activity: true }, { show_me_as_lender: true }]);
+        assert.deepStrictEqual({ ...stored }, { show_ai_activity: false, show_me_as_lender: true });
+        assert.deepStrictEqual([a.checked, l.checked], [stored.show_ai_activity, stored.show_me_as_lender], 'each box shows what the account has');
         assert.strictEqual(els['ai-activity-prefs-status'].textContent, 'Saved.');
     }
     console.log('my-ai-activity-switches: all passed');

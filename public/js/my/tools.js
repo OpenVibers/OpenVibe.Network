@@ -77,7 +77,9 @@ let aiPrefsRecord = null, modulesExport = null;
 // Each switch saves only itself, and saves go one after another in the order they were made, so a quick on then off
 // ends off on the account too, and a switch that could not load is never written by the other one. The switches stay
 // disabled until the account's choices have loaded.
-let aiActivitySaves = Promise.resolve(), aiActivityLast = null;
+// aiActivityPending holds, per switch, the last choice made whose save has not answered yet: a reload (after a failed
+// save, or the section loading again) keeps it, so the box never shows off while a queued save turns it on.
+let aiActivitySaves = Promise.resolve(), aiActivityLast = null, aiActivityPending = {};
 const AI_ACTIVITY_SWITCHES = { 'pref-show-ai-activity': 'show_ai_activity', 'pref-show-me-as-lender': 'show_me_as_lender' };
 async function loadAiActivityPrefs() {
     const status = document.getElementById('ai-activity-prefs-status');
@@ -86,7 +88,8 @@ async function loadAiActivityPrefs() {
         const p = (me && me.preferences && me.preferences.ai_activity) || {};
         for (const [id, key] of Object.entries(AI_ACTIVITY_SWITCHES)) {
             const input = document.getElementById(id);
-            if (input) { input.checked = p[key] === true; input.disabled = false; }
+            // A switch with a save still waiting shows the choice being saved, not the account's older value.
+            if (input) { input.checked = key in aiActivityPending ? aiActivityPending[key].value : p[key] === true; input.disabled = false; }
         }
     } catch { if (status) status.textContent = 'Could not load your AI activity choices.'; }
 }
@@ -97,15 +100,19 @@ function saveAiActivityPrefs(input) {
     const status = document.getElementById('ai-activity-prefs-status');
     if (status) status.textContent = 'Saving…';
     const run = async () => {
+        const settled = () => { if (aiActivityPending[key] && aiActivityPending[key].run === run) delete aiActivityPending[key]; };
         try {
             await apiFetch('/api/auth/me/preferences', { method: 'PUT', body: JSON.stringify({ ai_activity: { [key]: value } }) });
+            settled();
             if (status && run === aiActivityLast) { status.textContent = 'Saved.'; setTimeout(() => { if (status.textContent === 'Saved.') status.textContent = ''; }, 2000); }
         } catch (e) {
+            settled();
             if (status) status.textContent = e.message || 'Could not save. Try again.';
             await loadAiActivityPrefs();
         }
     };
     aiActivityLast = run;
+    aiActivityPending[key] = { value, run };
     aiActivitySaves = aiActivitySaves.then(run);
     return aiActivitySaves;
 }
