@@ -15,13 +15,32 @@
     let onGetVibes = null;
     // One key for each plan until Billing says yes: a join whose answer was lost (Network gives up after its timeout
     // while Billing still charges) is asked again with the same key, so Billing replays it instead of charging a
-    // second month.
-    const pending = {};
+    // second month. The keys are only for asking the same thing again: any ask that is answered (a join, a switch, a
+    // stop) ends that account's, so a later press is a new join, not the lost one replayed. They are kept for each
+    // account: Billing replays a key it knows whoever sends it, so another account signed in never gets one.
+    const pending = new Map();
 
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     const dollars = (cents) => `$${(Number(cents) / 100).toFixed(2).replace(/\.00$/, '')}`;
     const day = (iso) => { try { return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch { return String(iso).slice(0, 10); } };
     const key = () => `mbr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    /** The account the token is for (its sub; a refreshed token keeps it), or the token itself if it is not a JWT. */
+    const account = () => {
+        const t = typeof W.token === 'function' ? W.token() : null;
+        if (!t) return null;
+        try {
+            const part = String(t.split('.')[1] || '').replace(/-/g, '+').replace(/_/g, '/');
+            const sub = JSON.parse(root.atob(part + '='.repeat((4 - part.length % 4) % 4))).sub;
+            if (sub != null && sub !== '') return String(sub);
+        } catch { /* not a JWT */ }
+        return t;
+    };
+    const keyFor = (who, plan) => {
+        if (!pending.has(who)) pending.set(who, {});
+        const mine = pending.get(who);
+        mine[plan] = mine[plan] || key();
+        return mine[plan];
+    };
 
     function build() {
         if (sheet) return sheet;
@@ -87,8 +106,8 @@
                 go.addEventListener('click', () => { sheet.close(); if (typeof onGetVibes === 'function') onGetVibes(); });
             } else if (!mine) {
                 go.addEventListener('click', () => {
-                    pending[p.plan] = pending[p.plan] || key();
-                    act('/api/wallet/membership', { plan: p.plan, idempotency_key: pending[p.plan] }, `Welcome to ${p.plan === 'pro' ? 'Pro' : 'Plus'}.`, p.plan);
+                    const who = account();
+                    act('/api/wallet/membership', { plan: p.plan, idempotency_key: keyFor(who, p.plan) }, `Welcome to ${p.plan === 'pro' ? 'Pro' : 'Plus'}.`, who);
                 });
             }
             card.appendChild(go);
@@ -105,13 +124,13 @@
         }
     }
 
-    async function act(path, body, done, plan) {
+    async function act(path, body, done, who = account()) {
         const were = [...sheet.querySelectorAll('button')].filter((b) => !b.disabled);
         for (const b of were) b.disabled = true;
         say('One moment…');
         try {
             await W.api(path, { method: 'POST', body });
-            if (plan) delete pending[plan];
+            pending.delete(who);
             say(done);
             if (typeof onDone === 'function') onDone();
             await load();
