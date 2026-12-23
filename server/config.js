@@ -84,6 +84,12 @@ module.exports = {
         apiKeys: process.env.NETWORK_DEV_API_KEYS === '1',
     },
 
+    // A person's featured video on their public page (plan 196, server/profile/featured.js): the base of MediaHub's
+    // public video read (e.g. https://openvibe.video). Unset = off: no pin offered or accepted, none shown.
+    profile: {
+        featuredVideoUrl: process.env.OV_PROFILE_FEATURED_VIDEO_URL || '',
+    },
+
     // One feed for all of OpenVibe (server/feed/): the public APIs the collectors read when a source has
     // no Events topic of its own. Every URL is operator config, never a request value; the env name lets
     // production point a collector at the service's loopback port without a release.

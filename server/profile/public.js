@@ -23,6 +23,7 @@ const usernames = require('../identity/usernames');
 const { nameAttr } = require('../identity/name-mark');
 const glyphs = require('openvibe-shared/glyphs');
 const { siteForHost, fullName } = require('../frame/sites');
+const featuredItems = require('./featured');
 
 const esc = seo.esc;
 const { SUBJECT_RE, SITE, publicSubject, profileUrl, avatarUrl } = require('./links');
@@ -38,6 +39,8 @@ const KINDS_TTL_MS = 10 * 60_000;
 const TIMEOUT_MS = 4000;
 const PUBLIC_PLACE_TIMEOUT_MS = 2000;
 const PUBLIC_PLACE_TTL_MS = 5 * 60_000;
+const FEATURED_TTL_MS = 60_000;   // the featured video's picture and title: as fresh as MediaHub's own minute
+const MEDIA_PIC_RE = /^https:\/\/openvibe\.media\/[^\s"'<>?#]+$/;
 const MAX_ITEMS = 400;   // two pages of Inventory's 200; the rest is one link away on OpenVibe.Inventory
 const COLLECTION_MAX = 24;   // owned items a profile lends other sites for their inventory grids (12-20)
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -73,7 +76,7 @@ function monthOf(ts) {
     return m && MONTHS[Number(m[2]) - 1] ? `${MONTHS[Number(m[2]) - 1]} ${m[1]}` : null;
 }
 
-function createPublicProfiles({ db, pictures = null, selfToken = () => null, inventoryUrl = 'http://127.0.0.1:5030', questUrl = 'http://127.0.0.1:4980', playUrl = 'http://127.0.0.1:5040', liveUrl = 'http://127.0.0.1:3000', communityUrl = 'http://127.0.0.1:4200', spaceUrl = 'http://127.0.0.1:4940', fetchImpl = (...a) => fetch(...a), now = () => Date.now(), log = console } = {}) {
+function createPublicProfiles({ db, pictures = null, selfToken = () => null, inventoryUrl = 'http://127.0.0.1:5030', questUrl = 'http://127.0.0.1:4980', playUrl = 'http://127.0.0.1:5040', liveUrl = 'http://127.0.0.1:3000', communityUrl = 'http://127.0.0.1:4200', spaceUrl = 'http://127.0.0.1:4940', videoUrl = '', fetchImpl = (...a) => fetch(...a), now = () => Date.now(), log = console } = {}) {
     const base = String(inventoryUrl).replace(/\/+$/, '');
     const itemsCache = new Map();   // subject → { at, value }
     const badgesCache = new Map();  // subject → { at, value }
@@ -83,6 +86,8 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
     const liveBase = String(liveUrl).replace(/\/+$/, '');
     const communityBase = String(communityUrl).replace(/\/+$/, '');
     const spaceBase = String(spaceUrl).replace(/\/+$/, '');
+    const videoBase = featuredItems.readBase({ profile: { featuredVideoUrl: videoUrl } });
+    const featuredCache = new Map();   // subject + pinned address → { at, value }
     let kindsHit = null;
     let lastWarn = '';
 
@@ -307,6 +312,33 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         return value;
     }
 
+    // The pinned video or clip (plan 196, featured.js), read fresh: still one of the person's own public feed items,
+    // and still watchable by anyone on OpenVibe.Video (MediaHub drops a private, unready or labelled one). The picture
+    // is its OpenVibe.Media one only. MediaHub down or the read off: no featured card, the rest of the page as before.
+    async function featuredOf(user) {
+        const url = featuredItems.cleanUrl(user.public_page_featured);
+        if (!videoBase || !url || !Number(user.profile_public) || !SUBJECT_RE.test(String(user.subject_id || ''))) return null;
+        const key = `${user.subject_id} ${url}`;
+        const hit = featuredCache.get(key);
+        if (hit && now() - hit.at < FEATURED_TTL_MS) return hit.value;
+        let value = null;
+        try {
+            if (await featuredItems.owns(db, user.subject_id, url)) {
+                const v = await publicJson(`${videoBase}/api/v1/video/watchable?url=${encodeURIComponent(url)}`);
+                const seconds = Number(v.duration_s);
+                value = {
+                    kind: v.kind === 'clip' ? 'clip' : 'video', title: String(v.title || '').slice(0, 100) || (v.kind === 'clip' ? 'Clip' : 'Video'),
+                    url: /^https:\/\/openvibe\.video\/[^\s"'<>]*$/.test(String(v.page_url || '')) ? v.page_url : url,
+                    thumb: MEDIA_PIC_RE.test(String(v.thumbnail_url || '')) ? v.thumbnail_url : null,
+                    seconds: Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : null,
+                };
+            }
+        } catch (err) { value = null; }
+        featuredCache.set(key, { at: now(), value });
+        if (featuredCache.size > 2000) featuredCache.delete(featuredCache.keys().next().value);
+        return value;
+    }
+
     /** → { moved: current } | { user } | null */
     async function find(name) {
         // One indexed snapshot: a rename between separate owner and profile reads cannot combine two identities.
@@ -349,7 +381,8 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         let links = [], choices = { live: true, media: true, space: true, community: true };
         try { links = typeof u.public_page_links === 'string' ? JSON.parse(u.public_page_links) : (u.public_page_links || []); } catch {}
         try { choices = { ...choices, ...(typeof u.public_page_places === 'string' ? JSON.parse(u.public_page_places) : (u.public_page_places || {})) }; } catch {}
-        const places = Number(u.profile_public) ? await placesOf(u, choices) : { spaces: [], sites: [], community: [], videos: [] };
+        const [places, featured] = Number(u.profile_public) ? await Promise.all([placesOf(u, choices), featuredOf(u)]) : [{ spaces: [], sites: [], community: [], videos: [] }, null];
+        if (featured) places.featured = featured;
         return { ...(publicSubject(u) ? { subject: u.subject_id, identity_version: u.identity_version } : {}),
             username: u.username, display_name: u.display_name || u.username, avatar_url: avatarUrl(u), profile_url: profileUrl(u.username), bio: Number(u.profile_public) ? String(u.public_page_bio || '').slice(0, 280) : '', links: Number(u.profile_public) && Array.isArray(links) ? links.slice(0, 8) : [], places };
     }
@@ -495,19 +528,29 @@ const clock = (sec) => (sec >= 3600 ? `${Math.floor(sec / 3600)}:${String(Math.f
 /** One place as a card: what it is (its picture, or the mark of its kind), its name, and a line that says the kind. */
 const placeCard = ({ url, media, title, line, cls = '' }) => `<li class="pf-place${cls ? ` ${cls}` : ''}"><a href="${esc(url)}">${media}<span class="pf-place-t"><strong>${title}</strong><span>${line}</span></span></a></li>`;
 
+/** The pinned video or clip, first and large: its OpenVibe.Media picture, its title, and what it is. */
+function featuredHtml(f) {
+    if (!f) return '';
+    const what = `${f.kind === 'clip' ? 'Clip' : 'Video'}${f.seconds ? ` · ${esc(clock(f.seconds))}` : ''}`;
+    return `<section class="pf-section" aria-labelledby="pf-featured"><h2 id="pf-featured">Featured</h2><a class="pf-featured" href="${esc(f.url)}">`
+        + (f.thumb ? `<span class="pf-featured-pic"><img src="${esc(f.thumb)}?w=960&amp;fmt=webp" alt="" decoding="async" width="640" height="360"></span>` : placeIcon('video'))
+        + `<span class="pf-place-t"><strong>${esc(f.title)}</strong><span>${what}</span></span></a></section>`;
+}
+
 function publicPlacesHtml(places) {
     const cards = [];
+    const pinned = places.featured ? places.featured.url : null;
     if (places.live) cards.push(placeCard({ url: places.live.url, media: placeIcon('live'), cls: places.live.is_live ? 'is-live' : '',
         title: `@${esc(places.live.username || places.live.title)}`, line: places.live.is_live ? '<span class="pf-live">Live now</span>' : 'Live channel' }));
-    for (const video of places.videos || []) cards.push(placeCard({ url: video.url, cls: 'pf-place--video',
+    for (const video of (places.videos || []).filter((v) => v.url !== pinned)) cards.push(placeCard({ url: video.url, cls: 'pf-place--video',
         media: video.thumb ? `<span class="pf-place-pic"><img src="${esc(video.thumb)}?w=320&amp;fmt=webp" alt="" loading="lazy" decoding="async" width="96" height="54">${video.seconds ? `<b>${esc(clock(video.seconds))}</b>` : ''}</span>` : placeIcon('video'),
         title: esc(video.title), line: `Video${video.date ? ` · ${esc(monthDay(video.date))}` : ''}${!video.thumb && video.seconds ? ` · ${esc(clock(video.seconds))}` : ''}` }));
     for (const space of places.spaces || []) cards.push(placeCard({ url: space.url, media: placeIcon('site'), title: esc(space.title), line: 'Published site' }));
     for (const site of places.sites || []) cards.push(placeCard({ url: site.url, media: placeIcon('site'), title: esc(site.name), line: `Website · ${esc(site.hostname)}` }));
     for (const paste of places.community || []) cards.push(placeCard({ url: paste.url, media: placeIcon(paste.kind === 'Picture' ? 'picture' : 'paste'), title: esc(paste.title),
         line: paste.kind && paste.kind !== 'Paste' ? `${esc(paste.kind)} · Community paste` : 'Community paste' }));
-    if (!cards.length) return '';
-    return `<section class="pf-section" aria-labelledby="pf-places"><h2 id="pf-places">On OpenVibe</h2><ul class="pf-places">${cards.join('')}</ul></section>`;
+    if (!cards.length) return featuredHtml(places.featured);
+    return `${featuredHtml(places.featured)}<section class="pf-section" aria-labelledby="pf-places"><h2 id="pf-places">On OpenVibe</h2><ul class="pf-places">${cards.join('')}</ul></section>`;
 }
 
 function showcaseHtml(inv, name) {
@@ -703,7 +746,7 @@ a{color:var(--accent)}
 .pf-note{color:var(--text-secondary);font-size:.85rem;margin:12px 0 0}
 .pf-links{display:flex;flex-wrap:wrap;gap:10px;list-style:none;margin:0 0 18px;padding:0 24px}.pf-links a{display:inline-flex;min-height:44px;align-items:center;padding:8px 14px;border:1px solid var(--border);border-radius:999px;color:var(--text-primary);text-decoration:none}
 @media(max-width:600px){.pf-links{display:grid;padding:0 24px}.pf-links a{justify-content:center;min-height:50px;border-radius:14px;font-weight:650}}
-.pf-places{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;list-style:none;padding:0;margin:0}.pf-places li{min-width:0}.pf-places a{display:flex;align-items:center;gap:12px;min-height:72px;padding:10px 14px 10px 10px;transition:border-color .15s ease,transform .15s ease;border:1px solid var(--border);border-radius:14px;background:var(--bg-secondary);color:var(--text-primary);text-decoration:none;overflow-wrap:anywhere}.pf-places a:hover{border-color:color-mix(in srgb,var(--accent,#3b82f6) 55%,var(--border))}.pf-places a:active{transform:scale(.99)}.pf-place-t{display:grid;gap:3px;min-width:0}.pf-place-t strong{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.pf-place-t>span{font-size:.82rem;color:var(--text-secondary)}.pf-place-i{display:grid;place-items:center;flex:none;width:52px;height:52px;border-radius:14px;background:color-mix(in srgb,var(--accent,#3b82f6) 13%,transparent);color:var(--accent-text,var(--accent,#3b82f6))}.pf-place-i svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.pf-place-i--live{background:color-mix(in srgb,var(--live-red,#e5484d) 14%,transparent);color:var(--live-red,#e5484d)}.pf-place.is-live a{border-color:color-mix(in srgb,var(--live-red,#e5484d) 55%,var(--border))}.pf-place-i--site{background:color-mix(in srgb,var(--success,#34d399) 13%,transparent);color:var(--success-text,var(--success,#34d399))}.pf-place-i--paste,.pf-place-i--picture{background:color-mix(in srgb,#a78bfa 15%,transparent);color:#a78bfa}.pf-place-pic{position:relative;flex:none;width:96px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:var(--bg-primary)}.pf-place-pic img{display:block;width:100%;height:100%;object-fit:cover}.pf-place-pic b{position:absolute;right:4px;bottom:4px;padding:1px 5px;border-radius:6px;background:rgba(0,0,0,.72);color:#fff;font-size:.68rem;font-weight:700;font-variant-numeric:tabular-nums}
+.pf-places{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;list-style:none;padding:0;margin:0}.pf-places li{min-width:0}.pf-places a{display:flex;align-items:center;gap:12px;min-height:72px;padding:10px 14px 10px 10px;transition:border-color .15s ease,transform .15s ease;border:1px solid var(--border);border-radius:14px;background:var(--bg-secondary);color:var(--text-primary);text-decoration:none;overflow-wrap:anywhere}.pf-places a:hover{border-color:color-mix(in srgb,var(--accent,#3b82f6) 55%,var(--border))}.pf-places a:active{transform:scale(.99)}.pf-place-t{display:grid;gap:3px;min-width:0}.pf-place-t strong{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.pf-place-t>span{font-size:.82rem;color:var(--text-secondary)}.pf-place-i{display:grid;place-items:center;flex:none;width:52px;height:52px;border-radius:14px;background:color-mix(in srgb,var(--accent,#3b82f6) 13%,transparent);color:var(--accent-text,var(--accent,#3b82f6))}.pf-place-i svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.pf-place-i--live{background:color-mix(in srgb,var(--live-red,#e5484d) 14%,transparent);color:var(--live-red,#e5484d)}.pf-place.is-live a{border-color:color-mix(in srgb,var(--live-red,#e5484d) 55%,var(--border))}.pf-place-i--site{background:color-mix(in srgb,var(--success,#34d399) 13%,transparent);color:var(--success-text,var(--success,#34d399))}.pf-place-i--paste,.pf-place-i--picture{background:color-mix(in srgb,#a78bfa 15%,transparent);color:#a78bfa}.pf-place-pic{position:relative;flex:none;width:96px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:var(--bg-primary)}.pf-place-pic img{display:block;width:100%;height:100%;object-fit:cover}.pf-featured{display:grid;gap:10px;max-width:640px;padding:10px;border:1px solid var(--border);border-radius:16px;background:var(--bg-secondary);color:var(--text-primary);text-decoration:none;overflow-wrap:anywhere}.pf-featured:hover{border-color:color-mix(in srgb,var(--accent,#3b82f6) 55%,var(--border))}.pf-featured-pic{display:block;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:var(--bg-primary)}.pf-featured-pic img{display:block;width:100%;height:100%;object-fit:cover}.pf-featured .pf-place-t{padding:0 4px 4px}.pf-place-pic b{position:absolute;right:4px;bottom:4px;padding:1px 5px;border-radius:6px;background:rgba(0,0,0,.72);color:#fff;font-size:.68rem;font-weight:700;font-variant-numeric:tabular-nums}
 @media (max-width:560px){.pf-head{padding:0 16px 16px;gap:14px}.pf-avatar{width:92px;height:92px}.pf-hat{font-size:32px;top:-18px}.pf-who{padding-top:0;min-width:100%}.pf-bio,.pf-stats,.pf-private{padding-left:16px;padding-right:16px}.pf-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.pf-stats li{min-width:0}.pf-stats li:last-child:nth-child(odd){grid-column:1/-1}.pf-grid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}.pf-badge small{display:none}.pf-badge{padding:6px 12px 6px 9px}}
 </style>
 </head>
@@ -734,4 +777,4 @@ ${viewRef ? '<script src="/shared/ov-views.js" defer></script>' : ''}
 </html>`;
 }
 
-module.exports = { createPublicProfiles, renderPage, recentHtml, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
+module.exports = { createPublicProfiles, renderPage, recentHtml, publicPlacesHtml, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };

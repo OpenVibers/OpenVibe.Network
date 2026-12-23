@@ -443,11 +443,21 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
     res.set('Cache-Control', 'private, no-store').json(out);
 });
 
+// What you may pin as your featured video (plan 196): your own public videos and clips, and your pin now.
+router.get('/profile/featured', requireAuth, async (req, res) => {
+    const featured = require('../profile/featured');
+    res.set('Cache-Control', 'private, no-store');
+    if (!featured.readBase(getConfig(req))) return res.json({ on: false, current: null, choices: [] });
+    const db = await getDb(req);
+    const row = await db.prepare('SELECT public_page_featured FROM users WHERE id = ?').get(req.user.id);
+    res.json({ on: true, current: (row && row.public_page_featured) || null, choices: await featured.choices(db, req.user.subject_id) });
+});
+
 // ── Update Profile ───────────────────────────────────────────
 router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name === undefined
     ? next() : usernameRoutes.guard(req, res, next), async (req, res) => {
     const db = await getDb(req);
-    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places } = req.body;
+    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places, public_page_featured } = req.body;
     const updates = [];
     const params = [];
 
@@ -496,10 +506,22 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         const places = Object.fromEntries(['live', 'media', 'space', 'community'].map((key) => [key, public_page_places[key] !== false]));
         updates.push('public_page_places = ?'); params.push(JSON.stringify(places));
     }
+    // The featured video (plan 196, profile/featured.js): '' or null unpins; anything else must be one of your own
+    // public videos or clips, and only while the operator has the MediaHub read on.
+    if (public_page_featured !== undefined) {
+        if (public_page_featured === null || public_page_featured === '') { updates.push('public_page_featured = NULL'); }
+        else {
+            const featured = require('../profile/featured');
+            if (!featured.readBase(getConfig(req))) return res.status(400).json({ error: 'Featured videos are not on yet' });
+            const url = featured.cleanUrl(public_page_featured);
+            if (!url || !await featured.owns(db, req.user.subject_id, url)) return res.status(400).json({ error: 'Choose one of your own public videos or clips' });
+            updates.push('public_page_featured = ?'); params.push(url);
+        }
+    }
 
     if (updates.length === 0 && display_name === undefined) return res.status(400).json({ error: 'No fields to update' });
 
-    const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || profile_public !== undefined;
+    const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || public_page_featured !== undefined || profile_public !== undefined;
     const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places FROM users WHERE id = ?').get(req.user.id) : null;
 
     updates.push('updated_at = ov_now()');
