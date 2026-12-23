@@ -204,6 +204,90 @@ const machineId = () => `dev_${ids.ulid()}`;
         assert.strictEqual((await call(ada, 'DELETE', `/${nas.id}`)).status, 204);
         assert.strictEqual((await call(ada, 'DELETE', `/${nas.id}`)).status, 404, 'withdrawn once');
         assert.strictEqual(await audits(ada, 'mesh_name_withdraw'), 1);
+
+        // Two requests at once on one name (seen on PostgreSQL, 12-23): another request deletes or changes the row
+        // between a read and the write. `meanwhile` lands the other request right after the statement `at` matches:
+        // on PostgreSQL on a connection of its own (it ends, or waits on a lock this request holds); PGlite is one
+        // connection, so there it runs in this request's transaction, which is what READ COMMITTED shows it.
+        {
+            const subject = `usr_${ids.ulid()}`;
+            const username = `T167ndee${Date.now().toString(36)}`;
+            await db.prepare("INSERT INTO users (username, password_hash, display_name, subject_id, role) VALUES (?, 'x', ?, ?, 'user')").run(username, username, subject);
+            const dee = await db.prepare('SELECT * FROM users WHERE subject_id = ?').get(subject);
+            people.push(dee);
+            const box = { id: machineId(), name: 'Box' };
+            fleet.set(subject, [box]);
+            const one = await verified(subject, 'one.dee-vibe.dev');
+            const two = await verified(subject, 'two.dee-vibe.dev');
+            const pg = db.store !== 'pglite';
+            const realPrepare = db.prepare;
+            let pending = null;   // the other request, on PostgreSQL perhaps still waiting for this one's lock
+            const meanwhile = (at, when, other) => {
+                db.prepare = (text) => {
+                    const st = realPrepare(text);
+                    if (!at.test(text)) return st;
+                    db.prepare = realPrepare;
+                    const land = async () => {
+                        if (!pg) return await other();
+                        const done = db.detached(other);
+                        pending = done.catch(() => null);
+                        for (;;) {
+                            if (await Promise.race([done.then(() => true), new Promise((resolve) => setImmediate(() => resolve(false)))])) return;
+                            const waits = await db.detached(() => realPrepare("SELECT count(*) AS n FROM pg_stat_activity WHERE usename = current_user AND wait_event_type = 'Lock'").get());
+                            if (Number(waits.n)) return;
+                        }
+                    };
+                    const wrap = (fn) => async (...args) => {
+                        if (when === 'before') await land();
+                        const out = await fn(...args);
+                        if (when === 'after') await land();
+                        return out;
+                    };
+                    return { ...st, get: wrap(st.get.bind(st)), run: wrap(st.run.bind(st)), all: wrap(st.all.bind(st)) };
+                };
+            };
+            const labels = async () => (await db.prepare('SELECT domain_id, label FROM mesh_names WHERE subject = ?').all(subject));
+            const lastAudit = async (action) => {
+                const row = await db.prepare('SELECT details FROM audit_log WHERE user_id = ? AND action = ? ORDER BY id DESC LIMIT 1').get(dee.id, action);
+                return row ? JSON.parse(row.details) : null;
+            };
+            const readOfRow = /^SELECT \* FROM mesh_names WHERE subject = \? AND machine_id = \?/;
+            try {
+                // Moving the name to another domain while the old domain is removed: the move is kept, never a 500.
+                assert.strictEqual((await call(dee, 'PUT', `/${box.id}`, { domain_id: one.id, label: 'box' })).status, 201);
+                meanwhile(readOfRow, 'after', () => domains.remove(db, subject, one.id));
+                r = await call(dee, 'PUT', `/${box.id}`, { domain_id: two.id, label: 'box' });
+                await pending;
+                assert.ok([200, 201].includes(r.status), `the move answers what it saved, not ${r.status} ${JSON.stringify(r.body)}`);
+                assert.strictEqual(r.body.name.name, 'box.two.dee-vibe.dev');
+                assert.deepStrictEqual(await labels(), [{ domain_id: two.id, label: 'box' }], 'the name stands under the domain it was moved to');
+
+                // The same proposal sent again (a retry) while it is withdrawn: the retry answers the name it saved.
+                meanwhile(readOfRow, 'after', () => n.withdraw(db, subject, box.id));
+                r = await call(dee, 'PUT', `/${box.id}`, { domain_id: two.id, label: 'box' });
+                await pending;
+                assert.ok([200, 201].includes(r.status), `a retry beside a withdraw answers what it saved, not ${r.status} ${JSON.stringify(r.body)}`);
+                assert.strictEqual(r.body.name.name, 'box.two.dee-vibe.dev');
+                if (!(await labels()).length) await call(dee, 'PUT', `/${box.id}`, { domain_id: two.id, label: 'box' });
+
+                // A change while the same name is withdrawn in another tab: the change answers and is audited.
+                meanwhile(readOfRow, 'after', () => n.withdraw(db, subject, box.id));
+                r = await call(dee, 'PUT', `/${box.id}`, { domain_id: two.id, label: 'nas' });
+                await pending;
+                assert.ok([200, 201].includes(r.status), `a change beside a withdraw answers what it saved, not ${r.status} ${JSON.stringify(r.body)}`);
+                assert.strictEqual(r.body.name.label, 'nas');
+                const told = await lastAudit(r.status === 201 ? 'mesh_name_propose' : 'mesh_name_change');
+                assert.strictEqual(told && told.label, 'nas', 'and the change is in the audit');
+                if (!(await labels()).length) await call(dee, 'PUT', `/${box.id}`, { domain_id: two.id, label: 'nas' });
+
+                // A withdraw whose delete comes after a change committed: the audit names the label it removed.
+                meanwhile(/^DELETE FROM mesh_names WHERE subject = \? AND machine_id = \?/, 'before',
+                    () => n.propose(db, bot, subject, box.id, { domain_id: two.id, label: 'pc' }));
+                assert.strictEqual((await call(dee, 'DELETE', `/${box.id}`)).status, 204);
+                assert.deepStrictEqual(await labels(), [], 'withdrawn');
+                assert.strictEqual((await lastAudit('mesh_name_withdraw')).label, 'pc', 'the withdraw audits the name it removed');
+            } finally { db.prepare = realPrepare; }
+        }
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }

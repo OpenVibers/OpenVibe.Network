@@ -89,6 +89,11 @@ async function machineOf(bot, subject, machineId) {
  * Propose the machine's name. Bot is asked first (outside the transaction); the account, the domain's proof and the
  * names are then read again under lock, right before the write, so a domain lost or an account closed while Bot
  * answered saves nothing.
+ *
+ * A withdraw, or the removal of the domain the name was under (its cascade), does not take the account's lock and can
+ * delete the machine's row between this read and the write: the update then found nothing and the answer was a 500
+ * with the new name lost (seen on PostgreSQL, 12-23). A row gone by then is written anew, as if the withdraw came
+ * first.
  */
 async function propose(db, bot, subject, machineId, { domain_id: domainId, label: rawLabel } = {}) {
     const machine = await machineOf(bot, subject, machineId);
@@ -98,27 +103,36 @@ async function propose(db, bot, subject, machineId, { domain_id: domainId, label
         if (!d) throw fail(404, 'mesh_names.domain_not_found', 'no such domain of yours');
         if (d.status !== 'verified') throw fail(409, 'mesh_names.domain_unproven', `${d.domain} is not proven; publish its record and check it first`);
         const label = labelOf(rawLabel, machine.name, d.domain);
-        const had = await db.prepare('SELECT * FROM mesh_names WHERE subject = ? AND machine_id = ?').get(subject, machineId);
-        if (had && had.domain_id === d.id && had.label === label) return { created: false, changed: false, row: await rowOf(db, subject, machineId), machine };
+        let had = await db.prepare('SELECT * FROM mesh_names WHERE subject = ? AND machine_id = ?').get(subject, machineId);
+        if (had && had.domain_id === d.id && had.label === label) {
+            const row = await rowOf(db, subject, machineId);
+            if (row) return { created: false, changed: false, row, machine };
+            had = null;
+        }
         const clash = await db.prepare('SELECT machine_id FROM mesh_names WHERE domain_id = ? AND label = ?').get(d.id, label);
         if (clash) throw fail(409, 'mesh_names.taken', `${label}.${d.domain} already names another of your machines`);
-        if (had) {
-            await db.prepare('UPDATE mesh_names SET domain_id = ?, label = ?, updated_at = ov_now() WHERE id = ?').run(d.id, label, had.id);
-        } else {
+        const moved = had ? Number((await db.prepare('UPDATE mesh_names SET domain_id = ?, label = ?, updated_at = ov_now() WHERE id = ?')
+            .run(d.id, label, had.id)).changes) > 0 : false;
+        if (!moved) {
             await db.prepare('INSERT INTO mesh_names (id, subject, machine_id, domain_id, label) VALUES (?, ?, ?, ?, ?)')
                 .run(`mnam_${ids.ulid()}`, subject, machineId, d.id, label);
         }
-        return { created: !had, changed: true, row: await rowOf(db, subject, machineId), machine };
+        return { created: !moved, changed: true, row: await rowOf(db, subject, machineId), machine };
     }).catch((err) => {
         if (err && err.code === '23505') throw fail(409, 'mesh_names.taken', 'that name was just given to another of your machines; try again');
         throw err;
     });
 }
 
+/**
+ * Withdraw the machine's name. The row the delete removed is the one returned (and audited): read before the delete,
+ * a change committed in between made the audit name a label that was not the one withdrawn.
+ */
 async function withdraw(db, subject, machineId) {
-    const row = MACHINE_RE.test(String(machineId || '')) ? await rowOf(db, subject, machineId) : null;
+    const row = MACHINE_RE.test(String(machineId || ''))
+        ? await db.prepare('DELETE FROM mesh_names WHERE subject = ? AND machine_id = ? RETURNING machine_id, domain_id, label').get(subject, machineId)
+        : null;
     if (!row) throw fail(404, 'mesh_names.not_found', 'this machine has no proposed name');
-    await db.prepare('DELETE FROM mesh_names WHERE subject = ? AND machine_id = ?').run(subject, machineId);
     return row;
 }
 
