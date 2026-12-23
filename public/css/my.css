@@ -1015,6 +1015,12 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 #username-held summary{cursor:pointer;line-height:1.5;padding:12px 0;color:var(--text)}
 #username-held ul{padding-left:18px;line-height:1.6}
 
+/* Your standing (public/js/my/standing.js): the level line, why, what raises it; wraps at any width. */
+#standing-body p{margin-top:8px;color:var(--text)}
+#standing-body p.muted,#standing-card > p.muted{color:var(--text-muted)}
+#standing-card > p.muted{margin-top:10px;font-size:12px}
+.st-why{margin:6px 0 0;padding-left:18px;font-size:13px;line-height:1.6;color:var(--text-secondary);overflow-wrap:anywhere}
+
 /* A Security card whose read failed (my/core.js showLoadFailed): the reason, then Try again on its own line when it
    wraps. Theme tokens only; a 44 px target everywhere, since the Security section is mostly opened on phones. */
 .load-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
