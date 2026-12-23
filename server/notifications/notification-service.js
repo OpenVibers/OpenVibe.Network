@@ -47,6 +47,23 @@ function badRequest(message) {
     return err;
 }
 
+// A category's channel switches and what a first write stores for the ones the request does not name.
+// email and push take null too: no explicit choice (email follows shouldEmail()'s defaults, push is on).
+const PREF_CHANNELS = [['enabled', false], ['sound', false], ['toasts', false], ['email', true], ['push', true]];
+const PREF_DEFAULTS = { enabled: 1, sound: 1, toasts: 1, email: null, digest: null, push: null };
+
+/**
+ * One channel switch from a request: true/false (also 1/0 and their strings) or, where allowed, null. Anything
+ * else is refused, never read as truthy: the string "false" used to turn a channel ON. null on enabled, sound or
+ * toasts keeps its old meaning (off).
+ */
+function channelValue(name, v, nullable) {
+    if (v === null) return nullable ? null : 0;
+    if (v === true || v === 1 || v === '1' || v === 'true') return 1;
+    if (v === false || v === 0 || v === '0' || v === 'false') return 0;
+    throw badRequest(`${name} must be true or false${nullable ? ' (or null for the default)' : ''}`);
+}
+
 /**
  * network.notification.created (Contracts 0.61.0; ADR-005 amendment 2, roadmap WS-E task 3): every stored
  * notification is announced to its person over OpenVibe.Events, so the notification badge on any site
@@ -144,11 +161,6 @@ class NotificationService {
 
         this._getPrefs = db.prepare('SELECT * FROM notification_preferences WHERE user_id = ?');
         this._getPrefByCategory = db.prepare('SELECT * FROM notification_preferences WHERE user_id = ? AND category = ?');
-        this._upsertPref = db.prepare(`
-            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_id, category) DO UPDATE SET enabled = ?, sound = ?, toasts = ?, email = ?, digest = ?
-        `);
         this._deletePrefs = db.prepare('DELETE FROM notification_preferences WHERE user_id = ? AND category = ?');
 
         this._getQuietHours = db.prepare('SELECT * FROM notification_quiet_hours WHERE user_id = ?');
@@ -265,14 +277,12 @@ class NotificationService {
             else wake();
         }
 
-        // Fire browser push notification (async, non-blocking); `silent` keeps it to the bell. Quiet hours
-        // hold it back like email, except for critical priority, which always breaks through.
+        // Fire browser push notification (async, non-blocking); `silent` keeps it to the bell. The category's
+        // push channel and quiet hours decide (pushHeld), read now and again by sendPush right before it sends:
+        // `pref` above was read before the insert, and a "push off" saved since then must hold this push.
         if (!data.silent) {
-            let held = false;
-            if (priority !== PRIORITY.CRITICAL) {
-                try { held = await this.inQuietHours(data.user_id); } catch { /* no quiet window */ }
-            }
-            if (!held) try {
+            const held = () => this.pushHeld(data.user_id, category, priority);
+            if (!(await held())) try {
                 const pushService = require('../push/push-service');
                 pushService.sendPush(data.user_id, {
                     title,
@@ -280,7 +290,7 @@ class NotificationService {
                     icon,
                     url: data.url,
                     type: data.type,
-                }).catch(() => {});
+                }, { held }).catch(() => {});
             } catch (_) { /* push module not available */ }
         }
 
@@ -421,13 +431,13 @@ class NotificationService {
         });
         if (inserted) {
             eventRelay.outboxFor(db)?.kick();
-            // Browser push only on first creation, under the same quiet-hours rule as create():
+            // Browser push only on first creation, under the same channel and quiet-hours rule as create():
             // updates move the badge, they never re-push (M28).
+            // The channel is read at dispatch, not from `pref` above (read before the insert).
             if (!resolved && !data.silent) {
-                let held = false;
-                if (priority !== PRIORITY.CRITICAL) { try { held = await this.inQuietHours(userId); } catch { /* no quiet window */ } }
-                if (!held) try {
-                    require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type });
+                const held = () => this.pushHeld(userId, category, priority);
+                if (!(await held())) try {
+                    require('../push/push-service').sendPush(userId, { title, message: data.message, icon, url: data.url, type }, { held }).catch(() => {});
                 } catch (_) { /* push module not available */ }
             }
             return { notification: this._decorate(inserted), created: true };
@@ -628,41 +638,42 @@ class NotificationService {
         return (await this._getPrefs.all(userId)).map((pref) => ({ ...pref, digest: pref.digest || 'off' }));
     }
 
+    /**
+     * Whether a browser push for this category is held back, read from the database each time it is asked (at
+     * dispatch, never a row read earlier). The person's own "push off" for the category always holds it (the
+     * bell still has the notice, as an explicit "email off" does for mail); otherwise quiet hours hold it,
+     * except a critical notice, which breaks through. A choice that cannot be read holds the push.
+     */
+    async pushHeld(userId, category, priority) {
+        let pref;
+        try { pref = await this._getPrefByCategory.get(userId, category); } catch { return true; }
+        if (pref && pref.push != null && Number(pref.push) === 0) return true;
+        if (priority === PRIORITY.CRITICAL) return false;
+        try { return await this.inQuietHours(userId); } catch { return false; /* no quiet window */ }
+    }
+
+    /**
+     * Save the channels a request names, and only those: one statement, no read first. Two edits of one
+     * category at the same moment (push off from one tab, email on from another) each keep their own choice;
+     * a read-modify-write of the whole row let the later one put back the earlier one's old value.
+     */
     async setPreference(userId, category, updates = {}) {
-        const current = await this._getPrefByCategory.get(userId, category) || {
-            enabled: 1,
-            sound: 1,
-            toasts: 1,
-            email: null,   // NULL = no explicit choice → shouldEmail() applies the defaults
-            digest: null,  // NULL = off
-        };
-        let digest = current.digest || null;
+        const set = {};
+        for (const [col, nullable] of PREF_CHANNELS) {
+            if (updates[col] !== undefined) set[col] = channelValue(col, updates[col], nullable);
+        }
         if (updates.digest !== undefined) {
-            if (updates.digest === null || updates.digest === 'off') digest = null;
-            else if (DIGEST_PERIODS.has(updates.digest)) digest = updates.digest;
+            if (updates.digest === null || updates.digest === 'off') set.digest = null;
+            else if (DIGEST_PERIODS.has(updates.digest)) set.digest = updates.digest;
             else throw badRequest("digest must be 'off', 'hourly', 'daily' or 'weekly'");
         }
-        const next = {
-            enabled: updates.enabled !== undefined ? (updates.enabled ? 1 : 0) : current.enabled,
-            sound: updates.sound !== undefined ? (updates.sound ? 1 : 0) : current.sound,
-            toasts: updates.toasts !== undefined ? (updates.toasts ? 1 : 0) : current.toasts,
-            email: updates.email !== undefined ? (updates.email === null ? null : (updates.email ? 1 : 0)) : current.email,
-            digest,
-        };
-        await this._upsertPref.run(
-            userId,
-            category,
-            next.enabled,
-            next.sound,
-            next.toasts,
-            next.email,
-            next.digest,
-            next.enabled,
-            next.sound,
-            next.toasts,
-            next.email,
-            next.digest,
-        );
+        const cols = Object.keys(set);   // names from PREF_CHANNELS/digest only, never from the request
+        const row = { ...PREF_DEFAULTS, ...set };
+        await this.db.prepare(`
+            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, category) DO ${cols.length ? `UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}` : 'NOTHING'}
+        `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push);
     }
 
     async resetPreference(userId, category) {

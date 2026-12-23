@@ -3,7 +3,6 @@ const crypto = require('crypto');
 const OTPAuth = require('otpauth');
 const express = require('express');
 const { isOwner, subjectList } = require('./owner-guard');
-const rateLimit = require('express-rate-limit');
 const bcrypt = require('bcryptjs');
 const QRCode = require('qrcode');
 const MINUTE = 60000;
@@ -102,7 +101,8 @@ async function consume(db, f, code, now, enrollment = false) {
 const cleanCode = value => typeof value === 'string' ? value.replace(/[-\s]/g, '').toUpperCase().slice(0, 80) : '';
 function router({ requireAuth, signToken, sanitizeUser }) {
     const r = express.Router();
-    r.use(rateLimit({ windowMs: MINUTE, max: 30, standardHeaders: true, legacyHeaders: false }));
+    // Codes and passwords: 30 attempts a minute; reading your own state counts apart (./security-limits.js).
+    r.use(...require('./security-limits').securityLimits());
     r.use((req, res, next) => {
         res.set('Cache-Control', 'no-store');
         // No HTML form submissions, including cross-site login CSRF. Account hub uses Bearer + JSON.

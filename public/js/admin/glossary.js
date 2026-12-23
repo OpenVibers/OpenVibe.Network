@@ -18,7 +18,7 @@ const GLOSSARY = [
     { id: 'health', word: 'Health (paused provider)', text: 'After several errors in a row OpenVibe pauses a provider for a short while and uses the next one, then tries it again. "Paused" is that wait; "Testing again" is the first try after it.' },
     { id: 'tokens', word: 'Million words (tokens)', text: 'Providers price text per million tokens; a token is about three quarters of a word. "Read" (input) is what is sent to the model, "written" (output) is what it answers.' },
     { id: 'version', word: 'Saved version', text: 'Every change to a group of settings is kept as a numbered version, with who made it and why. History shows them; Roll back makes an older one current again, as a new version.' },
-    { id: 'setup-states', word: 'Needed, Not working, Connected, Optional', text: 'On Setup: Needed means something waits on it; Not working means it is set but its last test failed; Connected means it is set and not failing; Optional means nothing waits on it.' },
+    { id: 'setup-states', word: 'Needed, Not working, Connected, Optional', text: 'On Setup: Needed means something waits on it; Not working means it is set but its last test failed; Connected means it is set and not failing; Optional means nothing waits on it. Same step and Waits mark a row that is done with, or after, the row above it: it is not one more thing to do.' },
 ];
 
 function glossaryEntry(id) {

@@ -28,7 +28,16 @@ function settingsRouter({ db, requireAuth }) {
     }));
     router.put('/', handle(async (req, res) => {
         if (typeof req.body?.leaderboard !== 'boolean') return res.status(400).json({ error: 'levels.invalid_setting' });
-        await db.prepare('INSERT INTO person_levels(user_id, leaderboard) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET leaderboard = EXCLUDED.leaderboard').run(req.user.id, req.body.leaderboard);
+        // Only the leaderboard switch, and only for the account the session guard let in. The guard already refuses a
+        // banned account (403) and a deleted or merged one (401); a banned person is off the board anyway (store ACTIVE).
+        // The same users-row lock erasure takes re-checks that under the lock, so a ban, a fold or an erasure that lands
+        // after the guard is refused the same way and no preference row comes back for a tombstone.
+        await db.tx(async () => {
+            const me = await db.prepare('SELECT deleted_at, merged_into, is_banned FROM users WHERE id = ? FOR SHARE').get(req.user.id);
+            if (!me || me.deleted_at || me.merged_into) store.fail(404, 'levels.person_not_found');
+            if (Number(me.is_banned)) store.fail(403, 'levels.account_banned');
+            await db.prepare('INSERT INTO person_levels(user_id, leaderboard) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET leaderboard = EXCLUDED.leaderboard').run(req.user.id, req.body.leaderboard);
+        });
         res.json({ leaderboard: req.body.leaderboard });
     }));
     return router;
