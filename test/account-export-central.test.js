@@ -58,7 +58,21 @@ const CAP = 3;
         assert.ok(await accounts.maybeBuild(db, id, { dir, force: true }), 'the export is built');
         const { file, row } = await accounts.exportFile(db, u, id, { dir });
         const files = zip.read(fs.readFileSync(file));
-        return { readme: files['README.txt'].toString(), files, status: row.status };
+        return { id, readme: files['README.txt'].toString(), files, status: row.status };
+    };
+    // Another person's export left pending with both parts in: its rows sit in account_export_parts beside the
+    // export being built, so only Network's own scoping keeps them out (the reader above filters by subject anyway).
+    const pendingWithParts = async (u) => {
+        await db.prepare('DELETE FROM account_exports WHERE user_id = ?').run(u.id);
+        const id = (await accounts.startExport(db, u)).body.export_id;
+        await db.prepare('UPDATE account_exports SET expected = ? WHERE id = ?').run(JSON.stringify(['reviews', 'events']), id);
+        for (const service of ['reviews', 'events']) await accounts.receivePart(db, id, service, await sdkPart(service, service === 'reviews' ? REVIEWS : EVENTS, u.subject_id));
+        return id;
+    };
+    const refused = async (p, code) => {
+        const e = await p.then(() => null, (err) => err);
+        assert.ok(e, `refused with ${code}`);
+        assert.equal(e.code, code);
     };
     // The README line of one service, and the files it names as cut there (none when it names none).
     const lineOf = (readme, service) => {
@@ -83,8 +97,13 @@ const CAP = 3;
     await put('events', 'agent-tasks.json', ana.subject_id, CAP + 1, 'ana-task');
     for (const [service, names] of [['reviews', REVIEWS], ['events', EVENTS]]) for (const name of names) await put(service, name, bo.subject_id, CAP + 2, 'bo-secret');
 
+    // Bo's own export is gathering while Ana's are built: his parts are in the table with their bodies.
+    await pendingWithParts(bo);
+
     // ── Reviews answered with a cut file; Events never answered. ──
     const a = await build(ana, ['reviews', 'events'], ['reviews']);
+    // Bo cannot download Ana's archive.
+    await refused(accounts.exportFile(db, bo, a.id, { dir }), 'export.not_found');
     assert.equal(a.status, 'partial', 'a missing service keeps the export partial');
     const aReviews = lineOf(a.readme, 'reviews');
     assert.deepEqual(cutOn(aReviews), ['reviews.json'], 'the cut Reviews file is named, the one at exactly the cap is not');
@@ -116,8 +135,19 @@ const CAP = 3;
     assert.deepEqual(cutOn(lineOf(c.readme, 'reviews')), ['reviews.json']);
     assert.deepEqual(cutOn(lineOf(c.readme, 'events')), ['agent-tasks.json', 'events-replay.json']);
 
-    // ── Bo's own export: every one of his files is one above the cap; Ana's rows never appear. ──
+    // A part about Bo sent into Ana's open export is refused: a service's answer for the wrong person never lands.
+    {
+        await db.prepare('DELETE FROM account_exports WHERE user_id = ?').run(ana.id);
+        const open = (await accounts.startExport(db, ana)).body.export_id;
+        await refused(accounts.receivePart(db, open, 'events', await sdkPart('events', EVENTS, bo.subject_id)), 'export.wrong_subject');
+        assert.equal((await db.prepare('SELECT COUNT(*)::int AS n FROM account_export_parts WHERE export_id = ?').get(open)).n, 0, 'nothing of it is kept');
+    }
+
+    // ── Bo's own export: every one of his files is one above the cap; Ana's rows never appear, though her own
+    // export is gathering with both parts in. ──
+    await pendingWithParts(ana);
     const d = await build(bo, ['reviews', 'events'], ['reviews', 'events']);
+    await refused(accounts.exportFile(db, ana, d.id, { dir }), 'export.not_found');
     assert.deepEqual(cutOn(lineOf(d.readme, 'reviews')), [...REVIEWS].sort());
     assert.deepEqual(cutOn(lineOf(d.readme, 'events')), [...EVENTS].sort());
 

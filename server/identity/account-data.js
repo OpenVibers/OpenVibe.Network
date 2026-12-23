@@ -25,6 +25,7 @@ const cache = require('openvibe-shared/cache-policy');
  * network.account-deletion-confirmation@1); staff (staff.users.manage) see what is still outstanding.
  */
 const express = require('express');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { ids, validate, staff } = require('openvibe-contracts');
@@ -142,9 +143,16 @@ async function receivePart(db, exportId, service, body, { now = Date.now() } = {
     const text = JSON.stringify(body);
     const bytes = Buffer.byteLength(text);
     if (bytes > PART_MAX_BYTES) throw new AccountDataError(413, 'export.part_too_large', 'a part is at most 20 MB');
-    const had = !!await db.prepare('SELECT 1 FROM account_export_parts WHERE export_id = ? AND service = ?').get(row.id, service);
-    await db.prepare('INSERT INTO account_export_parts (export_id, service, received_at, files, bytes, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (export_id, service) DO UPDATE SET received_at = excluded.received_at, files = excluded.files, bytes = excluded.bytes, body = excluded.body')
-        .run(row.id, service, iso(now), body.files.length, bytes, text);
+    // The export may have been built since it was read above: check again under the row's lock as the part is written,
+    // so a receipt is only ever given for a part the archive will hold (maybeBuild takes the same lock to commit).
+    const had = await db.tx(async () => {
+        const cur = await db.prepare('SELECT status FROM account_exports WHERE id = ? FOR UPDATE').get(row.id);
+        if (!cur || cur.status !== 'pending') throw new AccountDataError(409, 'export.closed', 'this export was already built');
+        const was = !!await db.prepare('SELECT 1 FROM account_export_parts WHERE export_id = ? AND service = ?').get(row.id, service);
+        await db.prepare('INSERT INTO account_export_parts (export_id, service, received_at, files, bytes, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (export_id, service) DO UPDATE SET received_at = excluded.received_at, files = excluded.files, bytes = excluded.bytes, body = excluded.body')
+            .run(row.id, service, iso(now), body.files.length, bytes, text);
+        return was;
+    });
     return { id: row.id, service, received_at: iso(now), replaced: had };
 }
 
@@ -351,9 +359,12 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
     const row = await db.prepare('SELECT * FROM account_exports WHERE id = ?').get(exportId);
     if (!row || row.status !== 'pending') return false;
     const expected = JSON.parse(row.expected || '[]');
-    const parts = await db.prepare('SELECT service, received_at, files, bytes, body FROM account_export_parts WHERE export_id = ? ORDER BY service').all(row.id);
+    const partsSql = 'SELECT service, received_at, files, bytes, body, md5(body) AS h FROM account_export_parts WHERE export_id = ? ORDER BY service';
+    const parts = await db.prepare(partsSql).all(row.id);
+    const seen = (list) => JSON.stringify(list.map((p) => [p.service, p.received_at, p.h]));
     const got = new Set(parts.map((p) => p.service));
     if (!force && now < Date.parse(row.deadline) && !expected.every((s) => got.has(s))) return false;
+    let tmp = null;
     try {
         const own = await networkPart(db, row.user_id);
         const sections = [{ service: 'network', status: 'received', files: own.files.length, truncated: own.truncated }];
@@ -368,16 +379,28 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         const buf = zip.build(entries, { date: new Date(now) });
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         const file = path.join(dir, `${row.id}.zip`);
-        fs.writeFileSync(file, buf, { mode: 0o600 });
+        tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+        fs.writeFileSync(tmp, buf, { mode: 0o600 });
         const status = expected.every((s) => got.has(s)) ? 'ready' : 'partial';
         const services = sections.map((s) => (s.status === 'received'
             ? { service: s.service, status: 'received', files: s.files, bytes: s.service === 'network' ? Buffer.byteLength(JSON.stringify(own.files)) : parts.find((p) => p.service === s.service).bytes }
             : { service: s.service, status: 'missing' }));
-        await db.tx(async () => {
+        // Commit only if this build is still the export's: another build (the last part's request, a second part at
+        // the same moment, the sweep) may have finished first, or a part may have arrived while this one ran. Then
+        // this archive is dropped, the other build's file is left alone and nobody is told twice; a newer part is
+        // built by its own request's call (or the next sweep).
+        const won = await db.tx(async () => {
+            const cur = await db.prepare('SELECT status FROM account_exports WHERE id = ? FOR UPDATE').get(row.id);
+            if (!cur || cur.status !== 'pending') return false;
+            if (seen(await db.prepare(partsSql).all(row.id)) !== seen(parts)) return false;
             await db.prepare('UPDATE account_exports SET status = ?, ready_at = ?, expires_at = ?, size_bytes = ?, services = ? WHERE id = ?')
                 .run(status, iso(now), iso(now + EXPORT_KEEP_MS), buf.length, JSON.stringify(services), row.id);
             await db.prepare('UPDATE account_export_parts SET body = NULL WHERE export_id = ?').run(row.id);
+            fs.renameSync(tmp, file);
+            tmp = null;
+            return true;
         });
+        if (!won) return false;
         if (notify) {
             try {
                 notify(row.user_id, { title: 'Your data export is ready', message: status === 'ready' ? 'Download it from your account page within 7 days.' : 'Some services did not answer in time; the archive says which. Download it from your account page within 7 days.' });
@@ -385,9 +408,12 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         }
         return true;
     } catch (e) {
-        await db.prepare("UPDATE account_exports SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 300), row.id);
+        // Only a build still pending fails: a build another call already finished stays as it is.
+        await db.prepare("UPDATE account_exports SET status = 'failed', error = ? WHERE id = ? AND status = 'pending'").run(String(e.message).slice(0, 300), row.id);
         console.error('[AccountData] export build failed:', row.id, e.message);
         return false;
+    } finally {
+        if (tmp) { try { fs.rmSync(tmp, { force: true }); } catch { /* nothing to remove */ } }
     }
 }
 
