@@ -118,7 +118,7 @@ async function loadNotifPrefs() {
                 ${sw('push', 'push', ' col-push')}
                 ${sw('toasts', 'toast', ' col-toast')}
                 ${sw('email', 'email', ' col-email')}
-                <select class="digest pref-row col-digest" data-cat="${cat}" data-was="${digest}" aria-label="${label}: how emails come" onchange="setDigest(this)">${opt('off', 'Each one')}${opt('hourly', 'Hourly')}${opt('daily', 'Daily')}${opt('weekly', 'Weekly')}</select>
+                <label class="digest-cell pref-row col-digest"><span class="digest-word">Emails</span><select class="digest" data-cat="${cat}" data-was="${digest}" aria-label="${label}: how emails come" onchange="setDigest(this)">${opt('off', 'Each one')}${opt('hourly', 'Hourly')}${opt('daily', 'Daily')}${opt('weekly', 'Weekly')}</select></label>
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
