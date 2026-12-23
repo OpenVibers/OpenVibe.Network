@@ -145,9 +145,12 @@ function retryWaitMs(header) {
     return ms > RETRY_WAIT_MAX_MS ? null : ms + spread;
 }
 
-async function apiFetch(path, opts = {}) {
+async function apiFetch(path, options = {}) {
+    // options.token sends the request as that account instead of whichever one is active when it leaves: a save queued
+    // behind another one keeps the account that made the choice, even if another tab switches accounts meanwhile.
+    const { token: boundToken, ...opts } = options;
     const headers = { 'Content-Type':'application/json', ...opts.headers };
-    const authToken = getAuthToken();
+    const authToken = boundToken !== undefined ? boundToken : getAuthToken();
     if (authToken) headers.Authorization = 'Bearer ' + authToken;
     // Never through the HTTP cache: an account answer is private and no-store anyway, and a browser keeps a 301 it
     // once saw for good. openvibe.link sent /api/v1/me/nodes/* to openvibe.network with a 301 until 11-12; a browser

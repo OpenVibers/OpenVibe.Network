@@ -1,7 +1,13 @@
 'use strict';
-// The two AI activity consent switches on /my (public/js/my/tools.js). A quick on then off must end off on the account
-// even when the first save answers last; a switch saves only itself, so one that could not load is never written by
-// the other; and both stay disabled until the account's choices have loaded.
+// The two AI activity consent switches on /my (public/js/my/tools.js), run with the page's own apiFetch and token
+// helpers (public/js/my/core.js) over a mocked fetch that answers per Bearer token, as the server does.
+//   1. A quick on then off ends off on the account even when the first save answers last; a switch saves only
+//      itself; both stay disabled until the account's choices have loaded.
+//   2. A queued choice goes to the account that made it: another tab switching from A to B never opts B in, and a
+//      click after the switch is refused.
+//   3. A read that a save overlapped is discarded, so the box never shows off while the account holds on.
+//   4. A save that fails, with a read-back that fails too, leaves the switch unresolved: "Saved." of the other switch
+//      does not hide it, and only a later read (or a new save of it) settles it.
 //   node test/my-ai-activity-switches.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -10,6 +16,7 @@ const vm = require('vm');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'my.html'), 'utf8');
 const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'tools.js'), 'utf8');
+const core = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'my', 'core.js'), 'utf8');
 const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'my.css'), 'utf8');
 
 for (const id of ['pref-show-ai-activity', 'pref-show-me-as-lender']) {
@@ -17,80 +24,235 @@ for (const id of ['pref-show-ai-activity', 'pref-show-me-as-lender']) {
 }
 assert.ok(/@media \(pointer:coarse\)\{#ai-activity-card \.data-check\{min-height:44px/.test(css), '44 px rows on touch');
 
+function fnSource(name) {
+    const start = core.search(new RegExp(`^(async )?function ${name}\\(`, 'm'));
+    assert.ok(start >= 0, `${name} exists`);
+    return core.slice(start, core.indexOf('\n}\n', start) + 3);
+}
+const tick = () => new Promise((r) => setImmediate(r));
+async function settle() { for (let i = 0; i < 60; i++) await tick(); }
+
 function page() {
     const els = {};
-    for (const id of ['pref-show-ai-activity', 'pref-show-me-as-lender']) els[id] = { id, checked: false, disabled: true };
+    for (const id of ['pref-show-ai-activity', 'pref-show-me-as-lender']) els[id] = { id, checked: false, disabled: true, indeterminate: false };
     els['ai-activity-prefs-status'] = { textContent: '' };
-    const sent = [], stored = { show_ai_activity: false, show_me_as_lender: false };
+    const storage = new Map(Object.entries({
+        ov_token: 'tok-a', openvibe_active_account: '1',
+        openvibe_accounts: JSON.stringify([{ id: '1', token: 'tok-a' }, { id: '2', token: 'tok-b' }]),
+    }));
+    // The server: each token is one account with its own stored choices. A read answers what was stored when it
+    // arrived; a write is stored when it is answered.
+    const accounts = {
+        'tok-a': { id: '1', prefs: { show_ai_activity: false, show_me_as_lender: false } },
+        'tok-b': { id: '2', prefs: { show_ai_activity: false, show_me_as_lender: false } },
+    };
+    const requests = [];
+    const response = (status, body) => ({ ok: status >= 200 && status < 300, status, statusText: '', headers: { get: () => null }, json: async () => body });
     const ctx = {
-        document: { getElementById: (id) => els[id] || null },
-        setTimeout: () => 0, console,
-        meAnswer: null, putDelay: [], putFail: [],
-        apiFetch: async (p, opts) => {
-            if (p === '/api/auth/me') { if (ctx.meAnswer instanceof Error) throw ctx.meAnswer; return { preferences: { ai_activity: { ...stored } } }; }
-            if (p === '/api/auth/me/preferences') {
-                const body = JSON.parse(opts.body);
-                sent.push(body.ai_activity);
-                const wait = ctx.putDelay.shift() || 0;   // a slow first answer
-                await new Promise((r) => setImmediate(r));
-                for (let i = 0; i < wait; i++) await new Promise((r) => setImmediate(r));
-                if (ctx.putFail.shift()) throw new Error('Server error');   // a 5xx: nothing stored
-                Object.assign(stored, body.ai_activity);   // the server applies it when it arrives
-                return { ok: true, ai_activity: { ...stored } };
-            }
-            return {};
+        API: 'https://openvibe.network', API_CREDENTIALS: 'omit',
+        document: { getElementById: (id) => els[id] || null, cookie: '' },
+        location: { protocol: 'https:' },
+        localStorage: { getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) },
+        AbortController, console,
+        setTimeout: (fn, ms) => { if (ms !== 15000 && ms !== 2000) setImmediate(fn); return 0; },   // the read retry runs, the rest waits forever
+        clearTimeout: () => {},
+        rule: () => 'ok',   // per request: 'ok' | 'fail' (a 500) | 'drop' (no connection) | 'hold' (answered by the test)
+        fetch: (url, init) => {
+            assert.ok(!('token' in init), 'the bound token is not passed on to fetch');
+            const token = String((init.headers && init.headers.Authorization) || '').replace(/^Bearer /, '');
+            const account = accounts[token];
+            const req = { method: init.method || 'GET', path: url.slice(ctx.API.length), token, body: init.body ? JSON.parse(init.body) : null };
+            const snapshot = account ? { ...account.prefs } : null;
+            requests.push(req);
+            return new Promise((resolve, reject) => {
+                req.answer = (how) => {
+                    if (how === 'drop') return reject(new TypeError('Failed to fetch'));
+                    if (!account) return resolve(response(401, { error: 'Unauthorized' }));
+                    if (how === 'fail') return resolve(response(500, { error: 'Server error' }));
+                    if (req.method === 'PUT') { Object.assign(account.prefs, req.body.ai_activity); return resolve(response(200, { ok: true, ai_activity: { ...account.prefs } })); }
+                    return resolve(response(200, { user: { id: account.id }, preferences: { ai_activity: snapshot } }));
+                };
+                const how = ctx.rule(req);
+                if (how !== 'hold') setImmediate(() => req.answer(how));
+            });
         },
     };
     vm.createContext(ctx);
+    const consts = core.match(/^const RETRY_WAIT_MAX_MS = .*$/m);
+    vm.runInContext([consts[0], ...['getStoredAccounts', 'getActiveAccount', 'isAnonSession', '_getCookieToken', 'getAuthToken',
+        'fetchWithTimeout', 'retryWaitMs', 'apiFetch'].map(fnSource)].join('\n'), ctx);
     vm.runInContext(js, ctx);
-    return { ctx, els, sent, stored };
+    const puts = () => requests.filter((r) => r.method === 'PUT');
+    const switchTo = (token, id) => { storage.set('ov_token', token); storage.set('openvibe_active_account', id); };
+    const status = () => els['ai-activity-prefs-status'].textContent;
+    return { ctx, els, accounts, requests, puts, switchTo, status, a: els['pref-show-ai-activity'], l: els['pref-show-me-as-lender'] };
 }
 
-(async () => {
+const cases = [];
+cases.push(['load enables both switches', async () => {
     // Load: both switches start disabled and are enabled with the account's values.
     {
-        const { ctx, els, stored } = page();
-        stored.show_me_as_lender = true;
+        const { ctx, a, l, accounts } = page();
+        accounts['tok-a'].prefs.show_me_as_lender = true;
         await ctx.loadAiActivityPrefs();
-        assert.deepStrictEqual([els['pref-show-ai-activity'].checked, els['pref-show-me-as-lender'].checked], [false, true]);
-        assert.deepStrictEqual([els['pref-show-ai-activity'].disabled, els['pref-show-me-as-lender'].disabled], [false, false], 'enabled once loaded');
+        assert.deepStrictEqual([a.checked, l.checked], [false, true]);
+        assert.deepStrictEqual([a.disabled, l.disabled], [false, false], 'enabled once loaded');
     }
+}]);
+cases.push(['a failed load keeps both disabled', async () => {
     // A load that fails keeps them disabled, so nothing is written over choices the page never saw.
     {
-        const { ctx, els } = page();
-        ctx.meAnswer = new Error('down');
+        const { ctx, l, puts, status } = page();
+        ctx.rule = () => 'fail';
         await ctx.loadAiActivityPrefs();
-        assert.strictEqual(els['pref-show-me-as-lender'].disabled, true, 'not usable after a failed load');
-        assert.strictEqual(els['ai-activity-prefs-status'].textContent, 'Could not load your AI activity choices.');
+        assert.strictEqual(l.disabled, true, 'not usable after a failed load');
+        assert.strictEqual(status(), 'Could not load your AI activity choices.');
+        ctx.saveAiActivityPrefs(l);
+        await settle();
+        assert.strictEqual(puts().length, 0, 'nothing is saved before the choices load');
     }
-    // On then off, the first save answering slowly: the account ends off, and each save named only its own switch.
+}]);
+cases.push(['on then off ends off, one switch per save', async () => {
+    // On then off, the first save answering slowly: the second leaves only after the first answered, the account ends
+    // off, and each save named only its own switch.
     {
-        const { ctx, els, sent, stored } = page();
-        stored.show_me_as_lender = true;
+        const { ctx, a, accounts, puts, status } = page();
+        accounts['tok-a'].prefs.show_me_as_lender = true;
         await ctx.loadAiActivityPrefs();
-        const a = els['pref-show-ai-activity'];
-        ctx.putDelay = [20, 0];
-        a.checked = true; const first = ctx.saveAiActivityPrefs(a);
-        a.checked = false; const second = ctx.saveAiActivityPrefs(a);
-        await Promise.all([first, second]);
-        assert.deepStrictEqual(sent, [{ show_ai_activity: true }, { show_ai_activity: false }], 'one switch per save, in order');
-        assert.deepStrictEqual({ ...stored }, { show_ai_activity: false, show_me_as_lender: true }, 'the last choice wins and the lender choice is untouched');
-        assert.strictEqual(els['ai-activity-prefs-status'].textContent, 'Saved.');
+        ctx.rule = (r) => (r.method === 'PUT' && puts().length === 1 ? 'hold' : 'ok');
+        a.checked = true; ctx.saveAiActivityPrefs(a);
+        a.checked = false; const done = ctx.saveAiActivityPrefs(a);
+        await settle();
+        assert.strictEqual(puts().length, 1, 'the second save waits for the first');
+        puts()[0].answer('ok');
+        await done;
+        assert.deepStrictEqual(puts().map((r) => r.body.ai_activity), [{ show_ai_activity: true }, { show_ai_activity: false }], 'one switch per save, in order');
+        assert.deepStrictEqual(accounts['tok-a'].prefs, { show_ai_activity: false, show_me_as_lender: true }, 'the last choice wins and the lender choice is untouched');
+        assert.strictEqual(status(), 'Saved.');
     }
+}]);
+cases.push(['a failed save reloads; the waiting switch keeps its choice', async () => {
     // A save that fails reloads the account's choices while the other switch's save still waits: that box keeps the
-    // choice being saved, so it never shows off while its save turns it on (and "Saved." is true of every box).
+    // choice being saved, and the failed one shows what the account has.
     {
-        const { ctx, els, sent, stored } = page();
+        const { ctx, a, l, accounts, puts, status } = page();
         await ctx.loadAiActivityPrefs();
-        const a = els['pref-show-ai-activity'], l = els['pref-show-me-as-lender'];
-        ctx.putFail = [true, false];
-        a.checked = true; const first = ctx.saveAiActivityPrefs(a);
-        l.checked = true; const second = ctx.saveAiActivityPrefs(l);
-        await Promise.all([first, second]);
-        assert.deepStrictEqual(sent, [{ show_ai_activity: true }, { show_me_as_lender: true }]);
-        assert.deepStrictEqual({ ...stored }, { show_ai_activity: false, show_me_as_lender: true });
-        assert.deepStrictEqual([a.checked, l.checked], [stored.show_ai_activity, stored.show_me_as_lender], 'each box shows what the account has');
-        assert.strictEqual(els['ai-activity-prefs-status'].textContent, 'Saved.');
+        ctx.rule = (r) => (r.method === 'PUT' && puts().length === 1 ? 'fail' : 'ok');
+        a.checked = true; ctx.saveAiActivityPrefs(a);
+        l.checked = true; await ctx.saveAiActivityPrefs(l);
+        assert.deepStrictEqual(puts().map((r) => r.body.ai_activity), [{ show_ai_activity: true }, { show_me_as_lender: true }]);
+        assert.deepStrictEqual(accounts['tok-a'].prefs, { show_ai_activity: false, show_me_as_lender: true });
+        assert.deepStrictEqual([a.checked, l.checked, a.indeterminate], [false, true, false], 'each box shows what the account has');
+        assert.strictEqual(status(), 'Saved.');
     }
+}]);
+cases.push(['point 1: a queued choice stays with the account that made it', async () => {
+    // Another tab switches from A to B while A's opt-in waits behind A's first save: it is still A's, and B is
+    // never opted in. A click after the switch is refused and both switches are locked until a reload.
+    {
+        const { ctx, a, l, accounts, puts, switchTo, status } = page();
+        await ctx.loadAiActivityPrefs();
+        ctx.rule = (r) => (r.method === 'PUT' && puts().length === 1 ? 'hold' : 'ok');
+        l.checked = true; ctx.saveAiActivityPrefs(l);
+        a.checked = true; const done = ctx.saveAiActivityPrefs(a);
+        await settle();
+        switchTo('tok-b', '2');   // login.js selectAccount in another tab
+        puts()[0].answer('ok');
+        await done;
+        assert.deepStrictEqual(puts().map((r) => r.token), ['tok-a', 'tok-a'], 'both saves carry the token of the account that made them');
+        assert.deepStrictEqual(accounts['tok-b'].prefs, { show_ai_activity: false, show_me_as_lender: false }, 'B is not opted in');
+        assert.deepStrictEqual(accounts['tok-a'].prefs, { show_ai_activity: true, show_me_as_lender: true }, 'A got its own choices');
+        l.checked = false; await ctx.saveAiActivityPrefs(l);
+        assert.strictEqual(puts().length, 2, 'a click after the switch is not sent');
+        assert.strictEqual(l.checked, true, 'the refused box goes back');
+        assert.deepStrictEqual([a.disabled, l.disabled], [true, true], 'locked until a reload');
+        assert.ok(/switched accounts/.test(status()), status());
+        await ctx.loadAiActivityPrefs();
+        assert.deepStrictEqual([a.checked, l.checked], [true, true], 'B\'s choices are never painted on A\'s page');
+    }
+}]);
+cases.push(['point 1: a renewed token of the same account is not a switch', async () => {
+    // A sliding renewal of the same account's token is not a switch.
+    {
+        const { ctx, a, puts, switchTo, status } = page();
+        await ctx.loadAiActivityPrefs();
+        switchTo('tok-a2', '1');
+        a.checked = true; await ctx.saveAiActivityPrefs(a);
+        assert.deepStrictEqual(puts().map((r) => r.token), ['tok-a2']);
+        assert.ok(!/switched/.test(status()));
+    }
+}]);
+cases.push(['point 2: a read a save overlapped is discarded', async () => {
+    // A section reload that a save overlapped answers the old off after the opt-in was stored: it is discarded.
+    for (const order of ['read first', 'save first']) {
+        const { ctx, a, accounts, requests, puts, status } = page();
+        await ctx.loadAiActivityPrefs();
+        ctx.rule = () => 'hold';
+        let reload, save;
+        a.checked = true;
+        if (order === 'read first') { reload = ctx.loadAiActivityPrefs(); save = ctx.saveAiActivityPrefs(a); }
+        else { save = ctx.saveAiActivityPrefs(a); await settle(); reload = ctx.loadAiActivityPrefs(); }
+        await settle();
+        const read = requests.find((r, i) => i > 0 && r.method === 'GET');
+        puts()[0].answer('ok');
+        await save;
+        assert.strictEqual(accounts['tok-a'].prefs.show_ai_activity, true);
+        read.answer('ok');   // answers the account as it was before the opt-in
+        await reload;
+        assert.strictEqual(a.checked, true, `${order}: the stale off is discarded`);
+        assert.strictEqual(status(), 'Saved.');
+        // A read that no save overlapped is taken as it is.
+        accounts['tok-a'].prefs.show_ai_activity = false;   // another device turned it off
+        ctx.rule = () => 'ok';
+        await ctx.loadAiActivityPrefs();
+        assert.strictEqual(a.checked, false, `${order}: a clean read is shown`);
+    }
+}]);
+cases.push(['point 2: a failed save with a failed read-back stays unresolved', async () => {
+    // An opt-out fails and so does its read-back; then the lender opt-in saves. The failed switch stays unresolved
+    // and the status says so, instead of "Saved." over a box showing off while the account holds on.
+    {
+        const { ctx, a, l, accounts, puts, requests, status } = page();
+        accounts['tok-a'].prefs.show_ai_activity = true;
+        await ctx.loadAiActivityPrefs();
+        assert.strictEqual(a.checked, true);
+        ctx.rule = (r) => (r.method === 'PUT' ? (puts().length === 1 ? 'fail' : 'ok') : 'drop');
+        a.checked = false; ctx.saveAiActivityPrefs(a);
+        l.checked = true; await ctx.saveAiActivityPrefs(l);
+        assert.ok(requests.filter((r) => r.method === 'GET').length >= 2, 'the read-back was tried');
+        assert.deepStrictEqual(accounts['tok-a'].prefs, { show_ai_activity: true, show_me_as_lender: true });
+        assert.notStrictEqual(status(), 'Saved.');
+        assert.ok(status().includes('Could not confirm “Show my AI activity”'), status());
+        assert.strictEqual(a.indeterminate, true, 'the failed switch shows neither on nor off');
+        assert.strictEqual(l.indeterminate, false);
+        // A later read that no save overlapped settles it.
+        ctx.rule = () => 'ok';
+        await ctx.loadAiActivityPrefs();
+        assert.deepStrictEqual([a.checked, a.indeterminate], [true, false], 'the account\'s on is shown');
+        assert.strictEqual(status(), '');
+    }
+}]);
+cases.push(['point 2: a new save of an unresolved switch settles it', async () => {
+    // An unresolved switch saved again successfully is settled by that save.
+    {
+        const { ctx, a, accounts, puts, status } = page();
+        accounts['tok-a'].prefs.show_ai_activity = true;
+        await ctx.loadAiActivityPrefs();
+        ctx.rule = (r) => (r.method === 'PUT' ? (puts().length === 1 ? 'fail' : 'ok') : 'drop');
+        a.checked = false; await ctx.saveAiActivityPrefs(a);
+        assert.strictEqual(a.indeterminate, true);
+        a.checked = false; await ctx.saveAiActivityPrefs(a);
+        assert.deepStrictEqual([accounts['tok-a'].prefs.show_ai_activity, a.checked, a.indeterminate], [false, false, false]);
+        assert.strictEqual(status(), 'Saved.');
+    }
+}]);
+
+(async () => {
+    let failed = 0;
+    for (const [name, run] of cases) {
+        try { await run(); console.log('ok   ' + name); }
+        catch (error) { failed++; console.error('FAIL ' + name + '\n' + (error && error.stack || error)); }
+    }
+    if (failed) { console.error(failed + ' of ' + cases.length + ' failed'); process.exit(1); }
     console.log('my-ai-activity-switches: all passed');
 })().catch((error) => { console.error(error); process.exit(1); });
