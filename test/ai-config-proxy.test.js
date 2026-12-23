@@ -118,12 +118,12 @@ function summary(service, namespace, extra = {}) {
 
         // What is left on the AI provider accounts (plan §AB.21): AI's live read, owner only, numbers and words, never a key.
         ai.routes['GET /api/v1/admin/console/provider-balances'] = { providers: [
-            { provider: 'deepseek', name: 'DeepSeek', currency: 'USD', balance: 12.5, gift: 10, paid: 2.5, state: 'read', note: null, checked_at: '2026-11-14T15:00:00Z', key: 'sk-should-never-pass' },
-            { provider: 'kimi', name: 'Moonshot (Kimi)', currency: 'USD', balance: null, gift: null, paid: null, state: 'no_key', note: 'No key yet: add it in Setup' }] };
+            { provider: 'deepseek', name: 'DeepSeek', currency: 'USD', balance: 12.5, gift: 10, paid: 2.5, state: 'read', basis: 'verified', note: null, checked_at: '2026-11-14T15:00:00Z', key: 'sk-should-never-pass' },
+            { provider: 'kimi', name: 'Moonshot (Kimi)', currency: 'USD', balance: null, gift: null, paid: null, state: 'no_key', basis: 'unread', note: 'No key yet: add it in Setup' }, { provider: 'openrouter', name: 'OpenRouter', currency: 'USD', balance: 3.5, gift: null, paid: 20, state: 'read', basis: 'estimated', note: null, checked_at: '2026-11-14T15:00:00Z' }] };
         assert.strictEqual((await call('staff', 'GET', '/api/admin/ai/config/balances')).status, 403, 'a plain admin never reads the balances');
         const bal = await ownerCall('GET', '/api/admin/ai/config/balances');
         assert.strictEqual(bal.status, 200, bal.text);
-        assert.deepStrictEqual(bal.body.providers.map((p) => [p.provider, p.balance, p.gift, p.state]), [['deepseek', 12.5, 10, 'read'], ['kimi', null, null, 'no_key']]);
+        assert.deepStrictEqual(bal.body.providers.map((p) => [p.provider, p.balance, p.gift, p.state, p.basis]), [['deepseek', 12.5, 10, 'read', 'verified'], ['kimi', null, null, 'no_key', 'unread'], ['openrouter', 3.5, null, 'read', 'estimated']]);
         assert.ok(!JSON.stringify(bal.body).includes('sk-should-never-pass'), 'only the fields it names pass');
 
         // ── Only the owner: a user and a plain admin are refused, and nothing reaches a service ──
