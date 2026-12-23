@@ -189,6 +189,20 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     // No pin: no card, no read.
     assert.strictEqual((await profiles.pageOf({ ...ana, public_page_featured: null })).places.featured, undefined);
     assert.strictEqual(reads.length, hiddenReads);
+    // MediaHub (or something in front of it) answers 200 with something that is not a watchable item: no card. Only a
+    // watchable item says anyone may watch the pin; anything else is read as its 404, never as "watchable".
+    for (const odd of [{}, [], 'ok', 0, { code: 'video.not_watchable', title: 'Not watchable', status: 404 }, { kind: 'picture', title: 'X', page_url: VIDEO }]) {
+        const oddProfiles = createPublicProfiles({ db, fetchImpl: async (url) => String(url).startsWith('http://video.test') ? { ok: true, status: 200, json: async () => odd } : fetchImpl(url),
+            now: () => clock, videoUrl: 'http://video.test', liveUrl: 'http://live.test', communityUrl: 'http://x.test', spaceUrl: 'http://x.test', log: { warn() {} } });
+        page = await oddProfiles.pageOf(ana);
+        assert.strictEqual(page.places.featured, undefined, `a 200 of ${JSON.stringify(odd)} draws no featured card`);
+        assert.ok(!publicPlacesHtml(page.places).includes('pf-featured'), JSON.stringify(odd));
+    }
+    for (const kind of ['upload', 'vod', 'clip']) {
+        const okProfiles = createPublicProfiles({ db, fetchImpl: async (url) => String(url).startsWith('http://video.test') ? { ok: true, status: 200, json: async () => ({ kind, title: 'Real', page_url: VIDEO, thumbnail_url: PIC, duration_s: 9 }) } : fetchImpl(url),
+            now: () => clock, videoUrl: 'http://video.test', liveUrl: 'http://live.test', communityUrl: 'http://x.test', spaceUrl: 'http://x.test', log: { warn() {} } });
+        assert.strictEqual((await okProfiles.pageOf(ana)).places.featured.title, 'Real', `a watchable ${kind} still shows`);
+    }
     // MediaHub down: the rest of the page still answers.
     const down = createPublicProfiles({ db, fetchImpl: async (url) => { if (String(url).startsWith('http://video.test')) throw new Error('down'); return fetchImpl(url); },
         now: () => clock, videoUrl: 'http://video.test', liveUrl: 'http://live.test', communityUrl: 'http://x.test', spaceUrl: 'http://x.test', log: { warn() {} } });

@@ -41,6 +41,7 @@ const PUBLIC_PLACE_TIMEOUT_MS = 2000;
 const PUBLIC_PLACE_TTL_MS = 5 * 60_000;
 const FEATURED_TTL_MS = 60_000;   // the featured video's picture and title: as fresh as MediaHub's own minute
 const MEDIA_PIC_RE = /^https:\/\/openvibe\.media\/[^\s"'<>?#]+$/;
+const WATCHABLE_KINDS = ['upload', 'vod', 'clip'];   // what MediaHub's GET /api/v1/video/watchable answers as `kind`
 const MAX_ITEMS = 400;   // two pages of Inventory's 200; the rest is one link away on OpenVibe.Inventory
 const COLLECTION_MAX = 24;   // owned items a profile lends other sites for their inventory grids (12-20)
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -325,6 +326,9 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         try {
             if (await featuredItems.owns(db, user.subject_id, url)) {
                 const v = await publicJson(`${videoBase}/api/v1/video/watchable?url=${encodeURIComponent(url)}`);
+                // Only a watchable item says "anyone may watch it": an object of one of the read's own kinds. A 200 with
+                // anything else (a problem body, {}, a list, a string) is no answer, the same as its 404.
+                if (!v || typeof v !== 'object' || Array.isArray(v) || !WATCHABLE_KINDS.includes(v.kind)) throw new Error('not a watchable item');
                 const seconds = Number(v.duration_s);
                 value = {
                     kind: v.kind === 'clip' ? 'clip' : 'video', title: String(v.title || '').slice(0, 100) || (v.kind === 'clip' ? 'Clip' : 'Video'),
