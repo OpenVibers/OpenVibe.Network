@@ -330,5 +330,47 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
             assert.deepEqual(written[3].payload.roles, []);
         } finally { server3.close(); }
     }
+
+    // (review of #1609 on 232c6383) The server stops while the database is still away: what it owes is on disk, and the next
+    // process writes it first, in order and with the event ids it was made with; then nothing is left behind.
+    {
+        const fs = require('fs'), path = require('path');
+        const file = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-owed-')), 'data', 'owed.json');
+        const written = [], errors = [];
+        let away = true;
+        const teller = () => createTeller({ file, after: () => {}, log: { error: (m) => errors.push(m) }, write: async (_db, env) => {
+            if (away) throw new Error('database is away');
+            if (written.some((x) => x.event_id === env.event_id)) throw Object.assign(new Error('duplicate key'), { code: '23505' });
+            written.push(env);
+        } });
+        const event = (roles) => ['network.machine.roles_changed', { at: new Date().toISOString(), subject: { type: 'machine', id }, actor: { type: 'user', id: owner }, payload: { machine_id: id, owner_subject: owner, roles } }];
+        const first = teller();
+        await first(db, ...event(['a']));
+        await first(db, ...event(['b']));
+        await first.flush();   // the stop: still away
+        assert.deepEqual([written.length, JSON.parse(fs.readFileSync(file, 'utf8')).length, fs.statSync(file).mode & 0o777], [0, 2, 0o600]);
+        const ids = JSON.parse(fs.readFileSync(file, 'utf8')).map((e) => e.event_id);
+        const second = teller();
+        second.resume(db);
+        await second(db, ...event(['c']));   // a change before the database is back waits behind the older ones
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).length, 3);
+        away = false;
+        await second.flush();
+        assert.deepEqual(written.map((e) => e.payload.roles), [['a'], ['b'], ['c']]);
+        assert.deepEqual(written.slice(0, 2).map((e) => e.event_id), ids, 'the same events, not new ones');
+        assert.equal(fs.existsSync(file), false, 'nothing owed, nothing on disk');
+        const third = teller();
+        await third.resume(db);
+        assert.equal(written.length, 3, 'and nothing is told twice');
+        // It stopped between writing an event and saying so: the event is there already, and what comes after it still goes out.
+        fs.writeFileSync(file, JSON.stringify([written[2]]));
+        const fourth = teller();
+        fourth.resume(db);
+        await fourth(db, ...event(['d']));
+        assert.deepEqual([written.length, written[3].payload.roles, fs.existsSync(file)], [4, ['d'], false]);
+        fs.writeFileSync(file, '{ not json');
+        await teller().resume(db);
+        assert.match(errors.at(-1), /could not be read/, 'a broken file is said, never fatal');
+    }
     console.log('machine switch fence: roles one at a time, the newest tap wins in any order, access switches too');
 })().catch((e) => { console.error(e); process.exit(1); });

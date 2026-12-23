@@ -42,6 +42,9 @@
 const express = require('express');
 const QRCode = require('qrcode');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const config = require('../config');
 const { capabilities, http, ids, serviceAuth, validate } = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
 const switchIntents = require('./switch-intents');
@@ -303,21 +306,40 @@ function checked(type, event) {
  * The event of a change Bot has already made (12-23, review of #1609: the outbox write failed after Bot had saved a role, the
  * page's retry found the role set and said "Saved", and nobody was ever told of the change). The change stands, so the person
  * is answered as saved and the event is owed: it is written again until the outbox takes it, in the order the changes were
- * made and with the event_id it was made with. Kept in this process, like the queue the changes themselves go through: a
- * stop (deploy, restart) writes what is owed first (flushOwed, server/index.js); only a crash while the database is away
- * loses the event, never the change, which is Bot's and is read from Bot.
+ * made and with the event_id it was made with. What is owed is also written to a file beside the server's other data, so a
+ * stop, a deploy or a crash while the database is away does not lose it: the next start takes it up again (resumeOwed,
+ * server/index.js). An event written twice that way is one event: the outbox keeps one row for each event_id.
  *
  *   tell(db, type, event) → once the event is written, or owed and logged; it throws only for a malformed event
  *   tell.flush()          → once everything owed was tried again
+ *   tell.resume(db)       → the same for what an earlier process still owed
  */
-function createTeller({ write = (db, env) => eventRelay.writerFor(db).enqueue(db, env), after = (ms, fn) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); }, log = console } = {}) {
+function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(db).enqueue(db, env), after = (ms, fn) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); }, log = console } = {}) {
     const owed = [];
-    let last = Promise.resolve(), wait = 1000, planned = false;
+    let last = Promise.resolve(), wait = 1000, planned = false, onDisk = false;
+    /** What is owed, on disk: whole or not at all (a new file moved over the old one), and gone once nothing is owed. */
+    async function keep() {
+        if (!file || (!owed.length && !onDisk)) return;
+        try {
+            if (owed.length) {
+                await fs.promises.mkdir(path.dirname(file), { recursive: true });
+                await fs.promises.writeFile(`${file}.new`, JSON.stringify(owed.map(([, env]) => env)), { mode: 0o600 });
+                await fs.promises.rename(`${file}.new`, file);
+            } else await fs.promises.rm(file, { force: true });
+            onDisk = owed.length > 0;
+        } catch (e) { log.error(`[machines] what is owed could not be kept on disk: ${e.message}`); }
+    }
     async function drain() {
         try {
-            while (owed.length) { await write(...owed[0]); owed.shift(); }
+            while (owed.length) {
+                // The outbox keeps one row for each event_id: one an earlier process wrote just before it stopped is written.
+                try { await write(...owed[0]); } catch (e) { if (e.code !== '23505') throw e; }
+                owed.shift();
+            }
             wait = 1000;
+            await keep();
         } catch (e) {
+            await keep();
             log.error(`[machines] ${owed.length} event(s) not written yet (${owed[0][1].event_type}): ${e.message}`);
             if (!planned) { planned = true; after(wait, () => { planned = false; return tell.flush(); }); wait = Math.min(wait * 2, 60_000); }
         }
@@ -327,10 +349,20 @@ function createTeller({ write = (db, env) => eventRelay.writerFor(db).enqueue(db
         await tell.flush();
     }
     tell.flush = () => (last = last.then(drain));   // one at a time, each after what was asked before it
+    tell.resume = (db) => (last = last.then(async () => {
+        let left = [];
+        try { left = JSON.parse(await fs.promises.readFile(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') log.error(`[machines] what an earlier process owed could not be read: ${e.message}`); }
+        left = (Array.isArray(left) ? left : []).filter((env) => validate('events.event-envelope@1', env).valid && !owed.some(([, x]) => x.event_id === env.event_id));
+        if (!left.length) return;
+        owed.unshift(...left.map((env) => [db, env]));   // older than anything this process made
+        onDisk = true;
+        await drain();
+    }));
     return tell;
 }
-const sharedTell = createTeller();
+const sharedTell = createTeller({ file: path.join(path.resolve(config.dataDir), 'machine-events-owed.json') });
 const flushOwed = () => sharedTell.flush();
+const resumeOwed = (db) => sharedTell.resume(db);
 
 /**
  * The guard for a hub route: the person's own session, or a token that names a person and holds the capability.
@@ -823,4 +855,4 @@ function internalRouters({ guard, now = () => Date.now() }) {
     return { internal };
 }
 
-module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, flushOwed, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
+module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, flushOwed, resumeOwed, READ, MANAGE, BOT_CAP, LOCAL_ROLES };

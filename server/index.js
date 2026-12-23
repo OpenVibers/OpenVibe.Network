@@ -1033,6 +1033,7 @@ app.use('/api/v1/confirmations', rateLimit({ windowMs: 60_000, max: 60 }), requi
 // Their network.app.* / credential / grant events go to OpenVibe.Events through an outbox when
 // OV_EVENTS_INTERNAL_URL is set (server/developer/event-relay.js); off otherwise.
 await require('./developer/event-relay').startRelay(db, { eventsUrl: config.eventsInternalUrl, privateKey, issuer: config.jwt.issuer });
+require('./registry/machines').resumeOwed(db);   // machine events an earlier process could not write before it stopped
 // network.user.updated (WS-B task 2): profile, role and ban changes, recorded by triggers on users and relayed
 // through the same outbox (server/identity/profile-events.js).
 await require('./identity/profile-events').start(db);
