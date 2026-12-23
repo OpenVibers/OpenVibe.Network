@@ -34,9 +34,10 @@
  *                 its oldest listed row can leave; rows at that time may sit past a cut and stay. The first miss is a
  *                 receipt in feed_item_misses (store.confirmMissing), written in the read's transaction; while one
  *                 waits, the ETag is not kept, so the second read is a whole new answer, never a 304 of the first. A
- *                 row named in `items` or `restored` loses its receipt. A listed item keeps the row it is stored as
- *                 (a post whose address is already a row updates that row, store.upsertItem), and so does a `restored`
- *                 item. A read with `withdrawn`, or one that is not clean, removes nothing by silence and clears every
+ *                 row named in `items` or `restored` on a clean read loses its receipt, and so does the row such an item
+ *                 is stored as (a URL twin), whatever the read proves for its type. A listed item keeps the row it is
+ *                 stored as (a post whose address is already a row updates that row, store.upsertItem), and so does a
+ *                 `restored` item. A read with `withdrawn`, or one that is not clean, removes nothing by silence and clears every
  *                 receipt. Anything less keeps every row.
  */
 const store = require('./store');
@@ -249,7 +250,12 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             } else {
                 const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
                 const sighted = [...d.items, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
-                await store.clearMisses(db, site.id, sighted.map((it) => `${String(it.type)}:${String(it.id)}`));
+                // A sighting clears the receipt of the row the item is stored as, too: a post listed under a new id
+                // updates its URL twin (store.upsertItem), and that row was just seen, whether or not this read can
+                // prove anything for its type (an ineligible read runs no confirmMissing to clear it).
+                const seen = new Set(sighted.map((it) => `${String(it.type)}:${String(it.id)}`));
+                for (const [type, stored] of kept) for (const id of stored) seen.add(`${type}:${id}`);
+                await store.clearMisses(db, site.id, [...seen]);
                 for (const it of d.items) {
                     const e = byType.get(it.type) || { keys: new Set(), oldest: Infinity };
                     e.keys.add(String(it.id));

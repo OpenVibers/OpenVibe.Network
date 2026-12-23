@@ -12,6 +12,8 @@
 //     nothing, however often it reads the short one.
 //   - a post listed under a new id whose address is already a row updates that row (store.upsertItem); that stored
 //     row is what the item is, so it stays. A `restored` row stays the same way.
+//   - that sighting also clears the stored row's receipt, on a read that proves nothing for its type: miss, then the
+//     row seen again under a new id, then a miss is never two misses in a row (review of #1593).
 // Synthetic rows only.
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
@@ -101,6 +103,31 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     body.total = { items: two('total'), total: 2 };
     await twoReads(feeds, feeds);
     for (const s of BAD) assert.deepStrictEqual(await ids(s), ['n10', 'n19'], `${s}: a clean shrunken list, read twice, removes the 16th`);
+
+    // Miss, sighting under a new id, miss. `relist` lists three posts; a clean read naming two leaves the 16th one
+    // receipt; the next names /p/16 again under a new id (three posts, as many as before, so it proves nothing for the
+    // type and runs no confirmMissing), which updates the stored n16; a third read misses it once more. That is one
+    // miss after a sighting, not a second miss in a row: the stored row's receipt was cleared, and it stays.
+    const rpost = (id, d) => ({ ...item('relist', id, d), type: 'post', url: `https://relist.openvibe.test/p/${d}` });
+    const relistFeeds = createSiteFeeds({ db, fetchImpl, now: () => Date.parse('2026-12-21T12:00:00Z'), log: null, sites: [site('relist')] });
+    const receipt = async (id) => {
+        const r = await db.prepare(`SELECT m.misses FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id
+            WHERE i.source_service = 'relist' AND i.source_id = ?`).get(id);
+        return r ? Number(r.misses) : 0;
+    };
+    body.relist = { items: [rpost('n19', 19), rpost('n16', 16), rpost('n10', 10)] };
+    await relistFeeds.run();
+    body.relist = { items: [rpost('n19', 19), rpost('n10', 10)] };
+    await relistFeeds.run();
+    assert.strictEqual(await receipt('n16'), 1, 'relist: the first miss of the 16th is a receipt');
+    body.relist = { items: [rpost('n19', 19), rpost('n16b', 16), rpost('n10', 10)] };
+    await relistFeeds.run();
+    assert.deepStrictEqual(await ids('relist'), ['n10', 'n16', 'n19'], 'relist: the post under a new id updates its stored row');
+    assert.strictEqual(await receipt('n16'), 0, 'relist: seeing the post under a new id clears the stored row\'s receipt');
+    body.relist = { items: [rpost('n19', 19), rpost('n10', 10)] };
+    await relistFeeds.run();
+    assert.ok((await ids('relist')).includes('n16'), 'relist: miss, sighting under a new id, miss is not two misses in a row; the card stays');
+    assert.strictEqual(await receipt('n16'), 1, 'relist: the miss after the sighting is a first receipt again');
 
     console.log('feed-site-feeds-proof: cut or malformed lists keep rows; stored identities stay; clean shrunken lists remove');
     process.exit(0);
