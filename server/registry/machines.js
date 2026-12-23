@@ -304,19 +304,36 @@ function checked(type, event) {
 
 /**
  * The event of a change Bot has already made (12-23, review of #1609: the outbox write failed after Bot had saved a role, the
- * page's retry found the role set and said "Saved", and nobody was ever told of the change). The change stands, so the person
- * is answered as saved and the event is owed: it is written again until the outbox takes it, in the order the changes were
- * made and with the event_id it was made with. What is owed is also written to a file beside the server's other data, so a
- * stop, a deploy or a crash while the database is away does not lose it: the next start takes it up again (resumeOwed,
- * server/index.js). An event written twice that way is one event: the outbox keeps one row for each event_id.
+ * page's retry found the role set and said "Saved", and nobody was ever told of the change). The change stands, and its event
+ * is owed: it is written again until the outbox takes it, in the order the changes were made and with the event_id it was
+ * made with. What is owed is also added to a file beside the server's other data, so a stop, a deploy or a crash while the
+ * database is away does not lose it: the next start takes it up again (resumeOwed, server/index.js). An event written twice
+ * that way is one event: the outbox keeps one row for each event_id.
  *
- *   tell(db, type, event) → once the event is written, or owed and logged; it throws only for a malformed event
- *   tell.flush()          → once everything owed was tried again
+ * The person is answered as saved only once the event is in the outbox or in that file (review of #1609 on 5cfef7d7: with
+ * the outbox away and the disk full the change was answered as saved, and the restart had nothing to tell). Otherwise the
+ * answer is 503: the change is made but not yet recorded, and every change after it waits (ensure) until it is, so the
+ * page's retry is answered as saved only once its event will reach the subscribers.
+ *
+ *   tell(db, type, event) → once the event is written or kept on disk; 503 (MachineError) when it is only in memory
+ *   tell.ensure(db)       → before a change: what is only in memory is tried again; 503 while any of it still is
+ *   tell.flush()          → once everything owed was tried again: { owed, unkept } (the stop logs what it loses)
  *   tell.resume(db)       → the same for what an earlier process still owed
  */
 function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(db).enqueue(db, env), after = (ms, fn) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); }, log = console } = {}) {
     const owed = [];   // [db, envelope, on disk already]
-    let last = Promise.resolve(), wait = 1000, planned = false, begun = false, journal = file ? 'unread' : 'none';   // unread | empty | holds
+    let last = Promise.resolve(), wait = 1000, planned = false, whole = false, journal = file ? 'unread' : 'none';   // unread | empty | holds
+    const unkept = () => owed.filter((x) => !x[2]);
+    const notRecorded = () => new MachineError(503, 'registry.events_unavailable', 'the change is made, but the network could not record it yet: try again in a moment');
+    /** The events of one line: one envelope a line, or the whole list as one array (the journal 48be4a26 wrote). */
+    function envelopesOf(line) {
+        let v;
+        try { v = JSON.parse(line); } catch {
+            if (line.trim()) log.error('[machines] a line of what an earlier process owed could not be read: left out');
+            return [];
+        }
+        return (Array.isArray(v) ? v : [v]).filter((env) => env && validate('events.event-envelope@1', env).valid);
+    }
     /** What an earlier process owed, before anything this one made. A journal that cannot be read now is asked again next time. */
     async function readJournal(db) {
         if (journal !== 'unread' || !db) return;
@@ -328,9 +345,7 @@ function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(d
         }
         const left = [];
         for (const line of text.split('\n')) {
-            let env = null;
-            try { env = JSON.parse(line); } catch { if (line.trim()) log.error('[machines] a line of what an earlier process owed could not be read: left out'); }
-            if (env && validate('events.event-envelope@1', env).valid && ![...left, ...owed].some(([, x]) => x.event_id === env.event_id)) left.push([db, env, true]);
+            for (const env of envelopesOf(line)) if (![...left, ...owed].some(([, x]) => x.event_id === env.event_id)) left.push([db, env, true]);
         }
         owed.unshift(...left);
         journal = 'holds';
@@ -338,24 +353,28 @@ function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(d
     /**
      * Events are only ever added to the journal, one a line, and it goes when nothing is owed: a journal that could not be read
      * is never written over. When the disk refuses too they are kept here and written with the next try, and the log says so.
+     * An append that did not finish may have left half a line: the next one starts a line of its own.
      */
     async function keep() {
         if (!file) return;
         try {
-            const fresh = owed.filter((x) => !x[2]);
+            const fresh = unkept();
             if (fresh.length) {
                 await fs.promises.mkdir(path.dirname(file), { recursive: true });
-                // The first one starts a line of its own: a crash may have cut the last line of the process before.
-                await fs.promises.appendFile(file, `${begun ? '' : '\n'}${fresh.map(([, env]) => `${JSON.stringify(env)}\n`).join('')}`, { mode: 0o600 });
-                begun = true;
+                const text = `${whole ? '' : '\n'}${fresh.map(([, env]) => `${JSON.stringify(env)}\n`).join('')}`;
+                whole = false;
+                if (journal === 'empty') journal = 'holds';   // even half an append is something to clear away later
+                await fs.promises.appendFile(file, text, { mode: 0o600 });
+                whole = true;
                 for (const x of fresh) x[2] = true;
-                if (journal === 'empty') journal = 'holds';
             } else if (!owed.length && journal === 'holds') { await fs.promises.rm(file, { force: true }); journal = 'empty'; }
         } catch (e) { log.error(`[machines] ${owed.length} event(s) owed could not be kept on disk: ${e.message}`); }
     }
     async function drain(db) {
         await readJournal(db || (owed[0] && owed[0][0]));
         try {
+            // What an earlier process owed comes first: while its file cannot be read, nothing newer goes to the outbox.
+            if (journal === 'unread' && owed.length) throw new Error('what an earlier process owed is not read yet');
             while (owed.length) {
                 // The outbox keeps one row for each event_id: one an earlier process wrote just before it stopped is written.
                 try { await write(owed[0][0], owed[0][1]); } catch (e) { if (e.code !== '23505') throw e; }
@@ -368,17 +387,32 @@ function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(d
             log.error(`[machines] ${owed.length} event(s) not written yet (${owed[0][1].event_type}): ${e.message}`);
             if (!planned) { planned = true; after(wait, () => { planned = false; return tell.flush(); }); wait = Math.min(wait * 2, 60_000); }
         }
+        return { owed: owed.length, unkept: unkept().length };
     }
     async function tell(db, type, event) {
-        owed.push([db, checked(type, event), false]);
+        const x = [db, checked(type, event), false];
+        owed.push(x);
         await tell.flush();
+        if (owed.includes(x) && !x[2]) throw notRecorded();
     }
     tell.flush = (db) => (last = last.then(() => drain(db)));   // one at a time, each after what was asked before it
     tell.resume = (db) => tell.flush(db);
+    tell.ensure = async (db) => {
+        if (!unkept().length) return;   // what is on disk waits for its planned retry
+        if ((await tell.flush(db)).unkept) throw notRecorded();
+    };
+    /** The stop: what is still owed is tried once more, and what would be lost with this process is named in the log. */
+    tell.stop = async () => {
+        const r = await tell.flush();
+        if (r.unkept) {
+            log.error(`[machines] stopping with ${r.unkept} event(s) neither written nor kept on disk: lost ${unkept().map(([, env]) => `${env.event_type} ${env.event_id} ${(env.subject || {}).id}`).join(', ')}`);
+        }
+        return r;
+    };
     return tell;
 }
 const sharedTell = createTeller({ file: path.join(path.resolve(config.dataDir), 'machine-events-owed.json') });
-const flushOwed = () => sharedTell.flush();
+const flushOwed = () => sharedTell.stop();
 const resumeOwed = (db) => sharedTell.resume(db);
 
 /**
@@ -612,7 +646,10 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const key = rolesKey(subject, id);
         // Every role is set by it: a page's tap sent again after this changes nothing (switch-intents.js).
         for (const r of roleIds()) intents.stale(key, `role:${r}`, null);
-        res.json({ machine: await intents.serial(key, () => setRoles(req, subject, id, roles), { wait: BOT_WAIT_MS }) });
+        res.json({ machine: await intents.serial(key, async () => {
+            await tell.ensure(req.app.locals.db);   // a change before it that is not recorded yet: nothing more changes
+            return setRoles(req, subject, id, roles);
+        }, { wait: BOT_WAIT_MS }) });
     }));
     // One role on or off, onto the list as it is right then (the card's switches). Nothing else in the list moves.
     hub.post('/:id/roles/:role', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
@@ -626,6 +663,9 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const key = rolesKey(subject, id);
         const stale = intents.stale(key, `role:${role}`, intent);   // counted as it arrives, before the queue
         const out = await intents.serial(key, async () => {
+            // A change whose event is not recorded yet (this tap's, sent again, or an earlier one) is recorded first: a retry
+            // that finds the role already set says "saved" only once its subscribers will hear of it.
+            await tell.ensure(req.app.locals.db);
             // The list is written back whole: an answer without one is an outage, not "no roles" (writing [role] back
             // would turn every other role off).
             const got = ((await bot.get(subject, id)) || {}).machine;
@@ -643,6 +683,7 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         res.set('Cache-Control', 'private, no-store');
         const subject = await subjectOf(req);
         const id = machineId(req);
+        await tell.ensure(req.app.locals.db);   // the same for a revocation: what came before it is recorded first
         const out = await bot.revoke(subject, id);
         const machine = machineOf(out && out.machine);
         const at = new Date(now()).toISOString();

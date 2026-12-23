@@ -283,12 +283,13 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
         }
     }
 
-    // A role saved at Bot whose event could not be written: the person is answered as saved, the retry says the same, and the
-    // event still goes out, once, before the next change's.
+    // A role saved at Bot whose event could not be written but is kept on disk: the person is answered as saved, the retry
+    // says the same, and the event still goes out, once, before the next change's.
     {
         const roles3 = { now: [] }, written = [], errors = [];
         let broken = 2, again = null;
-        const tell = createTeller({ after: (_ms, fn) => { again = fn; }, log: { error: (m) => errors.push(m) },
+        const journal3 = require('path').join(require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'ov-owed-')), 'owed.json');
+        const tell = createTeller({ file: journal3, after: (_ms, fn) => { again = fn; }, log: { error: (m) => errors.push(m) },
             write: async (_db, env) => { if (broken > 0) { broken--; throw new Error('database is away'); } written.push(env); } });
         const machine3 = () => ({ machine: { id, kind: 'onboard', online: true, roles: [...roles3.now], running: [] } });
         const bot3 = { get: async () => machine3(), roles: async (_s, _i, r) => { roles3.now = [...r]; return machine3(); }, revoke: async () => machine3() };
@@ -390,6 +391,99 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
         away = false;
         await teller().resume(db);
         assert.deepEqual(written.at(-1).payload.roles, ['f']);
+    }
+    // (review of #1609 on 5cfef7d7) The outbox is away and the disk is full: the event is nowhere but in memory, so the change
+    // is not answered as saved, the same tap sent again is not either, and nothing more changes until the event is recorded.
+    {
+        const fs = require('fs'), path = require('path');
+        const file = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-owed-')), 'owed.json');
+        const roles4 = { now: [] }, written = [], errors = [], revoked = [];
+        let away = true;
+        const tell = createTeller({ file, after: () => {}, log: { error: (m) => errors.push(m) },
+            write: async (_db, env) => { if (away) throw new Error('database is away'); written.push(env); } });
+        const machine4 = () => ({ machine: { id, kind: 'onboard', online: true, roles: [...roles4.now], running: [] } });
+        const bot4 = { get: async () => machine4(), roles: async (_s, _i, r) => { roles4.now = [...r]; return machine4(); }, revoke: async () => { revoked.push(id); return machine4(); } };
+        const app4 = express();
+        app4.locals.db = db;
+        app4.use('/api/v1/machines', routers({ bot: bot4, requireAuth: (req, _res, next) => { req.user = { subject_id: owner }; next(); }, publicKey: '', issuer: '', intents: createSwitchIntents(), tell }).hub);
+        const server4 = app4.listen(0, '127.0.0.1');
+        await new Promise((go) => server4.once('listening', go));
+        const { appendFile } = fs.promises;
+        try {
+            const post = async (p, body) => {
+                const r = await fetch(`http://127.0.0.1:${server4.address().port}/api/v1/machines/${id}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+                const j = await r.json();
+                return [r.status, j.code || j.type || (j.machine && j.machine.roles)];
+            };
+            const role = require('../server/registry/machines').roleIds()[0];
+            fs.promises.appendFile = async () => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); };
+            const first = await post(`/roles/${role}`, { on: true, intent: tap('fullAAAA', 1) });
+            assert.equal(first[0], 503, 'made at Bot, recorded nowhere: not "saved"');
+            assert.deepEqual(roles4.now, [role]);
+            assert.equal((await post(`/roles/${role}`, { on: true, intent: tap('fullAAAA', 1) }))[0], 503, 'the retry finds the role on, and still does not say saved');
+            assert.equal((await post('/revoke', {}))[0], 503);
+            assert.deepEqual(revoked, [], 'nothing more is changed while an event is only in memory');
+            assert.equal((await tell.stop()).unkept, 1, 'the stop says what it would lose');
+            assert.match(errors.at(-1), /neither written nor kept on disk: lost network\.machine\.roles_changed/);
+            // The disk has room again: the retry records the event, and only then is it saved.
+            fs.promises.appendFile = appendFile;
+            assert.deepEqual(await post(`/roles/${role}`, { on: true, intent: tap('fullAAAA', 1) }), [200, [role]]);
+            assert.equal(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length, 1, 'kept on disk for the next start');
+            away = false;
+            await tell.flush();
+            assert.deepEqual([written.map((e) => e.payload.roles), fs.existsSync(file)], [[[role]], false], 'told once');
+            // The same with the outbox up: a write that works answers saved at once.
+            assert.deepEqual(await post(`/roles/${role}`, { on: false, intent: tap('fullAAAA', 2) }), [200, []]);
+            assert.equal(written.length, 2);
+        } finally { fs.promises.appendFile = appendFile; server4.close(); }
+    }
+
+    // (review of #1609 on 5cfef7d7) What an earlier process owed, read late, an old journal, and an append cut short.
+    {
+        const fs = require('fs'), path = require('path');
+        const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-owed-'));
+        const written = [], errors = [];
+        let away = false;
+        const teller = (file) => createTeller({ file, after: () => {}, log: { error: (m) => errors.push(m) }, write: async (_db, env) => {
+            if (away) throw new Error('database is away');
+            if (written.some((x) => x.event_id === env.event_id)) throw Object.assign(new Error('duplicate key'), { code: '23505' });
+            written.push(env);
+        } });
+        const envelope = (n) => ({
+            event_id: ids.newId('event', Date.now()), event_type: 'network.machine.roles_changed', version: 1, source: 'network',
+            actor: { type: 'user', id: owner }, timestamp: new Date().toISOString(), visibility: 'internal', subject: { type: 'machine', id },
+            payload: { machine_id: id, owner, roles: [String(n)], at: new Date().toISOString() },
+        });
+        const event = (n) => ['network.machine.roles_changed', { at: new Date().toISOString(), subject: { type: 'machine', id }, actor: { type: 'user', id: owner }, payload: { machine_id: id, owner, roles: [String(n)] } }];
+        const told = () => written.map((e) => e.payload.roles[0]);
+        const { readFile, appendFile } = fs.promises;
+        // The journal holds event 1 but cannot be read at the start; the outbox is up. Event 2 waits behind it, on disk.
+        const late = path.join(dir, 'late.json');
+        fs.writeFileSync(late, `${JSON.stringify(envelope(1))}\n`);
+        const t1 = teller(late);
+        fs.promises.readFile = async () => { throw Object.assign(new Error('input/output error'), { code: 'EIO' }); };
+        try { await t1.resume(db); await t1(db, ...event(2)); } finally { fs.promises.readFile = readFile; }
+        assert.deepEqual(told(), [], 'nothing newer goes out before what an earlier process owed');
+        await t1(db, ...event(3));
+        assert.deepEqual([told(), fs.existsSync(late)], [['1', '2', '3'], false], 'in the order they were made');
+        // The journal of 48be4a26 was the whole list as one JSON array.
+        written.length = 0;
+        const old = path.join(dir, 'old.json');
+        fs.writeFileSync(old, JSON.stringify([envelope(4), envelope(5)]));
+        await teller(old).resume(db);
+        assert.deepEqual([told(), fs.existsSync(old)], [['4', '5'], false]);
+        // An append after a whole one is cut short (the disk filled up mid-line): the retry starts a line of its own, and the
+        // next start reads every event.
+        written.length = 0; away = true;
+        const cut = path.join(dir, 'cut.json');
+        const t2 = teller(cut);
+        await t2(db, ...event(6));
+        fs.promises.appendFile = async (f, text, o) => { await appendFile(f, text.slice(0, 40), o); throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); };
+        try { await assert.rejects(t2(db, ...event(7)), { status: 503 }); } finally { fs.promises.appendFile = appendFile; }
+        await t2(db, ...event(8));
+        away = false;
+        await teller(cut).resume(db);
+        assert.deepEqual([told(), fs.existsSync(cut)], [['6', '7', '8'], false], 'the event behind the cut line is not lost');
     }
     console.log('machine switch fence: roles one at a time, the newest tap wins in any order, access switches too');
 })().catch((e) => { console.error(e); process.exit(1); });
