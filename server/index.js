@@ -901,16 +901,8 @@ app.get('/api/v1/home/popular', (_req, res) => {
 // site; this says it in words.
 const standing = require('./identity/standing').createStanding({ db });
 require('./identity/standing').setShared(standing);
-app.get('/api/v1/me/standing', rateLimit({ windowMs: 60_000, max: 30 }), requireAuth, async (req, res) => {
-    if (!req.user || req.user.is_anon) return res.status(403).json({ error: 'Sign in to see your standing', code: 'auth.required' });
-    try {
-        const user = await db.prepare('SELECT id, subject_id, role, is_banned, email_verified, created_at FROM users WHERE id = ?').get(req.user.id);
-        // Their Vibes with their own token (Billing shows a person's credits to nobody else).
-        const auth = String(req.headers.authorization || '');
-        if (/^Bearer\s+\S/i.test(auth)) await require('./identity/standing').readVibes(user.subject_id, auth);
-        res.set('Cache-Control', 'private, no-store').json(await standing.view(user));
-    } catch (err) { res.status(503).json({ error: 'Standing is unavailable right now', code: 'standing.unavailable' }); }
-});
+// in_force is the level the session's signed token carries (what sites enforce); the fresh level reaches it on renewal.
+app.get('/api/v1/me/standing', rateLimit({ windowMs: 60_000, max: 30 }), requireAuth, require('./identity/standing').meStandingRoute({ db, standing }));
 app.get('/api/v1/me/try-next', rateLimit({ windowMs: 60_000, max: 60 }), requireAuth, async (req, res) => {
     if (!req.user || req.user.is_anon) return res.status(403).json({ error: 'Sign in to get Try next' });
     const limit = Math.min(10, Math.max(1, parseInt(req.query.limit, 10) || 3));
@@ -1033,6 +1025,7 @@ app.use('/api/v1/confirmations', rateLimit({ windowMs: 60_000, max: 60 }), requi
 // Their network.app.* / credential / grant events go to OpenVibe.Events through an outbox when
 // OV_EVENTS_INTERNAL_URL is set (server/developer/event-relay.js); off otherwise.
 await require('./developer/event-relay').startRelay(db, { eventsUrl: config.eventsInternalUrl, privateKey, issuer: config.jwt.issuer });
+require('./registry/machines').resumeOwed(db);   // machine events an earlier process could not write before it stopped
 // network.user.updated (WS-B task 2): profile, role and ban changes, recorded by triggers on users and relayed
 // through the same outbox (server/identity/profile-events.js).
 await require('./identity/profile-events').start(db);
@@ -1255,6 +1248,9 @@ app.use('/api/admin/themes', requireAuth, requireAdmin, require('./themes/routes
 // The admin panel's Hosting tab, live (12-12): production measured now, on this machine; the shared nodes come from
 // /api/v1/machines on the page.
 app.use('/api/admin/hosting-plan', requireAuth, requireAdmin, require('./admin/hosting-plan').router({ db }));
+// Brand profiles, read back (plan new 373): what each listed brand account shows the public now. Read only; off
+// until NETWORK_BRAND_PROFILES lists handles.
+app.use('/api/admin/brand-profiles', requireAuth, requireAdmin, require('./profile/brand-check').router({ db, list: () => config.brandProfiles }));
 app.use('/api/admin/operator-checklist', requireAuth, requireAdmin, require('./admin/operator-checklist').router({ statusRows: () => require('./status/routes').rows(ecosystem) }));
 // The Storage tab's cloud scan: Network asks OpenVibe.Media itself, with Network's own service token and the
 // owner's usr_ in X-OV-Subject (server/admin/storage.js).
@@ -1652,6 +1648,7 @@ gracefulStop({
         () => svc.telemetry.stop(),
     ],
     close: [
+        () => within(1000, require('./registry/machines').flushOwed()),   // the events of machine changes the outbox had not taken yet
         () => within(1500, require('./developer/event-relay').stopRelay(db)),
         () => analytics.destroy().catch(() => {}),
         () => db.close(),

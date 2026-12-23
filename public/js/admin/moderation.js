@@ -357,10 +357,15 @@ const CHECKLIST_STATUS = {
     unknown: 'Not checked.',
 };
 
+// Each open of the Checklist tab asks again; only the newest ask may draw, so an older reply that lands late never
+// replaces a newer one (or its error) on the screen.
+let _checklistAsk = 0;
 async function loadOperatorChecklist() {
     const c = document.getElementById('checklist-content');
+    const ask = ++_checklistAsk;
     let areas = [];
-    try { areas = (await api('/api/admin/operator-checklist')).areas || []; } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
+    try { areas = (await api('/api/admin/operator-checklist')).areas || []; } catch (err) { if (ask === _checklistAsk) c.textContent = 'Could not load: ' + err.message; return; }
+    if (ask !== _checklistAsk) return;
     c.replaceChildren();
     const colour = { up: 'var(--success, #3ee6b0)', degraded: 'var(--warning, #f5a524)', down: 'var(--danger, #ef4444)', 'not-running': 'var(--text-muted, #888)', unknown: 'var(--text-muted, #888)' };
     for (const a of areas) {
@@ -391,6 +396,50 @@ async function loadOperatorChecklist() {
             c.appendChild(row);
         }
     }
+}
+
+// Brand profiles, read back (plan new 373): every field as the public sees it now, never a change.
+const BRAND_STATE = { complete: 'Complete', partial: 'Not complete', missing: 'Not found', ok: 'OK' };
+let _brandAsk = 0;   // only the newest ask draws, like the checklist above
+async function loadBrandProfiles() {
+    const c = document.getElementById('brand-profiles-content');
+    if (!c) return;
+    const ask = ++_brandAsk;
+    let out;
+    try { out = await api('/api/admin/brand-profiles'); } catch (err) { if (ask === _brandAsk) c.textContent = 'Could not load: ' + err.message; return; }
+    if (ask !== _brandAsk) return;
+    c.replaceChildren();
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    if (!out.enabled) { c.appendChild(el('p', 'muted', 'No brand accounts are listed. The host setting NETWORK_BRAND_PROFILES lists them (handle=name).')); return; }
+    for (const p of out.profiles || []) {
+        const card = el('div', 'brand-card is-' + p.state);
+        const head = el('div', 'brand-head');
+        const link = el('a', null, '@' + p.handle); link.href = p.profile_url; link.target = '_blank'; link.rel = 'noopener';
+        head.append(link, el('span', 'brand-state', BRAND_STATE[p.state] || p.state), el('span', 'muted', 'Should show ' + p.expected_name));
+        card.appendChild(head);
+        if (p.say) card.appendChild(el('p', 'brand-say', p.say));
+        for (const f of p.fields || []) {
+            const row = el('div', 'brand-row is-' + f.state);
+            row.append(el('strong', null, f.field), el('span', 'brand-state', f.state === 'ok' ? 'OK' : f.state === 'partial' ? 'Not complete' : 'Missing'), el('span', 'brand-say', f.say));
+            if (f.field === 'picture' && Array.isArray(f.shown)) {
+                const pics = el('div', 'brand-pics');
+                // Drawn at each size the place draws it (display), from the address that place asks for (request_px):
+                // the resolution asked for is not the size anyone sees.
+                for (const s of f.shown) {
+                    for (const d of s.display || []) {
+                        const img = document.createElement('img'); img.src = s.url; img.width = d.px; img.height = d.px; img.alt = s.slot + ', shown at ' + d.px + ' px';
+                        const fig = el('figure');
+                        fig.append(img, el('figcaption', 'muted', s.slot + ' · shown at ' + d.px + ' px, ' + d.on + ' · asks for ' + s.request_px + ' px'));
+                        pics.appendChild(fig);
+                    }
+                }
+                row.appendChild(pics);
+            } else if (typeof f.shown === 'string' || Array.isArray(f.shown)) row.appendChild(el('span', 'brand-shown', [].concat(f.shown).join(' · ')));
+            card.appendChild(row);
+        }
+        c.appendChild(card);
+    }
+    c.appendChild(el('p', 'muted', 'Read ' + new Date(out.checked_at).toLocaleString() + '.'));
 }
 
 // One page of pending themes (the API pages them, oldest first); `after` is the last id of the page before.
