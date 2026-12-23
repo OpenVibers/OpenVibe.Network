@@ -65,13 +65,25 @@ async function meOf(db, user) {
     return sid;
 }
 
+/**
+ * A JSON field as text, or a 400 under `code`: an object or array is refused here instead of reaching String(), where
+ * {"toString":1} threw and the filing answered 500.
+ */
+const textOf = (value, code, what) => {
+    if (value == null) return '';
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    throw new ReportError(400, code, `${what} must be text`);
+};
+
 const cleanReason = (value) => {
-    const r = String(value || '').trim().toLowerCase();
+    const r = textOf(value, 'user_reports.reason', 'reason').trim().toLowerCase();
     if (!REASONS.has(r)) throw new ReportError(400, 'user_reports.reason', `reason must be one of ${[...REASONS].join(', ')}`);
     return r;
 };
 const cleanDetail = (value) => {
-    const d = String(value == null ? '' : value).trim().slice(0, MAX_DETAIL);
+    // PostgreSQL text holds no NUL: it is dropped here instead of failing the insert with a 500.
+    const d = textOf(value, 'user_reports.detail', 'detail').replace(/\u0000/g, '').trim().slice(0, MAX_DETAIL);
     return d;
 };
 
@@ -83,23 +95,25 @@ const cleanDetail = (value) => {
  */
 const SITES = new Set([...OWNED_ZONES, ...MANIFEST_HOSTS]);
 const cleanSite = (value) => {
-    const h = String(value == null ? '' : value).trim().toLowerCase();
+    const h = textOf(value, 'user_reports.site', 'site').trim().toLowerCase();
     if (!/^[a-z0-9.-]{3,120}$/.test(h) || !SITES.has(h)) throw new ReportError(400, 'user_reports.site', 'site must be an OpenVibe site, for example openvibe.live');
     return h;
 };
 /** The page as typed, http(s) only, or null. Kept as text; this service never fetches it. */
 const cleanPageUrl = (value) => {
-    const s = String(value == null ? '' : value).trim();
+    const s = textOf(value, 'user_reports.page_url', 'page_url').trim();
     if (!s) return null;
     let u = null;
     try { u = new URL(s); } catch { /* refused below */ }
-    if (!u || !/^https?:$/.test(u.protocol) || s.length > MAX_PAGE_URL) throw new ReportError(400, 'user_reports.page_url', `page_url must be an http(s) address of at most ${MAX_PAGE_URL} characters`);
+    // Kept as typed, so a control character (a NUL fails the insert) is refused rather than stored.
+    if (!u || !/^https?:$/.test(u.protocol) || s.length > MAX_PAGE_URL || /[\u0000-\u001f\u007f]/.test(s)) throw new ReportError(400, 'user_reports.page_url', `page_url must be an http(s) address of at most ${MAX_PAGE_URL} characters`);
     return s;
 };
 const cleanTicket = (value) => {
     if (value == null || value === '') return null;
-    if (!TICKET_RE.test(String(value))) throw new ReportError(400, 'user_reports.help_ticket', 'help_ticket must be a tkt_ id');
-    return String(value);
+    const t = textOf(value, 'user_reports.help_ticket', 'help_ticket');
+    if (!TICKET_RE.test(t)) throw new ReportError(400, 'user_reports.help_ticket', 'help_ticket must be a tkt_ id');
+    return t;
 };
 
 const view = (r) => ({

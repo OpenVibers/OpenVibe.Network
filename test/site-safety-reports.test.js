@@ -81,6 +81,13 @@ const t = require('../server/identity/report-transparency');
             [{ site: 'openvibe.chat', page_url: 'javascript:alert(1)' }, 'user_reports.page_url'],
             [{ site: 'openvibe.chat', help_ticket: 'tkt_nope' }, 'user_reports.help_ticket'],
             [{ site: 'openvibe.chat', reason: 'bogus' }, 'user_reports.reason'],
+            // Not text, or text PostgreSQL cannot hold: refused as a bad request, not a 500 from String() or the insert.
+            [{ site: { toString: 1 } }, 'user_reports.site'],
+            [{ site: 'openvibe.chat', page_url: 'https://openvibe.chat/a\u0000b' }, 'user_reports.page_url'],
+            [{ site: 'openvibe.chat', page_url: { toString: 1 } }, 'user_reports.page_url'],
+            [{ site: 'openvibe.chat', help_ticket: { toString: 1 } }, 'user_reports.help_ticket'],
+            [{ site: 'openvibe.chat', reason: { toString: 1 } }, 'user_reports.reason'],
+            [{ site: 'openvibe.chat', detail: { toString: 1 } }, 'user_reports.detail'],
         ]) {
             const r = await post(on, { reason: 'other', ...bad });
             assert.strictEqual(r.status, 400, JSON.stringify(bad));
@@ -96,10 +103,17 @@ const t = require('../server/identity/report-transparency');
             assert.strictEqual((await r.json()).code, 'user_reports.site', madeUp);
         }
         assert.deepStrictEqual(await intake(month), beforeMadeUp, 'made-up sites add nothing to the public counts');
+        // A NUL in the text is dropped, so the report is filed instead of failing the insert.
+        const nul = await post(on, { site: 'openvibe.games', reason: 'other', detail: 'a\u0000b' });
+        assert.strictEqual(nul.status, 201, 'a NUL in the detail does not fail the filing');
+        assert.strictEqual((await nul.json()).report.detail, 'ab');
         const listed = await post(on, { site: 'ingest.openvibe.live', reason: 'other' });
         assert.strictEqual(listed.status, 201, "a host a service's manifest lists is a site");
 
-        // A person report still works beside it, through the same route.
+        // A person report still works beside it, through the same route, with the same text checks.
+        const badPerson = await post(on, { target: cy.username, reason: 'spam', detail: { toString: 1 } });
+        assert.strictEqual(badPerson.status, 400, 'a person report with a detail that is not text is a bad request');
+        assert.strictEqual((await badPerson.json()).code, 'user_reports.detail');
         const person = await post(on, { target: cy.username, reason: 'spam' });
         assert.strictEqual(person.status, 201);
         assert.strictEqual((await person.json()).report.kind, 'person');

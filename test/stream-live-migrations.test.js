@@ -18,9 +18,16 @@ const quiet = { log() {}, warn() {}, error() {} };
     const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
     const OURS = ['0130_stream_live_resume_proof.sql', '0131_stream_live_serialize.sql'];
     assert.ok(OURS.every((f) => files.includes(f)), 'our two migrations are named');
-    const mainFiles = files.filter((f) => !OURS.includes(f));
-    const mainMax = Math.max(...mainFiles.map((f) => Number(f.slice(0, f.indexOf('_')))));
-    assert.ok(mainMax < Number(OURS[0].slice(0, 4)), 'our migrations take free slots after main');
+    const num = (f) => Number(f.slice(0, f.indexOf('_')));
+    assert.strictEqual(new Set(files.map(num)).size, files.length, 'no two migrations share a number');
+    // Main's ledger is every migration before the pair; one numbered after them (0132 on) is later work, pending too.
+    const mainFiles = files.filter((f) => num(f) < num(OURS[0]));
+    const mainMax = Math.max(...mainFiles.map(num));
+    const pending = files.filter((f) => num(f) >= num(OURS[0])).sort().map((f) => {
+        const m = /^(\d{4,})_(.+)\.sql$/.exec(f);
+        return [m[1], m[2], /^--\s*phase:\s*(\w+)/m.exec(fs.readFileSync(path.join(MIGRATIONS, f), 'utf8'))[1]];
+    });
+    assert.deepStrictEqual(pending.slice(0, 2).map((m) => `${m[0]}_${m[1]}.sql`), OURS, 'our migrations take free slots after main');
     for (const f of mainFiles) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
 
     const t = await createTestDb({ migrations: before, store: process.env.NETWORK_TEST_STORE || 'pglite', service: 'network', log: quiet });
@@ -38,15 +45,14 @@ const quiet = { log() {}, warn() {}, error() {} };
 
         const dry = await asOwner((db) => db.migrate({ dir: MIGRATIONS, log: quiet, dryRun: true }));
         assert.deepStrictEqual(dry.applied, []);
-        assert.deepStrictEqual(dry.pending.map((m) => [m.id, m.name, m.phase]), [
-            ['0130', 'stream_live_resume_proof', 'expand'],
-            ['0131', 'stream_live_serialize', 'expand'],
-        ], 'the two new migrations are pending after the current-main ledger, never refused as older');
-        const first = await asOwner((db) => db.migrate({ dir: MIGRATIONS, log: quiet }));
-        assert.deepStrictEqual(first.applied.map((m) => [m.id, m.name, m.phase]), [
+        assert.deepStrictEqual(dry.pending.map((m) => [m.id, m.name, m.phase]), pending,
+            'the two new migrations are pending after the current-main ledger, never refused as older');
+        assert.deepStrictEqual(pending.slice(0, 2), [
             ['0130', 'stream_live_resume_proof', 'expand'],
             ['0131', 'stream_live_serialize', 'expand'],
         ]);
+        const first = await asOwner((db) => db.migrate({ dir: MIGRATIONS, log: quiet }));
+        assert.deepStrictEqual(first.applied.map((m) => [m.id, m.name, m.phase]), pending);
         assert.strictEqual(await hasTable('stream_live_ends'), true);
         assert.strictEqual(await hasTable('stream_live_locks'), true);
         const col = await t.db.prepare("SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'stream_live_announcements' AND column_name = 'broadcast_id'").get();
