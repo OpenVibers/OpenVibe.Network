@@ -59,6 +59,26 @@ function renderNotifInbox() {
 }
 
 // Notification preferences
+// The account these settings belong to: the one the page's header shows (myPageAccount, set by loadUser). Every read
+// and save here goes with the token of that account, taken when the read starts or the choice is made, never the one
+// active when a queued save leaves: another tab switching from A to B must not put A's choice on B, nor show B's
+// settings (or B's read-back) under A's name. Once another tab switched, the card asks for a reload instead.
+const NOTIF_SWITCHED = 'You switched accounts in another tab. Reload this page to manage these settings.';
+function notifAccountToken() {
+    const owner = typeof myPageAccount !== 'undefined' ? myPageAccount : null;
+    const token = getAuthToken();
+    if (!owner || !token) return null;
+    const active = localStorage.getItem('openvibe_active_account');
+    if (String(active ?? '') !== String(owner.active ?? '')) return null;
+    return active != null || token === owner.token ? token : null;   // no account list: only the very same token
+}
+// A save is done only when the server says so: an answer without ok (a proxy's page, which apiFetch hands back as {})
+// is no save.
+function savedOk(answer) {
+    if (!answer || answer.ok !== true) throw new Error('Unexpected answer');
+    return answer;
+}
+
 const CATEGORIES = ['social','chat','game','stream','economy','achievement','moderation','system','service','admin'];
 
 // What one channel of a stored row means: push NULL (no explicit choice) is on; email NULL is on for go-live
@@ -80,8 +100,17 @@ async function loadNotifPrefs() {
     if (isAnonSession()) return;
     const render = ++_prefRender;
     const epoch = _prefEpoch;
+    const token = notifAccountToken();
+    if (!token) {
+        const grid = document.getElementById('notif-prefs');
+        if (!grid) return;
+        grid.querySelectorAll('.notif-load').forEach(r => r.remove());
+        grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
+        grid.querySelector('.notif-load').textContent = NOTIF_SWITCHED;
+        return;
+    }
     try {
-        const data = await apiFetch('/api/notifications/preferences');
+        const data = await apiFetch('/api/notifications/preferences', { token });
         if (render !== _prefRender) return;
         const prefsMap = {};
         for (const p of data.preferences) prefsMap[p.category] = p;
@@ -141,18 +170,20 @@ const _digestSaves = new Map();   // category -> { chain, seq }
 function setDigest(sel) {
     const cat = sel.dataset.cat;
     const chosen = sel.value;
+    const token = notifAccountToken();
+    if (!token) { sel.value = sel.dataset.was || 'off'; toast(NOTIF_SWITCHED, 'error'); return Promise.resolve(); }
     const entry = _digestSaves.get(cat) || { chain: Promise.resolve(), seq: 0 };
     _digestSaves.set(cat, entry);
     const seq = ++entry.seq;
     const newest = () => seq === entry.seq;
     entry.chain = entry.chain.then(async () => {
         try {
-            await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, digest: chosen }) });
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify({ category: cat, digest: chosen }) }));
             sel.dataset.was = chosen;
         } catch (err) {
             let held = null;
             try {
-                const data = await apiFetch('/api/notifications/preferences');
+                const data = await apiFetch('/api/notifications/preferences', { token });
                 if (!data || !Array.isArray(data.preferences)) throw new Error('Unexpected answer');
                 const p = data.preferences.find((r) => r.category === cat);
                 held = p && ['hourly', 'daily', 'weekly'].includes(p.digest) ? p.digest : 'off';
@@ -175,9 +206,17 @@ async function loadQuietHours() {
     // A failed read hides the form until Try again works: showing "Off" with the default hours was not what the
     // person had, and saving that form would have replaced their window.
     // An answer without ok (a captive portal's or a proxy's page, which apiFetch hands back as {}) is no read either.
+    const token = notifAccountToken();
+    if (!token) {
+        form.style.display = 'none';
+        let box = document.getElementById('quiet-load');
+        if (!box) { box = document.createElement('div'); box.id = 'quiet-load'; form.after(box); }
+        box.textContent = NOTIF_SWITCHED;
+        return;
+    }
     let q = null;
     try {
-        q = await apiFetch('/api/notifications/quiet-hours');
+        q = await apiFetch('/api/notifications/quiet-hours', { token });
         if (!q || q.ok !== true) throw new Error('Unexpected answer');
     } catch (e) {
         form.style.display = 'none';   // not hidden: .quiet-form's display:grid would win over it
@@ -205,11 +244,13 @@ async function loadQuietHours() {
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const status = document.getElementById('quiet-status');
+        const saveToken = notifAccountToken();
+        if (!saveToken) { status.textContent = NOTIF_SWITCHED; return; }
         status.textContent = 'Saving…';
         try {
-            const saved = await apiFetch('/api/notifications/quiet-hours', { method: 'PUT', body: JSON.stringify({
+            const saved = savedOk(await apiFetch('/api/notifications/quiet-hours', { method: 'PUT', token: saveToken, body: JSON.stringify({
                 enabled: document.getElementById('quiet-on').checked, start: document.getElementById('quiet-start').value,
-                end: document.getElementById('quiet-end').value, tz: tzSel.value }) });
+                end: document.getElementById('quiet-end').value, tz: tzSel.value }) }));
             showQuietStatus(saved, 'Saved. ');
         } catch (err) { status.textContent = 'Not saved: ' + (err && err.message ? err.message : 'try again'); }
     });
@@ -247,10 +288,11 @@ function prefSwitchNow(cat, field, tapped) {
     return now || tapped;
 }
 // What the server holds for one channel, read back now; null when it cannot be read.
-async function readPrefBack(cat, field) {
+async function readPrefBack(cat, field, token) {
     try {
-        const data = await apiFetch('/api/notifications/preferences');
-        const p = (data.preferences || []).find((r) => r.category === cat);
+        const data = await apiFetch('/api/notifications/preferences', { token });
+        if (!data || !Array.isArray(data.preferences)) return null;
+        const p = data.preferences.find((r) => r.category === cat);
         return prefOn(p || null, cat, field);
     } catch (err) { return null; }
 }
@@ -265,6 +307,8 @@ function togglePref(btn) {
     const field = btn.dataset.field;
     const key = cat + ':' + field;
     const want = !btn.classList.contains('on');
+    const token = notifAccountToken();
+    if (!token) { toast(NOTIF_SWITCHED, 'error'); return Promise.resolve(); }
     const entry = _prefSaves.get(key) || { chain: Promise.resolve(), seq: 0, pending: 0, want, saved: !want, known: true, settledAt: 0 };
     const seq = ++entry.seq;
     entry.want = want;
@@ -274,12 +318,12 @@ function togglePref(btn) {
         let outcome = 'saved';
         let reason = '';
         try {
-            await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, [field]: want }) });
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify({ category: cat, [field]: want }) }));
             entry.saved = want; entry.known = true;
         } catch (err) {
             reason = err && err.message ? err.message : 'try again';
             if (seq === entry.seq) {
-                const held = await readPrefBack(cat, field);
+                const held = await readPrefBack(cat, field, token);
                 if (held === null) { entry.known = false; outcome = 'unknown'; }
                 else { entry.saved = held; entry.known = true; outcome = held === want ? 'saved' : 'refused'; }
             } else {

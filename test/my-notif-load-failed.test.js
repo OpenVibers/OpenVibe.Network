@@ -40,9 +40,15 @@ function makePage() {
     };
     const form = el();
     const byId = { 'notif-prefs': grid, 'quiet-form': form, 'quiet-tz': el(), 'quiet-on': el(), 'quiet-start': el({ value: '22:00' }), 'quiet-end': el({ value: '07:00' }), 'quiet-status': el() };
+    // The browser's accounts: the page (its header) is account 1; another tab may switch the active one to 2.
+    const store = { openvibe_active_account: '1', ov_token: 'tokA' };
+    const sent = [];   // every request: { method, url, token }
     const ctx = {
-        console: { error() {} }, Promise, JSON, Map, Number, Intl, setTimeout,
+        console: { error() {} }, Promise, JSON, Map, Number, Intl, setTimeout, String,
         isAnonSession: () => false,
+        myPageAccount: { active: '1', token: 'tokA', userId: '1' },
+        localStorage: { getItem: (k) => (k in store ? store[k] : null) },
+        getAuthToken: () => store.ov_token,
         toast: (msg, kind) => toasts.push({ msg, kind }),
         showLoadFailed: (box, what, err, retry) => failed.push({ box, what, retry }),
         document: {
@@ -50,6 +56,8 @@ function makePage() {
             createElement: () => el(),
         },
         apiFetch: async (url, opts) => {
+            // apiFetch sends options.token when given, otherwise whichever account is active as the request leaves.
+            sent.push({ method: (opts && opts.method) || 'GET', url, token: opts && opts.token !== undefined ? opts.token : store.ov_token });
             if (opts && opts.method === 'PUT') { puts.push(JSON.parse(opts.body)); }
             const key = (opts && opts.method ? opts.method + ' ' : '') + url;
             let a = answers[key];
@@ -61,7 +69,8 @@ function makePage() {
     };
     vm.createContext(ctx);
     vm.runInContext(src.slice(start, end), ctx);
-    return { ctx, failed, toasts, answers, puts, grid, form, byId, rows: () => rows };
+    const switchTo = (active, token) => { store.openvibe_active_account = active; store.ov_token = token; };
+    return { ctx, failed, toasts, answers, puts, grid, form, byId, rows: () => rows, sent, switchTo };
 }
 
 const lost = () => Object.assign(new Error('Failed to fetch'), { network: true });
@@ -227,6 +236,135 @@ function later() { let settle; const p = new Promise((r) => { settle = r; }); re
         assert.strictEqual(s.value, 'weekly', 'the menu keeps what the server last confirmed');
         assert.strictEqual(s.dataset.was, 'weekly');
         assert.ok(page.toasts.length === 1 && /^Not confirmed/.test(page.toasts[0].msg), 'it says the choice is not confirmed');
+    }
+
+    // 6. Another tab switches the browser from account A (the page's header) to B while this page waits. Every read and
+    //    save goes with A's token, taken when the choice was made: A's queued choice is never saved on B, B's settings
+    //    are never read into A's page, and a choice made after the switch is not sent anywhere.
+    {
+        const toggle = (cat, field, on) => {
+            const classes = new Set(['toggle', on ? 'on' : 'off']);
+            return { dataset: { cat, field }, attrs: {},
+                classList: { contains: (c) => classes.has(c), toggle: (c, f) => { if (f) classes.add(c); else classes.delete(c); } },
+                setAttribute(k, v) { this.attrs[k] = String(v); }, removeAttribute(k) { delete this.attrs[k]; }, isOn: () => classes.has('on') };
+        };
+        const tokens = (page, method) => page.sent.filter((x) => x.method === method).map((x) => x.token);
+
+        // A digest save waits behind a slow one; the switch to B comes before it leaves, and the slow one then fails.
+        let page = makePage();
+        const put1 = later();
+        let putCalls = 0;
+        page.answers['PUT /api/notifications/preferences'] = () => (++putCalls === 1 ? put1.p.then(() => lost()) : { ok: true });
+        page.answers['/api/notifications/preferences'] = { ok: true, preferences: [{ category: 'social', digest: 'off' }] };
+        let s = el({ value: 'daily', dataset: { cat: 'social', was: 'off' } });
+        const first = page.ctx.setDigest(s);
+        s.value = 'weekly';
+        const second = page.ctx.setDigest(s);
+        await Promise.resolve();
+        page.switchTo('2', 'tokB');
+        put1.settle();
+        await first; await second;
+        assert.deepStrictEqual(page.puts.map((x) => x.digest), ['daily', 'weekly']);
+        assert.deepStrictEqual(tokens(page, 'PUT'), ['tokA', 'tokA'], 'both of A\'s choices are saved on A, none on B');
+        assert.deepStrictEqual(tokens(page, 'GET'), ['tokA'], 'the read-back asks A, not B');
+
+        // A digest choice made after the switch: nothing is sent, the menu goes back, the page asks for a reload.
+        page = makePage();
+        page.switchTo('2', 'tokB');
+        s = el({ value: 'daily', dataset: { cat: 'social', was: 'weekly' } });
+        await page.ctx.setDigest(s);
+        assert.deepStrictEqual(page.sent, [], 'a choice made under A\'s header is not sent to B');
+        assert.strictEqual(s.value, 'weekly');
+        assert.ok(page.toasts.length === 1 && /switched accounts in another tab/.test(page.toasts[0].msg));
+
+        // A switch tap queued behind a slow one, the switch to B in between: saved on A, read back from A.
+        page = makePage();
+        const tap1 = later();
+        putCalls = 0;
+        page.answers['PUT /api/notifications/preferences'] = () => (++putCalls === 1 ? tap1.p.then(() => ({ ok: true })) : lost());
+        page.answers['/api/notifications/preferences'] = { ok: true, preferences: [{ category: 'chat', push: 1 }] };
+        const b = toggle('chat', 'push', true);
+        const t1 = page.ctx.togglePref(b);
+        const t2 = page.ctx.togglePref(b);
+        await Promise.resolve();
+        page.switchTo('2', 'tokB');
+        tap1.settle();
+        await t1; await t2;
+        assert.strictEqual(page.puts.length, 2);
+        assert.deepStrictEqual(tokens(page, 'PUT'), ['tokA', 'tokA'], 'A\'s taps are saved on A');
+        assert.deepStrictEqual(tokens(page, 'GET'), ['tokA'], 'the read-back asks A');
+
+        // A tap after the switch: nothing is sent, the switch stays, the page asks for a reload.
+        page = makePage();
+        page.switchTo('2', 'tokB');
+        const c = toggle('chat', 'push', true);
+        await page.ctx.togglePref(c);
+        assert.deepStrictEqual(page.sent, []);
+        assert.strictEqual(c.isOn(), true);
+        assert.ok(/switched accounts in another tab/.test(page.toasts[0].msg));
+
+        // Try again on the preferences after the switch: B's settings are not drawn under A's header.
+        page = makePage();
+        page.answers['/api/notifications/preferences'] = lost();
+        await page.ctx.loadNotifPrefs();
+        page.switchTo('2', 'tokB');
+        page.answers['/api/notifications/preferences'] = { ok: true, preferences: [{ category: 'chat', push: 0 }] };
+        await page.failed[0].retry();
+        assert.deepStrictEqual(page.sent.map((x) => x.token), ['tokA'], 'nothing is read from B');
+        assert.strictEqual(page.rows().filter((r) => r.tag === 'button').length, 0, 'no switch shows B\'s settings');
+        const note = page.rows().find((r) => r.classes.includes('notif-load'));
+        assert.ok(note && /switched accounts in another tab/.test(note.textContent), 'the card asks for a reload');
+
+        // Try again on the quiet hours after the switch: no read of B, no form to save over B's window.
+        page = makePage();
+        page.answers['/api/notifications/quiet-hours'] = lost();
+        await page.ctx.loadQuietHours();
+        page.switchTo('2', 'tokB');
+        page.answers['/api/notifications/quiet-hours'] = { ok: true, enabled: true, start: '23:00', end: '06:30', tz: 'UTC', in_quiet: false };
+        await page.failed[0].retry();
+        assert.deepStrictEqual(page.sent.map((x) => x.token), ['tokA']);
+        assert.strictEqual(page.form.style.display, 'none');
+        assert.ok(!page.form.listeners.submit);
+        assert.ok(/switched accounts in another tab/.test(page.form.next.textContent));
+
+        // The quiet-hours form loaded for A, then the switch: Save sends nothing and says why.
+        page = makePage();
+        page.answers['/api/notifications/quiet-hours'] = { ok: true, enabled: false, start: '22:00', end: '07:00', tz: 'UTC', in_quiet: false };
+        await page.ctx.loadQuietHours();
+        assert.deepStrictEqual(page.sent.map((x) => x.token), ['tokA'], 'the quiet hours are read with A\'s token');
+        page.switchTo('2', 'tokB');
+        await page.form.listeners.submit({ preventDefault() {} });
+        assert.strictEqual(page.puts.length, 0, 'A\'s window is not saved on B');
+        assert.ok(/switched accounts in another tab/.test(page.byId['quiet-status'].textContent));
+    }
+
+    // 7. A save answered 200 without ok (a proxy's page: apiFetch hands back {}) is no save: it is read back, or says
+    //    it was not saved, instead of keeping the choice as if the server had it.
+    {
+        let page = makePage();
+        page.answers['PUT /api/notifications/preferences'] = {};
+        page.answers['/api/notifications/preferences'] = { ok: true, preferences: [{ category: 'social', digest: 'off' }] };
+        const s = el({ value: 'daily', dataset: { cat: 'social', was: 'off' } });
+        await page.ctx.setDigest(s);
+        assert.strictEqual(s.value, 'off', 'the menu shows what the server holds');
+        assert.strictEqual(s.dataset.was, 'off');
+        assert.ok(page.toasts.length === 1 && /^Not saved/.test(page.toasts[0].msg));
+
+        page = makePage();
+        page.answers['PUT /api/notifications/preferences'] = {};
+        page.answers['/api/notifications/preferences'] = { ok: true, preferences: [{ category: 'chat', push: 1 }] };
+        const classes = new Set(['toggle', 'on']);
+        const b = { dataset: { cat: 'chat', field: 'push' }, classList: { contains: (c) => classes.has(c), toggle: (c, f) => { if (f) classes.add(c); else classes.delete(c); } }, setAttribute() {}, removeAttribute() {} };
+        await page.ctx.togglePref(b);
+        assert.strictEqual(classes.has('on'), true, 'the switch shows what the server holds (push on)');
+        assert.ok(page.toasts.length === 1 && /^Not saved/.test(page.toasts[0].msg));
+
+        page = makePage();
+        page.answers['/api/notifications/quiet-hours'] = { ok: true, enabled: false, start: '22:00', end: '07:00', tz: 'UTC', in_quiet: false };
+        await page.ctx.loadQuietHours();
+        page.answers['PUT /api/notifications/quiet-hours'] = {};
+        await page.form.listeners.submit({ preventDefault() {} });
+        assert.ok(/^Not saved/.test(page.byId['quiet-status'].textContent), 'not "Saved. Off"');
     }
 
     console.log('my notification load and save failures: ok');
