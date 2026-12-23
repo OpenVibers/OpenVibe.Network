@@ -695,7 +695,7 @@ async function requestGrant(db, actor, projectId, appId, { capability }, { ctx, 
                         requested_at = excluded.requested_at, decided_by = excluded.decided_by, decided_at = excluded.decided_at`)
             .run(app.id, capability, audience, status, actor.label, t, approveNow ? actor.label : null, approveNow ? t : null);
         if (approveNow) await grantEvent(db, actor, project.id, app.id, capability, audience, existing ? existing.status : 'none', 'approved', ctx);
-        else await audit(db, { projectId: project.id, actor: actor.label, action: 'grant.requested', target: `app:${app.id}`, detail: { capability, audience }, ctx });
+        else await audit(db, { projectId: project.id, actor: actor.label, action: 'grant.requested', target: `app:${app.id}`, detail: { capability, audience, sensitive: policy.sensitivity(capability) || undefined }, ctx });
     });
     return await grantViewOf(db, app.id, capability, settings);
 }

@@ -90,7 +90,15 @@ const { getDb } = require('../server/db/database');
         ({ grants } = await agrees(P, A, secret, 'both approved'));
         assert.strictEqual(grants['media.object.read'].in_tokens, true);
 
+        // A developer's request for a sensitive capability waits, and its audit row says sensitive like every other change.
+        r = await api('dev', 'POST', `/${P}/apps/${A}/grants`, { capability: 'blog.post.publish' });
+        assert.deepStrictEqual([r.body.status, r.body.sensitive, r.body.in_tokens], ['requested', true, false], r.text);
+
         const auditRows = (await api('owner', 'GET', `/${P}/audit`)).body.entries;
+        const asked = auditRows.find((e) => e.action === 'grant.requested' && e.detail && e.detail.capability === 'blog.post.publish');
+        assert.ok(asked && asked.detail.sensitive === true, `the audit of a request for a sensitive capability says so: ${JSON.stringify(asked && asked.detail)}`);
+        const askedRead = auditRows.find((e) => e.action === 'grant.requested' && e.detail && e.detail.capability === 'media.object.read');
+        assert.ok(askedRead && askedRead.detail.sensitive === undefined, 'an ordinary request is not marked');
         const del = auditRows.find((e) => e.action === 'grant.approved' && e.detail && e.detail.capability === 'media.object.delete');
         assert.ok(del && del.detail.sensitive === true, 'the audit of a sensitive approval says so');
         const read = auditRows.find((e) => e.action === 'grant.approved' && e.detail && e.detail.capability === 'media.object.read');
