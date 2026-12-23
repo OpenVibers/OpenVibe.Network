@@ -107,8 +107,9 @@ async function upsertItem(db, it) {
         ];
         // What a deal costs (feed.item@1 1.1.0): the price now, the price before, and the shop. A price is its amount and
         // currency together; the price before is only meaningful beside a price, in that price's currency. A fact the
-        // source stops stating is kept, never erased by a later read; a new currency drops a price before that was in
-        // the old one and is not stated again (unknown, not compared across currencies).
+        // source stops stating is kept, never erased by a later read. A price before belongs to the price it was stated
+        // beside: a new price (another amount or another currency) that does not state its own drops the stored one, which
+        // compared with a price no longer asked ("$25, was $23"); the same price restated without it keeps it.
         const price = statedPrice(it.price_amount, it.price_currency);
         const was = price ? statedAmount(it.was_price) : null;
         const storeName = it.store_name ? String(it.store_name).slice(0, 60) : null;
@@ -133,13 +134,13 @@ async function upsertItem(db, it) {
                     actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?), origin = ?, visibility = ?,
                     picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = COALESCE(?, starts_at),
                     price_amount = CASE WHEN ? THEN ? ELSE price_amount END, price_currency = CASE WHEN ? THEN ? ELSE price_currency END,
-                    was_price = CASE WHEN ? THEN ? WHEN ? AND price_currency IS DISTINCT FROM ? THEN NULL ELSE was_price END,
+                    was_price = CASE WHEN ? THEN ? WHEN ? AND (price_currency IS DISTINCT FROM ? OR price_amount IS DISTINCT FROM ?::double precision) THEN NULL ELSE was_price END,
                     store_name = COALESCE(?, store_name),
                     occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, ${VIA_KEPT}, updated_at = now()
                 WHERE source_service = ? AND source_type = ? AND source_id = ?`)
                 .run(...values.slice(0, 19),
                     !!price, price ? price.amount : null, !!price, price ? price.currency : null,
-                    was != null, was, !!price, price ? price.currency : null,
+                    was != null, was, !!price, price ? price.currency : null, price ? price.amount : null,
                     storeName, moving ? true : false, at, via, ...key);
             return { item: await find.get(...key), created: false };
         }

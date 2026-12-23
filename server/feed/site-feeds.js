@@ -382,14 +382,15 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             const named = listed.get(site.id);
             const scope = sweepScope(site);
             // This reader's own rows only, never asked first, then the longest since; a page of candidates, the listed
-            // ones skipped. updated_at as text: the deletion below needs the row unchanged, to the microsecond.
+            // ones skipped. updated_at as text: the deletion below needs the row unchanged, to the microsecond. MediaHub's
+            // videos are never asked (their explicit receipt path decides) and never stamped, so they are left out here:
+            // in the page they would stay first forever and keep MediaHub's other rows from ever being asked.
             const rows = await db.prepare(`SELECT id, source_type, source_id, url, updated_at::text AS stamp FROM feed_items
-                    WHERE source_service = ? AND via = ? AND (checked_at IS NULL OR checked_at < ?)
+                    WHERE source_service = ? AND via = ? AND (checked_at IS NULL OR checked_at < ?) AND NOT (? AND source_type = 'video')
                     ORDER BY checked_at ASC NULLS FIRST, occurred_at DESC LIMIT ?`)
-                .all(site.id, VIA, before, budget + named.size);
+                .all(site.id, VIA, before, site.id === 'media-hub', budget + named.size);
             for (const row of rows) {
                 if (out.asked >= budget) break;
-                if (site.id === 'media-hub' && row.source_type === 'video') continue;
                 const key = `${row.source_type}:${row.source_id}`;
                 if (named.has(key)) continue;
                 await db.prepare('UPDATE feed_items SET checked_at = ? WHERE id = ?').run(new Date(now()).toISOString(), row.id);

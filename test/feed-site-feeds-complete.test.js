@@ -200,13 +200,14 @@ const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed
     assert.deepStrictEqual(await priceOf('d1'), [17, 'USD', 23], 'a price left out keeps the stored $17 and was-$23');
     assert.strictEqual(new Date(after.occurred_at).toISOString(), new Date(before.occurred_at).toISOString(), 'the edit keeps the item\'s time');
     assert.deepStrictEqual(await rank(), ['d2', 'd1'], 'and its place in the feed');
-    // A new price and was-price replace it; a stated 0 is a genuine free offer (the was-price, left out, stays).
+    // A new price and was-price replace it; a stated 0 is a genuine free offer (a new amount that states no was-price
+    // has none: the old one was stated beside the old price).
     lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d1', '10', { price: { amount: '8.00', currency: 'USD' }, was: 10 }), deal('d2', '11')] });
     await pass();
     assert.deepStrictEqual(await priceOf('d1'), [8, 'USD', 10], 'an edited price and was-price arrive');
     lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d1', '10', { price: { amount: 0, currency: 'USD' } }), deal('d2', '11')] });
     await pass();
-    assert.deepStrictEqual(await priceOf('d1'), [0, 'USD', 10], 'a stated 0 is stored as 0');
+    assert.deepStrictEqual(await priceOf('d1'), [0, 'USD', null], 'a stated 0 is stored as 0');
     // The store itself: nothing stated is nothing (a collector's unpriced row is not $0), and is no erasure.
     const row = { source_service: 'deals', source_type: 'offer', source_id: 'x1', kind: 'deal', title: 'An offer', url: 'https://openvibe.deals/o/x1', site: 'deals', site_name: 'Deals', origin: 'system', occurred_at: '2026-12-21T09:00:00Z' };
     await store.upsertItem(db, { ...row, price_amount: null, price_currency: null, was_price: null });
@@ -241,7 +242,14 @@ const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed
     assert.deepStrictEqual(await priceOf('d3'), [15, 'GBP', 20], 'currency: a new currency with its price before');
     lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d3', '11', { price: { amount: 14, currency: 'gbp' } })] });
     await pass();
-    assert.deepStrictEqual(await priceOf('d3'), [14, 'GBP', 20], 'currency: the same currency keeps its price before');
+    // A price before belongs to the price it was stated beside: a new amount that states none drops it (review of
+    // f44d6e44: 17 USD was 23, then 25 USD, kept "was 23" under a higher price); the same price restated keeps it.
+    assert.deepStrictEqual(await priceOf('d3'), [14, 'GBP', null], 'currency: a new amount without its price before drops the old one');
+    lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d3', '11', { price: { amount: 14, currency: 'GBP' }, was: 20 })] });
+    await pass();
+    lists['https://openvibe.deals'] = () => ({ site: 'deals', items: [deal('d3', '11', { price: { amount: 14, currency: 'gbp' } })] });
+    await pass();
+    assert.deepStrictEqual(await priceOf('d3'), [14, 'GBP', 20], 'currency: the same price restated keeps its price before');
     // The store, for every producer: half a price or a non-number is nothing, on a new row and on an edit.
     await store.upsertItem(db, { ...row, source_id: 'x2', url: 'https://openvibe.deals/o/x2', price_amount: false, price_currency: 'USD', was_price: [] });
     assert.deepStrictEqual(await priceOf('x2'), [null, null, null], 'currency: a false amount stores no price, not $0');
