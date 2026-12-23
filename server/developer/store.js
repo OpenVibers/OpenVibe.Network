@@ -629,15 +629,42 @@ function grantView(g) {
     return { app_id: g.app_id, capability: g.capability, audience: g.audience, status: g.status, requested_by: g.requested_by, requested_at: g.requested_at, decided_by: g.decided_by || null, decided_at: g.decided_at || null };
 }
 
+/**
+ * Grants as members see them, labelled from the installed contracts and the app and project as they are at read time
+ * (nothing is stored, so rows made before the labels existed read the same):
+ *   sensitive   the catalog's mark for the capability (a consequential call), null when the catalog no longer knows it
+ *   in_tokens   whether an app token minted now by /oauth/token carries it
+ *   held_back   for an approved grant that is not in tokens, why (the same rules as /oauth/token): app.revoked,
+ *               project.archived, project.environment_not_enabled, audience.sandbox_off, grant.not_grantable,
+ *               grant.unknown_capability, grant.audience_changed or grant.beyond_allowance; otherwise null
+ * Approved is a decision; in_tokens is what the app can do with it now. A failed read is an error, never "in tokens".
+ */
+async function grantViews(db, appId, rows, settings) {
+    const app = await db.prepare('SELECT * FROM dev_apps WHERE id = ?').get(appId);
+    const project = app ? await db.prepare('SELECT * FROM dev_projects WHERE id = ?').get(app.project_id) : null;
+    const s = settings || policy.settings();
+    const whole = policy.appHeldBack(app, project);
+    return rows.filter(Boolean).map((g) => {
+        const held = g.status !== 'approved' ? null
+            : (whole || (policy.sandboxAudienceOff(app, g.audience, s) ? 'audience.sandbox_off' : null)
+                || policy.capabilityHeldBack(g.capability, g.audience, project, app, s));
+        return { ...grantView(g), sensitive: policy.sensitivity(g.capability), in_tokens: g.status === 'approved' && !held, held_back: held };
+    });
+}
+
+async function grantViewOf(db, appId, capability, settings) {
+    return (await grantViews(db, appId, [await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(appId, capability)], settings))[0];
+}
+
 async function grantEvent(db, actor, projectId, appId, capability, audience, from, to, ctx, reason) {
-    await audit(db, { projectId, actor: actor.label, action: `grant.${to}`, target: `app:${appId}`, detail: { capability, audience, from, reason: reason || undefined }, ctx,
+    await audit(db, { projectId, actor: actor.label, action: `grant.${to}`, target: `app:${appId}`, detail: { capability, audience, from, reason: reason || undefined, sensitive: policy.sensitivity(capability) || undefined }, ctx,
         event: { type: 'network.grant.changed', subject: { type: 'app', id: appId }, payload: { project_id: projectId, capability, audience, from, to } } });
 }
 
-async function listGrants(db, actor, projectId, appId) {
+async function listGrants(db, actor, projectId, appId, { settings } = {}) {
     const { project } = await access(db, actor, projectId, { allowArchived: true });
     const app = await loadApp(db, project.id, appId);
-    return (await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? ORDER BY capability').all(app.id)).map(grantView);
+    return await grantViews(db, app.id, await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? ORDER BY capability').all(app.id), settings);
 }
 
 /** Inside the project's allowance, or (sandbox apps) the sandbox allowance. */
@@ -657,7 +684,7 @@ async function requestGrant(db, actor, projectId, appId, { capability }, { ctx, 
     if (!g.grantable) fail(g.code === 'grant.unknown_capability' ? 422 : 403, g.code, g.reason);
     const audience = policy.audienceOf(capability);
     const existing = await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(app.id, capability);
-    if (existing && ['approved', 'requested'].includes(existing.status)) return grantView(existing);
+    if (existing && ['approved', 'requested'].includes(existing.status)) return await grantViewOf(db, app.id, capability, settings);
     const approveNow = RANK[role] >= RANK.admin && withinAllowance(project, app, capability, settings);
     const status = approveNow ? 'approved' : 'requested';
     const t = nowIso();
@@ -670,7 +697,7 @@ async function requestGrant(db, actor, projectId, appId, { capability }, { ctx, 
         if (approveNow) await grantEvent(db, actor, project.id, app.id, capability, audience, existing ? existing.status : 'none', 'approved', ctx);
         else await audit(db, { projectId: project.id, actor: actor.label, action: 'grant.requested', target: `app:${app.id}`, detail: { capability, audience }, ctx });
     });
-    return grantView(await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(app.id, capability));
+    return await grantViewOf(db, app.id, capability, settings);
 }
 
 async function decideGrant(db, actor, projectId, appId, capability, decision, { ctx, settings }) {
@@ -685,7 +712,7 @@ async function decideGrant(db, actor, projectId, appId, capability, decision, { 
         if (!withinAllowance(project, app, g.capability, settings)) {
             fail(403, 'grant.beyond_allowance', `${g.capability} is not in this project's ${app.environment === 'sandbox' ? 'allowance or the sandbox allowance' : 'allowance (staff set it for production apps)'}`);
         }
-        if (g.status === 'approved') return grantView(g);
+        if (g.status === 'approved') return await grantViewOf(db, app.id, g.capability, settings);
     } else if (decision === 'denied') {
         if (g.status !== 'requested') fail(409, 'grant.not_pending', `grant is ${g.status}`);
     } else if (decision === 'revoked') {
@@ -699,7 +726,7 @@ async function decideGrant(db, actor, projectId, appId, capability, decision, { 
         // The app's agents lose the delegated grants it no longer covers (WS-Z2).
         if (decision === 'revoked') await require('./agents').revokeBeyondHost(db, 'host_app_id = ?', [app.id], { actor: actor.label, ctx, settings });
     });
-    return grantView(await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(app.id, g.capability));
+    return await grantViewOf(db, app.id, g.capability, settings);
 }
 
 // ── Quotas ─────────────────────────────────────────────────────
