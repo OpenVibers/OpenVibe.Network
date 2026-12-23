@@ -218,6 +218,8 @@ async function update(db, subject, body, { nowMs = Date.now(), streaming = false
         await announce(db, after, publicView(after, { nowMs, self: false, streaming }), nowMs);
         view = publicView(after, { nowMs, self: true, streaming });
     });
+    // "Show my status" or Invisible may have changed: the footer's list stops using what it read before (frame/seen.js).
+    if (body.show_status !== undefined || body.state !== undefined) seen.choicesChanged();
     return view;
 }
 

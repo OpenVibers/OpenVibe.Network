@@ -447,7 +447,7 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
 router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name === undefined
     ? next() : usernameRoutes.guard(req, res, next), async (req, res) => {
     const db = await getDb(req);
-    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places } = req.body;
+    const { display_name, bio, avatar_url, email, profile_color, profile_public, online_listed, public_page_bio, public_page_links, public_page_places } = req.body;
     const updates = [];
     const params = [];
 
@@ -473,6 +473,12 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
     if (profile_color !== undefined) { updates.push('profile_color = ?'); params.push(profile_color); }
     // openvibe.network/@you (server/profile/public.js): shown to everyone, or only your name and picture.
     if (profile_public !== undefined) { updates.push('profile_public = ?'); params.push(profile_public ? 1 : 0); }
+    // The footer's "who is online" list (server/frame/service.js) names a person to every visitor only after this
+    // opt-in (off by default); only true turns it on.
+    if (online_listed !== undefined) {
+        if (typeof online_listed !== 'boolean') return res.status(400).json({ error: 'online_listed must be true or false' });
+        updates.push('online_listed = ?'); params.push(online_listed ? 1 : 0);
+    }
     if (public_page_bio !== undefined) {
         const text = String(public_page_bio || '').trim();
         if (text.length > 280) return res.status(400).json({ error: 'Your public page bio can be up to 280 characters' });
@@ -522,6 +528,8 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         if (e.code === '23505' || /UNIQUE/.test(e.message)) return res.status(409).json({ error: 'That email address is already used by another account' });
         throw e;
     }
+    // The footer list read before this write is not used again (it may still name someone who just opted out).
+    if (online_listed !== undefined) require('../frame/seen').choicesChanged();
     // A new address is unverified until confirmed; kick off the confirmation email.
     if (emailChanged) { try { await require('./email-verify').onEmailChanged(req, req.user.id); } catch { /* */ } }
 

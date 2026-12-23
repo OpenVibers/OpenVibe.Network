@@ -272,6 +272,9 @@ function renderProfile(user) {
     const pub = document.getElementById('pf-public');
     pub.checked = user.profile_public === undefined || Number(user.profile_public) !== 0;
     pub.disabled = !!user.is_anon;
+    // The footer's "who is online" list names you only when this is on (off unless you turned it on).
+    const listed = document.getElementById('pf-online-listed');
+    if (listed) { listed.checked = Number(user.online_listed) === 1; listed.disabled = !!user.is_anon; }
     renderUsernameLinks(user);
     const pageBio = document.getElementById('public-page-bio');
     if (pageBio) {
@@ -472,6 +475,8 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
             email: document.getElementById('pf-email').value || undefined,
             profile_color: document.getElementById('pf-color').value,
             profile_public: document.getElementById('pf-public').checked,
+            // undefined (a page from before the switch) leaves the choice as it is.
+            online_listed: document.getElementById('pf-online-listed')?.checked,
         })});
         mergeProfileResponse(data.user);
         renderHeader(currentUser);

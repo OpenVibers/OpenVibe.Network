@@ -35,7 +35,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('accou
             return { rows, save: { name: save.getAttribute('aria-label'), w: sr.width, h: sr.height, left: sr.left, right: sr.right }, vw: innerWidth, sw: document.documentElement.scrollWidth };
         })())`));
         assert.strictEqual(got.vw, 390);
-        assert.strictEqual(got.rows.length, 2, 'two switch rows');
+        assert.strictEqual(got.rows.length, 3, 'three switch rows');
         assert.strictEqual(got.sw, 390, 'no horizontal overflow');
         for (const row of got.rows) {
             assert.strictEqual(row.display, 'flex', 'Shared switch row stays flex');
@@ -46,7 +46,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('accou
         }
         assert.strictEqual(got.save.name, 'Save changes');
         assert.ok(got.save.w >= 24 && got.save.h >= 24 && got.save.left >= 0 && got.save.right <= 390, 'save action fits');
-        // Real keyboard order through the two switches to the save button; Space toggles the focused switch.
+        // Real keyboard order through the three switches to the save button; Space toggles the focused switch.
         await page.evaluate("document.querySelector('#pf-color').focus()");
         const key = async (k, code, vk) => { await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: vk }); await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk }); };
         await key('Tab', 'Tab', 9);
@@ -56,6 +56,11 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('accou
         assert.strictEqual(await page.evaluate("document.querySelector('#pf-public').checked"), !before, 'Space toggles the switch');
         await key('Tab', 'Tab', 9);
         assert.strictEqual(await page.evaluate('document.activeElement.id'), 'pf-public-link', 'Tab still reaches the public-profile link');
+        await key('Tab', 'Tab', 9);
+        assert.strictEqual(await page.evaluate('document.activeElement.id'), 'pf-online-listed', 'Tab reaches the Who\'s online switch');
+        assert.strictEqual(await page.evaluate("document.querySelector('#pf-online-listed').checked"), false, 'Who\'s online starts off');
+        await key(' ', 'Space', 32);
+        assert.strictEqual(await page.evaluate("document.querySelector('#pf-online-listed').checked"), true, 'Space turns it on');
         await key('Tab', 'Tab', 9);
         assert.strictEqual(await page.evaluate('document.activeElement.id'), 'levels-board', 'Tab reaches leaderboard switch');
         await key('Tab', 'Tab', 9);
