@@ -170,10 +170,12 @@ router.get('/authorize', async (req, res) => {
             const { verifySession, setSessionCookies } = require('./session');
             const have = isExtensionOrigin(req.headers.origin) ? null : (req.cookies?.ov_token || req.cookies?.ov_sso);
             const out = await verifySession(have, { db, publicKey: req.app.locals.publicKey, config: getConfig(req) });
-            if (!out.error) {
-                const token = out.renew ? require('./routes').signToken(out.user, req.app.locals.privateKey, getConfig(req), { renew: out.decoded }) : have;
+            // A renewal waits on the standing look; the account is checked again after it (a ban meanwhile signs no one in).
+            const ok = out.error ? out : out.renew ? await require('./session').readyToRenew(db, out.user, out.decoded) : out;
+            if (!ok.error) {
+                const token = out.renew ? require('./routes').signToken(ok.user, req.app.locals.privateKey, getConfig(req), { renew: out.decoded }) : have;
                 if (!isExtensionOrigin(req.headers.origin)) setSessionCookies(res, token);
-                const code = await issueCode(db, { clientId: client_id, userId: out.user.id, redirectUri: redirect_uri, scope: requestScope, pkce, nonce });
+                const code = await issueCode(db, { clientId: client_id, userId: ok.user.id, redirectUri: redirect_uri, scope: requestScope, pkce, nonce });
                 return res.redirect(withCode(redirect_uri, code, requestState));
             }
         } catch { /* fall through */ }

@@ -36,9 +36,15 @@ async function optionalAuth(req, res, next) {
     const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : req.cookies?.ov_token;
     if (!token) return next();
     try {
-        const { verifySession, COOKIE } = require('../auth/session');
-        const out = await verifySession(token, { db: await getDb(req), publicKey: req.app.locals.publicKey, config: req.app.locals.config });
+        const { verifySession, readyToRenew, COOKIE } = require('../auth/session');
+        let out = await verifySession(token, { db: await getDb(req), publicKey: req.app.locals.publicKey, config: req.app.locals.config });
         if (out.error) return next();
+        // A renewal waits on the standing look; the account is checked again after it (a ban meanwhile: anonymous).
+        if (out.renew) {
+            const again = await readyToRenew(await getDb(req), out.user, out.decoded);
+            if (again.error) return next();
+            out = { ...out, user: again.user };
+        }
         // Routes here read both req.user.sub (JWT shape) and req.user.id (row shape) — give them both.
         req.user = { ...out.decoded, ...out.user, sub: out.user.id, id: out.user.id }; req.token = token;
         if (out.renew) {
