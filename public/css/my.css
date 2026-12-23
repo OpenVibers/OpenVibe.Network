@@ -815,6 +815,21 @@ body.my-needs-visible #ovdk-pill { display:none !important; }
 .mc-role-chip { display:inline-flex; align-items:center; min-height:28px; padding:2px 10px; border:1px solid var(--border); border-radius:999px; background:var(--bg-secondary); color:var(--text-secondary); font-size: 12px; font-weight:650; }
 .mc-role-chip.is-empty { opacity:.7; }
 .me-acts { margin-bottom: 20px; }
+/* Agents (plan 61): the phone's way into the Action Center, one row under the quick actions. Each count has its own
+   word and dot, so running, waiting, scheduled, done and failed never read as one number. */
+.me-agents { display: flex; align-items: center; gap: 12px; min-height: 56px; margin: -10px 0 20px; padding: 10px 14px; border-radius: 16px; background: var(--bg-card); border: 1px solid var(--border); color: var(--text); text-decoration: none; }
+.me-agents[hidden] { display: none !important; }
+.me-agents:hover, .me-agents:focus-visible { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.me-agents-ic { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; font-size: 16px; color: var(--accent-light); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.me-agents-t { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.me-agents-t > b { font-size: 15px; font-weight: 800; }
+.me-agents-t > small { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; color: var(--text-secondary); }
+.me-agents-c { --c: var(--text-muted); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.me-agents-c::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+.me-agents-c b { font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+.me-agents-c[data-b="running"]::before { background: transparent; box-shadow: inset 0 0 0 2px var(--accent); } .me-agents-c[data-b="waiting"] { --c: var(--accent); }
+.me-agents-c[data-b="done"] { --c: var(--success); } .me-agents-c[data-b="failed"] { --c: var(--live-red); }
+.me-agents-go { flex: none; font-size: 13px; color: var(--text-muted); }
 .mc-count { margin:0 0 8px; color:var(--text-muted); font-size:12px; }
 #sec-machines { scroll-margin-top: 90px; }
 body.my-machines-open { padding-bottom: max(112px, calc(100vh - 90px)); }
@@ -822,7 +837,7 @@ body.my-machines-open { padding-bottom: max(112px, calc(100vh - 90px)); }
 /* openvibe.link/machines: server/link/routes.js serves this page with body.link-hub, and it is the Machines hub alone.
    The account home, the email card and the settings tabs stay on openvibe.network/my; nothing scrolls, and the
    section's heading is the page's h1. An anonymous session still sees its own notice in place of the machines. */
-.link-hub :is(#page-header, #needs-you, #receipts, #me-acts, #today, #setup-fold, #account-emails-card, #settings, .section-tabs) { display: none !important; }
+.link-hub :is(#page-header, #needs-you, #receipts, #me-acts, #me-agents, #today, #setup-fold, #account-emails-card, #settings, .section-tabs) { display: none !important; }
 .link-hub .settings { display: block; }
 .link-hub .settings > .section:not(#sec-machines, #sec-anon.active) { display: none; }
 .link-hub #sec-machines { display: block; }

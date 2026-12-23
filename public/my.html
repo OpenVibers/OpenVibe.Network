@@ -101,6 +101,16 @@
 
     <nav class="me-acts" id="me-acts" aria-label="Quick actions"></nav>
 
+    <!-- Agents (plan 61): the ✦ beside the bell is hidden under 640 px, so on a phone this row is the way into the
+         Action Center (openvibe-shared OpenVibeNotifications.openActions). my/today.js counts the lists GET
+         /api/v1/me/actions returned, the same lists the Action Center draws; it shows for every signed-in person,
+         even when nothing answered, so the queue is never out of reach. -->
+    <a class="me-agents" id="me-agents" href="#notifications" hidden>
+        <span class="me-agents-ic" aria-hidden="true"><i class="fa-solid fa-robot"></i></span>
+        <span class="me-agents-t"><b>Agents</b><small id="me-agents-counts">See what your agents are doing</small></span>
+        <i class="fa-solid fa-chevron-right me-agents-go" aria-hidden="true"></i>
+    </a>
+
     <!-- You, today (plan L43): what is happening for you now, what you were doing, your money, your sites and your
          numbers. my/today.js fills each block from its own API; a block with nothing in it stays out. -->
     <div class="td" id="today">

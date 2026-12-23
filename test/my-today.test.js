@@ -260,6 +260,53 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     p.sandbox.renderNeedsYou({ buckets: { waiting: [] } });
     assert.strictEqual(p.ids['needs-you'].hidden, true, 'an empty queue leaves the section out');
 
+    // ── Agents (plan 61): the phone's way into the Action Center, counted from the lists it opens ──
+    p = page();
+    assert.ok(HTML.indexOf('id="me-acts"') < HTML.indexOf('id="me-agents"') && HTML.indexOf('id="me-agents"') < HTML.indexOf('id="today"'), 'Agents sits under the quick actions');
+    assert.match(HTML, /<a class="me-agents" id="me-agents" href="#notifications" hidden>/, 'hidden until today.js has drawn it, a real link first');
+    assert.match(CSS, /\.me-agents \{[^}]*min-height: 56px/, 'a tap target taller than 44 px');
+    assert.doesNotMatch(CSS, /@media[^{]*\{[^}]*\.me-agents\b[^}]*display: none/, 'no screen size hides it');
+    assert.match(CSS, /\.link-hub :is\([^)]*#me-agents/, 'the Machines hub alone leaves it out');
+    const agents = p.ids['me-agents'];
+    agents.hidden = true;
+    const task = (id) => ({ service: 'actor', id, kind: 'agent_task', title: id });
+    const queue = { buckets: { running: [task('r1'), task('r2')], waiting: [task('w1')], scheduled: [], done: [task('d1'), task('d2'), task('d3')], failed: [task('f1')] },
+        counts: { running: 9, waiting: 9, scheduled: 9, done: 9, failed: 9 } };
+    p.sandbox.renderAgents(queue);
+    assert.strictEqual(agents.hidden, false);
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running1 waiting3 done1 failed', 'each count is the length of its list, never the answer\'s counts; a zero is left out');
+    assert.deepStrictEqual(p.ids['me-agents-counts'].children.map((c) => c.getAttribute('data-b')), ['running', 'waiting', 'done', 'failed'], 'each state its own chip');
+    assert.strictEqual(agents.getAttribute('aria-label'), 'Agents: 2 running, 1 waiting, 3 done, 1 failed');
+    const opened = [];
+    p.sandbox.OpenVibeNotifications = { openActions: (anchor) => opened.push(anchor) };
+    agents.click();
+    assert.deepStrictEqual([opened.length, opened[0] === agents, p.shown.length], [1, true, 0], 'a tap opens the Action Center, anchored on the row');
+    p.sandbox.renderAgents(queue);
+    agents.click();
+    assert.strictEqual(opened.length, 2, 'drawn again, one tap still opens it once');
+    delete p.sandbox.OpenVibeNotifications;
+    agents.click();
+    assert.deepStrictEqual(p.shown, ['notifications'], 'without the shared bell, the Notifications section below');
+    p.sandbox.renderAgents({ buckets: { running: [], waiting: [], scheduled: [], done: [], failed: [] } });
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, 'Nothing running or waiting');
+    agents.hidden = true;
+    p.sandbox.renderAgents(null);
+    assert.deepStrictEqual([agents.hidden, p.ids['me-agents-counts'].textContent], [false, 'See what your agents are doing'], 'no answer: still shown, still opens');
+    // Approving in Needs you takes the item out of the Agents count as well.
+    p.sandbox.apiFetch = () => Promise.resolve({ item: {} });
+    p.sandbox.toast = () => {};
+    p.sandbox.document.querySelectorAll = () => [];
+    p.sandbox.renderAgents(queue);
+    const retry = { service: 'actor', id: 'w1', kind: 'agent_task', title: 'w1', actions: ['retry', 'open'] };
+    await p.sandbox.nyDo(retry, 'retry', Object.assign(new Node('button'), { textContent: 'Try again', closest: () => null }));
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running3 done1 failed');
+    // loadToday draws it from the same answer the Needs you list reads.
+    p = page();
+    p.ids['me-agents'].hidden = true;
+    p.sandbox.apiFetch = (url) => url === '/api/v1/me/actions' ? Promise.resolve(queue) : Promise.reject(new Error('down'));
+    await p.sandbox.loadToday();
+    assert.deepStrictEqual([p.ids['me-agents'].hidden, p.ids['me-agents-counts'].textContent], [false, '2 running1 waiting3 done1 failed']);
+
     // ── Nothing to show: each block stays out; a new account gets "Start here" ──
     p = page();
     p.sandbox.renderNow({ live: [], following: 0, anyone_live: 4 }, { count: 0 });
@@ -282,6 +329,7 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     await p.sandbox.loadToday();
     assert.ok(/td-ready/.test(p.ids.today.className), 'drawn');
     assert.ok(p.ids['td-greeting'] === undefined && /Good|Up late/.test(p.ids['user-greeting'].textContent), 'with a greeting');
+    assert.strictEqual(p.ids['me-agents'].hidden, false, 'and the Agents row, so the queue is still one tap away');
 
     console.log('my today: live follows, continue, your sites by your own use, money and numbers; empty blocks stay out; APIs down still draws');
 })().catch((e) => { console.error(e); process.exit(1); });
