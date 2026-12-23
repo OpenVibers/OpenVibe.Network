@@ -59,6 +59,12 @@ function rowOut(r) {
     };
 }
 
+/** What the person sees about agent reads: the last one (when, how many items) and the count; null if none yet. */
+function agentsLastRead(u) {
+    if (!u?.history_agents_read_at) return null;
+    return { at: isoUtc(u.history_agents_read_at), items: Number(u.history_agents_read_items) || 0, reads: Number(u.history_agents_reads) || 0 };
+}
+
 async function createHistoryRoutes(db, requireAuth) {
     await ensureSchema(db);
     const router = express.Router();
@@ -88,10 +94,10 @@ async function createHistoryRoutes(db, requireAuth) {
         const total = (await db.prepare(`SELECT COUNT(*) AS c FROM user_history WHERE ${countWhere}`).get(...countParams))?.c || 0;
         const paused = !!(await db.prepare('SELECT history_paused FROM users WHERE id = ?').get(req.user.id))?.history_paused;
         res.set('Cache-Control', 'no-store');
-        const prefs = await db.prepare('SELECT history_agents_allowed, history_keep_private, history_keep_mature FROM users WHERE id = ?').get(req.user.id);
+        const prefs = await db.prepare('SELECT history_agents_allowed, history_keep_private, history_keep_mature, history_agents_read_at, history_agents_read_items, history_agents_reads FROM users WHERE id = ?').get(req.user.id);
         const services = (await db.prepare('SELECT service, COUNT(*) AS c FROM user_history WHERE user_id = ? GROUP BY service ORDER BY c DESC').all(req.user.id))
             .map(r => ({ service: r.service, label: SERVICE_LABELS[r.service] || r.service, count: r.c }));
-        res.json({ items: rows.map(rowOut), total, paused, keep_history: !paused, agents_allowed: !!prefs?.history_agents_allowed, keep_private: !!prefs?.history_keep_private, keep_mature: !!prefs?.history_keep_mature, next_cursor, services });
+        res.json({ items: rows.map(rowOut), total, paused, keep_history: !paused, agents_allowed: !!prefs?.history_agents_allowed, keep_private: !!prefs?.history_keep_private, keep_mature: !!prefs?.history_keep_mature, agents_last_read: agentsLastRead(prefs), next_cursor, services });
     });
 
     router.post('/', async (req, res) => {
@@ -160,12 +166,28 @@ async function createHistoryRoutes(db, requireAuth) {
         const r = await db.prepare('DELETE FROM user_history WHERE user_id = ? AND service = ?').run(req.user.id, String(req.params.site).slice(0, 32));
         res.json({ ok: true, deleted: r.changes });
     });
+    // The agent read (plan 372): only with the person's opt-in, never while they paused their history, only the
+    // one-year timeline they can see themselves, and every read leaves a mark they can review on /my.
+    // The consent is the one in force at the read itself, not a copy taken before it: the rows query and the read's
+    // record each carry the opt-in and the pause, so a pause or a revocation that lands while the read is running
+    // sends no rows and leaves no mark.
+    const AGENT_CONSENT = 'history_agents_allowed <> 0 AND COALESCE(history_paused, 0) = 0';
+    const agentRefusal = async (userId) => {
+        const s = await db.prepare('SELECT history_agents_allowed, history_paused FROM users WHERE id = ?').get(userId);
+        if (!s?.history_agents_allowed) return 'not_allowed';
+        return s.history_paused ? 'paused' : null;
+    };
     router.get('/agents/recent', async (req, res) => {
-        const allowed = await db.prepare('SELECT history_agents_allowed FROM users WHERE id = ?').get(req.user.id);
-        if (!allowed?.history_agents_allowed) return res.status(403).json({ error: 'not_allowed' });
+        res.set('Cache-Control', 'no-store');
+        const refused = await agentRefusal(req.user.id);
+        if (refused) return res.status(403).json({ error: refused });
         const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
-        const rows = await db.prepare('SELECT * FROM user_history WHERE user_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?').all(req.user.id, limit);
-        res.set('Cache-Control', 'no-store').json({ items: rows.map(rowOut) });
+        const rows = await db.prepare(`SELECT h.* FROM user_history h WHERE h.user_id = ? AND h.updated_at >= (now() - interval '1 year')::text
+            AND EXISTS (SELECT 1 FROM users WHERE users.id = h.user_id AND ${AGENT_CONSENT})
+            ORDER BY h.updated_at DESC, h.id DESC LIMIT ?`).all(req.user.id, limit);
+        const recorded = await db.prepare(`UPDATE users SET history_agents_read_at = ov_now(), history_agents_read_items = ?, history_agents_reads = history_agents_reads + 1 WHERE id = ? AND ${AGENT_CONSENT}`).run(rows.length, req.user.id);
+        if (!recorded?.changes) return res.status(403).json({ error: (await agentRefusal(req.user.id)) || 'not_allowed' });
+        res.json({ items: rows.map(rowOut) });
     });
     router.get('/find', async (req, res) => {
         const query = String(req.query.q || '').trim().slice(0, 120);
@@ -191,4 +213,4 @@ async function createHistoryRoutes(db, requireAuth) {
     return router;
 }
 
-module.exports = { createHistoryRoutes, ensureSchema, allowedUrl, serviceFromUrl, SERVICE_LABELS, TYPES };
+module.exports = { createHistoryRoutes, agentsLastRead, ensureSchema, allowedUrl, serviceFromUrl, SERVICE_LABELS, TYPES };
