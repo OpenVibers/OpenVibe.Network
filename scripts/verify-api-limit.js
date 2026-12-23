@@ -8,7 +8,7 @@
 //
 // 1. Preflights: --count OPTIONS at once (more than the burst of 240). None may be refused: they are not counted.
 // 2. Refusals: --count GETs at once, enough to pass the limit. Every refused one must be a 429 the page can read: CORS
-//    for the origin, Retry-After, and a problem+json body. Other answers (the app's own JSON) are left as they are.
+//    for the origin with credentials, Retry-After exposed to it, and a problem+json body. Other answers (the app's own JSON) are left as they are.
 // Exit 0 when both hold, 1 when one fails, 2 when the limit was never reached (raise --count). A request that failed
 // to answer counts as a failure, never as a pass. Run it after every hand reload of nginx; it only reads.
 
@@ -53,10 +53,15 @@ async function checkPreflights({ base, origin, path, count, fetchImpl = fetch })
 function refusalProblem(r, origin) {
     if (r.error) return `no answer (${r.error})`;
     if (r.status !== 429) return `status ${r.status}, not 429`;
+    // --origin is a first-party site (the app refuses another one's preflight), and its pages send credentials (the
+    // Frame's account switcher): a browser reads such an answer only with the origin itself and credentials, never *.
     const allow = r.headers.get('access-control-allow-origin');
-    if (allow !== origin && allow !== '*') return `Access-Control-Allow-Origin is ${allow || 'missing'}`;
-    if (allow === origin && r.headers.get('access-control-allow-credentials') !== 'true') return 'no Access-Control-Allow-Credentials for the origin';
+    if (allow !== origin) return `Access-Control-Allow-Origin is ${allow || 'missing'}, not ${origin}`;
+    if (r.headers.get('access-control-allow-credentials') !== 'true') return 'no Access-Control-Allow-Credentials for the origin';
     if (!/^[1-9]\d*$/.test(r.headers.get('retry-after') || '')) return `Retry-After is ${r.headers.get('retry-after') || 'missing'}`;
+    // A page on another origin cannot read Retry-After unless it is exposed (public/js/my/core.js waits for it).
+    const exposed = (r.headers.get('access-control-expose-headers') || '').split(',').map((h) => h.trim().toLowerCase());
+    if (!exposed.includes('retry-after')) return 'Retry-After is not in Access-Control-Expose-Headers, so the page cannot read it';
     if (!/json/.test(r.headers.get('content-type') || '')) return `content-type is ${r.headers.get('content-type') || 'missing'}`;
     let body = null;
     try { body = JSON.parse(r.body); } catch { /* reported below */ }

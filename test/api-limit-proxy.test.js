@@ -77,11 +77,11 @@ function proxyFromConf(conf) {
     return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-async function run(conf, count = 400) {
+async function run(conf, count = 400, origin = 'https://openvibe.my') {
     const server = await proxyFromConf(conf);
     const lines = [];
     try {
-        const code = await verify.main(['--base', `http://127.0.0.1:${server.address().port}`, '--count', String(count)], (l) => lines.push(l));
+        const code = await verify.main(['--base', `http://127.0.0.1:${server.address().port}`, '--count', String(count), '--origin', origin], (l) => lines.push(l));
         return { code, out: lines.join('\n') };
     } finally { server.close(); }
 }
@@ -106,6 +106,24 @@ async function run(conf, count = 400) {
     assert.strictEqual(opaque.code, 1, opaque.out);
     assert.match(opaque.out, /FAIL refusals \(200×\d+, 503×\d+\): status 503, not 429/);
 
+    // A page on openvibe.my reads Retry-After from openvibe.network only when it is exposed (a browser hides any other
+    // header cross-origin; the app's own CORS exposes it, server/public-cors.js). Without it the check fails.
+    const hidden = CONF.replace(/\n {8}add_header Access-Control-Expose-Headers Retry-After always;/, '');
+    assert.notStrictEqual(hidden, CONF);
+    const unread = await run(hidden);
+    assert.strictEqual(unread.code, 1, unread.out);
+    assert.match(unread.out, /FAIL refusals \(200×\d+, 429×\d+\): Retry-After is not in Access-Control-Expose-Headers/);
+
+    // A first-party site off the openvibe.<tld> pattern (open.shoes) sends credentials too (the Frame's account
+    // switcher): it must get itself back, not *, which a browser refuses for a credentialed request.
+    const shoes = await run(CONF, 400, 'https://open.shoes');
+    assert.strictEqual(shoes.code, 0, shoes.out);
+    const narrow = CONF.replace(/\(openvibe\\\.\[a-z\]\+\|openre\\\.stream\|open\\\.shoes\)/g, 'openvibe\\.[a-z]+');
+    assert.notStrictEqual(narrow, CONF);
+    const starred = await run(narrow, 400, 'https://open.shoes');
+    assert.strictEqual(starred.code, 1, starred.out);
+    assert.match(starred.out, /FAIL refusals \(200×\d+, 429×\d+\): Access-Control-Allow-Origin is \*, not https:\/\/open\.shoes/);
+
     // Under the limit nothing is proven: inconclusive, never a pass.
     const few = await run(CONF, 20);
     assert.strictEqual(few.code, 2, few.out);
@@ -126,6 +144,15 @@ async function run(conf, count = 400) {
     assert.deepStrictEqual(forOrigin('https://evil.example'), ['*', '']);
     assert.deepStrictEqual(forOrigin('https://openvibe.my.evil.example'), ['*', '']);
     assert.deepStrictEqual(forOrigin('http://openvibe.my'), ['*', '']);
+    assert.deepStrictEqual(forOrigin('https://evilopen.shoes'), ['*', '']);
+    assert.deepStrictEqual(forOrigin('https://open.shoes.evil.example'), ['*', '']);
+    // Every first-party origin the app's CORS allows with credentials (the service manifests' domains and the doors,
+    // server/first-party-origins.js) gets itself back with credentials from nginx too.
+    const firstParty = [...require('../server/first-party-origins').manifestOrigins()];
+    assert.ok(firstParty.includes('https://open.shoes') && firstParty.includes('https://ingest.openre.stream'), 'the manifests name the off-pattern sites');
+    const missed = firstParty.filter((o) => forOrigin(o).join(' ') !== `${o} true`);
+    assert.deepStrictEqual(missed, [], 'first-party origins that would get * from the busy 429');
+    assert.match(busy, /add_header Access-Control-Expose-Headers Retry-After always;/);
     assert.match(busy, /add_header Retry-After [1-9]\d* always;/);
 
     // The other location on the same zone (Link Send) refuses the same way; the app's own answers (its 429s, raw JSON)
