@@ -50,6 +50,19 @@ function transferId(from, to, service, kind, itemId) {
     return 'sht_' + h.slice(0, 26);
 }
 
+/**
+ * True when one of these subjects is an erased account. Account erasure drops the person's sharing rows
+ * (server/identity/account-data.js), so a late or replayed share event must not write them back. The
+ * users rows are read FOR SHARE: inside the caller's transaction an erasure, which locks them FOR UPDATE,
+ * cannot commit between this check and the write. A failed read throws; it never reads as "not erased".
+ */
+async function anyErased(db, subjects) {
+    const list = [...new Set(subjects.filter(isSubject))];
+    if (!list.length) return false;
+    const rows = await db.prepare(`SELECT deleted_at FROM users WHERE subject_id IN (${list.map(() => '?').join(',')}) FOR SHARE`).all(...list);
+    return rows.some((r) => r.deleted_at);
+}
+
 /** The schema lives in migrations/0038_sharing.sql; nothing is created at runtime. */
 function ensureSchema(db) { /* nothing to do */ }
 
@@ -206,7 +219,7 @@ async function countNameChecks(db, userId, since) {
 }
 
 module.exports = {
-    ensureSchema, isSubject, clean, iso, grantId, transferId,
+    ensureSchema, isSubject, clean, iso, grantId, transferId, anyErased,
     recordGrant, recordRevocation, recordTransfer, recordTransferState, recordTransferAcceptance,
     listGrants, listTransfers, personBySubject, personView, listSuggestions,
     recordNameCheck, countNameChecks,

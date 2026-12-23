@@ -49,6 +49,7 @@ async function granted(ctx, event, ref, payload, now) {
     if (!member) return 'ignored:payload';
     const owner = member.addedBy || ownerOf(event, payload);
     if (!owner) return 'ignored:owner';
+    if (await store.anyErased(ctx.db, [member.subject, owner])) return 'ignored:erased';
     const stored = await store.recordGrant(ctx.db, {
         recipient: member.subject,
         owner,
@@ -94,6 +95,7 @@ async function transferRequested(ctx, event, ref, payload, now) {
     const from = info.from || ownerOf(event, payload);
     const to = info.to;
     if (!from || !to) return 'ignored:payload';
+    if (await store.anyErased(ctx.db, [from, to])) return 'ignored:erased';
     const stored = await store.recordTransfer(ctx.db, {
         id: info.id,
         service: ref.service,
@@ -117,6 +119,7 @@ async function transferAnswered(ctx, event, ref, payload, now, accepted) {
     const from = info.from || ownerOf(event, payload);
     const to = info.to;
     if (!from || !to) return 'ignored:payload';
+    if (await store.anyErased(ctx.db, [from, to])) return 'ignored:erased';
     const state = accepted ? 'accepted' : 'declined';
     const keepAccess = info.keepAccess;
     const stored = await store.recordTransfer(ctx.db, {
@@ -161,14 +164,16 @@ async function applyShareEvent(ctx, event) {
     // The producer must own the resource it reports: another service cannot write a share event for it.
     if (String(event.source || '') !== ref.service) return { outcome: 'ignored:source', detail: { resource: ref } };
     const now = whenOf(event);
-    let outcome;
-    if (type === 'share.granted') outcome = await granted(ctx, event, ref, payload, now);
-    else if (type === 'share.revoked') outcome = await revoked(ctx, event, ref, payload, now);
-    else if (type === 'share.transfer.requested') outcome = await transferRequested(ctx, event, ref, payload, now);
-    else if (type === 'share.transfer.accepted') outcome = await transferAnswered(ctx, event, ref, payload, now, true);
-    else if (type === 'share.transfer.declined') outcome = await transferAnswered(ctx, event, ref, payload, now, false);
-    else if (type === 'share.access.requested') outcome = await accessRequested(ctx, event, ref, payload, now);
-    else outcome = 'ignored:type';
+    // One transaction per event: the erased-account check holds its lock until the rows are written.
+    const outcome = await ctx.db.tx(async () => {
+        if (type === 'share.granted') return await granted(ctx, event, ref, payload, now);
+        if (type === 'share.revoked') return await revoked(ctx, event, ref, payload, now);
+        if (type === 'share.transfer.requested') return await transferRequested(ctx, event, ref, payload, now);
+        if (type === 'share.transfer.accepted') return await transferAnswered(ctx, event, ref, payload, now, true);
+        if (type === 'share.transfer.declined') return await transferAnswered(ctx, event, ref, payload, now, false);
+        if (type === 'share.access.requested') return await accessRequested(ctx, event, ref, payload, now);
+        return 'ignored:type';
+    });
     return { outcome, detail: { resource: ref } };
 }
 
