@@ -236,6 +236,16 @@ async function networkPart(db, userId) {
     }
     await byUser('oauth_grants.json', 'oauth_tokens');
     await byUser('notifications.json', 'notifications');
+    // Live go-live notice bookkeeping (stream_live_announcements, stream_live_ends, stream_live_locks): keyed by
+    // this account's Network user id, with the display name/end times and per-streamer serialization rows.
+    // The column is the person's own numeric account id, not a credential (never filtered by the secret-name regex).
+    const liveBookkeeping = async (table) => await tableExists(db, table)
+        ? await db.prepare(`SELECT * FROM ${table} WHERE streamer_key = ? ORDER BY 1`).all(String(u.id)) : [];
+    add('stream-live.json', {
+        announcements: await liveBookkeeping('stream_live_announcements'),
+        ends: await liveBookkeeping('stream_live_ends'),
+        locks: await liveBookkeeping('stream_live_locks'),
+    });
     // Group conversations (plan §AD.19): the groups they are in and what they said there.
     if (u.subject_id) {
         add('groups.json', (await rowsOf(db, 'frame_group_members', "kind = 'person' AND subject = ?", [u.subject_id])).rows);
@@ -528,12 +538,17 @@ async function eraseOnce(db, candidate, at, now) {
         const userIds = [user.id, ...folded.map((f) => f.id)];
         const inU = `(${userIds.map(() => '?').join(',')})`;
         const inS = `(${subjects.map(() => '?').join(',')})`;
+        const userKeys = userIds.map(String);
+        const inK = `(${userKeys.map(() => '?').join(',')})`;
         const del = async (table, where, params, key = table) => { if (await tableExists(db, table)) count(key, (await db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...params)).changes); };
 
         await require('./usernames').retire(db, locked, now);
         for (const t of ['username_legacy_display', 'username_receipts', 'username_eligibility', 'username_pending', 'user_passkeys', 'passkey_challenges', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_mfa', 'linked_accounts', 'user_sessions', 'oauth_tokens', 'oauth_codes', 'email_verification_tokens', 'password_reset_tokens', 'notifications',
             'notification_preferences', 'notification_quiet_hours', 'notification_digest_runs', 'user_preferences', 'user_effects', 'push_subscriptions', 'user_history', 'username_history', 'user_profile_changes',
             'ip_log', 'email_delivery_log', 'user_theme_history', 'user_theme_site_overrides']) await del(t, `user_id IN ${inU}`, userIds);
+        await del('stream_live_ends', `streamer_key IN ${inK}`, userKeys, 'stream_live_ends');
+        await del('stream_live_locks', `streamer_key IN ${inK}`, userKeys, 'stream_live_locks');
+        await del('stream_live_announcements', `streamer_key IN ${inK}`, userKeys, 'stream_live_announcements');
         await del('experience_events', `user_id IN ${inU}`, userIds);
         await del('saved_items', `user_id IN ${inU}`, userIds, 'saved_items');
         await del('person_confirmations', `user_id IN ${inU}`, userIds, 'confirmations');
