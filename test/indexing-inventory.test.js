@@ -63,6 +63,21 @@ function stub(routes) {
     assert.strictEqual((await parsed(html(page('', '<h1>Not found: lost cities, a tour</h1>')))).reason, 'soft-404');
     assert.strictEqual((await parsed(html(page('', '<h1>Found footage festival</h1>')))).reason, 'ok');
 
+    // A 200 page with no element (empty, a bare doctype) is an empty page, not a crash that ends the whole run.
+    for (const body of ['', ' \n', '<!doctype html>', '<!-- nothing -->']) {
+        assert.deepStrictEqual(await parsed(html(body)), { reason: 'soft-404', detail: 'an empty page' }, JSON.stringify(body));
+    }
+    assert.strictEqual((await parsed(html('plain words'))).reason, 'ok');
+
+    // The size cap holds for a body sent without a Content-Length: reading stops at the cap, it is not read whole.
+    let pulled = 0;
+    const endless = () => new ReadableStream({ pull(c) { pulled += 65536; if (pulled > 8 * 1024 * 1024) c.close(); else c.enqueue(new Uint8Array(65536).fill(97)); } });
+    const capHost = await inv.auditHost('cap.example', { maxBytes: 256 * 1024, fetch: async (url) => (/robots\.txt$/.test(url)
+        ? new Response('Sitemap: https://cap.example/sitemap.xml') : /sitemap\.xml$/.test(url) ? xml(urlset([]))
+            : new Response(endless(), { status: 200, headers: { 'content-type': 'text/html' } })) });
+    assert.deepStrictEqual(capHost.examples['other-status'], [{ url: 'https://cap.example/', detail: 'the page is larger than the size cap' }]);
+    assert.ok(pulled <= 512 * 1024, `read ${pulled} bytes past a 256 KiB cap`);
+
     // ── robots.txt as Google reads it ──
     const robots = inv.parseRobots('User-agent: *\nDisallow: /\n\nUser-agent: Googlebot\nUser-agent: Bingbot\nAllow: /\nDisallow: /auth/ # sign-in\nDisallow: /*.json$\nAllow: /auth/public\n\nSitemap: https://a.example/sitemap.xml\n');
     assert.deepStrictEqual(robots.sitemaps, ['https://a.example/sitemap.xml']);
@@ -110,6 +125,19 @@ function stub(routes) {
     const small = await inv.auditHost('site.example', { fetch: stub(routes).fetchImpl, sample: 3 });
     assert.strictEqual(small.checked, 3);
     assert.deepStrictEqual(Object.values(small.examples).flat().map((e) => e.url).sort(), [`${H}/`, `${H}/gone-7`, `${H}/soft`].sort());
+
+    // A sitemap index with more children than are read says so: its count and its sample are not the whole site.
+    const W = 'https://wide.example';
+    const kids = Array.from({ length: inv.CHILD_SITEMAPS + 5 }, (_, i) => `${W}/s${i}.xml`);
+    const wide = stub({
+        [`${W}/robots.txt`]: new Response(`Sitemap: ${W}/sitemap.xml`),
+        [`${W}/sitemap.xml`]: xml(index(kids)),
+        ...Object.fromEntries(kids.map((k, i) => [k, xml(urlset([`${W}/p${i}`]))])),
+        [`${W}/`]: html(page('')),
+    });
+    const wideHost = await inv.auditHost('wide.example', { fetch: wide.fetchImpl, sample: 3 });
+    assert.strictEqual(wideHost.listed, inv.CHILD_SITEMAPS);
+    assert.deepStrictEqual(wideHost.problems, [{ reason: 'sitemap-partial', triage: 'low', detail: `${W}/sitemap.xml: read ${inv.CHILD_SITEMAPS} of ${kids.length} sitemaps` }]);
 
     // ── a failure is never "nothing to fix" ──
     const R = (h) => `https://${h}/robots.txt`;

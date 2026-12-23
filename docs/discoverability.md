@@ -25,12 +25,13 @@ Nothing here needs an account with anyone. It is fetched and cited by whoever cr
 of sitemap addresses (the first and the last included). It sends GET requests one at a time, does not follow
 redirects and changes nothing. Each address gets one reason, with at most ten examples per reason:
 
-- **fix**: robots-blocked, soft-404 (a 200 with a not-found page), noindex (meta robots/googlebot or X-Robots-Tag;
+- **fix**: robots-blocked, soft-404 (a 200 with a not-found or empty page), noindex (meta robots/googlebot or X-Robots-Tag;
   an `OpenVibeBot:` rule does not count), canonical-elsewhere (a duplicate), not-found, auth (401/403), post-only
   (405 that allows POST only), other-status, off-host, and a missing, invalid or unnamed sitemap.
 - **check again**: 5xx or 429, a timeout, a failed request, a failed robots.txt (no page is checked then, as a
   crawler stops) or a failed sitemap. A failure is never counted as "nothing found".
-- **low**: a redirect, a redirecting robots.txt or sitemap, an empty sitemap.
+- **low**: a redirect, a redirecting robots.txt or sitemap, an empty sitemap, a sitemap index naming more than 20
+  sitemaps (only the first 20 are read, and the report says so).
 
 It exits 0 when nothing is left, 1 when something is to fix, 2 when only failures that may pass are left. Search
 Console and Bing coverage is not read: an address with no reason here can still be unindexed.

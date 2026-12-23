@@ -31,6 +31,7 @@ const REASONS = {
     'robots-redirects': ['low', 'robots.txt redirects: a host with nothing of its own to index'],
     'sitemap-redirects': ['low', 'The sitemap redirects'],
     'sitemap-empty': ['low', 'The sitemap lists no address'],
+    'sitemap-partial': ['low', 'A sitemap index names more sitemaps than are read: the count and the sample leave the rest out'],
 };
 const EXAMPLES = 10;
 const CHILD_SITEMAPS = 20;
@@ -38,6 +39,23 @@ const UA = 'OpenVibe-IndexingInventory/1 (+https://openvibe.network/bot)';
 
 const header = (res, name) => String(res.headers.get(name) || '');
 const failure = (status) => status === 429 || status >= 500;
+
+/** The body as text, or null once it passes maxBytes: read in chunks and cancelled there, so a body sent without a
+ *  Content-Length (or with a wrong one) is never held whole. */
+async function capped(res, maxBytes) {
+    if (!res.body) return '';
+    const reader = res.body.getReader();
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) { reader.cancel().catch(() => {}); return null; }
+        chunks.push(value);
+    }
+    return new TextDecoder().decode(Buffer.concat(chunks));
+}
 
 /** One GET with redirects left alone, a deadline that holds even when fetch ignores its signal, and a size cap. */
 async function get(fetchImpl, url, { timeoutMs, maxBytes, body = true }) {
@@ -49,8 +67,7 @@ async function get(fetchImpl, url, { timeoutMs, maxBytes, body = true }) {
             res.body?.cancel?.().catch(() => {});
             return { res, text: null };
         }
-        const text = await res.text();
-        return { res, text: text.length > maxBytes ? null : text };
+        return { res, text: await capped(res, maxBytes) };
     })();
     const late = new Promise((_, reject) => {
         alarm = setTimeout(() => { const err = new Error(`no answer in ${timeoutMs} ms`); err.timeout = true; reject(err); controller.abort(err); }, timeoutMs);
@@ -126,6 +143,11 @@ function classify(url, found) {
     if (!/^(text\/html|application\/xhtml\+xml)/i.test(header(res, 'content-type'))) return { reason: 'ok', detail: header(res, 'content-type') };
     if (text == null) return { reason: 'other-status', detail: 'the page is larger than the size cap' };
     const { document } = parseHTML(text);
+    // No element at all (an empty body, a bare doctype, plain words): nothing below can be read, and an empty page is
+    // what a crawler calls a soft 404.
+    if (!document.documentElement) {
+        return text.replace(/<!--[\s\S]*?-->|<!doctype[^>]*>/gi, '').trim() ? { reason: 'ok', detail: 'no markup' } : { reason: 'soft-404', detail: 'an empty page' };
+    }
     const title = (document.title || '').replace(/\s+/g, ' ').trim();
     const h1 = (document.querySelector('h1')?.textContent || '').replace(/\s+/g, ' ').trim();
     if (document.querySelector('.ovk-gone') || GONE.test(title) || GONE.test(h1)) return { reason: 'soft-404', detail: title || h1 || 'kit.gone' };
@@ -199,6 +221,7 @@ async function auditHost(host, { fetch: fetchImpl, sample = 10, timeoutMs = 1500
         if (!map.index) return locs.push(...map.locs);
         const children = map.locs.filter((c) => sameHost(c, host));
         for (const c of map.locs.filter((x) => !sameHost(x, host))) note('off-host', `${loc} lists ${c}`);
+        if (children.length > CHILD_SITEMAPS) note('sitemap-partial', `${loc}: read ${CHILD_SITEMAPS} of ${children.length} sitemaps`);
         for (const child of children.slice(0, CHILD_SITEMAPS)) await readMap(child, depth + 1);
     };
     for (const loc of maps) await readMap(loc, 0);
@@ -229,4 +252,4 @@ async function inventory(hosts, options = {}) {
     return { provider: 'not read', results, totals };
 }
 
-module.exports = { inventory, auditHost, classify, parseRobots, robotsAllows, headerNoindex, readSitemap, spread, REASONS, EXAMPLES };
+module.exports = { inventory, auditHost, classify, parseRobots, robotsAllows, headerNoindex, readSitemap, spread, REASONS, EXAMPLES, CHILD_SITEMAPS };
