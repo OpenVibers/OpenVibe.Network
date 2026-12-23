@@ -61,29 +61,63 @@ function renderNotifInbox() {
 // Notification preferences
 const CATEGORIES = ['social','chat','game','stream','economy','achievement','moderation','system','service','admin'];
 
+// What one channel of a stored row means: push NULL (no explicit choice) is on; email NULL is on for go-live
+// (stream) alerts only; the rest are 0/1 (numbers or numeric strings, as the database hands them back).
+function prefOn(p, cat, field) {
+    const v = p ? p[field] : undefined;
+    if (field === 'push') return v === null || v === undefined || !!Number(v);
+    if (field === 'email') return (v === null || v === undefined) ? cat === 'stream' : !!Number(v);
+    return v === undefined ? true : !!Number(v);
+}
+
+// Per switch (category:field): its saves still on their way (pending), the value last tapped (want), the value
+// the server is known to hold (saved, when known), and when its last save settled (settledAt, on _prefEpoch).
+const _prefSaves = new Map();
+let _prefEpoch = 0;      // goes up each time a save settles
+let _prefRender = 0;     // the newest render asked for; an older read never paints over a newer one
+
 async function loadNotifPrefs() {
     if (isAnonSession()) return;
+    const render = ++_prefRender;
+    const epoch = _prefEpoch;
     try {
         const data = await apiFetch('/api/notifications/preferences');
+        if (render !== _prefRender) return;
         const prefsMap = {};
         for (const p of data.preferences) prefsMap[p.category] = p;
         const grid = document.getElementById('notif-prefs');
         // Clear existing rows
         grid.querySelectorAll('.pref-row').forEach(r => r.remove());
         for (const cat of CATEGORIES) {
-            const p = prefsMap[cat] || { enabled: 1, sound: 1, toasts: 1, email: null };
-            // email NULL = no explicit choice: go-live (stream) alerts email by default.
-            const emailOn = (p.email === null || p.email === undefined) ? cat === 'stream' : !!p.email;
-            p.email = emailOn ? 1 : 0;
+            const p = prefsMap[cat] || { enabled: 1, sound: 1, toasts: 1, email: null, push: null };
             const label = { social: 'Social', chat: 'Chat', game: 'Game', stream: 'Streams (go-live)', economy: 'Economy', achievement: 'Achievements', moderation: 'Moderation', system: 'System', service: 'Services', admin: 'Announcements' }[cat] || cat;
             const digest = ['hourly', 'daily', 'weekly'].includes(p.digest) ? p.digest : 'off';
             const opt = (v, l) => `<option value="${v}"${digest === v ? ' selected' : ''}>${l}</option>`;
+            // What a switch shows: the server's answer, unless this page knows better. A save still on its way shows
+            // the tap, marked as not confirmed yet; a save that settled after this read began shows what it
+            // confirmed (or stays marked unconfirmed); otherwise this read is the newest word and becomes the value
+            // a later failed save falls back to.
+            const shown = (field) => {
+                const server = prefOn(p, cat, field);
+                const e = _prefSaves.get(cat + ':' + field);
+                if (!e) return { on: server, state: '' };
+                if (e.pending > 0) return { on: e.want, state: 'pending' };
+                if (e.settledAt > epoch) return e.known ? { on: e.saved, state: '' } : { on: e.want, state: 'unknown' };
+                e.saved = server; e.known = true;
+                return { on: server, state: '' };
+            };
+            // Each switch says what it is and whether it is on (role switch + aria-checked), not only by colour.
+            const sw = (field, name, col = '') => {
+                const s = shown(field);
+                return `<button type="button" role="switch" aria-checked="${s.on ? 'true' : 'false'}" aria-label="${label}: ${name}" class="toggle pref-row${col} ${s.on ? 'on' : 'off'}" data-cat="${cat}" data-field="${field}"${s.state ? ` data-state="${s.state}" aria-busy="${s.state === 'pending' ? 'true' : 'false'}" title="${PREF_STATE_TEXT[s.state]}"` : ''} onclick="togglePref(this)"></button>`;
+            };
             const html = `
                 <div class="cat pref-row" title="${cat}">${label}</div>
-                <button class="toggle pref-row ${p.enabled ? 'on' : 'off'}" data-cat="${cat}" data-field="enabled" onclick="togglePref(this)"></button>
-                <button class="toggle pref-row ${p.sound ? 'on' : 'off'}" data-cat="${cat}" data-field="sound" onclick="togglePref(this)"></button>
-                <button class="toggle pref-row col-toast ${p.toasts ? 'on' : 'off'}" data-cat="${cat}" data-field="toasts" onclick="togglePref(this)"></button>
-                <button class="toggle pref-row col-email ${p.email ? 'on' : 'off'}" data-cat="${cat}" data-field="email" onclick="togglePref(this)"></button>
+                ${sw('enabled', 'enabled')}
+                ${sw('sound', 'sound')}
+                ${sw('push', 'push', ' col-push')}
+                ${sw('toasts', 'toast', ' col-toast')}
+                ${sw('email', 'email', ' col-email')}
                 <select class="digest pref-row col-digest" data-cat="${cat}" data-was="${digest}" aria-label="${label}: how emails come" onchange="setDigest(this)">${opt('off', 'Each one')}${opt('hourly', 'Hourly')}${opt('daily', 'Daily')}${opt('weekly', 'Weekly')}</select>
             `;
             grid.insertAdjacentHTML('beforeend', html);
@@ -139,15 +173,85 @@ function showQuietStatus(q, prefix = '') {
     status.textContent = prefix + (q.in_quiet ? `Quiet now, until ${q.end} (${q.tz.replace(/_/g, ' ')}).` : `Quiet from ${q.start} to ${q.end} (${q.tz.replace(/_/g, ' ')}).`);
 }
 
-async function togglePref(btn) {
+// One switch's shown state, for the eye (on/off) and for a screen reader (aria-checked), and whether the server has
+// confirmed it: 'pending' while its save is on its way, 'unknown' when neither the save's answer nor a read-back
+// came, '' once the server's value is known.
+const PREF_STATE_TEXT = { pending: 'Saving…', unknown: 'Not confirmed: reload to see what is kept' };
+function setPrefSwitch(btn, on, state = '') {
+    btn.classList.toggle('on', on);
+    btn.classList.toggle('off', !on);
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    if (state) {
+        btn.setAttribute('data-state', state);
+        btn.setAttribute('aria-busy', state === 'pending' ? 'true' : 'false');
+        btn.setAttribute('title', PREF_STATE_TEXT[state]);
+    } else if (btn.removeAttribute) {
+        btn.removeAttribute('data-state');
+        btn.removeAttribute('aria-busy');
+        btn.removeAttribute('title');
+    }
+}
+// The switch on the page now: a fresh render (opening the section again) replaces the buttons, so the one tapped
+// may be gone by the time its save settles.
+function prefSwitchNow(cat, field, tapped) {
+    const grid = document.getElementById('notif-prefs');
+    const now = grid && grid.querySelector ? grid.querySelector(`.toggle[data-cat="${cat}"][data-field="${field}"]`) : null;
+    return now || tapped;
+}
+// What the server holds for one channel, read back now; null when it cannot be read.
+async function readPrefBack(cat, field) {
+    try {
+        const data = await apiFetch('/api/notifications/preferences');
+        const p = (data.preferences || []).find((r) => r.category === cat);
+        return prefOn(p || null, cat, field);
+    } catch (err) { return null; }
+}
+// Saves of one switch go out one after another, each with the value it shows: two quick taps can never reach
+// the server out of order and leave it holding the older choice. When a save fails (a refusal, or an answer lost
+// on the way back, after which the server may well have kept it), the switch is read back and shows what the
+// server holds now: "Not saved" only when the server truly kept the other value, nothing when it kept the tap,
+// and "not confirmed" (switch marked) when it cannot be read. Only the newest tap's outcome is shown, on the
+// switch that is on the page now.
+function togglePref(btn) {
     const cat = btn.dataset.cat;
     const field = btn.dataset.field;
-    const isOn = btn.classList.contains('on');
-    btn.classList.toggle('on');
-    btn.classList.toggle('off');
-    try {
-        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, [field]: !isOn }) });
-    } catch (err) { btn.classList.toggle('on'); btn.classList.toggle('off'); }
+    const key = cat + ':' + field;
+    const want = !btn.classList.contains('on');
+    const entry = _prefSaves.get(key) || { chain: Promise.resolve(), seq: 0, pending: 0, want, saved: !want, known: true, settledAt: 0 };
+    const seq = ++entry.seq;
+    entry.want = want;
+    entry.pending++;
+    setPrefSwitch(btn, want, 'pending');
+    entry.chain = entry.chain.then(async () => {
+        let outcome = 'saved';
+        let reason = '';
+        try {
+            await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, [field]: want }) });
+            entry.saved = want; entry.known = true;
+        } catch (err) {
+            reason = err && err.message ? err.message : 'try again';
+            if (seq === entry.seq) {
+                const held = await readPrefBack(cat, field);
+                if (held === null) { entry.known = false; outcome = 'unknown'; }
+                else { entry.saved = held; entry.known = true; outcome = held === want ? 'saved' : 'refused'; }
+            } else {
+                outcome = 'superseded';   // a newer tap is on its way and decides what shows
+            }
+        }
+        entry.pending--;
+        entry.settledAt = ++_prefEpoch;
+        if (seq !== entry.seq) return;
+        const el = prefSwitchNow(cat, field, btn);
+        if (outcome === 'unknown') {
+            setPrefSwitch(el, want, 'unknown');
+            toast('Not confirmed: the answer was lost and your setting could not be read back. Reload to see what is kept.', 'error');
+            return;
+        }
+        setPrefSwitch(el, entry.saved);
+        if (outcome === 'refused') toast('Not saved: ' + reason, 'error');
+    });
+    _prefSaves.set(key, entry);
+    return entry.chain;
 }
 
 // ── Ways to sign in: the provider apps (plan §AB.20) ──
@@ -270,11 +374,28 @@ async function loadLinked() {
 
 // ── History across the network ──
 let _histOffset = 0, _histService = '', _histTimer = null, _histLoaded = false;
+// The settings in view follow the newest answer only (review of #1621): a read started before a newer read, or before a
+// settings change still out, never puts older settings back, and a read that fails says the settings are unknown instead
+// of leaving the last ones in view. _histReadSeq numbers the reads, _histSettingsGen the settings changes sent,
+// _histPutsOut the changes not answered yet.
+let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null;
+const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature]];
+function histShowToggles(data) {
+    for (const [id, on] of HIST_TOGGLES) { const cb = document.getElementById(id); cb.checked = on(data); cb.indeterminate = false; }
+}
+function histSettingsUnknown() {
+    for (const [id] of HIST_TOGGLES) document.getElementById(id).indeterminate = true;
+    const note = document.getElementById('hist-agents-note');
+    note.textContent = 'Could not check your history settings, so whether your agents may read your history is unknown. Reload the page to check.';
+    note.dataset.state = 'unknown';
+    note.hidden = false;
+}
 function histDebounce() { clearTimeout(_histTimer); _histTimer = setTimeout(() => loadHistory(false), 250); }
 function histFilter(svc, btn) { _histService = svc; document.querySelectorAll('#hist-chips button').forEach(b => b.classList.toggle('active', b === btn)); loadHistory(false); }
 async function loadHistory(more) {
     if (isAnonSession()) { document.getElementById('hist-list').innerHTML = '<div class="hist-empty">History is only kept for signed-in accounts.</div>'; return; }
     if (!more) _histOffset = 0;
+    const seq = ++_histReadSeq, gen = _histPutsOut ? -1 : _histSettingsGen;
     const listEl = document.getElementById('hist-list');
     if (!more) listEl.innerHTML = '<div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div>';
     try {
@@ -282,10 +403,9 @@ async function loadHistory(more) {
         if (_histService) q.set('service', _histService);
         const term = document.getElementById('hist-q').value.trim(); if (term) q.set('q', term);
         const data = await apiFetch('/api/history?' + q);
-        document.getElementById('hist-pause').checked = !data.paused;
-        document.getElementById('hist-agents').checked = !!data.agents_allowed;
-        document.getElementById('hist-private').checked = !!data.keep_private;
-        document.getElementById('hist-mature').checked = !!data.keep_mature;
+        if (seq !== _histReadSeq) return; // a newer read owns the list and the settings
+        // A settings change out when this read started or sent since: its answer, and the read after it, are newer.
+        if (gen === _histSettingsGen) { histShowToggles(data); _histLastRead = data.agents_last_read || null; histAgentsNote(data); }
         if (!_histLoaded || !more) {
             const chips = document.getElementById('hist-chips');
             chips.innerHTML = `<button class="${_histService ? '' : 'active'}" onclick="histFilter('', this)">All</button>` + (data.services || []).map(s => `<button class="${_histService === s.service ? 'active' : ''}" onclick="histFilter('${esc(s.service)}', this)">${esc(s.label || s.service)} <span style="opacity:.6">${s.count}</span></button>`).join('');
@@ -309,19 +429,49 @@ async function loadHistory(more) {
         if (more) listEl.insertAdjacentHTML('beforeend', html); else listEl.innerHTML = html;
         _histOffset += items.length;
         document.getElementById('hist-more-row').style.display = _histOffset < (data.total || 0) ? '' : 'none';
-    } catch (err) { listEl.innerHTML = `<div class="hist-empty">Could not load history: ${esc(err.message)}</div>`; }
+    } catch (err) {
+        if (seq !== _histReadSeq) return;
+        listEl.innerHTML = `<div class="hist-empty">Could not load history: ${esc(err.message)}</div>`;
+        if (gen === _histSettingsGen) histSettingsUnknown();
+    }
 }
-async function toggleHistoryPause(cb) {
-    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ keep_history: cb.checked }) }); toast(cb.checked ? 'History recording resumed.' : 'History paused — nothing new is recorded.'); }
-    catch (e) { cb.checked = !cb.checked; toast(e.message, 'error'); }
+// One settings change: its answer (the stored settings) is shown only when no other change was sent after it or is still
+// out, then the list is read again; a refused change is undone on screen and read again too, so what shows is stored.
+async function histPutSettings(cb, body, done) {
+    const gen = ++_histSettingsGen;
+    _histPutsOut++;
+    try {
+        const settings = await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify(body) });
+        _histPutsOut--;
+        if (gen === _histSettingsGen && !_histPutsOut) { histShowToggles(settings); histAgentsNote({ ...settings, agents_last_read: _histLastRead }); }
+        if (done) done();
+    } catch (e) { _histPutsOut--; if (gen === _histSettingsGen) cb.checked = !cb.checked; toast(e.message, 'error'); }
+    loadHistory(false);
 }
-async function toggleHistoryAgents(cb) {
-    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ agents_allowed: cb.checked }) }); }
-    catch (e) { cb.checked = !cb.checked; toast(e.message, 'error'); }
+function toggleHistoryPause(cb) {
+    return histPutSettings(cb, { keep_history: cb.checked }, () => toast(cb.checked ? 'History recording resumed.' : 'History paused — nothing new is recorded.'));
 }
-async function toggleHistoryPrivacy(cb, key) {
-    try { await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify({ [key]: cb.checked }) }); }
-    catch (e) { cb.checked = !cb.checked; toast(e.message, 'error'); }
+// What agents did with the history (plan 372): paused means they read nothing; the last read stays in view to review.
+function histAgentsNote(data) {
+    const note = document.getElementById('hist-agents-note');
+    const last = data.agents_last_read;
+    let text = '';
+    if (data.agents_allowed && data.paused) text = 'History is paused, so your agents can\'t read it.';
+    else if (data.agents_allowed && !last) text = 'No agent has read your history yet.';
+    if (last) {
+        const when = new Date(last.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const read = `An agent last read ${last.items} ${last.items === 1 ? 'item' : 'items'} on ${when} (${last.reads} ${last.reads === 1 ? 'read' : 'reads'} in all).`;
+        text = text ? `${text} ${read}` : (data.agents_allowed ? read : `Agents are off. ${read}`);
+    }
+    note.textContent = text;
+    delete note.dataset.state;
+    note.hidden = !text;
+}
+function toggleHistoryAgents(cb) {
+    return histPutSettings(cb, { agents_allowed: cb.checked });
+}
+function toggleHistoryPrivacy(cb, key) {
+    return histPutSettings(cb, { [key]: cb.checked });
 }
 async function historySummary() {
     const box = document.getElementById('hist-summary');
