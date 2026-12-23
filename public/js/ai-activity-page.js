@@ -211,7 +211,7 @@
                 if (Date.now() < nextStreamAt) return; // periodic GET while the stream is unavailable
                 triedStream = true;
                 arm(8000);                     // initial stream frame, not just headers
-                lifetime = setTimeout(() => { ended = true; lease.abort(); }, 5 * 60000 + 5000);
+                lifetime = setTimeout(() => { ended = true; lease.abort(); }, 5 * 60000 + 5000); // the page's own cap is planned too
                 await readStream(fetchImpl, lease.signal, snapshot => {
                     if (active !== lease || lease.signal.aborted) return;
                     if (snapshot) {
@@ -221,7 +221,9 @@
                     }
                     if (firstFrame) arm(40000); // the server sends a frame or keepalive every 15s
                 });
-                ended = true; // the server closed a healthy stream at the end of its lifetime
+                // The server closes each stream after 5 minutes on purpose. A clean close after
+                // a valid frame keeps what is shown; only an error or a stale stream clears it.
+                ended = true;
             } catch {
                 // Invalid/missing data is an outage, never a count of zero.
             } finally {
@@ -231,7 +233,6 @@
                     active = null;
                     lease.abort();
                     if (triedStream) nextStreamAt = Date.now() + (firstFrame ? 15000 : 60000);
-                    // A stream that ends on time is not an outage: keep the counts and poll until it reopens.
                     if (!checked || (firstFrame && !ended)) {
                         clear();
                         state('unavailable', 'Published activity is unavailable right now. Checking again shortly.');

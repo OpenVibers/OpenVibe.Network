@@ -108,13 +108,22 @@ const query = `(() => {
                     if (width === 1280 && colorScheme === 'dark') {
                         // The server ends every stream after its lifetime (5 minutes). A normal end is not
                         // an outage: the counts stay on screen, polling keeps them, and the stream reopens.
+                        // Every status and board change from the end until the reopen is recorded in the page.
+                        await page.evaluate(`(() => {
+                            const status = document.querySelector('#aia-status');
+                            const board = document.querySelector('#aia-buckets');
+                            window.aiaSeen = [];
+                            new MutationObserver(() => window.aiaSeen.push([status.dataset.state, board.querySelectorAll('.aia-count').length]))
+                                .observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+                        })()`);
                         for (const client of clients) client.end();
                         await h.eventually(() => assert.equal(clients.size, 0));
-                        await new Promise(resolve => setTimeout(resolve, 300));
+                        await h.eventually(() => assert.equal(clients.size, 1), { timeout: 25000 });
+                        const seen = await page.evaluate('window.aiaSeen');
+                        assert.deepEqual(seen.filter(([state, cards]) => state !== 'ready' || cards !== 2), [], 'a planned end never empties the board');
                         const afterEnd = await page.evaluate(query);
                         assert.equal(afterEnd[0], 'ready', JSON.stringify(afterEnd));
                         assert.deepEqual(afterEnd[2], ['1,234,567', 'a few']);
-                        await h.eventually(() => assert.equal(clients.size, 1), { timeout: 25000 });
                     }
 
                     // Replacing the whole validated snapshot removes the withdrawn bucket.
