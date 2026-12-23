@@ -135,7 +135,7 @@ async function pagePart() {
     sessionsAgain.click(); again(els['blocks-list']).click(); again(els['mfa-settings']).click();
     assert.strictEqual(sessionsAgain.disabled, true, 'one press, one read');
     await tick(); await tick();
-    assert.match(els['sessions-list'].innerHTML, /No active sessions\./);
+    assert.match(els['sessions-list'].textContent, /No active sessions\./);
     assert.match(els['blocks-list'].textContent, /You have not blocked anyone\./);
     assert.strictEqual(els['mfa-settings'].hidden, true, 'an authenticator that is off is hidden again');
 
