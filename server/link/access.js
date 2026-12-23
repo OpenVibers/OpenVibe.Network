@@ -9,6 +9,7 @@ const { ids, http, validate } = require('openvibe-contracts');
 const { ensureUserSubject } = require('../identity/subjects');
 const eventRelay = require('../developer/event-relay');
 const names = require('./names');
+const switchIntents = require('../registry/switch-intents');
 
 const SCOPES = new Set(['agent', 'send', 'screen', 'desk', 'computer', 'worker']);
 const PRINCIPAL = /^lnk_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -74,7 +75,13 @@ async function settings(db, principal) {
     return { others_may_ask: !!row?.others_may_ask, anyone_may_ask: !!row?.anyone_may_ask, auto_agent_send: !!row?.auto_agent_send, agents_talk: !!row?.agents_talk };
 }
 
-async function putSettings(db, principal, who, body) {
+/**
+ * The owner changes some of a machine's four access switches; the ones not named stay as they are. With `intent` (the card
+ * on openvibe.link/machines: a page id and its rising tap number, registry/switch-intents.js) each switch changes one at a
+ * time, and a switch this page has already sent a newer tap for is left alone: a save still on its way when the page
+ * closed never lands after the newer one it sent as it left. → the four as they are now.
+ */
+async function putSettings(db, principal, who, body, { intent = null, intents = switchIntents.shared } = {}) {
     const p = await machine(db, principal);
     if (!p || p.owner_subject !== who) fail(404, 'link_access.machine_not_found', 'no such machine of yours');
     const keys = ['others_may_ask', 'anyone_may_ask', 'auto_agent_send', 'agents_talk'];
@@ -82,14 +89,19 @@ async function putSettings(db, principal, who, body) {
         keys.some((key) => body[key] !== undefined && typeof body[key] !== 'boolean')) {
         fail(422, 'link_access.invalid_settings', 'settings must be boolean owner switches');
     }
-    const old = await settings(db, principal);
-    const next = Object.fromEntries(keys.map((key) => [key, body[key] === undefined ? old[key] : body[key]]));
-    await db.prepare(`INSERT INTO link_access_settings (principal_id, others_may_ask, anyone_may_ask, auto_agent_send, agents_talk, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (principal_id) DO UPDATE SET others_may_ask = excluded.others_may_ask,
-        anyone_may_ask = excluded.anyone_may_ask, auto_agent_send = excluded.auto_agent_send, agents_talk = excluded.agents_talk,
-        updated_at = excluded.updated_at`)
-        .run(principal, +next.others_may_ask, +next.anyone_may_ask, +next.auto_agent_send, +next.agents_talk, iso(Date.now()));
-    return next;
+    const lane = `${principal}|access`;
+    return intents.serial(lane, async () => {
+        // One statement, each column on its own: two switches saved at the same moment both count (12-22: reading the four
+        // and writing them back let the second save undo the first).
+        const said = keys.map((key) => (body[key] === undefined || intents.stale(lane, key, intent) ? null : +body[key]));
+        if (said.some((v) => v !== null)) {
+            await db.prepare(`INSERT INTO link_access_settings (principal_id, ${keys.join(', ')}, updated_at)
+                VALUES (?, ${keys.map(() => 'COALESCE(?::bigint, 0)').join(', ')}, ?) ON CONFLICT (principal_id) DO UPDATE SET
+                ${keys.map((key) => `${key} = COALESCE(?::bigint, link_access_settings.${key})`).join(', ')}, updated_at = excluded.updated_at`)
+                .run(principal, ...said, iso(Date.now()), ...said);
+        }
+        return settings(db, principal);
+    });
 }
 
 function envelope(type, payload, ownerId, subjectId, at) {
@@ -361,8 +373,12 @@ function routers({ requireAuth, nodeGuard, relayGuard }) {
         if (!p || p.owner_subject !== who) fail(404, 'link_access.machine_not_found', 'no such machine of yours');
         res.json({ principal: p.id, settings: await settings(db, p.id) });
     }));
-    user.put('/:id/access-settings', express.json({ limit: '2kb' }), wrap(async (req, res, db) =>
-        res.json({ principal: req.params.id, settings: await putSettings(db, req.params.id, await owner(db, req), req.body) })));
+    user.put('/:id/access-settings', express.json({ limit: '2kb' }), wrap(async (req, res, db) => {
+        // The card names its tap ({ intent }) beside the switches; anything else in the body is a switch, or refused.
+        const { intent, ...body } = req.body && typeof req.body === 'object' ? req.body : {};
+        const said = await putSettings(db, req.params.id, await owner(db, req), body, { intent: switchIntents.intentOf({ intent }) });
+        res.json({ principal: req.params.id, settings: said });
+    }));
     internal.use(relayGuard);
     internal.get('/grants/:id', wrap(async (req, res, db) => {
         const g = await liveGrant(db, req.params.id);
