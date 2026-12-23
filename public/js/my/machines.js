@@ -39,6 +39,20 @@ const MC_ROLE_ICON = { 'codes.worker': 'fa-code', 'desks.host': 'fa-display', 'a
    worker, Desk host, AI host) stay the API's; the card says what each does, for whom. */
 const MC_SHORT = { 'codes.worker': 'Runs my coding tasks', 'desks.host': 'Browsers for my agents', 'ai.host': 'My AI models', 'bot.robot': 'My robot' };
 
+/* What the machine is doing right now (network.machine@1's running: Bot's count of what its Link reports), in plain
+   words. Only an online machine runs anything; a kind the page does not know is left out, never shown as an id. */
+const MC_NOW = {
+    'codes.jobs': (n) => (n === 1 ? '1 coding task running' : `${n} coding tasks running`),
+    desks: (n) => (n === 1 ? '1 agent browser open' : `${n} agent browsers open`),
+    models: (n, label) => (n === 1 ? '1 AI model ready' : `${n} AI models ready`) + (label ? `: ${label}` : ''),
+    robots: (n) => (n === 1 ? 'Drives 1 robot' : `Drives ${n} robots`),
+};
+function mcNowWords(m) {
+    if (!m || m.online !== true || !Array.isArray(m.running)) return [];
+    return m.running.filter((r) => r && MC_NOW[r.kind] && Number.isInteger(r.count) && r.count > 0)
+        .slice(0, 4).map((r) => MC_NOW[r.kind](r.count, typeof r.label === 'string' ? r.label.slice(0, 120) : ''));
+}
+
 function mcSay(text, bad) {
     const s = document.getElementById('mc-status');
     if (!s) return;
@@ -52,7 +66,8 @@ function mcCard(m) {
     const card = mcEl('article', 'mc-card', [], { 'data-machine': m.id, id: `machine-${m.id}` });
     const dot = mcEl('span', `mc-dot ${m.online ? 'is-on' : ''}`, [], { 'aria-hidden': 'true' });
     const name = mcEl('h4', 'mc-name', [m.name || MC_KIND[m.kind] || 'A machine']);
-    const state = mcEl('span', 'mc-state', [m.online ? 'Online' : (m.last_seen_at ? `Offline · seen ${mcAgo(m.last_seen_at)}` : 'Offline')]);
+    const now = mcNowWords(m);
+    const state = mcEl('span', 'mc-state', [m.online ? `Online · ${now.length ? 'working' : 'idle'}` : (m.last_seen_at ? `Offline · seen ${mcAgo(m.last_seen_at)}` : 'Offline')]);
     const os = String(m.os || '').toLowerCase();
     const meta = mcEl('p', 'mc-meta', [mcOsIcon(os), ' ', [MC_KIND[m.kind], m.os, m.node_version ? `Node ${m.node_version}` : ''].filter(Boolean).join(' · ')]);
     const head = mcEl('div', 'mc-head', [dot, mcEl('div', 'mc-title', [name, state]), meta]);
@@ -64,9 +79,7 @@ function mcCard(m) {
     card.append(head);
     const on = mcOnNow(m);
     card.append(mcEl('div', 'mc-role-chips', on.length ? on.map((t) => mcEl('span', 'mc-role-chip', [t])) : [mcEl('span', 'mc-role-chip is-empty', ['Nothing turned on yet'])]));
-    if (Array.isArray(m.running) && m.running.length) {
-        card.append(mcEl('ul', 'mc-running', m.running.slice(0, 6).map((r) => mcEl('li', '', [String((r && (r.title || r.kind || r.id)) || r)]))));
-    }
+    if (now.length) card.append(mcEl('ul', 'mc-running', now.map((t) => mcEl('li', '', [t])), { 'aria-label': 'Running now' }));
 
     // What it does for you, and, kept apart, what it does for other people (2026-11-12).
     const forYou = mcForYou(card, m);

@@ -85,7 +85,7 @@ assert.ok(NOT_FOUND.ACCOUNT_HUB_PATHS.includes('/machines'), '/machines is the a
     // ── Two machines: the online one first, its roles as switches ──
     let machines = [
         { id: 'dev_A', kind: 'onboard', online: false, name: 'Old laptop', os: 'Linux', last_seen_at: ago(120), roles: [], running: [] },
-        { id: 'dev_B', kind: 'onboard', online: true, name: 'Studio PC', os: 'Windows 11', node_version: '0.31.0', roles: ['codes.worker'], running: [{ title: 'Fix the WHIP reconnect' }], fleet: [{ agent: 'muse', installed: true, signed_in: true }], fleet_at: new Date().toISOString() },
+        { id: 'dev_B', kind: 'onboard', online: true, name: 'Studio PC', os: 'Windows 11', node_version: '0.31.0', roles: ['codes.worker'], running: [{ kind: 'codes.jobs', count: 2 }, { kind: 'models', count: 1, label: 'Llama 3' }, { kind: 'shell', count: 1 }], fleet: [{ agent: 'muse', installed: true, signed_in: true }], fleet_at: new Date().toISOString() },
     ];
     let p = page({ answers: (m, url, body) => {
         if (url === '/api/v1/machines/roles') return { roles: ROLES };
@@ -98,8 +98,16 @@ assert.ok(NOT_FOUND.ACCOUNT_HUB_PATHS.includes('/machines'), '/machines is the a
     await p.sandbox.loadMachines();
     const cards = p.ids['mc-list'].children;
     assert.deepStrictEqual(cards.map((c) => c.getAttribute('data-machine')), ['dev_B', 'dev_A'], 'online first');
-    assert.match(cards[0].textContent, /Studio PC.*Online.*Windows 11 · Node 0\.31\.0/);
-    assert.match(cards[0].textContent, /Fix the WHIP reconnect/, 'what it runs');
+    assert.match(cards[0].textContent, /Studio PC.*Online · working.*Windows 11 · Node 0\.31\.0/);
+    // What it is doing now (network.machine@1's running), in plain words; a kind the page does not know is left out.
+    const now = cards[0].all((n) => n.className === 'mc-running')[0];
+    assert.ok(now && now.getAttribute('aria-label') === 'Running now', 'a list of what runs now');
+    assert.deepStrictEqual(now.children.map((li) => li.textContent), ['2 coding tasks running', '1 AI model ready: Llama 3'], 'what it runs, in words');
+    assert.ok(!/codes\.jobs|shell/.test(cards[0].textContent), 'never a raw kind');
+    assert.ok(!cards[1].all((n) => n.className === 'mc-running').length, 'an offline machine lists nothing running');
+    assert.deepStrictEqual([...p.sandbox.mcNowWords({ online: true, running: [{ kind: 'desks', count: 1 }, { kind: 'robots', count: 2 }] })], ['1 agent browser open', 'Drives 2 robots']);
+    assert.deepStrictEqual([...p.sandbox.mcNowWords({ online: false, running: [{ kind: 'codes.jobs', count: 1 }] })], [], 'offline: nothing runs');
+    assert.match(p.sandbox.mcCard({ id: 'dev_I', kind: 'onboard', online: true, name: 'Idle box', roles: [], running: [] }).textContent, /Idle box.*Online · idle/, 'online with nothing to do says idle');
     // 11-12: every coding agent Codes runs, with the machine's own report of each; Muse's setup stays on the card.
     assert.match(cards[0].textContent, /Muse CodeSigned in on this machine\.Ready.*muse login.*--plan-logins.*install.ps1/, 'ready and Windows setup on its card');
     assert.match(cards[0].textContent, /Claude Code.*Codex.*OpenCode.*Command Code.*MiniMax Code.*Muse Code.*DeepSeek.*Aider/, 'every agent Codes runs');

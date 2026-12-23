@@ -22,6 +22,23 @@ assert.deepStrictEqual(machines.machineOf({ id: 'dev_test', fleet: [
 ], fleet_at: '2026-11-11T04:00:00Z' }).fleet, [
     { agent: 'muse', installed: true, signed_in: true },
 ], 'the owner gets Muse readiness, without usage or credentials');
+// What the machine is doing now (network.machine@1's running): the contract's kinds with a count, nothing Bot or a Link
+// adds beside them, and nothing at all while the machine is offline.
+assert.deepStrictEqual(machines.machineOf({ id: 'dev_test', online: true, running: [
+    { kind: 'codes.jobs', count: 2, title: 'Fix the bug in /home/ana/secret', subject: 'usr_other' },
+    { kind: 'desks', count: 0 },
+    { kind: 'models', count: 3, label: '  Llama 3  ' },
+    { kind: 'codes.jobs', count: 9 },
+    { kind: 'shell', count: 1 },
+    { title: 'a bare title' },
+    'robots',
+] }).running, [
+    { kind: 'codes.jobs', count: 2 },
+    { kind: 'models', count: 3, label: 'Llama 3' },
+], 'only the contract\'s kinds, counts and labels pass');
+assert.deepStrictEqual(machines.machineOf({ id: 'dev_test', online: false, running: [{ kind: 'codes.jobs', count: 1 }] }).running, [],
+    'an offline machine runs nothing');
+assert.deepStrictEqual(machines.machineOf({ id: 'dev_test', online: true, running: 'busy' }).running, []);
 
 (async () => {
 const db = getDb();

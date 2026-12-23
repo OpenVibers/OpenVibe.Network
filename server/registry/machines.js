@@ -98,6 +98,29 @@ function normaliseRoles(list) {
     return want.filter((id) => out.includes(id));
 }
 
+/** The kinds of work a machine reports as running now (network.machine@1's running[].kind). */
+const RUNNING_KINDS = (() => {
+    try { return new Set(require('openvibe-contracts').schema('network.machine@1').properties.running.items.properties.kind.enum); } catch { return new Set(); }
+})();
+
+/**
+ * What the machine is doing right now, as Bot reported it from the Link (its Codes jobs, desks, models, robots):
+ * only the contract's kinds, a whole count above zero and a short label pass. Anything else Bot or a Link adds
+ * (a title, a path, someone's task) stays out of the owner's page.
+ */
+function runningOf(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const r of list.slice(0, 8)) {
+        if (!r || typeof r !== 'object' || !RUNNING_KINDS.has(r.kind) || !Number.isInteger(r.count) || r.count < 1) continue;
+        if (out.some((x) => x.kind === r.kind)) continue;
+        const item = { kind: r.kind, count: Math.min(r.count, 9999) };
+        if (typeof r.label === 'string' && r.label.trim()) item.label = r.label.trim().slice(0, 120);
+        out.push(item);
+    }
+    return out;
+}
+
 /** One machine as the hub shows it (network.machine@1): what Bot said, and nothing else. */
 function machineOf(m) {
     const out = {
@@ -105,7 +128,8 @@ function machineOf(m) {
         kind: KINDS.has(m.kind) ? m.kind : 'onboard',
         online: m.online === true,
         roles: Array.isArray(m.roles) ? m.roles.filter((r) => typeof r === 'string') : [],
-        running: Array.isArray(m.running) ? m.running : [],
+        // An offline machine runs nothing (Bot says so too; a stale report never shows as work in progress).
+        running: m.online === true ? runningOf(m.running) : [],
     };
     if (typeof m.name === 'string' && m.name) out.name = m.name;
     if (typeof m.os === 'string' && m.os) out.os = m.os;
@@ -760,4 +784,4 @@ function internalRouters({ guard, now = () => Date.now() }) {
     return { internal };
 }
 
-module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, createBotClient, hubGuard, routers, internalRouters, publish, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
+module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, runningOf, createBotClient, hubGuard, routers, internalRouters, publish, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
