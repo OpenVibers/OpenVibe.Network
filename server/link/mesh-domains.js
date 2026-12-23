@@ -103,50 +103,67 @@ async function list(db, subject) {
 /** Add a domain for the person; the same domain again answers the row already there. */
 async function add(db, subject, raw) {
     const domain = normalizeDomain(raw);
-    const had = await db.prepare('SELECT * FROM mesh_domains WHERE subject = ? AND domain = ?').get(subject, domain);
-    if (had) return { created: false, row: had };
-    const { n } = await db.prepare('SELECT count(*) AS n FROM mesh_domains WHERE subject = ?').get(subject);
-    if (Number(n) >= MAX_PER_PERSON) throw new MeshDomainError(409, 'mesh_domains.limit', `you can add up to ${MAX_PER_PERSON} domains`);
-    const id = `mdom_${ids.ulid()}`;
-    await db.prepare('INSERT INTO mesh_domains (id, subject, domain, token) VALUES (?, ?, ?, ?) ON CONFLICT (subject, domain) DO NOTHING')
-        .run(id, subject, domain, crypto.randomBytes(20).toString('hex'));
-    return { created: true, row: await db.prepare('SELECT * FROM mesh_domains WHERE subject = ? AND domain = ?').get(subject, domain) };
+    // One add per person at a time (the account's row locked), so adds at once stay within the limit.
+    return await db.tx(async () => {
+        await db.prepare('SELECT id FROM users WHERE subject_id = ? FOR UPDATE').get(subject);
+        const had = await db.prepare('SELECT * FROM mesh_domains WHERE subject = ? AND domain = ?').get(subject, domain);
+        if (had) return { created: false, row: had };
+        const { n } = await db.prepare('SELECT count(*) AS n FROM mesh_domains WHERE subject = ?').get(subject);
+        if (Number(n) >= MAX_PER_PERSON) throw new MeshDomainError(409, 'mesh_domains.limit', `you can add up to ${MAX_PER_PERSON} domains`);
+        const id = `mdom_${ids.ulid()}`;
+        const put = await db.prepare('INSERT INTO mesh_domains (id, subject, domain, token) VALUES (?, ?, ?, ?) ON CONFLICT (subject, domain) DO NOTHING')
+            .run(id, subject, domain, crypto.randomBytes(20).toString('hex'));
+        return { created: Number(put.changes) > 0, row: await db.prepare('SELECT * FROM mesh_domains WHERE subject = ? AND domain = ?').get(subject, domain) };
+    });
 }
 
-/** Look the record up now and keep what it shows. */
+/**
+ * Look the record up now and keep what it shows. `now` is when the lookup goes out: the check claims the row first
+ * (one lookup per row every few seconds, even for requests at once), and an answer never undoes a proof another
+ * account made after this lookup went out.
+ */
 async function verify(db, subject, id, { resolver = dns, now = Date.now() } = {}) {
     const row = await ownRow(db, subject, id);
-    if (row.checked_at && now - Date.parse(row.checked_at) < CHECK_EVERY_MS) {
+    const at = new Date(now).toISOString();
+    const claimed = await db.prepare('UPDATE mesh_domains SET checked_at = ? WHERE id = ? AND subject = ? AND (checked_at IS NULL OR checked_at <= ?)')
+        .run(at, row.id, subject, new Date(now - CHECK_EVERY_MS).toISOString());
+    if (!Number(claimed.changes)) {
+        await ownRow(db, subject, row.id);
         throw new MeshDomainError(429, 'mesh_domains.too_soon', 'wait a few seconds before checking again');
     }
-    const at = new Date(now).toISOString();
     const name = `${RECORD_PREFIX}${row.domain}`;
     let values;
     try { values = await txtValues(resolver, name); } catch (err) {
-        await db.prepare('UPDATE mesh_domains SET checked_at = ? WHERE id = ?').run(at, row.id);
         throw new MeshDomainError(502, 'mesh_domains.dns', `the lookup of ${name} failed (${(err && err.code) || 'error'}); nothing changed, try again`);
     }
     if (!values.includes(recordOf(row).value)) {
         const note = values.length ? `${name} has TXT records, but not this value` : `no TXT record at ${name} yet`;
-        await db.prepare("UPDATE mesh_domains SET status = 'pending', verified_at = NULL, note = ?, checked_at = ? WHERE id = ?").run(note, at, row.id);
-    } else if (row.status !== 'verified') {
-        await db.tx(async () => {
-            const other = await db.prepare("SELECT * FROM mesh_domains WHERE domain = ? AND status = 'verified' AND id <> ?").get(row.domain, row.id);
-            if (other && values.includes(recordOf(other).value)) {
-                throw new MeshDomainError(409, 'mesh_domains.taken', `${name} also holds another account's value; remove the one that is not yours`);
-            }
-            if (other) {
-                await db.prepare("UPDATE mesh_domains SET status = 'pending', verified_at = NULL, note = ?, checked_at = ? WHERE id = ?")
-                    .run(`another account proved ${row.domain} and your record is gone`, at, other.id);
-            }
-            await db.prepare("UPDATE mesh_domains SET status = 'verified', verified_at = ?, note = NULL, checked_at = ? WHERE id = ?").run(at, at, row.id);
-        }).catch((err) => {
-            if (err && err.code === '23505') throw new MeshDomainError(409, 'mesh_domains.taken', `another account proved ${row.domain} at the same moment; check again`);
-            throw err;
-        });
-    } else {
-        await db.prepare('UPDATE mesh_domains SET note = NULL, checked_at = ? WHERE id = ?').run(at, row.id);
+        await db.prepare("UPDATE mesh_domains SET status = 'pending', verified_at = NULL, note = ? WHERE id = ? AND (verified_at IS NULL OR verified_at <= ?)").run(note, row.id, at);
+        return await ownRow(db, subject, row.id);
     }
+    await db.tx(async () => {
+        const mine = await db.prepare('SELECT * FROM mesh_domains WHERE id = ? AND subject = ? FOR UPDATE').get(row.id, subject);
+        if (!mine) throw new MeshDomainError(404, 'mesh_domains.not_found', 'no such domain');
+        if (mine.status === 'verified') {
+            await db.prepare('UPDATE mesh_domains SET note = NULL WHERE id = ?').run(row.id);
+            return;
+        }
+        const other = await db.prepare("SELECT * FROM mesh_domains WHERE domain = ? AND status = 'verified' AND id <> ? FOR UPDATE").get(row.domain, row.id);
+        if (other && values.includes(recordOf(other).value)) {
+            throw new MeshDomainError(409, 'mesh_domains.taken', `${name} also holds another account's value; remove the one that is not yours`);
+        }
+        if (other && !(String(other.verified_at || '') < at)) {
+            throw new MeshDomainError(409, 'mesh_domains.taken', `another account proved ${row.domain} while this check ran; check again`);
+        }
+        if (other) {
+            await db.prepare("UPDATE mesh_domains SET status = 'pending', verified_at = NULL, note = ?, checked_at = ? WHERE id = ?")
+                .run(`another account proved ${row.domain} and your record is gone`, at, other.id);
+        }
+        await db.prepare("UPDATE mesh_domains SET status = 'verified', verified_at = ?, note = NULL WHERE id = ?").run(at, row.id);
+    }).catch((err) => {
+        if (err && err.code === '23505') throw new MeshDomainError(409, 'mesh_domains.taken', `another account proved ${row.domain} at the same moment; check again`);
+        throw err;
+    });
     return await ownRow(db, subject, row.id);
 }
 

@@ -2,7 +2,7 @@
 // Plan 167: proof that a person holds a domain for a private network on it. Off by default; a one-time value per
 // person and domain; the TXT record at _openvibe.<domain> is checked; one account holds a verified domain at a time;
 // a lost record takes the proof away; nobody sees or touches another person's row; export leaves the value out and
-// erasure removes the rows.
+// erasure removes the rows; checks and adds at once keep these rules.
 //   ov test test/mesh-domains.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -158,6 +158,57 @@ const accountData = require('../server/identity/account-data');
         assert.ok(lookups >= 7, 'the checks went through the resolver');
     } finally {
         await new Promise((resolve) => server.close(resolve));
+    }
+
+    // Checks and adds at the same moment, with a DNS answer this test holds until it lets it go.
+    const [deeS, eveS] = [`usr_${ids.ulid()}`, `usr_${ids.ulid()}`];
+    for (const [name, subject] of [['dee', deeS], ['eve', eveS]]) {
+        const username = `T167${name}${Date.now().toString(36)}`;
+        await db.prepare("INSERT INTO users (username, password_hash, display_name, subject_id, role) VALUES (?, 'x', ?, ?, 'user')").run(username, username, subject);
+    }
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    const held = (values) => {
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        let asked = 0;
+        return { resolver: { async resolveTxt() { asked++; await gate; return values.map((v) => [v]); } }, release: () => release(), asked: () => asked };
+    };
+    const dz = new Map();
+    const live = { async resolveTxt(name) { return (dz.get(name) || []).map((v) => [v]); } };
+    const statusOf = async (id) => (await db.prepare('SELECT status FROM mesh_domains WHERE id = ?').get(id)).status;
+    {
+        // A slow lookup that went out before another account's proof does not take the domain back from it.
+        const d = (await m.add(db, deeS, 'race.dee-vibe.dev')).row;
+        const e = (await m.add(db, eveS, 'race.dee-vibe.dev')).row;
+        const eValue = `${m.VALUE_PREFIX}${e.token}`;
+        const t0 = Date.now();
+        const slow = held([`${m.VALUE_PREFIX}${d.token}`]);  // what the record showed when Dee's lookup went out
+        const deeCheck = m.verify(db, deeS, d.id, { resolver: slow.resolver, now: t0 }).then((row) => ({ row }), (err) => ({ err }));
+        while (!slow.asked()) await tick();
+        dz.set('_openvibe.race.dee-vibe.dev', [eValue]);       // the record changed hands, and Eve proves it
+        assert.strictEqual((await m.verify(db, eveS, e.id, { resolver: live, now: t0 + 1000 })).status, 'verified');
+        slow.release();
+        const out = await deeCheck;
+        assert.strictEqual(await statusOf(e.id), 'verified', "an answer older than Eve's proof leaves her proof standing");
+        assert.strictEqual(await statusOf(d.id), 'pending', 'and does not verify Dee');
+        assert.ok(out.err instanceof m.MeshDomainError && out.err.status === 409, 'Dee is told to check again');
+
+        // Two checks of one row at once: one lookup, the other is told to wait.
+        await age(e.id);
+        const twice = held([eValue]);
+        const first = m.verify(db, eveS, e.id, { resolver: twice.resolver }).then(() => 200, (err) => err.status);
+        while (!twice.asked()) await tick();
+        let second = null;
+        const secondP = m.verify(db, eveS, e.id, { resolver: twice.resolver }).then(() => 200, (err) => err.status).then((s) => { second = s; return s; });
+        while (second === null && twice.asked() < 2) await tick();
+        twice.release();
+        assert.deepStrictEqual([await first, await secondP], [200, 429], 'the second check at once is told to wait');
+        assert.strictEqual(twice.asked(), 1, 'and makes no lookup');
+
+        // Adds at once stay within the limit.
+        await Promise.all(Array.from({ length: m.MAX_PER_PERSON + 5 }, (_, i) => m.add(db, deeS, `n${i}.dee-many.dev`).catch((err) => err.status)));
+        const { n } = await db.prepare('SELECT count(*) AS n FROM mesh_domains WHERE subject = ?').get(deeS);
+        assert.strictEqual(Number(n), m.MAX_PER_PERSON, `adds at once stop at ${m.MAX_PER_PERSON}`);
     }
 
     // Export carries the domain and its state, never the value; erasure removes the rows.
