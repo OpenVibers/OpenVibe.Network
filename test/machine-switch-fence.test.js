@@ -348,12 +348,13 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
         await first(db, ...event(['a']));
         await first(db, ...event(['b']));
         await first.flush();   // the stop: still away
-        assert.deepEqual([written.length, JSON.parse(fs.readFileSync(file, 'utf8')).length, fs.statSync(file).mode & 0o777], [0, 2, 0o600]);
-        const ids = JSON.parse(fs.readFileSync(file, 'utf8')).map((e) => e.event_id);
+        const kept = () => fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+        assert.deepEqual([written.length, kept().length, fs.statSync(file).mode & 0o777], [0, 2, 0o600]);
+        const ids = kept().map((e) => e.event_id);
         const second = teller();
         second.resume(db);
         await second(db, ...event(['c']));   // a change before the database is back waits behind the older ones
-        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).length, 3);
+        assert.equal(kept().length, 3);
         away = false;
         await second.flush();
         assert.deepEqual(written.map((e) => e.payload.roles), [['a'], ['b'], ['c']]);
@@ -363,14 +364,26 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
         await third.resume(db);
         assert.equal(written.length, 3, 'and nothing is told twice');
         // It stopped between writing an event and saying so: the event is there already, and what comes after it still goes out.
-        fs.writeFileSync(file, JSON.stringify([written[2]]));
+        fs.writeFileSync(file, `${JSON.stringify(written[2])}\n`);
         const fourth = teller();
         fourth.resume(db);
         await fourth(db, ...event(['d']));
         assert.deepEqual([written.length, written[3].payload.roles, fs.existsSync(file)], [4, ['d'], false]);
-        fs.writeFileSync(file, '{ not json');
-        await teller().resume(db);
-        assert.match(errors.at(-1), /could not be read/, 'a broken file is said, never fatal');
+        // (review of #1609 on 48be4a26) The start cannot read the file (once), and a change is owed before it can: the file is
+        // added to, never replaced, so both go out, the older one first. A line cut short by a crash costs only itself.
+        const event5 = JSON.parse(JSON.stringify({ ...written[0], event_id: ids[0].slice(0, -4) + 'ZZZZ' }));
+        fs.writeFileSync(file, `${JSON.stringify(event5)}\n`);
+        const { readFile } = fs.promises;
+        fs.promises.readFile = async () => { throw Object.assign(new Error('input/output error'), { code: 'EIO' }); };
+        away = true;
+        const fifth = teller();
+        try { await fifth.resume(db); await fifth(db, ...event(['e'])); } finally { fs.promises.readFile = readFile; }
+        assert.match(errors.join(), /could not be read: input/);
+        fs.appendFileSync(file, '{"event_id":"evt_cut');
+        away = false;
+        await fifth.flush();
+        assert.deepEqual([written.slice(4).map((e) => e.event_id === event5.event_id || e.payload.roles[0]), fs.existsSync(file)], [[true, 'e'], false]);
+        assert.match(errors.at(-1), /a line of what an earlier process owed could not be read/);
     }
     console.log('machine switch fence: roles one at a time, the newest tap wins in any order, access switches too');
 })().catch((e) => { console.error(e); process.exit(1); });

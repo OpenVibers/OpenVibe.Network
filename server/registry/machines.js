@@ -315,25 +315,48 @@ function checked(type, event) {
  *   tell.resume(db)       → the same for what an earlier process still owed
  */
 function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(db).enqueue(db, env), after = (ms, fn) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); }, log = console } = {}) {
-    const owed = [];
-    let last = Promise.resolve(), wait = 1000, planned = false, onDisk = false;
-    /** What is owed, on disk: whole or not at all (a new file moved over the old one), and gone once nothing is owed. */
-    async function keep() {
-        if (!file || (!owed.length && !onDisk)) return;
-        try {
-            if (owed.length) {
-                await fs.promises.mkdir(path.dirname(file), { recursive: true });
-                await fs.promises.writeFile(`${file}.new`, JSON.stringify(owed.map(([, env]) => env)), { mode: 0o600 });
-                await fs.promises.rename(`${file}.new`, file);
-            } else await fs.promises.rm(file, { force: true });
-            onDisk = owed.length > 0;
-        } catch (e) { log.error(`[machines] what is owed could not be kept on disk: ${e.message}`); }
+    const owed = [];   // [db, envelope, on disk already]
+    let last = Promise.resolve(), wait = 1000, planned = false, journal = file ? 'unread' : 'none';   // unread | empty | holds
+    /** What an earlier process owed, before anything this one made. A journal that cannot be read now is asked again next time. */
+    async function readJournal(db) {
+        if (journal !== 'unread' || !db) return;
+        let text;
+        try { text = await fs.promises.readFile(file, 'utf8'); } catch (e) {
+            if (e.code === 'ENOENT') journal = 'empty';
+            else log.error(`[machines] what an earlier process owed could not be read: ${e.message}`);
+            return;
+        }
+        const left = [];
+        for (const line of text.split('\n')) {
+            let env = null;
+            try { env = JSON.parse(line); } catch { if (line.trim()) log.error('[machines] a line of what an earlier process owed could not be read: left out'); }
+            if (env && validate('events.event-envelope@1', env).valid && ![...left, ...owed].some(([, x]) => x.event_id === env.event_id)) left.push([db, env, true]);
+        }
+        owed.unshift(...left);
+        journal = 'holds';
     }
-    async function drain() {
+    /**
+     * Events are only ever added to the journal, one a line, and it goes when nothing is owed: a journal that could not be read
+     * is never written over. When the disk refuses too they are kept here and written with the next try, and the log says so.
+     */
+    async function keep() {
+        if (!file) return;
+        try {
+            const fresh = owed.filter((x) => !x[2]);
+            if (fresh.length) {
+                await fs.promises.mkdir(path.dirname(file), { recursive: true });
+                await fs.promises.appendFile(file, fresh.map(([, env]) => `${JSON.stringify(env)}\n`).join(''), { mode: 0o600 });
+                for (const x of fresh) x[2] = true;
+                if (journal === 'empty') journal = 'holds';
+            } else if (!owed.length && journal === 'holds') { await fs.promises.rm(file, { force: true }); journal = 'empty'; }
+        } catch (e) { log.error(`[machines] ${owed.length} event(s) owed could not be kept on disk: ${e.message}`); }
+    }
+    async function drain(db) {
+        await readJournal(db || (owed[0] && owed[0][0]));
         try {
             while (owed.length) {
                 // The outbox keeps one row for each event_id: one an earlier process wrote just before it stopped is written.
-                try { await write(...owed[0]); } catch (e) { if (e.code !== '23505') throw e; }
+                try { await write(owed[0][0], owed[0][1]); } catch (e) { if (e.code !== '23505') throw e; }
                 owed.shift();
             }
             wait = 1000;
@@ -345,19 +368,11 @@ function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(d
         }
     }
     async function tell(db, type, event) {
-        owed.push([db, checked(type, event)]);
+        owed.push([db, checked(type, event), false]);
         await tell.flush();
     }
-    tell.flush = () => (last = last.then(drain));   // one at a time, each after what was asked before it
-    tell.resume = (db) => (last = last.then(async () => {
-        let left = [];
-        try { left = JSON.parse(await fs.promises.readFile(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') log.error(`[machines] what an earlier process owed could not be read: ${e.message}`); }
-        left = (Array.isArray(left) ? left : []).filter((env) => validate('events.event-envelope@1', env).valid && !owed.some(([, x]) => x.event_id === env.event_id));
-        if (!left.length) return;
-        owed.unshift(...left.map((env) => [db, env]));   // older than anything this process made
-        onDisk = true;
-        await drain();
-    }));
+    tell.flush = (db) => (last = last.then(() => drain(db)));   // one at a time, each after what was asked before it
+    tell.resume = (db) => tell.flush(db);
     return tell;
 }
 const sharedTell = createTeller({ file: path.join(path.resolve(config.dataDir), 'machine-events-owed.json') });
