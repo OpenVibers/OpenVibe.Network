@@ -100,7 +100,10 @@ const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed
     delete tags['https://openvibe.coupons'];
 
     // A proven whole list removes the oldest item; the collector's row of the same type and Network's card stay.
+    // Like any silence, only on the second whole read in a row that misses it (SRC-01).
     lists['https://openvibe.coupons'] = () => ({ site: 'coupons', items: head, complete: true, total: 2 });
+    await pass();
+    assert.ok((await ids(db, 'coupons')).includes('c3'), 'one whole read that misses the oldest item leaves a receipt, not a removal');
     await pass();
     assert.deepStrictEqual(await ids(db, 'coupons'), ['c1', 'c2', 'collected', 'week'], 'a whole list removes the oldest item; other producers\' rows stay');
 
@@ -112,8 +115,10 @@ const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed
     // The newest item leaves, then a genuine empty list empties what the reader alone stored.
     lists['https://openvibe.coupons'] = () => ({ site: 'coupons', items: [coupon('c1', '10')], complete: true, total: 1 });
     await pass();
+    await pass();
     assert.deepStrictEqual(await ids(db, 'coupons'), ['c1', 'c5', 'collected', 'week'], 'the newest item leaves; the shared row stays');
     lists['https://openvibe.coupons'] = () => ({ site: 'coupons', items: [], complete: true, total: 0 });
+    await pass();
     await pass();
     assert.deepStrictEqual(await ids(db, 'coupons'), ['c5', 'collected', 'week'], 'a genuine empty list removes the last item, and only the reader\'s own');
     // Without the flag an empty list removes nothing.
@@ -154,8 +159,7 @@ const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed
     delete tags[MEME];
     // The control: the same items, distinct and proven whole, still remove what the list no longer names.
     lists[MEME] = () => ({ site: 'meme', items: [m4, m1], complete: true, total: 2 });
-    t += 5 * 60 * 1000;
-    await mf.run();
+    for (let read = 0; read < 2; read++) { t += 5 * 60 * 1000; await mf.run(); }
     assert.deepStrictEqual(await ids(db, 'meme'), ['m1', 'm4'], 'partial-duplicate-304: a distinct, proven whole list still removes the rest');
 
     // URL twins: an item re-keyed by its site updates the row already at its address; that row is the item.
@@ -176,6 +180,7 @@ const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed
     await pass();
     assert.deepStrictEqual(await ids(db, 'news'), ['c-col', 's-old'], 'the collector\'s twin takes the item');
     lists['https://openvibe.news'] = () => ({ site: 'news', items: [], complete: true, total: 0 });
+    await pass();
     await pass();
     assert.deepStrictEqual(await ids(db, 'news'), ['c-col'], 'a genuine empty list removes the reader\'s own twin, never the collector\'s');
 
@@ -318,6 +323,13 @@ const ids = async (db, service) => (await db.prepare('SELECT source_id FROM feed
     assert.ok(passes.every((n) => n <= SWEEP_BUDGET), `a small budget per pass (${passes})`);
     assert.strictEqual(passes.reduce((a, b) => a + b, 0), mine.length, `every own row on the public origin is asked once (${passes})`);
     assert.strictEqual(passes[passes.length - 1], 0);
+    // One 404/410 is a receipt (SRC-01); the same answer an hour later, the row unchanged, removes it.
+    assert.deepStrictEqual(await ids(db, 'tours'), ['collected', 'cred', 'error', 'gone', 'gone410', 'later', 'listed', 'loop', 'moved', 'offsite', 'ok', 'shared', 'stale', 'sub'],
+        'a first 404/410 removes nothing');
+    t += 61 * 60 * 1000;
+    let confirmed = 0;
+    for (let i = 0; i < 2; i++) confirmed += (await tf.sweep()).asked;
+    assert.strictEqual(confirmed, 3, 'an hour later only the rows that answered 404/410 are asked again');
     assert.deepStrictEqual(await ids(db, 'tours'), ['collected', 'cred', 'error', 'later', 'listed', 'loop', 'offsite', 'ok', 'shared', 'stale', 'sub'],
         '404, 410 (GET after a refused HEAD) and a 404 behind an on-site redirect leave; 500, 200, an off-site redirect, a row changed or shared while asked, and rows off the public origin stay');
     const pagesAsked = asked.filter((a) => !a.includes(FEED));

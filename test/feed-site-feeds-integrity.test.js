@@ -7,7 +7,13 @@
 //      the stored price before (a card never shows "$25, was $23" the site no longer says), while the same price
 //      restated without it keeps it;
 //   3. the sweep's page of candidates is not filled by MediaHub's videos (which it never asks), so MediaHub's other
-//      own rows still get their turn.
+//      own rows still get their turn;
+//   4. one bad read removes nothing (SRC-01), a whole list's included: a single answer that says `complete` and names
+//      nothing (an empty replica) leaves receipts, keeps no ETag, and the next good read keeps every row and the facts
+//      it no longer restates; the second whole read in a row that misses a row removes it;
+//   5. one 404/410 from a row's page removes nothing (a site restarting, a lookup that failed as "not found"): a row
+//      outside the list never comes back, so only the same answer an hour later, the row unchanged, removes it; any
+//      other answer, or a rewrite, clears the first one.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -110,11 +116,108 @@ const MIGRATIONS = path.join(__dirname, '..', 'migrations');
         const r = await feeds.sweep();
         assert.ok(asked.includes('HEAD https://openvibe.media/k/k1'), `MediaHub's clip is asked even with ten unlisted videos ahead of it (${asked})`);
         assert.ok(!asked.some((a) => /\/v\/v\d+$/.test(a)), 'a MediaHub video is never asked (its explicit receipt path decides)');
-        assert.strictEqual(r.removed, 1, 'the clip whose page is gone leaves');
+        assert.strictEqual(r.removed, 0, 'one 404 is a receipt');
+        t += 61 * 60 * 1000;
+        assert.strictEqual((await feeds.sweep()).removed, 1, 'the clip whose page is still gone an hour later leaves');
         const left = await db.prepare("SELECT source_type, count(*)::int AS n FROM feed_items WHERE source_service = 'media-hub' GROUP BY source_type ORDER BY source_type").all();
         assert.deepStrictEqual(left.map((x) => [x.source_type, Number(x.n)]), [['video', 12]], 'every video stays; only the clip left');
     }
 
-    console.log('feed-site-feeds-integrity: the migration follows main\'s, a price before stays with its price, MediaHub\'s other rows get swept');
+    // ── 4. one bad whole read removes nothing ───────────────────────────────────────────────────────────────────
+    {
+        const BASE = 'https://openvibe.reviews';
+        const review = (id, h, extra = {}) => ({ id, type: 'review', kind: 'post', title: `Review ${id}`, url: `${BASE}/r/${id}`, at: `2026-12-21T${h}:00:00Z`, ...extra });
+        const rows = async () => (await db.prepare("SELECT source_id, price_amount, was_price FROM feed_items WHERE source_service = 'reviews' ORDER BY source_id").all())
+            .map((x) => [x.source_id, x.price_amount == null ? null : Number(x.price_amount), x.was_price == null ? null : Number(x.was_price)]);
+        let tag = null;
+        let lastInm = null;
+        const plain = fetchImpl;
+        const tagged = async (url, opts = {}) => {
+            const u = new URL(url);
+            if (u.origin === BASE && u.pathname === '/api/v1/feed/public') {
+                lastInm = (opts.headers && opts.headers['If-None-Match']) || null;
+                if (tag && lastInm === tag) return new Response(null, { status: 304 });
+                return new Response(JSON.stringify(lists[BASE]()), { status: 200, headers: { 'content-type': 'application/json', ...(tag ? { etag: tag } : {}) } });
+            }
+            return await plain(url, opts);
+        };
+        const tf = createSiteFeeds({ db, fetchImpl: tagged, now: () => t, log: null, sites: [{ id: 'reviews', name: 'Reviews', url: BASE }] });
+        const whole = { items: [review('r1', '11', { price: { amount: 10, currency: 'USD' }, was: 12 }), review('r2', '10'), review('r3', '09')], complete: true, total: 3 };
+        lists[BASE] = () => ({ site: 'reviews', ...whole });
+        t += 5 * 60 * 1000;
+        await tf.run();
+        assert.deepStrictEqual(await rows(), [['r1', 10, 12], ['r2', null, null], ['r3', null, null]], 'one-bad-read: the whole list is stored');
+        // One answer that says complete and names nothing, with an ETag.
+        tag = '"empty"';
+        lists[BASE] = () => ({ site: 'reviews', items: [], complete: true, total: 0 });
+        t += 5 * 60 * 1000;
+        await tf.run();
+        assert.deepStrictEqual(await rows(), [['r1', 10, 12], ['r2', null, null], ['r3', null, null]], 'one-bad-read: a single empty "complete" answer removes nothing');
+        t += 5 * 60 * 1000;
+        await tf.run();
+        assert.strictEqual(lastInm, null, 'one-bad-read: while a miss waits, the ETag is not kept (the next read is a whole new answer, never a 304)');
+        // That second read was the same empty answer: two whole reads in a row missed them, so they leave.
+        assert.deepStrictEqual(await rows(), [], 'one-bad-read: the second whole read in a row that misses them removes them');
+        // Again, but the good list comes back after one bad read, without restating r1's price.
+        tag = null;
+        lists[BASE] = () => ({ site: 'reviews', ...whole });
+        t += 5 * 60 * 1000;
+        await tf.run();
+        lists[BASE] = () => ({ site: 'reviews', items: [], complete: true, total: 0 });
+        t += 5 * 60 * 1000;
+        await tf.run();
+        lists[BASE] = () => ({ site: 'reviews', items: [review('r1', '11'), review('r2', '10'), review('r3', '09')], complete: true, total: 3 });
+        t += 5 * 60 * 1000;
+        const back = await tf.run();
+        assert.strictEqual(back.created, 0, 'one-bad-read: the good read finds every row still there (nothing re-created)');
+        assert.deepStrictEqual(await rows(), [['r1', 10, 12], ['r2', null, null], ['r3', null, null]], 'one-bad-read: and r1 keeps the price it no longer restates');
+        // The receipts of a bad read do not count toward a later one: good read, bad read, good, bad: nothing leaves.
+        for (const items of [[], whole.items, []]) {
+            lists[BASE] = () => ({ site: 'reviews', items, complete: true, total: items.length });
+            t += 5 * 60 * 1000;
+            await tf.run();
+        }
+        assert.deepStrictEqual((await rows()).map((x) => x[0]), ['r1', 'r2', 'r3'], 'one-bad-read: a good read between two bad ones breaks the chain');
+    }
+
+    // ── 5. one 404 removes nothing ──────────────────────────────────────────────────────────────────────────────
+    {
+        const BASE = 'https://openvibe.wiki';
+        const feeds = createSiteFeeds({ db, fetchImpl, now: () => t, log: null, sites: [{ id: 'wiki', name: 'Wiki', url: BASE }] });
+        const page = (id, h) => ({ id, type: 'page', kind: 'wiki', title: `Page ${id}`, url: `${BASE}/w/${id}`, at: `2026-12-21T${h}:00:00Z` });
+        // History outside the list: rows this reader stored, which the list (its newest two) no longer names.
+        lists[BASE] = () => ({ site: 'wiki', items: [page('h1', '05'), page('h2', '04'), page('h3', '03'), page('h4', '02')] });
+        t += 5 * 60 * 1000;
+        await feeds.run();
+        lists[BASE] = () => ({ site: 'wiki', items: [page('n1', '11'), page('n2', '10')] });
+        t += 5 * 60 * 1000;
+        await feeds.run();
+        const left = async () => (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'wiki' ORDER BY source_id").all()).map((x) => x.source_id);
+        const answers = { h1: [404, 200], h2: [410, 404], h3: [404, 404], h4: [404, 404] };
+        const n = { h1: 0, h2: 0, h3: 0, h4: 0 };
+        for (const id of Object.keys(answers)) pages[`${BASE}/w/${id}`] = () => new Response(null, { status: answers[id][Math.min(n[id]++, 1)] });
+        const first = await feeds.sweep();
+        assert.deepStrictEqual([first.asked, first.removed], [4, 0], 'one-404: the first 404/410 removes nothing');
+        assert.deepStrictEqual(await left(), ['h1', 'h2', 'h3', 'h4', 'n1', 'n2'], 'one-404: every row is still here');
+        // h4 is rewritten by its site in between (an edit): its first 404 no longer counts.
+        await store.upsertItem(db, { source_service: 'wiki', source_type: 'page', source_id: 'h4', kind: 'wiki', title: 'Page h4, edited', url: `${BASE}/w/h4`, site: 'wiki', site_name: 'Wiki', origin: 'system', occurred_at: '2026-12-21T02:00:00Z', via: 'site' });
+        t += 30 * 60 * 1000;
+        assert.strictEqual((await feeds.sweep()).asked, 0, 'one-404: not asked again within the hour');
+        t += 31 * 60 * 1000;
+        const second = await feeds.sweep();
+        assert.deepStrictEqual(await left(), ['h1', 'h4', 'n1', 'n2'], 'one-404: 404 then 200 stays; 410 then 404, and 404 twice, leave; a rewritten row starts over');
+        assert.strictEqual(second.removed, 2);
+        const h1 = await db.prepare("SELECT gone_at FROM feed_items WHERE source_service = 'wiki' AND source_id = 'h1'").get();
+        assert.strictEqual(h1.gone_at, null, 'one-404: a page that answers again clears its receipt');
+        // h4's next 404 (its daily turn) is its first since the edit; the one an hour after that removes it.
+        t += 25 * 60 * 60 * 1000;
+        await feeds.sweep();
+        assert.deepStrictEqual(await left(), ['h1', 'h4', 'n1', 'n2'], 'one-404: the edited row\'s first 404 since the edit removes nothing');
+        t += 61 * 60 * 1000;
+        await feeds.sweep();
+        assert.deepStrictEqual(await left(), ['h1', 'n1', 'n2'], 'one-404: the edited row leaves on its second 404 after the edit');
+    }
+
+    console.log('feed-site-feeds-integrity: the migration follows main\'s, a price before stays with its price, MediaHub\'s other rows get swept, one bad read or one 404 removes nothing');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

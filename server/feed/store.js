@@ -122,7 +122,7 @@ async function upsertItem(db, it) {
             if (twin) {
                 const title = GENERIC_TITLE.test(values[1]) && !GENERIC_TITLE.test(String(twin.title || '')) ? twin.title : values[1];
                 const text = values[2] || twin.text || null;
-                await db.prepare(`UPDATE feed_items SET title = ?, text = ?, picture_url = COALESCE(?, picture_url), ${VIA_KEPT}, updated_at = now()
+                await db.prepare(`UPDATE feed_items SET title = ?, text = ?, picture_url = COALESCE(?, picture_url), ${VIA_KEPT}, gone_at = NULL, updated_at = now()
                     WHERE source_service = ? AND source_type = ? AND source_id = ?`)
                     .run(title, text, values[10], via, twin.source_service, twin.source_type, twin.source_id);
                 return { item: await find.get(twin.source_service, twin.source_type, twin.source_id), created: false };
@@ -136,7 +136,7 @@ async function upsertItem(db, it) {
                     price_amount = CASE WHEN ? THEN ? ELSE price_amount END, price_currency = CASE WHEN ? THEN ? ELSE price_currency END,
                     was_price = CASE WHEN ? THEN ? WHEN ? AND (price_currency IS DISTINCT FROM ? OR price_amount IS DISTINCT FROM ?::double precision) THEN NULL ELSE was_price END,
                     store_name = COALESCE(?, store_name),
-                    occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, ${VIA_KEPT}, updated_at = now()
+                    occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, ${VIA_KEPT}, gone_at = NULL, updated_at = now()
                 WHERE source_service = ? AND source_type = ? AND source_id = ?`)
                 .run(...values.slice(0, 19),
                     !!price, price ? price.amount : null, !!price, price ? price.currency : null,
@@ -298,6 +298,33 @@ async function confirmMissing(db, service, type, keepIds, { since = null, reads 
         const miss = await db.prepare(`INSERT INTO feed_item_misses (item_id) VALUES (?)
             ON CONFLICT (item_id) DO UPDATE SET misses = feed_item_misses.misses + 1, last_missed_at = now() RETURNING misses`).get(row.id);
         if (Number(miss && miss.misses) >= need) removed += await removeItem(db, service, type, row.source_id);
+        else pending++;
+    }
+    return { removed, pending };
+}
+
+/**
+ * A whole list's silence, believed only twice (SRC-01, review of #1600): every row `via` alone stored for `service` that
+ * the list does not name (`keepKeys`: ['type:id', …], the rows its items became) gets a miss receipt; the second whole
+ * read in a row that misses it too removes it (removeOwned, so a row another producer wrote meanwhile stays). Every other
+ * receipt of the service breaks its chain: a named row was seen, and another producer's row was not asked about.
+ * `skip(row)` leaves a row to another rule (MediaHub's videos). In the read's transaction. → { removed, pending }
+ */
+async function confirmOwnedMissing(db, service, via, keepKeys, { reads = 2, skip = () => false } = {}) {
+    if (!VIA.test(String(via || ''))) return { removed: 0, pending: 0 };
+    const keep = new Set([...keepKeys].map(String));
+    const need = Math.max(1, Math.floor(Number(reads)) || 1);
+    const own = await db.prepare('SELECT id, source_type, source_id FROM feed_items WHERE source_service = ? AND via = ?').all(service, String(via));
+    const missing = own.filter((x) => !skip(x) && !keep.has(`${x.source_type}:${x.source_id}`));
+    const missed = new Set(missing.map((x) => String(x.id)));
+    const held = await db.prepare(`SELECT m.item_id FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id WHERE i.source_service = ?`).all(service);
+    for (const h of held) if (!missed.has(String(h.item_id))) await db.prepare('DELETE FROM feed_item_misses WHERE item_id = ?').run(h.item_id);
+    let removed = 0;
+    let pending = 0;
+    for (const x of missing) {
+        const miss = await db.prepare(`INSERT INTO feed_item_misses (item_id) VALUES (?)
+            ON CONFLICT (item_id) DO UPDATE SET misses = feed_item_misses.misses + 1, last_missed_at = now() RETURNING misses`).get(x.id);
+        if (Number(miss && miss.misses) >= need) removed += await removeOwned(db, x.id, via);
         else pending++;
     }
     return { removed, pending };
@@ -501,4 +528,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeOwned, removeMissing, confirmMissing, statedAmount, statedPrice, clearMisses, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeOwned, removeMissing, confirmMissing, confirmOwnedMissing, statedAmount, statedPrice, clearMisses, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };

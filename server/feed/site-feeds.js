@@ -37,8 +37,9 @@
  *                 (49 of 50 after dropping a bad row), continued, partial or unknown removes nothing beyond the rules
  *                 above. A believed list removes every row this reader alone stored for the site (feed_items.via
  *                 'site', see store.upsertItem) that is not the stored identity of an item it serves (a URL twin is
- *                 the row the item updated); an empty list too, and instead of the time-window rule. Rows another
- *                 collector wrote, or shares, and rows stored before `via` existed stay.
+ *                 the row the item updated); an empty list too, and instead of the time-window rule. Like any silence
+ *                 it is believed twice: the first whole read that misses a row leaves a receipt, the next removes it.
+ *                 Rows another collector wrote, or shares, and rows stored before `via` existed stay.
  *     edits       an item already stored (same type and id) updates its words, picture and price (`price: { amount,
  *                 currency }`, `was`, `store`, as feed.item@1) and keeps its time, so its place in the feed holds.
  *
@@ -47,10 +48,11 @@
  *                 own address. Only on the site's canonical public origin (linkUrl || url: https, the same host and
  *                 port, under its path; never a subdomain, an IP literal, an internal name, the fetch transport or
  *                 credentials): HEAD, then GET when HEAD is refused (405/501), no body read; five seconds, redirects
- *                 followed only on that origin. 404 or 410 removes it, and only while it is still this reader's own,
- *                 unlisted and unchanged since it was asked (same id, address and updated_at); anything else keeps
- *                 it. Each row at most once a day (feed_items.checked_at), SWEEP_BUDGET rows a pass. Off under a
- *                 restore drill (NETWORK_DRILL, or { drill: true }).
+ *                 followed only on that origin. 404 or 410 twice removes it: the first is a receipt (feed_items.gone_at),
+ *                 the second, asked an hour or more later, removes the row only while it is still this reader's own,
+ *                 unlisted and unchanged since (same id, address and updated_at; a rewrite clears the receipt); any
+ *                 other answer keeps it and clears the receipt. Each row at most once a day (feed_items.checked_at),
+ *                 SWEEP_BUDGET rows a pass. Off under a restore drill (NETWORK_DRILL, or { drill: true }).
  */
 const net = require('net');
 const { isInternalName } = require('openvibe-shared/egress');
@@ -62,6 +64,7 @@ const MISSING_WAIT_MS = 60 * 60 * 1000;
 const WITHDRAW_BATCH = 2000;
 const SWEEP_BUDGET = 6;
 const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
+const SWEEP_CONFIRM_MS = 60 * 60 * 1000;   // a first 404/410 is asked again this long after, and only then believed
 const SWEEP_HOPS = 3;
 const VIA = 'site';
 // A response that says it goes on (a cursor, a next page, a cut) is not the whole list, whatever `complete` says.
@@ -309,7 +312,17 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // chain of misses: only two whole, believable reads in a row remove a row (SRC-01). A validated whole list
             // does not need the window: it removes by ownership below, so another collector's row inside it stays.
             const believable = !explicit && !complete && !unsure && listedItems.every((it) => plausibleAt(it.at, now()));
-            if (!believable) {
+            if (complete) {
+                // A validated whole list: every row this reader alone stored for the site that is not what an item became
+                // leaves (the oldest, the last, an empty list), but like any silence only on the second whole read in a
+                // row that misses it (SRC-01): one bad answer (an empty replica, a half-migrated site saying complete) is
+                // a receipt, never a removal, and the ETag is not kept while one waits. Network's own cards and other
+                // collectors' rows stay; so do rows stored before via existed (their owner is unknown), which the
+                // two-read rule of a list without the flag, or a `withdrawn` entry, still removes.
+                const gone = await store.confirmOwnedMissing(db, site.id, VIA, stored, { reads: 2, skip: (x) => videoFeed && x.source_type === 'video' });
+                removed += gone.removed;
+                pending += gone.pending;
+            } else if (!believable) {
                 await store.clearMisses(db, site.id);
             } else {
                 await store.clearMisses(db, site.id, [...sighted.map(keyOf), ...stored]);
@@ -328,17 +341,6 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     const gone = await store.confirmMissing(db, site.id, type, [...e.ids, ...(storedIds.get(type) || [])], { since: new Date(e.oldest - 1).toISOString(), reads: 2 });
                     removed += gone.removed;
                     pending += gone.pending;
-                }
-            }
-            // A validated whole list: every row this reader alone stored for the site that is not what an item became
-            // leaves (the oldest, the last, an empty list). Network's own cards and other collectors' rows stay; so do
-            // rows stored before via existed (their owner is unknown), which the two-read rule of a list without the
-            // flag, or a `withdrawn` entry, still removes.
-            if (complete) {
-                const own = await db.prepare('SELECT id, source_type, source_id FROM feed_items WHERE source_service = ? AND via = ?').all(site.id, VIA);
-                for (const x of own) {
-                    if (videoFeed && x.source_type === 'video') continue;
-                    if (!stored.has(`${x.source_type}:${x.source_id}`)) removed += await store.removeOwned(db, x.id, VIA);
                 }
             }
             return { created, removed, pending };
@@ -377,6 +379,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         if (drill === true || drillOn()) return out;   // a restore drill asks nothing, whatever the caller says
         const open = sites.filter((s) => s && s.id && listed.has(s.id));
         const before = new Date(now() - SWEEP_EVERY_MS).toISOString();
+        const confirmBefore = new Date(now() - SWEEP_CONFIRM_MS).toISOString();
         for (let n = 0; n < open.length && out.asked < budget; n++) {
             const site = open[(sweepFrom + n) % open.length];
             const named = listed.get(site.id);
@@ -385,10 +388,12 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // ones skipped. updated_at as text: the deletion below needs the row unchanged, to the microsecond. MediaHub's
             // videos are never asked (their explicit receipt path decides) and never stamped, so they are left out here:
             // in the page they would stay first forever and keep MediaHub's other rows from ever being asked.
-            const rows = await db.prepare(`SELECT id, source_type, source_id, url, updated_at::text AS stamp FROM feed_items
-                    WHERE source_service = ? AND via = ? AND (checked_at IS NULL OR checked_at < ?) AND NOT (? AND source_type = 'video')
-                    ORDER BY checked_at ASC NULLS FIRST, occurred_at DESC LIMIT ?`)
-                .all(site.id, VIA, before, site.id === 'media-hub', budget + named.size);
+            // A row whose page answered 404/410 once (gone_at) is asked again an hour later, ahead of the others.
+            const rows = await db.prepare(`SELECT id, source_type, source_id, url, gone_at, updated_at::text AS stamp FROM feed_items
+                    WHERE source_service = ? AND via = ? AND NOT (? AND source_type = 'video')
+                      AND (checked_at IS NULL OR checked_at < ? OR (gone_at IS NOT NULL AND checked_at < ?))
+                    ORDER BY (gone_at IS NULL), checked_at ASC NULLS FIRST, occurred_at DESC LIMIT ?`)
+                .all(site.id, VIA, site.id === 'media-hub', before, confirmBefore, budget + named.size);
             for (const row of rows) {
                 if (out.asked >= budget) break;
                 const key = `${row.source_type}:${row.source_id}`;
@@ -397,10 +402,22 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 const url = scope(row.url);
                 if (!url) continue;
                 out.asked++;
-                if (await pageState(url, scope) !== 'gone') continue;
+                if (await pageState(url, scope) !== 'gone') {
+                    if (row.gone_at != null) await db.prepare('UPDATE feed_items SET gone_at = NULL WHERE id = ?').run(row.id);
+                    continue;
+                }
                 // The site may have listed it again, or someone rewritten it, while the page was asked.
                 if ((listed.get(site.id) || new Set()).has(key)) continue;
-                out.removed += await store.removeOwned(db, row.id, VIA, { unchanged: { url: row.url, stamp: row.stamp } });
+                // One 404/410 is a receipt, never a removal (SRC-01: a site restarting, or a page whose lookup failed and
+                // answered "not found", must not cut history its list will never bring back): the second, an hour or more
+                // later with the row unchanged in between (a rewrite clears gone_at), removes it.
+                const firstAt = row.gone_at == null ? NaN : new Date(row.gone_at).getTime();
+                if (Number.isFinite(firstAt) && now() - firstAt >= SWEEP_CONFIRM_MS) {
+                    out.removed += await store.removeOwned(db, row.id, VIA, { unchanged: { url: row.url, stamp: row.stamp } });
+                } else if (!Number.isFinite(firstAt)) {
+                    await db.prepare('UPDATE feed_items SET gone_at = ? WHERE id = ? AND via = ? AND url = ? AND updated_at::text = ?')
+                        .run(new Date(now()).toISOString(), row.id, VIA, row.url, row.stamp);
+                }
             }
         }
         sweepFrom = open.length ? (sweepFrom + 1) % open.length : 0;
