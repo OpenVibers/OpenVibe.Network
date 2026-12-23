@@ -237,4 +237,10 @@ assert.strictEqual(gv.step.plain, '1 saved key is not tested yet: press Test on 
 assert.strictEqual(gv.left.text, 'Sign-in apps · 1 to test');
 assert.strictEqual(S.setupSummary(gv.sl.counts), '0 things need you · 0 not working · 1 not tested · 0 connected · 1 optional');
 
+// ── The module's own description keeps main's rule (#1623) beside this PR's (plan 332): a merge of main into #1619 had
+//    replaced the not_working sentence, so the description no longer said a failing key counts in not_working only ──
+const doc = fs.readFileSync(path.join(__dirname, '..', 'server', 'admin', 'setup.js'), 'utf8').split('*/')[0];
+assert.ok(doc.includes(' * working row, counted in counts.not_working only.\n'), 'a failing key is counted in counts.not_working only');
+assert.ok(/counted in counts\.untested only \(plan 332\)/.test(doc), 'a saved key not tested yet is counted in counts.untested only');
+
 console.log('setup dependent steps: one sign-up and a to-do that follows another are one owner action; provider errors stay their own: passed');

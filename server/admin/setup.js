@@ -25,8 +25,8 @@
  * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
- * working row, counted in counts.not_working only; a saved key not tested yet is never an action either, counted in
- * counts.untested only (plan 332).
+ * working row, counted in counts.not_working only.
+ * A saved key not tested yet is never an action either: a Not tested row, counted in counts.untested only (plan 332).
  *
  * test/setup.test.js
  */
@@ -193,9 +193,9 @@ const ALTERNATIVES = new Set(['mail.sending', 'billing.payments', 'connect.signi
     'host.data_sources', 'chat.apps', 'chat.voices']);
 function settleAlternatives(rows) {
     const started = new Set();   // "ns|feature" with a key set
-    // ns with an option chosen: a feature with a key set, connected, not tested yet (plan 332) or failing. A set key whose test failed is the owner's
+    // ns with an option chosen: a feature with a key set, connected or not. A set key whose test failed is the owner's
     // chosen option with a provider error, not a reason to ask for every other option (plan new 381 review: one failing
-    // sign-in app made the other five "needed").
+    // sign-in app made the other five "needed"). A saved key not tested yet (plan 332) is a chosen option too.
     const covered = new Set();
     for (const r of rows) {
         if (r.kind !== 'key' || !ALTERNATIVES.has(r.namespace) || !r.required_for) continue;
@@ -362,8 +362,8 @@ function checklist(rows) {
     const place = (r) => { sorted.push(r); for (const f of ranked) if (follows(f) && f.after.id === r.id) place(f); };
     for (const r of ranked) if (!follows(r)) place(r);
     // actions: what really waits on the owner's input: Needed rows, a dependent step counted once with its lead. A Not
-    // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it); a
-    // saved key not tested yet is counted apart in untested (plan 332), never as an action and never as connected.
+    // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it).
+    // A saved key not tested yet is counted apart in untested (plan 332), never as an action and never as connected.
     const acts = (r) => r.state === 'needed' && !follows(r);
     const counts = { needed: 0, not_working: 0, untested: 0, connected: 0, optional: 0, total: rows.length, actions: 0 };
     for (const r of rows) { counts[r.state] += 1; if (acts(r)) counts.actions += 1; }
