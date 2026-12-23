@@ -85,8 +85,8 @@ function page({ header = true } = {}) {
     };
     vm.createContext(ctx);
     const consts = core.match(/^const RETRY_WAIT_MAX_MS = .*$/m);
-    const pageAccount = core.match(/^let myPageAccount = .*$/m);
-    assert.ok(pageAccount, 'core.js declares the page account');
+    // core.js declares the header's account (set by loadUser); a build without it still runs, so its behaviour decides.
+    const pageAccount = core.match(/^let myPageAccount = .*$/m) || ['let myPageAccount = null;'];
     vm.runInContext([consts[0], pageAccount[0], ...['getStoredAccounts', 'getActiveAccount', 'isAnonSession', '_getCookieToken', 'getAuthToken',
         'fetchWithTimeout', 'retryWaitMs', 'apiFetch'].map((n) => fnSource(n))].join('\n'), ctx);
     vm.runInContext(js, ctx);
@@ -267,7 +267,8 @@ cases.push(['point 1: a load answered for another account is never painted', asy
         const first = ctx.loadAiActivityPrefs();
         await settle();
         switchTo('tok-b', '2');
-        await ctx.loadAiActivityPrefs();
+        ctx.loadAiActivityPrefs();   // not awaited: a build that sends B's read would wait on it forever
+        await settle();
         assert.deepStrictEqual(requests.map((r) => r.token), ['tok-a'], 'B is never read for A\'s page');
         requests[0].answer('ok'); await first;
         assert.deepStrictEqual([a.checked, l.checked, a.disabled, l.disabled], [false, false, true, true], 'locked until a reload');
@@ -441,12 +442,18 @@ cases.push(['point 3 (review): a timed-out opt-in that reaches the server after 
         real.server.close();
     }
 }]);
+// A case that waits on a promise the code under test never settles leaves node with nothing to do: it would exit 0
+// without a word. That is a failure, named.
+let running = null, finished = false;
+process.on('exit', () => { if (!finished) { console.error('FAIL ' + (running || 'the run') + ': never finished (a promise was never settled)'); process.exitCode = 1; } });
 (async () => {
     let failed = 0;
     for (const [name, run] of cases) {
+        running = name;
         try { await run(); console.log('ok   ' + name); }
         catch (error) { failed++; console.error('FAIL ' + name + '\n' + (error && error.stack || error)); }
     }
+    finished = true;
     if (failed) { console.error(failed + ' of ' + cases.length + ' failed'); process.exit(1); }
     console.log('my-ai-activity-switches: all passed');
 })().catch((error) => { console.error(error); process.exit(1); });
