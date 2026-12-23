@@ -641,10 +641,12 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
   account's earn belongs to the account it was folded into: the coins, the `network.balance.changed` notice and the
   experience all go to that one locked owner.
   The Levels limits (a daily or total experience cap, the largest single award) cap only the experience: an earn
-  over one still pays its coins, once, and counts no experience.
+  over one still pays its coins, once, and counts no experience. The refusal is kept (`experience_refusals`, the
+  ledger key and the limit only), so the backfill never counts that experience later.
 - **Backfill** (`scripts/backfill-levels.js`, a dry run unless `--apply`): it resolves each owner again under the
   fence. A row whose owner was erased or banned meanwhile is counted as `skipped`, a row whose owner was folded
-  meanwhile goes to the new owner, and the rest of the ledger still runs.
+  meanwhile goes to the new owner, and the rest of the ledger still runs. A live earn whose experience a limit
+  refused is counted as `refused`, never awarded.
 - **Leaderboard switch** (`PUT /api/v1/me/levels`): only for the signed-in, live account. The session guard
   refuses a banned account (`403 Account banned`) and a deleted or merged one (`401`), and a banned person is not on
   the board anyway. A ban that lands after the guard gets `403 levels.account_banned`, and an erasure or fold gets

@@ -2,12 +2,13 @@
 // A Quest earn pays the coins even when the experience it also earns is over a Levels limit. The limits (a person's
 // daily experience, the service's daily experience, a person's total, the largest single award) cap the XP ledger
 // only: the credit must not fail, the coins must land exactly once, and the refused experience leaves nothing
-// behind (no event, no service-day quota used). A refused owner (erased, banned, guest) still refuses the earn whole.
+// behind (no event, no service-day quota used; only its refusal, so the backfill skips it). A refused owner (erased, banned, guest) still refuses the earn whole.
 const assert = require('node:assert/strict');
 const { getDb } = require('../server/db/database');
 const { ids } = require('openvibe-contracts');
 const levels = require('../server/levels/store');
 const wallet = require('../server/coins/wallet');
+const { backfill } = require('../scripts/backfill-levels');
 
 (async () => {
     const db = getDb();
@@ -52,6 +53,20 @@ const wallet = require('../server/coins/wallet');
     await db.prepare('UPDATE users SET is_banned = 1 WHERE id = ?').run(d);
     await assert.rejects(earn(d, 10, 'cap:d:1'), (e) => e.status === 404 && e.body.error === 'user_not_found');
     assert.equal(await coins(d), 0);
+
+    // The backfill counts old ledger rows with no experience yet. An earn whose experience a limit refused is decided:
+    // the backfill, which runs without the live limits, must not count it later. A ledger row from before Levels still is.
+    const hist = await person('cap_history');
+    await db.prepare("INSERT INTO coin_transactions(user_id, app_id, delta, reason, idempotency_key) VALUES (?, 'quest', 7, 'quest:first-follow', 'cap:e:old')").run(hist);
+    const dry = await backfill(db);
+    assert.equal(dry.refused, 3, 'the three refused earns are counted as decided');
+    assert.equal(dry.xp, 7, 'only the row from before Levels would be counted');
+    const run = await backfill(db, { apply: true });
+    assert.equal(run.awarded, 1);
+    assert.equal(await xp(a), levels.PERSON_DAILY - 100, 'the backfill keeps the daily cap the live earn kept');
+    assert.equal(await xp(b), 0, 'the backfill keeps the single-award limit');
+    assert.equal(await xp(c), 0, 'the backfill keeps the service quota');
+    assert.equal(await xp(hist), 7, 'a ledger row from before Levels is still backfilled');
 
     console.log('levels cap: coins paid over each experience limit, once; no experience or quota left behind; refused owners still refused');
     process.exit(0);

@@ -20,8 +20,13 @@ const XP_ONLY = new Set(['levels.person_daily_limit', 'levels.service_daily_limi
  * service quota it took). The owner lock stays, since lockEarner took it before the savepoint. */
 async function onCredit(db, row) {
     if (!earned(row)) return;
+    const key = `coin:${row.idempotency_key}`;
     try {
-        await db.tx(() => require('./store').append(db, { user_id: row.user_id, service: 'opencoins', reason: 'quest.completed', amount: Number(row.delta), idempotency_key: `coin:${row.idempotency_key}` }));
-    } catch (e) { if (!XP_ONLY.has(e?.code)) throw e; }
+        await db.tx(() => require('./store').append(db, { user_id: row.user_id, service: 'opencoins', reason: 'quest.completed', amount: Number(row.delta), idempotency_key: key }));
+    } catch (e) {
+        if (!XP_ONLY.has(e?.code)) throw e;
+        // Decided now, with the coins: the backfill, which has no live limits, must never count this experience later.
+        if (e.code !== 'levels.duplicate') await db.prepare("INSERT INTO experience_refusals(service, idempotency_key, reason) VALUES ('opencoins', ?, ?) ON CONFLICT DO NOTHING").run(key, e.code);
+    }
 }
 module.exports = { earned, lockEarner, onCredit };
