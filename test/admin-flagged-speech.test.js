@@ -94,6 +94,38 @@ vm.runInContext(read('public/js/admin/moderation.js'), ctx);
         assert.ok(out.includes('onclick="loadFlaggedSpeech()"') && out.includes('role="status"'), 'a way to try again');
         assert.strictEqual(els['flagged-speech-filter'].innerHTML, '', 'no stale open count');
     }
+    // Live answers, but with no queue in it (an empty JSON body becomes {} at the proxy): never "Nothing is waiting".
+    for (const body of [{}, { open: 0 }, { error: 'x' }, null]) {
+        els['flagged-speech-filter'].innerHTML = 'Open (3)';
+        answer = body;
+        await ctx.loadFlaggedSpeech('open');
+        const out = els['flagged-speech-content'].innerHTML;
+        assert.ok(out.includes('Not available right now.') && !out.includes('Nothing is waiting'), `no queue in ${JSON.stringify(body)} is not an empty queue`);
+        assert.strictEqual(els['flagged-speech-filter'].innerHTML, '', `no open count from ${JSON.stringify(body)}`);
+    }
+
+    // Two loads at once: only the newest writes the tab, whichever answers last.
+    const handledRow = { id: 3, kind: 'vod', item_id: '1', start_sec: 5, rule: 'minors', status: 'handled', created_at: '2026-12-01 00:00:00', channel: null, url: '/vod/1?t=5' };
+    let release;
+    let held = new Promise((r) => { release = r; });
+    answer = async (p) => (p.includes('status=open') ? (await held, { open: 0, flags: [] }) : { open: 1, flags: [handledRow] });
+    let first = ctx.loadFlaggedSpeech('open');
+    await ctx.loadFlaggedSpeech('handled');
+    release();
+    await first;
+    assert.ok(els['flagged-speech-content'].innerHTML.includes("markFlaggedSpeech(3,'open')") && !els['flagged-speech-content'].innerHTML.includes('None here.'), 'a late answer for Open does not empty the Handled tab');
+    assert.ok(els['flagged-speech-filter'].innerHTML.includes('aria-selected="true" class="active" onclick="loadFlaggedSpeech(\'handled\')"'), 'the Handled filter stays selected');
+
+    held = new Promise((r) => { release = r; });
+    let n = 0;
+    answer = async () => { if (n++ === 0) { await held; const e = new Error('Could not reach OpenVibe.Live'); e.status = 502; throw e; } return { open: 1, flags: [{ ...handledRow, status: 'open' }] }; };
+    first = ctx.loadFlaggedSpeech('open');
+    await ctx.loadFlaggedSpeech();
+    release();
+    await first;
+    assert.ok(els['flagged-speech-content'].innerHTML.includes("markFlaggedSpeech(3,'handled')") && !els['flagged-speech-content'].innerHTML.includes('Not available'), 'a late failure does not hide the queue a retry loaded');
+    assert.ok(els['flagged-speech-filter'].innerHTML.includes('Open (1)'), 'nor its open count');
+
     answer = async () => { const e = new Error('boom'); e.status = 500; throw e; };
     await ctx.loadFlaggedSpeech('open');
     assert.ok(els['flagged-speech-content'].innerHTML.includes('Live did not answer: boom'), 'another error keeps its words');

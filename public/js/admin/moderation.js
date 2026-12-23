@@ -699,10 +699,16 @@ async function loadAudit() {
 const FLAG_LINES = { minors: 'Minor, sexual', non_consensual: 'Non-consensual', mass_harm: 'Mass harm' };
 const FLAG_FILTERS = [['open', 'Open'], ['handled', 'Handled'], ['cleared', 'Nothing wrong'], ['all', 'All']];
 let flaggedSpeechStatus = 'open';
+// Only the newest load writes the tab: a slower answer for another filter (or a failure behind a retry) is dropped.
+let flaggedSpeechSeq = 0;
 
-/** The proxy could not reach Live (502/503/504), Live has no queue route (404), or no JSON came back at all. */
+/**
+ * The proxy could not reach Live (502/503/504), Live has no queue route (404), no JSON came back at all, or what came
+ * back holds no queue (no flags list: never read as an empty one).
+ */
 function flagQueueUnavailable(e) {
     if (!e) return false;
+    if (e.flagQueueMissing) return true;
     if ([404, 502, 503, 504].includes(Number(e.status))) return true;
     return !e.status && (e.name === 'TypeError' || e.name === 'SyntaxError');
 }
@@ -718,10 +724,13 @@ async function loadFlaggedSpeech(status) {
     const c = document.getElementById('flagged-speech-content');
     const bar = document.getElementById('flagged-speech-filter');
     if (!c) return;
+    const seq = ++flaggedSpeechSeq;
     c.innerHTML = '<div class="loading">Loading...</div>';
     try {
         const data = await api(`/api/admin/streamer-mod/transcript-flags?status=${encodeURIComponent(flaggedSpeechStatus)}&limit=100`);
-        const flags = data.flags || [];
+        if (seq !== flaggedSpeechSeq) return;
+        if (!data || !Array.isArray(data.flags)) { const e = new Error('Live answered without a queue'); e.flagQueueMissing = true; throw e; }
+        const flags = data.flags;
         const open = Number(data.open) || 0;
         if (bar) {
             bar.innerHTML = FLAG_FILTERS.map(([s, label]) => `<button type="button" role="tab" aria-selected="${s === flaggedSpeechStatus}" class="${s === flaggedSpeechStatus ? 'active' : ''}" onclick="loadFlaggedSpeech('${s}')">${esc(label)}${s === 'open' ? ` (${open})` : ''}</button>`).join('');
@@ -763,6 +772,7 @@ async function loadFlaggedSpeech(status) {
             </li>`).join('')}</ul>`;
         if (window.OVUser && typeof window.OVUser.bind === 'function') { try { window.OVUser.bind(c); } catch (e) { /* the card is optional */ } }
     } catch (e) {
+        if (seq !== flaggedSpeechSeq) return;
         if (bar && flagQueueUnavailable(e)) bar.innerHTML = '';
         c.innerHTML = e && e.status === 403
             ? '<p class="muted">Moderators and admins only.</p>'
