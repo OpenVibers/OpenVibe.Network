@@ -30,7 +30,9 @@ const fail = (status, code, detail) => new domains.MeshDomainError(status, code,
  * 63 characters ("Ada's MacBook.local" is "ada-s-macbook"); '' when nothing is left.
  */
 function labelFrom(name) {
-    return String(name == null ? '' : name).trim().toLowerCase().split('.')[0]
+    // Go's strings.ToLower maps each letter alone (İ is i); JavaScript's toLowerCase makes İ two characters (i and a
+    // combining dot), which would then become "i-". İ is the one letter where the two differ and the result is a-z.
+    return String(name == null ? '' : name).trim().replace(/\u0130/g, 'i').toLowerCase().split('.')[0]
         .replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 63).replace(/-+$/, '');
 }
 

@@ -30,6 +30,9 @@ const machineId = () => `dev_${ids.ulid()}`;
     assert.strictEqual(n.labelFrom("Ada's NAS"), 'ada-s-nas');
     assert.strictEqual(n.labelFrom("  Ada's MacBook.local "), 'ada-s-macbook');
     assert.strictEqual(n.labelFrom('Café Box'), 'caf-box');
+    // Go lower-cases İ to i (unicode.ToLower 0x130 is 0x69); JavaScript's toLowerCase gives i and a combining dot.
+    assert.strictEqual(n.labelFrom('İstanbul NAS'), 'istanbul-nas', 'İ is i, as in Link\'s Label');
+    assert.strictEqual(n.labelFrom('\u212Aitchen'), 'kitchen', 'the Kelvin sign is k, as in Go');
     assert.strictEqual(n.labelFrom('🙂'), '');
     assert.strictEqual(n.labelFrom('x'.repeat(70)).length, 63);
 
