@@ -13,11 +13,16 @@
     let sheet = null;
     let onDone = null;
     let onGetVibes = null;
-    // One key for each plan until Billing says yes: a join whose answer was lost (Network gives up after its timeout
+    // One key for each plan until Billing answers: a join whose answer was lost (Network gives up after its timeout
     // while Billing still charges) is asked again with the same key, so Billing replays it instead of charging a
-    // second month. The keys are only for asking the same thing again: any ask that is answered (a join, a switch, a
-    // stop) ends that account's, so a later press is a new join, not the lost one replayed. They are kept for each
-    // account: Billing replays a key it knows whoever sends it, so another account signed in never gets one.
+    // second month. A kept key is for asking the same thing again from the same membership state, and only that:
+    //  - it is kept with the state it was made from (plan, status, period end, or none), and every read of the
+    //    membership drops the keys made from another state: the lost join landed, or another tab changed it (a stop,
+    //    a switch), so a press now is a new ask. Billing answers a known key with the membership as it is now and
+    //    changes nothing, so an old key sent after a stop would never start the plan again;
+    //  - any ask that is answered (a join, a switch, a stop) ends that account's keys;
+    //  - they are kept for each account (the token's subject), so another account signed in never gets one.
+    // And "Welcome" is said only when Billing's answer shows the plan on.
     const pending = new Map();
 
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -35,11 +40,21 @@
         } catch { /* not a JWT */ }
         return t;
     };
-    const keyFor = (who, plan) => {
+    /** The membership state a kept key belongs to. */
+    const stateOf = (m) => (m ? `${m.plan}|${m.status}|${m.period_end}` : 'none');
+    const isOn = (m, plan) => Boolean(m && m.plan === plan && m.status === 'active');
+    /** Drop an account's kept keys made from another membership state than the one just read. */
+    const reconcile = (who, state) => {
+        const mine = pending.get(who);
+        if (!mine) return;
+        for (const plan of Object.keys(mine)) if (mine[plan].from !== state) delete mine[plan];
+        if (!Object.keys(mine).length) pending.delete(who);
+    };
+    const keyFor = (who, plan, state) => {
         if (!pending.has(who)) pending.set(who, {});
         const mine = pending.get(who);
-        mine[plan] = mine[plan] || key();
-        return mine[plan];
+        if (!mine[plan] || mine[plan].from !== state) mine[plan] = { key: key(), from: state };
+        return mine[plan].key;
     };
 
     function build() {
@@ -105,28 +120,70 @@
                 go.textContent = 'Add Vibes first';
                 go.addEventListener('click', () => { sheet.close(); if (typeof onGetVibes === 'function') onGetVibes(); });
             } else if (!mine) {
-                go.addEventListener('click', () => {
-                    const who = account();
-                    act('/api/wallet/membership', { plan: p.plan, idempotency_key: keyFor(who, p.plan) }, `Welcome to ${p.plan === 'pro' ? 'Pro' : 'Plus'}.`, who);
-                });
+                go.addEventListener('click', () => join(p.plan));
             }
             card.appendChild(go);
             plans.appendChild(card);
         }
     }
 
+    /** Read and show the membership; the account's kept keys follow what was read. */
     async function load() {
         say('');
+        const who = account();
         try {
-            render(await W.api('/api/wallet/membership'));
+            const data = await W.api('/api/wallet/membership');
+            reconcile(who, stateOf(data && data.membership));
+            render(data);
+            return data;
         } catch (err) {
             say(err && err.message ? err.message : 'Membership is not open yet.');
+            return null;
+        }
+    }
+
+    function lock() {
+        const were = [...sheet.querySelectorAll('button')].filter((b) => !b.disabled);
+        for (const b of were) b.disabled = true;
+        return were;
+    }
+
+    /**
+     * Join or switch to a plan. The membership is read first, so a key kept from a lost answer is sent again only from
+     * the state it was made from; if that moved, the sheet shows where it stands and charges nothing. Success is said
+     * only when Billing's answer shows the plan on: a replayed key answers with the membership as it is, even stopped.
+     */
+    async function join(plan) {
+        const who = account();
+        const name = plan === 'pro' ? 'Pro' : 'Plus';
+        const were = lock();
+        say('One moment…');
+        try {
+            const now = await W.api('/api/wallet/membership');
+            const state = stateOf(now && now.membership);
+            const kept = pending.has(who) && pending.get(who)[plan];
+            reconcile(who, state);
+            if ((kept && kept.from !== state) || isOn(now && now.membership, plan)) {
+                render(now);
+                say(isOn(now && now.membership, plan)
+                    ? `You are on ${name}. Nothing more was charged.`
+                    : 'Your membership changed since you last asked; this is where it stands now. Nothing more was charged.');
+                return;
+            }
+            const out = await W.api('/api/wallet/membership', { method: 'POST', body: { plan, idempotency_key: keyFor(who, plan, state) } });
+            pending.delete(who);
+            if (typeof onDone === 'function') onDone();
+            const after = await load();
+            const m = (out && out.membership) || (after && after.membership);
+            say(isOn(m, plan) ? `Welcome to ${name}.` : `${name} did not start: Billing had already answered that ask. Nothing more was charged; press again to join.`);
+        } catch (err) {
+            say(err && err.message ? err.message : 'That did not go through. Nothing was charged.');
+            for (const b of were) b.disabled = false;
         }
     }
 
     async function act(path, body, done, who = account()) {
-        const were = [...sheet.querySelectorAll('button')].filter((b) => !b.disabled);
-        for (const b of were) b.disabled = true;
+        const were = lock();
         say('One moment…');
         try {
             await W.api(path, { method: 'POST', body });
