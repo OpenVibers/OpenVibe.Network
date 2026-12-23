@@ -789,6 +789,15 @@ router.get('/sessions', requireAuth, async (req, res) => {
     res.json({ ok: true, sessions });
 });
 
+// A device name as one line of text: control characters (a NUL made the insert fail with a 500) become a space, and the
+// cut at 100 never leaves half of an emoji behind.
+function sessionDeviceName(value) {
+    if (typeof value !== 'string') return '';
+    let name = value.replace(/\p{Cc}+/gu, ' ').trim().slice(0, 100);
+    if (/[\uD800-\uDBFF]$/.test(name)) name = name.slice(0, -1);
+    return name.trim();
+}
+
 // ── Create Session (for multi-account) ───────────────────────
 // POST /api/auth/sessions
 // Called when logging in with "add account" — stores session token.
@@ -798,8 +807,7 @@ router.post('/sessions', requireAuth, async (req, res) => {
 
     const sessionToken = uuidv4();
     // Plain text of at most 100 characters, like the User-Agent fallback: never an object, never a page of markup.
-    const named = typeof req.body?.device_name === 'string' ? req.body.device_name.trim().slice(0, 100) : '';
-    const deviceName = named || req.headers['user-agent']?.slice(0, 100) || 'Unknown';
+    const deviceName = sessionDeviceName(req.body?.device_name) || req.headers['user-agent']?.slice(0, 100) || 'Unknown';
     const ip = req.ip;
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(); // 30 days
 
@@ -818,6 +826,8 @@ router.post('/sessions', requireAuth, async (req, res) => {
 // DELETE /api/auth/sessions/:id
 router.delete('/sessions/:id', requireAuth, async (req, res) => {
     const db = await getDb(req);
+    // Not a session id (a word, a number past bigint): nothing of the caller's to revoke, not a 500 from the database.
+    if (!/^[1-9]\d{0,17}$/.test(String(req.params.id))) return res.json({ ok: true, revoked: false });
     const result = await db.prepare('UPDATE user_sessions SET is_active = 0 WHERE id = ? AND user_id = ?')
         .run(req.params.id, req.user.id);
     res.json({ ok: true, revoked: result.changes > 0 });

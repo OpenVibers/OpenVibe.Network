@@ -4,7 +4,9 @@
 // inline script, so a device name like <img onerror=…> ran on the account page, beside the sign-in token.
 //   1. Page: a device name full of markup is shown as text, nothing in it becomes an element; Revoke sends one DELETE
 //      however often it is pressed while that DELETE runs.
-//   2. Server: POST /api/auth/sessions keeps device_name to plain text of at most 100 characters.
+//   2. Server: POST /api/auth/sessions keeps device_name to plain text of at most 100 characters: a control character
+//      (a NUL was a 500) becomes a space and the cut never splits an emoji. DELETE /api/auth/sessions/<not an id>
+//      revokes nothing and answers so, not a 500; another account's id revokes nothing either.
 //   node test/sessions-list-safe.test.js (or npm test -- sessions-list-safe)
 const assert = require('assert');
 const crypto = require('crypto');
@@ -73,6 +75,7 @@ async function serverPart() {
     const cookieParser = require('cookie-parser');
     // test/run.js preloads a migrated database; run alone, this file loads the same preload itself.
     if (!globalThis.__ovNetworkTestDb) await import(require('url').pathToFileURL(path.join(__dirname, 'helpers', 'pg-preload.mjs')).href);
+    require('../server/async-routes');   // as server/index.js: a rejected handler answers 500 instead of hanging
     const { initDb } = require('../server/db/database');
     const auth = require('../server/auth/routes');
     const db = await initDb();
@@ -81,10 +84,12 @@ async function serverPart() {
     const config = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
     const app = express(); app.use(express.json()); app.use(cookieParser());
     Object.assign(app.locals, { db, config, ...keys }); app.use('/api/auth', auth);
+    app.use((err, req, res, next) => res.status(500).json({ error: 'internal' }));   // eslint-disable-line no-unused-vars
     const server = app.listen(0, '127.0.0.1'); await new Promise((r) => server.on('listening', r));
     const base = `http://127.0.0.1:${server.address().port}/api/auth`;
     const token = auth.signToken(await db.prepare('SELECT * FROM users WHERE id = 93').get(), keys.privateKey, config);
     const create = (body) => fetch(base + '/sessions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'user-agent': 'TestAgent/1.0' }, body: JSON.stringify(body) }).then((r) => r.status);
+    const revoke = (id, as = token) => fetch(base + '/sessions/' + id, { method: 'DELETE', headers: { authorization: `Bearer ${as}` } }).then(async (r) => [r.status, await r.json()]);
     const last = async () => (await db.prepare('SELECT device_name FROM user_sessions WHERE user_id = 93 ORDER BY id DESC LIMIT 1').get()).device_name;
     try {
         assert.strictEqual(await create({ device_name: EVIL.repeat(200) }), 200);
@@ -93,6 +98,22 @@ async function serverPart() {
         assert.strictEqual(await last(), 'TestAgent/1.0', 'it falls back to the browser name');
         assert.strictEqual(await create({ device_name: '  Laptop  ' }), 200);
         assert.strictEqual(await last(), 'Laptop');
+        assert.strictEqual(await create({ device_name: 'Lap\u0000top\nPhone' }), 200, 'a NUL in a device name is not a 500');
+        assert.strictEqual(await last(), 'Lap top Phone', 'control characters become a space');
+        assert.strictEqual(await create({ device_name: 'a' + '\u{1F600}'.repeat(60) }), 200);
+        const cut = await last();
+        assert.ok(!cut.includes('\uFFFD') && /\u{1F600}$/u.test(cut), 'the cut at 100 keeps whole characters');
+
+        const own = (await db.prepare('SELECT id FROM user_sessions WHERE user_id = 93 AND is_active = 1 ORDER BY id LIMIT 1').get()).id;
+        await db.prepare('INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)').run(94, 'sess_other', bcrypt.hashSync('test-only-password', 4));
+        const other = auth.signToken(await db.prepare('SELECT * FROM users WHERE id = 94').get(), keys.privateKey, config);
+        assert.deepStrictEqual(await revoke(own, other), [200, { ok: true, revoked: false }], "another account cannot revoke this one's session");
+        for (const bad of ['abc', '99999999999999999999', '0', '-1', '1.5']) {
+            assert.deepStrictEqual(await revoke(encodeURIComponent(bad)), [200, { ok: true, revoked: false }], `DELETE /sessions/${bad} revokes nothing, not a 500`);
+        }
+        assert.deepStrictEqual(await revoke(own), [200, { ok: true, revoked: true }]);
+        assert.strictEqual((await revoke(own))[0], 200, 'a retry after a timeout is answered too');
+        assert.strictEqual((await db.prepare('SELECT is_active FROM user_sessions WHERE id = ?').get(own)).is_active, 0);
     } finally {
         server.close();
     }
