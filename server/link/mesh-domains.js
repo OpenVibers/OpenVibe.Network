@@ -223,4 +223,4 @@ function router(requireAuth, { resolver = dns } = {}) {
     return r;
 }
 
-module.exports = { isEnabled, normalizeDomain, add, verify, remove, list, present, router, MeshDomainError, RECORD_PREFIX, VALUE_PREFIX, MAX_PER_PERSON, CHECK_EVERY_MS };
+module.exports = { isEnabled, normalizeDomain, subjectOf, liveAccount, add, verify, remove, list, present, router, MeshDomainError, RECORD_PREFIX, VALUE_PREFIX, MAX_PER_PERSON, CHECK_EVERY_MS };

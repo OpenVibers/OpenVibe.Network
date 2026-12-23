@@ -778,6 +778,10 @@ if (require('./identity/report-transparency').isEnabled()) {
 // _openvibe.<domain>, the verified domain kept. Nothing uses it yet. Off unless NETWORK_MESH_DOMAINS is on.
 if (require('./link/mesh-domains').isEnabled()) {
     app.use('/api/v1/mesh/domains', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-domains').router(requireAuth));
+    // A name for a paired machine under a verified domain (<machine>.<domain>), stored as a proposal only: nothing
+    // is published. Bot, asked as the person, says the machine is theirs.
+    app.use('/api/v1/mesh/names', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-names').router(requireAuth,
+        { bot: require('./registry/machines').createBotClient({ baseUrl: config.services.bot.internalUrl, privateKey, issuer: config.jwt.issuer }) }));
 }
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
