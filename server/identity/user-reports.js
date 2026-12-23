@@ -13,6 +13,9 @@
  *   GET    /api/v1/staff/user-reports           the queue for staff holding
  *                                               staff.moderation.logs (newest first,
  *                                               ?status=open&target=usr_…&limit=)
+ *   GET    /api/v1/staff/user-reports/names     the same staff: the usernames of the people
+ *                                               in reports (?subjects=usr_…,usr_…), for the
+ *                                               admin panel's User reports tab
  */
 const express = require('express');
 const cache = require('openvibe-shared/cache-policy');
@@ -105,6 +108,26 @@ async function listForStaff(db, { status = 'open', target = null, limit = 50 } =
     return (await db.prepare(`SELECT * FROM user_reports WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`).all(...args)).map(view);
 }
 
+const MAX_NAMES = 200;
+
+/**
+ * The usernames of accounts that are a reporter or a target in some report, for the staff page. Only those: the page
+ * may not become a lookup of any account. A deleted or merged account has no name here, so the page says it is gone.
+ */
+async function namesOf(db, subjects) {
+    const list = [...new Set((Array.isArray(subjects) ? subjects : []).map(String))];
+    if (list.length > MAX_NAMES) throw new ReportError(400, 'user_reports.too_many', `at most ${MAX_NAMES} subjects`);
+    if (list.some((s) => !SUBJECT_RE.test(s))) throw new ReportError(400, 'user_reports.bad_subject', 'subjects must be usr_ subject ids');
+    if (!list.length) return {};
+    const marks = list.map(() => '?').join(',');
+    const rows = await db.prepare(`SELECT u.subject_id, u.username FROM users u
+        WHERE u.subject_id IN (${marks}) AND u.deleted_at IS NULL AND u.merged_into IS NULL
+        AND EXISTS (SELECT 1 FROM user_reports r WHERE r.reporter_subject = u.subject_id OR r.target_subject = u.subject_id)`).all(...list);
+    const out = {};
+    for (const r of rows) if (r.username) out[r.subject_id] = r.username;
+    return out;
+}
+
 function userRouter(requireAuth) {
     const router = express.Router();
     router.use(http.middleware());
@@ -131,24 +154,30 @@ function userRouter(requireAuth) {
     return router;
 }
 
-/** GET /api/v1/staff/user-reports (mount behind requireAuth; the capability check is inside). */
+/** GET /api/v1/staff/user-reports[/names] (mount behind requireAuth; the capability check is inside, once for both). */
 function staffRouter() {
     const router = express.Router();
     router.use(http.middleware());
-    router.get('/', async (req, res) => {
+    const staffOnly = (detail, fn) => async (req, res) => {
         res.set('Cache-Control', cache.htmlHeaders({ private: true }));
         try {
             if (!req.user || !staff.can(staffClaims(req.user), 'staff.moderation.logs')) {
                 return http.sendProblem(res, 403, 'user_reports.forbidden', { detail: 'staff.moderation.logs required', ctx: req.ov });
             }
-            res.json({ reports: await listForStaff(req.app.locals.db, { status: req.query.status, target: req.query.target || null, limit: req.query.limit }) });
+            res.json(await fn(req, req.app.locals.db));
         } catch (err) {
             if (err instanceof ReportError) return http.sendProblem(res, err.status, err.code, { detail: err.message, ctx: req.ov });
             console.error('[UserReports]', err.message);
-            return http.sendProblem(res, 500, 'user_reports.failed', { detail: 'the queue could not be read', ctx: req.ov });
+            return http.sendProblem(res, 500, 'user_reports.failed', { detail, ctx: req.ov });
         }
-    });
+    };
+    router.get('/', staffOnly('the queue could not be read', async (req, db) => ({
+        reports: await listForStaff(db, { status: req.query.status, target: req.query.target || null, limit: req.query.limit }),
+    })));
+    router.get('/names', staffOnly('the names could not be read', async (req, db) => ({
+        names: await namesOf(db, String(req.query.subjects || '').split(',').filter(Boolean)),
+    })));
     return router;
 }
 
-module.exports = { REASONS, STATUSES, ReportError, ensureSchema, file, hasOpen, listForStaff, userRouter, staffRouter };
+module.exports = { REASONS, STATUSES, ReportError, ensureSchema, file, hasOpen, listForStaff, namesOf, userRouter, staffRouter };

@@ -138,6 +138,7 @@ const cors = require('../server/public-cors');
         tedCard = await card('TedAct');
         assert.deepStrictEqual(tedCard.actions.filter(a => a.id.startsWith('staff-')).map(a => a.id), ['staff-person', 'staff-review', 'staff-reports'], 'the owner also gets the person in admin');
         assert.strictEqual(tedCard.actions.find(a => a.id === 'staff-person').href, `https://openvibe.network/admin#users?search=${TED}`, 'the owner opens the person in admin, found by account');
+        assert.strictEqual(tedCard.actions.find(a => a.id === 'staff-reports').href, `https://openvibe.network/admin#user-reports?target=${TED}`, 'staff open the person\'s reports in the admin tab, not the raw queue');
         await db.prepare('UPDATE users SET profile_public=0 WHERE id=?').run(ted.id);
         const hidden = await card('TedAct');
         assert.deepStrictEqual(hidden.actions.map(a => a.id), ['profile']);

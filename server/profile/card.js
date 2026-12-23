@@ -162,7 +162,8 @@ function createUserCards({ db, profiles, selfToken = () => null, questUrl = 'htt
         }
         if (staffCan(viewer, 'staff.moderation.logs')) {
             out.push({ id: 'staff-review', label: 'Review queue', href: 'https://openvibe.network/admin/review' });
-            out.push({ id: 'staff-reports', label: 'User reports', href: `https://openvibe.network/api/v1/staff/user-reports?target=${encodeURIComponent(subject)}&status=open` });
+            // The admin panel's User reports tab, filtered to this person (it was the raw JSON queue).
+            out.push({ id: 'staff-reports', label: 'User reports', href: `https://openvibe.network/admin#user-reports?target=${encodeURIComponent(subject)}` });
         }
         return out;
     }

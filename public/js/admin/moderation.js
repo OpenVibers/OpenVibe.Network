@@ -758,6 +758,84 @@ async function markFlaggedSpeech(id, status) {
 }
 
 // ═══════════════════════════════════════════════════════════════
+// User reports (GET /api/v1/staff/user-reports, staff.moderation.logs): what people reported about another person with
+// "Report" on the person card. The queue is read here; a decision is made with the usual tools (Bans, Chat Logs) and
+// kept in the moderation log. Names come from /names, which only names people who are in reports.
+// ═══════════════════════════════════════════════════════════════
+const USER_REPORT_REASONS = { spam: 'Spam', harassment: 'Harassment', impersonation: 'Pretending to be someone', explicit: 'Sexual content', scam: 'Scam', other: 'Something else' };
+const USER_REPORT_FILTERS = [['open', 'Open'], ['reviewed', 'Looked at'], ['dismissed', 'Dismissed']];
+const USER_REPORT_SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+let userReportStatus = 'open';
+let userReportTarget = null;
+let userReportHash = null;
+let userReportSeq = 0;
+
+async function loadUserReports(status, options = {}) {
+    if (typeof status === 'string' && status) userReportStatus = status;
+    // /admin#user-reports?target=usr_… (the person card's "User reports" for staff) opens the reports about that person, once.
+    const fromHash = /^#\/?user-reports\?(?:.*&)?target=(usr_[0-9A-HJKMNP-TV-Z]{26})(?:&|$)/.exec(location.hash || '');
+    if (fromHash && fromHash[1] !== userReportHash) { userReportHash = fromHash[1]; userReportTarget = fromHash[1]; }
+    if (Object.prototype.hasOwnProperty.call(options, 'target')) userReportTarget = USER_REPORT_SUBJECT.test(String(options.target || '')) ? options.target : null;
+    const c = document.getElementById('user-reports-content');
+    const bar = document.getElementById('user-reports-filter');
+    if (!c) return;
+    // Only the newest load may paint: a slow answer for a filter left behind is dropped.
+    const seq = ++userReportSeq;
+    const wanted = userReportStatus;
+    const about = userReportTarget;
+    if (bar) bar.innerHTML = USER_REPORT_FILTERS.map(([s, label]) => `<button type="button" role="tab" aria-selected="${s === wanted}" class="${s === wanted ? 'active' : ''}" onclick="loadUserReports('${s}')">${esc(label)}</button>`).join('');
+    c.innerHTML = '<div class="loading">Loading...</div>';
+    let reports;
+    try {
+        const q = new URLSearchParams({ status: wanted, limit: '100' });
+        if (about) q.set('target', about);
+        const data = await api(`/api/v1/staff/user-reports?${q}`);
+        reports = Array.isArray(data && data.reports) ? data.reports : null;
+        if (!reports) throw new Error('the queue answered without reports');
+    } catch (e) {
+        if (seq !== userReportSeq) return;
+        c.innerHTML = `<p class="muted">${e && e.status === 403 ? 'Only staff who can read the moderation log see reports.' : 'The reports could not be read. Try again in a moment.'}</p>`;
+        return;
+    }
+    if (seq !== userReportSeq) return;
+    // A failed name lookup is not "gone": the page shows the account id and says the names did not load.
+    let names = {};
+    let namesFailed = false;
+    const subjects = [...new Set(reports.flatMap((r) => [r.target, r.reporter]).concat(about ? [about] : []).filter((s) => USER_REPORT_SUBJECT.test(String(s || ''))))];
+    if (subjects.length) {
+        try {
+            const got = await api(`/api/v1/staff/user-reports/names?subjects=${subjects.join(',')}`);
+            if (!got || typeof got.names !== 'object' || !got.names) throw new Error('no names');
+            names = got.names;
+        } catch { namesFailed = true; }
+        if (seq !== userReportSeq) return;
+    }
+    const person = (subject) => {
+        const name = names[subject];
+        if (name) return `<a class="ban-who" href="https://openvibe.network/@${encodeURIComponent(name)}" data-ov-user="${esc(name)}">@${esc(name)}</a>`;
+        return `<span class="ban-who muted">${namesFailed ? esc(subject) : 'An account that is gone'}</span>`;
+    };
+    // A report about a site (no person) names the site.
+    const reported = (r) => (USER_REPORT_SUBJECT.test(String(r.target || '')) ? person(r.target) : `<span class="ban-who">${esc(r.site || 'A site')}</span>`);
+    const head = about
+        ? `<div class="ur-about"><span>Reports about ${person(about)}</span><button type="button" class="btn btn-sm btn-outline" onclick="loadUserReports(null,{target:null})"><i class="fa-solid fa-xmark"></i> Show everyone</button></div>`
+        : '';
+    const note = namesFailed ? '<p class="muted">Names did not load, so accounts show their id.</p>' : '';
+    if (!reports.length) {
+        c.innerHTML = `${head}${note}<p class="muted">${wanted === 'open' ? 'Nothing is waiting. A report appears here as soon as someone uses "Report" on a person card.' : 'None here.'}</p>`;
+        return;
+    }
+    c.innerHTML = `${head}${note}<ul class="ban-list">${reports.map((r) => `
+        <li class="ban-card">
+            <div class="ban-top">${reported(r)}<span class="ban-len">${esc(USER_REPORT_REASONS[r.reason] || r.reason)}</span></div>
+            <p class="ban-reason">${r.detail ? esc(r.detail) : '<span class="muted">No words added.</span>'}</p>
+            <div class="ban-meta muted">Reported ${esc(timeAgo(r.created_at))} by ${person(r.reporter)}</div>
+            ${!about && USER_REPORT_SUBJECT.test(String(r.target || '')) ? `<div class="flag-act"><button type="button" class="btn btn-sm btn-outline" onclick="loadUserReports(null,{target:'${r.target}'})"><i class="fa-solid fa-magnifying-glass"></i> All about this person</button></div>` : ''}
+        </li>`).join('')}</ul>`;
+    if (window.OVUser && typeof window.OVUser.bind === 'function') { try { window.OVUser.bind(c); } catch (e) { /* the card is optional */ } }
+}
+
+// ═══════════════════════════════════════════════════════════════
 // Public chat archive removal requests (Live GET/POST /api/mod/archive-removal-requests through the streamer-mod proxy)
 // A guest or relayed name cannot sign in to opt out, so every archived message carries "Request removal". Staff open
 // the message, then remove it from the public archive only (native chat history stays) or decline with a note.

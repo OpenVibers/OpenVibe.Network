@@ -74,6 +74,7 @@ const SKIP = [
     { file: 'ai-setup.js', re: /class="setup-agent-pick" role="radio"/, why: 'a radio row picks a model for an agent' },
     { file: 'moderation.js', re: /\$\{esc\(label\)\}\$\{s === 'open' \?/, why: 'a filter tab names a queue state, not an action' },
     { file: 'moderation.js', re: /onclick="loadArchiveRemovalRequests\('\$\{s\}'\)">\$\{esc\(label\)\}<\/button>/, why: 'an archive-removal filter tab names a queue state, not an action' },
+    { file: 'moderation.js', re: /onclick="loadUserReports\('\$\{s\}'\)">\$\{esc\(label\)\}<\/button>/, why: 'a user-report filter tab names a queue state, not an action' },
     { file: 'admin.html', re: /onclick="showSettingsSub\([^"]*\)">[^<]*<\/button>/, why: 'the button names a settings section, not an action' },
     { file: 'admin.html', re: /onclick="showAnalyticsSubTab\([^"]*\)">[^<]*<\/button>/, why: 'the button names an analytics section, not an action' },
     { file: 'ai.js', re: /onclick="aiExplorerLoad\(\$\{u\.id\}\)">@\$\{esc\(u\.username\)\}/, why: 'the chip is a person (a username), not an action' },

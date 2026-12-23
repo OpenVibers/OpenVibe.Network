@@ -59,7 +59,10 @@ reuse `PUT/DELETE /api/v1/me/blocks/:target`. New beside them:
 - `POST /api/v1/me/reports { target, reason, detail }` — file about another person (reasons:
   `spam`, `harassment`, `impersonation`, `explicit`, `scam`, `other`; 201 new, 200 while one is
   still open). Staff holding `staff.moderation.logs` read `GET /api/v1/staff/user-reports`
-  (`?status=open&target=usr_…&limit=`).
+  (`?status=open&target=usr_…&limit=`), and `GET /api/v1/staff/user-reports/names?subjects=`
+  gives the usernames of people who are in reports (no one else, at most 200). The admin
+  panel's **User reports** tab (`/admin#user-reports[?target=usr_…]`, where the card's staff
+  link goes) shows that queue as cards: who, why, the words, who reported and when.
 - `GET /api/v1/transparency/reports` — public counts only (plan 110): for each of the last 12
   finished UTC months (each shown from a day after it ends), how many reports came in, by
   reason. A count from 1 to 4 is `null`; when a reason is hidden, the smallest shown ones are

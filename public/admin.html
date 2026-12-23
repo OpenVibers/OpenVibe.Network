@@ -61,6 +61,7 @@
                 <button class="admin-tab-btn" onclick="showTab('lineage',this)"><i class="fa-solid fa-diagram-project"></i> Lineage</button>
                 <button class="admin-tab-btn" onclick="showTab('bans',this)"><i class="fa-solid fa-ban"></i> Bans</button>
                 <button class="admin-tab-btn" onclick="showTab('flagged-speech',this)"><i class="fa-solid fa-flag"></i> Flagged speech</button>
+                <button class="admin-tab-btn" onclick="showTab('user-reports',this)"><i class="fa-solid fa-flag"></i> User reports</button>
                 <button class="admin-tab-btn" onclick="showTab('archive-requests',this)"><i class="fa-solid fa-gavel"></i> Archive removals</button>
                 <button class="admin-tab-btn" onclick="showTab('chat-logs',this)"><i class="fa-solid fa-message"></i> Chat Logs</button>
                 <button class="admin-tab-btn" onclick="showTab('moderators',this)"><i class="fa-solid fa-shield-halved"></i> Moderators</button>
@@ -148,6 +149,13 @@
         <p class="admin-intro">Moments in streams whose transcribed words read as one of the hard lines: sexual content involving a minor, non-consensual sexual content, or weapons of mass harm. The words are not kept. Open the recording at that moment and listen, act with the usual tools (remove the recording, ban), then mark it.</p>
         <div class="sub-tabs" id="flagged-speech-filter" role="tablist" aria-label="Which flags"></div>
         <div id="flagged-speech-content"><div class="loading">Loading...</div></div>
+    </div>
+
+    <!-- User reports: what people reported with "Report" on the person card (GET /api/v1/staff/user-reports, js/admin/moderation.js) -->
+    <div class="section admin-clarity admin-cards" id="sec-user-reports">
+        <p class="admin-intro">People who used "Report" on a person card. Read why, look at the person (Chat Logs, their streams), then act with the usual tools, such as a ban. Each report is shown only to staff who can read the moderation log.</p>
+        <div class="sub-tabs ur-filter" id="user-reports-filter" role="tablist" aria-label="Which reports"></div>
+        <div id="user-reports-content"><div class="loading">Loading...</div></div>
     </div>
 
     <!-- Public chat archive removal requests (plan-public-chat-1218 piece 6): Chat's queue through Live's /api/mod proxy -->
