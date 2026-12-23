@@ -399,13 +399,13 @@
             <h3><span class="icon"><i class="fa-solid fa-bell"></i></span> Notification Preferences</h3>
             <p style="margin-bottom:16px">Control which notifications you receive and how they are delivered. <strong>Streams</strong> emails you when a streamer you follow goes live (on by default, once your email is verified); every other category is email-off unless you turn it on.</p>
             <div class="notif-grid" id="notif-prefs">
-                <div style="font-weight:700;font-size:11px;color:var(--text-muted)">Category</div>
+                <div style="font-weight:700;font-size:11px;color:var(--text-muted)" class="col-cat">Category</div>
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center">Enabled</div>
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center">Sound</div>
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="col-push">Push</div>
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="col-toast">Toast</div>
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="col-email">Email</div>
-                <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="col-digest">Emails</div>
+                <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="notif-head col-digest">Emails</div>
                 <!-- Rows populated by JS -->
             </div>
             <p class="muted" style="margin-top:12px;font-size:12px" id="notif-prefs-help">Push: an alert on each device where you turned push on, even with no OpenVibe tab open. Off stops those alerts for that category; its notices still wait in the bell, and Email keeps its own switch. Emails: one per notice, or gathered into an hourly, daily (around 8 in the morning) or weekly digest. An urgent notice about your account skips the digest and quiet hours, but never a Push or Email switch you turned off.</p>
