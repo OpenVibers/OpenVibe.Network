@@ -78,6 +78,15 @@
 .setup-cost{font-weight:800;color:var(--accent-light)}
 .setup-result-body{padding:12px}
 .setup-result-body p{margin:0;line-height:1.55}
+/* Plan 35: which saved key a test sent, the provider's answer, routing now, the saved and staged revisions. */
+.setup-keyfacts{margin:10px 0 0;display:grid;gap:4px;font-size:12.5px;line-height:1.45}
+.setup-keyfacts>div{display:grid;grid-template-columns:minmax(0,8.5em) minmax(0,1fr);gap:8px}
+.setup-keyfacts dt{color:var(--text-muted);font-weight:700}
+.setup-keyfacts dd{margin:0;color:var(--text);overflow-wrap:anywhere}
+.setup-keyfacts dd.is-ok{color:var(--success-text,var(--success))}
+.setup-keyfacts dd.is-todo{color:var(--warning-text,var(--warning))}
+.setup-keyfacts dd.is-bad{color:var(--danger-text,var(--danger))}
+.setup-prov-out{margin:8px 0 0;font-size:12.5px;overflow-wrap:anywhere}
 .setup-result-body blockquote{margin:0;padding:10px 12px;border-left:3px solid var(--accent);background:var(--bg-card);border-radius:4px;font-size:13px;line-height:1.55}
 .setup-picture{display:block;width:256px;height:256px;max-width:100%;border-radius:10px;border:1px solid var(--border);object-fit:cover;background:var(--bg-card)}
 .setup-vector{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--text-secondary);word-break:break-all}
