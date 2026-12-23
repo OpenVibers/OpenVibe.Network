@@ -24,9 +24,12 @@
     //  - they are kept for each account (the token's subject), so another account signed in never gets one.
     // And "Welcome" is said only when Billing's answer shows the plan on.
     const pending = new Map();
-    // The membership state the sheet shows now: a press is an ask from that state only. If the read before the ask
-    // finds another (a lost join landed, another tab or account changed it), the sheet shows it and charges nothing.
-    let shown;
+    // What the sheet shows now, and for whom: the account it was read for (null when another account was signed in
+    // while that read was out), the membership state and each plan's offer (its price and Vibes). A press is an ask
+    // for that account, from that state, at that price only. If the press is on another account's sheet, or the read
+    // before the ask finds another state or another price (a lost join landed, another tab changed it, a promotion
+    // ended), the sheet shows where it stands now and charges nothing: the person presses again on what they see.
+    let shown = { who: null, state: null, offers: {} };
 
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     const dollars = (cents) => `$${(Number(cents) / 100).toFixed(2).replace(/\.00$/, '')}`;
@@ -46,6 +49,11 @@
     /** The membership state a kept key belongs to. */
     const stateOf = (m) => (m ? `${m.plan}|${m.status}|${m.period_end}` : 'none');
     const isOn = (m, plan) => Boolean(m && m.plan === plan && m.status === 'active');
+    /** A plan's offer as read: what Billing would debit for it (price and Vibes), or null if it is not offered. */
+    const offerOf = (data, plan) => {
+        const p = ((data && data.plans) || []).find((x) => x && x.plan === plan);
+        return p ? `${Number(p.price_cents)}|${Number(p.vibes)}` : null;
+    };
     /** Drop an account's kept keys made from another membership state than the one just read. */
     const reconcile = (who, state) => {
         const mine = pending.get(who);
@@ -86,12 +94,17 @@
 
     function say(text) { const s = sheet.querySelector('#w-member-state'); if (s) s.textContent = text || ''; }
 
-    function render(data) {
+    /** Show what was read for the account `who` (null: not known to be the signed-in one, so no press is sent). */
+    function render(data, who) {
         const now = sheet.querySelector('#w-member-now');
         const plans = sheet.querySelector('#w-plans');
         now.replaceChildren(); plans.replaceChildren();
         const m = data && data.membership;
-        shown = stateOf(m);
+        const offers = {};
+        for (const p of (data && data.plans) || []) if (p && p.plan) offers[p.plan] = offerOf(data, p.plan);
+        shown = { who, state: stateOf(m), offers };
+        // Each button asks from this render, even pressed after the sheet was read again.
+        const seen = shown;
         const credit = Number((data && data.credit_bits) || 0);
         if (m) {
             const line = el('p', 'w-member-line');
@@ -101,7 +114,7 @@
             if (m.status === 'active') {
                 const stop = el('button', 'w-quiet', 'Stop renewing');
                 stop.type = 'button';
-                stop.addEventListener('click', () => act('/api/wallet/membership/cancel', {}, 'Stopped. Your membership stays until the end of this period.'));
+                stop.addEventListener('click', () => act('/api/wallet/membership/cancel', {}, 'Stopped. Your membership stays until the end of this period.', seen.who));
                 now.appendChild(stop);
             }
         }
@@ -124,7 +137,7 @@
                 go.textContent = 'Add Vibes first';
                 go.addEventListener('click', () => { sheet.close(); if (typeof onGetVibes === 'function') onGetVibes(); });
             } else if (!mine) {
-                go.addEventListener('click', () => join(p.plan));
+                go.addEventListener('click', () => join(p.plan, seen));
             }
             card.appendChild(go);
             plans.appendChild(card);
@@ -137,8 +150,11 @@
         const who = account();
         try {
             const data = await W.api('/api/wallet/membership');
-            reconcile(who, stateOf(data && data.membership));
-            render(data);
+            // Signed in to another account while the read was out: the read may be either one's, so it belongs to
+            // nobody and a press on it only reads again.
+            const same = account() === who;
+            if (same) reconcile(who, stateOf(data && data.membership));
+            render(data, same ? who : null);
             return data;
         } catch (err) {
             say(err && err.message ? err.message : 'Membership is not open yet.');
@@ -152,33 +168,54 @@
         return were;
     }
 
+    /** A press on a sheet read for another account (or for none known): show the signed-in account's, send nothing. */
+    async function another(were) {
+        const data = await load();
+        if (!data) for (const b of were) b.disabled = false;
+        if (account() == null) say('You are signed out. Nothing was charged.');
+        else if (data) say('You are signed in to another account now; this is its membership. Nothing was charged.');
+    }
+
     /**
-     * Join or switch to a plan. The membership is read first, so a key kept from a lost answer is sent again only from
-     * the state it was made from; if that moved, the sheet shows where it stands and charges nothing. Success is said
-     * only when Billing's answer shows the plan on: a replayed key answers with the membership as it is, even stopped.
+     * Join or switch to a plan, from what the sheet showed when it was pressed (`seen`). A press on a sheet read for
+     * another account sends nothing. The membership is read first, so a key kept from a lost answer is sent again only
+     * from the state it was made from; if the state or this plan's price moved, the sheet shows where it stands and
+     * charges nothing. Success is said only when Billing's answer shows the plan on: a replayed key answers with the
+     * membership as it is, even stopped.
      */
-    async function join(plan) {
+    async function join(plan, seen) {
         const who = account();
         const name = plan === 'pro' ? 'Pro' : 'Plus';
         const were = lock();
         say('One moment…');
         try {
+            if (!seen || who == null || seen.who !== who) { await another(were); return; }
             const now = await W.api('/api/wallet/membership');
             const state = stateOf(now && now.membership);
             if (account() !== who) {
                 // Another account was signed in while this read was out: the read was not for the token the ask
                 // would carry. Show that account's membership and send nothing.
-                if (!(await load())) for (const b of were) b.disabled = false;
-                say('You are signed in to another account now; this is its membership. Nothing was charged.');
+                await another(were);
                 return;
             }
             const kept = pending.has(who) && pending.get(who)[plan];
             reconcile(who, state);
-            if ((kept && kept.from !== state) || state !== shown || isOn(now && now.membership, plan)) {
-                render(now);
+            if ((kept && kept.from !== state) || state !== seen.state || isOn(now && now.membership, plan)) {
+                render(now, who);
                 say(isOn(now && now.membership, plan)
                     ? `You are on ${name}. Nothing more was charged.`
                     : 'Your membership changed since you last asked; this is where it stands now. Nothing more was charged.');
+                return;
+            }
+            const offer = offerOf(now, plan);
+            if (offer !== seen.offers[plan]) {
+                // The price (or the Vibes it takes) is not the one the person pressed on: Billing debits today's price,
+                // so show it and let them press again on it.
+                render(now, who);
+                const p = ((now && now.plans) || []).find((x) => x && x.plan === plan);
+                say(p
+                    ? `The price of ${name} changed to ${dollars(p.price_cents)} a month (${Number(p.vibes).toFixed(2).replace(/\.00$/, '')} Vibes). Nothing was charged; press again to join at this price.`
+                    : `${name} is not offered just now. Nothing was charged.`);
                 return;
             }
             const out = await W.api('/api/wallet/membership', { method: 'POST', body: { plan, idempotency_key: keyFor(who, plan, state) } });
@@ -193,10 +230,13 @@
         }
     }
 
-    async function act(path, body, done, who = account()) {
+    /** Stop the renewal of the membership shown, for the account it was read for (`owner`); another account's: nothing. */
+    async function act(path, body, done, owner) {
+        const who = account();
         const were = lock();
         say('One moment…');
         try {
+            if (who == null || owner !== who) { await another(were); return; }
             await W.api(path, { method: 'POST', body });
             pending.delete(who);
             say(done);

@@ -24,6 +24,7 @@ function sheet(answer) {
     const posts = [];
     let membership = null;
     window.OVWallet = {
+        token: () => `h.${Buffer.from(JSON.stringify({ sub: 'usr_a' })).toString('base64url')}.s`,
         api: async (url, options = {}) => {
             if (options.method !== 'POST') return { membership, credit_bits: 5000, plans: PLANS };
             posts.push({ url, ...options.body });
@@ -34,6 +35,7 @@ function sheet(answer) {
             return { ...out, membership };
         },
     };
+    window.atob = atob;
     vm.runInNewContext(source, { window, document, Intl, Date, Math, Number, String });
     const button = (text) => [...document.querySelectorAll('.w-plan button')].find((b) => b.textContent === text);
     const state = () => document.querySelector('#w-member-state').textContent;
@@ -95,7 +97,9 @@ function sheet(answer) {
         const end = () => new Date(Date.UTC(2027, months++, 22)).toISOString();
         const lost = () => Object.assign(new Error('That part of your wallet could not load just now. Try again in a moment.'), { status: 502 });
         const server = {
-            members, posts, charges: 0,
+            members, posts, charges: 0, charged: [],
+            plans: PLANS.map((p) => ({ ...p })),
+            price(plan, cents, vibes) { const p = server.plans.find((x) => x.plan === plan); p.price_cents = cents; p.vibes = vibes; },
             loseNext(charged = true) { lose = charged; },
             beforeNextPost(fn) { onPost = fn; },
             afterNextRead(fn) { onRead = fn; },
@@ -104,6 +108,7 @@ function sheet(answer) {
                 if (ledger.has(lk)) return { membership: members[me] || null };
                 ledger.add(lk);
                 server.charges++;
+                server.charged.push({ who: me, plan, cents: server.plans.find((x) => x.plan === plan).price_cents });
                 const open = members[me];
                 members[me] = open && open.plan === plan ? { ...open, status: 'active', period_end: end() } : { plan, status: 'active', period_end: end() };
                 return { membership: members[me] };
@@ -111,7 +116,7 @@ function sheet(answer) {
             cancel(me) { members[me] = { ...members[me], status: 'cancelled' }; return { membership: members[me] }; },
             async handle(me, url, options = {}) {
                 if (options.method !== 'POST') {
-                    const out = { membership: members[me] || null, credit_bits: 5000, plans: PLANS };
+                    const out = { membership: members[me] || null, credit_bits: 5000, plans: server.plans.map((p) => ({ ...p })) };
                     if (onRead) { const f = onRead; onRead = null; f(); }
                     return out;
                 }
@@ -142,7 +147,7 @@ function sheet(answer) {
         const open = async () => { window.OVWalletMembership.close(); window.OVWalletMembership.open(); await tick(); };
         const press = async (text) => { const b = button(text); assert.ok(b, `a "${text}" button`); b.click(); await tick(); };
         return {
-            window, button, open, press, reopen: open,
+            window, document, button, open, press, reopen: open,
             signIn(s, n) { tokenNow = jwt(s, n); },
             state: () => document.querySelector('#w-member-state').textContent,
         };
@@ -282,6 +287,11 @@ function sheet(answer) {
         c.loseNext();
         await u.press('Join Plus');
         u.signIn('usr_b', 3);
+        // The sheet was read for usr_a: that press shows usr_b's own membership and sends nothing.
+        await u.press('Join Plus');
+        assert.equal(c.posts.length, 1, "a press on the first account's sheet sends nothing for the account signed in now");
+        assert.match(u.state(), /another account/);
+        // A fresh press on usr_b's own sheet is usr_b's own join.
         await u.press('Join Plus');
         assert.equal(c.posts[1].who, 'usr_b');
         assert.notEqual(c.posts[1].idempotency_key, c.posts[0].idempotency_key, 'another account gets its own key');
@@ -294,6 +304,8 @@ function sheet(answer) {
         d.loseNext(false);
         await v.press('Join Plus');
         v.signIn('usr_b', 4);
+        await v.press('Join Pro');
+        assert.equal(d.posts.length, 1, "usr_a's sheet sends nothing for usr_b");
         await v.press('Join Pro');
         assert.equal(d.members.usr_b.plan, 'pro');
         v.signIn('usr_a', 5);
@@ -337,6 +349,114 @@ function sheet(answer) {
         assert.equal(b.charges, 1);
         assert.match(t.state(), /another account/);
         assert.equal(t.button('Your plan').disabled, true, "the sheet now shows the signed-in account's Plus");
+    }
+
+    // The review's case (12-22, point 2): A's sheet is open with a lost join; B is signed in from another tab (the token
+    // is shared); both have no membership, so A's sheet and B's look alike. "Join Plus" on A's sheet must not charge B:
+    // it shows B's own sheet and sends nothing; B's own fresh press is B's join with B's own key.
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        b.loseNext(false);
+        await t.press('Join Plus');
+        t.signIn('usr_b', 2);
+        await t.press('Join Plus');
+        assert.equal(b.posts.length, 1, "nothing is sent for B from the sheet read for A");
+        assert.equal(b.members.usr_b, undefined, 'B was not charged');
+        assert.match(t.state(), /another account/);
+        await t.press('Join Plus');
+        assert.equal(b.posts[1].who, 'usr_b');
+        assert.notEqual(b.posts[1].idempotency_key, b.posts[0].idempotency_key, "B's join is not A's lost key");
+        assert.equal(t.state(), 'Welcome to Plus.');
+    }
+
+    // The same without any lost join: A's sheet, B signed in, one press sends nothing.
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        t.signIn('usr_b', 2);
+        await t.press('Join Pro');
+        assert.equal(b.posts.length, 0);
+        assert.equal(b.charges, 0);
+    }
+
+    // The twin path: "Stop renewing" on A's sheet after B is signed in elsewhere stops nothing of B's.
+    {
+        const b = billing();
+        b.join('usr_a', 'plus', 'a1');
+        b.join('usr_b', 'plus', 'b1');
+        const t = tab(b);
+        await t.open();
+        t.signIn('usr_b', 2);
+        await t.press('Stop renewing');
+        assert.equal(b.posts.length, 0, "A's Stop sends nothing for B");
+        assert.equal(b.members.usr_b.status, 'active');
+        assert.match(t.state(), /another account/);
+        await t.press('Stop renewing');
+        assert.equal(b.members.usr_b.status, 'cancelled', "B's own fresh press stops B's");
+        assert.equal(b.members.usr_a.status, 'active');
+    }
+
+    // B is signed in while the sheet's own read is out: that read is nobody's, so a press on it reads again and sends
+    // nothing; the next press is from the sheet now read for B.
+    {
+        const b = billing();
+        const t = tab(b);
+        b.afterNextRead(() => t.signIn('usr_b', 2));
+        await t.open();
+        await t.press('Join Plus');
+        assert.equal(b.posts.length, 0, 'a sheet read across a switch charges nobody');
+        await t.press('Join Plus');
+        assert.equal(b.posts[0].who, 'usr_b');
+        assert.equal(b.members.usr_b.plan, 'plus');
+    }
+
+    // The review's point 3: the sheet shows Plus at $5; the promotion ends while it is open and Plus is $7 now. The press
+    // shows $7 and charges nothing; pressed again on $7, it charges $7.
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        assert.ok(t.button('Join Plus'));
+        b.price('plus', 700, 7);
+        await t.press('Join Plus');
+        assert.equal(b.posts.length, 0, 'nothing is charged at a price the sheet did not show');
+        assert.match(t.state(), /price of Plus changed to \$7 a month \(7 Vibes\)/);
+        assert.match(t.document.querySelector('.w-plan .w-plan-price').textContent, /^\$7 a month/, 'the sheet shows the new price');
+        await t.press('Join Plus');
+        assert.deepEqual(b.charged, [{ who: 'usr_a', plan: 'plus', cents: 700 }], 'the charge is the price the person pressed on');
+        assert.equal(t.state(), 'Welcome to Plus.');
+    }
+
+    // The same for the Vibes a plan takes (the rate moved) and for a switch: a changed offer is shown, never charged.
+    {
+        const b = billing();
+        b.join('usr_a', 'plus', 'a1');
+        const t = tab(b);
+        await t.open();
+        b.price('pro', 1000, 12);
+        await t.press('Switch to Pro');
+        assert.equal(b.posts.length, 0);
+        assert.equal(b.members.usr_a.plan, 'plus');
+        assert.match(t.state(), /price of Pro changed to \$10 a month \(12 Vibes\)/);
+    }
+
+    // A lost join, then the price goes up: the press shows the new price; pressed again it is the same ask (the same
+    // key), so a lost join still in flight at Billing and this one are one charge, never two.
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        b.loseNext(false);
+        await t.press('Join Plus');
+        b.price('plus', 700, 7);
+        await t.press('Join Plus');
+        assert.equal(b.posts.length, 1);
+        await t.press('Join Plus');
+        assert.equal(b.posts[1].idempotency_key, b.posts[0].idempotency_key);
+        assert.equal(b.charges, 1);
     }
 
     console.log('wallet-membership-retry: a join asked again keeps its key only from the state it was made from; Welcome only when Billing shows the plan on; another account gets its own key');
