@@ -494,8 +494,38 @@ async function removeHistoryItem(ev, id) {
 
 // The Security section's cards, in page order and two reads at a time (plan new 32). All five used to start at once
 // with the rest of the page, so a phone and a desktop on one address went over the request limit.
+// A card waiting its turn reads with whichever account is active when it starts, so each one first checks that this is
+// still the header's account (myPageAccount): with A's header on screen, another tab switching to B (or to anonymous
+// mode) while the first cards loaded made the later ones list B's sessions, apps and blocks, with B's Revoke buttons.
+// The same account with a renewed token is still the same account.
+function securityCardsOwnerActive(owner) {
+    const active = localStorage.getItem('openvibe_active_account');
+    if (!owner || isAnonSession() || String(active ?? '') !== String(owner.active ?? '')) return false;
+    return active != null || getAuthToken() === owner.token;   // no account list: only the very same token
+}
+function showSecurityCardSwitched(id) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    const p = document.createElement('p');
+    p.className = 'load-failed';
+    p.setAttribute('role', 'status');
+    p.textContent = 'You switched accounts in another tab. Reload this page to see this account’s settings.';
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'btn btn-outline load-again';
+    again.textContent = 'Reload';
+    again.addEventListener('click', () => location.reload());
+    p.append(' ', again);
+    box.hidden = false;
+    box.replaceChildren(p);
+}
 function loadSecurityCards() {
-    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions, loadApps, loadBlocks], SECURITY_READS_AT_ONCE);
+    const owner = (typeof myPageAccount !== 'undefined' && myPageAccount)
+        || { active: localStorage.getItem('openvibe_active_account'), token: getAuthToken() };
+    const cards = [[loadMfaSettings, 'mfa-settings'], [loadPasskeySettings, 'passkey-settings'],
+        [loadSessions, 'sessions-list'], [loadApps, 'apps-list'], [loadBlocks, 'blocks-list']];
+    return loadInTurn(cards.map(([load, id]) => () => (securityCardsOwnerActive(owner) ? load() : showSecurityCardSwitched(id))),
+        SECURITY_READS_AT_ONCE);
 }
 
 // Sessions
