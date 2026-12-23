@@ -216,10 +216,13 @@
             const broken = rows.filter((r) => r.state === 'not_working').length;
             const waits = acts ? `${acts} thing${acts === 1 ? '' : 's'} here wait${acts === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : '';
             const fails = broken ? `${broken} ${broken === 1 ? 'is' : 'are'} set but not working: the last test failed, and the row says why. Fix it there and test again.` : '';
+            // A key whose account another service asks for too (plan new 381): counted once, where that account is.
+            const shared = rows.filter((r) => r.state === 'needed' && r.after && r.after.why === 'same_account');
+            const rides = shared.length ? `${shared.length} ${shared.length === 1 ? 'uses an account' : 'use accounts'} another step asks for too: ${shared.map((r) => `${r.title} comes with ${r.after.title} (${r.after.service_name})`).join('; ')}.` : '';
             steps.push(step(`keys-${g.id}`, 'Keys and accounts', g.label,
-                acts || broken ? [waits, fails].filter(Boolean).join(' ') : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
+                acts || broken || shared.length ? [waits, fails, rides].filter(Boolean).join(' ') : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
                 {
-                    state: acts ? 'needs_you' : broken ? 'todo' : optional.length ? 'optional' : 'done',
+                    state: acts ? 'needs_you' : broken || shared.length ? 'todo' : optional.length ? 'optional' : 'done',
                     // The rows themselves (11-14, the owner: "bring you to a place to actually configure it while also having a
                     // link to where to actually obtain it"): the guide draws them with the Setup tab's field, Save, Test and
                     // "Where to get it". Waiting first, then the optional ones, then what is set.

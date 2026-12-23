@@ -21,7 +21,9 @@
  * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
- * working row, counted in counts.not_working only.
+ * working row, counted in counts.not_working only. One provider account asked for by two services (AI's Hetzner server
+ * key, Host's read-only Hetzner token) is one action too: the groups of alternatives prefer the provider they share or
+ * one the owner already has, and the second service's key carries after.why 'same_account' under the first.
  *
  * test/setup.test.js
  */
@@ -152,6 +154,21 @@ function isSecretKey(ns, key, prop) {
 }
 
 /**
+ * The provider account a key belongs to, as a short id: AI's x-owner-row (its server and GPU hosts: "hetzner"), or a
+ * key named <provider>.<key|token|secret> (Host's "hetzner.token"). Null when the key does not say; such a row is never
+ * matched with another service's.
+ */
+const PROVIDER_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
+function providerOf(key, prop) {
+    const own = typeof prop['x-owner-row'] === 'string' ? prop['x-owner-row'].trim().toLowerCase() : '';
+    if (PROVIDER_RE.test(own)) return own;
+    const m = /^([a-z0-9][a-z0-9-]{1,39})\.(?:api_?key|api_token|key|token|secret)$/.exec(String(key));
+    return m ? m[1] : null;
+}
+/** The one provider a set of rows share, or null. */
+const sameProvider = (rs) => { const ps = [...new Set(rs.map((r) => r.provider || null))]; return ps.length === 1 ? ps[0] : null; };
+
+/**
  * Namespaces whose features are alternatives for one job: one connected option is enough, so the others are optional,
  * not "needed" (12-05, the owner on the Setup list: "so much is not enabled … all confusing": with Amazon SES sending,
  * Brevo, Mailgun, Postmark, SendGrid and SMTP were all "needed"; with Stripe and PayPal connected, so were Coinbase,
@@ -191,20 +208,36 @@ function settleAlternatives(rows) {
         if (!open.has(r.namespace)) open.set(r.namespace, []);
         open.get(r.namespace).push(r);
     }
+    // Each open group's options: a whole account (bundle) when the group has several, else its provider keys.
+    const choices = [];
     for (const group of open.values()) {
         const keys = group.filter(providerKey);
         const bundles = [...new Set(keys.map(bundleOf))];
-        let members;
-        let others;
-        if (bundles.length > 1) {
-            members = group.filter((r) => bundleOf(r) === bundles[0]);
-            others = bundles.length - 1;
-        } else {
-            if (keys.length < 2) continue;
-            members = [keys[0]];
-            others = keys.length - 1;
-        }
+        if (bundles.length < 2 && keys.length < 2) continue;
+        const options = bundles.length > 1 ? bundles.map((b) => group.filter((r) => bundleOf(r) === b)) : keys.map((k) => [k]);
+        choices.push({ group, options: options.map((members) => ({ members, provider: sameProvider(members.filter(providerKey)) })) });
+    }
+    // One provider for one workload (plan new 381; owner-audit-1208 "the same blocked workload should lead to one
+    // actionable prerequisite across provider, AI and Host setup views"): AI's servers and Host's price sources each
+    // picked their own first option (Hetzner and DigitalOcean), two sign-ups where one Hetzner account does both. An
+    // option is preferred when its provider has a key set elsewhere (the owner has that account), then when another
+    // open group offers it too; shared ones are ranked the same way in every group (their positions added, then the
+    // id), so the groups agree. With nothing shared each group keeps its own first option, as before.
+    const have = new Map();
+    for (const r of rows) if (r.kind === 'key' && r.set && r.provider && !have.has(r.provider)) have.set(r.provider, r);
+    const offered = new Map();
+    for (const c of choices) c.options.forEach((o, i) => { if (o.provider) offered.set(o.provider, (offered.get(o.provider) || []).concat(i)); });
+    const score = (o) => (!o.provider ? 0 : have.has(o.provider) ? 2 : offered.get(o.provider).length > 1 ? 1 : 0);
+    const spread = (o) => offered.get(o.provider).reduce((a, b) => a + b, 0);
+    for (const { group, options } of choices) {
+        const ranked = options.map((o, i) => ({ o, i, s: score(o) })).sort((a, b) => b.s - a.s
+            || (a.s ? spread(a.o) - spread(b.o) || a.o.provider.localeCompare(b.o.provider) : a.i - b.i));
+        const pick = ranked[0].o;
+        const members = pick.members;
+        const others = options.length - 1;
         members[0].alternatives = others;
+        const known = pick.provider && have.get(pick.provider);
+        if (known) members[0].known_account = { id: known.id, title: known.title, service_name: known.service_name };
         for (const r of group) {
             if (members.includes(r)) continue;
             r.state = 'optional';
@@ -243,6 +276,19 @@ function settleDependents(rows) {
         first.unblocks = (first.unblocks || []).concat({ id: r.id, title: r.title });
     }
     for (const [id, n] of steps) byId.get(id).steps = n;
+    // One provider account asked for by two services (AI's Hetzner server key and Host's read-only Hetzner token): one
+    // sign-up, so one action. The first in Setup's order leads and names the others (shares); each other says which
+    // row it comes with (why 'same_account'). Each key is still made and saved on its own, and a read-only token never
+    // stands for permission to rent: the rows keep their own words.
+    const byProvider = new Map();
+    for (const r of [...rows].sort(byState)) {
+        if (r.kind !== 'key' || r.state !== 'needed' || r.after || !r.provider) continue;
+        const lead = byProvider.get(r.provider);
+        if (!lead) { byProvider.set(r.provider, r); continue; }
+        if (lead.service === r.service && lead.namespace === r.namespace) continue;
+        r.after = { id: lead.id, title: lead.title, why: 'same_account', service_name: lead.service_name };
+        lead.shares = (lead.shares || []).concat({ id: r.id, title: r.title, service_name: r.service_name });
+    }
     return rows;
 }
 
@@ -272,7 +318,7 @@ function keyRow(service, ns, key, prop, tests) {
     else state = 'connected';
     return {
         id: `${service}/${ns.namespace}/${key}`, kind: 'key', service, service_name: label(service), namespace: ns.namespace, key,
-        group: groupOf(owner.group), account: text(prop['x-group'], 80) || null, title: text(prop.title, 120) || key, description: text(prop.description, 600),
+        group: groupOf(owner.group), account: text(prop['x-group'], 80) || null, provider: providerOf(key, prop), title: text(prop.title, 120) || key, description: text(prop.description, 600),
         unlocks: text(owner.unlocks, 300), get_it_at: httpsUrl(owner.get_it_at), get_it_how: text(owner.get_it_how, 300) || null,
         required_for: requiredFor, testable: owner.test === true, secret, type, unit: text(prop['x-unit'], 20) || null,
         example: secret ? null : (['string', 'number', 'boolean'].includes(typeof prop['x-example']) ? prop['x-example'] : null),

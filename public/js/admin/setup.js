@@ -71,8 +71,10 @@ function setupDay(d) {
 function setupStateLine(row) {
     if (row.after && row.state === 'needed') {
         // a dependent step (plan new 381): it is done with, or after, the row above, never as an action of its own
-        return row.after.why === 'first' ? 'Waits on "' + row.after.title + '" above: do that first.'
-            : 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
+        if (row.after.why === 'first') return 'Waits on "' + row.after.title + '" above: do that first.';
+        // the same provider account another service asks for (plan new 381): one sign-up, counted there
+        if (row.after.why === 'same_account') return 'Same account as "' + row.after.title + '" (' + row.after.service_name + '): sign up once there, then make this key too.';
+        return 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
     }
     if (row.kind === 'task') {
         if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.';
@@ -83,7 +85,9 @@ function setupStateLine(row) {
         // one option of a group stands for all of them (12-06): any one of the others does the same job
         const or = row.alternatives ? ' Or any one of the ' + (row.alternatives === 1 ? 'other option' : row.alternatives + ' other options') + ' in this group.' : '';
         const one = row.steps > 1 ? ' One sign-up: ' + row.steps + ' keys, listed together.' : '';
-        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one;
+        const known = row.known_account ? ' You have this account already: "' + row.known_account.title + '" (' + row.known_account.service_name + ') is set.' : '';
+        const also = row.shares && row.shares.length ? ' The same account also gives: ' + row.shares.map((x) => x.title + ' (' + x.service_name + ')').join(', ') + '.' : '';
+        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one + known + also;
     }
     if (row.state === 'optional') return '';   // the Optional chip says it (12-05: "Not set. Nothing waits on it." on 120 rows)
     const parts = [];
@@ -214,7 +218,7 @@ function setupRowHtml(row) {
     // A task is Done; a key or account is Connected; a plain setting (a switch, a cap, an id) is only Set: a switch
     // that is Off is not "connected" to anything.
     const step = row.after && row.state === 'needed';
-    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : 'Same step') : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
+    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
     const tone = step ? 'muted' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
