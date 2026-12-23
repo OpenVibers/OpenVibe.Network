@@ -23,6 +23,8 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 function apply(html) {
     // Links to openvibe-shared files carry their content hash, so they are cached for good (server/shared-rev.js).
     html = require('./shared-rev').stamp(html);
+    // The favicon, touch icon, manifest and share card: Shared's, at their revisions (server/brand-family.js, plan 149).
+    html = require('./brand-family').apply(html);
     if (typeof html !== 'string' || !html.includes(MARK)) return html;
     return html.replace(MARK, () => tag());
 }
