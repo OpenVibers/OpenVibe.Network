@@ -230,6 +230,9 @@ async function networkPart(db, userId) {
         add('connections.json', connections.rows, connections.truncated);
         const grants = await rowsOf(db, 'connection_grants', `subject_id IN ${inS}`, subjects);
         add('connection_grants.json', grants.rows, grants.truncated);
+        // Domains proven for a private network (plan 167): the domain and its state; the TXT value is left out.
+        const meshDomains = await rowsOf(db, 'mesh_domains', `subject IN ${inS}`, subjects);
+        add('mesh_domains.json', meshDomains.rows, meshDomains.truncated);
     }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
@@ -537,6 +540,8 @@ async function eraseOnce(db, candidate, at, now) {
         // every folded account, never left active for a tombstoned subject.
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
+        // Domains proven for a private network (plan 167): the proof goes with the person.
+        await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
