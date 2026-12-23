@@ -8,6 +8,7 @@
 //   GET /api/frame/mentions?q=&site=   the composer's @ menu: public people, the person's agents, places (max 8)
 //   GET /api/frame/feed, /api/frame/wall  the menu's Feed and wall: Community's /api/v1/feed and /api/v1/pulse, relayed
 //   GET|POST|PUT /api/frame/wallet/…   the wallet sheet's fixed Billing/Inventory paths, relayed (bearer, or the ov_token cookie; no cache)
+//   GET /api/frame/session-reports/unread  the Dock's unread session reports, Report's /api/v1/me/… relayed (bearer only; no cache)
 //   POST /api/frame/menu-click         public, CORS *, text/plain, max 512 bytes, 60/min per IP: one menu click counted
 //   → { updated, nav: [{ id, name, url, icon, tagline, group, of? }], open sites, most used first (of: a product
 //                                                                      on its own domain, served by that site)
@@ -1141,7 +1142,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     const dockId = (v) => (DOCK_ID.test(String(v || '')) ? String(v) : '');
     function dockRelay(service, method, upstream, { image = false, maxBytes = 64 * 1024, timeoutMs = 15000, wipe = false } = {}) {
         const upstreamPath = typeof upstream === 'function' ? upstream : () => upstream;
-        const fallback = service === 'codes' ? 'http://127.0.0.1:4900' : 'http://127.0.0.1:4950';
+        const fallback = { codes: 'http://127.0.0.1:4900', report: 'http://127.0.0.1:5080' }[service] || 'http://127.0.0.1:4950';
         return async (req, res) => {
             res.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, no-store' });
             const auth = dockAuth(req);
@@ -1180,7 +1181,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         });
     }
     const dockJson = express.json({ limit: '8kb' });
-    router.options(['/agent-view', '/agent-view/*', '/agent/*', '/agents/*', '/codes-agents/*', '/tasks/*', '/actor', '/actor/*', '/codes-tasks', '/codes-tasks/*', '/codes-runs/*', '/agent-runs/*'], (req, res) => {
+    router.options(['/agent-view', '/agent-view/*', '/agent/*', '/agents/*', '/codes-agents/*', '/tasks/*', '/actor', '/actor/*', '/codes-tasks', '/codes-tasks/*', '/codes-runs/*', '/agent-runs/*', '/session-reports/*'], (req, res) => {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Last-Event-ID', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE', 'Access-Control-Max-Age': '600' });
         res.status(204).end();
     });
@@ -1251,6 +1252,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     }));
     router.post('/codes-tasks', dockJson, dockRelay('codes', 'POST', '/api/v1/tasks'));
     router.post('/codes-tasks/:id/stop', dockJson, dockRelay('codes', 'POST', (req) => (TASK_ID.test(String(req.params.id || '')) ? `/api/v1/tasks/${req.params.id}/stop` : null)));
+    // OpenVibe.Report's one unread mark per session report (DESK-04): the count and the newest unread report, the
+    // person's own (Report answers 401 to anyone else and keeps the mark; opening the report clears it). A read only:
+    // Report's nginx lets only GETs through, and nothing here writes the mark.
+    router.get('/session-reports/unread', dockRelay('report', 'GET', '/api/v1/me/session-reports/unread'));
     // A task card follows its AG-UI run through Network. Codes authorizes the bearer on both reads; the
     // stream forwards only SSE and its id so a reconnect can resume at the last event.
     const RUN_ID = /^tsk_[0-9A-HJKMNP-TV-Z]{26}(?:~[1-9][0-9]*)?$/;
