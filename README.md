@@ -396,7 +396,8 @@ retried, after the cancellation announces nothing. A schedule or an edit Today w
 arrives (the time in its `event_id`, which every retry keeps) changes nothing either, so neither can outlast the kept
 version that would have stopped it (an old edit cannot put back a time the stream has moved on from). A follower
 with a block with the streamer either way is not told. The kept rows are in the streamer's export, go with their
-account, and are pruned 30 days after their last change once the stream is past. Each handler locks the streamer's
+account, and are pruned 30 days after their last change once the stream is past (and at once when their owner is
+erased, should an older release have erased the account without them). Each handler locks the streamer's
 `users` row before it writes (the erasure fence), so an event delivered after the account was erased keeps no row
 and tells nobody.
 

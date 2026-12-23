@@ -711,6 +711,16 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
             const after = await ofStream(tid);
             assert.deepStrictEqual(after.map((x) => [x.message.split(' · ')[0], x.sender_id, x.sender_name, Number(x.is_dismissed)]), [['Ivy paints again', null, 'Deleted account', 1]], 'not rewritten; only cleared');
             assert.strictEqual(Number((await db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE sender_name = 'Ivy' OR message LIKE 'Ivy sculpts%'").get()).n), 0, 'her name is on nothing new');
+
+            // The previous release erases without knowing today_event_states (a rollback after this one kept her
+            // stream): its row stays under her tombstone, for a stream far ahead. The next kept version of anyone's
+            // stream prunes it; a live streamer's row stays.
+            await db.prepare(`INSERT INTO today_event_states (today_event_id, owner_subject, seq, status, title, channel, starts_at, visibility, updated_at)
+                VALUES ('tev_01JIVYROLLBACK000001', ?, 1, 'scheduled', 'Ivy paints, far ahead', 'ivy', ?, 'public', ?)`).run(IVY, at(300), new Date(clock).toISOString());
+            const other = todayEvent('today.event.cancelled', { status: 'cancelled', seq: 1 });
+            assert.strictEqual((await post(other, { now: clock })).body.outcome, 'cleared');
+            assert.strictEqual(await keptOfIvy(), 0, 'a kept row an older release left for an erased streamer is pruned');
+            assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS n FROM today_event_states WHERE today_event_id = ?').get(other.payload.event_id)).n), 1, 'the live streamer\'s version is kept');
         }
     }
 

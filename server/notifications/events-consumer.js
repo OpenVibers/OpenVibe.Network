@@ -278,7 +278,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     const blockedEitherWay = db.prepare(`SELECT 1 AS blocked FROM user_blocks WHERE active = 1
         AND ((blocker_subject = ? AND blocked_subject = ?) OR (blocker_subject = ? AND blocked_subject = ?)) LIMIT 1`);
 
-    // The latest version of each Today stream (migrations/0128): Events may deliver a stream's schedule after its edit or
+    // The latest version of each Today stream (migrations/0130): Events may deliver a stream's schedule after its edit or
     // its cancellation, and a failed delivery comes back later. The row keeps the highest seq and a cancellation for
     // good, and the three handlers take the stream's lock first, so a schedule and a cancellation in flight together
     // cannot both commit as if the other had not happened.
@@ -295,7 +295,11 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
             starts_at = excluded.starts_at, tz = excluded.tz, visibility = excluded.visibility, updated_at = excluded.updated_at
         WHERE today_event_states.owner_subject = excluded.owner_subject AND today_event_states.status <> 'cancelled'
             AND (excluded.seq > today_event_states.seq OR excluded.status = 'cancelled')`);
-    const pruneTodayStates = db.prepare('DELETE FROM today_event_states WHERE updated_at < ? AND (starts_at IS NULL OR starts_at < ?)');
+    // Also any kept row whose owner's account is erased: erasure deletes them, but an older release (a rollback) erases
+    // without knowing this table, and its leftovers would otherwise stay until the stream is past (up to a year ahead).
+    // Only committed tombstones match, and no handler keeps a row for one (the owner fence), so this waits on no lock.
+    const pruneTodayStates = db.prepare(`DELETE FROM today_event_states s WHERE (s.updated_at < ? AND (s.starts_at IS NULL OR s.starts_at < ?))
+        OR EXISTS (SELECT 1 FROM users u WHERE u.subject_id = s.owner_subject AND u.deleted_at IS NOT NULL)`);
 
     const todayOwner = (event) => (event.subject && event.subject.type === 'user' && ids.isSubjectId('user', event.subject.id) ? event.subject.id : null);
     const lockToday = async (id) => { await lockTodayEvent.get(`network.today-event:${id}`); };
