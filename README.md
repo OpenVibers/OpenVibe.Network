@@ -325,7 +325,7 @@ sudo apt install certbot python3-certbot-dns-cloudflare
 
 `social`, `chat`, `game`, `stream`, `economy`, `achievement`, `moderation`, `system`, `service`, `admin`
 
-Users can toggle each category's enabled/sound/toast/email preferences at `openvibe.network/my` → Notifications tab.
+Users can toggle each category's enabled/sound/push/toast/email preferences at `openvibe.network/my` → Notifications tab.
 
 ### Quiet hours and digests
 
@@ -334,6 +334,8 @@ The bell's tabs (All · Mentions · Live · Deals & alerts · System · Agents) 
 A person can set a do-not-disturb window with `GET`/`PUT /api/notifications/quiet-hours` — `{ enabled, start: 'HH:MM', end: 'HH:MM', tz }`, default off at 22:00–07:00 UTC; the GET also reports `in_quiet`. Normal notification email and browser push wait until the window ends; `critical` notifications still go at once. The notification itself is always stored and appears in the bell.
 
 Each category can choose `digest`: `off` (the default, NULL), `hourly`, `daily` or `weekly`, through `PUT /api/notifications/preferences`. A digested category is not emailed one by one: `runDigests()` sends one summary email after the period is due (daily and weekly at 08:00 or later in the person's quiet-hours zone, never during quiet hours), lists up to 20 items and says "and N more", then marks them emailed. It runs every 15 minutes in `server/index.js` and uses the same daily caps and verified/bounced-address checks as the email queue.
+
+Each category can also choose `push` (migration `0129_notification_push_channel.sql`): NULL (the default) or `true` sends a browser push to the person's subscribed devices, `false` keeps that category's notices in the bell without a push. An explicit `false` wins over everything, `critical` included, as an explicit `email: false` does for mail; otherwise quiet hours hold a normal push (it is not sent later; the bell has it) and let a `critical` one through. `create()` and a keyed `upsert()`'s first sighting share this rule (`pushHeld()`), read from the database at dispatch and once more by `sendPush()` right before it sends, so a "push off" saved a moment earlier holds that push. Each switch takes `true` or `false` (also `1`/`0`; `null` on `email` and `push` for the default); anything else is refused with 400, never read as on. A request writes only the channels it names, so two edits of one category at once both stay.
 
 ### Cross-Service Push
 
@@ -1111,6 +1113,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-sdk: v0.236.0
+- openvibe-contracts: v0.489.0
+- openvibe-sdk: v0.237.0
 - openvibe-shared: v4.490.0
 <!-- versions:end -->
