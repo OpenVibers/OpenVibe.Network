@@ -191,7 +191,7 @@
             const lease = new AbortController();
             active = lease;
             const fetchImpl = win.fetch.bind(win);
-            let deadline, lifetime, lastWindow = '', firstFrame = false, checked = false, triedStream = false;
+            let deadline, lifetime, lastWindow = '', firstFrame = false, checked = false, triedStream = false, ended = false;
             function arm(ms) {
                 clearTimeout(deadline);
                 deadline = setTimeout(() => lease.abort(), ms);
@@ -221,6 +221,9 @@
                     }
                     if (firstFrame) arm(40000); // the server sends a frame or keepalive every 15s
                 });
+                // The server closes each stream after 5 minutes on purpose. A clean close after
+                // a valid frame keeps what is shown; only an error or a stale stream clears it.
+                ended = true;
             } catch {
                 // Invalid/missing data is an outage, never a count of zero.
             } finally {
@@ -230,7 +233,7 @@
                     active = null;
                     lease.abort();
                     if (triedStream) nextStreamAt = Date.now() + (firstFrame ? 15000 : 60000);
-                    if (!checked || firstFrame) {
+                    if (!checked || (firstFrame && !ended)) {
                         clear();
                         state('unavailable', 'Published activity is unavailable right now. Checking again shortly.');
                     }
