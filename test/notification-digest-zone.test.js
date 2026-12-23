@@ -3,7 +3,11 @@
 //   - the API: `tz` sent with a digest choice is kept as the digest's zone; an unknown zone is refused and changes
 //     nothing; a later choice without `tz` keeps the saved zone; "off" forgets it;
 //   - runDigests: with no quiet hours, a Tokyo daily digest waits for 08:00 in Tokyo (23:00Z), not 08:00 UTC;
-//     a saved quiet-hours zone still wins over the digest's zone; with no zone at all it stays 08:00 UTC.
+//     quiet hours that are on still decide the zone; quiet hours saved off do not override the zone sent with the
+//     digest choice (the page shows the device's zone then), and only fill in when none was sent; with no zone at all
+//     it stays 08:00 UTC;
+//   - one person, one zone: the zone sent with the latest digest choice is the zone of every digested category, so
+//     the hour no longer depends on which category's notice happens to be the oldest.
 //   node --import ./test/helpers/pg-preload.mjs test/notification-digest-zone.test.js
 const assert = require('assert');
 const http = require('http');
@@ -87,14 +91,15 @@ result = await runDigests(Date.parse('2026-01-14T23:00:00Z'), deps);
 assert.strictEqual(result.sent, 1, '08:00 in Tokyo: the daily digest goes out');
 assert.strictEqual(sent[0].to, 'yuki@example.test');
 
-// ── 3. A saved quiet-hours zone still wins ────────────────────────────────────────────────────
-// Lena saved quiet hours in Los Angeles (off) and picked a digest on a device set to Tokyo: 08:00 PST is 16:00Z.
-await notifications.setQuietHours(2, { enabled: false, start: '22:00', end: '07:00', tz: 'America/Los_Angeles' });
+// ── 3. Quiet hours that are on still decide the zone ─────────────────────────────────────────
+// Lena keeps quiet hours on in Los Angeles (23:00–06:00) and picked a digest on a device set to Tokyo. 14:30Z is
+// 06:30 PST (outside the window, before 08:00) and 23:30 in Tokyo: read in Tokyo it would be due.
+await notifications.setQuietHours(2, { enabled: true, start: '23:00', end: '06:00', tz: 'America/Los_Angeles' });
 await notifications.setPreference(2, 'economy', { digest: 'daily', tz: 'Asia/Tokyo' });
 await notifications.create({ user_id: 2, type: 'COINS_RECEIVED', category: 'economy', priority: 'normal', title: 'Coins for Lena', service: 'network' });
 sent.length = 0;
-result = await runDigests(Date.parse('2026-01-15T10:00:00Z'), deps);   // 19:00 in Tokyo, 02:00 PST
-assert.strictEqual(sent.filter((m) => m.to === 'lena@example.test').length, 0, 'the quiet-hours zone decides, not the device zone');
+result = await runDigests(Date.parse('2026-01-15T14:30:00Z'), deps);   // 06:30 PST, 23:30 in Tokyo
+assert.strictEqual(sent.filter((m) => m.to === 'lena@example.test').length, 0, 'the zone of quiet hours that are on decides');
 result = await runDigests(Date.parse('2026-01-15T16:00:00Z'), deps);   // 08:00 PST
 assert.strictEqual(sent.filter((m) => m.to === 'lena@example.test').length, 1, '08:00 in Los Angeles sends it');
 
@@ -106,6 +111,48 @@ result = await runDigests(Date.parse('2026-01-20T07:59:00Z'), deps);
 assert.strictEqual(sent.filter((m) => m.to === 'omar@example.test').length, 0, 'before 08:00 UTC it waits');
 result = await runDigests(Date.parse('2026-01-20T08:00:00Z'), deps);
 assert.strictEqual(sent.filter((m) => m.to === 'omar@example.test').length, 1, '08:00 UTC sends it');
+
+// ── 5. Quiet hours saved off do not override the device's zone ───────────────────────────────
+// Mika turned quiet hours off months ago in Los Angeles, now lives in Tokyo and picks Daily there (/my shows her
+// Tokyo in the quiet-hours card, since it is off). Read in the stale Los Angeles zone it is due from 16:00Z, 01:00 at
+// night in Tokyo, and at 22:59Z (07:59 in Tokyo, 14:59 PST) it would already have gone.
+await db.prepare("INSERT INTO users (id, username, email, password_hash, email_verified) VALUES (4, 'mika', 'mika@example.test', 'x', 1), (5, 'ren', 'ren@example.test', 'x', 1), (6, 'ana', 'ana@example.test', 'x', 1)").run();
+await notifications.setQuietHours(4, { enabled: false, start: '22:00', end: '07:00', tz: 'America/Los_Angeles' });
+await notifications.setPreference(4, 'economy', { digest: 'daily', tz: 'Asia/Tokyo' });
+await notifications.create({ user_id: 4, type: 'COINS_RECEIVED', category: 'economy', priority: 'normal', title: 'Coins for Mika', service: 'network' });
+sent.length = 0;
+result = await runDigests(Date.parse('2026-01-16T22:59:00Z'), deps);   // 07:59 in Tokyo
+assert.strictEqual(sent.filter((m) => m.to === 'mika@example.test').length, 0, 'before 08:00 in Tokyo it waits');
+result = await runDigests(Date.parse('2026-01-16T23:00:00Z'), deps);   // 08:00 in Tokyo, 15:00 PST
+assert.strictEqual(sent.filter((m) => m.to === 'mika@example.test').length, 1, '08:00 in Tokyo sends it, quiet hours being off');
+// With no zone sent (a choice from before 0134), quiet hours saved off still give the zone, as before.
+await notifications.setQuietHours(6, { enabled: false, start: '22:00', end: '07:00', tz: 'America/Los_Angeles' });
+await notifications.setPreference(6, 'economy', { digest: 'daily' });
+await notifications.create({ user_id: 6, type: 'COINS_RECEIVED', category: 'economy', priority: 'normal', title: 'Coins for Ana', service: 'network' });
+sent.length = 0;
+result = await runDigests(Date.parse('2026-01-16T14:00:00Z'), deps);   // 06:00 PST, 14:00 UTC
+assert.strictEqual(sent.filter((m) => m.to === 'ana@example.test').length, 0, 'no digest zone: the saved quiet-hours zone, not UTC');
+result = await runDigests(Date.parse('2026-01-16T16:00:00Z'), deps);   // 08:00 PST
+assert.strictEqual(sent.filter((m) => m.to === 'ana@example.test').length, 1);
+
+// ── 6. One person, one zone: the latest one sent ─────────────────────────────────────────────
+// Ren picked Daily for social on a phone in Tokyo, then moved to Los Angeles and picked Daily for economy there.
+// The social notice is the older one. 14:00Z is 23:00 in Tokyo and 06:00 PST: in Los Angeles it is not 08:00 yet.
+await notifications.setPreference(5, 'social', { digest: 'daily', tz: 'Asia/Tokyo' });
+await notifications.setPreference(5, 'economy', { digest: 'daily', tz: 'America/Los_Angeles' });
+assert.strictEqual(await zoneOf(5, 'social'), 'America/Los_Angeles', 'the latest zone is the zone of every digested category');
+await notifications.create({ user_id: 5, type: 'FOLLOW', category: 'social', priority: 'normal', title: 'A follower for Ren', service: 'network' });
+await notifications.create({ user_id: 5, type: 'COINS_RECEIVED', category: 'economy', priority: 'normal', title: 'Coins for Ren', service: 'network' });
+sent.length = 0;
+result = await runDigests(Date.parse('2026-01-17T14:00:00Z'), deps);
+assert.strictEqual(sent.filter((m) => m.to === 'ren@example.test').length, 0, 'the oldest notice\'s category does not pick the zone');
+result = await runDigests(Date.parse('2026-01-17T16:00:00Z'), deps);   // 08:00 PST
+assert.strictEqual(sent.filter((m) => m.to === 'ren@example.test').length, 1, '08:00 in Los Angeles sends one digest');
+// "off" on one category forgets only that category's zone; a choice without a zone touches no other row.
+await notifications.setPreference(5, 'social', { digest: 'off' });
+await notifications.setPreference(5, 'economy', { digest: 'weekly' });
+assert.strictEqual(await zoneOf(5, 'social'), null);
+assert.strictEqual(await zoneOf(5, 'economy'), 'America/Los_Angeles');
 
 console.log = log;
 console.log('digest in the person\'s own zone: ok');

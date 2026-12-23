@@ -666,8 +666,8 @@ class NotificationService {
             if (updates.digest === null || updates.digest === 'off') { set.digest = null; set.digest_tz = null; }
             else if (DIGEST_PERIODS.has(updates.digest)) set.digest = updates.digest;
             else throw badRequest("digest must be 'off', 'hourly', 'daily' or 'weekly'");
-            // The zone a daily or weekly digest reads 08:00 in when no quiet hours are saved: sent with the choice
-            // (the page sends the device's zone). An "off" forgets it; a choice without one keeps the zone saved.
+            // The zone a daily or weekly digest reads 08:00 in unless quiet hours are on: sent with the choice (the
+            // page sends the device's zone). An "off" forgets it; a choice without one keeps the zone saved.
             if (set.digest && updates.tz !== undefined) {
                 if (updates.tz !== null && !validTimeZone(updates.tz)) throw badRequest("tz must be an IANA time zone");
                 set.digest_tz = updates.tz;
@@ -675,11 +675,19 @@ class NotificationService {
         }
         const cols = Object.keys(set);   // names from PREF_CHANNELS/digest only, never from the request
         const row = { ...PREF_DEFAULTS, ...set };
-        await this.db.prepare(`
+        const upsert = () => this.db.prepare(`
             INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push, digest_tz)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id, category) DO ${cols.length ? `UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}` : 'NOTHING'}
         `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push, row.digest_tz);
+        if (typeof set.digest_tz !== 'string') { await upsert(); return; }
+        // The zone is the person's, not the category's: the latest one sent becomes the zone of every category they
+        // digest, so the digest's hour does not depend on which category holds the oldest notice. Only that column.
+        await this.db.tx(async () => {
+            await upsert();
+            await this.db.prepare('UPDATE notification_preferences SET digest_tz = ? WHERE user_id = ? AND category <> ? AND digest IS NOT NULL')
+                .run(set.digest_tz, userId, category);
+        });
     }
 
     async resetPreference(userId, category) {
