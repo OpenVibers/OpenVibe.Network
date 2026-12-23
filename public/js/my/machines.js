@@ -413,8 +413,11 @@ function mcMark(r, from, state) {
 async function mcSavePart(s, part) {
     if (s.busy.has(part)) return;
     s.busy.add(part);
-    let tries = 0;
+    let tries = 0, tried = null;
     for (let intent = s.want.get(part); intent; intent = s.want.get(part)) {
+        // Each tap has tries of its own: one tapped while an older tap waited to be tried again starts from none (it was
+        // sent once and given up on, as "Not sure", review of #1609 on 56c8b085).
+        if (intent !== tried) { tried = intent; tries = 0; s.again.delete(part); }
         try {
             s.flying.set(part, intent);
             const on = await mcSend(s, part, intent).finally(() => s.flying.delete(part));

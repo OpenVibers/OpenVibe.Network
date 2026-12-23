@@ -255,6 +255,27 @@ const ALL = ['codes', 'desks', 'agent', 'ai', 'watch', 'robot', 'lend', 'lend-de
         assert.strictEqual(h.saved.controls.ai_models && h.saved.controls.agent_computer, true);
         assert.strictEqual(c.state('ai'), 'saved');
     }
+    // ── Review of 56c8b085: a tap made while an older one waits to be tried again gets tries of its own ──
+    // The old page carried the older tap's count over: the newer one was sent once and given up on, "Not sure".
+    {
+        let failing = 6;
+        const sent = [];
+        const h = hub({ refuse: (m, url, body) => {
+            if (m === 'GET' || !/watch-probe$/.test(url)) return null;
+            sent.push(body);
+            return failing-- > 0 ? busy(503, 'the hub is restarting') : null;
+        } });
+        const c = await card(h);
+        c.tap('watch'); await flush();
+        for (let i = 0; i < 4; i++) { await c.p.tick(); await flush(); }
+        assert.strictEqual(sent.length, 5, 'the first tap was tried five times and waits for its last try');
+        c.tap('watch'); c.tap('watch'); await flush();
+        await c.retries();
+        const last = sent[sent.length - 1].intent.seq;
+        assert.ok(sent.filter((b) => b.intent.seq === last).length > 1, 'the newest tap is tried again, not given up on after one try');
+        assert.strictEqual(h.saved.controls.watch_probe, true, 'the newest tap (On) is saved');
+        assert.strictEqual(c.state('watch'), 'saved');
+    }
 
     // ── Review 3: back on the page, every switch follows what changed elsewhere, the access switches too ──
     {
