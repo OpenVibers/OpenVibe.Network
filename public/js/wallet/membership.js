@@ -13,6 +13,10 @@
     let sheet = null;
     let onDone = null;
     let onGetVibes = null;
+    // One key for each plan until Billing says yes: a join whose answer was lost (Network gives up after its timeout
+    // while Billing still charges) is asked again with the same key, so Billing replays it instead of charging a
+    // second month.
+    const pending = {};
 
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     const dollars = (cents) => `$${(Number(cents) / 100).toFixed(2).replace(/\.00$/, '')}`;
@@ -82,7 +86,10 @@
                 go.textContent = 'Add Vibes first';
                 go.addEventListener('click', () => { sheet.close(); if (typeof onGetVibes === 'function') onGetVibes(); });
             } else if (!mine) {
-                go.addEventListener('click', () => act('/api/wallet/membership', { plan: p.plan, idempotency_key: key() }, `Welcome to ${p.plan === 'pro' ? 'Pro' : 'Plus'}.`));
+                go.addEventListener('click', () => {
+                    pending[p.plan] = pending[p.plan] || key();
+                    act('/api/wallet/membership', { plan: p.plan, idempotency_key: pending[p.plan] }, `Welcome to ${p.plan === 'pro' ? 'Pro' : 'Plus'}.`, p.plan);
+                });
             }
             card.appendChild(go);
             plans.appendChild(card);
@@ -98,18 +105,20 @@
         }
     }
 
-    async function act(path, body, done) {
-        for (const b of sheet.querySelectorAll('button')) b.disabled = true;
+    async function act(path, body, done, plan) {
+        const were = [...sheet.querySelectorAll('button')].filter((b) => !b.disabled);
+        for (const b of were) b.disabled = true;
         say('One moment…');
         try {
             await W.api(path, { method: 'POST', body });
+            if (plan) delete pending[plan];
             say(done);
             if (typeof onDone === 'function') onDone();
             await load();
             say(done);
         } catch (err) {
             say(err && err.message ? err.message : 'That did not go through. Nothing was charged.');
-            for (const b of sheet.querySelectorAll('button')) b.disabled = false;
+            for (const b of were) b.disabled = false;
         }
     }
 
