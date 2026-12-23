@@ -250,6 +250,71 @@ server { listen 443 ssl; server_name none.a.test; location / { proxy_pass http:/
     ], 'the second declaration is checked as well');
 }
 
+// (8) Independent completeness/accuracy check: the file is read the way nginx reads it, so every redirect nginx
+// can answer is seen (a code-less return, a rewrite, an `if`, a location whose quoted regex holds braces), every
+// server_name and wildcard is checked, a server root does not hide a whole-host redirect, a variable in the host
+// is not trusted, and a correct file (a server-level 404, certbot's -0001 lineage, a domain listed twice) is clean.
+{
+    const C = 'ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem;';
+    const P = 'location / { proxy_pass http://127.0.0.1:1; }';
+    const conf = `
+server { listen 443 ssl; server_name p1.a.test; ${C} return https://stray.example/; }
+server { listen 443 ssl; server_name p2.a.test; ${C} rewrite ^ https://stray.example/ permanent; }
+server { listen 443 ssl; server_name p3.a.test; ${C} if ($request_method = POST) { return 307 https://stray.example/; } ${P} }
+server { listen 443 ssl; server_name p4.a.test; server_name extra.example; ${C} ${P} }
+server { listen 443 ssl; server_name *.stray.example www.a.*; ${C} ${P} }
+server { listen 443 ssl; server_name p6.a.test; ${C} add_header X-Note "a # is not a comment here {"; location ~ "^/[a-z]{8}\\.txt$" { return 301 https://stray.example/; } ${P} }
+server { listen 443 ssl; server_name a.test; ${C} root /var/www/html; location /.well-known/acme-challenge/ { } location / { return 301 https://b.a.test$request_uri; } }
+server { listen 443 ssl; server_name p8.a.test; ${C} location = / { return 302 https://a.test$arg_to; } location / { return 302 $arg_next; } }
+server { listen 443 ssl; server_name p9.a.test; ${C} return 404; location / { return 301 https://stray.example/; } }
+server { listen 443 ssl; server_name p10.a.test; ssl_certificate /etc/letsencrypt/live/p10.a.test-0001/fullchain.pem; ${P} }
+server { listen 443 ssl; server_name first.a.test p12.a.test; ${C} return 301 https://$server_name$request_uri; }
+server { listen 443 ssl; server_name nest.a.test; ${C} location /a/ { location /a/b/ { return 301 https://stray.example/; } proxy_pass http://127.0.0.1:1; } }
+server { listen 443 ssl; server_name part.a.test; ${C} rewrite ^/old/(.*)$ https://a.test/new/$1 permanent; ${P} }
+`;
+    const ms = [
+        { id: 'site-a', status: 'stable', publicOrigin: 'https://a.test', domains: ['a.test'], exposure: { state: 'live', publicSite: 'service' } },
+        { id: 'p12', status: 'alpha', publicOrigin: 'https://p12.a.test', domains: ['p12.a.test'], exposure: { state: 'live', publicSite: 'service' } },
+        { id: 'dup', status: 'alpha', publicOrigin: 'https://d.a.test', domains: ['d.a.test', 'd.a.test'], exposure: { state: 'live', publicSite: 'service' } },
+    ];
+    const blocks = parseVhosts(conf, 'nginx.conf');
+    assert.strictEqual(blocks.length, 13, 'every server block, none lost to a quoted brace');
+    assert.deepStrictEqual(blocks[3].names, ['p4.a.test', 'extra.example'], 'every server_name directive counts');
+    assert.deepStrictEqual(blocks[5].redirects.map((d) => d.route), ['~ ^/[a-z]{8}\\.txt$'], 'a quoted regex keeps its braces and its body');
+    assert.deepStrictEqual(blocks[0].redirects.map((d) => [d.route, d.code, d.target]), [['*', 302, 'https://stray.example/']], 'return URL is a 302');
+    assert.deepStrictEqual(blocks[1].redirects.map((d) => [d.route, d.code, d.conditional]), [['*', 301, false]], 'a catch-all rewrite permanent is a 301 for the whole host');
+    assert.deepStrictEqual(blocks[2].redirects.map((d) => [d.route, d.conditional]), [['if ($request_method = POST)', true]]);
+    assert.strictEqual(blocks[6].served, false, 'a server root behind a catch-all redirect serves nothing');
+    assert.strictEqual(blocks[6].redirect, 'https://b.a.test$request_uri');
+    assert.deepStrictEqual(blocks[8].redirects.map((d) => d.inert), [true], 'a server-level 404 answers first');
+    const eight = buildInventory({ zones: ['a.test'], manifests: ms, vhosts: blocks });
+    const r = Object.fromEntries(eight.hosts.map((h) => [h.host, h]));
+    assert.strictEqual(r['a.test'].role, 'redirect', 'a canonical host whose HTTPS block redirects everything is not shown as canonical');
+    assert.strictEqual(r['p12.a.test'].role, 'redirect', '$server_name is the block\'s first name');
+    assert.deepStrictEqual(r['p12.a.test'].redirects.map((d) => d.to), ['first.a.test']);
+    assert.ok(r['extra.example'], 'a second server_name is a row of its own');
+    assert.strictEqual(r['d.a.test'].role, 'canonical', 'a domain listed twice by one manifest is one claim');
+    assert.strictEqual(r['part.a.test'].role, 'unknown', 'a rewrite of some paths is not a whole-host redirect');
+    assert.deepStrictEqual(r['part.a.test'].redirects.map((d) => [d.route, d.to, d.conditional]), [['rewrite ^/old/(.*)$', 'a.test', true]]);
+    assert.deepStrictEqual(eight.problems, [
+        '*.stray.example: a vhost in nginx.conf for a host outside the owned zones',
+        'a.test: manifest site-a calls it live, but nginx.conf redirects it to b.a.test',
+        'extra.example: a vhost in nginx.conf for a host outside the owned zones',
+        'extra.example: nginx.conf uses the certificate of a.test, not its own name',
+        'nest.a.test: nginx.conf redirects /a/b/ off the network to https://stray.example/',
+        'p1.a.test: nginx.conf redirects off the network to https://stray.example/',
+        'p12.a.test: manifest p12 calls it live, but nginx.conf redirects it to first.a.test',
+        'p2.a.test: nginx.conf redirects off the network to https://stray.example/',
+        'p3.a.test: nginx.conf redirects if ($request_method = POST) off the network to https://stray.example/',
+        'p6.a.test: nginx.conf redirects ~ ^/[a-z]{8}\\.txt$ off the network to https://stray.example/',
+        'p8.a.test: nginx.conf redirects / to $arg_next, a host this checkout cannot read',
+        'p8.a.test: nginx.conf redirects = / to https://a.test$arg_to, a host this checkout cannot read',
+        'www.a.*: a vhost in nginx.conf for a host outside the owned zones',
+    ], 'no false problem for p9 (404 first), p10 (-0001) or d.a.test (listed twice)');
+    const backward = buildInventory({ zones: ['a.test'], manifests: [...ms].reverse(), vhosts: [...blocks].reverse() });
+    assert.deepStrictEqual(backward, eight, 'the same rows and problems in any order');
+}
+
 // This checkout: every owned zone is listed, nothing contradicts itself, and the reader never leaves the disk.
 const { OWNED_ZONES } = require('../server/auth/sso-owned');
 const real = localInventory();

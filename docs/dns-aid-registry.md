@@ -61,12 +61,19 @@ listener (`location = /` and `location /` are listed apart). The role follows th
 only when nothing listens with TLS, so an HTTP-only redirect never relabels a host its HTTPS block serves. Listeners
 that answer differently (two blocks on one name, nginx's implicit `*:80` included) are all listed, none is picked,
 and that is a problem. Relative (`/path`), `$scheme://$host` and scheme-relative (`//host`) targets resolve against
-the host they come from, and a server-level `return` answers before any location. A retired or not-live host keeps
+the host they come from, and a server-level `return` answers before any location. The files are read the way nginx
+reads them (quoted words keep their braces and `#`), so every redirect nginx can answer is listed: `return URL` (a
+302), a rewrite to an absolute URL or with `redirect`/`permanent`, and one inside an `if` or a nested location (a
+rewrite of some paths or an `if` is marked conditional and never makes a whole-host redirect). Every `server_name`
+directive counts, and a wildcard (`*.x`, `.x`, `x.*`) must stay inside the owned zones. A server `root` serves only
+what no location answers itself, so it does not hide a whole-host redirect. `$server_name` is the block's first name;
+a variable inside a target's host (`https://a.test$arg_x`) or a target that is a variable (`$arg_next`) has no
+readable host and is a problem. certbot's re-issued lineage (`<name>-0001`) is the name's own directory. A retired or not-live host keeps
 its role and lifecycle when a vhost redirects it. Ownership (an owned zone, a manifest's domain or a door) is fixed before any vhost is read, so
 the order of files and blocks changes nothing. IPv4 and IPv6 `listen` lines are parsed the same way. A certificate
 directory under `/etc/letsencrypt/live/` is only a name: a certificate in the name's own directory or its parent's
 has coverage `unverified`; one this checkout cannot name, another name's, or none declared is `unknown`, and so is
 the host when any of its certificates is. It exits 1 on a problem: a live claim on a host that is redirected, a
-redirect off the owned zones, a vhost using another name's certificate, a vhost outside the owned zones, listeners
+redirect off the owned zones or to a host it cannot read, a vhost using another name's certificate, a vhost outside the owned zones, listeners
 that answer one host differently, or two manifests on one host. It sends no request and asks no DNS server, so it says nothing about the
 registrar, the zone, mail or a certificate's real names: those stay operator checks.
