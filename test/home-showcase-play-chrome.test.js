@@ -82,6 +82,26 @@ async function press(p, selector, touch) {
                     const r = await page.evaluate(READ);
                     assert.notEqual(r.slide, played.slide, where + ': the next site comes on by itself after Play');
                 }, { timeout: 8000, every: 200 });
+                if (!touch) {
+                    // After Play the pointer is still inside the card, so moving it onto the stage fires no pointerenter.
+                    // Pointing at the slide's own link must still hold it: it must not swap to another site under the
+                    // pointer just before the click.
+                    const { x, y } = await point(page, '.shw-slide.is-on .shw-go');
+                    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+                    const pointed = await browser.eventually(async () => {
+                        const r = await page.evaluate(READ);
+                        assert.equal(r.running, false, where + ': pointing at the slide after Play holds it');
+                        return r;
+                    });
+                    await press(page, '.shw-pause', touch);
+                    await press(page, '.shw-pause', touch);
+                    await browser.eventually(async () => {
+                        const r = await page.evaluate(READ);
+                        assert.equal(r.pressed, 'false', where + ': Play pressed again');
+                        assert.equal(r.running, true, where + ': Play plays again with the pointer back on the button');
+                        assert.equal(r.slide, pointed.slide, where + ': the pointed slide stayed while held');
+                    });
+                }
                 // Leaving and coming back still holds it (hover and focus keep their meaning after Play).
                 if (!touch) {
                     await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });

@@ -78,6 +78,8 @@
     });
     root.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') { hover = true; schedule(); } });
     root.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { hover = false; schedule(); } });
+    // After Play the pointer is still inside, so no pointerenter comes: moving onto the stage or the tiles holds again.
+    root.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse' && !hover && !ctl.contains(e.target)) { hover = true; schedule(); } });
     root.addEventListener('focusin', () => { held = true; schedule(); });
     root.addEventListener('focusout', () => { if (!root.contains(document.activeElement)) { held = false; schedule(); } });
     root.addEventListener('keydown', (e) => {
