@@ -1022,3 +1022,23 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 
 /* An Active Sessions row (my/security.js loadSessions): a long device name wraps instead of pushing Revoke off a phone. */
 .session-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* Your domains on openvibe.link/machines (my/mesh-domains.js, plan 167; only while NETWORK_MESH_DOMAINS is on). The
+   record's 56-character value wraps inside its row, so a phone at 390 px never scrolls sideways. */
+.md-add { display: flex; flex-wrap: wrap; gap: 8px; }
+.md-add input { flex: 1 1 220px; min-width: 0; min-height: 44px; }
+.md-box .btn { min-height: 44px; justify-content: center; }
+.md-list { list-style: none; display: grid; gap: 10px; margin: 0; padding: 0; }
+.md-row { display: grid; gap: 8px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-secondary); min-width: 0; }
+.md-row-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.md-row-h b { font-size: 15px; overflow-wrap: anywhere; }
+.md-chip { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-secondary); font-size: 12.5px; font-weight: 600; }
+.md-row.is-proven .md-chip { color: var(--success-text, var(--success)); border-color: color-mix(in srgb, var(--success) 45%, var(--border)); }
+.md-rec { display: grid; gap: 6px; margin: 0; }
+.md-rec-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px; align-items: center; }
+.md-copy { flex: none; }
+.md-rec dt { font-size: 12px; font-weight: 700; color: var(--text-muted); }
+.md-rec dd { display: flex; align-items: center; gap: 8px; margin: 0; min-width: 0; }
+.md-rec code { flex: 1 1 0; min-width: 0; padding: 6px 8px; border-radius: 8px; background: var(--bg-card); border: 1px solid var(--border); font-size: 12.5px; overflow-wrap: anywhere; word-break: break-all; }
+.md-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 600px) { .md-acts .btn { flex: 1 1 120px; } }

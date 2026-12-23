@@ -47,6 +47,19 @@ function hubHtml() {
     return html;
 }
 
+// Your domains (plan 167): the box and its script go on the hub only while NETWORK_MESH_DOMAINS is on, the switch that
+// mounts their API (server/link/mesh-domains.js). Off, the page is the same bytes as before. openvibe.my's own Machines
+// section does not get it: the card is the Link hub's.
+const SPARE_BOX = '<div class="ma-box sp-box" id="mc-spare" hidden aria-live="polite"></div>';
+const MACHINES_SCRIPT = '<script src="/js/my/machines.js" defer></script>';
+function hubPage(env = process.env) {
+    const html = hubHtml();
+    if (!require('./mesh-domains').isEnabled(env) || !html.includes(SPARE_BOX) || !html.includes(MACHINES_SCRIPT)) return html;
+    return html
+        .replace(SPARE_BOX, () => `${SPARE_BOX}\n            <div class="ma-box md-box" id="mc-domains" hidden aria-labelledby="md-h"></div>`)
+        .replace(MACHINES_SCRIPT, () => `${MACHINES_SCRIPT}\n<script src="/js/my/mesh-domains.js" defer></script>`);
+}
+
 /** The request's host, lowercased, without the port. */
 function hostOf(req) {
     return String((req.headers && req.headers.host) || '').split(':')[0].toLowerCase();
@@ -164,7 +177,7 @@ function createLinkRoutes({ releaseId, releaseApi = release, db = null, config =
         // Signed in, a crawler, or back from a silent sign-in that found nobody: the hub itself.
         if (sessionUser || BOT_RE.test(userAgent) || params.get('sso') === 'none') {
             noStore();
-            return res.type('html').send(hubHtml());
+            return res.type('html').send(hubPage());
         }
         // Nobody home: the silent sign-in (prompt=none) signs a Network-signed-in person in with no click;
         // the login page only shows when they are truly signed out. Pair intent survives in ?pair=1.
