@@ -184,6 +184,10 @@ class NotificationService {
             ORDER BY n.created_at ASC
             LIMIT 200
         `);
+        this._pendingEmailNow = db.prepare(`
+            SELECT n.is_emailed, n.is_dismissed, u.email, u.username, u.display_name, u.email_verified, u.email_bounced_at
+              FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.id = ?
+        `);
         // Dedupe: an unread go-live from the same streamer within the hour means the viewer
         // already has the alert — reconnects/restarts must not stack ten of them.
         this._recentFromSender = db.prepare(`
@@ -716,6 +720,16 @@ class NotificationService {
     /**\n     * Get notifications that should be emailed.\n     * Now checks ALL un-emailed notifications (not just critical),\n     * because shouldEmail() will filter by user preference.\n     */
     async getPendingEmails() {
         return await this._getPendingEmails.all();
+    }
+
+    /**
+     * One pending email's notice and address as they are now (the queue read its list at the start of the run and
+     * sends one after another): null when the notice is gone, mailed, dismissed, or the account has no address.
+     */
+    async pendingEmailNow(id) {
+        const row = await this._pendingEmailNow.get(id);
+        if (!row || Number(row.is_emailed) || Number(row.is_dismissed) || !row.email) return null;
+        return row;
     }
 
     /**

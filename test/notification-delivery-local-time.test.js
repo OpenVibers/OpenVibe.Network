@@ -161,6 +161,85 @@ try {
     } finally { notifications.inQuietHours = realQuiet; }
     await emailService.processQueue(notifications);
     assert.deepStrictEqual(took(mails), ['luis: notification:GENERIC'], 'once it can be read (10:00 in LA), the mail goes');
+
+    // ── Changed while the run waited, and two runs at once (review of cb39550b) ──────────────────────
+    // Each digest is sent from a list read when the run began; the address, the items and the run itself are
+    // checked again right before the send. Aiko and Mika have no quiet window now; Game is hourly for both.
+    await notifications.setPreference(1, 'game', { digest: 'hourly' });
+    await notifications.setPreference(3, 'game', { digest: 'hourly' });
+    const sent = [];
+    const recordDigest = (before) => async function (opts) {
+        if (before) await before(opts);
+        sent.push({ to: opts.to, items: opts.items.map((i) => i.title), total: opts.total });
+        return realDigest.call(this, opts);
+    };
+    const run = (iso) => runDigests(at(iso), { db, notificationService: notifications, emailService });
+
+    // Two runs at once (one held past the next tick by a slow mail upstream): one digest.
+    await notify(1, 'game', 'normal', 'Aiko game');
+    took(pushes);
+    await Promise.all([run('2027-01-20T03:00:00Z'), run('2027-01-20T03:00:00Z')]);
+    assert.deepStrictEqual(took(mails), ['aiko: notification_digest:hourly'], 'two runs at once send one digest, not two');
+
+    // While the run mails Aiko, Mika changes her address and dismisses one notice: hers goes to the new address
+    // and lists only what still waits.
+    await notify(1, 'game', 'normal', 'Aiko game 2');
+    await notify(3, 'game', 'normal', 'Mika game');
+    await notify(3, 'game', 'normal', 'Mika game dismissed');
+    took(pushes);
+    emailService.sendDigestEmail = recordDigest(async (opts) => {
+        if (opts.userId !== 1) return;
+        await db.prepare("UPDATE users SET email = 'mika.new@example.test' WHERE id = 3").run();
+        await db.prepare("UPDATE notifications SET is_dismissed = 1 WHERE user_id = 3 AND title = 'Mika game dismissed'").run();
+    });
+    try { await run('2027-01-20T04:30:00Z'); } finally { emailService.sendDigestEmail = realDigest; }
+    assert.deepStrictEqual(sent.splice(0), [
+        { to: 'aiko@example.test', items: ['Aiko game 2'], total: 1 },
+        { to: 'mika.new@example.test', items: ['Mika game'], total: 1 },
+    ], 'the address she has now, and not the notice she dismissed');
+    took(mails);
+
+    // Her address starts bouncing while the run mails Aiko: nothing goes to it, and her notice waits.
+    await notify(1, 'game', 'normal', 'Aiko game 3');
+    await notify(3, 'game', 'normal', 'Mika game 2');
+    took(pushes);
+    emailService.sendDigestEmail = recordDigest(async (opts) => {
+        if (opts.userId === 1) await db.prepare('UPDATE users SET email_bounced_at = ov_now() WHERE id = 3').run();
+    });
+    try { await run('2027-01-20T06:00:00Z'); } finally { emailService.sendDigestEmail = realDigest; }
+    assert.deepStrictEqual(sent.splice(0).map((m) => m.to), ['aiko@example.test'], 'no digest to an address that bounced meanwhile');
+    took(mails);
+    assert.ok(await pending(3, 'Mika game 2'), 'her notice still waits');
+    await db.prepare('UPDATE users SET email_bounced_at = NULL WHERE id = 3').run();
+
+    // A send that fails gives the period back: the next run sends it (not an hour later).
+    const realSend = emailService._sendEmail;
+    emailService._sendEmail = async (opts) => (opts.userId === 3 ? false : realSend(opts));
+    try { await run('2027-01-20T06:15:00Z'); } finally { emailService._sendEmail = realSend; }
+    assert.deepStrictEqual(took(mails), [], 'the send failed');
+    await run('2027-01-20T06:20:00Z');
+    assert.deepStrictEqual(took(mails), ['mika: notification_digest:hourly'], 'and the next run sends it');
+    assert.ok(!(await pending(3, 'Mika game 2')));
+
+    // The email queue, the same: an address changed and a notice dismissed while it mailed someone else.
+    await notifications.setPreference(3, 'social', { email: true });
+    await notify(1, 'social', 'normal', 'Aiko queue');
+    await notify(3, 'social', 'normal', 'Mika queue');
+    await notify(3, 'social', 'normal', 'Mika queue dismissed');
+    took(pushes);
+    const queued = [];
+    const realOne = emailService.sendNotificationEmail;
+    emailService.sendNotificationEmail = async function (opts) {
+        if (opts.notification.user_id === 1) {
+            await db.prepare("UPDATE users SET email = 'mika.newer@example.test' WHERE id = 3").run();
+            await db.prepare("UPDATE notifications SET is_dismissed = 1 WHERE user_id = 3 AND title = 'Mika queue dismissed'").run();
+        }
+        queued.push(`${opts.to}: ${opts.notification.title}`);
+        return realOne.call(this, opts);
+    };
+    try { await emailService.processQueue(notifications); } finally { emailService.sendNotificationEmail = realOne; }
+    assert.deepStrictEqual(queued, ['aiko@example.test: Aiko queue', 'mika.newer@example.test: Mika queue'], 'the queue mails the address she has now, and not the notice she dismissed');
+    took(mails);
 } finally {
     Date.now = realNow;
     webPush.sendNotification = disabledPush;

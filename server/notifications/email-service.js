@@ -318,6 +318,16 @@ class EmailService {
 
         let skipped = 0;
         for (const notif of pending) {
+            // The list was read when the run began: read this notice and the address again before deciding, so an
+            // address changed or bounced meanwhile, or a notice dismissed or mailed by another pass, is not mailed
+            // from the old row. A read that fails holds this one email for a later pass.
+            if (notifService.pendingEmailNow) {
+                let now = null;
+                try { now = await notifService.pendingEmailNow(notif.id); } catch { skipped++; continue; }
+                if (!now) continue;
+                Object.assign(notif, { email: now.email, username: now.username, display_name: now.display_name,
+                    email_verified: now.email_verified, email_bounced_at: now.email_bounced_at });
+            }
             const digest = notifService.isDigest ? await notifService.isDigest(notif) : false;
             if (!(await notifService.shouldEmail(notif))) {
                 // A digested notification stays pending for runDigests(); anything else will never email.

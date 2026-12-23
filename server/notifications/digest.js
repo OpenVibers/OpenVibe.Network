@@ -96,6 +96,26 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
                         WHERE p.user_id = notifications.user_id AND p.category = notifications.category AND p.email = 0)
     `);
     const choicesNow = db.prepare('SELECT category, enabled, email, digest FROM notification_preferences WHERE user_id = ?');
+    // Also read again right before the send: the address (changed, bounced or unverified since the run began) and
+    // which items are still waiting (read, dismissed or mailed by another run meanwhile).
+    const accountNow = db.prepare('SELECT email, username, display_name, email_verified, email_bounced_at FROM users WHERE id = ?');
+    const waitingNow = db.prepare('SELECT id FROM notifications WHERE user_id = ? AND is_emailed = 0 AND is_dismissed = 0 AND is_read = 0');
+    // One send per person and period, even when two runs overlap (a slow mail upstream holds one past the next
+    // tick): the run moves last_sent_at from the value it read to its own stamp before it sends, and only the run
+    // that moved it sends. A send that fails puts the value back, so the next run tries again.
+    const claimFirst = db.prepare('INSERT INTO notification_digest_runs (user_id, period, last_sent_at) VALUES (?, ?, ?) ON CONFLICT (user_id, period) DO NOTHING');
+    const claimNext = db.prepare('UPDATE notification_digest_runs SET last_sent_at = ? WHERE user_id = ? AND period = ? AND last_sent_at = ?');
+    const releaseFirst = db.prepare('DELETE FROM notification_digest_runs WHERE user_id = ? AND period = ? AND last_sent_at = ?');
+    const releaseNext = db.prepare('UPDATE notification_digest_runs SET last_sent_at = ? WHERE user_id = ? AND period = ? AND last_sent_at = ?');
+    const claim = async (userId, period, before, mine) => Number((before == null
+        ? await claimFirst.run(userId, period, mine)
+        : await claimNext.run(mine, userId, period, before)).changes) === 1;
+    const release = async (userId, period, before, mine) => {
+        try {
+            if (before == null) await releaseFirst.run(userId, period, mine);
+            else await releaseNext.run(before, userId, period, mine);
+        } catch (err) { console.warn(`[Digest] ${period} for user ${userId}: could not put the last run back:`, err.message); }
+    };
 
     const users = new Map();
     for (const row of rows) {
@@ -146,20 +166,32 @@ async function runDigests(now = Date.now(), { db, notificationService, emailServ
                     // Read again right before the send: a choice saved while this run mailed someone else holds
                     // this digest (an item left out stays for the next run, which lets it go or the queue sends it).
                     const now = new Map((await choicesNow.all(user.user_id)).map((p) => [p.category, p]));
-                    const keep = items.filter((item) => {
+                    let keep = items.filter((item) => {
                         const p = now.get(item.category);
                         return !!p && Number(p.enabled) === 1 && p.digest === period && !emailOff(p.email);
                     });
+                    const account = await accountNow.get(user.user_id);
+                    if (!account || !account.email || account.email_bounced_at || !Number(account.email_verified)) { skipped++; continue; }
+                    const waiting = new Set((await waitingNow.all(user.user_id)).map((r) => String(r.id)));
+                    keep = keep.filter((item) => waiting.has(String(item.id)));
                     if (!keep.length) { skipped++; continue; }
                     if (notificationService.inQuietHours && await notificationService.inQuietHours(user.user_id, nowMs)) { skipped++; continue; }
-                    const ok = await emailService.sendDigestEmail({
-                        to: user.email,
-                        username: user.display_name || user.username,
-                        userId: user.user_id,
-                        period,
-                        items: keep.slice(0, LIST_LIMIT),
-                        total: keep.length,
-                    });
+                    const before = entry.lastSent.get(period) ?? null;
+                    const mine = stamp(nowMs);
+                    if (!(await claim(user.user_id, period, before, mine))) { skipped++; continue; }   // another run has it
+                    let ok = false;
+                    try {
+                        ok = await emailService.sendDigestEmail({
+                            to: account.email,
+                            username: account.display_name || account.username,
+                            userId: user.user_id,
+                            period,
+                            items: keep.slice(0, LIST_LIMIT),
+                            total: keep.length,
+                        });
+                    } finally {
+                        if (!ok) await release(user.user_id, period, before, mine);
+                    }
                     if (!ok) { skipped++; continue; }
                     await db.tx(async () => {
                         for (const item of keep) await markEmailed.run(item.id);
