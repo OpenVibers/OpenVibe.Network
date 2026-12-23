@@ -7,8 +7,8 @@
  *
  *   POST /api/v1/me/presence/heartbeat  { idle?: true }   any signed-in person, at most once a minute
  *   PUT  /api/v1/me/presence            network.presence-update-request@1
- *   GET  /api/v1/presence?subjects=…    the people who follow the caller, share a DM with them or are their
- *                                       mutual friends, and themselves (never someone the caller only follows)
+ *   GET  /api/v1/presence?subjects=…    the people who follow the caller or are their mutual friends, and
+ *                                       themselves (never someone the caller only follows)
  *   GET  /internal/presence?for=usr_…&subjects=…   the same for a first-party service
  *                                                  (network.presence.read)
  *
@@ -27,11 +27,12 @@
  * after a change still announces it. The payload is always the public view: invisible is offline with no
  * text or emoji.
  *
- * Visibility is the seen person's choice of people: those they follow, share a DM with, or are mutual
- * friends with. Following someone never shows you their status. The DM part is read from OpenVibe.Chat
- * (POST /internal/chat/dm/peers, chat.dm.peers.read), cached here for 30 s; when Chat does not answer, only
- * follows and friendships count. The follow part is Network's own user_follows ('channel' targets are the
- * owner's subject), the friend part user_friends (both directions active).
+ * Visibility is the seen person's choice of people: those they follow, or are mutual friends with. Following
+ * someone never shows you their status, and neither does a DM conversation: Chat lets anyone open one with
+ * anyone (no message, no consent), and its peer read (chat.dm-peers-result@1) only says that a conversation
+ * exists, so it cannot say the seen person chose the viewer. The follow part is Network's own user_follows
+ * ('channel' targets are the owner's subject), the friend part user_friends (both directions active); a
+ * person who blocked the viewer is left out first.
  *
  * Tests: test/presence.test.js.
  */
@@ -45,7 +46,6 @@ const OFFLINE_MS = 3 * 60 * 1000;
 const AWAY_MS = 10 * 60 * 1000;
 const DEBOUNCE_MS = 30 * 1000;
 const LIVE_TTL_MS = 30 * 1000;
-const DM_TTL_MS = 30 * 1000;
 const MAX_SUBJECTS = 100;
 const MAX_STATUS = 80;
 const MAX_EMOJI = 16;
@@ -225,12 +225,12 @@ async function update(db, subject, body, { nowMs = Date.now(), streaming = false
 }
 
 /**
- * Who may see a person's status: the people that person follows, shares a DM with, or is mutual friends
- * with. The rule reads from the person seen, never from the viewer: following someone does not let you see
- * them, so a stranger cannot follow their way into anyone's status. A person who blocked the viewer is never
- * shown to them, whatever else connects them: a block does not end a follow, and a DM outlives it.
+ * Who may see a person's status: the people that person follows, or is mutual friends with. The rule reads
+ * from the person seen, never from the viewer: following someone, or opening a DM with them, does not let you
+ * see them, so a stranger cannot follow or message their way into anyone's status. A person who blocked the
+ * viewer is never shown to them, whatever else connects them: a block does not end a follow.
  */
-async function allowedFor(db, viewer, candidates, dmPeers) {
+async function allowedFor(db, viewer, candidates) {
     const allowed = new Set();
     const blockedBy = new Set((await db.prepare(`SELECT blocker_subject FROM user_blocks WHERE blocked_subject = ? AND active = 1 AND blocker_subject = ANY(?)`)
         .all(viewer, candidates)).map((r) => r.blocker_subject));
@@ -245,22 +245,18 @@ async function allowedFor(db, viewer, candidates, dmPeers) {
         JOIN user_friends b ON b.user_subject = a.friend_subject AND b.friend_subject = a.user_subject AND b.active = 1
         WHERE a.user_subject = ? AND a.active = 1 AND a.friend_subject = ANY(?)`).all(viewer, others);
     for (const r of friends) allowed.add(r.friend_subject);
-    // Only the people the graph does not already cover need Chat's DM answer.
-    const dmCandidates = others.filter((s) => !allowed.has(s));
-    const peers = dmPeers && dmCandidates.length ? await dmPeers(viewer, dmCandidates) : new Set();
-    for (const s of peers) if (dmCandidates.includes(s)) allowed.add(s);
     return others.filter((s) => allowed.has(s));
 }
 
 /** The public view of `subjects` for `viewer`: themselves, and the people allowedFor() lets them see. */
-async function visiblePresence(db, viewer, subjects, { nowMs = Date.now(), streaming = new Set(), dmPeers } = {}) {
+async function visiblePresence(db, viewer, subjects, { nowMs = Date.now(), streaming = new Set() } = {}) {
     const self = subjects.includes(viewer);
     const others = subjects.filter((s) => s !== viewer);
     if (!others.length) {
         const own = await viewOf(db, viewer, { nowMs, streaming: streaming.has(viewer), self: true });
         return own.view ? [own.view] : [];
     }
-    const allowed = await allowedFor(db, viewer, others, dmPeers);
+    const allowed = await allowedFor(db, viewer, others);
     const out = [];
     if (self) {
         const own = await viewOf(db, viewer, { nowMs, streaming: streaming.has(viewer), self: true });
@@ -310,45 +306,14 @@ function createLiveSource({ db, config, fetchImpl, now }) {
     };
 }
 
-/** Default DM peers: ask Chat which candidates share a conversation with the viewer, cached 30 s. */
-function createDmPeers({ selfToken, config, fetchImpl, now }) {
-    const cache = new Map();
-    return async function dmPeers(viewer, candidates) {
-        const key = `${viewer}|${candidates.slice().sort().join(',')}`;
-        const hit = cache.get(key);
-        if (hit && now() - hit.at < DM_TTL_MS) return hit.value;
-        const value = new Set();
-        try {
-            const token = selfToken && selfToken('openvibe.chat', ['chat.dm.peers.read']);
-            if (token) {
-                const base = String((config.services && config.services.chat && config.services.chat.internalUrl) || 'http://127.0.0.1:4400').replace(/\/+$/, '');
-                const res = await fetchImpl(`${base}/internal/chat/dm/peers`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
-                    body: JSON.stringify({ subject: viewer, candidates }),
-                    signal: AbortSignal.timeout(1500),
-                });
-                if (res.ok) {
-                    const body = await res.json().catch(() => ({}));
-                    for (const p of Array.isArray(body.peers) ? body.peers : []) if (candidates.includes(p)) value.add(p);
-                }
-            }
-        } catch { /* Chat down: follows and friends only, never a stranger */ }
-        if (cache.size > 1000) cache.clear();
-        cache.set(key, { at: now(), value });
-        return value;
-    };
-}
-
 /**
  * The presence routers and its flusher.
  *   me        POST /heartbeat, PUT /          (mount after requireAuth)
  *   pub       GET /                          (mount after requireAuth)
  *   internal  GET /                          (mount after guard('network.presence.read'))
  */
-function createPresence({ db, requireAuth, guard, selfToken, config = {}, fetchImpl = globalThis.fetch, now = Date.now, log = console }) {
+function createPresence({ db, requireAuth, guard, config = {}, fetchImpl = globalThis.fetch, now = Date.now, log = console }) {
     const streamingSubjects = createLiveSource({ db, config, fetchImpl, now });
-    const dmPeers = createDmPeers({ selfToken, config, fetchImpl, now });
 
     async function flushDue(nowMs = now()) {
         const due = await db.prepare("SELECT * FROM person_presence WHERE pending_since IS NOT NULL AND pending_since <= ? ORDER BY pending_since LIMIT 200")
@@ -408,7 +373,7 @@ function createPresence({ db, requireAuth, guard, selfToken, config = {}, fetchI
         try {
             const subjects = parseSubjects(req.query.subjects);
             res.set('Cache-Control', 'private, max-age=15');
-            return res.json({ presence: await visiblePresence(db, req.user.subject_id, subjects, { nowMs: now(), streaming: await streamingSubjects(), dmPeers }) });
+            return res.json({ presence: await visiblePresence(db, req.user.subject_id, subjects, { nowMs: now(), streaming: await streamingSubjects() }) });
         } catch (err) {
             if (err instanceof PresenceError) return res.status(err.status).json({ error: err.code, detail: err.detail });
             throw err;
@@ -422,14 +387,14 @@ function createPresence({ db, requireAuth, guard, selfToken, config = {}, fetchI
         try {
             const subjects = parseSubjects(req.query.subjects);
             res.set('Cache-Control', 'private, max-age=15');
-            return res.json({ presence: await visiblePresence(db, viewer, subjects, { nowMs: now(), streaming: await streamingSubjects(), dmPeers }) });
+            return res.json({ presence: await visiblePresence(db, viewer, subjects, { nowMs: now(), streaming: await streamingSubjects() }) });
         } catch (err) {
             if (err instanceof PresenceError) return res.status(err.status).json({ error: err.code, detail: err.detail });
             throw err;
         }
     });
 
-    return { me, pub, internal, flushDue, start, streamingSubjects, dmPeers, heartbeat, update, visiblePresence, parseSubjects, publicView };
+    return { me, pub, internal, flushDue, start, streamingSubjects, heartbeat, update, visiblePresence, parseSubjects, publicView };
 }
 
 module.exports = {

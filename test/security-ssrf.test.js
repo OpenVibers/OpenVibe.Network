@@ -193,7 +193,7 @@ const REVIEWED = {
     'server/link/agents.js fetch': [3, 'the agent relay calls only fixed internal services from operator config: Bot /api/v1/machines/:id/relay (the machine id is a checked dev_ id, percent-encoded, the person in a header), Actor /a2a/v1/tasks and the Actor task read (the task id percent-encoded); no request value names a host, all 8-20 s timeouts'],
     'server/registry/placement.js fetch': [1, 'Your machines: a person\'s choice of machines (12-13), relayed to OpenVibe.Run at the internal URL from operator config (OV_RUN_INTERNAL_URL, loopback by default), the fixed /api/v1/me/placement path, the person\'s own token, only { community } passed, redirects refused, 8 s timeout'],
     'server/registry/machines.js fetch': [1, 'the machines hub calls Bot: the internal URL from operator config (OV_BOT_INTERNAL_URL, loopback by default), the paths are fixed, the machine id is a checked dev_ id (percent-encoded) and the person is named in a header, never in the URL'],
-    'server/presence/index.js fetch': [2, "Live and Chat internal URLs from operator config (loopback defaults): Live's public /api/streams (fixed path, 2 s timeout, held 30 s) and Chat's POST /internal/chat/dm/peers (fixed path, 1.5 s, the subject list in the body); never a request value names a host"],
+    'server/presence/index.js fetch': [1, "Live's internal URL from operator config (loopback default): its public /api/streams (fixed path, 2 s timeout, held 30 s); never a request value names a host"],
     'server/updates/routes.js fetch': [1, 'OV_BLOG_INTERNAL_URL (operator config)'],
 };
 
