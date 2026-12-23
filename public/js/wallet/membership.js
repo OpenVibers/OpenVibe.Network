@@ -24,6 +24,9 @@
     //  - they are kept for each account (the token's subject), so another account signed in never gets one.
     // And "Welcome" is said only when Billing's answer shows the plan on.
     const pending = new Map();
+    // The membership state the sheet shows now: a press is an ask from that state only. If the read before the ask
+    // finds another (a lost join landed, another tab or account changed it), the sheet shows it and charges nothing.
+    let shown;
 
     const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     const dollars = (cents) => `$${(Number(cents) / 100).toFixed(2).replace(/\.00$/, '')}`;
@@ -88,6 +91,7 @@
         const plans = sheet.querySelector('#w-plans');
         now.replaceChildren(); plans.replaceChildren();
         const m = data && data.membership;
+        shown = stateOf(m);
         const credit = Number((data && data.credit_bits) || 0);
         if (m) {
             const line = el('p', 'w-member-line');
@@ -161,9 +165,16 @@
         try {
             const now = await W.api('/api/wallet/membership');
             const state = stateOf(now && now.membership);
+            if (account() !== who) {
+                // Another account was signed in while this read was out: the read was not for the token the ask
+                // would carry. Show that account's membership and send nothing.
+                if (!(await load())) for (const b of were) b.disabled = false;
+                say('You are signed in to another account now; this is its membership. Nothing was charged.');
+                return;
+            }
             const kept = pending.has(who) && pending.get(who)[plan];
             reconcile(who, state);
-            if ((kept && kept.from !== state) || isOn(now && now.membership, plan)) {
+            if ((kept && kept.from !== state) || state !== shown || isOn(now && now.membership, plan)) {
                 render(now);
                 say(isOn(now && now.membership, plan)
                     ? `You are on ${name}. Nothing more was charged.`

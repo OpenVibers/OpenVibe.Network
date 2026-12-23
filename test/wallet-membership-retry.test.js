@@ -90,6 +90,7 @@ function sheet(answer) {
         const posts = [];
         let lose = null;
         let onPost = null;
+        let onRead = null;
         let months = 0;
         const end = () => new Date(Date.UTC(2027, months++, 22)).toISOString();
         const lost = () => Object.assign(new Error('That part of your wallet could not load just now. Try again in a moment.'), { status: 502 });
@@ -97,6 +98,7 @@ function sheet(answer) {
             members, posts, charges: 0,
             loseNext(charged = true) { lose = charged; },
             beforeNextPost(fn) { onPost = fn; },
+            afterNextRead(fn) { onRead = fn; },
             join(me, plan, k) {
                 const lk = `me-membership:${me}:${k}`;
                 if (ledger.has(lk)) return { membership: members[me] || null };
@@ -108,7 +110,11 @@ function sheet(answer) {
             },
             cancel(me) { members[me] = { ...members[me], status: 'cancelled' }; return { membership: members[me] }; },
             async handle(me, url, options = {}) {
-                if (options.method !== 'POST') return { membership: members[me] || null, credit_bits: 5000, plans: PLANS };
+                if (options.method !== 'POST') {
+                    const out = { membership: members[me] || null, credit_bits: 5000, plans: PLANS };
+                    if (onRead) { const f = onRead; onRead = null; f(); }
+                    return out;
+                }
                 if (onPost) { const f = onPost; onPost = null; f(); }
                 posts.push({ url, who: me, ...options.body });
                 if (url.endsWith('/cancel')) return server.cancel(me);
@@ -291,10 +297,47 @@ function sheet(answer) {
         await v.press('Join Pro');
         assert.equal(d.members.usr_b.plan, 'pro');
         v.signIn('usr_a', 5);
+        // The sheet still shows the other account's Pro: that press shows this account's own state and sends nothing.
         await v.press('Switch to Plus');
+        assert.equal(d.posts.length, 2, 'a press on a sheet showing another membership sends nothing');
+        await v.press('Join Plus');
         assert.equal(d.posts[2].who, 'usr_a');
         assert.equal(d.posts[2].idempotency_key, d.posts[0].idempotency_key, "the first account's lost join keeps its key across another account's join");
         assert.equal(d.members.usr_a.plan, 'plus');
     }
+    // A lost Plus join that Billing did charge, then "Join Pro" on the same sheet (it still shows no membership): Billing
+    // would end the paid Plus month at once and charge Pro. The sheet shows Plus is on and sends nothing.
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        b.loseNext();
+        await t.press('Join Plus');
+        await t.press('Join Pro');
+        assert.equal(b.posts.length, 1, 'nothing is sent from a sheet that no longer shows the membership as it is');
+        assert.equal(b.charges, 1, 'the lost Plus month is not ended and replaced by a Pro charge');
+        assert.equal(b.members.usr_a.plan, 'plus');
+        assert.match(t.state(), /changed since you last asked/);
+        assert.equal(t.button('Your plan').disabled, true, 'the sheet now shows Plus');
+        await t.press('Switch to Pro');
+        assert.equal(b.members.usr_a.plan, 'pro', 'pressed again from what the sheet shows, it switches');
+    }
+
+    // Another account is signed in (another tab) while the press reads the membership: the read was this account's, so
+    // nothing goes out with the other account's token. Here the other account is already on Plus, and Billing would
+    // add a month to it.
+    {
+        const b = billing();
+        b.join('usr_b', 'plus', 'earlier');
+        const t = tab(b);
+        await t.open();
+        b.afterNextRead(() => t.signIn('usr_b', 2));
+        await t.press('Join Plus');
+        assert.equal(b.posts.length, 0, 'nothing is sent for an account the press did not read');
+        assert.equal(b.charges, 1);
+        assert.match(t.state(), /another account/);
+        assert.equal(t.button('Your plan').disabled, true, "the sheet now shows the signed-in account's Plus");
+    }
+
     console.log('wallet-membership-retry: a join asked again keeps its key only from the state it was made from; Welcome only when Billing shows the plan on; another account gets its own key');
 })().catch((e) => { console.error(e); process.exit(1); });
