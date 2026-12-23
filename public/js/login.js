@@ -851,9 +851,19 @@ const returnOriginsReady = fetch(`${API_BASE}/api/auth/return-origins`, { creden
     .then((d) => { if (d && Array.isArray(d.origins)) returnOrigins = new Set(d.origins.map(String)); })
     .catch(() => {});
 
+/**
+ * Where to go back to after a sign-in that is not an app's: ?return= (a path here or an owned site), else ?next=
+ * when it is a path on this site. /login?next=/wallet already says "Sign in to open your Wallet"; it came back to
+ * the home page because only ?return= was read. A ?next= that names another host is ignored, never followed.
+ */
+function returnParam() {
+    if (params.has('return')) return params.get('return');
+    const next = String(params.get('next') || '');
+    return /^\/(?![/\\])/.test(next) && !/[\\\u0000-\u001f\u007f]/.test(next) ? next : null;
+}
 // Get return URL (non-OAuth)
 function getReturnUrl() {
-    const raw = params.get('return');
+    const raw = returnParam();
     const safe = safeReturnUrl(raw);
     if (safe !== '/' || !raw || /[\\\u0000-\u001f\u007f]/.test(String(raw))) return safe;
     try {
@@ -1146,7 +1156,7 @@ function providerStartUrl(id) {
     const u = new URL('/api/auth/connect/' + encodeURIComponent(id), window.location.origin);
     if (isOAuth) u.searchParams.set('app', window.location.search.replace(/^\?/, ''));
     else {
-        const back = params.get('return');
+        const back = returnParam();
         if (back) u.searchParams.set('return', back);
         if (params.get('everywhere') === '1') u.searchParams.set('everywhere', '1');
     }

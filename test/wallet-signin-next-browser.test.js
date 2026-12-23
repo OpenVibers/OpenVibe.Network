@@ -1,0 +1,92 @@
+'use strict';
+// Plan card 89 (PRODUCT-04): a signed-out person who follows a Wallet link is sent to sign in with a local ?next=
+// and, once signed in, comes back to the Wallet page. Before: the Wallet sent ?return=, and /login?next=/wallet
+// said "Sign in to open your Wallet" but went to the home page after sign-in, because login.js read only ?return=.
+// A ?next= that names another host (even an owned one) is never followed; ?return= keeps its own rules.
+const assert = require('assert');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const h = require('openvibe-shared/browser-harness');
+const { bootServer } = require('./helpers/boot-server');
+if (!h.findChrome()) throw new Error('Chrome is required for wallet-signin-next-browser');
+const WALLET = 'Sign in to open your Wallet and see your balance.';
+
+async function loginReady(page) {
+    await page.evaluate(`new Promise((resolve, reject) => {
+        const started = Date.now();
+        const wait = () => {
+            if (location.pathname === '/login' && typeof window.getReturnUrl === 'function' && document.readyState === 'complete') return resolve();
+            if (Date.now() - started > 15000) return reject(new Error('the served login.js did not load at ' + location.href));
+            setTimeout(wait, 25);
+        };
+        wait();
+    })`);
+}
+
+(async () => {
+    const srv = await bootServer({ child: true });
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-wallet-next-'));
+    const browser = await h.launch({ tmpDir: tmp });
+    try {
+        // 1. A guest opening a Wallet link (phone and desktop; the Wallet and a nested Pay link) lands on sign-in
+        //    with a local ?next= back to that page, sees why, and nothing private was asked for on the way.
+        for (const [width, height, from, next] of [
+            [390, 844, '/wallet', '/wallet'],
+            [1280, 900, '/wallet', '/wallet'],
+            [390, 844, '/wallet?tab=activity', '/wallet?tab=activity'],
+            [390, 844, '/pay/vch_test123', '/pay/vch_test123'],
+        ]) {
+            const page = await h.openPage(browser, await browser.newContext(), { width, height });
+            try {
+                await page.goto(`${srv.base}${from}`, { maxMs: 30000 });
+                await h.eventually(async () => assert.strictEqual(await page.evaluate('location.pathname'), '/login'), { timeout: 15000 });
+                await loginReady(page);
+                const got = JSON.parse(await page.evaluate(`JSON.stringify({
+                    search: location.search,
+                    back: getReturnUrl(),
+                    purpose: (document.getElementById('login-purpose') || {}).textContent || '',
+                })`));
+                assert.strictEqual(got.search, `?next=${encodeURIComponent(next)}`, `${width}px ${from}: sign-in carries a local next`);
+                assert.strictEqual(got.back, next, `${width}px ${from}: after sign-in, back to ${next}`);
+                if (from.startsWith('/wallet')) assert.strictEqual(got.purpose.trim(), WALLET, `${width}px ${from}: says why`);
+                const asked = page.state.urls.filter((u) => /\/api\/(wallet|coins)\b/.test(u));
+                assert.deepStrictEqual(asked, [], `${width}px ${from}: no wallet data is asked for signed out`);
+                const wide = await page.evaluate('document.documentElement.scrollWidth <= window.innerWidth');
+                assert.strictEqual(wide, true, `${width}px ${from}: no sideways scroll`);
+            } finally { await page.close().catch(() => {}); }
+        }
+
+        // 2. Where the sign-in page sends the person back: a local ?next= only; ?return= still wins and keeps its rules.
+        const cases = [
+            ['?next=%2Fwallet', '/wallet', 'return=%2Fwallet'],
+            ['?next=%2Fwallet%3Ftab%3Dactivity', '/wallet?tab=activity', 'return=%2Fwallet%3Ftab%3Dactivity'],
+            ['?return=%2Fmy&next=%2Fwallet', '/my', 'return=%2Fmy'],
+            ['?next=https%3A%2F%2Fevil.example%2Fwallet', '/', null],
+            ['?next=https%3A%2F%2Fopenvibe.live%2Fwallet', '/', null],
+            ['?next=%2F%2Fevil.example%2Fwallet', '/', null],
+            ['?next=%2F%5Cevil.example%2Fwallet', '/', null],
+            ['?next=javascript%3Aalert(1)', '/', null],
+            ['?next=%2Fwallet%0Aevil', '/', null],
+            ['', '/', null],
+        ];
+        const page = await h.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
+        try {
+            for (const [query, back, provider] of cases) {
+                await page.goto(`${srv.base}/login${query}`, { maxMs: 30000 });
+                await loginReady(page);
+                const got = JSON.parse(await page.evaluate(`JSON.stringify({
+                    back: getReturnUrl(),
+                    provider: new URL(providerStartUrl('google')).search,
+                })`));
+                assert.strictEqual(got.back, back, `/login${query} returns to ${back}`);
+                if (provider) assert.ok(got.provider.includes(provider), `/login${query}: the provider button keeps ${provider} (${got.provider})`);
+                else assert.ok(!/[?&]return=/.test(got.provider), `/login${query}: the provider button carries no return (${got.provider})`);
+            }
+        } finally { await page.close().catch(() => {}); }
+    } finally {
+        await browser.close().catch(() => {});
+        await srv.stop();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+})().catch((e) => { console.error(e); process.exit(1); });

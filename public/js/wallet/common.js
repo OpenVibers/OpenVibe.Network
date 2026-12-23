@@ -48,8 +48,10 @@
         return localStorage.getItem('ov_token') || storedAccountToken() || cookieToken();
     }
 
+    // A guest goes to sign in with ?next= and this page's own path: a local return, which the sign-in page brings
+    // back here and never treats as another site.
     function signInReturn() {
-        return `/login?return=${encodeURIComponent(root.location.pathname + root.location.search)}`;
+        return `/login?next=${encodeURIComponent(root.location.pathname + root.location.search)}`;
     }
 
     /** A JSON call to Network's own API with the person's token. Throws { status, code, detail }. */
