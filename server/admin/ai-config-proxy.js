@@ -456,7 +456,8 @@ function createAiConfigProxy(opts = {}) {
                 balance: Number.isFinite(Number(p.balance)) && p.balance !== null ? Number(p.balance) : null,
                 gift: Number.isFinite(Number(p.gift)) && p.gift !== null ? Number(p.gift) : null,
                 paid: Number.isFinite(Number(p.paid)) && p.paid !== null ? Number(p.paid) : null,
-                state: String(p.state || 'unavailable').slice(0, 20), note: p.note ? String(p.note).slice(0, 120) : null, checked_at: p.checked_at || null,
+                state: String(p.state || 'unavailable').slice(0, 20), basis: ['verified', 'estimated', 'unread'].includes(p.basis) ? p.basis : (p.state === 'read' ? 'verified' : 'unread'),
+                note: p.note ? String(p.note).slice(0, 120) : null, checked_at: p.checked_at || null,
             }));
             send(res, 200, { ok: true, providers: rows });
         } catch (err) { send(res, 502, { ok: false, error: 'AI did not answer' }); }
