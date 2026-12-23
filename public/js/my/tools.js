@@ -74,26 +74,40 @@ async function loadRecentTools() {
 // AI & Data: the ai.preferences user module (read by OpenVibe.AI for runs made on your behalf) and the list
 // of every module record kept with this account (GET /api/modules), each deletable, all downloadable.
 let aiPrefsRecord = null, modulesExport = null;
+// Each switch saves only itself, and saves go one after another in the order they were made, so a quick on then off
+// ends off on the account too, and a switch that could not load is never written by the other one. The switches stay
+// disabled until the account's choices have loaded.
+let aiActivitySaves = Promise.resolve(), aiActivityLast = null;
+const AI_ACTIVITY_SWITCHES = { 'pref-show-ai-activity': 'show_ai_activity', 'pref-show-me-as-lender': 'show_me_as_lender' };
 async function loadAiActivityPrefs() {
     const status = document.getElementById('ai-activity-prefs-status');
     try {
         const me = await apiFetch('/api/auth/me');
         const p = (me && me.preferences && me.preferences.ai_activity) || {};
-        const a = document.getElementById('pref-show-ai-activity'), l = document.getElementById('pref-show-me-as-lender');
-        if (a) a.checked = p.show_ai_activity === true;
-        if (l) l.checked = p.show_me_as_lender === true;
+        for (const [id, key] of Object.entries(AI_ACTIVITY_SWITCHES)) {
+            const input = document.getElementById(id);
+            if (input) { input.checked = p[key] === true; input.disabled = false; }
+        }
     } catch { if (status) status.textContent = 'Could not load your AI activity choices.'; }
 }
-async function saveAiActivityPrefs() {
+function saveAiActivityPrefs(input) {
+    const key = input && AI_ACTIVITY_SWITCHES[input.id];
+    if (!key) return aiActivitySaves;
+    const value = !!input.checked;
     const status = document.getElementById('ai-activity-prefs-status');
-    const a = document.getElementById('pref-show-ai-activity'), l = document.getElementById('pref-show-me-as-lender');
-    try {
-        await apiFetch('/api/auth/me/preferences', { method: 'PUT', body: JSON.stringify({ ai_activity: { show_ai_activity: !!(a && a.checked), show_me_as_lender: !!(l && l.checked) } }) });
-        if (status) { status.textContent = 'Saved.'; setTimeout(() => { if (status.textContent === 'Saved.') status.textContent = ''; }, 2000); }
-    } catch (e) {
-        if (status) status.textContent = e.message || 'Could not save. Try again.';
-        loadAiActivityPrefs();
-    }
+    if (status) status.textContent = 'Saving…';
+    const run = async () => {
+        try {
+            await apiFetch('/api/auth/me/preferences', { method: 'PUT', body: JSON.stringify({ ai_activity: { [key]: value } }) });
+            if (status && run === aiActivityLast) { status.textContent = 'Saved.'; setTimeout(() => { if (status.textContent === 'Saved.') status.textContent = ''; }, 2000); }
+        } catch (e) {
+            if (status) status.textContent = e.message || 'Could not save. Try again.';
+            await loadAiActivityPrefs();
+        }
+    };
+    aiActivityLast = run;
+    aiActivitySaves = aiActivitySaves.then(run);
+    return aiActivitySaves;
 }
 async function loadDataSection() {
     loadAiActivityPrefs();
