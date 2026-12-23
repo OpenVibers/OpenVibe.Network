@@ -483,7 +483,8 @@ async function historySummary() {
         box.hidden = false;
     } catch (e) { toast(e.message, 'error'); }
 }
-// AI analysis of recent visits (plan 372): only kinds and titles go, the answer shows once here and is not kept.
+// AI analysis of recent visits (plan 372): only kinds and titles go; the answer shows once here. Network keeps only when
+// and how many; OpenVibe.AI keeps the request (the titles and its answer) with the person's other AI runs.
 function toggleHistoryAi(cb) {
     return histPutSettings(cb, { ai_allowed: cb.checked }, () => { if (!cb.checked) document.getElementById('hist-ai-out').hidden = true; });
 }
@@ -497,7 +498,7 @@ async function historyAnalysis() {
         if (!r.text) out.textContent = 'Nothing to look at in this period.';
         else {
             const note = document.createElement('small');
-            note.textContent = `OpenVibe.AI saw ${r.items.length} ${r.items.length === 1 ? 'title' : 'titles'} and their kinds, no addresses. Nothing was kept.`;
+            note.textContent = `OpenVibe.AI saw ${r.items.length} ${r.items.length === 1 ? 'title' : 'titles'} and their kinds, no addresses. OpenVibe.AI keeps this request, the titles and its answer, with your other AI runs (30 days by default).`;
             out.append(r.text, note);
         }
         out.hidden = false;
