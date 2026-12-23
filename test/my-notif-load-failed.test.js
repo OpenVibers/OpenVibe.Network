@@ -54,6 +54,7 @@ function makePage() {
             const key = (opts && opts.method ? opts.method + ' ' : '') + url;
             let a = answers[key];
             if (typeof a === 'function') a = a();
+            a = await a;   // an answer may be a promise the test settles when it chooses (a slow server)
             if (a instanceof Error) throw a;
             return JSON.parse(JSON.stringify(a === undefined ? { ok: true } : a));
         },
@@ -64,6 +65,7 @@ function makePage() {
 }
 
 const lost = () => Object.assign(new Error('Failed to fetch'), { network: true });
+function later() { let settle; const p = new Promise((r) => { settle = r; }); return { p, settle }; }
 
 (async () => {
     // 1. The preferences read fails: the card says so and offers Try again; Try again draws the switches.
@@ -150,6 +152,81 @@ const lost = () => Object.assign(new Error('Failed to fetch'), { network: true }
         assert.deepStrictEqual(page.puts, [{ category: 'social', digest: 'hourly' }]);
         assert.strictEqual(s.dataset.was, 'hourly');
         assert.deepStrictEqual(page.toasts, []);
+    }
+
+    // 4. Two digest choices close together, the first one's save failing: only the newest choice speaks, the saves
+    //    reach the server one after another, and the menu ends on what the server holds.
+    {
+        const sel = (value, was) => el({ value, dataset: { cat: 'social', was } });
+        // The first save fails at once; its read-back is slow and answers after the second choice went out.
+        let page = makePage();
+        let held = 'off';
+        const read = later();
+        const put2 = later();
+        let putCalls = 0;
+        page.answers['PUT /api/notifications/preferences'] = () => (++putCalls === 1 ? lost() : put2.p.then(() => { held = 'weekly'; return { ok: true }; }));
+        page.answers['/api/notifications/preferences'] = () => read.p.then(() => ({ preferences: [{ category: 'social', digest: held }] }));
+        let s = sel('daily', 'off');
+        const first = page.ctx.setDigest(s);
+        s.value = 'weekly';
+        const second = page.ctx.setDigest(s);
+        read.settle();
+        await first;
+        put2.settle();
+        await second;
+        assert.strictEqual(held, 'weekly', 'the server holds the newest choice');
+        assert.strictEqual(s.value, 'weekly', 'the menu shows what the server holds, not an older read-back');
+        assert.strictEqual(s.dataset.was, 'weekly');
+        assert.deepStrictEqual(page.toasts, [], 'the newest choice was saved: no message');
+
+        // The first save is slow and then fails; the second choice was made meanwhile.
+        page = makePage();
+        held = 'off';
+        const put1 = later();
+        putCalls = 0;
+        page.answers['PUT /api/notifications/preferences'] = () => (++putCalls === 1 ? put1.p.then(() => lost()) : (held = 'weekly', { ok: true }));
+        page.answers['/api/notifications/preferences'] = () => ({ preferences: [{ category: 'social', digest: held }] });
+        s = sel('daily', 'off');
+        const a = page.ctx.setDigest(s);
+        s.value = 'weekly';
+        const b = page.ctx.setDigest(s);
+        await Promise.resolve();
+        assert.strictEqual(page.puts.length, 1, 'the second save waits for the first: they cannot reach the server out of order');
+        put1.settle();
+        await a; await b;
+        assert.deepStrictEqual(page.puts.map((x) => x.digest), ['daily', 'weekly']);
+        assert.strictEqual(s.value, 'weekly');
+        assert.deepStrictEqual(page.toasts, [], 'no "Not saved" for a choice the person already replaced');
+
+        // The newest choice fails and nothing can be read: it falls back to what the server last confirmed.
+        page = makePage();
+        page.answers['PUT /api/notifications/preferences'] = () => lost();
+        page.answers['/api/notifications/preferences'] = () => lost();
+        s = sel('hourly', 'daily');
+        await page.ctx.setDigest(s);
+        assert.strictEqual(s.value, 'daily');
+        assert.ok(/^Not confirmed/.test(page.toasts[0].msg));
+    }
+
+    // 5. A read that answers 200 with something else (a captive portal's or a proxy's page: apiFetch hands back {})
+    //    is not the person's settings: quiet hours stay hidden, a digest read-back is "Not confirmed", not "Each one".
+    {
+        let page = makePage();
+        page.answers['/api/notifications/quiet-hours'] = {};
+        await page.ctx.loadQuietHours();
+        assert.strictEqual(page.form.style.display, 'none', 'an answer that is not the quiet hours does not show the form');
+        assert.ok(!page.form.listeners.submit, 'nothing to save over the person\'s window');
+        assert.ok(!/Off/.test(page.byId['quiet-status'].textContent));
+        assert.strictEqual(page.failed.length, 1);
+
+        page = makePage();
+        page.answers['PUT /api/notifications/preferences'] = lost();
+        page.answers['/api/notifications/preferences'] = {};
+        const s = el({ value: 'daily', dataset: { cat: 'social', was: 'weekly' } });
+        await page.ctx.setDigest(s);
+        assert.strictEqual(s.value, 'weekly', 'the menu keeps what the server last confirmed');
+        assert.strictEqual(s.dataset.was, 'weekly');
+        assert.ok(page.toasts.length === 1 && /^Not confirmed/.test(page.toasts[0].msg), 'it says the choice is not confirmed');
     }
 
     console.log('my notification load and save failures: ok');

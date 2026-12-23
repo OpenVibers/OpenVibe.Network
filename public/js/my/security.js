@@ -135,24 +135,36 @@ async function loadNotifPrefs() {
 }
 
 // A digest choice that fails is read back: the menu shows what the server holds, and says when that is not the choice.
-async function setDigest(sel) {
-    const before = sel.dataset.was || 'off';
+// Choices of one category are saved one after another (two quick choices cannot reach the server out of order), and
+// only the newest choice moves the menu or speaks: an older save's late failure or read-back never undoes it.
+const _digestSaves = new Map();   // category -> { chain, seq }
+function setDigest(sel) {
+    const cat = sel.dataset.cat;
     const chosen = sel.value;
-    try {
-        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: sel.dataset.cat, digest: chosen }) });
-        sel.dataset.was = chosen;
-    } catch (err) {
-        let held = null;
+    const entry = _digestSaves.get(cat) || { chain: Promise.resolve(), seq: 0 };
+    _digestSaves.set(cat, entry);
+    const seq = ++entry.seq;
+    const newest = () => seq === entry.seq;
+    entry.chain = entry.chain.then(async () => {
         try {
-            const data = await apiFetch('/api/notifications/preferences');
-            const p = (data.preferences || []).find((r) => r.category === sel.dataset.cat);
-            held = p && ['hourly', 'daily', 'weekly'].includes(p.digest) ? p.digest : 'off';
-        } catch (e) { held = null; }
-        if (held === null) { sel.value = before; toast('Not confirmed: reload to see how these emails come.', 'error'); return; }
-        sel.value = held;
-        sel.dataset.was = held;
-        if (held !== chosen) toast('Not saved: ' + (err && err.message ? err.message : 'try again'), 'error');
-    }
+            await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, digest: chosen }) });
+            sel.dataset.was = chosen;
+        } catch (err) {
+            let held = null;
+            try {
+                const data = await apiFetch('/api/notifications/preferences');
+                if (!data || !Array.isArray(data.preferences)) throw new Error('Unexpected answer');
+                const p = data.preferences.find((r) => r.category === cat);
+                held = p && ['hourly', 'daily', 'weekly'].includes(p.digest) ? p.digest : 'off';
+            } catch (e) { held = null; }
+            if (held !== null) sel.dataset.was = held;
+            if (!newest()) return;
+            if (held === null) { sel.value = sel.dataset.was || 'off'; toast('Not confirmed: reload to see how these emails come.', 'error'); return; }
+            sel.value = held;
+            if (held !== chosen) toast('Not saved: ' + (err && err.message ? err.message : 'try again'), 'error');
+        }
+    });
+    return entry.chain;
 }
 
 // Quiet hours: the person's window in their own time zone (Network keeps it; the bell and email follow it).
@@ -162,8 +174,12 @@ async function loadQuietHours() {
     if (!form || form.dataset.ready) return;
     // A failed read hides the form until Try again works: showing "Off" with the default hours was not what the
     // person had, and saving that form would have replaced their window.
+    // An answer without ok (a captive portal's or a proxy's page, which apiFetch hands back as {}) is no read either.
     let q = null;
-    try { q = await apiFetch('/api/notifications/quiet-hours'); } catch (e) {
+    try {
+        q = await apiFetch('/api/notifications/quiet-hours');
+        if (!q || q.ok !== true) throw new Error('Unexpected answer');
+    } catch (e) {
         form.style.display = 'none';   // not hidden: .quiet-form's display:grid would win over it
         let box = document.getElementById('quiet-load');
         if (!box) { box = document.createElement('div'); box.id = 'quiet-load'; form.after(box); }
