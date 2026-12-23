@@ -662,6 +662,8 @@ their own `me` is `null`), gives them no `rank` (`GET /api/v1/levels/people/:use
 their user card (`server/profile/card.js`) and on their feed posts (`server/feed/api.js`). The server reads the switch
 on every request, so a card or board it built just before the change is not served again after it. The `rank` a person
 read gives is the board's all-time rank: the same people, with test accounts left out except the person themself.
+An erased, folded, banned or guest account is on neither board, has no rank and no level in `levels/batch`, and
+its old feed posts carry no level (`null`), whatever its switch said.
 
 It does not hide the level or experience on the public page (`/@username`, profile@1), on
 `GET /api/v1/levels/people/:username`, or in `GET /api/v1/levels/batch` (the level next to a name in chat). The
