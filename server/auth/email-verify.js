@@ -12,14 +12,36 @@ const TOKEN_TTL_MIN = 60;
 
 function hashToken(t) { return crypto.createHash('sha256').update(String(t)).digest('hex'); }
 
+// What became of a link, as one stable word a client reads instead of matching the English sentence:
+//   verified    the link was good and the address is now verified
+//   used        the link was consumed before (by this request's twin, an earlier tab, a retry): never retry it
+//   expired     the link outlived its 60 minutes: ask for a new one
+//   invalidated the address changed, left the account, or went to another account: ask for a new one
+//   invalid     no such link (mistyped, or its address was removed)
+const failed = (state, error) => ({ ok: false, state, error });
+
+/** A stored time (text 'YYYY-MM-DD HH:MM:SS' in UTC, an ISO string or a Date) as epoch milliseconds, or NaN. */
+function timeMs(v) {
+    if (v instanceof Date) return v.getTime();
+    const s = String(v || '').trim().replace(' ', 'T');
+    return Date.parse(/(Z|[+-]\d\d:?\d\d)$/i.test(s) ? s : s + 'Z');
+}
+
+/** Whole seconds until a throttle window that began at `startedAt` and lasts `windowSec` lets the next request in (at least 1). */
+function secondsLeft(startedAt, windowSec, now = Date.now()) {
+    const start = timeMs(startedAt);
+    if (!Number.isFinite(start)) return windowSec;
+    return Math.max(1, Math.min(windowSec, Math.ceil((start + windowSec * 1000 - now) / 1000)));
+}
+
 function baseUrl(req) {
     try { return require('./reset-tokens').buildBaseUrl(req); } catch { /* */ }
     return 'https://openvibe.network';
 }
 
 /**
- * Issue + send a verification email. Returns { ok, reason }.
- * reasons: no-email, already-verified, email-disabled, rate-limited, cap
+ * Issue + send a verification email. Returns { ok, reason, retry_after? }.
+ * reasons: no-email, already-verified, email-disabled, rate-limited, cap; the two throttles carry retry_after (seconds).
  */
 async function sendVerification(req, user, { force = false } = {}) {
     const db = req.app.locals.db;
@@ -29,14 +51,16 @@ async function sendVerification(req, user, { force = false } = {}) {
     if (!emailService?.isEnabled) return { ok: false, reason: 'email-disabled' };
 
     // Per-user: 1 per 3 minutes, N per day (site_settings email_verify_user_daily_cap, default 6).
-    const recent = (await db.prepare("SELECT COUNT(*) AS c FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-3 minutes')").get(user.id))?.c || 0;
-    if (recent > 0) return { ok: false, reason: 'rate-limited' };
+    // A throttled answer says when the next request can pass (retry_after), so a client waits that long instead of
+    // guessing or hammering the endpoint.
+    const recent = await db.prepare("SELECT COUNT(*) AS c, MAX(created_at) AS last FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-3 minutes')").get(user.id);
+    if ((recent?.c || 0) > 0) return { ok: false, reason: 'rate-limited', retry_after: secondsLeft(recent.last, 180) };
     const dayCap = parseInt(await db.getSetting('email_verify_user_daily_cap'), 10) || 6;
-    const today = (await db.prepare("SELECT COUNT(*) AS c FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-1 day')").get(user.id))?.c || 0;
-    if (today >= dayCap) return { ok: false, reason: 'cap' };
+    const today = await db.prepare("SELECT COUNT(*) AS c, MIN(created_at) AS first FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-1 day')").get(user.id);
+    if ((today?.c || 0) >= dayCap) return { ok: false, reason: 'cap', retry_after: secondsLeft(today.first, 86400) };
     // Same address hammered from many accounts (abuse) — 5/day per address.
-    const perAddr = (await db.prepare("SELECT COUNT(*) AS c FROM email_verification_tokens WHERE LOWER(email) = LOWER(?) AND created_at > datetime('now','-1 day')").get(user.email))?.c || 0;
-    if (perAddr >= 5) return { ok: false, reason: 'cap' };
+    const perAddr = await db.prepare("SELECT COUNT(*) AS c, MIN(created_at) AS first FROM email_verification_tokens WHERE LOWER(email) = LOWER(?) AND created_at > datetime('now','-1 day')").get(user.email);
+    if ((perAddr?.c || 0) >= 5) return { ok: false, reason: 'cap', retry_after: secondsLeft(perAddr.first, 86400) };
     // A bouncing address gets no more mail until the user changes it.
     if (user.email_bounced_at) return { ok: false, reason: 'bounced' };
 
@@ -48,30 +72,37 @@ async function sendVerification(req, user, { force = false } = {}) {
     return sent ? { ok: true } : { ok: false, reason: 'send-failed' };
 }
 
-/** Consume a token. Returns { ok, error? , user? }. */
+/** Consume a token. Returns { ok, state, error?, user? } (state: see the list above). */
 async function consumeToken(db, raw) {
-    if (!raw) return { ok: false, error: 'Missing token' };
+    if (!raw) return failed('invalid', 'Missing token');
     const row = await db.prepare("SELECT * FROM email_verification_tokens WHERE token_hash = ?").get(hashToken(raw));
-    if (!row) return { ok: false, error: 'This verification link is invalid.' };
-    if (row.used_at) return { ok: false, error: 'This verification link was already used.' };
-    if (new Date(String(row.expires_at).replace(' ', 'T') + 'Z').getTime() < Date.now()) return { ok: false, error: 'This verification link has expired — request a new one from your account page.' };
+    if (!row) return failed('invalid', 'This verification link is invalid.');
+    // Used before expired: a consumed link stays "used" however late the retry comes.
+    if (row.used_at) return failed('used', 'This verification link was already used.');
+    // An unreadable expiry counts as expired, never as still valid.
+    const expiresAt = timeMs(row.expires_at);
+    if (!Number.isFinite(expiresAt) || expiresAt < Date.now()) return failed('expired', 'This verification link has expired — request a new one from your account page.');
     const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
-    if (!user) return { ok: false, error: 'Account not found.' };
+    if (!user) return failed('invalidated', 'Account not found.');
     if (row.account_email_id) return require('../identity/emails').consume(db, row);
     if (!user.email || user.email.toLowerCase() !== String(row.email).toLowerCase()) {
-        return { ok: false, error: 'Your email address changed since this link was sent — request a new one.' };
+        return failed('invalidated', 'Your email address changed since this link was sent — request a new one.');
     }
     // Claim the token and verify the account in one transaction: the conditional UPDATE means of two
     // concurrent uses of one link exactly one succeeds (decision 1, plan T2).
+    // The address is read again under the row lock: one changed between the check above and this write is not verified.
     const claimed = await db.tx(async (t) => {
+        const now = await t.prepare('SELECT email FROM users WHERE id = ? FOR UPDATE').get(user.id);
+        if (!now?.email || now.email.toLowerCase() !== String(row.email).toLowerCase()) return 'changed';
         const n = (await t.prepare("UPDATE email_verification_tokens SET used_at = ov_now() WHERE token_hash = ? AND used_at IS NULL").run(row.token_hash)).changes;
         if (!n) return false;
         await t.prepare("UPDATE users SET email_verified = 1, email_verified_at = ov_now(), email_bounced_at = NULL, email_bounce_reason = NULL WHERE id = ?").run(user.id);
         await t.prepare("UPDATE account_emails SET verified = 1, verified_at = ov_now() WHERE user_id = ? AND is_primary = 1 AND LOWER(email) = LOWER(?)").run(user.id, user.email);
         return true;
     });
-    if (!claimed) return { ok: false, error: 'This verification link was already used.' };
-    return { ok: true, user };
+    if (claimed === 'changed') return failed('invalidated', 'Your email address changed since this link was sent — request a new one.');
+    if (!claimed) return failed('used', 'This verification link was already used.');
+    return { ok: true, state: 'verified', user };
 }
 
 /** Called when a user sets/changes their address: unverify + (best-effort) send a new link. */
@@ -122,22 +153,25 @@ function routes(requireAuth) {
                 'bounced': 'That address bounced. Update your email address, then verify the new one.',
                 'send-failed': 'The email could not be sent. Try again later.',
             }[r.reason] || 'Could not send verification email.';
-            res.status(r.reason === 'rate-limited' || r.reason === 'cap' ? 429 : 400).json({ ok: false, error: msg, reason: r.reason });
+            if (r.retry_after) res.set('Retry-After', String(r.retry_after));
+            res.status(r.reason === 'rate-limited' || r.reason === 'cap' ? 429 : 400).json({ ok: false, error: msg, reason: r.reason, ...(r.retry_after ? { retry_after: r.retry_after } : {}) });
         } catch (err) {
             console.error('[EmailVerify] send error:', err);
             res.status(500).json({ ok: false, error: 'Failed to send verification email' });
         }
     });
 
-    // JSON verify (used by the /verify-email page)
+    // JSON verify (used by the /verify-email page). Every answer names its state; a failure is final for this link
+    // (a retry of it can only say "used" again), so a client never resends the same token.
     router.post('/email/verify', async (req, res) => {
+        res.set('Cache-Control', 'no-store');
         const db = req.app.locals.db;
         const r = await consumeToken(db, String(req.body?.token || ''));
-        if (!r.ok) return res.status(400).json({ ok: false, error: r.error });
+        if (!r.ok) return res.status(400).json({ ok: false, state: r.state || 'invalid', error: r.error });
         try {
             await req.app.locals.notificationService?.create({ user_id: r.user.id, type: 'EMAIL_VERIFIED', title: 'Email verified', message: `${r.email || r.user.email} is confirmed.`, service: 'network', url: 'https://openvibe.my/' });
         } catch { /* */ }
-        res.json({ ok: true, email: r.email || r.user.email });
+        res.json({ ok: true, state: 'verified', email: r.email || r.user.email });
     });
 
     return router;
