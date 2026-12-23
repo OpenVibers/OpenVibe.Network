@@ -147,7 +147,8 @@ openvibe.network (port 4000)
 │   ├── notifications/
 │   │   ├── notification-service.js  # CRUD, preferences, email queue, cleanup
 │   │   ├── routes.js                # REST API for notification UI
-│   │   └── email-service.js         # Resend email service with HTML templates
+│   │   ├── email-service.js         # Resend email service (sends, logs, queue)
+│   │   └── mail-frame.js            # notification/digest mail in Shared's frame, in the person's theme
 │   ├── admin/
 │   │   └── routes.js         # Admin panel API (email settings, users, broadcast, health)
 │   ├── themes/

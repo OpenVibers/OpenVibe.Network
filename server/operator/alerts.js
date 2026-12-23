@@ -177,6 +177,8 @@ function browserCheck(a) {
         { label: 'Site', value: site },
         { label: 'Page', value: first.route || '/', href: linked(first.page_url) },
         { label: 'What', value: `${detailWhat(first)}${details.length > 1 ? ` (and ${details.length - 1} more)` : ''}` },
+        ...(first.check === 'axe' && typeof first.rule === 'string' && first.rule ? [{ label: 'Rule', value: first.rule.slice(0, 80) }] : []),
+        ...(typeof first.impact === 'string' && first.impact ? [{ label: 'Impact', value: first.impact.slice(0, 40) }] : []),
         ...(targets ? [{ label: 'Where', value: targets }] : []),
         ...(release ? [{ label: 'Release', value: release, href: linked(a.release_url) }] : []),
         ...(when(a.checked_at) ? [{ label: 'Checked', value: when(a.checked_at) }] : []),

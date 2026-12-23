@@ -11,13 +11,7 @@ const https = require('https');
 const glyphs = require('openvibe-shared/glyphs');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 
-/** A notification's structured data, whether the queue handed it JSON or an object. */
-function richOf(notification) {
-    const rc = notification && notification.rich_content;
-    if (!rc) return {};
-    if (typeof rc === 'object') return rc;
-    try { return JSON.parse(rc) || {}; } catch { return {}; }
-}
+const { notificationMail, digestMail } = require('./mail-frame');
 
 /**
  * Send an email via the Resend REST API.
@@ -150,6 +144,25 @@ class EmailService {
         return null;
     }
 
+    /**
+     * The theme a person's mail is drawn in, read at send time: their own look for the notice's site, else their
+     * account's look, as { mode, variables }. null (the default theme) for no person, an unknown theme or a failed read.
+     */
+    async _themeOf(userId, service) {
+        if (userId == null) return null;
+        const row = async (sql, ...args) => { try { return await this.db.prepare(sql).get(...args); } catch { return null; } };
+        const pick = (r) => {
+            if (!r || !r.variables) return null;
+            let variables = r.variables;
+            if (typeof variables === 'string') { try { variables = JSON.parse(variables); } catch { return null; } }
+            return variables && typeof variables === 'object' ? { mode: r.mode === 'light' ? 'light' : 'dark', variables } : null;
+        };
+        const site = service ? pick(await row(`SELECT t.mode, t.variables FROM user_theme_site_overrides o
+            JOIN themes t ON t.id = o.theme_id OR t.slug = o.theme_id WHERE o.user_id = ? AND o.service = ?`, userId, service)) : null;
+        return site || pick(await row(`SELECT t.mode, t.variables FROM user_preferences p
+            JOIN themes t ON t.id = p.theme_id OR t.slug = p.theme_id WHERE p.user_id = ?`, userId));
+    }
+
     async _sendEmail({ to, subject, htmlBody, textBody, emailType = 'generic', userId = null, notificationId = null, metadata = null, fromEmail = null }) {
         if (!to) return false;
         await this.ready;
@@ -211,8 +224,8 @@ class EmailService {
      * @returns {Promise<boolean>} true on success
      */
     async sendNotificationEmail({ to, username, subject, notification }) {
-        const htmlBody = this._buildEmailHtml({ username, notification });
-        const textBody = this._buildEmailText({ username, notification });
+        const theme = await this._themeOf(notification.user_id, notification.service);
+        const { html: htmlBody, text: textBody } = notificationMail({ notification, theme });
         const fromEmail = await this.getFromEmail(notification.service);
         const sent = await this._sendEmail({
             to,
@@ -242,8 +255,8 @@ class EmailService {
      */
     async sendDigestEmail({ to, username, userId = null, period = 'daily', items = [], total = items.length }) {
         const subject = `Your OpenVibe digest: ${total} new`;
-        const htmlBody = this._buildDigestHtml({ username, items, total });
-        const textBody = this._buildDigestText({ username, items, total });
+        const theme = await this._themeOf(userId, null);
+        const { html: htmlBody, text: textBody } = digestMail({ items, total, theme });
         const sent = await this._sendEmail({
             to,
             subject,
@@ -352,98 +365,10 @@ class EmailService {
 
     // ─── Email Templates ───────────────────────────────────────
 
-    _buildEmailHtml({ username, notification }) {
-        // The facts, actions and next steps are passed through for the notification template; it renders them
-        // (and escapes every string) rather than this mailer reading the host's words into its own markup.
-        notification.rich_content = richOf(notification);
-        const priorityColor = { low: '#888', normal: '#8b5cf6', high: '#f39c12', critical: '#e74c3c' };
-        const color = priorityColor[notification.priority] || '#8b5cf6';
+    // A notification is written in Shared's mail frame (./mail-frame); kept for callers that render one part only.
+    _buildEmailHtml({ notification, theme = null }) { return notificationMail({ notification, theme }).html; }
 
-        return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>
-body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
-.container { max-width: 560px; margin: 0 auto; padding: 24px; }
-.card { background: #22222c; border-radius: 12px; border: 1px solid #333340; overflow: hidden; }
-.header { background: linear-gradient(135deg, #2a2a38, #1a1a24); padding: 24px; text-align: center; border-bottom: 2px solid ${color}; }
-.header .flame { font-size: 32px; margin-bottom: 8px; }
-.header h1 { margin: 0; color: #e0e0e0; font-size: 18px; font-weight: 700; }
-.body { padding: 24px; color: #b0b0b8; font-size: 14px; line-height: 1.6; }
-.body .greeting { color: #e0e0e0; font-weight: 600; margin-bottom: 12px; }
-.notif-box { background: #1a1a24; border-radius: 8px; padding: 16px; margin: 16px 0; border-left: 3px solid ${color}; }
-.notif-box .icon { font-size: 20px; margin-bottom: 6px; }
-.notif-box .title { color: #e0e0e0; font-weight: 600; font-size: 15px; }
-.notif-box .message { color: #b0b0b8; margin-top: 6px; }
-.notif-box .meta { color: #707080; font-size: 11px; margin-top: 8px; }
-.cta { display: inline-block; background: ${color}; color: #fff; text-decoration: none; padding: 10px 24px; border-radius: 8px; font-weight: 600; margin: 16px 0; }
-.footer { padding: 16px 24px; text-align: center; color: #505060; font-size: 11px; border-top: 1px solid #333340; }
-.footer a { color: #8b5cf6; text-decoration: none; }
-</style></head>
-<body><div class="container"><div class="card">
-<div class="header"><div class="flame">🔥</div><h1>OpenVibe</h1></div>
-<div class="body">
-<div class="greeting">Hey ${this._escapeHtml(username || 'there')},</div>
-<p>You have an important notification:</p>
-<div class="notif-box">
-<div class="icon">${this._escapeHtml(notification.icon || '🔔')}</div>
-<div class="title">${this._escapeHtml(notification.title)}</div>
-${notification.message ? `<div class="message">${this._escapeHtml(notification.message)}</div>` : ''}
-<div class="meta">${notification.service ? `From ${this._escapeHtml(notification.service)} · ` : ''}${notification.priority?.toUpperCase()} priority</div>
-</div>
-${notification.url ? `<a class="cta" href="${this._escapeHtml(notification.url)}">View Details ${arrowRight}</a>` : ''}
-</div>
-<div class="footer">
-<p>You're receiving this because it's a critical notification.</p>
-<p><a href="https://openvibe.network/notifications">Manage notification preferences</a> · <a href="https://openvibe.network">openvibe.network</a></p>
-</div>
-</div></div></body></html>`;
-    }
-
-    _buildEmailText({ username, notification }) {
-        const rich = richOf(notification);
-        const facts = Array.isArray(rich.facts) ? rich.facts.filter((f) => f && f.label && f.value) : [];
-        const actions = Array.isArray(rich.actions) ? rich.actions.filter((a) => a && a.label && a.href) : [];
-        return [
-            `Hey ${username || 'there'},`,
-            '',
-            'You have an important notification from OpenVibe:',
-            '',
-            `${notification.icon || '🔔'} ${notification.title}`,
-            notification.message || '',
-            ...(facts.length ? ['', ...facts.map((f) => `${f.label}: ${f.value}${f.href ? ` (${f.href})` : ''}`)] : []),
-            ...(actions.length ? ['', ...actions.map((a) => `${a.label}: ${a.href}`)] : []),
-            ...(rich.next ? ['', String(rich.next)] : []),
-            '',
-            notification.url ? `View details: ${notification.url}` : '',
-            '',
-            '---',
-            'Manage preferences: https://openvibe.network/notifications',
-            'OpenVibe · https://openvibe.network',
-        ].join('\n');
-    }
-
-    _buildDigestHtml({ username, items, total }) {
-        const more = Math.max(0, Number(total) - items.length);
-        const list = items.map((n) => `<li><strong>${this._escapeHtml(n.title)}</strong>`
-            + `${n.service ? ` · ${this._escapeHtml(n.service)}` : ''}`
-            + `${n.url ? ` · <a href="${this._escapeHtml(n.url)}">Open</a>` : ''}</li>`).join('');
-        return `<p>Hey ${this._escapeHtml(username || 'there')},</p>
-<p>Your OpenVibe digest: ${Number(total)} new</p>
-<ul>${list}</ul>
-${more ? `<p>and ${more} more</p>` : ''}
-<p><a href="https://openvibe.network/notifications">Manage notification preferences</a></p>`;
-    }
-
-    _buildDigestText({ username, items, total }) {
-        const more = Math.max(0, Number(total) - items.length);
-        const lines = [`Hey ${username || 'there'},`, '', `Your OpenVibe digest: ${Number(total)} new`, ''];
-        for (const n of items) {
-            lines.push(`${n.title}${n.service ? ` · ${n.service}` : ''}${n.url ? ` · ${n.url}` : ''}`);
-        }
-        if (more) lines.push('', `and ${more} more`);
-        lines.push('', '---', 'Manage preferences: https://openvibe.network/notifications', 'OpenVibe · https://openvibe.network');
-        return lines.join('\n');
-    }
+    _buildEmailText({ notification, theme = null }) { return notificationMail({ notification, theme }).text; }
 
     _buildPasswordResetHtml({ username, resetUrl, expiresMinutes }) {
         return `<!DOCTYPE html>
@@ -552,11 +477,12 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
             service: 'network',
             url: 'https://openvibe.network/admin',
         };
+        const { html: htmlBody, text: textBody } = notificationMail({ notification, why: 'You get this because an admin sent a test from the admin panel.' });
         const sent = await this._sendEmail({
             to,
             subject,
-            htmlBody: this._buildEmailHtml({ username: 'Admin', notification }),
-            textBody: this._buildEmailText({ username: 'Admin', notification }),
+            htmlBody,
+            textBody,
             emailType: 'test',
             metadata: { source: 'admin', provider: 'resend' },
         });
