@@ -39,8 +39,10 @@ const { createHistoryRoutes } = require('../server/history/routes');
     const visit = (title, url, type = 'tool') => call('POST', '', 'a', { type, title, url });
 
     try {
-        // ── Born before: an account an agent read before the signal existed starts at 1; one never read stays at 0 ──
+        // ── Born before: every account there is starts at 1. Agents read from 11-09 but a read left a mark only from
+        // 12-22, so an account read in between looks unread: one still opted in (43), or turned off since (44). ──
         await db.prepare("UPDATE users SET history_agents_read_at = '2026-12-01 10:00:00', history_agents_reads = 3 WHERE id = 41").run();
+        await db.prepare("INSERT INTO users (id, username, password_hash, history_agents_allowed) VALUES (43, 'readunmarked', 'x', 1), (44, 'offsince', 'x', 0)").run();
         const migration = fs.readFileSync(path.join(__dirname, '..', 'migrations', '0140_history_agents_forget.sql'), 'utf8');
         const backfill = migration.split(';').map((x) => x.replace(/^\s*--.*$/gm, '').trim()).filter((x) => /^UPDATE/i.test(x));
         assert.strictEqual(backfill.length, 1, 'the migration carries the backfill');
@@ -48,7 +50,10 @@ const { createHistoryRoutes } = require('../server/history/routes');
         await db.prepare(backfill[0]).run();
         assert.strictEqual(await seq('a'), 1, 'a read before this release is forgotten once, even if the backfill ran twice');
         assert.ok((await signal('a')).forget.at, 'and says when');
-        assert.strictEqual(await seq('b'), 0, 'an account no agent read is left alone');
+        const unmarked = async (id) => Number((await db.prepare('SELECT history_agents_forget_seq AS s FROM users WHERE id = ?').get(id)).s);
+        assert.strictEqual(await unmarked(43), 1, 'an account read before reads were marked, still opted in, is forgotten once');
+        assert.strictEqual(await unmarked(44), 1, 'and one turned off since, so turning it back on later does not keep the old copy');
+        assert.strictEqual(await seq('b'), 1, 'an account with no read mark is forgotten once too: an unmarked read cannot be ruled out');
 
         // ── A read carries the count it was made under ──
         await visit('JSON Formatter', 'https://json.openvibe.tools/');
@@ -97,7 +102,7 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(await seq(), 6, 'clearing everything raises it');
         r = await call('DELETE', '', 'a');
         assert.strictEqual(await seq(), 6, 'clearing an empty history again raises nothing');
-        assert.strictEqual(await seq('b'), 0, "nobody else's count moves");
+        assert.strictEqual(await seq('b'), 1, "nobody else's count moves");
         let own = (await call('GET', '', 'a')).body;
         assert.strictEqual(own.agents_forgot_at, (await signal()).forget.at, 'the person sees when agents were last told to forget');
 

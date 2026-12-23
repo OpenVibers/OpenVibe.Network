@@ -26,8 +26,9 @@ values are kept on the account; they are in the export and go with the account.
 **Forget signal.** Turning agents off, pausing the history, or removing any of it (one row, a day, a kind, a site or
 everything) raises `forget.seq` by one, in the same transaction as the change; `forget.at` is when. An agent keeps the
 `seq` of the read it kept anything from, and drops it when a later answer or `/agents/forget` shows a higher `seq`, and
-drops everything when `all` is true (agents off or history paused) or when it cannot check. Accounts an agent read
-before the signal existed start at `seq: 1`, so anything kept from those reads is dropped once. /my says when agents
+drops everything when `all` is true (agents off or history paused) or when it cannot check. Every account that existed
+before the signal starts at `seq: 1` (reads before 2026-12-22 left no mark, so no account can be ruled out), so anything
+kept from those reads is dropped once. /my says when agents
 were last told to forget (`agents_forgot_at` on `GET /api/v1/history`).
 
 The service retains up to one year and 20,000 rows per account, merging visits to the same URL for 60 minutes. The
