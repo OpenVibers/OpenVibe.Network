@@ -122,12 +122,20 @@ async function unsubscribeAll(userId) {
  * Send a push notification to all subscriptions for a user.
  * @param {number} userId
  * @param {{ title: string, message: string, icon?: string, url?: string, tag?: string }} payload
+ * @param {{ held?: () => Promise<boolean> }} [opts] held: asked once right before anything is sent (after the
+ *   subscriptions are read), so a choice the person saved a moment ago still holds this push; true, or an
+ *   error, sends nothing.
  */
-async function sendPush(userId, payload) {
+async function sendPush(userId, payload, { held } = {}) {
     if (!webpush || !_db) return;
 
     const subs = await _db.prepare('SELECT * FROM push_subscriptions WHERE user_id = ?').all(userId);
     if (!subs.length) return;
+    if (held) {
+        let hold = true;
+        try { hold = !!(await held()); } catch { /* unreadable: hold */ }
+        if (hold) return;
+    }
 
     const pushPayload = JSON.stringify({
         title: payload.title || 'OpenVibe.Live',

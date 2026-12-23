@@ -163,8 +163,10 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 .account-item .actions{margin-left:auto;display:flex;gap:6px}
 
 /* Notification pref grid */
-.notif-grid{display:grid;grid-template-columns:1fr auto auto auto auto auto;gap:8px;align-items:center;font-size:12px}
-.notif-grid select.digest{min-height:30px;padding:2px 6px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text);font:inherit;font-size:12px}
+.notif-grid{display:grid;grid-template-columns:1fr auto auto auto auto auto auto;gap:8px;align-items:center;font-size:12px}
+.notif-grid .digest-cell{display:flex;align-items:center;gap:8px;min-width:0}
+.notif-grid .digest-word{display:none;font-weight:600;color:var(--text-muted)}
+.notif-grid select.digest{min-height:30px;max-width:100%;padding:2px 6px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text);font:inherit;font-size:12px}
 .quiet-form{display:grid;gap:14px}
 .quiet-times{display:flex;flex-wrap:wrap;gap:10px 16px}
 .quiet-times label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--text-muted)}
@@ -178,6 +180,11 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 .notif-grid .toggle.on{background:var(--accent)}
 .notif-grid .toggle.on::after{transform:translateX(16px)}
 .notif-grid .toggle.off{background:var(--border)}
+/* Not confirmed by the server yet (saving), or not known at all (the answer was lost): dimmed, and the unknown one ringed. */
+.notif-grid .toggle[data-state="pending"]{opacity:.6}
+.notif-grid .toggle[data-state="unknown"]{outline:2px dashed var(--warning, #f59e0b);outline-offset:2px}
+/* A touch target of 44 px around each 36x20 switch: the row gap leaves room so neighbours never overlap. */
+@media (pointer:coarse){.notif-grid{row-gap:24px}.notif-grid .toggle::before{content:'';position:absolute;inset:-12px -4px}}
 
 /* Linked services */
 .linked-item{display:flex;align-items:center;gap:12px;padding:12px;border-radius:8px;background:var(--bg-input);margin-bottom:8px;text-decoration:none;color:inherit;transition:transform var(--ov-dur-2, .15s),background var(--ov-dur-2, .15s)}
@@ -266,8 +273,15 @@ a.linked-item:hover{background:var(--bg-hover,var(--bg-card));transform:translat
     .page-header{gap:12px;margin-bottom:24px}
     .page-header .avatar{width:56px;height:56px}
     .page-header .info h1{font-size:20px}
-    .notif-grid{grid-template-columns:1fr auto auto}
-    .notif-grid .col-email,.notif-grid .col-toast,.notif-grid .col-digest{display:none}
+    /* Phones keep every channel: the category's name on its own line, its five switches under the column names,
+       then how its emails come on a full line of its own. */
+    .notif-grid{grid-template-columns:repeat(5,minmax(0,1fr));row-gap:14px}
+    .notif-grid .col-cat,.notif-grid .notif-head.col-digest{display:none}
+    .notif-grid .cat{grid-column:1/-1;padding-top:12px;border-top:1px solid var(--border)}
+    .notif-grid .toggle{justify-self:center}
+    .notif-grid .digest-cell{grid-column:1/-1}
+    .notif-grid .digest-word{display:inline}
+    .notif-grid select.digest{min-height:44px;font-size:16px;padding:4px 10px}
 }
 
 /* You, today (plan L43, 2026-10-31): the account home. What is live for you, what you were doing, your sites, your

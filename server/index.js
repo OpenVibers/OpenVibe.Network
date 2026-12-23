@@ -1420,6 +1420,9 @@ app.get(['/sso/fanout', '/sso/fanout.html'], (req, res) => {
 // file name (public/*.html) get it here, ahead of express.static below (plan L42).
 app.use(lookBoot.middleware());
 app.use('/vendor/passkeys', express.static(path.join(path.dirname(require.resolve('@simplewebauthn/browser')), '../esm')));
+// The old brand addresses (/manifest.webmanifest, /assets/logo-192.png…) answer openvibe-shared's current files, not
+// local copies (server/brand-family.js, plan 149).
+require('./brand-family').mount(app);
 app.use(express.static(path.join(__dirname, '..', 'public'), { setHeaders: require('./static-headers').publicStaticHeaders }));
 
 // openvibe-shared: the OpenVibe.Shared release package.json pins, from node_modules.
