@@ -183,6 +183,15 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
             ON CONFLICT (name_key) DO UPDATE SET count = term_requests.count + 1, last_at = ov_now()`).run(k, name, https(contextUrl));
         return { ok: true, requested: name };
     }
+    /** Take back one ask (the discovery worker's, when its source pages are gone): an open request nobody else asked for is removed. */
+    async function retract(rawName) {
+        const name = conceptName(rawName);
+        if (!name) return { ok: false, error: 'not a concept name' };
+        const k = key(name);
+        await db.prepare("UPDATE term_requests SET count = count - 1, last_at = ov_now() WHERE name_key = ? AND status = 'open' AND count > 0").run(k);
+        const removed = await db.prepare("DELETE FROM term_requests WHERE name_key = ? AND status = 'open' AND count <= 0").run(k);
+        return { ok: true, removed: !!(removed && (removed.changes || removed.rowCount)) };
+    }
     async function open(limit = 100) {
         return db.prepare("SELECT name, count, first_at, last_at FROM term_requests WHERE status = 'open' ORDER BY count DESC, first_at ASC LIMIT ?").all(Math.min(500, limit));
     }
@@ -194,7 +203,7 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         await refresh();
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
-    return { get, refresh, request, open, done, CURATED };
+    return { get, refresh, request, retract, open, done, CURATED };
 }
 
 function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {

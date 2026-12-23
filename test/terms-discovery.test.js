@@ -10,7 +10,7 @@ const assert = require('assert');
 const express = require('express');
 const { getDb } = require('../server/db/database');
 const T = require('../server/terms');
-const { createDiscovery, createAiExtractor, router, locatePage, termExtractionKey, containsPhrase } = require('../server/terms/discovery');
+const { createDiscovery, createAiExtractor, router, locatePage, termExtractionKey, containsPhrase, isPrivateIdentifier, isOpenVibeTerm } = require('../server/terms/discovery');
 
 const sites = [
     { id: 'blog', service: 'blog', name: 'Blog', host: 'openvibe.blog', status: 'open', tagline: 'Write' },
@@ -44,8 +44,9 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
     // Verified publisher + public publication + canonical revision gates: rejected before any AI dispatch.
     nextConcepts = ['Should Not Run'];
     for (const [bad, why] of [
-        [{ service: 'blog', url: 'https://openvibe.blog/p', text: 'x', published: true, visibility: 'private', revision: '1' }, 'private visibility'],
-        [{ service: 'blog', url: 'https://openvibe.blog/p', text: 'x', published: false, visibility: 'public', revision: '1' }, 'unpublished'],
+        [{ service: 'blog', url: 'https://openvibe.blog/p', text: 'x', published: 'yes', visibility: 'public', revision: '1' }, 'non-boolean published'],
+        [{ service: 'wiki', url: 'https://openvibe.blog/p', text: 'x', published: false, revision: '1' }, 'a foreign publisher cannot withdraw a page'],
+        [{ service: 'blog', url: 'https://openvibe.blog/p', text: 'x', published: false, revision: 'bad revision' }, 'malformed withdrawal revision'],
         [{ service: 'blog', url: 'https://openvibe.blog/p', text: 'x', visibility: 'public', revision: '1' }, 'missing published'],
         [{ service: 'blog', url: 'https://openvibe.blog/p', text: 'x', published: true, revision: '1' }, 'missing visibility'],
         [{ service: 'wiki', url: 'https://openvibe.blog/p', text: 'x', ...PUB, revision: '1' }, 'publisher does not own the site'],
@@ -63,16 +64,46 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
         service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', ...PUB, revision: '1',
         publication: { ...PUB, revision: '1', canonical_url: 'https://openvibe.blog/other' },
     }), (e) => e.status === 400 && e.code === 'terms.invalid_publication', 'canonical_url must bind to the published page');
-    await assert.rejects(() => discovery.discover({
-        service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', published: true, visibility: 'public', revision: '1',
-        publication: { published: false, visibility: 'public', revision: '1' },
-    }), (e) => e.status === 400 && e.code === 'terms.not_public', 'contradictory publication flags are refused');
+    // A page any copy calls unpublished, not public or deleted is withdrawn, never sent to AI.
+    for (const [gone, why] of [
+        [{ published: true, visibility: 'private' }, 'private visibility'],
+        [{ published: false, visibility: 'public' }, 'unpublished'],
+        [{ deleted: true }, 'deleted'],
+        [{ published: true, visibility: 'public', publication: { published: false, visibility: 'public', revision: '1' } }, 'contradictory publication flags'],
+    ]) {
+        const w = await discovery.discover({ service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', revision: '1', ...gone });
+        assert.deepStrictEqual([w.withdrawn, w.revision, w.concepts], [true, '1', []], why);
+    }
     await assert.rejects(() => discovery.discover({
         service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', ...PUB, revision: '1',
         publication: { ...PUB, revision: '2' },
     }), (e) => e.status === 400 && e.code === 'terms.invalid_publication', 'publication revision must agree with the top-level revision');
     assert.strictEqual(calls.length, 0, 'no AI call before publisher/public/revision validation');
     assert.deepStrictEqual(await db.prepare('SELECT COUNT(*) AS n FROM term_discovery_publications').get(), { n: 0 });
+    await assert.rejects(() => discovery.discover({ service: 'blog', url: 'https://openvibe.blog/p', text: 'WebTransport', ...PUB, revision: '1' }),
+        (e) => e.status === 409 && e.code === 'terms.stale_revision', 'a late publish of a withdrawn revision is stale');
+    assert.strictEqual(calls.length, 0);
+
+    // The safety checks read the same normalised form as source grounding: full-width emails, IPs, domains and
+    // OpenVibe names are refused like their ASCII spelling, even when the source carries them on two public pages.
+    const WIDE = ['Alice\uff20example\uff0ecom', 'Call 192\uff0e168\uff0e0\uff0e1 Now', 'Visit Example\uff0ecom Today', 'Call 10\u30020\u30020\u30021 Now',
+        'Mail bob\u200b@\u200bexample.org', '\uff2f\uff50\uff45\uff4e\uff36\uff49\uff42\uff45 Widgets'];
+    for (const w of WIDE.slice(0, 5)) assert.ok(isPrivateIdentifier(w), `private after normalisation: ${w}`);
+    assert.ok(isOpenVibeTerm(WIDE[5]), 'a full-width OpenVibe name is an OpenVibe term');
+    assert.ok(!isPrivateIdentifier('Tailscale Funnel') && !isPrivateIdentifier('HTTP/3'), 'ordinary concepts stay eligible');
+    for (const [i, path] of [[1, 'wide-one'], [2, 'wide-two']]) {
+        nextConcepts = [...WIDE, '\uff37\uff49\uff44\uff45 Protocol'];
+        const wide = await discovery.discover({ service: 'blog', url: `https://openvibe.blog/post/${path}`, revision: `wide${i}`, title: 'Contact',
+            text: `${WIDE.join(', ')} and \uff37\uff49\uff44\uff45 Protocol.`, ...PUB });
+        assert.deepStrictEqual(wide.concepts, ['Wide Protocol'], 'only the eligible concept, stored in its normalised form');
+    }
+    assert.deepStrictEqual((await terms.open()).map((r) => r.name), ['Wide Protocol'], 'no full-width private identifier reaches the public request list');
+    assert.deepStrictEqual((await db.prepare('SELECT name_key FROM term_discoveries ORDER BY name_key').all()).map((r) => r.name_key), ['wide protocol']);
+    for (const path of ['wide-one', 'wide-two']) await discovery.discover({ service: 'blog', url: `https://openvibe.blog/post/${path}`, deleted: true });
+    assert.deepStrictEqual(await terms.open(), [], 'deleting both pages clears the automatic request');
+    assert.strictEqual(await db.prepare("SELECT 1 AS x FROM term_discoveries WHERE name_key = 'wide protocol'").get(), undefined);
+    calls.length = 0;
+    for (const table of ['term_discovery_heads', 'term_discovery_publications']) await db.prepare(`DELETE FROM ${table}`).run();
 
     // One public page: known terms, OpenVibe terms, people/author names, handles, private identifiers, URLs/markup,
     // ungrounded answers and the author name are dropped; the valid source-grounded concept is recorded once.
@@ -273,7 +304,11 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
     try {
         assert.strictEqual((await post('/discover', { service: 'blog', url: 'https://openvibe.blog/x', revision: '1', text: 'x', ...PUB })).status, 401);
         assert.strictEqual((await post('/discover', { service: 'blog', url: 'https://openvibe.blog/x', revision: '1', text: 'x', ...PUB }, 'Bearer svc-wiki')).status, 403, 'token service must match publisher');
-        assert.strictEqual((await post('/discover', { service: 'blog', url: 'https://openvibe.blog/x', revision: '1', text: 'x', visibility: 'private', published: true }, 'Bearer svc')).status, 400);
+        let w = await post('/discover', { service: 'blog', url: 'https://openvibe.blog/x', revision: '1', visibility: 'private', published: true }, 'Bearer svc');
+        assert.strictEqual(w.status, 200, 'a hidden page is withdrawn over HTTP');
+        assert.strictEqual((await w.json()).withdrawn, true);
+        w = await post('/discover', { service: 'blog', url: 'https://openvibe.blog/x', deleted: true }, 'Bearer svc-wiki');
+        assert.strictEqual(w.status, 403, 'only the page\'s own publisher can withdraw it');
         assert.strictEqual((await post('/discover', { service: 'blog', url: 'https://openvibe.blog/x', text: 'x', ...PUB }, 'Bearer svc')).status, 400, 'missing revision over HTTP');
         nextConcepts = ['WebGPU'];
         const body = { service: 'blog', url: 'https://openvibe.blog/post/http', revision: 'h1', title: 'Web', text: 'WebGPU renders', ...PUB };
@@ -486,6 +521,51 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
     assert.strictEqual(await db.prepare("SELECT 1 AS x FROM term_discoveries WHERE name_key = 'withdrawable protocol'").get(), undefined, 'old revision sighting is withdrawn');
     assert.strictEqual(await db.prepare("SELECT 1 AS x FROM term_discovery_pages WHERE publication_key = ? AND name_key = 'withdrawable protocol'").get(locatePage('https://openvibe.blog/post/withdraw', sites).key), undefined);
     assert.strictEqual((await db.prepare("SELECT count FROM term_discoveries WHERE name_key = 'replacement protocol'").get()).count, 1);
+
+    // Unpublish/delete: an automatic request no longer seen on two public pages leaves the public list; a late call
+    // for the withdrawn revision is stale; a newer public revision publishes the page again; someone else's ask stays.
+    const gonePage = (path, rev, extra) => discovery.discover({ service: 'blog', url: `https://openvibe.blog/post/${path}`, revision: rev, title: 'Gone', text: 'Ephemeral Protocol and Asked Protocol', ...PUB, ...extra });
+    nextConcepts = ['Ephemeral Protocol', 'Asked Protocol'];
+    await terms.request('Asked Protocol', 'https://openvibe.blog/post/gone-a');
+    await gonePage('gone-a', 'g1');
+    out = await gonePage('gone-b', 'g1');
+    assert.deepStrictEqual(out.promoted.sort(), ['Asked Protocol', 'Ephemeral Protocol']);
+    const openNames = async () => (await terms.open()).filter((r) => /Protocol$/.test(r.name) && /Ephemeral|Asked/.test(r.name)).map((r) => [r.name, Number(r.count)]).sort();
+    assert.deepStrictEqual(await openNames(), [['Asked Protocol', 2], ['Ephemeral Protocol', 1]]);
+    const beforeGone = calls.length;
+    out = await discovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/gone-b', revision: 'g2', published: false });
+    assert.deepStrictEqual([out.withdrawn, out.retracted.sort()], [true, ['Asked Protocol', 'Ephemeral Protocol']]);
+    assert.deepStrictEqual(await openNames(), [['Asked Protocol', 1]], 'the automatic request is taken back; a person\'s own ask stays');
+    let gone = await db.prepare("SELECT count, status FROM term_discoveries WHERE name_key = 'ephemeral protocol'").get();
+    assert.deepStrictEqual([gone.count, gone.status], [1, 'pending']);
+    await assert.rejects(() => gonePage('gone-b', 'g1'), (e) => e.status === 409 && e.code === 'terms.stale_revision', 'late publish after unpublish');
+    await assert.rejects(() => gonePage('gone-b', 'g2'), (e) => e.status === 409 && e.code === 'terms.stale_revision', 'the withdrawn revision cannot publish');
+    await assert.rejects(() => discovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/gone-b', revision: 'g1', deleted: true }),
+        (e) => e.status === 409 && e.code === 'terms.stale_revision', 'an older withdrawal than the head is stale');
+    assert.strictEqual(calls.length, beforeGone, 'withdrawn revisions dispatch no AI');
+    out = await gonePage('gone-b', 'g3');
+    assert.deepStrictEqual(out.promoted.sort(), ['Asked Protocol', 'Ephemeral Protocol'], 'a newer public revision publishes again');
+    assert.deepStrictEqual(await openNames(), [['Asked Protocol', 2], ['Ephemeral Protocol', 1]]);
+    // A new revision that drops the concept takes the automatic ask back too.
+    nextConcepts = [];
+    await discovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/gone-b', revision: 'g4', title: 'Gone', text: 'Nothing left', ...PUB });
+    assert.deepStrictEqual(await openNames(), [['Asked Protocol', 1]]);
+    // Deleted without a revision: the last sighting goes and so does the pending concept.
+    out = await discovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/gone-a', deleted: true });
+    assert.deepStrictEqual([out.withdrawn, out.revision], [true, 'g1']);
+    assert.strictEqual(await db.prepare("SELECT 1 AS x FROM term_discoveries WHERE name_key = 'ephemeral protocol'").get(), undefined);
+    assert.strictEqual(await db.prepare('SELECT 1 AS x FROM term_discovery_pages WHERE publication_key = ?').get(locatePage('https://openvibe.blog/post/gone-a', sites).key), undefined);
+    // A page withdrawn while its extraction is in flight records nothing.
+    let releaseGone, goneEnteredResolve;
+    const goneGate = new Promise((r) => { releaseGone = r; });
+    const goneEntered = new Promise((r) => { goneEnteredResolve = r; });
+    const goneDiscovery = createDiscovery({ db, terms, sites, now: () => clock, log: { warn() {} }, extract: async () => { goneEnteredResolve(); await goneGate; return ['Inflight Protocol']; } });
+    const inflight = goneDiscovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/gone-c', revision: 'c1', title: 'Gone', text: 'Inflight Protocol', ...PUB });
+    await goneEntered;
+    await goneDiscovery.discover({ service: 'blog', url: 'https://openvibe.blog/post/gone-c', revision: 'c1', visibility: 'unlisted' });
+    releaseGone();
+    await assert.rejects(() => inflight, (e) => e.status === 409 && e.code === 'terms.stale_revision', 'withdrawn mid-extraction');
+    assert.strictEqual(await db.prepare("SELECT 1 AS x FROM term_discoveries WHERE name_key = 'inflight protocol'").get(), undefined, 'withdrawn page records no sighting');
 
     // An expired attempt finishing after its replacement can neither promote nor overwrite the replacement receipt.
     let fenceNow = Date.parse('2026-12-20T13:00:00Z');

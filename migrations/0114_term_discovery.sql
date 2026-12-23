@@ -8,7 +8,9 @@
 -- and content hash. term_discovery_publications is the idempotency ledger per publication revision: one claim before
 -- any AI dispatch and one cached answer for identical retries; a timeout cancels the queued/running AI run and the
 -- next retry uses the same revision-bound idempotency key. term_discovery_pages makes one canonical published page
--- count once per concept across revisions; the page insert, count and promotion share one transaction.
+-- count once per concept across revisions; the page insert, count and promotion share one transaction. An unpublished,
+-- hidden or deleted page marks its head withdrawn and removes its sightings; an automatic request that no longer stands
+-- on two public pages takes back its ask in term_requests.
 CREATE TABLE IF NOT EXISTS term_discoveries (
     name_key text COLLATE "C" PRIMARY KEY,          -- the lower-cased, single-spaced concept name
     name text NOT NULL,
@@ -26,6 +28,7 @@ CREATE TABLE IF NOT EXISTS term_discovery_heads (
     revision text COLLATE "C" NOT NULL,              -- the publisher's current public revision
     content_hash text NOT NULL,                     -- sha256 of the canonical title + text at that revision
     url text NOT NULL,                              -- canonical URL
+    status text NOT NULL DEFAULT 'public',          -- public | withdrawn (unpublished, hidden or deleted)
     updated_at text NOT NULL DEFAULT ov_now()
 );
 CREATE TABLE IF NOT EXISTS term_discovery_publications (

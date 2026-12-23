@@ -19,6 +19,14 @@
  * (`terms.request`); an author confirmation is the existing signed-in POST /api/v1/terms/request. The weekly review
  * returns the pending unknowns, most-mentioned first, excludes concepts that meanwhile entered the registry, and
  * keeps the day's report for staff review at GET /api/v1/terms/unknowns.
+ *
+ * The private-identifier, OpenVibe and concept-name checks read the candidate in the same Unicode form source grounding
+ * reads (NFKC, format characters dropped), so a full-width email, IP or domain is refused like its ASCII spelling, and
+ * the stored name is that canonical form. The same call with `published: false`, a non-public `visibility` or
+ * `deleted: true` (revision optional; an older one than the accepted head is stale) withdraws the page: its sightings
+ * are removed, an automatic request no longer seen on two public pages takes back its ask (an open request nobody else
+ * asked for leaves GET /api/v1/terms/requests), and a late call for that revision or an older one is refused until the
+ * publisher sends a newer public revision. Writes lock the head, then the publication row, then sightings in name order.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -68,11 +76,17 @@ const PRIVATE_ID_PATTERNS = [
     /(^|\s)(?:~\/|\/?(?:home|Users|etc|var|tmp|private)\/|\b[A-Za-z]:\\)/, // file path
     /^\+?[()\d][\d ()-]{6,}$/,                                         // phone-like string
 ];
+/**
+ * The form the safety checks read: NFKC (full-width ＠ ． and digits become ASCII), invisible format characters
+ * dropped, the ideographic full stop NFKC keeps read as a dot, dash lookalikes as '-'.
+ */
+const safetyForm = (s) => String(s == null ? '' : s).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\u3002/g, '.').replace(/[\u2010-\u2015\u2212]/g, '-');
 function isPrivateIdentifier(name) {
-    return PRIVATE_ID_PATTERNS.some((re) => re.test(String(name || '')));
+    const forms = [String(name || ''), safetyForm(name)];
+    return forms.some((f) => PRIVATE_ID_PATTERNS.some((re) => re.test(f)));
 }
 function isOpenVibeTerm(name) {
-    return /openvibe/i.test(String(name || ''));
+    return /openvibe/i.test(String(name || '')) || /openvibe/i.test(safetyForm(name));
 }
 
 /** Collapse whitespace and Unicode forms for source grounding and comparisons. */
@@ -280,7 +294,7 @@ function createAiExtractor({ aiUrl = 'http://127.0.0.1:4700', privateKey = null,
 
 function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, issuer, fetchImpl, now = () => Date.now(), log = console } = {}) {
     if (!db) throw new Error('createDiscovery needs db');
-    if (!terms || typeof terms.get !== 'function' || typeof terms.request !== 'function') throw new Error('createDiscovery needs the terms service');
+    if (!terms || typeof terms.get !== 'function' || typeof terms.request !== 'function' || typeof terms.retract !== 'function') throw new Error('createDiscovery needs the terms service');
     const runExtract = typeof extract === 'function' ? extract
         : (aiUrl && ((privateKey && issuer) || fetchImpl) ? createAiExtractor({ aiUrl, privateKey, issuer, fetchImpl }) : null);
 
@@ -331,11 +345,12 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
         const out = [];
         for (const item of Array.isArray(raw) ? raw : []) {
             if (typeof item !== 'string') continue;
-            const name = conceptName(item);
+            // Every check below (and the stored name) reads the normalised form source grounding reads.
+            const name = conceptName(safetyForm(item));
             if (!name) continue;
             const k = key(name);
             if (!k || seen.has(k) || known.has(k) || authors.has(k)) continue;
-            if (isOpenVibeTerm(name) || isPrivateIdentifier(name)) continue;
+            if (isOpenVibeTerm(item) || isPrivateIdentifier(item) || isOpenVibeTerm(name) || isPrivateIdentifier(name)) continue;
             if (!containsPhrase(source, name)) continue;
             if (await isKnownPerson(k)) continue;
             seen.add(k);
@@ -361,15 +376,52 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
         return { ok: true, duplicate: true, site: row ? row.site : null, url: row ? row.url : null, revision: row ? row.revision : null, concepts: [], promoted: [] };
     }
 
-    /** Withdraw a publication's old revision sightings when its current public revision changes. */
+    /**
+     * Withdraw a publication's sightings when its public revision changes or it stops being public. A concept that was
+     * requested automatically and is no longer seen on two public pages takes back its ask, so the open request leaves
+     * the public list unless someone else asked for it too. Returns the names whose request was taken back.
+     */
     async function withdrawSightings(publicationKey) {
-        const rows = await db.prepare('SELECT name_key FROM term_discovery_pages WHERE publication_key = ?').all(publicationKey);
+        const rows = await db.prepare('SELECT name_key FROM term_discovery_pages WHERE publication_key = ? ORDER BY name_key').all(publicationKey);
+        const retracted = [];
         for (const r of rows || []) {
             const removed = await db.prepare('DELETE FROM term_discovery_pages WHERE publication_key = ? AND name_key = ?').run(publicationKey, r.name_key);
             if (!(removed && (removed.changes || removed.rowCount) > 0)) continue;
             await db.prepare('UPDATE term_discoveries SET count = CASE WHEN count > 0 THEN count - 1 ELSE 0 END, last_at = ov_now() WHERE name_key = ?').run(r.name_key);
+            const row = await db.prepare('SELECT name, count, status FROM term_discoveries WHERE name_key = ?').get(r.name_key);
+            if (row && row.status === 'requested' && Number(row.count) < 2) {
+                await terms.retract(row.name);
+                await db.prepare("UPDATE term_discoveries SET status = 'pending', requested_at = NULL, last_at = ov_now() WHERE name_key = ?").run(r.name_key);
+                retracted.push(row.name);
+            }
             await db.prepare("DELETE FROM term_discoveries WHERE name_key = ? AND status = 'pending' AND count <= 0").run(r.name_key);
         }
+        return retracted;
+    }
+
+    /**
+     * The publisher unpublished, hid or deleted the page: mark its head withdrawn (at the given revision, or the
+     * accepted one) and withdraw its sightings in one transaction. In-flight attempts then record nothing.
+     */
+    async function withdraw(page, rev) {
+        const out = { stale: false, revision: rev, retracted: [] };
+        await db.tx(async () => {
+            let head = await db.prepare('SELECT revision FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
+            if (!head) {
+                if (!rev) return;
+                const created = await db.prepare(`INSERT INTO term_discovery_heads (publication_key, revision, content_hash, url, status)
+                    VALUES (?, ?, '', ?, 'withdrawn') ON CONFLICT (publication_key) DO NOTHING`).run(page.key, rev, page.url);
+                if (created && (created.changes || created.rowCount) > 0) return;
+                head = await db.prepare('SELECT revision FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
+                if (!head) return;
+            }
+            if (rev && compareRevisions(rev, head.revision) < 0) { out.stale = true; return; }
+            out.revision = rev || head.revision;
+            await db.prepare("UPDATE term_discovery_heads SET revision = ?, status = 'withdrawn', updated_at = ov_now() WHERE publication_key = ?").run(out.revision, page.key);
+            out.retracted = await withdrawSightings(page.key);
+        });
+        if (out.stale) throw fail(409, 'terms.stale_revision', 'a newer publication revision has already been accepted');
+        return { ok: true, withdrawn: true, site: page.site, url: page.url, revision: out.revision || null, retracted: out.retracted, concepts: [], promoted: [] };
     }
 
     /** Mark this exact attempt failed only if it still owns the running row. */
@@ -379,7 +431,7 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
             .run(clip(message, 200), pageKey, rev, attempt).catch(() => {});
     }
 
-    async function discover({ service, url, title, text, revision, published, visibility, publication, author } = {}) {
+    async function discover({ service, url, title, text, revision, published, visibility, deleted, publication, author } = {}) {
         const pub = publication && typeof publication === 'object' ? publication : null;
         // A publisher must assert BOTH public and published, with no contradictory value hidden in one copy.
         const pubFlag = [];
@@ -388,7 +440,10 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
         const visFlag = [];
         if (visibility !== undefined) visFlag.push(visibility);
         if (pub && pub.visibility !== undefined) visFlag.push(pub.visibility);
-        if (!pubFlag.length || pubFlag.some((v) => v !== true) || !visFlag.length || visFlag.some((v) => v !== 'public')) {
+        // Any copy saying the page is unpublished, not public or deleted withdraws it (after the publisher checks below).
+        const removal = deleted === true || (pub && pub.deleted === true) || pubFlag.some((v) => v === false)
+            || visFlag.some((v) => typeof v === 'string' && v !== 'public');
+        if (!removal && (!pubFlag.length || pubFlag.some((v) => v !== true) || !visFlag.length || visFlag.some((v) => v !== 'public'))) {
             throw fail(400, 'terms.not_public', 'only a published public page may be discovered');
         }
         if (typeof service !== 'string' || !/^[a-z0-9][a-z0-9-]{1,39}$/.test(service)) throw fail(400, 'terms.publisher_required', 'a verified publisher service is required');
@@ -399,12 +454,14 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
             const topRev = normalizeRevision(revision), pubRev = normalizeRevision(pub.revision);
             if (!topRev || !pubRev || topRev !== pubRev) throw fail(400, 'terms.invalid_publication', 'publication revision does not match the published revision');
         }
-        const rev = normalizeRevision(revision !== undefined ? revision : (pub && pub.revision));
-        if (!rev) throw fail(400, 'terms.revision_required', 'the publisher\'s canonical publication revision is required');
+        const rawRev = revision !== undefined ? revision : (pub ? pub.revision : undefined);
+        const rev = normalizeRevision(rawRev);
+        if (!rev && !(removal && rawRev === undefined)) throw fail(400, 'terms.revision_required', 'the publisher\'s canonical publication revision is required');
         if (pub && pub.canonical_url != null) {
             const declared = locatePage(pub.canonical_url, sites);
             if (!declared || declared.key !== page.key) throw fail(400, 'terms.invalid_publication', 'canonical_url does not match the published page');
         }
+        if (removal) return withdraw(page, rev);
         const cleanTitle = clip(title, MAX_TITLE);
         const cleanText = clip(text, MAX_TEXT);
         if (!cleanTitle && !cleanText) throw fail(400, 'terms.invalid_content', 'title or text is required');
@@ -418,24 +475,27 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
         const contentHash = sha256(`${cleanTitle}\n${cleanText}`);
         const claim = { claimed: false, existing: null, conflict: false, stale: false, missing: false, exhausted: false, attempt: 0 };
         await db.tx(async () => {
-            let head = await db.prepare('SELECT publication_key, revision, content_hash, url FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
+            let head = await db.prepare('SELECT publication_key, revision, content_hash, url, status FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
             if (!head) {
                 const created = await db.prepare(`INSERT INTO term_discovery_heads (publication_key, revision, content_hash, url)
                     VALUES (?, ?, ?, ?) ON CONFLICT (publication_key) DO NOTHING`).run(page.key, rev, contentHash, page.url);
                 if (created && (created.changes || created.rowCount) > 0) {
-                    head = { publication_key: page.key, revision: rev, content_hash: contentHash, url: page.url };
+                    head = { publication_key: page.key, revision: rev, content_hash: contentHash, url: page.url, status: 'public' };
                 } else {
-                    head = await db.prepare('SELECT publication_key, revision, content_hash, url FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
+                    head = await db.prepare('SELECT publication_key, revision, content_hash, url, status FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
                 }
             }
             if (head) {
-                if (head.revision === rev) {
+                const withdrawn = head.status === 'withdrawn';
+                if (head.revision === rev && !withdrawn) {
                     if (head.content_hash !== contentHash) { claim.conflict = true; return; }
                 } else {
-                    if (compareRevisions(rev, head.revision) < 0) { claim.stale = true; return; }
+                    // After an unpublish/delete only a newer revision publishes the page again; a late call for the
+                    // withdrawn revision (or an older one) is stale.
+                    if (compareRevisions(rev, head.revision) < 0 || (withdrawn && compareRevisions(rev, head.revision) === 0)) { claim.stale = true; return; }
                     const seen = await db.prepare('SELECT 1 AS x FROM term_discovery_publications WHERE publication_key = ? AND revision = ?').get(page.key, rev);
                     if (seen) { claim.stale = true; return; }
-                    await db.prepare('UPDATE term_discovery_heads SET revision = ?, content_hash = ?, url = ?, updated_at = ov_now() WHERE publication_key = ?')
+                    await db.prepare("UPDATE term_discovery_heads SET revision = ?, content_hash = ?, url = ?, status = 'public', updated_at = ov_now() WHERE publication_key = ?")
                         .run(rev, contentHash, page.url, page.key);
                     // The old revision is no longer public: withdraw its page sightings before dispatching the new one.
                     await withdrawSightings(page.key);
@@ -478,8 +538,8 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
 
         // Re-verify the publisher's current public revision immediately before dispatch; a newer accepted revision
         // supersedes this attempt without spending AI budget.
-        const dispatchHead = await db.prepare('SELECT revision, content_hash FROM term_discovery_heads WHERE publication_key = ?').get(page.key);
-        if (!dispatchHead || dispatchHead.revision !== rev || dispatchHead.content_hash !== contentHash) {
+        const dispatchHead = await db.prepare('SELECT revision, content_hash, status FROM term_discovery_heads WHERE publication_key = ?').get(page.key);
+        if (!dispatchHead || dispatchHead.status === 'withdrawn' || dispatchHead.revision !== rev || dispatchHead.content_hash !== contentHash) {
             await failAttempt(page.key, rev, claim.attempt, 'superseded before dispatch');
             throw fail(409, 'terms.stale_revision', 'a newer publication revision has already been accepted');
         }
@@ -512,17 +572,18 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
         let outcome;
         try {
             outcome = await db.tx(async () => {
+                // One lock order with admission and withdrawal: the head, then the publication row, then sightings.
+                // Verify the publisher's current public revision inside the promotion transaction: a newer revision
+                // or a withdrawal accepted while extraction ran must not have this revision's concepts recorded.
+                const head = await db.prepare('SELECT revision, content_hash, status FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
                 // Fence the attempt on its running publication row before writing anything: an expired earlier
                 // attempt can never overwrite or duplicate its replacement's promotion or receipt.
                 const owner = await db.prepare('SELECT status, attempts FROM term_discovery_publications WHERE publication_key = ? AND revision = ? FOR UPDATE')
                     .get(page.key, rev);
                 if (!owner || owner.status !== 'running' || Number(owner.attempts) !== claim.attempt) return { fenced: true };
-                // Verify the publisher's current public revision again inside the promotion transaction: a newer
-                // revision accepted while extraction ran must not have this stale revision's concepts recorded.
-                const head = await db.prepare('SELECT revision, content_hash FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
-                if (!head || head.revision !== rev || head.content_hash !== contentHash) return { superseded: true };
+                if (!head || head.status === 'withdrawn' || head.revision !== rev || head.content_hash !== contentHash) return { superseded: true };
                 const localPromoted = [];
-                for (const c of candidates) {
+                for (const c of [...candidates].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))) {
                     const inserted = await db.prepare(`INSERT INTO term_discovery_pages (publication_key, url, name_key, site) VALUES (?, ?, ?, ?)
                         ON CONFLICT (publication_key, name_key) DO NOTHING`).run(page.key, page.url, c.key, page.site);
                     if (!(inserted && (inserted.changes || inserted.rowCount) > 0)) continue;
@@ -610,7 +671,7 @@ function router({ discovery, requireAuth, serviceGuard, isStaff = (u) => !!u && 
             }
             const out = await discovery.discover({
                 service: body.service, url: body.url, title: body.title, text: body.text,
-                revision: body.revision, published: body.published, visibility: body.visibility, publication: body.publication, author: body.author,
+                revision: body.revision, published: body.published, visibility: body.visibility, deleted: body.deleted, publication: body.publication, author: body.author,
             });
             return res.status(out && out.accepted ? 202 : 200).json(out);
         } catch (err) {
@@ -628,4 +689,4 @@ function router({ discovery, requireAuth, serviceGuard, isStaff = (u) => !!u && 
     return r;
 }
 
-module.exports = { createDiscovery, createAiExtractor, router, locatePage, networkToken, containsPhrase, normalizeRevision, compareRevisions, isPrivateIdentifier, isOpenVibeTerm, termExtractionKey };
+module.exports = { createDiscovery, createAiExtractor, router, locatePage, networkToken, containsPhrase, normalizeRevision, compareRevisions, isPrivateIdentifier, isOpenVibeTerm, termExtractionKey, safetyForm };
