@@ -262,12 +262,32 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
         });
     }
 
-    async function activate(user, id) {
-        const row = await rowFor(user.subject_id, id);
-        if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
-        if (row.active) return layoutOf(row);
-        const revision = Number(row.revision) + 1; const stamp = nowIso(now);
+    /**
+     * Activate: a saved layout becomes the one the product draws, only after it passes the product's
+     * catalog the caller sends, the same check PUT and Save make. A gallery copy was never checked
+     * for this person, and a catalog can gain a required part (Mute) or a version after a layout was
+     * saved, so the stored document is checked again, read inside the transaction that activates it.
+     */
+    async function activate(user, id, body) {
+        if (!isObject(body) || !isObject(body.catalog)) {
+            throw new LayoutError(400, 'layout.catalog_required', "send { catalog }: the surface's catalog, so the layout is checked before it is used");
+        }
+        if (!allow(`write:${user.subject_id}`, WRITE_LIMIT, at())) throw new LayoutError(429, 'layout.rate_limited', 'too many layout writes; wait a minute');
+        const first = await rowFor(user.subject_id, id);
+        if (!first) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+        const stamp = nowIso(now);
         return await db.tx(async () => {
+            // Lock this person's layouts for the surface and device in one order, so two activations at
+            // once run one after the other, then read the row again: it may be gone or changed by now.
+            const group = await db.prepare('SELECT id FROM ui_layouts WHERE subject_id = ? AND surface = ? AND device = ? ORDER BY id FOR UPDATE').all(user.subject_id, first.surface, first.device);
+            const row = group.some((g) => g.id === id) ? await rowFor(user.subject_id, id) : null;
+            if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+            const doc = parseDoc(row.doc);
+            if (!doc) throw new LayoutError(422, 'layout.corrupt', 'this layout cannot be read; delete it or reset to the default');
+            const stored = { ...doc, surface: row.surface, surface_version: Number(row.surface_version), device: row.device, name: row.name, sharing: row.sharing || doc.sharing || 'private' };
+            validateWithCatalog(body.catalog, stored, row.surface, row.device);
+            if (row.active) return layoutOf(row);
+            const revision = Number(row.revision) + 1;
             await db.prepare('UPDATE ui_layouts SET active = FALSE WHERE subject_id = ? AND surface = ? AND device = ? AND active').run(user.subject_id, row.surface, row.device);
             await db.prepare('UPDATE ui_layouts SET active = TRUE, revision = ?, updated_at = ? WHERE id = ?').run(revision, stamp, id);
             await queue(db, user.subject_id, { surface: row.surface, device: row.device, layout_id: id, change: 'active', revision, sharing: row.sharing }, stamp);
@@ -510,7 +530,7 @@ function router({ layouts, requireAuth }) {
         catch (err) { sendError(res, err, req.ov); }
     });
     r.post('/:id/activate', requireAuth, async (req, res) => {
-        try { res.json(await layouts.activate(req.user, idOf(req))); }
+        try { res.json(await layouts.activate(req.user, idOf(req), req.body)); }
         catch (err) { sendError(res, err, req.ov); }
     });
     r.post('/:id/share', requireAuth, async (req, res) => {
