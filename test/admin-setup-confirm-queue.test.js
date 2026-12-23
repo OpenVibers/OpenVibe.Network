@@ -20,6 +20,7 @@ const storage = { getItem: () => null, setItem: (k, v) => stored.push(String(v))
 let mode = 'fresh';
 const calls = [];
 const toasts = [];
+let setupRows = [];
 const ctx = {
     esc: (s) => String(s ?? ''), timeAgo: () => '', currentUser: null, console, CSS: { escape: (s) => s },
     document: { addEventListener() {}, getElementById: (id) => (id === 'setup-fresh' ? bar : null), createElement: el, querySelector: () => null },
@@ -28,6 +29,8 @@ const ctx = {
     localStorage: storage, sessionStorage: storage, setInterval: () => 0, clearInterval() {},
     toast: (m, t) => toasts.push([m, t]), loadSetup: async () => {},
     api: async (url, opts) => {
+        // the pass reads Setup again first (plan new 381): the rows are as they were when the change was prepared
+        if (url === '/api/admin/setup') return { rows: setupRows };
         calls.push({ url, body: opts && opts.body });
         if (mode === 'fresh') throw Object.assign(new Error('Confirm it\'s you'), { status: 403, body: { code: 'config.fresh_required' } });
         return { ok: true };
@@ -53,6 +56,7 @@ const barText = () => bar.children.map(textOf).join('');
     assert.ok(/saves when you confirm/.test(result.textContent), 'the row says it waits');
 
     const row2 = { id: 'connect.porkbun.secret', service: 'connect', namespace: 'connect.porkbun', key: 'secret_api_key', title: 'Porkbun secret API key' };
+    setupRows = [row, row2];
     await S.setupSave(li, row2, { type: 'password', value: 'sk1_sentinel_value', focus() {} }, { disabled: false, textContent: 'Save' });
     assert.strictEqual(S.SETUP_QUEUE.size, 2);
     assert.ok(/2 changes are ready/.test(barText()) && /Confirm and save all 2/.test(barText()), 'one button for both');
@@ -75,6 +79,7 @@ const barText = () => bar.children.map(textOf).join('');
     await S.setupSave(li, row2, { type: 'password', value: 'sk1_second', focus() {} }, { disabled: false, textContent: 'Save' });
     const realApi = ctx.api;
     ctx.api = async (url, opts) => {
+        if (url === '/api/admin/setup') return { rows: setupRows };
         calls.push({ url, body: opts && opts.body });
         if (/\/secrets\/api_key$/.test(url)) throw Object.assign(new Error('Confirm it\'s you'), { status: 403, body: { code: 'config.fresh_required' } });
         return { ok: true };

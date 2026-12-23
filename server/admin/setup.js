@@ -21,7 +21,8 @@
  * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
- * working row, counted in counts.not_working only.
+ * working row, counted in counts.not_working only. Needed OAuth keys of two sign-ups made at one provider console share
+ * one owner sign-in record (sign_ins, each row's sign_in) and count once.
  *
  * test/setup.test.js
  */
@@ -246,6 +247,41 @@ function settleDependents(rows) {
     return rows;
 }
 
+/**
+ * One owner sign-in for dependent OAuth steps (plan new 381; owner-audit-1208: "a dependent OAuth setup should share one
+ * owner reauthentication record": Connect's Meta app waited on the same Facebook sign-in as Network's Facebook app, and
+ * both asked the owner). Needed OAuth keys (a client or app id or secret, a refresh token) of two or more sign-ups made
+ * at the same provider console (the host of get_it_at) point at one record, { id: 'sign-in:<host>', host, get_it_at,
+ * lead, rows }: every such row carries sign_in = its id, the first sign-up's lead row leads it, and each other sign-up's
+ * lead gets after: { why: 'same_sign_in' }, so the sign-in counts once in counts.actions. Only Needed rows: a set key
+ * whose test failed is a provider or key error, not the owner's sign-in, and stays its own Not working row. The record
+ * is a pointer only: nothing here signs in, retries a login, reads a password or changes anything at the provider; an
+ * earlier prepared step (a grant, a change waiting for "Confirm it's you") is never taken as the owner's yes to do so.
+ */
+const OAUTH_KEY = /(^|[._])(client_id|client_secret|app_id|app_secret|refresh_token|oauth_[a-z_]+)$/;
+function settleSignIns(rows) {
+    const byHost = new Map();
+    for (const r of rows) {
+        if (r.kind !== 'key' || r.state !== 'needed' || !r.get_it_at || !OAUTH_KEY.test(r.key)) continue;
+        let host;
+        try { host = new URL(r.get_it_at).host.replace(/^www\./, ''); } catch { continue; }
+        if (!byHost.has(host)) byHost.set(host, []);
+        byHost.get(host).push(r);
+    }
+    const records = [];
+    for (const [host, group] of byHost) {
+        const leads = group.filter((r) => !r.after).sort(byState);
+        if (leads.length < 2) continue;
+        const id = `sign-in:${host}`;
+        const lead = leads[0];
+        for (const r of group) r.sign_in = id;
+        for (const r of leads.slice(1)) r.after = { id: lead.id, title: lead.title, why: 'same_sign_in' };
+        lead.sign_in_steps = leads.length;
+        records.push({ id, host, get_it_at: lead.get_it_at, lead: lead.id, rows: group.map((r) => r.id) });
+    }
+    return records;
+}
+
 /** One key row from a field with x-owner-input. */
 function keyRow(service, ns, key, prop, tests) {
     const owner = prop['x-owner-input'];
@@ -396,7 +432,8 @@ function createSetupRoutes(opts = {}) {
             const values = store.get();
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key]));
             settleDependents(rows);
-            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach });
+            const signIns = settleSignIns(rows);
+            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), sign_ins: signIns, services: reach });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'Setup could not be read', code: 'setup.internal' });
@@ -431,4 +468,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, settleSignIns, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };

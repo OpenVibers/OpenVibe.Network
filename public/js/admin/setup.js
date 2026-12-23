@@ -67,10 +67,19 @@ function setupDay(d) {
     return mon + ' ' + (+m[3]) + (+m[1] === new Date().getFullYear() ? '' : ', ' + m[1]);
 }
 
+/** "https://developers.facebook.com/apps/" → "developers.facebook.com" */
+function setupHost(url) {
+    try { return new URL(url).host.replace(/^www\./, ''); } catch { return 'the provider'; }
+}
+
 /** The state line in words: what waits, what failed, what is set. */
 function setupStateLine(row) {
     if (row.after && row.state === 'needed') {
         // a dependent step (plan new 381): it is done with, or after, the row above, never as an action of its own
+        if (row.after.why === 'same_sign_in') {
+            // the same owner sign-in at the provider as the row above (plan new 381): one sign-in, then both apps
+            return 'Needs the same sign-in at ' + setupHost(row.get_it_at) + ' as "' + row.after.title + '" above: sign in there once for both.';
+        }
         return row.after.why === 'first' ? 'Waits on "' + row.after.title + '" above: do that first.'
             : 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
     }
@@ -83,7 +92,8 @@ function setupStateLine(row) {
         // one option of a group stands for all of them (12-06): any one of the others does the same job
         const or = row.alternatives ? ' Or any one of the ' + (row.alternatives === 1 ? 'other option' : row.alternatives + ' other options') + ' in this group.' : '';
         const one = row.steps > 1 ? ' One sign-up: ' + row.steps + ' keys, listed together.' : '';
-        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one;
+        const sign = row.sign_in_steps > 1 ? ' One sign-in at ' + setupHost(row.get_it_at) + ' for ' + row.sign_in_steps + ' apps, listed together.' : '';
+        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one + sign;
     }
     if (row.state === 'optional') return '';   // the Optional chip says it (12-05: "Not set. Nothing waits on it." on 120 rows)
     const parts = [];
@@ -214,7 +224,7 @@ function setupRowHtml(row) {
     // A task is Done; a key or account is Connected; a plain setting (a switch, a cap, an id) is only Set: a switch
     // that is Off is not "connected" to anything.
     const step = row.after && row.state === 'needed';
-    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : 'Same step') : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
+    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_sign_in' ? 'Same sign-in' : 'Same step') : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
     const tone = step ? 'muted' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
@@ -485,9 +495,43 @@ function setupConfirmAll() {
     const shut = setInterval(() => { if (w.closed) { clearInterval(shut); window.removeEventListener('message', onMsg); } }, 800);
 }
 
+/** What a row was when a change to it was prepared: a change made for another state of the row is not approved. */
+function setupSeen(row) {
+    return JSON.stringify([row.state, !!row.set, row.hint || null, row.set_at || null, row.value === undefined ? null : row.value]);
+}
+
+/**
+ * A prepared change is the owner's yes to that change, as the row was then, for a while (plan new 381: "an old prepared
+ * console step must not be treated as permission to retry"). Setup is read again right before the pass: a change whose
+ * row has changed since, gone, or that waited over 30 minutes is dropped, never saved; a row whose service did not
+ * answer cannot be checked and stays waiting. If Setup cannot be read, nothing is saved.
+ */
+const SETUP_QUEUE_MAX_MS = 30 * 60 * 1000;
+let setupSaving = false;
 async function setupSaveQueued() {
-    const items = [...SETUP_QUEUE.entries()];
-    const saved = [], failed = [], waiting = [];
+    if (setupSaving) return;   // a second "signed in" message while a pass runs: one pass only
+    setupSaving = true;
+    try { await setupSaveQueuedOnce(); } finally { setupSaving = false; }
+}
+
+async function setupSaveQueuedOnce() {
+    let now = null;
+    try { now = await api('/api/admin/setup'); } catch { now = null; }
+    if (!now || !Array.isArray(now.rows)) {
+        toast('Setup could not be read again, so nothing was saved. Confirm again in a moment.', 'error');
+        setupQueueShow(false);
+        return;
+    }
+    const current = new Map(now.rows.map((r) => [r.id, r]));
+    const down = new Set((now.services || []).filter((s) => !s.answered).map((s) => s.service));
+    const saved = [], failed = [], waiting = [], stale = [], unchecked = [];
+    const items = [];
+    for (const [id, q] of SETUP_QUEUE.entries()) {
+        const row = current.get(id);
+        if (!row && down.has(q.row.service)) { unchecked.push(q.row.title); continue; }
+        if (!row || setupSeen(row) !== q.seen || !(Date.now() - q.at <= SETUP_QUEUE_MAX_MS)) { SETUP_QUEUE.delete(id); stale.push(q.row.title); continue; }
+        items.push([id, q]);
+    }
     for (const [id, q] of items) {
         try {
             if (q.secret !== undefined) await api(setupConfigPath(q.row) + '/secrets/' + encodeURIComponent(q.row.key), { method: 'PUT', body: { value: q.secret, reason: 'Entered on Setup (confirmed in one pass)' } });
@@ -504,9 +548,11 @@ async function setupSaveQueued() {
     }
     if (saved.length) toast((saved.length === 1 ? saved[0] + ' saved' : saved.length + ' saved') + (failed.length ? '' : ''), 'success');
     if (failed.length) toast('Not saved: ' + failed.join('; '), 'error');
+    if (stale.length) toast('Not saved, because it changed or waited too long since you entered it: ' + stale.join(', ') + '. Enter it again.', 'error');
     if (waiting.length) toast('Still waiting for you to confirm: ' + waiting.join(', '), 'error');
+    if (unchecked.length) toast('Not saved yet, because its service did not answer: ' + unchecked.join(', ') + '. It still waits.', 'error');
     await loadSetup();
-    if (waiting.length) setupQueueShow(false);
+    if (waiting.length || unchecked.length) setupQueueShow(false);
 }
 
 function setupShowResult(li, text, tone) {
@@ -559,7 +605,7 @@ async function setupSave(li, row, input, button) {
     } catch (err) {
         if (setupFresh(err)) {
             // ready, waiting for the owner's one confirmation (memory only)
-            SETUP_QUEUE.set(row.id, isSecret ? { row, secret: value } : { row, body });
+            SETUP_QUEUE.set(row.id, { row, ...(isSecret ? { secret: value } : { body }), at: Date.now(), seen: setupSeen(row) });
             setupQueueShow(true);
             setupShowResult(li, 'Ready. It saves when you confirm it\'s you (the bar at the top).', 'muted');
         } else setupShowResult(li, err.message || 'It was not saved.', 'bad');
