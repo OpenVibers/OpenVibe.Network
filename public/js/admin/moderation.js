@@ -692,10 +692,20 @@ async function loadAudit() {
 // Flagged speech (Live GET /api/mod/transcript-flags through the /api/admin/streamer-mod proxy)
 // A transcribed window whose words read as one of OpenVibe.AI's hard-floor lines: the recording and the moment, never
 // the words. Staff open it there, act with the usual tools, and mark it cleared (nothing wrong) or handled.
+// Each row has a reason (Live plan new 174): 'speech' (a flagged window, at its second) or 'summary' (the model refused
+// to summarise the recording: Live holds that overview back from public pages, no second). A row without one is speech.
+// When Live's queue cannot be reached (down, or a Live without the route), the tab says so: never an empty queue.
 // ═══════════════════════════════════════════════════════════════
 const FLAG_LINES = { minors: 'Minor, sexual', non_consensual: 'Non-consensual', mass_harm: 'Mass harm' };
 const FLAG_FILTERS = [['open', 'Open'], ['handled', 'Handled'], ['cleared', 'Nothing wrong'], ['all', 'All']];
 let flaggedSpeechStatus = 'open';
+
+/** The proxy could not reach Live (502/503/504), Live has no queue route (404), or no JSON came back at all. */
+function flagQueueUnavailable(e) {
+    if (!e) return false;
+    if ([404, 502, 503, 504].includes(Number(e.status))) return true;
+    return !e.status && (e.name === 'TypeError' || e.name === 'SyntaxError');
+}
 
 function flagMoment(sec) {
     const s = Math.max(0, Number(sec) || 0);
@@ -724,9 +734,16 @@ async function loadFlaggedSpeech(status) {
         const who = (ch) => (ch && ch.username
             ? `<a class="ban-who" href="https://openvibe.network/@${encodeURIComponent(ch.username)}" data-ov-user="${esc(ch.username)}">@${esc(ch.username)}</a>`
             : '<span class="ban-who muted">A channel</span>');
+        const isSummary = (f) => f.reason === 'summary';
+        const badge = (f) => (isSummary(f)
+            ? `Summary refused${FLAG_LINES[f.rule] ? ` · ${FLAG_LINES[f.rule]}` : ''}`
+            : (FLAG_LINES[f.rule] || f.rule));
+        const why = (f) => (isSummary(f)
+            ? `<p class="ban-reason flag-why">The AI would not summarise this recording. Its summary is kept off public pages.${f.current === false ? ' The recording has been replaced since.' : ''}</p>`
+            : '');
         const where = (f) => {
             const what = f.kind === 'clip' ? 'Clip' : f.kind === 'vod' ? 'Recording' : 'A recording';
-            const label = `${what} at ${flagMoment(f.start_sec)}`;
+            const label = isSummary(f) ? `Open the ${what === 'Clip' ? 'clip' : 'recording'}` : `${what} at ${flagMoment(f.start_sec)}`;
             return f.url && /^\/[^/]/.test(f.url)
                 ? `<a class="flag-at" href="${esc(liveBase + f.url)}" target="_blank" rel="noopener"><i class="fa-solid fa-play"></i> ${esc(label)}</a>`
                 : `<span class="flag-at muted">${esc(label)}${f.path ? ` <code>${esc(f.path)}</code>` : ''}</span>`;
@@ -738,14 +755,20 @@ async function loadFlaggedSpeech(status) {
             : `<button type="button" class="btn btn-sm btn-outline" onclick="markFlaggedSpeech(${Number(f.id)},'open')"><i class="fa-solid fa-rotate-left"></i> Reopen</button>`);
         c.innerHTML = `<ul class="ban-list">${flags.map((f) => `
             <li class="ban-card">
-                <div class="ban-top">${who(f.channel)}<span class="ban-len flag-line ${f.status === 'open' ? '' : 'is-settled'}">${esc(FLAG_LINES[f.rule] || f.rule)}</span></div>
+                <div class="ban-top">${who(f.channel)}<span class="ban-len flag-line ${f.status === 'open' ? '' : 'is-settled'}">${esc(badge(f))}</span></div>
+                ${why(f)}
                 ${where(f)}
                 <div class="ban-meta muted">Flagged ${esc(timeAgo(String(f.created_at || '').replace(' ', 'T') + (/Z$/.test(f.created_at || '') ? '' : 'Z')))}${settled(f)}</div>
                 <div class="flag-act">${acts(f)}</div>
             </li>`).join('')}</ul>`;
         if (window.OVUser && typeof window.OVUser.bind === 'function') { try { window.OVUser.bind(c); } catch (e) { /* the card is optional */ } }
     } catch (e) {
-        c.innerHTML = `<p class="muted">${e && e.status === 403 ? 'Moderators and admins only.' : 'Live did not answer: ' + esc(e.message)}</p>`;
+        if (bar && flagQueueUnavailable(e)) bar.innerHTML = '';
+        c.innerHTML = e && e.status === 403
+            ? '<p class="muted">Moderators and admins only.</p>'
+            : flagQueueUnavailable(e)
+                ? `<div class="flag-unavailable" role="status"><p class="ban-reason"><strong>Not available right now.</strong> ${Number(e.status) === 404 ? 'Live does not have this queue yet.' : 'Live\'s queue could not be reached.'} This is not an empty queue.</p><button type="button" class="btn btn-sm btn-outline" onclick="loadFlaggedSpeech()"><i class="fa-solid fa-rotate-right"></i> Try again</button></div>`
+                : `<p class="muted">Live did not answer: ${esc(e && e.message)}</p>`;
     }
 }
 

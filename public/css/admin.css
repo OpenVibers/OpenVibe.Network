@@ -595,6 +595,9 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .flag-at:hover{text-decoration:underline}
 .flag-act{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 .flag-act .btn{min-height:44px}
+.flag-why{color:var(--text-secondary)}
+.flag-unavailable{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card,var(--bg-secondary))}
+.flag-unavailable .btn{min-height:44px}
 
 /* Every on/off in the panel is the network's switch (2026-11-13, the owner: "the whole entire admin panel needs to use
    openvibe.design, especially for like these checkboxes"): core.js marks a lone checkbox role="switch" and ov-forms draws
