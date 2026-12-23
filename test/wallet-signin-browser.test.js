@@ -41,6 +41,10 @@ async function runBounded(items, limit, fn) {
             ['?return=&next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', true],
             ['?return=%2Fmy&next=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false],
             ['?return=%2Fpay%2Fvch_1%5Cx', false],
+            // landing-path (review of f72d41fc): /pay/%2e%2e opens the home page; an app's sign-in finishes at the app.
+            ['?return=%2Fpay%2F%252e%252e', false],
+            ['?next=%2Fx%2F..%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', true],
+            ['?client_id=nope&redirect_uri=https%3A%2F%2Fopenvibe.live%2Fcb&return=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', false],
         ]) {
             const html = await (await fetch(`${srv.base}/login${query}`)).text();
             assert.strictEqual(html.includes(PAY), named, `server /login${query} names the payment: ${named}`);
@@ -68,6 +72,12 @@ async function runBounded(items, limit, fn) {
             ['/login', '?return=%2Fpay%2Fvch_1%2Fextra', true, '', '/pay/vch_1/extra', true],
             ['/login', '', true, '', '/', true],
             ['/reset-password', '?return=%2Fpay%2Fvch_1', true, ''],
+            // landing-path (review of f72d41fc): named by the page the browser really opens, dot segments applied.
+            ['/login', '?return=%2Fpay%2F%252e%252e', true, '', '/pay/%2e%2e', true],
+            ['/login', '?return=%2Fwallet%2F..%2Fmy', true, '', '/wallet/../my', true],
+            ['/login', '?next=%2Fx%2F..%2Fpay%2Fvch_1', false, PAY, '/x/../pay/vch_1', false],
+            // An app's sign-in finishes at the app, never at ?return=: no payment is named for it.
+            ['/login', '?client_id=nope&redirect_uri=https%3A%2F%2Fopenvibe.live%2Fcb&return=%2Fpay%2Fvch_01JABCDEFGHJKMNPQRSTVWXYZ0', true, ''],
         ], 3, async ([pathname, query, hidden, text, back, guest]) => {
             const ctx = await h.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
             try {

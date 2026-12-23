@@ -114,6 +114,8 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
  */
 function loginReturnTarget(url) {
     const query = new URLSearchParams(loginQuery(url));
+    // An app's sign-in (login.js isOAuth: client_id and redirect_uri) finishes at the app, never at ?return=.
+    if (query.has('client_id') && query.has('redirect_uri')) return '';
     return query.get('return') || query.get('next') || '';
 }
 
@@ -148,11 +150,24 @@ function providerHref(id, query) {
  * and so does a target login.js would not return to as it is (a backslash or a control character sends it to /).
  */
 function loginPurpose(returnTo) {
-    const to = String(returnTo || '');
-    if (/[\\\u0000-\u001f\u007f]/.test(to)) return '';
+    const to = landingPath(returnTo);
     if (/^\/wallet(?:[/?#]|$)/.test(to)) return 'Sign in to open your Wallet and see your balance.';
     if (/^\/pay\/[^/?#]+\/?(?:[?#]|$)/.test(to)) return 'Sign in to see this payment. Nothing is paid until you confirm it.';
     return '';
 }
 
-module.exports = { signInPage, loginReturnTarget, loginPurpose, providerHref, render, section, inner, button, listNames, MARK };
+/**
+ * The page a local return really opens, as the browser resolves it (public/js/login.js landingPath): dot segments,
+ * plain or percent-encoded, are applied first, so /pay/%2e%2e is the home page and /x/../wallet is the Wallet. '' for
+ * anything that is not a path on this site, or that login.js would send to / (a backslash or a control character).
+ */
+function landingPath(returnTo) {
+    const to = String(returnTo || '');
+    if (!to.startsWith('/') || to.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(to)) return '';
+    try {
+        const u = new URL(to, 'https://openvibe.network');
+        return u.origin === 'https://openvibe.network' ? u.pathname + u.search + u.hash : '';
+    } catch { return ''; }
+}
+
+module.exports = { signInPage, loginReturnTarget, loginPurpose, landingPath, providerHref, render, section, inner, button, listNames, MARK };

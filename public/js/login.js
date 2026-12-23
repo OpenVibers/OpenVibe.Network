@@ -37,10 +37,19 @@ const PURPOSE_BY_CLIENT = {
 // button all read this, so the page never promises a place it does not return to. The server reads the same
 // (loginReturnTarget in server/auth/providers/page.js).
 function requestedReturn() { return params.get('return') || params.get('next') || ''; }
-/** The requested target when it is a path on this site that getReturnUrl() returns unchanged, else ''. */
-function localReturnPath() {
-    const s = requestedReturn();
-    return s.startsWith('/') && !s.startsWith('//') && !/[\\\u0000-\u001f\u007f]/.test(s) ? s : '';
+/**
+ * The page a local return really opens, as the browser resolves it when getReturnUrl() hands it over: dot segments,
+ * plain or percent-encoded, are applied first (/pay/%2e%2e is the home page, /x/../wallet the Wallet). '' for anything
+ * that is not a path on this site, or that getReturnUrl() sends to / (a backslash or a control character). The server
+ * reads the same (landingPath in server/auth/providers/page.js).
+ */
+function landingPath(raw) {
+    const s = String(raw || '');
+    if (!s.startsWith('/') || s.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(s)) return '';
+    try {
+        const u = new URL(s, location.origin);
+        return u.origin === location.origin ? u.pathname + u.search + u.hash : '';
+    } catch { return ''; }
 }
 /** A Vibes Pay link, /pay/:id (server/index.js), with an optional trailing slash, query or fragment. */
 const PAY_LINK_PATH = /^\/pay\/[^/?#]+\/?(?:[?#]|$)/;
@@ -48,7 +57,8 @@ function showLoginPurpose() {
     const el = document.getElementById('login-purpose');
     if (!el) return;
     const id = params.get('client_id');
-    const returnPath = localReturnPath();
+    // An app's sign-in finishes at the app (isOAuth), never at ?return=: only another sign-in names its return.
+    const returnPath = isOAuth ? '' : landingPath(requestedReturn());
     const onLogin = location.pathname === '/login';
     const walletReturn = onLogin && /^\/wallet(?:[/?#]|$)/.test(returnPath);
     // A Vibes Pay link (/pay/:id) a guest opened from another site: say what it is and that signing in pays nothing.
@@ -1445,7 +1455,7 @@ function isSignedInOnlyReturn(raw) {
     const accountOnly = /^\/(?:machines(?:[/?#]|$)|wallet\/?(?:[?#]|$)|saved\/?(?:[?#]|$)|pay\/[^/?#]+\/?(?:[?#]|$))/;
     const s = String(raw || '');
     if (!s) return false;
-    if (s.startsWith('/') && !s.startsWith('//')) return accountOnly.test(s);
+    if (s.startsWith('/') && !s.startsWith('//')) return accountOnly.test(landingPath(s));
     try {
         const u = new URL(s);
         if (u.protocol === 'https:' && u.hostname.toLowerCase() === 'openvibe.link' && /^\/machines(\/|$)/.test(u.pathname)) return true;

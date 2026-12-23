@@ -35,6 +35,23 @@ const { signInPage, loginReturnTarget, loginPurpose } = require('../server/auth/
     ]) assert.strictEqual(loginReturnTarget(url), want, `${url} returns to ${want}`);
     for (const to of ['/pay/vch_1\\x', '/pay/vch_1\u0000', '/wallet\u007f']) assert.strictEqual(loginPurpose(to), '', `${JSON.stringify(to)} is not named`);
 
+    // landing-path (review of f72d41fc): a return is named by the page the browser really opens, dot segments (plain or
+    // percent-encoded) applied: /pay/%2e%2e is the home page, so it is not "this payment"; /x/../pay/vch_1 is one.
+    for (const to of ['/pay/..', '/pay/%2e%2e', '/pay/.%2E/', '/pay/vch_1/..', '/wallet/..', '/wallet/%2e%2e/my', '/wallet/../my?x=1']) {
+        assert.strictEqual(loginPurpose(to), '', `${to} opens another page and is not named`);
+        const page = await signInPage({ providers: false, path: '/login', returnTo: to });
+        assert.ok(page.html.includes('<p class="login-purpose" id="login-purpose" hidden></p>'), `${to} keeps the line hidden`);
+    }
+    assert.strictEqual(loginPurpose('/x/../pay/vch_1'), PAY, 'a path that resolves to a pay link is named');
+    assert.strictEqual(loginPurpose('/my/%2e%2e/wallet?tab=history'), 'Sign in to open your Wallet and see your balance.', 'and one that resolves to the Wallet');
+    // An app's sign-in (client_id and redirect_uri) finishes at the app, never at ?return=: no page is named for it.
+    for (const url of ['/login?client_id=live&redirect_uri=https%3A%2F%2Fopenvibe.live%2Fcb&return=%2Fpay%2Fvch_1',
+        '/login?client_id=live&redirect_uri=https%3A%2F%2Fopenvibe.live%2Fcb&next=%2Fwallet']) {
+        assert.strictEqual(loginReturnTarget(url), '', `${url} is an app's sign-in`);
+        const page = await signInPage({ providers: false, path: '/login', returnTo: loginReturnTarget(url), url });
+        assert.ok(page.html.includes('<p class="login-purpose" id="login-purpose" hidden></p>'), `${url} names no page`);
+    }
+
     // first-paint-return (review of 1a85668e): the provider links the server draws are what a person can press before
     // login.js refreshes the list, and all they have when that refresh fails. Each carries the same validated target as
     // login.js providerStartUrl(): the one return (?return=, else ?next=) checked by the start route's safeReturn, an
