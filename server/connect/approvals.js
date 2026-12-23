@@ -18,7 +18,9 @@
  * of a second one: still pending, the line the person already sees; approved and not yet used, that
  * approval; denied, that no. Fresh means before the row's own expiry and created within the current TTL,
  * so a shorter policy shortens an older row and nothing ever extends one. An approval runs one action:
- * the wait that sees it approved spends it (`used_at`), and a spent one is never resumed.
+ * the wait that sees it approved spends it (`used_at`), and a spent one is never resumed. A release before
+ * this one never wrote `used_at`, so an approval decided before this process started may already have run
+ * there (a rollback, then forward again): only one decided since this process started is resumed.
  */
 const crypto = require('crypto');
 const { newId } = require('./ids');
@@ -34,6 +36,8 @@ class ApprovalError extends Error {
 const fail = (status, code, detail) => { throw new ApprovalError(status, code, detail); };
 
 const nowIso = () => new Date().toISOString();
+// This process's start: approvals decided after it are spent only by this process's own wait.
+const STARTED_AT = nowIso();
 const digestOf = (input) => crypto.createHash('sha256').update(JSON.stringify(input ?? null)).digest('hex');
 
 function view(row) {
@@ -75,9 +79,9 @@ async function resumable(db, { subject, callerId, app, action, digest, at, ttlMs
     const since = new Date(Date.parse(at) - ttlMs).toISOString();
     return await db.prepare(`SELECT * FROM connect_approvals
             WHERE subject = ? AND caller_id = ? AND app = ? AND action = ? AND input_digest = ? AND expires_at > ? AND created_at > ?
-              AND (state IN ('pending', 'denied') OR (state = 'approved' AND used_at IS NULL))
+              AND (state IN ('pending', 'denied') OR (state = 'approved' AND used_at IS NULL AND decided_at >= ?))
             ORDER BY created_at DESC, id DESC LIMIT 1`)
-        .get(subject, callerId, app, action, digest, at, since) || null;
+        .get(subject, callerId, app, action, digest, at, since, STARTED_AT) || null;
 }
 
 /** Write the request down and let the caller wait; with `resume`, a fresh earlier ask for the same input comes back. */

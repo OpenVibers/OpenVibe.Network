@@ -12,6 +12,7 @@ const vault = require('../server/connect/vault');
 const callers = require('../server/connect/callers');
 const approvals = require('../server/connect/approvals');
 const { createGateway } = require('../server/connect/gateway');
+const { createFirstParty } = require('../server/connect/first-party');
 const { startApp } = require('./helpers/connect-app');
 
 (async () => {
@@ -33,6 +34,12 @@ const { startApp } = require('./helpers/connect-app');
         if (req.url.startsWith('/send')) sent.push(req.url);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
+    });
+
+    const mailDef = () => ({
+        key: 'mail', name: 'Mail', apiHost: app.host,
+        auth: { kind: 'token', fields: [{ name: 'default', label: 'Token', where: 'header', header: 'Authorization', scheme: 'Bearer' }] },
+        actions: [{ name: 'mail.send', title: 'Send', risk: 'send', description: 'send', input: { type: 'object', properties: { to: { type: 'string', minLength: 1 } }, required: ['to'], additionalProperties: false }, request: { method: 'POST', path: '/send' } }],
     });
 
     try {
@@ -110,11 +117,7 @@ const { startApp } = require('./helpers/connect-app');
             const caller = await callers.ensurePersonCaller(db, owner, 'The owner');
             await vault.store(db, owner, 'mail', 'default', 'the-token', { config });
             await callers.setGrant(db, caller.id, 'mail', 'write', owner);
-            const def = {
-                key: 'mail', name: 'Mail', apiHost: app.host,
-                auth: { kind: 'token', fields: [{ name: 'default', label: 'Token', where: 'header', header: 'Authorization', scheme: 'Bearer' }] },
-                actions: [{ name: 'mail.send', title: 'Send', risk: 'send', description: 'send', input: { type: 'object', properties: { to: { type: 'string', minLength: 1 } }, required: ['to'], additionalProperties: false }, request: { method: 'POST', path: '/send' } }],
-            };
+            const def = mailDef();
             const gateway = createGateway({ db, config, defs: [def], approvalWaitMs: 100, approvalResume: true, defaultRequestOptions: app.options });
             const call = () => gateway.call({ subject: owner, callerId: caller.id, callerName: 'The owner', actionName: 'mail.send', input: { to: 'ann' } });
             const refused = async () => { try { await call(); } catch (e) { return e.code; } return null; };
@@ -129,6 +132,53 @@ const { startApp } = require('./helpers/connect-app');
             assert.strictEqual(await refused(), 'connect.approval_required', 'the next identical call asks again');
             assert.strictEqual(sent.length, 1, 'one approval sent one message');
             assert.strictEqual(await pendingCount(), 1);
+        });
+
+        await check('two identical calls at once on one approval: one runs, the other is told it already ran', async () => {
+            await clear();
+            sent.length = 0;
+            const caller = await callers.ensurePersonCaller(db, owner, 'The owner');
+            const gateway = createGateway({ db, config, defs: [mailDef()], approvalWaitMs: 100, approvalResume: true, defaultRequestOptions: app.options });
+            const call = () => gateway.call({ subject: owner, callerId: caller.id, callerName: 'The owner', actionName: 'mail.send', input: { to: 'ann' } })
+                .then((out) => out.status, (e) => `${e.status} ${e.code}`);
+            assert.strictEqual(await call(), '403 connect.approval_required');
+            const [first] = await approvals.list(db, owner, { state: 'pending' });
+            await approvals.decide(db, owner, first.id, 'approve');
+            const both = await Promise.all([call(), call()]);
+            assert.strictEqual(sent.length, 1, 'one approval sent one message');
+            assert.deepStrictEqual(both.slice().sort(), [200, '409 connect.approval_used'].sort(),
+                'the call that lost is not told "not approved", which a caller would retry into a second send');
+        });
+
+        await check('an approval decided before this release started (it may have run there) is not resumed', async () => {
+            await clear();
+            sent.length = 0;
+            const caller = await callers.ensurePersonCaller(db, owner, 'The owner');
+            // The previous release asked, the person approved, and that release ran it: it never wrote used_at.
+            const earlier = await approvals.request(db, { subject: owner, callerId: caller.id, app: 'mail', action: 'mail.send', summary: 'Send', input: { to: 'ann' } });
+            await approvals.decide(db, owner, earlier.id, 'approve');
+            const before = new Date(Date.now() - 10 * 60000).toISOString();
+            await db.prepare('UPDATE connect_approvals SET created_at = ?, decided_at = ? WHERE id = ?').run(before, before, earlier.id);
+            const gateway = createGateway({ db, config, defs: [mailDef()], approvalWaitMs: 100, approvalResume: true, defaultRequestOptions: app.options });
+            let code = null;
+            try { await gateway.call({ subject: owner, callerId: caller.id, callerName: 'The owner', actionName: 'mail.send', input: { to: 'ann' } }); } catch (e) { code = e.code; }
+            assert.strictEqual(code, 'connect.approval_required', 'the retry asks the person again');
+            assert.strictEqual(sent.length, 0, 'nothing is sent a second time');
+            assert.strictEqual(await pendingCount(), 1);
+        });
+
+        await check('first party: two identical asks at once on one approval, the second is told it already ran', async () => {
+            await clear();
+            const fp = createFirstParty({ db, approvals, approvalWaitMs: 100, approvalResume: true });
+            const who = { subject: owner, caller: { id: 'cal_fp', name: 'Agent' } };
+            assert.strictEqual((await fp.ask(who, 'design', 'delete', { id: 'd1' })).ok, false);
+            const [first] = await approvals.list(db, owner, { state: 'pending' });
+            await approvals.decide(db, owner, first.id, 'approve');
+            const both = await Promise.all([fp.ask(who, 'design', 'delete', { id: 'd1' }), fp.ask(who, 'design', 'delete', { id: 'd1' })]);
+            assert.strictEqual(both.filter((x) => x.ok).length, 1, 'one approval, one run');
+            const lost = both.find((x) => !x.ok);
+            assert.strictEqual(lost.used, true);
+            assert.ok(/already ran/.test(lost.error), lost.error);
         });
     } finally {
         await app.stop();

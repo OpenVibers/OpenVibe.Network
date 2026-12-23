@@ -84,6 +84,7 @@ function createFirstParty({ db, privateKey, issuer, approvals, writeLog = null, 
         });
         const decided = await approvals.wait(db, approval.id, approvalWaitMs ? { timeoutMs: approvalWaitMs } : {});
         if (decided.state === 'approved') return { ok: true };
+        if (decided.state === 'used') return { ok: false, used: true, error: 'the person approved this once and another call with the same input already ran on it' };
         return { ok: false, error: decided.state === 'denied' ? 'the person said no' : 'the person has not approved this yet: they decide on the Apps page' };
     }
 

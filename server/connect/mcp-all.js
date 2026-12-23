@@ -168,7 +168,7 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         }
         if (ann.destructiveHint) {
             const asked = await firstParty.ask(who, prefix, short, input);
-            if (!asked.ok) { await firstParty.log(who, prefix, short, risk, false, 403); return { ok: false, error: asked.error }; }
+            if (!asked.ok) { await firstParty.log(who, prefix, short, risk, false, asked.used ? 409 : 403); return { ok: false, error: asked.error }; }
         }
         const token = await firstParty.token(who, prefix, level);
         if (!token) return { ok: false, error: `${appName} could not be used as the person just now` };

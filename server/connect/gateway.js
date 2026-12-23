@@ -226,6 +226,12 @@ function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs
                     summary: approvals.summaryOf(def, action, input), input, resume: approvalResume,
                 });
                 const decided = await approvals.wait(db, approval.id, { timeoutMs: approvalWaitMs });
+                if (decided.state === 'used') {
+                    // The person approved it and another call with the same input ran on that approval: this one is
+                    // not "not approved yet", or the caller would retry it into a second run.
+                    await writeLog({ subject, callerId, callerName, app: def.key, action: action.name, risk: action.risk, ok: false, status: 409, errorCode: 'connect.approval_used' });
+                    fail(409, 'connect.approval_used', 'the person approved this once and another call with the same input already ran on it');
+                }
                 if (decided.state !== 'approved') {
                     await writeLog({ subject, callerId, callerName, app: def.key, action: action.name, risk: action.risk, ok: false, status: 403, errorCode: decided.state === 'denied' ? 'connect.approval_denied' : 'connect.approval_required' });
                     fail(403, decided.state === 'denied' ? 'connect.approval_denied' : 'connect.approval_required',
