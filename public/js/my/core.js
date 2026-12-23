@@ -131,6 +131,20 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
     }
 }
 
+// How long to pause before apiFetch's one retry, from a Retry-After header (seconds or an HTTP date). No header (or one
+// the browser may not read cross-origin) keeps the short 0.6-1.5 s pause; a wait over RETRY_WAIT_MAX_MS means no
+// retry (null). A little spread keeps the cards that failed together from all coming back in the same instant.
+const RETRY_WAIT_MAX_MS = 4000;
+function retryWaitMs(header) {
+    const spread = 100 + Math.random() * 400;
+    const raw = String(header == null ? '' : header).trim();
+    if (!raw) return 600 + Math.random() * 900;
+    let ms = /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - Date.now();
+    if (!Number.isFinite(ms)) return 600 + Math.random() * 900;
+    ms = Math.max(0, ms);
+    return ms > RETRY_WAIT_MAX_MS ? null : ms + spread;
+}
+
 async function apiFetch(path, opts = {}) {
     const headers = { 'Content-Type':'application/json', ...opts.headers };
     const authToken = getAuthToken();
@@ -142,14 +156,21 @@ async function apiFetch(path, opts = {}) {
     // A read that the connection dropped, or that came back 429 or 5xx, is tried once more after a short pause: a phone on
     // a weak signal with many OpenVibe tabs open lost the whole account page to one failed request (the owner, 12-05).
     // A stale availability retry can race the next keystroke and amplify throttling.
+    // The pause follows the server's Retry-After (plan new 32): a fixed 0.6-1.5 s retry landed in the same rate-limit
+    // minute, so it failed too and spent one more request of the budget. A wait longer than a few seconds is not
+    // waited out: the read fails now and its card offers Try again.
     const read = (!opts.method || /^(GET|HEAD)$/i.test(opts.method)) && !path.startsWith('/api/auth/username/availability?');
     let res;
+    let wait = null;
     try {
         res = await fetchWithTimeout(API + path, { cache: 'no-store', ...opts, headers, credentials: API_CREDENTIALS });
-        if (read && (res.status === 429 || res.status >= 500)) throw Object.assign(new Error('retry'), { retry: true });
+        if (read && (res.status === 429 || res.status >= 500)) {
+            wait = retryWaitMs(res.headers.get('Retry-After'));
+            if (wait !== null) throw Object.assign(new Error('retry'), { retry: true });
+        }
     } catch (e) {
         if (!read || !(e.network || e.retry)) throw e;
-        await new Promise((r) => setTimeout(r, 600 + Math.random() * 900));
+        await new Promise((r) => setTimeout(r, wait === null ? 600 + Math.random() * 900 : wait));
         res = await fetchWithTimeout(API + path, { cache: 'no-store', ...opts, headers, credentials: API_CREDENTIALS });
     }
     // Sliding sessions: the server hands back a renewed token when the old one is due.
