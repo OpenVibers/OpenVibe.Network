@@ -781,6 +781,11 @@ Google-style account management supporting up to 5 accounts:
   the latest tag, or a tag that was never published (`--dir ~/OpenVibers` for local checkouts,
   `--registry https://openvibe.network` for what is running, `--package all` for sdk and shared too).
   It exits 0 unless `--strict`; CI runs it as a warning-only step.
+- `node scripts/brand-outside-check.js discord:<invite>=OpenVibe.Network telegram:<username>=OpenVibe.Help
+  github:<login>=OpenVibe.Network` (or the same list, comma-separated, in `NETWORK_BRAND_OUTSIDE`) reads each brand
+  account's public page signed out and judges it field by field (`server/profile/brand-outside.js`): name by the
+  service's own punctuation rule, each picture slot with where it is seen, description, invite or link, verified
+  badge. Read only; nothing listed reads nothing. Exit 0 when every account is complete, 1 when one is not.
 - `GET /api/v1/status/slo` returns the proposed SLO categories, as does
   [docs/slo.md](docs/slo.md) / [docs/slo.json](docs/slo.json).
 
