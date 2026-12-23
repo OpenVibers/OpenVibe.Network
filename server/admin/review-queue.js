@@ -160,16 +160,21 @@ async function collectThemes({ db, now = Date.now(), after = null }) {
     }
 }
 
-/** The access requests of every active project where `subject` is owner or admin, as inbox items, oldest first. */
+/**
+ * The access requests of every active project where `subject` is owner or admin, as inbox items, oldest first (at most
+ * GRANT_ROWS of them), with the true number waiting: one developer may ask for every capability on every app.
+ */
 async function collectGrants({ db, subject, settings, now = Date.now() }) {
     try {
-        const rows = await db.prepare(`SELECT g.app_id, g.capability, g.requested_by, g.requested_at, a.name AS app_name, a.environment,
-                    p.id AS project_id, p.name AS project_name, p.allowance, u.username AS asked_by
-                FROM dev_grants g JOIN dev_apps a ON a.id = g.app_id JOIN dev_projects p ON p.id = a.project_id
+        const from = `FROM dev_grants g JOIN dev_apps a ON a.id = g.app_id JOIN dev_projects p ON p.id = a.project_id
                 JOIN dev_project_members m ON m.project_id = p.id AND m.subject_id = ? AND m.role IN ('owner', 'admin')
-                LEFT JOIN users u ON g.requested_by = 'user:' || u.subject_id
-                WHERE g.status = 'requested' AND a.revoked_at IS NULL AND p.archived_at IS NULL
+                WHERE g.status = 'requested' AND a.revoked_at IS NULL AND p.archived_at IS NULL`;
+        const rows = await db.prepare(`SELECT g.app_id, g.capability, g.requested_by, g.requested_at, a.name AS app_name, a.environment,
+                    p.id AS project_id, p.name AS project_name, p.allowance,
+                    (SELECT u.username FROM users u WHERE g.requested_by = 'user:' || u.subject_id LIMIT 1) AS asked_by
+                ${from}
                 ORDER BY g.requested_at, g.app_id, g.capability LIMIT ?`).all(subject, GRANT_ROWS);
+        const total = rows.length < GRANT_ROWS ? rows.length : Number((await db.prepare(`SELECT COUNT(*) AS n ${from}`).get(subject)).n);
         const items = rows.map((r) => {
             const at = new Date(r.requested_at);
             if (!Number.isFinite(at.getTime())) return null;
@@ -189,9 +194,9 @@ async function collectGrants({ db, subject, settings, now = Date.now() }) {
                 reviewed: null,
             };
         }).filter(Boolean);
-        return { items, errors: [] };
+        return { items, errors: [], total: Math.max(total, items.length) };
     } catch {
-        return { items: [], errors: [{ site: GRANTS.id, name: GRANTS.name, status: 0 }] };
+        return { items: [], errors: [{ site: GRANTS.id, name: GRANTS.name, status: 0 }], total: 0 };
     }
 }
 
@@ -373,14 +378,22 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     const devSettings = (req) => devPolicy.settings((req.app.locals && req.app.locals.config) || config);
     // The role that approves an app's access today: owner or admin of an active project (decideGrant's need: 'admin').
     // → the person as a developer actor, or null. Being site staff adds nothing here, as in decideGrant.
+    // A lookup that failed (the database dropped the query) is neither "no role" nor a thrown request: req.rqGrantFailed
+    // is set, and the page, the count and the form each say it could not check.
     const grantActor = async (req) => {
         if (req.rqGrantActor !== undefined) return req.rqGrantActor;
         req.rqGrantActor = null;
-        if (!req.user) return null;
-        const d = await dbOf(req);
-        const actor = await devStore.actorOf(d, req.user).catch(() => null);
-        if (actor && await d.prepare(`SELECT 1 FROM dev_project_members m JOIN dev_projects p ON p.id = m.project_id
-                WHERE m.subject_id = ? AND m.role IN ('owner', 'admin') AND p.archived_at IS NULL LIMIT 1`).get(actor.subject)) req.rqGrantActor = actor;
+        req.rqGrantFailed = false;
+        if (!req.user || !dbOf(req)) return null;          // no developer database mounted: no projects to review
+        try {
+            const d = await dbOf(req);
+            let actor = null;
+            try { actor = await devStore.actorOf(d, req.user); } catch (err) { if (!(err instanceof devStore.DevError)) throw err; }
+            if (actor && await d.prepare(`SELECT 1 FROM dev_project_members m JOIN dev_projects p ON p.id = m.project_id
+                    WHERE m.subject_id = ? AND m.role IN ('owner', 'admin') AND p.archived_at IS NULL LIMIT 1`).get(actor.subject)) req.rqGrantActor = actor;
+        } catch {
+            req.rqGrantFailed = true;
+        }
         return req.rqGrantActor;
     };
     const anyReviewer = async (req) => editorial(req) || themeReviewer(req) || Boolean(await grantActor(req));
@@ -398,13 +411,15 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             got.items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
         }
         const actor = await grantActor(req);
+        if (req.rqGrantFailed) got.errors.push({ site: GRANTS.id, name: GRANTS.name, status: 0 });
         if (actor) {
             const g = await collectGrants({ db: await dbOf(req), subject: actor.subject, settings: devSettings(req), now: now() });
-            got.items.push(...g.items); got.errors.push(...g.errors); got.counts[GRANTS.id] = g.items.length; sources.push(GRANTS);
+            got.items.push(...g.items); got.errors.push(...g.errors); got.counts[GRANTS.id] = g.total; sources.push(GRANTS);
+            paging[GRANTS.id] = { count: g.total, next: null, after: null };
             got.items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
         }
-        // The true number waiting: every publication item and every pending theme, not only this page's rows.
-        const total = got.items.filter((i) => i.site !== THEMES.id).length + (got.counts[THEMES.id] || 0);
+        // The true number waiting: every publication item, every pending theme and every access request, not only the rows shown.
+        const total = got.items.filter((i) => i.site !== THEMES.id && i.site !== GRANTS.id).length + (got.counts[THEMES.id] || 0) + (got.counts[GRANTS.id] || 0);
         return { ...got, sources, paging, total };
     };
     const refuse = (req, res) => {
@@ -416,7 +431,17 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             navLinks: [{ label: 'Admin', href: '/admin' }],
         }));
     };
-    const guard = [requireAuth, (req, res, next) => anyReviewer(req).then((ok) => (ok ? next() : refuse(req, res)), next)];
+    // Nobody to judge: the projects could not be checked, and no other role opens the queue.
+    const unchecked = (req, res) => {
+        res.status(503).type('html').set('Cache-Control', 'no-store').set('Retry-After', '30').send(shell.page({
+            name: 'network', service: 'network', title: 'Review queue', robots: 'noindex, nofollow',
+            canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
+            head: '<link rel="stylesheet" href="/shared/kit.css">',
+            body: `<main class="rq"><h1>Review queue</h1><p>Your projects could not be checked just now. Nothing changed. Reload in a moment.</p><p><a href="/my">Account</a></p></main>`,
+            navLinks: [{ label: 'Account', href: '/my' }],
+        }));
+    };
+    const guard = [requireAuth, (req, res, next) => anyReviewer(req).then((ok) => (ok ? next() : req.rqGrantFailed ? unchecked(req, res) : refuse(req, res)), next)];
 
     router.get('/', guard, async (req, res, next) => {
         try {
@@ -439,8 +464,11 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     // the oldest 49 days old, and nobody was told). Gathered like the page, with the reviewer's own token; a JSON
     // answer, so someone who is not editorial staff gets a 403 to read, not the staff-only page.
     router.get('/count', requireAuth, async (req, res, next) => {
-        if (!await anyReviewer(req)) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage or admin required' });
         try {
+            if (!await anyReviewer(req)) {
+                if (req.rqGrantFailed) return res.status(503).set('Cache-Control', 'no-store').set('Retry-After', '30').json({ error: 'unavailable', detail: 'your projects could not be checked; try again' });
+                return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage or admin required' });
+            }
             const got = await gather(req);
             const oldest = got.items.length ? Date.parse(got.items[0].createdAt) : NaN;
             res.set('Cache-Control', 'no-store').json({
@@ -475,6 +503,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             if (String(b.site || '') === GRANTS.id) {
                 // decideGrant decides: the project's owner or admin, inside the allowance, with its own dev_audit row.
                 const actor = await grantActor(req);
+                if (!actor && req.rqGrantFailed) return back('error', 'Your projects could not be checked just now; nothing changed. Try again.');
                 if (!actor) return back('error', 'Only a project\'s owner or admin decides its app access.');
                 const decision = String(b.decision || '');
                 const project = String(b.project || ''), appId = String(b.app || ''), capability = String(b.id || '');
