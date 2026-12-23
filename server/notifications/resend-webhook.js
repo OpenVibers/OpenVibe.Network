@@ -126,10 +126,14 @@ async function recordReport(db, evt, outcome, to, type) {
         }
         await reconcileReport(db, id);
     });
-    await reconcilePending(db);
-    // Only a report no send's row ever claimed is pruned; a matched one is applied above first.
-    await db.prepare(`DELETE FROM email_provider_reports r WHERE r.received_at < datetime('now', '-1 day')
-        AND NOT EXISTS (SELECT 1 FROM email_delivery_log s WHERE ${SEND_ROW})`).run();
+    // Housekeeping for other messages: this report is already kept and merged above, so a failure here is only
+    // logged (the email timer's sweep runs again) and never turns this report into an error.
+    try {
+        await reconcilePending(db);
+        // Only a report no send's row ever claimed is pruned; a matched one is applied above first.
+        await db.prepare(`DELETE FROM email_provider_reports r WHERE r.received_at < datetime('now', '-1 day')
+            AND NOT EXISTS (SELECT 1 FROM email_delivery_log s WHERE ${SEND_ROW})`).run();
+    } catch (err) { console.warn('[Resend webhook] report sweep failed, retried by the email timer:', err.message); }
     return true;
 }
 
@@ -144,17 +148,20 @@ module.exports = function resendWebhook() {
         let evt; try { evt = JSON.parse(raw); } catch { return res.status(400).json({ ok: false }); }
         const type = String(evt?.type || '');
         const to = [].concat(evt?.data?.to || []).map(s => String(s).toLowerCase());
-        const linked = OUTCOMES[type] ? await recordReport(db, evt, OUTCOMES[type], to, type) : false;
-        if (!to.length) return res.json({ ok: true });
-        if (type === 'email.bounced' || type === 'email.complained') {
-            const reason = type === 'email.complained' ? 'complaint' : (evt?.data?.bounce?.message || evt?.data?.bounce?.type || 'bounce');
+        // Suppression first, as before the delivery log kept reports: the address stops receiving mail even when
+        // keeping the report below fails (that answers 500, so Resend sends the report again; suppressing twice is
+        // harmless).
+        const suppress = to.length && (type === 'email.bounced' || type === 'email.complained');
+        const reason = type === 'email.complained' ? 'complaint' : (evt?.data?.bounce?.message || evt?.data?.bounce?.type || 'bounce');
+        if (suppress) {
             const stmt = db.prepare("UPDATE users SET email_bounced_at = ov_now(), email_bounce_reason = ?, email_verified = CASE WHEN ? = 'complaint' THEN email_verified ELSE 0 END WHERE LOWER(email) = ?");
             let n = 0;
             for (const addr of to) n += (await stmt.run(String(reason).slice(0, 200), type === 'email.complained' ? 'complaint' : 'bounce', addr)).changes;
             console.warn(`[Resend webhook] ${type} for ${to.join(',')} — ${n} account(s) suppressed`);
-            // A report without a message id cannot be tied to a send: it keeps its own row, as before.
-            if (!linked) try { await db.prepare("INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata) VALUES (?, ?, ?, 'failed', ?, ?)").run(`webhook:${type}`, to[0], null, String(reason).slice(0, 200), JSON.stringify({ event: type })); } catch { /* */ }
         }
+        const linked = OUTCOMES[type] ? await recordReport(db, evt, OUTCOMES[type], to, type) : false;
+        // A report without a message id cannot be tied to a send: it keeps its own row, as before.
+        if (suppress && !linked) try { await db.prepare("INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, metadata) VALUES (?, ?, ?, 'failed', ?, ?)").run(`webhook:${type}`, to[0], null, String(reason).slice(0, 200), JSON.stringify({ event: type })); } catch { /* */ }
         res.json({ ok: true });
     });
     return router;

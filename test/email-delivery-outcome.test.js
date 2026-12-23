@@ -19,6 +19,7 @@ const vm = require('vm');
 const https = require('https');
 const { EventEmitter } = require('events');
 const express = require('express');
+require('../server/async-routes');   // as server/index.js: a rejected handler answers 500
 const { initDb } = require('../server/db/database');
 const { EmailService } = require('../server/notifications/email-service');
 const resendWebhook = require('../server/notifications/resend-webhook');
@@ -269,6 +270,37 @@ function sign(body) {
     // Review of 4a29a93f (2): the summary's UTC times read their true age too, not "just now".
     assert.ok(html.includes('<strong>Last email sent:</strong> 5m ago'), 'the last send, 5 minutes ago in UTC, reads 5m ago');
     assert.ok(html.includes('<strong>Last failure:</strong> 10m ago'), 'the last failure, 10 minutes ago in UTC, reads 10m ago');
+
+    // Review of a1f7a6c9: keeping the report never stands between a bounce and its suppression. Before the delivery
+    // log kept reports, a failed log write was only skipped; now the report's merge and the sweep of other messages
+    // run on every report, and a failure there must not leave a bouncing address receiving mail.
+    await db.prepare("INSERT INTO users (username, email, email_verified, password_hash) VALUES ('ops05k', 'ops05-k@example.test', 1, 'x')").run();
+    const suppressed = async () => (await db.prepare("SELECT email_bounced_at, email_verified FROM users WHERE username = 'ops05k'").get());
+    const post = async (type, emailId, extra = {}) => {
+        const body = JSON.stringify({ type, created_at: new Date().toISOString(), data: { email_id: emailId, to: ['ops05-k@example.test'], ...extra } });
+        return (await fetch(base, { method: 'POST', headers: sign(body), body })).status;
+    };
+    // (a) The sweep of other messages fails (a statement timeout, synthetic): this bounce is kept, answered 200 and
+    // suppresses the address; the email timer's sweep runs again.
+    let failAt = /SELECT provider_id FROM \(/;
+    db.prepare = (sql) => { if (failAt && failAt.test(sql)) { failAt = null; throw new Error('statement timeout (synthetic)'); } return realPrepare(sql); };
+    assert.equal(await quietly(() => post('email.bounced', 'syn-sweep-cut', { bounce: { message: 'No such user' } })), 200, 'a failed sweep of other messages does not fail this report');
+    assert.equal(failAt, null, 'the sweep was cut once');
+    let k = await suppressed();
+    assert.ok(k.email_bounced_at && Number(k.email_verified) === 0, 'the bouncing address is suppressed though the sweep failed');
+    assert.equal(await rowsFor('syn-sweep-cut'), 1, 'and the bounce is kept, as one stand-in row');
+    // (b) Keeping the report itself fails: the address is suppressed anyway, the answer is 500 so Resend sends the
+    // report again, and the retry keeps it once.
+    await db.prepare("UPDATE users SET email_bounced_at = NULL, email_verified = 1 WHERE username = 'ops05k'").run();
+    failAt = /INSERT INTO email_provider_reports/;
+    assert.equal(await quietly(() => post('email.complained', 'syn-keep-cut')), 500, 'a report that could not be kept asks Resend to send it again');
+    assert.equal(failAt, null, 'keeping the report was cut once');
+    k = await suppressed();
+    assert.ok(k.email_bounced_at, 'the complaint suppresses the address though its report was not kept');
+    assert.equal(await rowsFor('syn-keep-cut'), 0, 'nothing half-kept');
+    assert.equal(await post('email.complained', 'syn-keep-cut'), 200, 'the retry is kept');
+    assert.equal(await rowsFor('syn-keep-cut'), 1, 'once');
+    db.prepare = realPrepare;
 
     server.close();
     console.log('email delivery outcome: accepted, delayed, delivered and bounced stay distinct');
