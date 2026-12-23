@@ -319,6 +319,17 @@ async function networkPart(db, userId) {
     return { files, truncated };
 }
 
+/**
+ * What one service's part holds, in four separate words (W3-RIGHTS-02): missing (it did not answer), cut (it named
+ * files cut at its limit), complete (it sent the list and named none) and received (it sent no list, so it said
+ * neither). A part without a list is never called complete.
+ */
+function sectionState(s) {
+    if (s.status !== 'received') return 'missing';
+    if (!Array.isArray(s.truncated)) return 'received';
+    return s.truncated.length ? 'cut' : 'complete';
+}
+
 function readme(row, sections, now) {
     const lines = [
         'OpenVibe account export',
@@ -328,9 +339,22 @@ function readme(row, sections, now) {
         'hashes) are never included. Media files themselves are downloaded from the links in the media part.',
         '',
     ];
+    const by = (state) => sections.filter((s) => sectionState(s) === state).map((s) => s.service);
+    const missing = by('missing');
+    const cut = by('cut');
+    if (missing.length) lines.push(`Missing services: ${missing.join(', ')}. They did not answer in time, so nothing of theirs is in this copy.`);
+    if (cut.length) lines.push(`Cut files: ${cut.join(', ')} cut some files at a limit, so those files are not whole. Each is named below.`);
+    if (!missing.length && !cut.length) {
+        lines.push(by('received').length ? 'Every service answered, and none said a file was cut.' : 'Complete: every service sent all of its files.');
+    }
+    lines.push('');
     for (const s of sections) {
-        if (s.status !== 'received') { lines.push(`${s.service}: MISSING (it did not answer before ${row.deadline}; ask for a new export later)`); continue; }
-        lines.push(`${s.service}: ${s.files} file(s)${s.truncated.length ? `; cut at the service's row limit: ${s.truncated.join(', ')}` : ''}${s.note ? ` (${s.note})` : ''}`);
+        const state = sectionState(s);
+        const note = s.note ? ` (${s.note})` : '';
+        if (state === 'missing') lines.push(`${s.service}: MISSING (it did not answer before ${row.deadline}; ask for a new export later)`);
+        else if (state === 'cut') lines.push(`${s.service}: CUT, ${s.files} file(s); cut at the service's row limit: ${s.truncated.join(', ')}${note}`);
+        else if (state === 'complete') lines.push(`${s.service}: COMPLETE, ${s.files} file(s)${note}`);
+        else lines.push(`${s.service}: ${s.files} file(s); it does not say whether any file was cut${note}`);
     }
     return lines.join('\n') + '\n';
 }
@@ -350,7 +374,8 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         const entries = own.files.map((f) => ({ name: `network/${f.name}`, data: JSON.stringify(f.content, null, 2) }));
         for (const p of parts) {
             const b = JSON.parse(p.body || '{"files":[]}');
-            sections.push({ service: p.service, status: 'received', files: b.files.length, truncated: b.truncated || [], note: b.note });
+            // A part's list is kept as sent (each name once); a part without one stays without one.
+            sections.push({ service: p.service, status: 'received', files: b.files.length, truncated: Array.isArray(b.truncated) ? [...new Set(b.truncated)] : undefined, note: b.note });
             for (const f of b.files) entries.push({ name: `${p.service}/${f.name}`, data: JSON.stringify(f.content, null, 2) });
         }
         for (const s of expected) if (!got.has(s)) sections.push({ service: s, status: 'missing' });
@@ -361,8 +386,10 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         fs.writeFileSync(file, buf, { mode: 0o600 });
         const status = expected.every((s) => got.has(s)) ? 'ready' : 'partial';
         const services = sections.map((s) => (s.status === 'received'
-            ? { service: s.service, status: 'received', files: s.files, bytes: s.service === 'network' ? Buffer.byteLength(JSON.stringify(own.files)) : parts.find((p) => p.service === s.service).bytes }
+            ? { service: s.service, status: 'received', files: s.files, bytes: s.service === 'network' ? Buffer.byteLength(JSON.stringify(own.files)) : parts.find((p) => p.service === s.service).bytes,
+                ...(Array.isArray(s.truncated) ? { truncated: [...new Set(s.truncated)].slice(0, 64) } : {}) }
             : { service: s.service, status: 'missing' }));
+        const anyCut = sections.some((s) => sectionState(s) === 'cut');
         await db.tx(async () => {
             await db.prepare('UPDATE account_exports SET status = ?, ready_at = ?, expires_at = ?, size_bytes = ?, services = ? WHERE id = ?')
                 .run(status, iso(now), iso(now + EXPORT_KEEP_MS), buf.length, JSON.stringify(services), row.id);
@@ -370,7 +397,7 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         });
         if (notify) {
             try {
-                notify(row.user_id, { title: 'Your data export is ready', message: status === 'ready' ? 'Download it from your account page within 7 days.' : 'Some services did not answer in time; the archive says which. Download it from your account page within 7 days.' });
+                notify(row.user_id, { title: 'Your data export is ready', message: `${status === 'ready' ? '' : 'Some services did not answer in time; the archive says which. '}${anyCut ? 'Some files were cut at a limit; the archive names them. ' : ''}Download it from your account page within 7 days.` });
             } catch { /* the page shows it anyway */ }
         }
         return true;

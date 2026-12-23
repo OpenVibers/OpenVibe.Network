@@ -562,8 +562,8 @@ async function renderExport() {
         return;
     }
     if (latest && (latest.status === 'ready' || latest.status === 'partial')) {
-        const missing = latest.services.filter((s) => s.status === 'missing').map((s) => s.service);
-        body.appendChild(ovEl('p', `Ready since ${whenText(latest.ready_at)} (${sizeText(latest.size_bytes || 0)}), until ${whenText(latest.expires_at)}.${missing.length ? ` Not included, because they did not answer in time: ${missing.join(', ')}. Ask again tomorrow for a complete copy.` : ''}`));
+        body.appendChild(ovEl('p', `Ready since ${whenText(latest.ready_at)} (${sizeText(latest.size_bytes || 0)}), until ${whenText(latest.expires_at)}.`));
+        for (const line of exportStatusLines(latest.services)) body.appendChild(ovEl('p', line));
         const dl = ovEl('button', 'Download (.zip)', 'btn btn-primary');
         dl.type = 'button';
         dl.onclick = () => downloadExport(latest.export_id, dl);
