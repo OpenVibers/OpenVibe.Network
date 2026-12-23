@@ -348,7 +348,7 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
         await first(db, ...event(['a']));
         await first(db, ...event(['b']));
         await first.flush();   // the stop: still away
-        const kept = () => fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+        const kept = () => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
         assert.deepEqual([written.length, kept().length, fs.statSync(file).mode & 0o777], [0, 2, 0o600]);
         const ids = kept().map((e) => e.event_id);
         const second = teller();
@@ -372,18 +372,24 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
         // (review of #1609 on 48be4a26) The start cannot read the file (once), and a change is owed before it can: the file is
         // added to, never replaced, so both go out, the older one first. A line cut short by a crash costs only itself.
         const event5 = JSON.parse(JSON.stringify({ ...written[0], event_id: ids[0].slice(0, -4) + 'ZZZZ' }));
-        fs.writeFileSync(file, `${JSON.stringify(event5)}\n`);
+        fs.writeFileSync(file, `${JSON.stringify(event5)}\n{"event_id":"evt_cut`);
         const { readFile } = fs.promises;
         fs.promises.readFile = async () => { throw Object.assign(new Error('input/output error'), { code: 'EIO' }); };
         away = true;
         const fifth = teller();
         try { await fifth.resume(db); await fifth(db, ...event(['e'])); } finally { fs.promises.readFile = readFile; }
         assert.match(errors.join(), /could not be read: input/);
-        fs.appendFileSync(file, '{"event_id":"evt_cut');
         away = false;
         await fifth.flush();
         assert.deepEqual([written.slice(4).map((e) => e.event_id === event5.event_id || e.payload.roles[0]), fs.existsSync(file)], [[true, 'e'], false]);
         assert.match(errors.at(-1), /a line of what an earlier process owed could not be read/);
+        // The process after a cut line reads what was added behind it, from the disk alone.
+        away = true;
+        fs.writeFileSync(file, '{"event_id":"evt_cut');
+        await teller()(db, ...event(['f']));
+        away = false;
+        await teller().resume(db);
+        assert.deepEqual(written.at(-1).payload.roles, ['f']);
     }
     console.log('machine switch fence: roles one at a time, the newest tap wins in any order, access switches too');
 })().catch((e) => { console.error(e); process.exit(1); });

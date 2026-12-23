@@ -316,7 +316,7 @@ function checked(type, event) {
  */
 function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(db).enqueue(db, env), after = (ms, fn) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); }, log = console } = {}) {
     const owed = [];   // [db, envelope, on disk already]
-    let last = Promise.resolve(), wait = 1000, planned = false, journal = file ? 'unread' : 'none';   // unread | empty | holds
+    let last = Promise.resolve(), wait = 1000, planned = false, begun = false, journal = file ? 'unread' : 'none';   // unread | empty | holds
     /** What an earlier process owed, before anything this one made. A journal that cannot be read now is asked again next time. */
     async function readJournal(db) {
         if (journal !== 'unread' || !db) return;
@@ -345,7 +345,9 @@ function createTeller({ file = null, write = (db, env) => eventRelay.writerFor(d
             const fresh = owed.filter((x) => !x[2]);
             if (fresh.length) {
                 await fs.promises.mkdir(path.dirname(file), { recursive: true });
-                await fs.promises.appendFile(file, fresh.map(([, env]) => `${JSON.stringify(env)}\n`).join(''), { mode: 0o600 });
+                // The first one starts a line of its own: a crash may have cut the last line of the process before.
+                await fs.promises.appendFile(file, `${begun ? '' : '\n'}${fresh.map(([, env]) => `${JSON.stringify(env)}\n`).join('')}`, { mode: 0o600 });
+                begun = true;
                 for (const x of fresh) x[2] = true;
                 if (journal === 'empty') journal = 'holds';
             } else if (!owed.length && journal === 'holds') { await fs.promises.rm(file, { force: true }); journal = 'empty'; }
