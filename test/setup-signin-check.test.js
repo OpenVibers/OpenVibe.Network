@@ -31,14 +31,20 @@ const { createSetupRoutes } = require('../server/admin/setup');
     console.log = quiet;
 
     // Google, recorded: discovery, then the token service. A disabled app answers 401 disabled_client.
+    // A fixed app's secret ('google-secret-fixed') is accepted: the made-up code is refused, as it should be.
+    // `tokenGate` holds Google's token answer back (a slow provider); `discovery` is what the discovery URL answers.
     const calls = [];
-    const fakeFetch = async (url) => {
+    let tokenGate = null;
+    let discovery = () => new Response(JSON.stringify({ issuer: 'https://accounts.google.com', token_endpoint: 'https://oauth2.googleapis.com/token' }), { status: 200 });
+    const fakeFetch = async (url, init = {}) => {
         const href = String(url);
         calls.push(href);
-        if (href === 'https://accounts.google.com/.well-known/openid-configuration') {
-            return new Response(JSON.stringify({ issuer: 'https://accounts.google.com', token_endpoint: 'https://oauth2.googleapis.com/token' }), { status: 200 });
-        }
+        if (href === 'https://accounts.google.com/.well-known/openid-configuration') return discovery();
         if (href === 'https://oauth2.googleapis.com/token') {
+            if (tokenGate) await tokenGate.wait;
+            if (new URLSearchParams(String(init.body || '')).get('client_secret') === 'google-secret-fixed') {
+                return new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Malformed auth code.' }), { status: 400 });
+            }
             return new Response(JSON.stringify({ error: 'disabled_client', error_description: 'The OAuth client was disabled.' }), { status: 401 });
         }
         if (href === 'https://steamcommunity.com/openid/login') return new Response('ok', { status: 200 });
@@ -70,6 +76,60 @@ const { createSetupRoutes } = require('../server/admin/setup');
     const alerts = await db.prepare("SELECT COUNT(*) AS n FROM operator_alerts WHERE source = 'signin-watch'").get();
     assert.equal(Number(alerts.n), 0, 'it only reads: no alert is opened');
     assert.equal(store.get()['google.enabled'] === false, false, 'and no switch changes');
+
+    // ── A slow check, and the key fixed while it waits: a press made after the save is about the stored key ──
+    const hold = () => { let open; const wait = new Promise((resolve) => { open = resolve; }); return { wait, open }; };
+    const tokenRequests = () => calls.filter((u) => u === 'https://oauth2.googleapis.com/token').length;
+    // Waits a bounded number of event-loop turns (no clock): a press that never gets there fails instead of hanging.
+    const until = async (fn, what) => {
+        for (let i = 0; !fn(); i += 1) {
+            if (i > 500000) throw new assert.AssertionError({ message: `never happened: ${what}` });
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+    };
+    // The owner fixes Google's secret while a check of the old one waits on Google, then presses again.
+    calls.length = 0;
+    tokenGate = hold();
+    let p1 = press();
+    await until(() => tokenRequests() === 1, 'the first press asks Google');
+    console.log = () => {};
+    await store.setSecret('google.client_secret', 'google-secret-fixed', { actor, reason: 'test' });
+    console.log = quiet;
+    let p2 = press();
+    await until(() => tokenRequests() === 2, 'a press after the key was saved asks Google again with the stored key');
+    tokenGate.open(); tokenGate = null;
+    let [a1, a2] = (await Promise.all([p1, p2])).map((x) => JSON.parse(x.text));
+    assert.equal(a1.apps[0].ok, false, 'the press before the save is about the old secret');
+    assert.equal(a2.apps[0].ok, true, 'the press after the save checks the secret stored now, not the earlier answer');
+    assert.match(a2.apps[0].message, /Google accepted the client id and secret/);
+
+    // Two presses on the same settings share one check: one token request, the same answer. (The route decides to
+    // share or start right after it reads the store's revision, so counting the reads says the second press decided.)
+    const realRevision = store.revision;
+    let revisionReads = 0;
+    store.revision = (...a) => { revisionReads += 1; return realRevision.apply(store, a); };
+    calls.length = 0;
+    tokenGate = hold();
+    p1 = press();
+    await until(() => tokenRequests() === 1, 'the first press asks Google');
+    const readsBefore = revisionReads;
+    p2 = press();
+    await until(() => revisionReads === readsBefore + 1, 'the second press reads the settings revision');
+    tokenGate.open(); tokenGate = null;
+    [a1, a2] = (await Promise.all([p1, p2])).map((x) => JSON.parse(x.text));
+    assert.equal(tokenRequests(), 1, 'two presses at once on the same settings: one check');
+    assert.deepEqual(a2.apps, a1.apps);
+    store.revision = realRevision;
+
+    // ── Google's discovery answers 200 but not its document: the keys were not checked, so it is not working ──
+    for (const answer of [() => new Response('<html>Service unavailable</html>', { status: 200 }), () => new Response(JSON.stringify({ issuer: 'https://accounts.google.com' }), { status: 200 })]) {
+        discovery = answer;
+        body = JSON.parse((await press()).text);
+        assert.equal(body.apps[0].id, 'google');
+        assert.equal(body.apps[0].ok, false, 'a discovery answer with no token endpoint is not "Works"');
+        assert.match(body.apps[0].message, /Google's discovery document named no token endpoint, so the keys could not be checked/);
+    }
+    discovery = () => new Response(JSON.stringify({ issuer: 'https://accounts.google.com', token_endpoint: 'https://oauth2.googleapis.com/token' }), { status: 200 });
 
     // ── Google switched off: not asked ──
     console.log = () => {};
@@ -127,6 +187,28 @@ const { createSetupRoutes } = require('../server/admin/setup');
     // The last answer stays when the rows are drawn again.
     S.SETUP.signinCheck = { master_on: true, apps: [{ id: 'google', name: 'Google', ok: false, message: 'x' }] };
     assert.match(S.setupSigninCheckHtml(), /data-signin-results role="status">.*Not working/);
+
+    // Two presses, the rows drawn again between them (a key saved), the earlier answering last: only the later
+    // press's answer is drawn and kept, in the box on screen now.
+    S.SETUP.signinCheck = null;
+    const pending = [];
+    ctx.api = () => new Promise((resolve) => { pending.push(resolve); });
+    const newBox = () => ({ className: '', textContent: '', innerHTML: '', hidden: true });
+    let onScreen = newBox();
+    ctx.document.querySelector = (sel) => (sel === '[data-signin-results]' ? onScreen : null);
+    const btn = () => ({ disabled: false, innerHTML: '' });
+    const first = ctx.setupSigninCheck(btn());
+    onScreen = newBox();
+    const second = ctx.setupSigninCheck(btn());
+    const fixedAnswer = { master_on: true, apps: [{ id: 'google', name: 'Google', ok: true, message: 'Google accepted the client id and secret.' }] };
+    const oldAnswer = { master_on: true, apps: [{ id: 'google', name: 'Google', ok: false, message: 'Google refused the client id or secret (disabled_client).' }] };
+    pending[1](fixedAnswer);
+    await second;
+    pending[0](oldAnswer);
+    await first;
+    assert.equal(S.SETUP.signinCheck, fixedAnswer, 'a late answer to an earlier press does not replace the later one');
+    assert.match(onScreen.innerHTML, /Works/);
+    assert.doesNotMatch(onScreen.innerHTML, /Not working/);
 
     console.log('setup sign-in check: Check all now shows each app\'s answer, owner only, reads only: passed');
     process.exit(0);

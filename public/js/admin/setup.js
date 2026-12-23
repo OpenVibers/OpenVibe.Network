@@ -234,17 +234,27 @@ function setupSigninResultsHtml(r) {
         + '</ul>';
 }
 
+// Only the latest press may draw its answer: an earlier one that answers late (a key was saved and the rows drawn
+// again in between) is about keys that may be gone. The box is found again when the answer comes, as the rows may
+// have been drawn again while it waited.
+let setupSigninSeq = 0;
 async function setupSigninCheck(button) {
-    const box = document.querySelector('[data-signin-results]');
+    const seq = ++setupSigninSeq;
+    const boxNow = () => document.querySelector('[data-signin-results]');
+    let box = boxNow();
     button.disabled = true;
     button.innerHTML = '<i class="fa-solid fa-flask" aria-hidden="true"></i> Checking…';
     if (box) { box.className = 'setup-result is-muted'; box.textContent = 'Asking each sign-in app\'s provider…'; box.hidden = false; }
     try {
         const r = await api('/api/admin/setup/sign-in-check', { method: 'POST', body: {} });
+        if (seq !== setupSigninSeq) return;
         SETUP.signinCheck = r;
-        if (box) { box.className = 'setup-result is-muted'; box.innerHTML = setupSigninResultsHtml(r); }
+        box = boxNow();
+        if (box) { box.className = 'setup-result is-muted'; box.innerHTML = setupSigninResultsHtml(r); box.hidden = false; }
     } catch (err) {
-        if (box) { box.className = 'setup-result is-bad'; box.textContent = err.message || 'The check did not run.'; }
+        if (seq !== setupSigninSeq) return;
+        box = boxNow();
+        if (box) { box.className = 'setup-result is-bad'; box.textContent = err.message || 'The check did not run.'; box.hidden = false; }
     } finally {
         button.disabled = false;
         button.innerHTML = '<i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now';

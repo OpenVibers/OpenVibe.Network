@@ -103,8 +103,12 @@ async function testProvider({ db, baseUrl, providerId, fetch: fetchImpl = global
             const res = await fetchImpl(`${p.issuer || p.discoveryIssuer}/.well-known/openid-configuration`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(6000), redirect: 'error' });
             if (!res.ok) return { ok: false, message: `${p.name}'s discovery document answered HTTP ${res.status}.` };
             if (p.kind === 'oidc' && !p.issuerTemplate) {
-                const meta = await res.json().catch(() => ({}));
-                const checked = await checkClient(fetchImpl, p, meta && meta.token_endpoint, configNs.valuesOf(store, providerId), baseUrl);
+                // A discovery answer that is not its document (a page, junk, no https token endpoint) leaves the keys
+                // unchecked: that is not working, never "reachable".
+                const meta = await res.json().catch(() => null);
+                const tokenEndpoint = meta && typeof meta.token_endpoint === 'string' ? meta.token_endpoint : '';
+                if (!/^https:\/\//.test(tokenEndpoint)) return { ok: false, message: `${p.name}'s discovery document named no token endpoint, so the keys could not be checked.` };
+                const checked = await checkClient(fetchImpl, p, tokenEndpoint, configNs.valuesOf(store, providerId), baseUrl);
                 if (checked) return checked;
             }
             return { ok: true, message: `${p.name} answered: its sign-in service is reachable.` };

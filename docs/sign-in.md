@@ -152,7 +152,10 @@ covers it.
 
 **Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
 (`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. It only reads: no switch, key,
-row state or alert changes; the press is audited as `setup_signin_check`. `test/setup-signin-check.test.js` covers it.
+row state or alert changes; the press is audited as `setup_signin_check`. A second press while a check runs shares
+its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A
+discovery document with no https token endpoint counts as not working (the keys could not be checked).
+`test/setup-signin-check.test.js` covers it.
 
 ## Signing out
 
