@@ -29,7 +29,10 @@
  *                 mark, a `total` that equals what it served, every item one this reader takes, every `at` a real ISO
  *                 time: not 2026-02-30, not before 2000, not over a year ahead), under the limit, naming fewer of that
  *                 type than the most this reader has seen a clean response name (a cap that held more then is not full
- *                 now, so everything of the type the site still has is listed). A reader that has not seen such a list
+ *                 now, so everything of the type the site still has is listed). A site can lower its cap (Design went from
+ *                 43 releases to twelve), so once a clean list names a newcomer of the type and no more of it than the
+ *                 clean list before (something was pushed out), that count is the cap now: the type removes nothing
+ *                 on that read, and later reads compare against it. A reader that has not seen such a list
  *                 yet (a restart) proves nothing and removes nothing. Then, per type, only rows strictly newer than
  *                 its oldest listed row can leave; rows at that time may sit past a cut and stay. The first miss is a
  *                 receipt in feed_item_misses (store.confirmMissing), written in the read's transaction; while one
@@ -89,7 +92,9 @@ function plausibleAt(v, nowMs) {
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
 function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6 } = {}) {
-    const state = new Map();   // site id → { etag, missingUntil, counts: Map type → most items one clean list named }
+    // site id → { etag, missingUntil, counts: Map type → most items one clean list named (or the cap last seen full),
+    //             named: Map type → the stored ids the last clean list named }
+    const state = new Map();
 
     function feedRow(site, bases, siteName, it) {
         let url = null;
@@ -176,7 +181,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const cut = CONTINUED.some((k) => d[k] !== undefined && d[k] !== null && d[k] !== false) || markedPartial(d)
             || (d.total !== undefined && d.total !== null && d.total !== d.items.length);
         const clean = !explicit && !cut && d.items.every((it) => feedRow(site, bases, siteName, it) !== null && ISO_AT.test(String(it.at)) && plausibleAt(it.at, now()));
-        state.set(site.id, { etag: null, counts: st.counts });
+        state.set(site.id, { etag: null, counts: st.counts, named: st.named });
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
         const videoFeed = site.id === 'media-hub';
@@ -190,6 +195,8 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 kept.get(type).add(row.source_id);
                 if (res && res.item && res.item.source_type === type) kept.get(type).add(String(res.item.source_id));
             };
+            // What each listed item is stored as (its URL twin, or itself), by its type and listed id.
+            const storedAs = new Map();
             let pending = 0;
             // Explicit withdrawals run first, in bounded batches, until every entry is handled. A key named here
             // never gets ingested below: withdrawal wins over items and restored.
@@ -218,6 +225,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     ? await store.applyVideoSiteItem(db, row, { touch: true })
                     : await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
                 keep(row.source_type, res, row);
+                storedAs.set(`${row.source_type}:${row.source_id}`, res && res.item && res.item.source_type === row.source_type ? String(res.item.source_id) : row.source_id);
                 if (res && res.created) created++;
             }
             // Republished rows outside the page window arrive as full items in `restored`; keep their original
@@ -257,16 +265,26 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 for (const [type, stored] of kept) for (const id of stored) seen.add(`${type}:${id}`);
                 await store.clearMisses(db, site.id, [...seen]);
                 for (const it of d.items) {
-                    const e = byType.get(it.type) || { keys: new Set(), oldest: Infinity };
+                    const e = byType.get(it.type) || { keys: new Set(), stored: new Set(), oldest: Infinity };
                     e.keys.add(String(it.id));
+                    const key = `${String(it.type)}:${String(it.id)}`;
+                    e.stored.add(storedAs.has(key) ? storedAs.get(key) : String(it.id));
                     const at = Date.parse(it.at);
                     if (at < e.oldest) e.oldest = at;
                     byType.set(it.type, e);
                 }
                 const before = st.counts || new Map();
+                // A cap seen full: the type names a row the last clean list did not, and no more rows than it did, so
+                // one was pushed out to make room. Its count is the site's cap now (a site may lower it), and this
+                // read proves nothing for the type.
+                const prior = st.named || new Map();
+                for (const [type, e] of byType) {
+                    const last = prior.get(type);
+                    e.full = !!last && e.stored.size <= last.size && [...e.stored].some((id) => !last.has(id));
+                }
                 if (d.items.length < LIMIT) {
                     for (const [type, e] of byType) {
-                        if (!before.has(type) || e.keys.size >= before.get(type)) continue;
+                        if (e.full || !before.has(type) || e.keys.size >= before.get(type)) continue;
                         const gone = await store.confirmMissing(db, site.id, type, [...(kept.get(type) || [])], { since: new Date(e.oldest).toISOString(), reads: 2 });
                         removed += gone.removed;
                         pending += gone.pending;
@@ -274,11 +292,17 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 }
             }
             const counts = new Map(st.counts || []);
-            if (clean) for (const [type, e] of byType) counts.set(type, Math.max(counts.get(type) || 0, e.keys.size));
-            return { created, removed, pending, counts };
+            const named = new Map(st.named || []);
+            if (clean) {
+                for (const [type, e] of byType) {
+                    counts.set(type, e.full ? e.keys.size : Math.max(counts.get(type) || 0, e.keys.size));
+                    named.set(type, e.stored);
+                }
+            }
+            return { created, removed, pending, counts, named };
         });
         // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.
-        state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null), counts: applied.counts });
+        state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null), counts: applied.counts, named: applied.named });
         return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
     }
 
