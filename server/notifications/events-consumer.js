@@ -230,12 +230,14 @@ function liveStarted(event, { now, maxAgeMs }) {
  * @param {{ record(event: object): string }} [o.projectUsage]  ../developer/usage.js createProjectUsage()
  * @param {{ apply(event: object): Promise<{outcome: string, detail?: object}> }} [o.sharing]  ../sharing/events.js
  */
-async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console }) {
+async function createEventsConsumer({ db, notifications, secrets, discord = () => null, moderationAudit = null, projectUsage = null, sharing = null, liveStartedMaxAgeMs = LIVE_STARTED_MAX_AGE_MS, now = () => Date.now(), log = console,
+    liveUrl = (require('../config').services && require('../config').services.live && require('../config').services.live.internalUrl) || 'http://127.0.0.1:3000',
+    liveFetch = globalThis.fetch }) {
     const keys = Array.isArray(secrets) ? secrets.filter((s) => typeof s === 'string' && s.length >= 32) : secretsFrom(secrets);
     const inbox = createPgInbox(db, { table: INBOX_TABLE, now });
     const userBySubject = db.prepare('SELECT id FROM users WHERE subject_id = ? AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0');
     const feedItemOf = db.prepare('SELECT title, url FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? LIMIT 1');
-    const streamerBySubject = db.prepare('SELECT id, username, display_name, avatar_url FROM users WHERE subject_id = ?');
+    const streamerBySubject = db.prepare('SELECT id, username, display_name, avatar_url FROM users WHERE subject_id = ? AND deleted_at IS NULL');
     const followersOf = db.prepare("SELECT follower_subject FROM user_follows WHERE target_type = 'channel' AND target_id = ? AND active = 1");
     // Announced schedules per streamer in the last 24 hours (one notice per follower each, so distinct events).
     const scheduledToday = db.prepare(`SELECT COUNT(DISTINCT (rich_content::jsonb -> 'context' ->> 'today_event_id')) AS n FROM notifications
@@ -285,8 +287,58 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         if (typeof v === 'string') return v;
         const streamer = await streamerBySubject.get(v.subject);
         if (!streamer) return 'ignored:channel';   // not a Network account: nobody to announce
-        const claim = await streamLive.claimAnnouncement(db, { streamerKey: streamer.id, streamId: v.streamId, now: now() });
-        if (claim.skipped) return { outcome: `skipped:${claim.reason}`, detail: { next_allowed_at: claim.next_allowed_at || null } };
+        await streamLive.lockStreamer(db, streamer.id);
+        const claim = await streamLive.claimAnnouncement(db, {
+            streamerKey: streamer.id, streamId: v.streamId, now: now(),
+            verifyResume: async ({ lastBroadcast }) => streamLive.verifyPublicContinuity({
+                liveUrl, fetchImpl: liveFetch, username: v.username, streamId: v.streamId, lastBroadcastId: lastBroadcast,
+            }),
+            verifyStream: async ({ streamId = v.streamId } = {}) => streamLive.verifyPublicStream({
+                liveUrl, fetchImpl: liveFetch, username: v.username, streamId,
+            }),
+        });
+        if (claim.skipped) {
+            // A continuation verified against Live's public channel state (same broadcast chain, within the window)
+            // refreshes the just-announced broadcast's notices in place even at the daily cap: no new rows, no repeat
+            // push/email/Discord. Unverified starts never relabel notices, and a delayed older start never rewinds.
+            if (claim.reason === 'resume' && claim.last_stream_id) {
+                const since = new Date(now() - 3 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
+                const rows = (await liveNoticesOf.all(streamer.id, since)).filter((r) => {
+                    try {
+                        const c = JSON.parse(r.rich_content || '{}').context;
+                        return c && String(c.stream_id) === String(claim.last_stream_id);
+                    } catch { return false; }
+                });
+                const name = v.displayName || streamer.display_name || streamer.username;
+                let refreshed = 0;
+                if (claim.ended) {
+                    // The resumed part already ended before its Start was delivered: keep the ended replay, now
+                    // naming the verified resumed stream, and never revive it live.
+                    for (const r of rows) {
+                        const f = streamLive.endedNotice(r, {
+                            name: claim.ended.name || name, title: (claim.verified && claim.verified.title) || claim.ended.title || null,
+                            streamId: v.streamId, endedAt: claim.ended.ended_at, durationSeconds: claim.ended.duration_seconds,
+                        });
+                        await endNotice.run(f.title, f.message || null, f.url, f.icon, f.rich_content, r.id);
+                        refreshed++;
+                    }
+                } else {
+                    for (const r of rows) {
+                        const f = streamLive.resumedNotice(r, {
+                            name, streamId: v.streamId, title: claim.verified.title, protocol: claim.verified.protocol,
+                            eventId: event.event_id, url: v.url,
+                        });
+                        await resumeNotice.run(f.title, f.message, f.url, f.icon, f.rich_content, r.id);
+                        refreshed++;
+                    }
+                }
+                if (claim.last_id != null) await streamLive.noteAnnouncementStream(db, claim.last_id, v.streamId);
+                return refreshed
+                    ? { outcome: 'refreshed', detail: { stream_id: v.streamId, notices: refreshed } }
+                    : { outcome: 'skipped:resume', detail: { stream_id: v.streamId } };
+            }
+            return { outcome: `skipped:${claim.reason}`, detail: { next_allowed_at: claim.next_allowed_at || null } };
+        }
         const followers = await followersOf.all(v.subject);
         const targets = new Set();
         let unresolved = 0;
@@ -315,8 +367,9 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
     // A stream's go-live notices once it ended (the owner's register #331): the streamer's STREAM_LIVE rows of the last
     // three days that name this stream. A few hundred rows at most (one per follower), each rewritten from its own
     // rich_content.
-    const liveNoticesOf = db.prepare(`SELECT id, rich_content FROM notifications WHERE type = 'STREAM_LIVE' AND sender_id = ? AND created_at > ?`);
-    const endNotice = db.prepare('UPDATE notifications SET title = ?, url = ?, icon = ?, rich_content = ? WHERE id = ?');
+    const liveNoticesOf = db.prepare(`SELECT id, message, rich_content FROM notifications WHERE type = 'STREAM_LIVE' AND sender_id = ? AND created_at > ?`);
+    const endNotice = db.prepare('UPDATE notifications SET title = ?, message = ?, url = ?, icon = ?, rich_content = ? WHERE id = ?');
+    const resumeNotice = db.prepare('UPDATE notifications SET title = ?, message = ?, url = ?, icon = ?, rich_content = ? WHERE id = ?');
 
     /** live.stream.ended inside the inbox transaction: "X was live", opening Live's /replay/<id>. → how many changed, or why none. */
     async function liveStreamEnded(event) {
@@ -328,6 +381,7 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         if (!Number.isSafeInteger(streamId) || streamId < 1 || !ids.isSubjectId('user', subject)) return 'ignored:payload';
         const streamer = await streamerBySubject.get(subject);
         if (!streamer) return 'ignored:channel';
+        await streamLive.lockStreamer(db, streamer.id);
         const since = new Date(now() - 3 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
         const rows = (await liveNoticesOf.all(streamer.id, since)).filter((r) => {
             try { const c = JSON.parse(r.rich_content || '{}').context; return c && Number(c.stream_id) === streamId; } catch { return false; }
@@ -335,9 +389,12 @@ async function createEventsConsumer({ db, notifications, secrets, discord = () =
         const name = clean(ch.display_name, 60) || streamer.display_name || streamer.username;
         const started = Date.parse(p.started_at || ''); const ended = Date.parse(p.ended_at || event.occurred_at || '');
         const seconds = Number(p.duration_seconds) > 0 ? Number(p.duration_seconds) : (Number.isFinite(started) && Number.isFinite(ended) && ended > started ? (ended - started) / 1000 : 0);
+        const endedAt = Number.isFinite(ended) ? new Date(ended).toISOString() : null;
+        const title = clean(p.title, 200) || null;
+        await streamLive.noteStreamEnded(db, { streamId, streamerKey: streamer.id, name, title, endedAt, durationSeconds: seconds });
         for (const r of rows) {
-            const f = streamLive.endedNotice(r, { name, streamId, endedAt: Number.isFinite(ended) ? new Date(ended).toISOString() : null, durationSeconds: seconds });
-            await endNotice.run(f.title, f.url, f.icon, f.rich_content, r.id);
+            const f = streamLive.endedNotice(r, { name, streamId, endedAt, durationSeconds: seconds });
+            await endNotice.run(f.title, f.message || null, f.url, f.icon, f.rich_content, r.id);
         }
         return rows.length;
     }
