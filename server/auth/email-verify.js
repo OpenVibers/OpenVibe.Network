@@ -14,9 +14,11 @@ function hashToken(t) { return crypto.createHash('sha256').update(String(t)).dig
 
 // What became of a link, as one stable word a client reads instead of matching the English sentence:
 //   verified    the link was good and the address is now verified
-//   used        the link was consumed before (by this request's twin, an earlier tab, a retry): never retry it
+//   used        the link was consumed before (by this request's twin, an earlier tab, a retry) and its address is
+//               still verified: never retry it
 //   expired     the link outlived its 60 minutes: ask for a new one
-//   invalidated the address changed, left the account, or went to another account: ask for a new one
+//   invalidated the address changed, left the account, went to another account, or is no longer verified since
+//               this link was used: ask for a new one
 //   invalid     no such link (mistyped, or its address was removed)
 const failed = (state, error) => ({ ok: false, state, error });
 
@@ -32,6 +34,18 @@ function secondsLeft(startedAt, windowSec, now = Date.now()) {
     const start = timeMs(startedAt);
     if (!Number.isFinite(start)) return windowSec;
     return Math.max(1, Math.min(windowSec, Math.ceil((start + windowSec * 1000 - now) / 1000)));
+}
+
+/**
+ * A link that was consumed before. "used" promises the address is confirmed, so it is said only while the link's
+ * address is still verified on its account; one unverified since (changed away and back, re-proof before making it
+ * primary) is "invalidated", so the person asks for a new link instead of being told there is nothing left to do.
+ */
+async function usedAnswer(db, row) {
+    const user = await db.prepare('SELECT 1 AS yes FROM users WHERE id = ? AND email_verified = 1 AND LOWER(email) = LOWER(?)').get(row.user_id, row.email);
+    const card = user || await db.prepare('SELECT 1 AS yes FROM account_emails WHERE user_id = ? AND verified = 1 AND LOWER(email) = LOWER(?)').get(row.user_id, row.email);
+    if (user || card) return failed('used', 'This verification link was already used.');
+    return failed('invalidated', 'This link was used before, but the address is no longer confirmed on your account — request a new one.');
 }
 
 function baseUrl(req) {
@@ -50,17 +64,30 @@ async function sendVerification(req, user, { force = false } = {}) {
     if (user.email_verified && !force) return { ok: false, reason: 'already-verified' };
     if (!emailService?.isEnabled) return { ok: false, reason: 'email-disabled' };
 
-    // Per-user: 1 per 3 minutes, N per day (site_settings email_verify_user_daily_cap, default 6).
-    // A throttled answer says when the next request can pass (retry_after), so a client waits that long instead of
-    // guessing or hammering the endpoint.
-    const recent = await db.prepare("SELECT COUNT(*) AS c, MAX(created_at) AS last FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-3 minutes')").get(user.id);
-    if ((recent?.c || 0) > 0) return { ok: false, reason: 'rate-limited', retry_after: secondsLeft(recent.last, 180) };
+    // Per-user: 1 per 3 minutes, N per day (site_settings email_verify_user_daily_cap, default 6); 5 per day per address.
+    // A throttled answer says when the next request can pass (retry_after): every window that holds it is counted and
+    // the longest one is named, so a client that waits that long is not turned away again by another window.
     const dayCap = parseInt(await db.getSetting('email_verify_user_daily_cap'), 10) || 6;
-    const today = await db.prepare("SELECT COUNT(*) AS c, MIN(created_at) AS first FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-1 day')").get(user.id);
-    if ((today?.c || 0) >= dayCap) return { ok: false, reason: 'cap', retry_after: secondsLeft(today.first, 86400) };
-    // Same address hammered from many accounts (abuse) — 5/day per address.
-    const perAddr = await db.prepare("SELECT COUNT(*) AS c, MIN(created_at) AS first FROM email_verification_tokens WHERE LOWER(email) = LOWER(?) AND created_at > datetime('now','-1 day')").get(user.email);
-    if ((perAddr?.c || 0) >= 5) return { ok: false, reason: 'cap', retry_after: secondsLeft(perAddr.first, 86400) };
+    const recent = await db.prepare("SELECT COUNT(*) AS c, MAX(created_at) AS last FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-3 minutes')").get(user.id);
+    const today = await db.prepare("SELECT COUNT(*) AS c FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-1 day')").get(user.id);
+    const perAddr = await db.prepare("SELECT COUNT(*) AS c FROM email_verification_tokens WHERE LOWER(email) = LOWER(?) AND created_at > datetime('now','-1 day')").get(user.email);
+    const n = (r) => Number(r?.c) || 0;
+    const waits = [];
+    if (n(recent) > 0) waits.push(secondsLeft(recent.last, 180));
+    const capped = n(today) >= dayCap || n(perAddr) >= 5;
+    if (n(today) >= dayCap) {
+        // The link that has to leave the 24 hours before one more fits (the oldest, or later when the cap was lowered).
+        const k = n(today) - dayCap;
+        const edge = await db.prepare("SELECT created_at FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-1 day') ORDER BY created_at ASC LIMIT 1 OFFSET ?").get(user.id, k);
+        waits.push(secondsLeft(edge?.created_at, 86400));
+    }
+    if (n(perAddr) >= 5) {
+        // Same address hammered from many accounts (abuse). The time of another account's link is not this caller's
+        // to learn, so when the link that has to leave is someone else's the answer is the whole day.
+        const edge = await db.prepare("SELECT user_id, created_at FROM email_verification_tokens WHERE LOWER(email) = LOWER(?) AND created_at > datetime('now','-1 day') ORDER BY created_at ASC LIMIT 1 OFFSET ?").get(user.email, n(perAddr) - 5);
+        waits.push(edge && String(edge.user_id) === String(user.id) ? secondsLeft(edge.created_at, 86400) : 86400);
+    }
+    if (waits.length) return { ok: false, reason: capped ? 'cap' : 'rate-limited', retry_after: Math.max(...waits) };
     // A bouncing address gets no more mail until the user changes it.
     if (user.email_bounced_at) return { ok: false, reason: 'bounced' };
 
@@ -78,13 +105,16 @@ async function consumeToken(db, raw) {
     const row = await db.prepare("SELECT * FROM email_verification_tokens WHERE token_hash = ?").get(hashToken(raw));
     if (!row) return failed('invalid', 'This verification link is invalid.');
     // Used before expired: a consumed link stays "used" however late the retry comes.
-    if (row.used_at) return failed('used', 'This verification link was already used.');
+    if (row.used_at) return usedAnswer(db, row);
     // An unreadable expiry counts as expired, never as still valid.
     const expiresAt = timeMs(row.expires_at);
     if (!Number.isFinite(expiresAt) || expiresAt < Date.now()) return failed('expired', 'This verification link has expired — request a new one from your account page.');
     const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
     if (!user) return failed('invalidated', 'Account not found.');
-    if (row.account_email_id) return require('../identity/emails').consume(db, row);
+    if (row.account_email_id) {
+        const r = await require('../identity/emails').consume(db, row);
+        return r?.state === 'used' ? usedAnswer(db, row) : r;
+    }
     if (!user.email || user.email.toLowerCase() !== String(row.email).toLowerCase()) {
         return failed('invalidated', 'Your email address changed since this link was sent — request a new one.');
     }
@@ -101,7 +131,7 @@ async function consumeToken(db, raw) {
         return true;
     });
     if (claimed === 'changed') return failed('invalidated', 'Your email address changed since this link was sent — request a new one.');
-    if (!claimed) return failed('used', 'This verification link was already used.');
+    if (!claimed) return usedAnswer(db, row);
     return { ok: true, state: 'verified', user };
 }
 

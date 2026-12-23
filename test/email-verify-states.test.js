@@ -107,6 +107,21 @@ const sha = (raw) => crypto.createHash('sha256').update(raw).digest('hex');
         assert.equal(r.state, 'invalidated');
         assert.equal((await db.prepare('SELECT verified FROM account_emails WHERE id = ?').get(`ae2-${ed}`)).verified, 0, 'the edited address stays unverified');
 
+        // ── A used link whose address is no longer verified does not say "already confirmed" ──
+        // (verified, then changed away and back: the address waits for a new proof; the old link cannot give it)
+        const hal = await mk('hal');
+        const halLink = await link(hal, 'hal@example.test');
+        assert.equal((await post('/email/verify', { token: halLink })).body.state, 'verified');
+        await db.prepare('UPDATE users SET email_verified = 0, email_verified_at = NULL WHERE id = ?').run(hal);
+        r = await post('/email/verify', { token: halLink });
+        assert.equal(r.status, 400);
+        assert.equal(r.body.state, 'invalidated', 'a used link of an address unverified since is not "used" (already confirmed)');
+        await db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(hal);
+        assert.equal((await post('/email/verify', { token: halLink })).body.state, 'used', 'still verified: used');
+        // The card twin: a card address verified by its link, then made to prove itself again (verified = 0).
+        await db.prepare('UPDATE account_emails SET verified = 0, verified_at = NULL WHERE id = ?').run(`ae-${ed}`);
+        assert.equal((await post('/email/verify', { token: edLink })).body.state, 'invalidated', 'card link: an address unverified since is not "used"');
+
         // ── Throttled resend says when to try again ──
         const fay = await mk('fay');
         signedIn = fay;
@@ -133,8 +148,55 @@ const sha = (raw) => crypto.createHash('sha256').update(raw).digest('hex');
         r = await post('/email/send-verification');
         assert.equal(r.status, 429);
         assert.equal(r.body.reason, 'cap');
-        assert.ok(r.body.retry_after > 3500 && r.body.retry_after <= 3600, `the oldest link (23 h ago) frees a slot in an hour (${r.body.retry_after})`);
+        // The oldest (23 h ago) frees the account's slot in an hour, but the address's own cap (5 a day) counts the same
+        // six links and still holds until the second oldest (22 h ago) leaves: the answer is the later of the two.
+        assert.ok(r.body.retry_after > 7190 && r.body.retry_after <= 7200, `the address's window holds for two hours (${r.body.retry_after})`);
         assert.equal(r.retryAfter, String(r.body.retry_after));
+        assert.equal(sent.length, 1);
+
+        // The 3-minute window and the day's cap hold at once (the day's last link went out a minute ago): the answer
+        // names the longer wait, so a client that waits retry_after is not turned away again.
+        const setCap = (v) => db.prepare("INSERT INTO site_settings (key, value, type) VALUES ('email_verify_user_daily_cap', ?, 'number') ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(v);
+        const ida = await mk('ida');
+        signedIn = ida;
+        for (let i = 0; i < 5; i++) {
+            await db.prepare("INSERT INTO email_verification_tokens (token_hash, user_id, email, expires_at, created_at) VALUES (?, ?, ?, datetime('now', '-23 hours'), datetime('now', ?))")
+                .run(sha(`ida-${i}`), ida, `ida-old${i}@example.test`, `-${2 + i} hours`); // earlier addresses: only the account's cap holds
+        }
+        await db.prepare("INSERT INTO email_verification_tokens (token_hash, user_id, email, expires_at, created_at) VALUES (?, ?, ?, datetime('now', '+59 minutes'), datetime('now', '-1 minutes'))")
+            .run(sha('ida-last'), ida, 'ida@example.test');
+        r = await post('/email/send-verification');
+        assert.equal(r.status, 429);
+        assert.equal(r.body.reason, 'cap', 'the cap, not "a few minutes", is what holds the request');
+        assert.ok(r.body.retry_after > 18 * 3600 - 10 && r.body.retry_after <= 18 * 3600, `the oldest of today's six (6 h ago) leaves in 18 h (${r.body.retry_after})`);
+        // The cap was lowered below today's count: one leaving is not enough, the wait runs to the one that makes room.
+        await setCap('4');
+        r = await post('/email/send-verification');
+        assert.ok(r.body.retry_after > 20 * 3600 - 10 && r.body.retry_after <= 20 * 3600, `three must leave: the third oldest (4 h ago) in 20 h (${r.body.retry_after})`);
+        await setCap('6');
+        assert.equal(sent.length, 1);
+
+        // The per-address cap counts other accounts' links: their times are not the caller's to learn.
+        const jo = await mk('jo');
+        await db.prepare('INSERT INTO account_emails (id, user_id, email) VALUES (?, ?, ?)').run(`ae-${jo}`, jo, 'shared@example.test');
+        await db.prepare("INSERT INTO email_verification_tokens (token_hash, user_id, email, expires_at, created_at, account_email_id) VALUES (?, ?, ?, datetime('now', '-4 hours'), datetime('now', '-5 hours'), ?)")
+            .run(sha('jo-0'), jo, 'shared@example.test', `ae-${jo}`);
+        const kim = (await db.prepare('INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?) RETURNING id').run('kim', 'shared@example.test', 'x')).lastInsertRowid;
+        signedIn = kim;
+        for (let i = 0; i < 4; i++) {
+            await db.prepare("INSERT INTO email_verification_tokens (token_hash, user_id, email, expires_at, created_at) VALUES (?, ?, ?, datetime('now', '-1 hours'), datetime('now', ?))")
+                .run(sha(`kim-${i}`), kim, 'shared@example.test', `-${10 + i * 4} minutes`);
+        }
+        r = await post('/email/send-verification');
+        assert.equal(r.status, 429);
+        assert.equal(r.body.reason, 'cap');
+        assert.equal(r.body.retry_after, 86400, 'another account\'s link 5 h ago is not given away as "19 h left"');
+        // When the link that has to leave is the caller's own, its real time is fine to say.
+        await db.prepare('DELETE FROM email_verification_tokens WHERE token_hash = ?').run(sha('jo-0'));
+        await db.prepare("INSERT INTO email_verification_tokens (token_hash, user_id, email, expires_at, created_at) VALUES (?, ?, ?, datetime('now', '-1 hours'), datetime('now', '-2 hours'))")
+            .run(sha('kim-4'), kim, 'shared@example.test');
+        r = await post('/email/send-verification');
+        assert.ok(r.body.retry_after > 22 * 3600 - 10 && r.body.retry_after <= 22 * 3600, `own oldest (2 h ago): 22 h (${r.body.retry_after})`);
         assert.equal(sent.length, 1);
 
         // A refusal that is not a throttle has no retry_after: waiting would not help.
