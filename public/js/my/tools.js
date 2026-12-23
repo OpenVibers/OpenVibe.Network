@@ -92,6 +92,9 @@ const aiActivityInFlight = {}, aiActivityWrites = {};
 // Switches whose save failed and whose stored value has not been read back since: shown neither on nor off, and the
 // status keeps saying so ("Saved." of the other switch never hides it).
 const aiActivityUnresolved = {};
+// Switches whose last save got no answer (the connection dropped or timed out, or the gateway gave up waiting): the
+// server may still store it after any read, so no read settles them; only a later save of that switch that answers does.
+const aiActivityUnanswered = {};
 function aiActivityAccount() {
     return { active: localStorage.getItem('openvibe_active_account'), token: getAuthToken() };
 }
@@ -132,6 +135,12 @@ async function loadAiActivityPrefs() {
     catch { aiActivityStatus(aiActivityUnresolvedText() || 'Could not load your AI activity choices.'); return; }
     if (aiActivityGone) return;
     if (!aiActivityOwner) aiActivityOwner = account;
+    else if (!aiActivitySameOwner(account)) {
+        // Another account's answer (a read that left before a switch in another tab and came back after a newer
+        // read owned the page): never painted as the owner's. If that account is still the active one, lock.
+        if (!aiActivitySameOwner(aiActivityAccount())) aiActivitySwitched();
+        return;
+    }
     const p = (me && me.preferences && me.preferences.ai_activity) || {};
     for (const [id, key] of Object.entries(AI_ACTIVITY_SWITCHES)) {
         const input = document.getElementById(id);
@@ -139,7 +148,7 @@ async function loadAiActivityPrefs() {
         // A switch with a save still waiting shows the choice being saved, not the account's older value.
         if (key in aiActivityPending) input.checked = aiActivityPending[key].value;
         // Only a read no save of this switch overlapped tells what the account holds; it also settles a failed save.
-        else if (!busy[key] && (aiActivityWrites[key] || 0) === before[key]) { input.checked = p[key] === true; delete aiActivityUnresolved[key]; }
+        else if (!busy[key] && !aiActivityUnanswered[key] && (aiActivityWrites[key] || 0) === before[key]) { input.checked = p[key] === true; delete aiActivityUnresolved[key]; }
         aiActivityPaint(id, key);
         input.disabled = false;
     }
@@ -171,6 +180,7 @@ function saveAiActivityPrefs(input) {
         settled();
         if (!failed) {
             delete aiActivityUnresolved[key];
+            delete aiActivityUnanswered[key];
             aiActivityPaint(input.id, key);
             const unresolved = aiActivityUnresolvedText();
             if (unresolved) aiActivityStatus(unresolved);
@@ -182,6 +192,7 @@ function saveAiActivityPrefs(input) {
         }
         // Not saved: the box shows neither choice until a read tells what the account holds.
         aiActivityUnresolved[key] = true;
+        if (failed.network || failed.status === 504) aiActivityUnanswered[key] = true;
         aiActivityPaint(input.id, key);
         aiActivityStatus(failed.message || 'Could not save. Try again.');
         await loadAiActivityPrefs();

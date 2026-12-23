@@ -56,7 +56,7 @@ function page() {
         AbortController, console,
         setTimeout: (fn, ms) => { if (ms !== 15000 && ms !== 2000) setImmediate(fn); return 0; },   // the read retry runs, the rest waits forever
         clearTimeout: () => {},
-        rule: () => 'ok',   // per request: 'ok' | 'fail' (a 500) | 'drop' (no connection) | 'hold' (answered by the test)
+        rule: () => 'ok',   // per request: 'ok' | 'fail' (a 500) | '504' (no answer from upstream) | 'drop' (no connection) | 'hold' (answered by the test)
         fetch: (url, init) => {
             assert.ok(!('token' in init), 'the bound token is not passed on to fetch');
             const token = String((init.headers && init.headers.Authorization) || '').replace(/^Bearer /, '');
@@ -69,6 +69,7 @@ function page() {
                     if (how === 'drop') return reject(new TypeError('Failed to fetch'));
                     if (!account) return resolve(response(401, { error: 'Unauthorized' }));
                     if (how === 'fail') return resolve(response(500, { error: 'Server error' }));
+                    if (how === '504') return resolve(response(504, {}));
                     if (req.method === 'PUT') { Object.assign(account.prefs, req.body.ai_activity); return resolve(response(200, { ok: true, ai_activity: { ...account.prefs } })); }
                     return resolve(response(200, { user: { id: account.id }, preferences: { ai_activity: snapshot } }));
                 };
@@ -247,6 +248,62 @@ cases.push(['point 2: a new save of an unresolved switch settles it', async () =
     }
 }]);
 
+cases.push(['point 1: a load answered for another account is never painted', async () => {
+    // Two loads straddle an account switch in another tab (the tab opened twice, the first read slow): whichever
+    // answers first owns the page, and the other account's answer is discarded instead of painted as the owner's.
+    for (const order of ['A answers last', 'B answers last']) {
+        const { ctx, a, l, accounts, requests, switchTo, status } = page();
+        accounts['tok-b'].prefs = { show_ai_activity: true, show_me_as_lender: true };
+        ctx.rule = () => 'hold';
+        const first = ctx.loadAiActivityPrefs();
+        await settle();
+        switchTo('tok-b', '2');
+        const second = ctx.loadAiActivityPrefs();
+        await settle();
+        const [readA, readB] = requests;
+        assert.deepStrictEqual([readA.token, readB.token], ['tok-a', 'tok-b']);
+        if (order === 'A answers last') {
+            readB.answer('ok'); await second;
+            readA.answer('ok'); await first;
+            assert.deepStrictEqual([a.checked, l.checked], [true, true], `${order}: B's page shows B's choices, not A's`);
+            assert.ok(!/switched/.test(status()), status());
+        } else {
+            readA.answer('ok'); await first;
+            readB.answer('ok'); await second;
+            assert.deepStrictEqual([a.checked, l.checked], [false, false], `${order}: A's page never shows B's choices`);
+            assert.deepStrictEqual([a.disabled, l.disabled], [true, true], `${order}: locked until a reload`);
+            assert.ok(/switched accounts/.test(status()), status());
+        }
+    }
+}]);
+cases.push(['point 2: a save with no answer is not settled by a read', async () => {
+    // An opt-in gets no answer (the connection drops or times out) while the server still holds it, and the read-back
+    // is answered before the server stores it: the read cannot tell, so the switch stays unconfirmed instead of
+    // showing off while the account ends on. A later save of it that answers settles it.
+    for (const how of ['drop', 'gateway timeout']) {
+        const { ctx, a, accounts, puts, requests, status } = page();
+        await ctx.loadAiActivityPrefs();
+        ctx.rule = () => 'hold';
+        a.checked = true; const save = ctx.saveAiActivityPrefs(a);
+        await settle();
+        if (how === 'drop') puts()[0].answer('drop');
+        else puts()[0].answer('504');
+        await settle();
+        const read = requests.filter((r) => r.method === 'GET').pop();
+        assert.strictEqual(requests.indexOf(read) > requests.indexOf(puts()[0]), true, `${how}: the read-back was sent`);
+        read.answer('ok');   // the account as it was before the late write
+        await save;
+        accounts['tok-a'].prefs.show_ai_activity = true;   // the server stores the opt-in late
+        assert.strictEqual(a.indeterminate, true, `${how}: shown neither on nor off`);
+        assert.ok(status().includes('Could not confirm “Show my AI activity”'), `${how}: ${status()}`);
+        ctx.rule = () => 'ok';
+        await ctx.loadAiActivityPrefs();
+        assert.strictEqual(a.indeterminate, true, `${how}: a later read does not settle it either`);
+        a.checked = false; await ctx.saveAiActivityPrefs(a);
+        assert.deepStrictEqual([accounts['tok-a'].prefs.show_ai_activity, a.checked, a.indeterminate], [false, false, false], `${how}: a save that answers settles it`);
+        assert.strictEqual(status(), 'Saved.');
+    }
+}]);
 (async () => {
     let failed = 0;
     for (const [name, run] of cases) {
