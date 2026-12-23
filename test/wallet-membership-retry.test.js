@@ -185,6 +185,8 @@ function sheet(answer) {
             state: () => document.querySelector('#w-member-state').textContent,
         };
     }
+    /** The sheet's own × (build(): aria-label Close). */
+    function closeButton(t) { return t.document.querySelector('#w-member-sheet button[aria-label="Close"]'); }
     function jwt(sub, n) { return `h.${Buffer.from(JSON.stringify({ sub, iat: n })).toString('base64url')}.s${n}`; }
 
     // A lost Plus join that Billing did charge, then a switch to Pro, then Plus again: that last press is a new join.
@@ -613,6 +615,10 @@ function sheet(answer) {
         assert.match(t.state(), /signed in to another account now/);
         assert.match(t.document.querySelector('.w-plan .w-plan-price').textContent, /^\$9 a month/, "the sheet is B's own, at B's price");
         assert.doesNotMatch(t.document.body.textContent, /\$7|\$5 a month/, "nothing of A's price is left on the sheet");
+        // The review's point 3 (12-23, second round): that early return still turns the sheet's × back on, so B can close it.
+        assert.equal(closeButton(t).disabled, false, "B can close the sheet with × after A's late refusal");
+        closeButton(t).click();
+        assert.equal(t.document.querySelector('#w-member-sheet').open, false, '× closes it');
     }
 
     // The twin path, "Stop renewing": A's stop fails with A's own words after B is signed in; they are not said to B.
@@ -634,6 +640,26 @@ function sheet(answer) {
         assert.doesNotMatch(t.state(), /Plus renews|could not be stopped/, "A's failure is not said on B's sheet");
         assert.match(t.state(), /signed in to another account now/);
         assert.match(t.document.querySelector('#w-member-now').textContent, /^Pro/, "B's own membership");
+        assert.equal(closeButton(t).disabled, false, "B can close the sheet with × after A's failed stop");
+    }
+
+    // Every other way an ask ends turns × back on too: a join that went through, a refusal for the same account, and a
+    // press on a sheet read for another account (nothing sent).
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        await t.press('Join Plus');
+        assert.equal(t.state(), 'Welcome to Plus.');
+        assert.equal(closeButton(t).disabled, false, 'after a join that went through');
+        b.beforeNextPost(() => b.price('pro', 1200, 12));
+        await t.press('Switch to Pro');
+        assert.match(t.state(), /now \$12 a month/);
+        assert.equal(closeButton(t).disabled, false, 'after a refused switch');
+        t.signIn('usr_b', 2);
+        await t.press('Stop renewing');
+        assert.deepEqual(b.posts.filter((p) => p.who === 'usr_b'), [], "nothing is sent for A's sheet pressed as B");
+        assert.equal(closeButton(t).disabled, false, "after a press on another account's sheet");
     }
 
     // The same refusal with no change of account still says its own words to the account that pressed.

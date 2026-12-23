@@ -20,8 +20,11 @@
     const $ = (id) => document.getElementById(id);
     let DATA = null;
     // The account DATA was read for (W.account(): the token's subject). The page shows one account's money only: when
-    // another is signed in (another tab), DATA and everything drawn from it go before that account's is read.
+    // another is signed in (another tab), DATA and everything drawn from it go before that account's is read. A read that
+    // failed keeps the account it was for (the page shows its error), so another account signed in later is read too.
+    // undefined: nothing read or tried yet; NOBODY: the page stands for no account, so any account signed in is read.
     let dataWho;
+    const NOBODY = Symbol('nobody');
     let filter = 'all';
     let transfer = { project: null, key: null, fixed: false };
 
@@ -516,6 +519,9 @@
                     renderActions();
                 } catch (e) {
                     if (W.account() !== who) continue;
+                    // Nothing read, but the page now stands for this account (its retries, its error): another account
+                    // signed in after this is read at once (forOther), not left on this one's error.
+                    if (!DATA) dataWho = who;
                     if (attempt < RETRY_MS.length) { retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]); return; }
                     if (DATA) return;   // the last good numbers stay (this account's: another's went in forOther)
                     banner("The wallet couldn't load right now.", true);
@@ -525,8 +531,10 @@
                 }
                 return;
             }
-            // The account kept changing while it was read: the page shows nobody's money.
+            // The account kept changing while it was read: the page shows nobody's money, and stands for nobody, so
+            // the next storage or focus event reads the account signed in then.
             forOther();
+            dataWho = NOBODY;
             banner('Your account changed while the wallet was loading.', true);
         })().finally(() => { loading = null; });
         return loading;

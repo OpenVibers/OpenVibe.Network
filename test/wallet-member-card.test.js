@@ -59,15 +59,22 @@ async function wallet(members, money = {}) {
             }));
         }
         if (p === '/api/wallet') {
-            return new Promise((resolve) => wallets.push({ who: sub, answer: () => resolve(answer(200, money[sub])) }));
+            return new Promise((resolve) => wallets.push({
+                who: sub,
+                answer: () => resolve(answer(200, money[sub])),
+                fail: () => resolve(answer(502, { error: 'billing.unavailable' })),
+            }));
         }
         return answer(404, { error: 'not_found' });
     };
     window.fetch = fetch;
+    // A timer the page plans is kept, never run on a clock: the test runs the planned ones when it says so.
+    const timers = new Map();
+    let timerId = 0;
     const ctx = vm.createContext({
         window, document, fetch, atob, URL, Intl, Date, Math, Number, String, JSON, BigInt, AbortSignal, console,
-        // A retry the page plans is noted, never run: no test waits on a clock.
-        setTimeout: () => 0, clearTimeout: () => {},
+        // A retry the page plans is noted, never run by itself: no test waits on a clock.
+        setTimeout: (fn) => { timers.set(++timerId, fn); return timerId; }, clearTimeout: (id) => { timers.delete(id); },
         localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
     });
     for (const f of ['common.js', 'sheets.js', 'membership.js', 'page.js']) vm.runInContext(script(f), ctx, { filename: f });
@@ -76,6 +83,9 @@ async function wallet(members, money = {}) {
     return {
         reads, wallets, card, document,
         async answerWallet(i = wallets.length - 1) { wallets[i].answer(); await tick(); },
+        async failWallet(i = wallets.length - 1) { wallets[i].fail(); await tick(); },
+        /** The time the page waits before its planned retries has passed: they run now. */
+        async timePasses() { const due = [...timers.values()]; timers.clear(); for (const fn of due) fn(); await tick(); },
         /** Another tab signs in to `sub`: the shared token changes and the browser says so with a storage event. */
         async signIn(sub, n) { store.ov_token = jwt(sub, n); for (const fn of listeners.storage || []) fn({ key: 'ov_token' }); await tick(); },
         /** The same change seen only when the person comes back to this tab. */
@@ -205,6 +215,37 @@ const OFFER = /^Not a member · Plus \$5 or Pro \$10 a month.* · See plans$/;
         assert.equal(w.wallets[1].who, 'usr_b');
         await w.answerWallet(1);
         assert.match(w.document.getElementById('w-vibes-amount').textContent, /^2\.50/);
+    }
+
+    // The review's point 4 (12-23, second round): B's wallet read fails every time, so the page shows B's error. C is then
+    // signed in (a storage event, or the person comes back to the tab): the page reads C's wallet at once and shows
+    // it, instead of leaving C on B's error until a manual retry.
+    for (const how of ['storage', 'focus']) {
+        const usrC = { state: { balance: 'closed', vibes: 'open' }, vibes: { credit: 4200, scale: 2, bits_per_usd: 100 }, opencoins: 9, balance: null, projects: [],
+            activity: [{ id: 'txn_c', at: '2026-12-22T10:00:00.000Z', kind: 'vibes', label: 'Bought more Vibes', amount: 4200 }] };
+        const w = await wallet({ usr_a: PRO }, { ...MONEY, usr_c: usrC });
+        await w.answerWallet(0);
+        await w.signIn('usr_b', 2);
+        assert.equal(w.wallets.length, 2);
+        assert.equal(w.wallets[1].who, 'usr_b');
+        await w.failWallet(1);
+        await w.timePasses();
+        assert.equal(w.wallets.length, 3, `${how}: B's read is tried again`);
+        await w.failWallet(2);
+        await w.timePasses();
+        assert.equal(w.wallets.length, 4, `${how}: and once more`);
+        await w.failWallet(3);
+        await w.timePasses();
+        assert.equal(w.wallets.length, 4, `${how}: B's retries are spent`);
+        assert.match(w.document.getElementById('w-banner').textContent, /couldn't load/, `${how}: B's error is shown`);
+        if (how === 'storage') await w.signIn('usr_c', 3);
+        else { await w.signInQuietly('usr_c', 3); await w.focus(); }
+        assert.equal(w.wallets.length, 5, `${how}: the wallet is read for C at once, not left on B's error`);
+        assert.equal(w.wallets[4].who, 'usr_c');
+        assert.doesNotMatch(w.document.getElementById('w-banner').textContent, /couldn't load/, `${how}: B's error is not C's`);
+        await w.answerWallet(4);
+        assert.match(w.document.getElementById('w-vibes-amount').textContent, /^42(\.00)?/, `${how}: C's own Vibes`);
+        assert.match(w.document.getElementById('w-activity').textContent, /Bought more Vibes/, `${how}: C's own activity`);
     }
 
     // The same account with a refreshed token keeps its numbers and reads nothing more.

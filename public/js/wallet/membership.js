@@ -67,7 +67,7 @@
         const head = el('div', 'ovk-sheet-head');
         head.appendChild(el('h2', null, 'Membership')).id = 'w-member-h';
         const close = el('button', 'ovk-icon-btn', '×');
-        close.type = 'button'; close.setAttribute('aria-label', 'Close'); close.title = 'Close';
+        close.type = 'button'; close.id = 'w-member-close'; close.setAttribute('aria-label', 'Close'); close.title = 'Close';
         close.addEventListener('click', () => sheet.close());
         head.appendChild(close);
         const body = el('div', 'ovk-sheet-body');
@@ -207,6 +207,15 @@
         return were;
     }
 
+    /**
+     * An ask is over, however it ended: the sheet's own × (the one button no read draws again) is on, so the person
+     * can always close the sheet. The plan buttons are left as the path that ended the ask set them.
+     */
+    function unlockClose() {
+        const close = sheet && sheet.querySelector('#w-member-close');
+        if (close) close.disabled = false;
+    }
+
     /** A press on a sheet read for another account (or for none known): show the signed-in account's, send nothing. */
     async function another(were) {
         const data = await load();
@@ -285,6 +294,8 @@
             }
             say(message);
             for (const b of were) b.disabled = false;
+        } finally {
+            unlockClose();
         }
     }
 
@@ -305,6 +316,8 @@
             if (await failedFor(who)) return;
             say(err && err.message ? err.message : 'That did not go through. Nothing was charged.');
             for (const b of were) b.disabled = false;
+        } finally {
+            unlockClose();
         }
     }
 
