@@ -17,7 +17,9 @@
  *   - A change that has started is waited for (`serial`'s `wait`): the person is answered by then (503, not sure), but
  *     the next change for the switch starts only once this one has really ended at Bot. Cutting a change off at a
  *     timeout let the next one reach Bot first and the late one land after it, over a newer acknowledged tap. A change
- *     whose turn has not come by then is dropped instead, and changes nothing.
+ *     whose turn has not come by then is dropped instead, and changes nothing. Its place in the order stays: a tap is
+ *     counted as it arrives, before it queues, so the page's retry of a dropped On never lands over the Off another tab
+ *     saved in between (review of #1609, 12-23).
  *
  * Kept in this process only: Network runs as one process (deploy/systemd/openvibe-network.service), and a fence is only
  * needed for the seconds a request can be late, so nothing about a machine is stored (registry/machines.js says why).
@@ -96,9 +98,10 @@ function createSwitchIntents({ now = () => Date.now(), after = (ms, fn) => { con
 
     /**
      * Whether this tap on `part` must change nothing: an older tap than one the same page already sent, or the same tap
-     * again after another tap (any page's, or a change with no intent) came for the switch. Called inside `serial`, it
-     * also records a new tap as the newest before the change is tried: a refused or failed newer tap still makes the
-     * older one stale. A change without an intent (an older page, the admin guide) is recorded too, and never stale.
+     * again after another tap (any page's, or a change with no intent) came for the switch. Asked once per request, as it
+     * arrives and before it joins the queue (`serial`): it also records a new tap as the newest, so a refused, failed or
+     * dropped newer tap still makes the older one stale. A change without an intent (an older page, the admin guide) is
+     * recorded too, and never stale.
      */
     function stale(key, part, intent) {
         prune();

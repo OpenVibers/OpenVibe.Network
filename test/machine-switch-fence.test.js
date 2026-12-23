@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 const express = require('express');
 const { ids } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
-const { routers, createBotClient } = require('../server/registry/machines');
+const { routers, createBotClient, createTeller } = require('../server/registry/machines');
 const access = require('../server/link/access');
 const { createSwitchIntents } = require('../server/registry/switch-intents');
 
@@ -259,10 +259,61 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
             // The page tries the Off again (its 503 is passing): it is the newest tap, and lands.
             assert.equal((await post('/watch-probe', { on: false, intent: tap('slowAAAA', 4) })).body.machine.controls.watch_probe, false);
             assert.equal(bot2.watch_probe, false);
+
+            // (review of #1609 on fb530135) A dropped On keeps its place in the order: another tab's Off is saved, and the first
+            // tab's retry of that On must not turn the switch back on.
+            holdWrites = 1;
+            const busy = post('/watch-probe', { on: false, intent: tap('slowAAAA', 5) });
+            await settle(() => atBot.length === 1);
+            const n = queued;
+            const droppedOn = post('/watch-probe', { on: true, intent: tap('tabAAAAA', 1) });
+            await settle(() => queued === n + 1);
+            late();
+            assert.deepEqual([(await busy).status, (await droppedOn).status], [503, 503]);
+            atBot.shift()();
+            const off = await post('/watch-probe', { on: false, intent: tap('tabBBBBB', 1) });
+            assert.deepEqual([off.status, off.body.machine.controls.watch_probe], [200, false], 'the other tab\'s Off is saved');
+            const again = await post('/watch-probe', { on: true, intent: tap('tabAAAAA', 1) });
+            assert.deepEqual([again.status, again.body.stale, again.body.machine.controls.watch_probe, bot2.watch_probe], [200, true, false, false], 'the dropped On, tried again, changes nothing');
+            // ...and a new tap of that tab counts as ever.
+            assert.equal((await post('/watch-probe', { on: true, intent: tap('tabAAAAA', 2) })).body.machine.controls.watch_probe, true);
         } finally {
             AbortSignal.timeout = realTimeout;
             server2.close();
         }
+    }
+
+    // A role saved at Bot whose event could not be written: the person is answered as saved, the retry says the same, and the
+    // event still goes out, once, before the next change's.
+    {
+        const roles3 = { now: [] }, written = [], errors = [];
+        let broken = 2, again = null;
+        const tell = createTeller({ after: (_ms, fn) => { again = fn; }, log: { error: (m) => errors.push(m) },
+            write: async (_db, env) => { if (broken > 0) { broken--; throw new Error('database is away'); } written.push(env); } });
+        const machine3 = () => ({ machine: { id, kind: 'onboard', online: true, roles: [...roles3.now], running: [] } });
+        const bot3 = { get: async () => machine3(), roles: async (_s, _i, r) => { roles3.now = [...r]; return machine3(); }, revoke: async () => machine3() };
+        const app3 = express();
+        app3.locals.db = db;
+        app3.use('/api/v1/machines', routers({ bot: bot3, requireAuth: (req, _res, next) => { req.user = { subject_id: owner }; next(); }, publicKey: '', issuer: '', intents: createSwitchIntents(), tell }).hub);
+        const server3 = app3.listen(0, '127.0.0.1');
+        await new Promise((go) => server3.once('listening', go));
+        try {
+            const post = async (path, body) => {
+                const r = await fetch(`http://127.0.0.1:${server3.address().port}/api/v1/machines/${id}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+                return [r.status, (await r.json()).machine.roles];
+            };
+            const role = require('../server/registry/machines').roleIds()[0];
+            assert.deepEqual(await post(`/roles/${role}`, { on: true, intent: tap('eventAAA', 1) }), [200, [role]], 'Bot saved it: the page is told so');
+            assert.deepEqual([written.length, errors.length], [0, 1], 'the event is owed, and the log says so');
+            assert.deepEqual(await post(`/roles/${role}`, { on: true, intent: tap('eventAAA', 1) }), [200, [role]], 'the same tap again: already on');
+            assert.deepEqual(await post(`/roles/${role}`, { on: false, intent: tap('eventAAA', 2) }), [200, []]);
+            assert.equal(written.length, 0, 'the first event still comes first');
+            await again();
+            assert.deepEqual(written.map((e) => [e.event_type, e.payload.roles]), [['network.machine.roles_changed', [role]], ['network.machine.roles_changed', []]], 'both go out, in order');
+            assert.notEqual(written[0].event_id, written[1].event_id);
+            assert.equal((await post('/revoke', {}))[0], 200);
+            assert.deepEqual(written.slice(2).map((e) => e.event_type), ['network.machine.revoked'], 'nothing is sent twice');
+        } finally { server3.close(); }
     }
     console.log('machine switch fence: roles one at a time, the newest tap wins in any order, access switches too');
 })().catch((e) => { console.error(e); process.exit(1); });

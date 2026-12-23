@@ -90,10 +90,11 @@ async function putSettings(db, principal, who, body, { intent = null, intents = 
         fail(422, 'link_access.invalid_settings', 'settings must be boolean owner switches');
     }
     const lane = `${principal}|access`;
+    const old = keys.map((key) => body[key] !== undefined && intents.stale(lane, key, intent));   // counted as they arrive, before the queue
     return intents.serial(lane, async () => {
         // One statement, each column on its own: two switches saved at the same moment both count (12-22: reading the four
         // and writing them back let the second save undo the first).
-        const said = keys.map((key) => (body[key] === undefined || intents.stale(lane, key, intent) ? null : +body[key]));
+        const said = keys.map((key, i) => (body[key] === undefined || old[i] ? null : +body[key]));
         if (said.some((v) => v !== null)) {
             await db.prepare(`INSERT INTO link_access_settings (principal_id, ${keys.join(', ')}, updated_at)
                 VALUES (?, ${keys.map(() => 'COALESCE(?::bigint, 0)').join(', ')}, ?) ON CONFLICT (principal_id) DO UPDATE SET

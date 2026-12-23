@@ -286,12 +286,46 @@ function envelope(type, { actor, subject, payload, at }) {
  * Publish a machine event into the outbox (OpenVibe.Events). The payload contracts are Contracts 0.261.0: the
  * envelope is checked against its contract here, the payload by the tests.
  */
-async function publish(db, type, { actor, subject, payload, at }) {
-    const env = envelope(type, { actor, subject, payload, at });
-    const v = validate('events.event-envelope@1', env);
-    if (!v.valid) throw new Error(`machines: bad event ${JSON.stringify((v.errors || []).slice(0, 3))}`);
+async function publish(db, type, event) {
+    const env = checked(type, event);
     await eventRelay.writerFor(db).enqueue(db, env);
     return env;
+}
+
+function checked(type, event) {
+    const env = envelope(type, event);
+    const v = validate('events.event-envelope@1', env);
+    if (!v.valid) throw new Error(`machines: bad event ${JSON.stringify((v.errors || []).slice(0, 3))}`);
+    return env;
+}
+
+/**
+ * The event of a change Bot has already made (12-23, review of #1609: the outbox write failed after Bot had saved a role, the
+ * page's retry found the role set and said "Saved", and nobody was ever told of the change). The change stands, so the person
+ * is answered as saved and the event is owed: it is written again until the outbox takes it, in the order the changes were
+ * made and with the event_id it was made with. Kept in this process, like the queue the changes themselves go through.
+ *
+ *   tell(db, type, event) → once the event is written, or owed and logged; it throws only for a malformed event
+ */
+function createTeller({ write = (db, env) => eventRelay.writerFor(db).enqueue(db, env), after = (ms, fn) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); }, log = console } = {}) {
+    const owed = [];
+    let writing = null, wait = 1000, planned = false;
+    const flush = () => {
+        writing = writing || (async () => {
+            try {
+                while (owed.length) { await write(...owed[0]); owed.shift(); }
+                wait = 1000;
+            } catch (e) {
+                log.error(`[machines] ${owed.length} event(s) not written yet (${owed[0][1].event_type}): ${e.message}`);
+                if (!planned) { planned = true; after(wait, () => { planned = false; return flush(); }); wait = Math.min(wait * 2, 60_000); }
+            } finally { writing = null; }
+        })();
+        return writing;
+    };
+    return async function tell(db, type, event) {
+        owed.push([db, checked(type, event)]);
+        await flush();
+    };
 }
 
 /**
@@ -351,7 +385,7 @@ function hubGuard(capability, { db, publicKey, issuer, requireAuth }) {
  *   publicKey    Network's public key (the app tokens are signed by Network)
  *   issuer       Network's issuer (the same string its tokens carry)
  */
-function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.locals.db, now = () => Date.now(), intents = switchIntents.shared }) {
+function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.locals.db, now = () => Date.now(), intents = switchIntents.shared, tell = createTeller() }) {
     const hub = express.Router();
     const compute = express.Router();
     hub.use(http.middleware());
@@ -507,7 +541,7 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
     async function setRoles(req, subject, id, roles) {
         const out = await bot.roles(subject, id, roles);
         const machine = machineOf(out && out.machine);
-        await publish(req.app.locals.db, 'network.machine.roles_changed', {
+        await tell(req.app.locals.db, 'network.machine.roles_changed', {
             actor: actorOf(req, subject),
             subject: { type: 'machine', id: machine.id },
             payload: { machine_id: machine.id, owner: subject, roles: machine.roles, at: new Date(now()).toISOString() },
@@ -524,10 +558,8 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const id = machineId(req);
         const key = rolesKey(subject, id);
         // Every role is set by it: a page's tap sent again after this changes nothing (switch-intents.js).
-        res.json({ machine: await intents.serial(key, () => {
-            for (const r of roleIds()) intents.stale(key, `role:${r}`, null);
-            return setRoles(req, subject, id, roles);
-        }, { wait: BOT_WAIT_MS }) });
+        for (const r of roleIds()) intents.stale(key, `role:${r}`, null);
+        res.json({ machine: await intents.serial(key, () => setRoles(req, subject, id, roles), { wait: BOT_WAIT_MS }) });
     }));
     // One role on or off, onto the list as it is right then (the card's switches). Nothing else in the list moves.
     hub.post('/:id/roles/:role', manage, ownSession, express.json({ limit: '8kb' }), async (req, res) => await send(res, async () => {
@@ -539,8 +571,8 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const on = booleanOn(req);
         const intent = switchIntents.intentOf(req.body);
         const key = rolesKey(subject, id);
+        const stale = intents.stale(key, `role:${role}`, intent);   // counted as it arrives, before the queue
         const out = await intents.serial(key, async () => {
-            const stale = intents.stale(key, `role:${role}`, intent);
             // The list is written back whole: an answer without one is an outage, not "no roles" (writing [role] back
             // would turn every other role off).
             const got = ((await bot.get(subject, id)) || {}).machine;
@@ -562,7 +594,7 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const machine = machineOf(out && out.machine);
         const at = new Date(now()).toISOString();
         const reason = typeof (req.body || {}).reason === 'string' ? (req.body.reason).trim().slice(0, 500) : '';
-        await publish(req.app.locals.db, 'network.machine.revoked', {
+        await tell(req.app.locals.db, 'network.machine.revoked', {
             actor: actorOf(req, subject),
             subject: { type: 'machine', id: machine.id },
             payload: {
@@ -588,7 +620,8 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const on = booleanOn(req);
         const intent = switchIntents.intentOf(req.body);
         const key = `${subject}|${id}|${route}`;
-        const out = await intents.serial(key, async () => (intents.stale(key, route, intent)
+        const stale = intents.stale(key, route, intent);
+        const out = await intents.serial(key, async () => (stale
             ? { ...((await bot.get(subject, id)) || {}), stale: true }
             : change(subject, id, on)), { wait: BOT_WAIT_MS });
         res.json({ machine: machineOf((out && out.machine) || {}), ...(out && out.stale ? { stale: true } : {}) });
@@ -786,4 +819,4 @@ function internalRouters({ guard, now = () => Date.now() }) {
     return { internal };
 }
 
-module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, createBotClient, hubGuard, routers, internalRouters, publish, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
+module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, READ, MANAGE, BOT_CAP, LOCAL_ROLES };

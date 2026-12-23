@@ -39,21 +39,24 @@ function hub({ roles = [], on = [], refuse = () => null, lose = () => false } = 
         if (method === 'GET' && route === undefined && /\/dev_1$/.test(url)) out = { machine: machine() };
         else if (method === 'PUT' && route === 'roles') out = await fence.serial('roles', async () => { saved.roles = [...body.roles]; return { machine: machine() }; });
         else if (method === 'POST' && role) {
+            const old = fence.stale('roles', `role:${role}`, intent(body));
             out = await fence.serial('roles', async () => {
-                if (fence.stale('roles', `role:${role}`, intent(body))) return { machine: machine(), stale: true };
+                if (old) return { machine: machine(), stale: true };
                 saved.roles = [...saved.roles.filter((r) => r !== role), ...(body.on ? [role] : [])];
                 return { machine: machine() };
             });
         } else if (method === 'POST' && FIELD[route]) {
+            const old = fence.stale(route, route, intent(body));
             out = await fence.serial(route, async () => {
-                if (fence.stale(route, route, intent(body))) return { machine: machine(), stale: true };
+                if (old) return { machine: machine(), stale: true };
                 saved.controls[FIELD[route]] = body.on;
                 return { machine: machine() };
             });
         } else if (/access-settings$/.test(url)) {
             if (method === 'PUT') {
+                const good = ACCESS.filter((k) => typeof body[k] === 'boolean' && !fence.stale('access', k, intent(body)));
                 await fence.serial('access', async () => {
-                    for (const k of ACCESS) if (typeof body[k] === 'boolean' && !fence.stale('access', k, intent(body))) saved.access[k] = body[k];
+                    for (const k of good) saved.access[k] = body[k];
                 });
             }
             out = { settings: { ...saved.access } };
