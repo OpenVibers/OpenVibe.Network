@@ -132,8 +132,13 @@ async function loadUser() {
             loadAnonInfo();
             OpenVibeNavbar.init({ service: 'network', notificationsRealtime: true, token: null, user: currentUser, menu: OV_WALLET_MENU, links: OV_PAGE_LINKS, ...OV_NAV_AUTH });
         } else {
-            const data = await apiFetch('/api/auth/me');
+            // The header is this token's account: read with it, and keep it as the page's account (myPageAccount) so a
+            // card opened after another tab switched accounts still belongs to the account shown here.
+            const active = localStorage.getItem('openvibe_active_account');
+            const data = await apiFetch('/api/auth/me', { token: authToken });
             currentUser = data.user;
+            myPageAccount = { active, token: authToken, userId: String(data.user.id) };
+            if (typeof aiActivityPageReady === 'function') aiActivityPageReady();
             loadQrSignin(data.features);
             renderHeader(data.user);
             renderProfile(data.user);
