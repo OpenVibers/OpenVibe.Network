@@ -139,15 +139,27 @@ async function setupBalances(root) {
     const money = (n, cur) => { try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur || 'USD' }).format(n); } catch { return '$' + Number(n).toFixed(2); } };
     box.textContent = '';
     const lead = document.createElement('strong'); lead.textContent = 'Left on your accounts: '; box.appendChild(lead);
-    rows.forEach((r, i) => {
-        if (i) box.appendChild(document.createTextNode(' · '));
-        const s = document.createElement('span');
-        s.className = 'setup-bal is-' + (r.state === 'read' ? (r.balance != null && r.balance < 1 ? 'low' : 'ok') : 'none');
-        s.textContent = r.state === 'read' && r.balance != null
-            ? r.name + ' ' + money(r.balance, r.currency) + (r.gift ? ' (gift ' + money(r.gift, r.currency) + ')' : '')
-            : r.name + ': ' + String(r.note || 'not read').replace(/^./, (c) => c.toLowerCase());
-        if (r.note && r.state === 'read') s.title = r.note;
-        box.appendChild(s);
+    const basisOf = (r) => (['verified', 'estimated', 'unread'].includes(r.basis) ? r.basis : (r.state === 'read' ? 'verified' : 'unread'));
+    const groups = [['verified', 'Verified'], ['estimated', 'Estimated'], ['unread', 'Unread']];
+    let groupsShown = 0;
+    groups.forEach(([basis, label]) => {
+        const groupRows = rows.filter((r) => basisOf(r) === basis);
+        if (!groupRows.length) return;
+        if (groupsShown++) box.appendChild(document.createTextNode(' · '));
+        const group = document.createElement('span');
+        group.className = 'setup-bal-group'; group.setAttribute('data-basis', basis);
+        const title = document.createElement('span'); title.className = 'setup-bal-basis'; title.textContent = label + ': '; group.appendChild(title);
+        groupRows.forEach((r, i) => {
+            if (i) group.appendChild(document.createTextNode(' · '));
+            const s = document.createElement('span');
+            s.className = 'setup-bal is-' + (r.state === 'read' ? (r.balance != null && r.balance < 1 ? 'low' : 'ok') : 'none') + ' basis-' + basis;
+            s.textContent = r.state === 'read' && r.balance != null
+                ? r.name + ' ' + money(r.balance, r.currency) + (r.gift ? ' (gift ' + money(r.gift, r.currency) + ')' : '')
+                : r.name + ': ' + String(r.note || 'not read').replace(/^./, (c) => c.toLowerCase());
+            if (r.note && r.state === 'read') s.title = r.note;
+            group.appendChild(s);
+        });
+        box.appendChild(group);
     });
 }
 
