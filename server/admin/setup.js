@@ -5,7 +5,7 @@
  * registrations, DNSSEC at the registrar, a provider top-up).
  *
  *   GET  /api/admin/setup                 every row, grouped, Needed first, with the counted summary
- *   POST /api/admin/setup/tasks/:key      { done } marks one of Network's own to-dos done (or not done)
+ *   POST /api/admin/setup/tasks/:key      { done, evidence } marks one of Network's own to-dos done (or not done)
  *
  * Owner only on every route. Setup holds no value: a key row is a field of the owning service's config namespace
  * that carries x-owner-input (openvibe-shared 4.125.0), read through the owner settings proxy's caller
@@ -17,6 +17,10 @@
  *   Optional     unset, and nothing waits on it
  * The to-dos are Network's own namespace, network.setup (openvibe-shared/config), so marking one done is a revision
  * with its actor, history and rollback like any other setting.
+ * A legal to-do records its proof (plan new 332): who checked it, when, and a link or a note of what shows it is done
+ * (NCMEC's confirmation, the Copyright Office's agent record, the Public Suffix List's merged change). Marking one done
+ * without that proof is refused; one marked done before proof was asked for stays done, flagged proof_missing, so the
+ * page asks for it. The proof text is kept in network.setup only, never in the audit row.
  * Dependent steps are one owner action (plan new 381): the needed keys of one sign-up (the same service, namespace,
  * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
@@ -47,6 +51,9 @@ const GROUP_IDS = Object.keys(GROUPS);
 const KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 // A to-do that can only be done after another one: CSAM scanning is turned on with the email NCMEC gives at registration.
 const TASK_AFTER = Object.freeze({ csam_scanning: 'ncmec_registration' });
+// A to-do in this group is a legal or technical gate: done means proof is recorded, not just a click (plan new 332).
+const PROOF_GROUP = 'legal';
+const EVIDENCE_MAX = 500;
 
 const DONE = Object.freeze({
     type: ['object', 'null'],
@@ -54,6 +61,7 @@ const DONE = Object.freeze({
     properties: {
         done_at: { type: 'string', maxLength: 40, title: 'Done on', description: 'When the owner marked it done, as an ISO date and time.' },
         done_by: { type: 'string', maxLength: 80, title: 'Done by', description: 'The username of the person who marked it done (the owner).' },
+        evidence: { type: 'string', maxLength: EVIDENCE_MAX, title: 'Proof', description: 'How the person who checked it knows it is done: a link to the confirmation, or a short note such as the registration number.' },
     },
 });
 const task = (title, description, ownerInput, requiredFor) => ({
@@ -299,15 +307,25 @@ function whyDown(a) {
     return `${name} answered ${status || 'nothing'}${a.detail ? `: ${String(a.detail).slice(0, 160)}` : ''}.`;
 }
 
+/** Proof as the page shows it: a lone https address is a link, anything else a note. */
+function evidenceOf(v) {
+    const t = text(v, EVIDENCE_MAX);
+    if (!t) return null;
+    const link = /\s/.test(t) ? null : httpsUrl(t);
+    return link ? { link, note: null } : { link: null, note: t };
+}
+
 /** One of Network's own to-dos. */
 function taskRow(key, prop, value) {
     const owner = prop['x-owner-input'];
-    const done = value && typeof value === 'object' && value.done_at ? { at: day(value.done_at), by: text(value.done_by, 80) || null } : null;
+    const proofNeeded = owner.group === PROOF_GROUP;
+    const done = value && typeof value === 'object' && value.done_at ? { at: day(value.done_at), by: text(value.done_by, 80) || null, evidence: evidenceOf(value.evidence) } : null;
+    if (done && proofNeeded && !done.evidence) done.proof_missing = true;
     const requiredFor = text(prop['x-required-for'], 200) || null;
     return {
         id: `network/${NAMESPACE}/${key}`, kind: 'task', service: 'network', service_name: 'OpenVibe.Network', namespace: NAMESPACE, key,
         group: groupOf(owner.group), title: prop.title, description: prop.description, unlocks: owner.unlocks,
-        get_it_at: httpsUrl(owner.get_it_at), get_it_how: owner.get_it_how || null, required_for: requiredFor,
+        get_it_at: httpsUrl(owner.get_it_at), get_it_how: owner.get_it_how || null, required_for: requiredFor, proof_needed: proofNeeded,
         testable: false, secret: false, set: !!done, done, state: done ? 'connected' : requiredFor ? 'needed' : 'optional', last_test: null,
     };
 }
@@ -413,13 +431,18 @@ function createSetupRoutes(opts = {}) {
             const store = await tasksStore(db, log);
             const actor = siteConfig.actorOf(req.user);
             const title = TASKS_SCHEMA.properties[key].title;
+            if (body.evidence !== undefined && typeof body.evidence !== 'string') return send(res, 400, { ok: false, error: 'Proof is a link or a short note', code: 'setup.bad_request' });
+            const evidence = body.done ? text(body.evidence, EVIDENCE_MAX) : '';
+            if (body.done && !evidence && TASKS_SCHEMA.properties[key]['x-owner-input'].group === PROOF_GROUP) {
+                return send(res, 400, { ok: false, error: 'Add the proof: a link to the confirmation, or a short note of what shows it is done', code: 'setup.evidence_required' });
+            }
             if (!body.done && store.get(key) == null) return send(res, 200, { ok: true, row: taskRow(key, TASKS_SCHEMA.properties[key], null) });
             const snap = body.done
-                ? await store.apply({ [key]: { done_at: new Date(now()).toISOString(), done_by: String(req.user.username || '').slice(0, 80) } }, { merge: true, actor, reason: `Marked done: ${title}` })
+                ? await store.apply({ [key]: { done_at: new Date(now()).toISOString(), done_by: String(req.user.username || '').slice(0, 80), ...(evidence ? { evidence } : {}) } }, { merge: true, actor, reason: `Marked done: ${title}` })
                 : await store.apply({}, { merge: true, unset: [key], actor, reason: `Marked not done: ${title}` });
             try {
                 await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
-                    .run(req.user.id, 'setup_task', JSON.stringify({ key, done: body.done, revision: snap && snap.revision }));
+                    .run(req.user.id, 'setup_task', JSON.stringify({ key, done: body.done, evidence: !!evidence, revision: snap && snap.revision }));
             } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
             send(res, 200, { ok: true, row: taskRow(key, TASKS_SCHEMA.properties[key], store.get(key)) });
         } catch (err) {

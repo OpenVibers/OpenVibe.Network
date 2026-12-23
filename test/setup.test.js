@@ -220,14 +220,34 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed }, { state: 'connected', passed: true });
 
         // ── Network's own to-dos: Mark done, kept in network.setup, and undone ──
+        // A legal to-do is done with its proof (plan new 332): a click alone is refused and nothing is written.
         r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: true });
+        assert.strictEqual(r.status, 400, r.text);
+        assert.strictEqual(r.body.code, 'setup.evidence_required');
+        r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: true, evidence: '   ' });
+        assert.strictEqual(r.body.code, 'setup.evidence_required', 'blank proof is no proof');
+        r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: true, evidence: 42 });
+        assert.strictEqual(r.status, 400, 'proof is text');
+        const PROOF = 'ESP confirmation e-mail from NCMEC, ticket 9F3-proof-sentinel';
+        r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: true, evidence: PROOF });
         assert.strictEqual(r.status, 200, r.text);
         assert.strictEqual(r.body.row.state, 'connected');
         assert.strictEqual(r.body.row.done.by, owner.username);
+        assert.deepStrictEqual(r.body.row.done.evidence, { link: null, note: PROOF }, 'who checked it, when, and the proof');
+        assert.strictEqual(r.body.row.done.proof_missing, undefined);
+        const auditRow = await w.db.prepare("SELECT details FROM audit_log WHERE action = 'setup_task' ORDER BY id DESC LIMIT 1").get();
+        assert.strictEqual(JSON.parse(auditRow.details).evidence, true, 'the audit row says proof was given');
+        assert.ok(!auditRow.details.includes('9F3-proof-sentinel'), 'and never copies it');
+        r = await ownerCall('POST', '/api/admin/setup/tasks/dnssec_records', { done: true });
+        assert.strictEqual(r.status, 200, 'a to-do outside the legal group still marks done with a click');
+        assert.strictEqual(r.body.row.proof_needed, false);
+        r = await ownerCall('POST', '/api/admin/setup/tasks/dnssec_records', { done: false });
+        assert.strictEqual(r.status, 200, r.text);
         r = await ownerCall('GET', '/api/admin/setup');
         assert.strictEqual(r.body.rows.find((x) => x.key === 'ncmec_registration').state, 'connected', 'a to-do marked done stays done');
         const snap = await w.db.prepare("SELECT values_json, created_by FROM config_snapshots WHERE namespace = 'network.setup' AND state = 'active'").get();
         assert.ok(JSON.parse(snap.values_json).ncmec_registration.done_at, 'it is a revision of network.setup');
+        assert.strictEqual(JSON.parse(snap.values_json).ncmec_registration.evidence, PROOF, 'the proof is kept in network.setup');
         assert.match(String(snap.created_by), new RegExp(owner.subject), 'made by the owner');
         r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: false });
         assert.strictEqual(r.body.row.state, 'needed', 'and it can be undone');
