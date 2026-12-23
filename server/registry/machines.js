@@ -541,7 +541,11 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         const key = rolesKey(subject, id);
         const out = await intents.serial(key, async () => {
             const stale = intents.stale(key, `role:${role}`, intent);
-            const current = machineOf(((await bot.get(subject, id)) || {}).machine || {});
+            // The list is written back whole: an answer without one is an outage, not "no roles" (writing [role] back
+            // would turn every other role off).
+            const got = ((await bot.get(subject, id)) || {}).machine;
+            if (!got || typeof got !== 'object' || !Array.isArray(got.roles)) throw new MachineError(503, 'registry.bot_unavailable', 'Bot did not say which roles the machine has: nothing changed');
+            const current = machineOf(got);
             if (stale || current.roles.includes(role) === on) return { machine: current, stale };
             const roles = on ? [...current.roles, role] : current.roles.filter((r) => r !== role);
             return { machine: await setRoles(req, subject, id, roles), stale: false };

@@ -137,6 +137,22 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
         assert.equal((await once('/roles/ai.host', { on: true, intent: tap('tabDDDDD', 3) })).body.stale, true, 'the whole set came after that tap');
         assert.deepEqual(state.roles, []);
 
+        // ── Review of 71782640: Bot answers the read of the list without the roles (an outage, or an answer of another
+        // kind). A role change writes nothing back, rather than the one role alone (which turned every other role off). ──
+        state.roles = ['codes.worker', 'ai.host'];
+        const realGet = bot.get;
+        for (const said of [{}, { machine: null }, { machine: { id } }, { machine: { id, roles: 'codes.worker' } }]) {
+            bot.get = async () => said;
+            const before2 = calls.length;
+            const r = await once('/roles/desks.host', { on: true, intent: tap('pageFFFF', 1) });
+            assert.deepEqual([r.status, r.body.code, calls.length], [503, 'registry.bot_unavailable', before2], `Bot said ${JSON.stringify(said)}`);
+            assert.deepEqual(state.roles, ['codes.worker', 'ai.host'], 'no other role is turned off');
+        }
+        bot.get = realGet;
+        // The page tries the same tap again once Bot answers: it lands, and the other roles stay.
+        const back = await go('/roles/desks.host', { on: true, intent: tap('pageFFFF', 1) });
+        assert.deepEqual([back.status, [...state.roles].sort()], [200, ['ai.host', 'codes.worker', 'desks.host']]);
+
         // ── Refused before anything is asked of Bot ──
         for (const intent of [{ view: 'x', seq: 1 }, { view: 'pageAAAA', seq: 0 }, { view: 'pageAAAA', seq: 1.5 }, 'pageAAAA']) {
             const r = await call('POST', '/ai-models', { on: true, intent });

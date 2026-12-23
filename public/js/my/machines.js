@@ -413,7 +413,9 @@ function mcMark(r, from, state) {
 async function mcSavePart(s, part) {
     if (s.busy.has(part)) return;
     s.busy.add(part);
-    let tries = 0, tried = null;
+    // `maybe`: a try since the last answer that saved may have arrived (a passing failure), so a refusal after it (signed
+    // out in another tab, say) cannot say the switch is as it was: it stays not sure until a save or a later read says.
+    let tries = 0, tried = null, maybe = false;
     for (let intent = s.want.get(part); intent; intent = s.want.get(part)) {
         // Each tap has tries of its own: one tapped while an older tap waited to be tried again starts from none (it was
         // sent once and given up on, as "Not sure", review of #1609 on 56c8b085).
@@ -427,10 +429,12 @@ async function mcSavePart(s, part) {
             // A newer tap on the same switch stays asked, and goes next.
             if (s.want.get(part) === intent) s.want.delete(part);
             tries = 0;
+            maybe = false;
             s.again.delete(part);
         } catch (e) {
             const newer = s.want.get(part) !== intent;
             const passing = !!(e && (e.network || MC_PASSING.has(e.status)));
+            if (passing) maybe = true;
             if (passing && !newer && ++tries < MC_TRIES) {
                 s.again.add(part);
                 mcPaint(s);
@@ -445,7 +449,7 @@ async function mcSavePart(s, part) {
             const why = (e && e.message) || 'it could not be saved.';
             s.why.set(part, why);
             // A save given up on may still have arrived: not sure until a read that starts after now says.
-            if (passing) s.unsure.set(part, mcTick());
+            if (maybe) s.unsure.set(part, mcTick());
             mcSay(why, true);
         }
         mcPaint(s);

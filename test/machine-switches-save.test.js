@@ -416,5 +416,34 @@ const ALL = ['codes', 'desks', 'agent', 'ai', 'watch', 'robot', 'lend', 'lend-de
         await olderAccess; await flush();
         assert.strictEqual(box('agents_talk').checked, true, 'the older access read does not turn it back off');
     }
+    // ── Review of 71782640: a try that may have arrived (its answer was lost), then the retry is refused (signed out in
+    // another tab, say). The hub has the switch on: the card must not say it is off and "Not saved", but not sure. The
+    // same for the AI models (two parts) and an access switch, and for a newer tap refused after the lost one. ──
+    for (const [end, url, f] of [['watch', /watch-probe$/, (h) => h.saved.controls.watch_probe], ['ai', /ai-models$/, (h) => h.saved.controls.ai_models],
+        ['agents_talk', /access-settings$/, (h) => h.saved.access.agents_talk]]) {
+        let n = 0;
+        const sends = (m) => m !== 'GET';
+        const h = hub({ lose: (m, u) => sends(m) && url.test(u) && n === 1, refuse: (m, u) => (sends(m) && url.test(u) && ++n >= 2 ? busy(401, 'sign in to do that') : null) });
+        const c = await card(h);
+        c.tap(end);
+        await flush(); await c.retries(); await flush();
+        assert.strictEqual(f(h), true, `${end}: the lost try did arrive`);
+        assert.strictEqual(c.state(end), 'unsure', `${end} is not sure, not "Not saved"`);
+        assert.strictEqual(c.box(end).checked, true, `${end} is not shown off while it may be on`);
+        assert.match(c.row(end).textContent, /Not sure it saved \(sign in to do that\): it may be on/);
+    }
+    {
+        let lost = true;
+        const h = hub({ lose: (m, u, body) => /watch-probe$/.test(u) && body.on && lost && !(lost = false), refuse: (m, u, body) => (/watch-probe$/.test(u) && !body.on ? busy(401, 'sign in to do that') : null) });
+        const c = await card(h);
+        h.hold = (m, u, body) => (/watch-probe$/.test(u) && !body.on ? 'arrive' : false);
+        c.tap('watch'); await flush();
+        assert.strictEqual(c.state('watch'), 'again', 'the On was lost and waits to be tried again');
+        c.tap('watch'); await flush();
+        await c.p.tick(); await flush();   // the pause before the next try ends: the newest tap (Off) goes
+        await h.deliver(); await flush();
+        assert.strictEqual(h.saved.controls.watch_probe, true, 'the lost On did arrive; the Off was refused');
+        assert.deepStrictEqual([c.state('watch'), c.box('watch').checked], ['unsure', true], 'not sure, shown on: the Off is one tap');
+    }
     console.log('machine switches save: a dozen at once, two pages, a closed page, refusals among newer taps, late reads, partly on and not sure');
 })().catch((e) => { console.error(e); process.exit(1); });
