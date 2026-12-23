@@ -122,7 +122,21 @@ async function loadNotifPrefs() {
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
+        fillDigestZone(data.preferences);
     } catch (err) { console.error('Failed to load notif prefs:', err); }
+}
+
+// A daily or weekly digest chosen before its zone was kept (or on a device that sent none) comes at 08:00 UTC. Send
+// this device's zone once per page; the server fills only digests that still have none, so a repeat changes nothing.
+let _digestZoneSent = false;
+function fillDigestZone(prefs) {
+    if (_digestZoneSent || !(prefs || []).some((p) => (p.digest === 'daily' || p.digest === 'weekly') && !p.digest_tz)) return;
+    let tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* no zone: the server keeps UTC */ }
+    if (!tz) return;
+    _digestZoneSent = true;
+    apiFetch('/api/notifications/preferences/digest-zone', { method: 'POST', body: JSON.stringify({ tz }) })
+        .catch(() => { _digestZoneSent = false; });   // not saved: the next load tries again
 }
 
 async function setDigest(sel) {

@@ -699,6 +699,24 @@ class NotificationService {
         });
     }
 
+    /**
+     * Give a zone to the daily and weekly digests chosen before 0134 (or on a device that sent none), so their 08:00
+     * stops being UTC. Fill only: one statement that writes a row only while it is still daily or weekly and still
+     * has no zone, so a late or repeated call, a digest turned off meanwhile, or a zone chosen meanwhile is left as it
+     * is. A row takes the person's own zone when another digest already has one (one person, one zone), else `tz`.
+     * Returns how many rows it filled.
+     */
+    async fillDigestZone(userId, tz) {
+        if (typeof tz !== 'string' || !validTimeZone(tz)) throw badRequest('tz must be an IANA time zone');
+        const result = await this.db.prepare(`
+            UPDATE notification_preferences SET digest_tz = COALESCE(
+                (SELECT z.digest_tz FROM notification_preferences z
+                  WHERE z.user_id = ? AND z.digest IS NOT NULL AND z.digest_tz IS NOT NULL ORDER BY z.category LIMIT 1), ?)
+             WHERE user_id = ? AND digest IN ('daily', 'weekly') AND digest_tz IS NULL
+        `).run(userId, tz, userId);
+        return result.changes || 0;
+    }
+
     async resetPreference(userId, category) {
         await this._deletePrefs.run(userId, category);
     }
