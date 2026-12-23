@@ -34,7 +34,7 @@ const express = require('express');
 const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
-const { createServiceCaller, SERVICES, label, triedDigest } = require('./ai-config-proxy');
+const { createServiceCaller, SERVICES, label, triedDigest, testOutcome, TRIED_UNKNOWN } = require('./ai-config-proxy');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
@@ -139,22 +139,22 @@ async function latestTests(db) {
     const newer = (a, b) => when(a.started) > when(b.started);   // read newest id first: a tie keeps the later-written
     let before = null;
     for (;;) {
-        let rows = [];
-        try {
-            rows = before == null
-                ? await db.prepare("SELECT id, details, created_at FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT ?").all(TESTS_READ)
-                : await db.prepare("SELECT id, details, created_at FROM audit_log WHERE action = 'ai_config_test' AND id < ? ORDER BY id DESC LIMIT ?").all(before, TESTS_READ);
-        } catch { rows = []; }
+        // A read that fails is an error, never "no tests": read as none, every key tested so far said "not tested yet:
+        // press Test" and a failing one lost its Not working (and a failed later page dropped the older proofs only).
+        const rows = before == null
+            ? await db.prepare("SELECT id, details, created_at FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT ?").all(TESTS_READ)
+            : await db.prepare("SELECT id, details, created_at FROM audit_log WHERE action = 'ai_config_test' AND id < ? ORDER BY id DESC LIMIT ?").all(before, TESTS_READ);
         for (const r of rows) {
             let d;
             try { d = JSON.parse(r.details); } catch { continue; }
-            if (!d || typeof d !== 'object' || typeof d.tried !== 'string') continue;
+            if (!d || typeof d !== 'object' || typeof d.tried !== 'string' || d.tried === TRIED_UNKNOWN) continue;
             const id = `${d.service}|${d.namespace}|${d.key}`;
             const at = text(d.tested_at, 40) || (r.created_at ? new Date(r.created_at).toISOString() : null);
             const t = {
                 passed: d.passed === true,
-                // A row from before outcomes were kept: its passed flag was the service's ok.
-                outcome: OUTCOMES.has(d.outcome) ? d.outcome : d.passed === true ? 'passed' : 'failed',
+                // A row from before outcomes were kept: its passed flag was the service's ok, and a timeout it recorded
+                // (ok false, "The test did not finish in 15 seconds.") is unverified as the proxy now says, not a refusal.
+                outcome: OUTCOMES.has(d.outcome) ? d.outcome : testOutcome(d.passed === true, d.message),
                 message: text(d.message, 300), at, started: text(d.started_at, 40) || at,
                 tried: d.tried,
             };

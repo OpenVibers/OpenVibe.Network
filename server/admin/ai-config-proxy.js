@@ -64,6 +64,19 @@ const TEST_MESSAGE_MAX = 300;
 // openvibe-shared's config.adminRoutes answers ok:false with this line when its tester ran out of time (testTimeoutMs):
 // the provider never answered, so it says nothing about the key either way (plan 332: unverified, not a refusal).
 const TEST_UNFINISHED_RE = /^The test did not finish in \d+ seconds?\.$/;
+/**
+ * What a test's answer says about the key: 'passed' (ok true), 'failed' (ok false: the provider refused it) or
+ * 'unverified' (the tester ran out of time, or the answer said neither). setup.js reads a test row from the release
+ * before outcomes were kept with the same rule (its passed flag as ok), so a timeout it recorded is unverified too.
+ */
+function testOutcome(ok, message) {
+    if (ok === true) return 'passed';
+    return ok === false && !TEST_UNFINISHED_RE.test(String(message == null ? '' : message).replace(/\s+/g, ' ').trim()) ? 'failed' : 'unverified';
+}
+// The `tried` of a test the key changed under: proof of nothing. Not null: the release before plan 332 counts a row
+// with no digest for whatever value is set (it only skips a digest that differs), so a rollback would show a key put in
+// during the test as Connected (or Not working) by a test that never tried it. No value's digest is this word.
+const TRIED_UNKNOWN = 'unknown';
 const FRESH_S = 10 * 60;
 const WRITES_PER_HOUR = 60;
 // A key test changes nothing but asks a provider: its own allowance, not the settings-change one (12-06: one run of all
@@ -713,14 +726,13 @@ function createAiConfigProxy(opts = {}) {
             const current = !!(before && after && before.tried === after.tried && before.revision === after.revision);
             const answer = out.answer && typeof out.answer === 'object' ? out.answer : {};
             const message = String(answer.message == null ? '' : answer.message).replace(/\s+/g, ' ').trim().slice(0, TEST_MESSAGE_MAX);
-            const outcome = answer.ok === true ? 'passed'
-                : answer.ok === false && !TEST_UNFINISHED_RE.test(message) ? 'failed' : 'unverified';
+            const outcome = testOutcome(answer.ok, message);
             const passed = outcome === 'passed';
             const line = message || (passed ? 'It works.' : outcome === 'failed' ? 'It did not work.' : 'The test could not tell whether it works.');
             const testedAt = new Date(now()).toISOString();
             await recordTest(req, {
                 service, namespace, key, passed, outcome, message: line,
-                tried: current ? before.tried : null, revision: current ? before.revision : null,
+                tried: current ? before.tried : TRIED_UNKNOWN, revision: current ? before.revision : null,
                 started_at: startedAt, tested_at: testedAt,
             });
             send(res, 200, { ok: true, passed, outcome, current, message: line, started_at: startedAt, tested_at: testedAt });
@@ -798,5 +810,5 @@ function createAiConfigProxy(opts = {}) {
 
 module.exports = { keyWords,
     createAiConfigProxy, createServiceCaller, SERVICES, LABELS, label, FRESH_S, WRITES_PER_HOUR, signInUrl, isFresh, dangerOf,
-    normaliseSummary, secretMarkers, triedDigest, sanitizeProvider, redact, ProxyError,
+    normaliseSummary, secretMarkers, triedDigest, testOutcome, TRIED_UNKNOWN, sanitizeProvider, redact, ProxyError,
 };

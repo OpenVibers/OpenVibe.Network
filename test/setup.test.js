@@ -256,7 +256,10 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
         assert.deepStrictEqual({ passed: r.body.passed, current: r.body.current }, { passed: true, current: false }, 'a test the key changed under is not current');
         const rotated = JSON.parse((await w.db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT 1").get()).details);
-        assert.deepStrictEqual({ tried: rotated.tried, revision: rotated.revision }, { tried: null, revision: null }, 'and its row proves nothing');
+        assert.deepStrictEqual({ tried: rotated.tried, revision: rotated.revision }, { tried: 'unknown', revision: null }, 'and its row proves nothing');
+        // The release before plan 332 skips a row only when its digest is there and differs (a null one counted for any
+        // value): on a rollback it must not read this row as a test of the key put in during it.
+        assert.ok(rotated.tried && rotated.tried !== tgDigest(SECRET3) && rotated.tried !== tgDigest(SECRET2), 'the previous release does not count it for either key');
         tg = await tgRow();
         assert.deepStrictEqual({ state: tg.state, last_test: tg.last_test }, { state: 'untested', last_test: null }, 'the new key waits for its own test');
         // A pass with no digest of what it tried (the service could not be read before the test) is no evidence.
@@ -275,12 +278,39 @@ const marker = (v) => ({ redacted: true, fingerprint: fp(v) });
         assert.deepStrictEqual({ outcome: r.body.outcome, current: r.body.current }, { outcome: 'passed', current: true });
         tg = await tgRow();
         assert.deepStrictEqual({ state: tg.state, at: tg.last_test.at }, { state: 'connected', at: r.body.tested_at }, 'Connected by its own current test');
+        // A row the release running now wrote when its tester ran out of time (no outcome yet, passed false): it could not
+        // tell either, so it neither makes this key Not working nor hides its pass.
+        await testRow({ passed: false, message: 'The test did not finish in 15 seconds.', tried: tgDigest(SECRET3), tested_at: new Date(Date.parse(r.body.tested_at) + 1).toISOString() });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed, at: tg.last_test.at }, { state: 'connected', passed: true, at: r.body.tested_at },
+            'a timeout recorded before outcomes were kept is unverified, not a refusal');
+        // and one that was a refusal stays one
+        await testRow({ passed: false, message: 'Telegram says the token was revoked.', tried: tgDigest(SECRET3), tested_at: new Date(Date.parse(r.body.tested_at) + 2).toISOString() });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, message: tg.last_test.message }, { state: 'not_working', message: 'Telegram says the token was revoked.' }, 'an older release\'s failure still counts');
+        chatTest = { ok: true, message: 'Telegram knows the bot @openvibe_bot.' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.strictEqual(r.body.outcome, 'passed');
+        assert.ok(Date.parse(r.body.started_at) > Date.parse(tg.last_test.at), 'the new test began after the refusal');
         // A pass stays proof however many tests of other keys come after it (the checklist read only the newest 1000 test
         // rows, so the owner's 1000th test of anything else turned this working key back into Not tested).
         await w.db.prepare("INSERT INTO audit_log (user_id, action, details) SELECT ?, 'ai_config_test', ? FROM generate_series(1, 1500)")
             .run(owner.id, JSON.stringify({ service: 'ai', namespace: 'ai.gpus', key: 'vast.key', passed: true, outcome: 'passed', message: 'ok', tried: 'other', started_at: later(9000), tested_at: later(9000) }));
         tg = await tgRow();
         assert.deepStrictEqual({ state: tg.state, at: tg.last_test && tg.last_test.at }, { state: 'connected', at: r.body.tested_at }, 'still Connected after 1500 tests of another key');
+        // The test rows cannot be read (here only their second page, where this key's pass now is): an error, never "no
+        // tests", which said "saved, not tested yet: press Test" of a key just tested and dropped a failing one's Not working.
+        const realPrepare = w.db.prepare;
+        w.db.prepare = function (sql, ...rest) {
+            if (/action = 'ai_config_test' AND id </.test(String(sql))) throw new Error('audit_log read failed');
+            return realPrepare.call(this, sql, ...rest);
+        };
+        try {
+            const down = await ownerCall('GET', '/api/admin/setup');
+            assert.deepStrictEqual({ status: down.status, code: down.body && down.body.code }, { status: 500, code: 'setup.internal' }, 'a failed read of the tests is an error, not Not tested');
+        } finally { w.db.prepare = realPrepare; }
+        tg = await tgRow();
+        assert.strictEqual(tg.state, 'connected', 'and once the read works the proof is back');
 
         // ── Network's own to-dos: Mark done, kept in network.setup, and undone ──
         r = await ownerCall('POST', '/api/admin/setup/tasks/ncmec_registration', { done: true });
