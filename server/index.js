@@ -1652,6 +1652,7 @@ gracefulStop({
         () => svc.telemetry.stop(),
     ],
     close: [
+        () => within(1000, require('./registry/machines').flushOwed()),   // the events of machine changes the outbox had not taken yet
         () => within(1500, require('./developer/event-relay').stopRelay(db)),
         () => analytics.destroy().catch(() => {}),
         () => db.close(),

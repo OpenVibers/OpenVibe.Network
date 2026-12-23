@@ -303,30 +303,34 @@ function checked(type, event) {
  * The event of a change Bot has already made (12-23, review of #1609: the outbox write failed after Bot had saved a role, the
  * page's retry found the role set and said "Saved", and nobody was ever told of the change). The change stands, so the person
  * is answered as saved and the event is owed: it is written again until the outbox takes it, in the order the changes were
- * made and with the event_id it was made with. Kept in this process, like the queue the changes themselves go through.
+ * made and with the event_id it was made with. Kept in this process, like the queue the changes themselves go through: a
+ * stop (deploy, restart) writes what is owed first (flushOwed, server/index.js); only a crash while the database is away
+ * loses the event, never the change, which is Bot's and is read from Bot.
  *
  *   tell(db, type, event) → once the event is written, or owed and logged; it throws only for a malformed event
+ *   tell.flush()          → once everything owed was tried again
  */
 function createTeller({ write = (db, env) => eventRelay.writerFor(db).enqueue(db, env), after = (ms, fn) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); }, log = console } = {}) {
     const owed = [];
-    let writing = null, wait = 1000, planned = false;
-    const flush = () => {
-        writing = writing || (async () => {
-            try {
-                while (owed.length) { await write(...owed[0]); owed.shift(); }
-                wait = 1000;
-            } catch (e) {
-                log.error(`[machines] ${owed.length} event(s) not written yet (${owed[0][1].event_type}): ${e.message}`);
-                if (!planned) { planned = true; after(wait, () => { planned = false; return flush(); }); wait = Math.min(wait * 2, 60_000); }
-            } finally { writing = null; }
-        })();
-        return writing;
-    };
-    return async function tell(db, type, event) {
+    let last = Promise.resolve(), wait = 1000, planned = false;
+    async function drain() {
+        try {
+            while (owed.length) { await write(...owed[0]); owed.shift(); }
+            wait = 1000;
+        } catch (e) {
+            log.error(`[machines] ${owed.length} event(s) not written yet (${owed[0][1].event_type}): ${e.message}`);
+            if (!planned) { planned = true; after(wait, () => { planned = false; return tell.flush(); }); wait = Math.min(wait * 2, 60_000); }
+        }
+    }
+    async function tell(db, type, event) {
         owed.push([db, checked(type, event)]);
-        await flush();
-    };
+        await tell.flush();
+    }
+    tell.flush = () => (last = last.then(drain));   // one at a time, each after what was asked before it
+    return tell;
 }
+const sharedTell = createTeller();
+const flushOwed = () => sharedTell.flush();
 
 /**
  * The guard for a hub route: the person's own session, or a token that names a person and holds the capability.
@@ -385,7 +389,7 @@ function hubGuard(capability, { db, publicKey, issuer, requireAuth }) {
  *   publicKey    Network's public key (the app tokens are signed by Network)
  *   issuer       Network's issuer (the same string its tokens carry)
  */
-function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.locals.db, now = () => Date.now(), intents = switchIntents.shared, tell = createTeller() }) {
+function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.locals.db, now = () => Date.now(), intents = switchIntents.shared, tell = sharedTell }) {
     const hub = express.Router();
     const compute = express.Router();
     hub.use(http.middleware());
@@ -819,4 +823,4 @@ function internalRouters({ guard, now = () => Date.now() }) {
     return { internal };
 }
 
-module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
+module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, flushOwed, READ, MANAGE, BOT_CAP, LOCAL_ROLES };

@@ -313,6 +313,21 @@ const { createSwitchIntents } = require('../server/registry/switch-intents');
             assert.notEqual(written[0].event_id, written[1].event_id);
             assert.equal((await post('/revoke', {}))[0], 200);
             assert.deepEqual(written.slice(2).map((e) => e.event_type), ['network.machine.revoked'], 'nothing is sent twice');
+            // (review of #1609 on 2473cbef) The write fails, the next change writes both, and the planned retry finds nothing owed:
+            // the change after that is still told.
+            written.length = 0; broken = 1;
+            assert.equal((await post(`/roles/${role}`, { on: true, intent: tap('eventAAA', 3) }))[0], 200);
+            assert.equal((await post(`/roles/${role}`, { on: false, intent: tap('eventAAA', 4) }))[0], 200);
+            await again();
+            assert.equal(written.length, 2);
+            assert.equal((await post(`/roles/${role}`, { on: true, intent: tap('eventAAA', 5) }))[0], 200);
+            assert.deepEqual(written.map((e) => e.payload.roles), [[role], [], [role]], 'three changes, three events');
+            // A stop writes what is still owed.
+            broken = 1;
+            assert.equal((await post(`/roles/${role}`, { on: false, intent: tap('eventAAA', 6) }))[0], 200);
+            assert.equal(written.length, 3);
+            await tell.flush();
+            assert.deepEqual(written[3].payload.roles, []);
         } finally { server3.close(); }
     }
     console.log('machine switch fence: roles one at a time, the newest tap wins in any order, access switches too');
