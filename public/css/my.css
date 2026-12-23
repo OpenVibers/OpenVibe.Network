@@ -164,7 +164,9 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 
 /* Notification pref grid */
 .notif-grid{display:grid;grid-template-columns:1fr auto auto auto auto auto auto;gap:8px;align-items:center;font-size:12px}
-.notif-grid select.digest{min-height:30px;padding:2px 6px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text);font:inherit;font-size:12px}
+.notif-grid .digest-cell{display:flex;align-items:center;gap:8px;min-width:0}
+.notif-grid .digest-word{display:none;font-weight:600;color:var(--text-muted)}
+.notif-grid select.digest{min-height:30px;max-width:100%;padding:2px 6px;border-radius:8px;border:1px solid var(--border);background:var(--bg-input);color:var(--text);font:inherit;font-size:12px}
 .quiet-form{display:grid;gap:14px}
 .quiet-times{display:flex;flex-wrap:wrap;gap:10px 16px}
 .quiet-times label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--text-muted)}
@@ -271,8 +273,15 @@ a.linked-item:hover{background:var(--bg-hover,var(--bg-card));transform:translat
     .page-header{gap:12px;margin-bottom:24px}
     .page-header .avatar{width:56px;height:56px}
     .page-header .info h1{font-size:20px}
-    .notif-grid{grid-template-columns:1fr auto auto auto}
-    .notif-grid .col-email,.notif-grid .col-toast,.notif-grid .col-digest{display:none}
+    /* Phones keep every channel: the category's name on its own line, its five switches under the column names,
+       then how its emails come on a full line of its own. */
+    .notif-grid{grid-template-columns:repeat(5,minmax(0,1fr));row-gap:14px}
+    .notif-grid .col-cat,.notif-grid .notif-head.col-digest{display:none}
+    .notif-grid .cat{grid-column:1/-1;padding-top:12px;border-top:1px solid var(--border)}
+    .notif-grid .toggle{justify-self:center}
+    .notif-grid .digest-cell{grid-column:1/-1}
+    .notif-grid .digest-word{display:inline}
+    .notif-grid select.digest{min-height:44px;font-size:16px;padding:4px 10px}
 }
 
 /* You, today (plan L43, 2026-10-31): the account home. What is live for you, what you were doing, your sites, your
