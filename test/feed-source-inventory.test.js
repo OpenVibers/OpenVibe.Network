@@ -66,6 +66,11 @@ const textOf = (description) => `Rare Badge: ${description}`;
     const app = express();
     app.get(FEED, (req, res) => feed.handler(req, res));
     const server = await new Promise((resolve) => { const srv = app.listen(0, '127.0.0.1', () => resolve(srv)); });
+    // fresh() can take five seconds or more on a loaded machine, and Node closes an idle kept-alive socket at five:
+    // fetch then reuses the socket the server is closing, and Network's first read after fresh() fails with
+    // ECONNRESET, falls to the second address, and the test goes red for the machine's load alone. This server
+    // never closes an idle socket; the client drops its own.
+    server.keepAliveTimeout = 0;
     const local = `http://127.0.0.1:${server.address().port}`;
 
     const asked = [];
