@@ -125,7 +125,8 @@ function runningOf(list) {
         if (!r || typeof r !== 'object' || !RUNNING_KINDS.has(r.kind) || !Number.isInteger(r.count) || r.count < 1) continue;
         if (out.some((x) => x.kind === r.kind)) continue;
         const item = { kind: r.kind, count: Math.min(r.count, 9999) };
-        if (typeof r.label === 'string' && r.label.trim()) item.label = r.label.trim().slice(0, 120);
+        // 120 characters as the contract counts them (code points): a cut by UTF-16 units splits an emoji in two.
+        if (typeof r.label === 'string' && r.label.trim()) item.label = Array.from(r.label.trim().slice(0, 240)).slice(0, 120).join('');
         out.push(item);
     }
     return out;

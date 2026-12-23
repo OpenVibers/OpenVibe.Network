@@ -39,6 +39,14 @@ assert.deepStrictEqual(machines.machineOf({ id: 'dev_test', online: true, runnin
 assert.deepStrictEqual(machines.machineOf({ id: 'dev_test', online: false, running: [{ kind: 'codes.jobs', count: 1 }] }).running, [],
     'an offline machine runs nothing');
 assert.deepStrictEqual(machines.machineOf({ id: 'dev_test', online: true, running: 'busy' }).running, []);
+// A label is 120 characters as the contract counts them (code points): one ending in an emoji passes whole, a long one is
+// cut between characters (a cut by UTF-16 units left half an emoji, \uFFFD on the page).
+{
+    const whole = `${'a'.repeat(119)}\u{1F600}`;
+    assert.strictEqual(machines.machineOf({ id: 'dev_test', online: true, running: [{ kind: 'models', count: 1, label: whole }] }).running[0].label, whole);
+    const cut = machines.machineOf({ id: 'dev_test', online: true, running: [{ kind: 'models', count: 1, label: '\u{1F600}'.repeat(300) }] }).running[0].label;
+    assert.ok(cut.isWellFormed() && Array.from(cut).length === 120, 'never half a character');
+}
 
 (async () => {
 const db = getDb();
@@ -66,7 +74,7 @@ const stateOf = (id) => flags.get(id) || {};
 const machineOf = (id) => {
     const s = stateOf(id);
     return {
-        id, name: 'garage-pi', kind: 'onboard', online: true, roles: [], running: [], node_id: null,
+        id, name: 'garage-pi', kind: 'onboard', online: true, roles: [], running: s.running || [], node_id: null,
         agent_computer: s.agent_computer === true, watch_probe: s.watch_probe === true, ai_models: s.ai_models === true, shared_desks: s.shared_desks === true,
         specs_words: 'Intel Core i7-7700 · 8 threads · 16 GB · Ubuntu 26.04',
         specs: { memory_mb: 15932, cpu: { threads: 8, model: 'i7' }, gpus: [{ model: 'FirePro W4100', vram_mb: 2048, serial: 'x' }], disk_free_gb: 12.5, virtualization: { kvm: true }, secret: 'no' },
@@ -223,6 +231,21 @@ try {
     const signedOut = await call('GET', '/api/v1/machines');
     assert.strictEqual(signedOut.status, 401, "the cross-site read requires the person's Network token");
     // ── A person sees their own machines, and the hub calls Bot as them. ──
+    // What runs now, per account (network.machine@1's running): each person, and a token acting for them, gets their own
+    // machine's report from Bot, in the contract's fields only; another person's machine is not there at all.
+    flags.set(anaMachine, { running: [{ kind: 'codes.jobs', count: 2, title: 'ana private task' }] });
+    flags.set(bobMachine, { running: [{ kind: 'desks', count: 3, label: 'Bob desk' }] });
+    {
+        const runs = async (opts) => (await call('GET', '/api/v1/machines', opts)).body.machines.map((m) => [m.id, m.running]);
+        const [anaSees, bobSees, forBob] = await Promise.all([runs({ user: ana }), runs({ user: bob }), runs({ token: runToken('network.machines.read', bob.subject_id) })]);
+        assert.deepStrictEqual(anaSees, [[anaMachine, [{ kind: 'codes.jobs', count: 2 }]]], 'ana: her own work, no title');
+        assert.deepStrictEqual(bobSees, [[bobMachine, [{ kind: 'desks', count: 3, label: 'Bob desk' }]]], 'bob: his own');
+        assert.deepStrictEqual(forBob, bobSees, 'a token acting for bob: bob\'s');
+        assert.strictEqual((await call('GET', `/api/v1/machines/${bobMachine}`, { user: ana })).status, 404, 'not ana\'s: not there');
+        assert.deepStrictEqual((await call('GET', `/api/v1/machines/${anaMachine}`, { user: ana })).body.machine.running, [{ kind: 'codes.jobs', count: 2 }]);
+    }
+    flags.delete(anaMachine);
+    flags.delete(bobMachine);
     const mine = await call('GET', '/api/v1/machines', { user: ana });
     assert.strictEqual(mine.status, 200, JSON.stringify(mine.body));
     assert.deepStrictEqual(mine.body.machines.map((m) => m.id), [anaMachine]);
