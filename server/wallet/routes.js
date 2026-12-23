@@ -152,6 +152,17 @@ function priceRefusal(offer, maxCents, maxVibes, nowMs) {
     return null;
 }
 
+// The limits a membership join carries, which Billing must enforce inside the transaction that debits it (refusing a
+// join whose price or Vibes are above them). Billing says it does with `join_limits` in its GET /api/me/membership.
+const JOIN_LIMITS = ['max_price_cents', 'max_vibes'];
+const JOIN_CLOSED = 'Joining a membership from the wallet is paused until Billing holds each join to the price you approved. Nothing was charged.';
+
+/** Whether Billing's membership read says its join enforces every limit in JOIN_LIMITS. Anything else is "no". */
+function enforcesJoinLimits(body) {
+    const said = body && Array.isArray(body.join_limits) ? body.join_limits : [];
+    return JOIN_LIMITS.every((l) => said.includes(l));
+}
+
 function needsSignIn(res, out) {
     return out && (out.status === 401 || out.status === 403);
 }
@@ -644,22 +655,24 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
         const key = String(b.idempotency_key || '').trim();
         if (!KEY_RE.test(key)) return problem(res, 422, 'wallet.invalid_key', 'idempotency_key is 8-128 letters, digits, dot, colon, underscore or dash');
         // The price the person approved on the sheet (its dollars and the Vibes it takes) is the most this join may
-        // debit. A join without it is never sent, and Network checks it against Billing's price right before the join
-        // goes out (below): Billing's join prices the plan again when it charges and does not read these limits yet.
+        // debit. A join without it is never sent; Billing holds the join to it (below).
         const maxCents = b.max_price_cents;
         if (!Number.isSafeInteger(maxCents) || maxCents < 0) return problem(res, 422, 'wallet.invalid_amount', 'max_price_cents is the price approved, a whole number of cents');
         const maxVibes = b.max_vibes;
         if (typeof maxVibes !== 'number' || !Number.isFinite(maxVibes) || maxVibes < 0 || !Number.isSafeInteger(Math.round(maxVibes * 100)) || Math.abs(maxVibes * 100 - Math.round(maxVibes * 100)) > 1e-6) {
             return problem(res, 422, 'wallet.invalid_amount', 'max_vibes is the Vibes approved, at most two decimals');
         }
-        // Billing debits the price it reads when it charges. So the plan's price is read for this person now, and the
-        // join is sent only if that price is within what they approved, and no promotion it rests on ends before
-        // Billing could have charged (a promotion that ends after the approval would otherwise debit the full price).
+        // Billing debits the price it reads when it charges, and that price can rise after any read Network makes (an
+        // operator ends the promotion it rests on, a price-book change takes effect). Only Billing can hold the join to
+        // the approved price, in the transaction that debits it. So the join is sent only to a Billing that says, in
+        // the read just before, that its join enforces both limits (JOIN_LIMITS); one that does not gets no join at
+        // all, and nothing is charged. The read also refuses at once a price already above the approval.
         // Nothing read, nothing sent: a join is never charged on a price nobody checked.
         let offer;
         try {
             const now = await ask(`${billingUrl}/api/me/membership`, { authorization: personToken(req), timeoutMs: 4000 });
             if (now.status < 200 || now.status >= 300) return relay(res, now, 'the membership price could not be checked; nothing was charged');
+            if (!enforcesJoinLimits(now.body)) return cacheHeaders(res).status(503).json({ error: 'wallet.membership_join_closed', detail: JOIN_CLOSED });
             offer = ((now.body && Array.isArray(now.body.plans)) ? now.body.plans : []).find((p) => p && p.plan === plan);
         } catch { return problem(res, 502, 'billing.unavailable', 'the membership price could not be checked; nothing was charged'); }
         const refused = priceRefusal(offer, maxCents, maxVibes, Date.now());

@@ -106,6 +106,13 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
     let activityMode = 'missing';
     // Plus as Billing prices it now (its GET); a test moves it (a promotion that ends) to see the join refused.
     let plusOffer = { price_cents: 500, vibes: 5 };
+    // What Billing's join debits Plus at when it charges (null: the price its GET says). An operator who ends a
+    // promotion after Network's read sets it from afterRead, between Network's GET and its POST.
+    let plusAtCharge = null;
+    let afterRead = null;
+    // The limits Billing's GET says its join enforces (api/me.js `join_limits`); null: a Billing that does not.
+    let joinLimits = ['max_price_cents', 'max_vibes'];
+    const debited = [];
     const billing = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://billing.test');
         const auth = req.headers.authorization || '';
@@ -148,8 +155,22 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
             if (url.pathname === '/api/me/vibes/from-balance') { res.statusCode = 201; return res.end(JSON.stringify({ vibes: 1000, price_nano_usd: '10000000000', vibes_credit: 2250 })); }
             // Membership (12-08): Billing's person routes, as the real ones answer.
             if (url.pathname === '/api/me/membership' && req.method === 'GET' && plusOffer === 'down') { res.statusCode = 503; return res.end(JSON.stringify({ error: 'billing.unavailable' })); }
-            if (url.pathname === '/api/me/membership' && req.method === 'GET') return res.end(JSON.stringify({ membership: null, plans: [{ plan: 'plus', per: 'month', perks: ['Restream to 5 places'], ...plusOffer }, { plan: 'pro', price_cents: 1000, vibes: 10, per: 'month', perks: ['Everything in Plus'] }], credit_bits: 2250 }));
-            if (url.pathname === '/api/me/membership' && req.method === 'POST') { res.statusCode = 201; return res.end(JSON.stringify({ membership: { plan: 'plus', status: 'active', active: true } })); }
+            if (url.pathname === '/api/me/membership' && req.method === 'GET') {
+                res.end(JSON.stringify({ membership: null, plans: [{ plan: 'plus', per: 'month', perks: ['Restream to 5 places'], ...plusOffer }, { plan: 'pro', price_cents: 1000, vibes: 10, per: 'month', perks: ['Everything in Plus'] }], credit_bits: 2250, ...(joinLimits ? { join_limits: joinLimits } : {}) }));
+                if (afterRead) { const f = afterRead; afterRead = null; f(); }
+                return undefined;
+            }
+            if (url.pathname === '/api/me/membership' && req.method === 'POST') {
+                // Billing's join prices Plus again when it charges; a Billing that enforces the limits refuses a price
+                // above them inside that transaction, one that does not debits it.
+                const j = JSON.parse(body || '{}');
+                const at = plusAtCharge || plusOffer;
+                if (joinLimits && (at.price_cents > j.max_price_cents || Math.round(at.vibes * 100) > Math.round(j.max_vibes * 100))) {
+                    res.statusCode = 409; return res.end(JSON.stringify({ error: 'billing.price_changed', detail: 'The price of this plan is above the one approved. Nothing was charged.' }));
+                }
+                debited.push({ cents: at.price_cents, vibes: at.vibes });
+                res.statusCode = 201; return res.end(JSON.stringify({ membership: { plan: 'plus', status: 'active', active: true } }));
+            }
             if (url.pathname === '/api/me/membership/cancel') return res.end(JSON.stringify({ membership: { plan: 'plus', status: 'cancelled', active: true } }));
             if (url.pathname === '/api/me/credits/topups') { res.statusCode = 201; return res.end(JSON.stringify({ intent: { id: 'pi_1' }, checkout_url: 'https://checkout.stripe.example/abc' })); }
             res.statusCode = 404;
@@ -306,6 +327,37 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
         plusOffer = { price_cents: 500, vibes: 5, full_price_cents: 700, promotion: { title: 'Launch', percent_off: 29, ends_at: new Date(Date.now() + 5000).toISOString() } };
         assert.strictEqual((await call('POST', '/api/wallet/membership', { body: { plan: 'plus', idempotency_key: KEY(7), max_price_cents: 700, max_vibes: 7 } })).status, 201);
         plusOffer = { price_cents: 500, vibes: 5 };
+
+        // The review's point 2 (12-23): the person approves Plus at $5 (a promotion that ends in an hour). An operator
+        // ends it between Network's read and its join; Billing's join prices Plus again at $7 when it charges. Only
+        // Billing can hold that charge to the approval. A Billing that does not say its join enforces the limits gets no
+        // join at all (nothing debited); one that does gets them and refuses the $7, and Network passes the refusal on.
+        const promo = { price_cents: 500, vibes: 5, full_price_cents: 700, promotion: { title: 'Launch', percent_off: 29, ends_at: new Date(Date.now() + 3600000).toISOString() } };
+        const endsBetween = () => { afterRead = () => { plusAtCharge = { price_cents: 700, vibes: 7 }; }; };
+        for (const said of [null, [], ['max_price_cents'], ['max_vibes'], 'max_price_cents,max_vibes']) {
+            joinLimits = said; plusOffer = promo; plusAtCharge = null; debited.length = 0;
+            const before = joins();
+            endsBetween();
+            const r = await call('POST', '/api/wallet/membership', { body: { plan: 'plus', idempotency_key: KEY(8), max_price_cents: 500, max_vibes: 5 } });
+            assert.strictEqual(r.status, 503, `a Billing that says ${JSON.stringify(said)} gets no join`);
+            assert.strictEqual(r.body.error, 'wallet.membership_join_closed');
+            assert.match(r.body.detail, /Nothing was charged/);
+            assert.strictEqual(joins(), before, 'the join never reaches a Billing that would debit above the approval');
+            assert.deepStrictEqual(debited, [], 'nothing is debited, at $7 or at all');
+        }
+        joinLimits = ['max_vibes', 'max_price_cents']; plusOffer = promo; plusAtCharge = null; debited.length = 0;
+        {
+            const before = joins();
+            endsBetween();
+            const r = await call('POST', '/api/wallet/membership', { body: { plan: 'plus', idempotency_key: KEY(8), max_price_cents: 500, max_vibes: 5 } });
+            assert.strictEqual(joins(), before + 1, 'a Billing that enforces both limits gets the join');
+            assert.deepStrictEqual(JSON.parse(asked.filter((a) => a.url === '/api/me/membership' && a.method === 'POST').pop().body),
+                { plan: 'plus', idempotency_key: KEY(8), max_price_cents: 500, max_vibes: 5 }, 'with both limits');
+            assert.strictEqual(r.status, 409, "Billing's refusal is passed on");
+            assert.strictEqual(r.body.error, 'billing.price_changed');
+            assert.deepStrictEqual(debited, [], 'the promotion ended between the read and the join: $7 is never debited');
+        }
+        plusOffer = { price_cents: 500, vibes: 5 }; plusAtCharge = null; joinLimits = ['max_price_cents', 'max_vibes'];
         assert.strictEqual((await call('POST', '/api/wallet/membership/cancel', { body: {} })).status, 200);
 
         const topup = await call('POST', '/api/wallet/topups', { body: { provider: 'stripe', amount_cents: 2000 } });

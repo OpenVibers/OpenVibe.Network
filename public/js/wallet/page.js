@@ -19,6 +19,9 @@
 
     const $ = (id) => document.getElementById(id);
     let DATA = null;
+    // The account DATA was read for (W.account(): the token's subject). The page shows one account's money only: when
+    // another is signed in (another tab), DATA and everything drawn from it go before that account's is read.
+    let dataWho;
     let filter = 'all';
     let transfer = { project: null, key: null, fixed: false };
 
@@ -313,11 +316,13 @@
         go.disabled = true;
         state.textContent = 'Moving…';
         try {
+            const who = W.account();
             await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: transfer.key } });
             $('w-transfer-dialog').close();
             const name = (projects().find((p) => p.id === projectId) || {}).name || 'the project';
             await load();
-            banner(`Moved ${M.money(nano)} to ${name}.`);
+            // The move and its project are the account's that made it: not said on another account's page.
+            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${name}.`);
         } catch (e) {
             state.textContent = e.status === 402 ? "There isn't enough Balance for that."
                 : e.status === 403 ? "You're not an admin of that project."
@@ -463,8 +468,28 @@
         renderActivity();
     }
 
+    /**
+     * Another account is signed in than the one the page's numbers were read for: its Vibes, Balance, projects,
+     * activity, the last word in the banner and every open money sheet (they show that account's Balance and projects)
+     * go at once, so nothing of it is on screen while the one signed in now is read. True if anything was dropped.
+     */
+    function forOther() {
+        if (dataWho === undefined || dataWho === W.account()) return false;
+        clearTimeout(retryTimer);
+        DATA = null;
+        dataWho = undefined;
+        banner('');
+        render();
+        renderActions();
+        $('w-activity-empty').hidden = true;
+        for (const d of document.querySelectorAll('#w-transfer-dialog, #w-add-dialog, dialog.w-vibes-sheet')) if (d.open) d.close();
+        return true;
+    }
+
     // A read that fails for a moment (Billing restarting, a busy limit) is asked again, quietly, twice, before the page
     // says so (the owner, 12-11: "Your Vibes couldn't load" after going Back, and the page never tried again).
+    // Each read is for the account signed in when it went out: one answered after another account was signed in may be
+    // either account's, so it is dropped and the wallet is read again for the one signed in now.
     const RETRY_MS = [1500, 4000];
     let loading = null, retryTimer = 0;
     function load(attempt = 0) {
@@ -472,26 +497,37 @@
         clearTimeout(retryTimer);
         loading = (async () => {
             if (!attempt) banner('');
-            try {
-                const fresh = await W.api('/api/wallet');
-                const shaky = fresh && fresh.state && ['unavailable', 'busy'].includes(fresh.state.vibes);
-                // Keep the numbers on screen while a retry is due: a good answer is never replaced by a shaky one.
-                if (shaky && attempt < RETRY_MS.length) {
-                    if (!DATA) { DATA = fresh; render(); renderActions(); note('w-vibes-note', 'Checking your Vibes again…', 'quiet'); }
-                    retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]);
-                    return;
+            for (let tries = 0; tries < 3; tries++) {
+                forOther();
+                const who = W.account();
+                try {
+                    const fresh = await W.api('/api/wallet');
+                    if (W.account() !== who) continue;
+                    const shaky = fresh && fresh.state && ['unavailable', 'busy'].includes(fresh.state.vibes);
+                    // Keep the numbers on screen while a retry is due: a good answer is never replaced by a shaky one.
+                    if (shaky && attempt < RETRY_MS.length) {
+                        if (!DATA) { DATA = fresh; dataWho = who; render(); renderActions(); note('w-vibes-note', 'Checking your Vibes again…', 'quiet'); }
+                        retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]);
+                        return;
+                    }
+                    DATA = fresh;
+                    dataWho = who;
+                    render();
+                    renderActions();
+                } catch (e) {
+                    if (W.account() !== who) continue;
+                    if (attempt < RETRY_MS.length) { retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]); return; }
+                    if (DATA) return;   // the last good numbers stay (this account's: another's went in forOther)
+                    banner("The wallet couldn't load right now.", true);
+                    $('w-balance-amount').textContent = '—';
+                    $('w-vibes-amount').textContent = '—';
+                    $('w-coins-amount').textContent = '—';
                 }
-                DATA = fresh;
-                render();
-                renderActions();
-            } catch (e) {
-                if (attempt < RETRY_MS.length) { retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]); return; }
-                if (DATA) return;   // the last good numbers stay
-                banner("The wallet couldn't load right now.", true);
-                $('w-balance-amount').textContent = '—';
-                $('w-vibes-amount').textContent = '—';
-                $('w-coins-amount').textContent = '—';
+                return;
             }
+            // The account kept changing while it was read: the page shows nobody's money.
+            forOther();
+            banner('Your account changed while the wallet was loading.', true);
         })().finally(() => { loading = null; });
         return loading;
     }
@@ -527,7 +563,11 @@
         paintMember();
         // Another tab signs in to another account (or out): the card drops the plan it shows and reads the one signed
         // in now. A tab only learns of it from the storage event, or when the person comes back to it.
-        const recheck = () => { if (member.seen !== W.account()) paintMember(); };
+        // The same for the page's own numbers: another account's Vibes, Balance and activity go, and this one's are read.
+        const recheck = () => {
+            if (member.seen !== W.account()) paintMember();
+            if (forOther()) load();
+        };
         window.addEventListener('storage', recheck);
         window.addEventListener('focus', recheck);
     }

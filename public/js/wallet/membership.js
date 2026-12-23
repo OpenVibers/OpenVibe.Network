@@ -137,6 +137,20 @@
 
     // What is said when the answer came for the account pressed on but the sheet now shows another one's.
     const MOVED = 'Done for the account you pressed on. You are signed in to another account now; this is its membership.';
+    // The same for an ask that was refused or failed: what it said (a price, a balance) was that account's, so it is
+    // not said on another account's sheet.
+    const MOVED_FAILED = 'You are signed in to another account now; this is its membership. Open Membership on the account you pressed on to see how that ask went.';
+
+    /**
+     * An ask for the account `who` failed. If another account is signed in now, the failure's own words are that
+     * account's (its price, its Vibes): they are dropped, the sheet shows the one signed in now, and true is returned.
+     */
+    async function failedFor(who) {
+        if (account() === who) return false;
+        await load();
+        say(account() === who ? 'That did not go through. Try again in a moment.' : account() == null ? 'You are signed out.' : MOVED_FAILED);
+        return true;
+    }
 
     /** Empty the sheet: nothing of an account is left on it for whoever is signed in now. */
     function blank() {
@@ -258,9 +272,17 @@
             const m = (out && out.membership) || (after && after.membership);
             say(isOn(m, plan) ? `Welcome to ${name}.` : `${name} did not start: Billing had already answered that ask. Nothing more was charged; press again to join.`);
         } catch (err) {
-            const message = err && err.message ? err.message : 'That did not go through. Nothing was charged.';
+            if (await failedFor(who)) return;
+            // Joining is paused (Network sends no join to a Billing that does not hold it to the approved price): say why,
+            // not the plain words every 5xx gets (common.js), so the person does not just press again.
+            const paused = err && err.code === 'wallet.membership_join_closed' && err.body && err.body.detail;
+            const message = paused || (err && err.message ? err.message : 'That did not go through. Nothing was charged.');
             // Refused (a price above the one approved): show the sheet as it is now, so a press is on today's price.
-            if (err && err.status === 409) await load();
+            if (err && err.status === 409) {
+                await load();
+                // Another account was signed in while that read was out: the sheet is its, and the refusal's price is not.
+                if (await failedFor(who)) return;
+            }
             say(message);
             for (const b of were) b.disabled = false;
         }
@@ -280,6 +302,7 @@
             await load();
             say(account() === who ? done : MOVED);
         } catch (err) {
+            if (await failedFor(who)) return;
             say(err && err.message ? err.message : 'That did not go through. Nothing was charged.');
             for (const b of were) b.disabled = false;
         }

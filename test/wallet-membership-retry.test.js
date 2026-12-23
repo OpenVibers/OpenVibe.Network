@@ -15,8 +15,6 @@ const { parseHTML } = require('linkedom');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'wallet', 'membership.js'), 'utf8');
 const commonSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'wallet', 'common.js'), 'utf8');
-// Network's own check before a join goes out (server/wallet/routes.js): the price read now against the approved one.
-const { priceRefusal } = require('../server/wallet/routes');
 /** The wallet's real account() (common.js) over a token the test sets: the token's subject, as a page reads it. */
 function accountOf(token) {
     const store = { getItem: (k) => (k === 'ov_token' ? token() : null) };
@@ -110,7 +108,13 @@ function sheet(answer) {
         const server = {
             members, posts, charges: 0, charged: [], refused: [],
             plans: PLANS.map((p) => ({ ...p })),
-            price(plan, cents, vibes) { const p = server.plans.find((x) => x.plan === plan); p.price_cents = cents; p.vibes = vibes; },
+            // One account's own price (a promotion on a list, a locked price): { [who]: { [plan]: { price_cents, vibes } } }.
+            own: {},
+            price(plan, cents, vibes, who) {
+                if (who) { server.own[who] = { ...server.own[who], [plan]: { plan, price_cents: cents, vibes } }; return; }
+                const p = server.plans.find((x) => x.plan === plan); p.price_cents = cents; p.vibes = vibes;
+            },
+            plansOf(me) { return server.plans.map((p) => ({ ...p, ...((server.own[me] || {})[p.plan] || {}) })); },
             loseNext(charged = true) { lose = charged; },
             beforeNextPost(fn) { onPost = fn; },
             afterNextRead(fn) { onRead = fn; },
@@ -119,7 +123,7 @@ function sheet(answer) {
                 if (ledger.has(lk)) return { membership: members[me] || null };
                 ledger.add(lk);
                 server.charges++;
-                server.charged.push({ who: me, plan, cents: server.plans.find((x) => x.plan === plan).price_cents });
+                server.charged.push({ who: me, plan, cents: server.plansOf(me).find((x) => x.plan === plan).price_cents });
                 const open = members[me];
                 members[me] = open && open.plan === plan ? { ...open, status: 'active', period_end: end() } : { plan, status: 'active', period_end: end() };
                 return { membership: members[me] };
@@ -127,7 +131,7 @@ function sheet(answer) {
             cancel(me) { members[me] = { ...members[me], status: 'cancelled' }; return { membership: members[me] }; },
             async handle(me, url, options = {}) {
                 if (options.method !== 'POST') {
-                    const out = { membership: members[me] || null, credit_bits: 5000, plans: server.plans.map((p) => ({ ...p })) };
+                    const out = { membership: members[me] || null, credit_bits: 5000, plans: server.plansOf(me) };
                     if (onRead) { const f = onRead; onRead = null; f(); }
                     return out;
                 }
@@ -135,10 +139,14 @@ function sheet(answer) {
                 posts.push({ url, who: me, ...options.body });
                 if (url.endsWith('/cancel')) return server.cancel(me);
                 if (!url.endsWith('/cancel') && options.body.plan) {
-                    // Network reads the plan's price for the person and sends the join only within what was approved
-                    // (routes.js priceRefusal, the real one); Billing's join itself charges the price it reads then.
-                    const refused = priceRefusal(server.plans.find((x) => x.plan === options.body.plan), options.body.max_price_cents, options.body.max_vibes, Date.now());
-                    if (refused) { server.refused.push({ who: me, ...options.body }); throw Object.assign(new Error(refused), { status: 409 }); }
+                    // Billing prices the join again when it charges and, inside that transaction, refuses a price or
+                    // Vibes above the limits the join carries (the contract Network sends a join on: routes.js
+                    // JOIN_LIMITS); the refusal says that account's price.
+                    const at = server.plansOf(me).find((x) => x.plan === options.body.plan);
+                    if (at.price_cents > options.body.max_price_cents || Math.round(at.vibes * 100) > Math.round(options.body.max_vibes * 100)) {
+                        server.refused.push({ who: me, ...options.body });
+                        throw Object.assign(new Error(`The price of this plan is now $${at.price_cents / 100} a month (${at.vibes} Vibes). Nothing was charged.`), { status: 409 });
+                    }
                 }
                 const l = lose; lose = null;
                 if (l === false) throw lost();
@@ -531,9 +539,9 @@ function sheet(answer) {
     }
 
     // The review's point 3 (12-23): the sheet and the read before the ask both say Plus is $5; the promotion ends
-    // between that read and the join. The ask carries the $5 (5 Vibes) the person approved; Network reads $7 right
-    // before the join and refuses it (Billing's join does not read the limits, so it must never get it), nothing is
-    // debited, and the sheet shows $7 for a new press.
+    // between that read and the join. The ask carries the $5 (5 Vibes) the person approved; Billing prices the join at
+    // $7 when it charges and refuses it against those limits, nothing is debited, and the sheet shows $7 for a new
+    // press.
     {
         const b = billing();
         const t = tab(b);
@@ -544,7 +552,7 @@ function sheet(answer) {
         assert.equal(b.posts[0].max_price_cents, 500, 'the join carries the price the person approved');
         assert.equal(b.posts[0].max_vibes, 5, 'and the Vibes it takes');
         assert.deepEqual(b.charged, [], 'nothing is debited above the approved price');
-        assert.equal(b.refused.length, 1, 'Network refused the join: it never reached Billing');
+        assert.equal(b.refused.length, 1, 'Billing refused the join against the approved limits');
         assert.match(t.state(), /Nothing was charged/);
         assert.match(t.document.querySelector('.w-plan .w-plan-price').textContent, /^\$7 a month/, 'the sheet now shows $7');
         await t.press('Join Plus');
@@ -584,6 +592,78 @@ function sheet(answer) {
         await tick();
         assert.doesNotMatch(t.document.querySelector('#w-member-now').textContent, /Pro|Renews|renews/, `${how}: B's own sheet`);
         assert.ok(t.button('Join Plus') && t.button('Join Pro'), `${how}: B has no membership: both plans to join`);
+    }
+
+    // The review's point 3 (12-23, the regression): A presses Join Plus at A's own $5; A's price rises to $7 and B is
+    // signed in (another tab) before Billing refuses A's join with A's $7. The sheet shows B's own membership, and A's
+    // refusal and A's price are not said on it.
+    {
+        const b = billing();
+        b.price('plus', 500, 5, 'usr_a');
+        b.price('plus', 900, 9);
+        const t = tab(b);
+        await t.open();
+        assert.match(t.document.querySelector('.w-plan .w-plan-price').textContent, /^\$5 a month/, "A's own price");
+        b.beforeNextPost(() => { b.price('plus', 700, 7, 'usr_a'); t.signIn('usr_b', 2); });
+        await t.press('Join Plus');
+        assert.equal(b.refused.length, 1, "Billing refused A's join");
+        assert.equal(b.refused[0].who, 'usr_a');
+        assert.deepEqual(b.charged, []);
+        assert.doesNotMatch(t.state(), /\$7|7 Vibes|price/, "A's refusal and A's price are not said on B's sheet");
+        assert.match(t.state(), /signed in to another account now/);
+        assert.match(t.document.querySelector('.w-plan .w-plan-price').textContent, /^\$9 a month/, "the sheet is B's own, at B's price");
+        assert.doesNotMatch(t.document.body.textContent, /\$7|\$5 a month/, "nothing of A's price is left on the sheet");
+    }
+
+    // The twin path, "Stop renewing": A's stop fails with A's own words after B is signed in; they are not said to B.
+    {
+        const b = billing();
+        b.join('usr_a', 'plus', 'a1');
+        b.join('usr_b', 'pro', 'b1');
+        const t = tab(b);
+        await t.open();
+        const handle = b.handle;
+        b.handle = async (me, url, options = {}) => {
+            if (options.method === 'POST' && url.endsWith('/cancel')) {
+                t.signIn('usr_b', 2);
+                throw Object.assign(new Error('Your Plus renews Jan 22: it could not be stopped just now.'), { status: 409 });
+            }
+            return handle(me, url, options);
+        };
+        await t.press('Stop renewing');
+        assert.doesNotMatch(t.state(), /Plus renews|could not be stopped/, "A's failure is not said on B's sheet");
+        assert.match(t.state(), /signed in to another account now/);
+        assert.match(t.document.querySelector('#w-member-now').textContent, /^Pro/, "B's own membership");
+    }
+
+    // The same refusal with no change of account still says its own words to the account that pressed.
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        b.beforeNextPost(() => b.price('plus', 700, 7));
+        await t.press('Join Plus');
+        assert.match(t.state(), /now \$7 a month \(7 Vibes\)\. Nothing was charged\./);
+    }
+
+    // Joining is paused (Network's 503 wallet.membership_join_closed: Billing does not yet hold a join to the approved
+    // price): the sheet says why, not only "could not load", and nothing is charged.
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        const handle = b.handle;
+        b.handle = async (me, url, options = {}) => {
+            if (options.method === 'POST' && options.body && options.body.plan) {
+                const detail = 'Joining a membership from the wallet is paused until Billing holds each join to the price you approved. Nothing was charged.';
+                throw Object.assign(new Error('That part of your wallet could not load just now. Try again in a moment.'),
+                    { status: 503, code: 'wallet.membership_join_closed', body: { error: 'wallet.membership_join_closed', detail } });
+            }
+            return handle(me, url, options);
+        };
+        await t.press('Join Plus');
+        assert.match(t.state(), /paused until Billing holds each join to the price you approved\. Nothing was charged\./);
+        assert.deepEqual(b.charged, []);
     }
 
     console.log('wallet-membership-retry: a join asked again keeps its key only from the state it was made from; Welcome only when Billing shows the plan on; another account gets its own key');

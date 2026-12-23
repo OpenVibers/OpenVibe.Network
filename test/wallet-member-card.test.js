@@ -5,6 +5,9 @@
  * that showed A's "Pro · Renews Jan 22" must not keep it for B, whether B's read finds no membership, fails, or is
  * still out; a read that went out for A and answers after B was signed in is dropped. The review's point 2 (12-23).
  *
+ * The same for the page's money (the review's point 4, 12-23): A's Vibes, activity and open money sheets are gone the
+ * moment B is signed in, and a wallet read that went out for A is never painted for B.
+ *
  * The real wallet.html and wallet scripts run in linkedom; only fetch (Network's API) and localStorage are the test's.
  */
 const assert = require('node:assert/strict');
@@ -20,9 +23,17 @@ const tick = async (n = 30) => { for (let i = 0; i < n; i++) await new Promise((
 const jwt = (sub, n) => `h.${Buffer.from(JSON.stringify({ sub, iat: n })).toString('base64url')}.s${n}`;
 const PRO = { plan: 'pro', status: 'active', period_end: '2027-01-22T12:00:00Z' };
 
-/** A wallet page signed in as A; `members` is each account's membership as Billing has it. */
-async function wallet(members) {
-    const { document } = parseHTML(html);
+/**
+ * A wallet page signed in as A; `members` is each account's membership as Billing has it, `money` each account's
+ * wallet (Network's /api/wallet answer). Each wallet read is held too, until the test answers it.
+ */
+async function wallet(members, money = {}) {
+    const dom = parseHTML(html);
+    const { document } = dom;
+    // A dialog as a browser has it (linkedom has none): shown or not.
+    dom.window.HTMLElement.prototype.showModal = function () { this.setAttribute('open', ''); };
+    dom.window.HTMLElement.prototype.close = function () { this.removeAttribute('open'); };
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'open', { configurable: true, get() { return this.hasAttribute('open'); } });
     const store = { ov_token: jwt('usr_a', 1) };
     const listeners = {};
     // The page's window: what the wallet scripts use of it (linkedom keeps one window for every document).
@@ -34,6 +45,7 @@ async function wallet(members) {
     };
     // Each membership read is held until the test answers it, so what the card shows meanwhile is seen.
     const reads = [];
+    const wallets = [];
     const fetch = async (url, options = {}) => {
         const p = new URL(url).pathname;
         const sub = JSON.parse(Buffer.from(String(options.headers.authorization).split('.')[1], 'base64url').toString()).sub;
@@ -46,18 +58,24 @@ async function wallet(members) {
                 fail: () => resolve(answer(502, { error: 'billing.unavailable' })),
             }));
         }
+        if (p === '/api/wallet') {
+            return new Promise((resolve) => wallets.push({ who: sub, answer: () => resolve(answer(200, money[sub])) }));
+        }
         return answer(404, { error: 'not_found' });
     };
     window.fetch = fetch;
     const ctx = vm.createContext({
         window, document, fetch, atob, URL, Intl, Date, Math, Number, String, JSON, BigInt, AbortSignal, console,
+        // A retry the page plans is noted, never run: no test waits on a clock.
+        setTimeout: () => 0, clearTimeout: () => {},
         localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } },
     });
     for (const f of ['common.js', 'sheets.js', 'membership.js', 'page.js']) vm.runInContext(script(f), ctx, { filename: f });
     await tick();
     const card = () => `${document.getElementById('w-member-amount').textContent} · ${document.getElementById('w-member-line').textContent} · ${document.getElementById('w-member-open').textContent}`;
     return {
-        reads, card,
+        reads, wallets, card, document,
+        async answerWallet(i = wallets.length - 1) { wallets[i].answer(); await tick(); },
         /** Another tab signs in to `sub`: the shared token changes and the browser says so with a storage event. */
         async signIn(sub, n) { store.ov_token = jwt(sub, n); for (const fn of listeners.storage || []) fn({ key: 'ov_token' }); await tick(); },
         /** The same change seen only when the person comes back to this tab. */
@@ -142,6 +160,60 @@ const OFFER = /^Not a member · Plus \$5 or Pro \$10 a month.* · See plans$/;
         await w.signIn('usr_a', 9);
         assert.equal(w.reads.length, 1);
         assert.match(w.card(), /^Pro · Renews Jan 22 · Manage$/);
+    }
+
+    // The review's point 4 (12-23): the page's own money is one account's too. A's Vibes and activity are on the page;
+    // B is signed in (a storage event, or the person comes back to the tab): at once nothing of A's is left, the
+    // money sheet that shows A's Balance is closed, and B's own wallet is read and shown.
+    const MONEY = {
+        usr_a: { state: { balance: 'closed', vibes: 'open' }, vibes: { credit: 123456, scale: 2, bits_per_usd: 100 }, opencoins: 77, balance: null, projects: [],
+            activity: [{ id: 'txn_a', at: '2026-12-20T10:00:00.000Z', kind: 'vibes', label: 'Tip to carol_private', amount: -500 }] },
+        usr_b: { state: { balance: 'closed', vibes: 'open' }, vibes: { credit: 250, scale: 2, bits_per_usd: 100 }, opencoins: 3, balance: null, projects: [],
+            activity: [{ id: 'txn_b', at: '2026-12-21T10:00:00.000Z', kind: 'vibes', label: 'Bought Vibes', amount: 250 }] },
+    };
+    const A_SEEN = /1,234\.56|Tip to carol_private|\$1,234/;
+    for (const how of ['storage', 'focus']) {
+        const w = await wallet({ usr_a: PRO }, MONEY);
+        assert.equal(w.wallets.length, 1);
+        assert.equal(w.wallets[0].who, 'usr_a');
+        await w.answerWallet(0);
+        assert.match(w.document.getElementById('w-vibes-amount').textContent, /1,234\.56/, "A's own Vibes");
+        assert.match(w.document.getElementById('w-activity').textContent, /Tip to carol_private/, "A's own activity");
+        w.document.getElementById('w-transfer-dialog').showModal();
+        if (how === 'storage') await w.signIn('usr_b', 2);
+        else { await w.signInQuietly('usr_b', 2); await w.focus(); }
+        assert.doesNotMatch(w.document.body.textContent, A_SEEN, `${how}: nothing of A's money is on the page while B's is read`);
+        assert.equal(w.document.getElementById('w-vibes-amount').textContent, '—', `${how}: no Vibes shown until B's are read`);
+        assert.equal(w.document.getElementById('w-activity').children.length, 0, `${how}: A's activity is gone`);
+        assert.equal(w.document.getElementById('w-transfer-dialog').open, false, `${how}: the money sheet with A's Balance is closed`);
+        assert.equal(w.wallets.length, 2, `${how}: the wallet is read for B`);
+        assert.equal(w.wallets[1].who, 'usr_b');
+        await w.answerWallet(1);
+        assert.match(w.document.getElementById('w-vibes-amount').textContent, /^2\.50/, `${how}: B's own Vibes`);
+        assert.match(w.document.getElementById('w-activity').textContent, /Bought Vibes/, `${how}: B's own activity`);
+        assert.doesNotMatch(w.document.body.textContent, A_SEEN);
+    }
+
+    // A's wallet read is out when B is signed in (no event yet): A's answer is dropped, never painted for B, and the
+    // wallet is read again for B.
+    {
+        const w = await wallet({ usr_a: PRO }, MONEY);
+        await w.signInQuietly('usr_b', 2);
+        await w.answerWallet(0);
+        assert.doesNotMatch(w.document.body.textContent, A_SEEN, "A's money, answered after B was signed in, is not shown");
+        assert.equal(w.wallets.length, 2, 'read again for B');
+        assert.equal(w.wallets[1].who, 'usr_b');
+        await w.answerWallet(1);
+        assert.match(w.document.getElementById('w-vibes-amount').textContent, /^2\.50/);
+    }
+
+    // The same account with a refreshed token keeps its numbers and reads nothing more.
+    {
+        const w = await wallet({ usr_a: PRO }, MONEY);
+        await w.answerWallet(0);
+        await w.signIn('usr_a', 9);
+        assert.equal(w.wallets.length, 1);
+        assert.match(w.document.getElementById('w-vibes-amount').textContent, /1,234\.56/);
     }
 
     console.log('wallet-member-card: the card shows one account\'s plan, never another\'s, across a change of account');
