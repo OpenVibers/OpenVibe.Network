@@ -479,8 +479,8 @@
         <div class="card" id="ai-activity-card">
             <h3><span class="icon"><i class="fa-solid fa-list-check"></i></span> AI activity and lending</h3>
             <p>Your AI work and any machine you lend are private by default. These two separate switches let OpenVibe show them on the public AI at work page; turning either on never changes your posts or chats, and turning it off removes you from public counters that need consent.</p>
-            <label class="data-check"><input type="checkbox" id="pref-show-ai-activity" onchange="saveAiActivityPrefs()"> Show my AI activity on the public AI at work page</label>
-            <label class="data-check"><input type="checkbox" id="pref-show-me-as-lender" onchange="saveAiActivityPrefs()"> Show me as a lender when my machine runs someone else's AI task</label>
+            <label class="data-check"><input type="checkbox" id="pref-show-ai-activity" disabled onchange="saveAiActivityPrefs(this)"> Show my AI activity on the public AI at work page</label>
+            <label class="data-check"><input type="checkbox" id="pref-show-me-as-lender" disabled onchange="saveAiActivityPrefs(this)"> Show me as a lender when my machine runs someone else's AI task</label>
             <div class="btn-row"><span class="data-status" id="ai-activity-prefs-status" role="status"></span></div>
         </div>
         <div class="card">

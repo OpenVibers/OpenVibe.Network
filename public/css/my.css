@@ -142,6 +142,7 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 /* .form-field label (uppercase field names) must not restyle a checkbox's sentence, nor stretch its box full width */
 .data-check,.form-field label.data-check{display:flex;gap:8px;align-items:flex-start;font-size:13px;font-weight:400;color:var(--text-secondary);line-height:1.5;text-transform:none;letter-spacing:normal;margin-bottom:0}
 .data-check input,.form-field .data-check input{flex:none;width:auto;min-height:0;margin-top:3px;accent-color:var(--accent)}
+@media (pointer:coarse){#ai-activity-card .data-check{min-height:44px;padding:6px 0}}
 .data-status{align-self:center;font-size:12px;color:var(--text-secondary)}
 .module-row{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--border)}
 .module-row:first-child{border-top:0}
@@ -464,6 +465,17 @@ button.td-stat:hover span { color: var(--accent-light); }
 .mc-role > input { grid-column: 3; grid-row: 1; justify-self: end; }
 .mc-role > .mc-role-ic { grid-column: 1; grid-row: 1; }
 .mc-role > .mc-role-t { grid-column: 2; grid-row: 1; }
+/* How a switch's save goes, under the switch: it takes no room, so nothing moves when it shows (12-22). */
+.mc-role { position: relative; }
+.mc-save { position: absolute; right: 12px; bottom: 8px; min-width: 46px; text-align: center; font-size: 12px; line-height: 1; color: var(--text-secondary); opacity: 0; transition: opacity .18s; pointer-events: none; }
+.mc-role:is([data-save="saving"], [data-save="again"], [data-save="saved"], [data-save="unsure"]) > .mc-save { opacity: 1; }
+.mc-role[data-save="saved"] > .mc-save { color: var(--success-text, var(--success, #22c55e)); }
+.mc-role[data-save="failed"] { border-color: color-mix(in srgb, var(--danger-text, #ef4444) 60%, var(--border)); }
+/* Not sure it saved, or only partly on (the AI models' two parts): the switch shows on, so the one tap it takes is Off. */
+.mc-role:is([data-save="unsure"], [data-mixed]) { border-color: color-mix(in srgb, var(--warning-text, #f59e0b) 60%, var(--border)); }
+.mc-role[data-save="unsure"] > .mc-save { color: var(--warning-text, #f59e0b); }
+.mc-role:is([data-save="unsure"], [data-mixed]) .mc-why { color: var(--warning-text, #f59e0b); }
+.mc-role-t .mc-why { color: var(--danger-text, #ef4444); }
 .mc-role-ic { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent-light); }
 .mc-role-t { display: grid; gap: 1px; min-width: 0; }
 .mc-role-t b { font-size: 13.5px; }
@@ -820,7 +832,10 @@ body.my-needs-visible #ovdk-pill { display:none !important; }
 .mc-action-menu { margin-top: 12px; }
 .mc-action-menu summary { display:inline-flex; align-items:center; min-height:40px; padding:0 13px; border:1px solid var(--border); border-radius:10px; cursor:pointer; font-size:13px; font-weight:700; }
 .mc-action-menu .mc-acts { margin-top:8px; }
-.mc-role-chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+/* One line, sideways when it is long: it follows every switch, and must never move the switches under your finger (12-22). */
+.mc-role-chips { display:flex; gap:6px; margin:8px 0; min-width:0; overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
+.mc-role-chips::-webkit-scrollbar { display:none; }
+.mc-role-chip { flex:none; }
 .mc-role-chip { display:inline-flex; align-items:center; min-height:28px; padding:2px 10px; border:1px solid var(--border); border-radius:999px; background:var(--bg-secondary); color:var(--text-secondary); font-size: 12px; font-weight:650; }
 .mc-role-chip.is-empty { opacity:.7; }
 .me-acts { margin-bottom: 20px; }
@@ -910,6 +925,7 @@ body.link-hub.my-machines-open { padding-bottom: 0; }
 .mc-tab:hover { color: var(--text-primary); }
 .mc-tab[aria-selected="true"] { color: var(--text-primary); background: var(--bg-card, var(--bg-secondary)); box-shadow: 0 1px 0 color-mix(in srgb, var(--text-primary) 8%, transparent), 0 4px 14px rgba(0, 0, 0, .22); }
 .mc-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mc-tab-n[hidden] { display: none; }
 .mc-tab-n { min-width: 20px; height: 20px; padding: 0 6px; box-sizing: border-box; border-radius: 999px; display: inline-grid; place-items: center; font-size: 12px;
   background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent-light, var(--accent)); }
 .mc-pane { display: grid; gap: 12px; min-width: 0; animation: mc-fade .2s ease both; }
