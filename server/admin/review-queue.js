@@ -479,13 +479,18 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
                 const decision = String(b.decision || '');
                 const project = String(b.project || ''), appId = String(b.app || ''), capability = String(b.id || '');
                 if (String(b.kind || '') !== 'app_grant' || !project || !appId || !capability || !DECISIONS.has(decision)) return back('error', 'That item could not be read. Reload the queue and try again.');
-                // The first decision stands: a stale form never turns a denied or revoked request into an approval.
+                // The first decision stands: a stale form never turns a denied or revoked request into an approval. decideGrant
+                // checks that after its role check (a stranger to the project is told only "no such project") and in its update
+                // (of two forms sent at once, one decides).
                 const d = await dbOf(req);
-                const cur = await d.prepare('SELECT g.status FROM dev_grants g JOIN dev_apps a ON a.id = g.app_id WHERE a.project_id = ? AND g.app_id = ? AND g.capability = ?').get(project, appId, capability);
-                if (cur && cur.status !== 'requested') return back('error', `This request was already ${cur.status}; nothing changed.`);
                 try {
-                    await devStore.decideGrant(d, actor, project, appId, capability, decision === 'approved' ? 'approved' : 'denied', { ctx: req.ov || {}, settings: devSettings(req) });
+                    await devStore.decideGrant(d, actor, project, appId, capability, decision === 'approved' ? 'approved' : 'denied', { ctx: req.ov || {}, settings: devSettings(req), pendingOnly: true });
                 } catch (err) {
+                    if (err instanceof devStore.DevError && (err.code === 'grant.not_pending' || err.code === 'grant.changed')) {
+                        // Past the role check: this person may see the request's status.
+                        const cur = await d.prepare('SELECT status FROM dev_grants WHERE app_id = ? AND capability = ?').get(appId, capability);
+                        return back('error', `This request was already ${cur ? cur.status : 'decided'}; nothing changed.`);
+                    }
                     if (err instanceof devStore.DevError) return back('error', String(err.detail || err.code).slice(0, 300));
                     throw err;
                 }

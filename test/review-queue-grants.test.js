@@ -125,6 +125,42 @@ const EDITOR_CAPS = contracts.staff.capabilitiesOf({ role: 'admin' });
         cnt = await (await fetch(`${base}/admin/review/count`, { headers: H.ann })).json();
         assert.deepStrictEqual([cnt.total, cnt.counts.grants], [0, 0]);
 
+        // Approve and Deny sent at once (two tabs, two admins): one decision, the other refused; never denied then approved.
+        assert.strictEqual((await store.requestGrant(db, dev, P, A, { capability: 'media.object.read' }, o)).status, 'requested');
+        await store.setAllowance(db, boss, P, { capabilities: ['media.object.upload', 'media.object.read'] }, o);
+        const before = Number((await db.prepare("SELECT COUNT(*) AS n FROM dev_audit WHERE project_id = ? AND action IN ('grant.approved', 'grant.denied')").get(P)).n);
+        const both = await Promise.all([
+            post(H.ann, 1, { project: P, app: A, id: 'media.object.read', decision: 'rejected' }),
+            post(H.ann, 1, { project: P, app: A, id: 'media.object.read', decision: 'approved' }),
+        ]);
+        const savedN = both.filter((l) => /saved=/.test(l)).length;
+        assert.strictEqual(savedN, 1, `exactly one of two simultaneous decisions stands: ${both.join(' | ')}`);
+        const after = Number((await db.prepare("SELECT COUNT(*) AS n FROM dev_audit WHERE project_id = ? AND action IN ('grant.approved', 'grant.denied')").get(P)).n);
+        assert.strictEqual(after - before, 1, 'one decision, one audit row');
+        const won = /saved=Approved/.test(both.find((l) => /saved=/.test(l))) ? 'approved' : 'denied';
+        assert.strictEqual((await status(A, 'media.object.read')).status, won, 'the decision that was reported is the one that stands');
+
+        // The same at decideGrant itself, where the queue's decision is made: two decisions read the request as waiting,
+        // and the one that writes second is refused instead of overwriting the first (a Deny then an Approve).
+        const C = (await store.createApp(db, ann, P, { name: 'Photo Two', environment: 'sandbox', type: 'confidential' }, o)).id;
+        assert.strictEqual((await store.requestGrant(db, dev, P, C, { capability: 'media.object.read' }, o)).status, 'requested');
+        const raced = await Promise.allSettled([
+            store.decideGrant(db, ann, P, C, 'media.object.read', 'denied', { ...o, pendingOnly: true }),
+            store.decideGrant(db, ann, P, C, 'media.object.read', 'approved', { ...o, pendingOnly: true }),
+        ]);
+        const ok = raced.filter((x) => x.status === 'fulfilled');
+        assert.strictEqual(ok.length, 1, `one of two simultaneous decisions: ${raced.map((x) => x.status === 'fulfilled' ? x.value.status : x.reason.code).join(', ')}`);
+        assert.ok(raced.some((x) => x.status === 'rejected' && ['grant.changed', 'grant.not_pending'].includes(x.reason.code)), 'the other is refused as already decided');
+        assert.strictEqual((await status(C, 'media.object.read')).status, ok[0].value.status, 'the reported decision is the one that stands');
+        assert.strictEqual(Number((await db.prepare("SELECT COUNT(*) AS n FROM dev_audit WHERE target = ? AND action IN ('grant.approved', 'grant.denied')").get(`app:${C}`)).n), 1, 'one audit row');
+
+        // Another project's owner learns nothing from the list's form: her post about a decided request in a project
+        // she is not in gets decideGrant's "no such project", not that request's status.
+        loc = await post(H.zed, 6, { project: P, app: A, id: 'media.object.read', decision: 'approved' });
+        assert.match(loc, /error=no such project/, `a stranger is told nothing of another project's request: ${loc}`);
+        assert.ok(!/denied|approved/.test(loc.split('error=')[1] || ''), loc);
+
+
         assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS n FROM notifications').get()).n), notesBefore, 'no alert is sent');
     } finally {
         await new Promise((resolve) => server.close(resolve));
