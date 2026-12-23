@@ -212,7 +212,11 @@ async function networkPart(db, userId) {
     const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     const files = [];
     const truncated = [];
-    const add = (name, content, cut) => { files.push({ name, content }); if (cut) truncated.push(name); };
+    const cutFile = (name) => { if (!truncated.includes(name)) truncated.push(name); };
+    const add = (name, content, cut) => { files.push({ name, content }); if (cut) cutFile(name); };
+    // A limited read that lands inside a file (W3-RIGHTS-02): a cut there marks that file, so Network is never called
+    // complete while one of its files holds only the first ROW_LIMIT rows.
+    const rowsFor = async (name, table, where, params, opts) => { const r = await rowsOf(db, table, where, params, opts); if (r.truncated) cutFile(name); return r; };
     const keep = ['id', 'username', 'email', 'display_name', 'avatar_url', 'bio', 'role', 'profile_color', 'created_at', 'updated_at', 'last_seen',
         'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'card_visibility', 'subject_id'];
     const account = {};
@@ -248,19 +252,19 @@ async function networkPart(db, userId) {
     });
     // Group conversations (plan §AD.19): the groups they are in and what they said there.
     if (u.subject_id) {
-        add('groups.json', (await rowsOf(db, 'frame_group_members', "kind = 'person' AND subject = ?", [u.subject_id])).rows);
+        add('groups.json', (await rowsFor('groups.json', 'frame_group_members', "kind = 'person' AND subject = ?", [u.subject_id])).rows);
         const said = await rowsOf(db, 'frame_group_messages', "by_subject = ? AND from_kind = 'person'", [u.subject_id]);
         add('group-messages.json', said.rows, said.truncated);
     }
-    const prefs = (await rowsOf(db, 'user_preferences', 'user_id = ?', [u.id])).rows[0] || null;
+    const prefs = (await rowsFor('preferences.json', 'user_preferences', 'user_id = ?', [u.id])).rows[0] || null;
     add('preferences.json', {
         display: prefs,
-        notifications: (await rowsOf(db, 'notification_preferences', 'user_id = ?', [u.id])).rows,
-        quiet_hours: (await rowsOf(db, 'notification_quiet_hours', 'user_id = ?', [u.id])).rows[0] || null,
-        effects: (await rowsOf(db, 'user_effects', 'user_id = ?', [u.id])).rows,
-        push_devices: (await rowsOf(db, 'push_subscriptions', 'user_id = ?', [u.id], { omit: ['endpoint'] })).rows,
-        theme_history: (await rowsOf(db, 'user_theme_history', 'user_id = ?', [u.id])).rows,
-        theme_site_overrides: (await rowsOf(db, 'user_theme_site_overrides', 'user_id = ?', [u.id])).rows,
+        notifications: (await rowsFor('preferences.json', 'notification_preferences', 'user_id = ?', [u.id])).rows,
+        quiet_hours: (await rowsFor('preferences.json', 'notification_quiet_hours', 'user_id = ?', [u.id])).rows[0] || null,
+        effects: (await rowsFor('preferences.json', 'user_effects', 'user_id = ?', [u.id])).rows,
+        push_devices: (await rowsFor('preferences.json', 'push_subscriptions', 'user_id = ?', [u.id], { omit: ['endpoint'] })).rows,
+        theme_history: (await rowsFor('preferences.json', 'user_theme_history', 'user_id = ?', [u.id])).rows,
+        theme_site_overrides: (await rowsFor('preferences.json', 'user_theme_site_overrides', 'user_id = ?', [u.id])).rows,
     });
     // The menu's "Choose your feeds" (2026-11-07): the choice sits in the preferences row above; its own file makes
     // it readable without opening preferences.json. Never chosen reads as { on: null }, exactly as the route answers.
@@ -291,8 +295,8 @@ async function networkPart(db, userId) {
         ? await db.prepare('SELECT subject, state, updated_at FROM dock_states WHERE subject = ?').all(u.subject_id) : []);
     // The consent registry (L24): every choice and every change, the person's own rows (revoked ones included).
     add('consents.json', await require('../consent').exportOf(db, u.subject_id));
-    add('username_legacy_display.json', (await rowsOf(db, 'username_legacy_display', 'user_id = ?', [u.id])).rows);
-    add('username_history.json', (await rowsOf(db, 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
+    add('username_legacy_display.json', (await rowsFor('username_legacy_display.json', 'username_legacy_display', 'user_id = ?', [u.id])).rows);
+    add('username_history.json', (await rowsFor('username_history.json', 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
     await byUser('profile_changes.json', 'user_profile_changes');
     await byUser('sign_in_log.json', 'ip_log');
     await byUser('emails_sent.json', 'email_delivery_log');
@@ -305,27 +309,27 @@ async function networkPart(db, userId) {
     const follows = await rowsOf(db, 'user_follows', 'follower_subject = ?', [u.subject_id]);
     const followers = await tableExists(db, 'user_follows') ? (await db.prepare("SELECT COUNT(*) AS n FROM user_follows WHERE target_id = ? AND active = 1").get(u.subject_id)).n : 0;
     add('follows.json', { following: follows.rows, followers_count: followers }, follows.truncated);
-    add('blocks.json', (await rowsOf(db, 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
+    add('blocks.json', (await rowsFor('blocks.json', 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
     // Saved, across the network (plan 10.1): what they saved on every site.
     const saved = await rowsOf(db, 'saved_items', 'user_id = ?', [u.id]);
     add('saved.json', saved.rows, saved.truncated);
     // One-time confirmations (12-12, ov-gate): what they confirmed once and when (18+ is the account's own flag, above).
-    add('confirmations.json', (await rowsOf(db, 'person_confirmations', 'user_id = ?', [u.id])).rows);
+    add('confirmations.json', (await rowsFor('confirmations.json', 'person_confirmations', 'user_id = ?', [u.id])).rows);
     // Ask 287: who they muted and friended, and the reports they filed. These are the person's own
     // rows; a report about them names them as the target, so it is not their export.
-    add('mutes.json', (await rowsOf(db, 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
-    add('friends.json', (await rowsOf(db, 'user_friends', 'user_subject = ?', [u.subject_id])).rows);
-    add('reports.json', (await rowsOf(db, 'user_reports', 'reporter_subject = ?', [u.subject_id])).rows);
+    add('mutes.json', (await rowsFor('mutes.json', 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
+    add('friends.json', (await rowsFor('friends.json', 'user_friends', 'user_subject = ?', [u.subject_id])).rows);
+    add('reports.json', (await rowsFor('reports.json', 'user_reports', 'reporter_subject = ?', [u.subject_id])).rows);
     // Presence (plan X9): the chosen state, status line, emoji, switch and the heartbeat times. No last seen
     // beyond the heartbeat the person's own tabs sent.
-    add('presence.json', (await rowsOf(db, 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
+    add('presence.json', (await rowsFor('presence.json', 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
     add('developer_projects.json', {
-        owned: (await rowsOf(db, 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
-        memberships: (await rowsOf(db, 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
+        owned: (await rowsFor('developer_projects.json', 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
+        memberships: (await rowsFor('developer_projects.json', 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
         // The agents that act for this person (WS-Z2); who revoked one may be someone else, so revoked_by stays out.
-        agents: (await rowsOf(db, 'dev_agents', 'owner_subject = ?', [u.subject_id], { omit: ['revoked_by'] })).rows,
+        agents: (await rowsFor('developer_projects.json', 'dev_agents', 'owner_subject = ?', [u.subject_id], { omit: ['revoked_by'] })).rows,
     });
-    add('moderation.json', (await rowsOf(db, 'moderation_audit', 'target_subject = ?', [u.subject_id], { omit: ['actor_subject'] })).rows);
+    add('moderation.json', (await rowsFor('moderation.json', 'moderation_audit', 'target_subject = ?', [u.subject_id], { omit: ['actor_subject'] })).rows);
     return { files, truncated };
 }
 
