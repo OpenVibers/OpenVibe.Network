@@ -197,9 +197,12 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         // The general feed (no kind, site, search or Following) reads people's things apart from the runs sources post with
         // no person (store.RUN_KINDS), and adds the newest one or two of those below.
         const general = !kind && !site && !kinds.length && !sites.length && !q && !following;
+        // The general feed reads 60 days. A scoped one (a site's own Feed page, a chip, Following, a search) reads a year,
+        // as search does: a quiet site's things are older than 60 days (12-22: Tips' two goals from August and
+        // Inventory's 50 items from October were stored, yet ?site=tips and ?site=inventory answered nothing at all).
         const base = {
             kind, site, kinds, sites, q, followed, following, before, viewerSubject: viewer && viewer.subject,
-            limit: Math.min(400, want * 6 + 40), since: new Date(now() - 60 * 86400000).toISOString(), runsApart: general,
+            limit: Math.min(400, want * 6 + 40), since: new Date(now() - (general ? 60 : 365) * 86400000).toISOString(), runsApart: general,
         };
         const skip = before ? burstsOf(before.done || []) : [];
         let read = await store.listItems(db, { ...base, skipBursts: skip });
