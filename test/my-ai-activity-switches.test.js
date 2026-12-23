@@ -18,6 +18,9 @@
 //      without a fresh click; a refused opt-out still is.
 //   9. (review of 28eae1be, point 3) An opt-in clicked before a conflict on that switch came to light (an earlier save
 //      of it was refused) is not sent either: only a click made after it turns the switch on.
+//  10. (review of 006a9f18, point 2) Mixed versions: a tab loaded before revisions sends both switches without one; its
+//      stale activity `true`, sent with a lender change after a new tab withdrew activity, is refused.
+//  11. (review of 006a9f18, minor) An opt-in skipped after a conflict does not hide the other switch's failed save.
 //   node test/my-ai-activity-switches.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -581,6 +584,77 @@ cases.push(['point 3 (review 28eae1be): an opt-in queued before a conflict on th
         assert.deepStrictEqual(one.sent.filter((r) => r.method === 'PUT').slice(-3).map((r) => r.body.ai_activity.show_ai_activity), [false, false, false], 'the refused opt-out again, no opt-in, the later opt-out');
         assert.strictEqual((await storedFor(real, real.token)).show_ai_activity, false, 'the later opt-out is stored');
         assert.strictEqual(one.a.checked, false);
+    } finally {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+        real.server.close();
+    }
+}]);
+cases.push(['point 2 (review 006a9f18): an old tab\'s stale opt-in does not undo a new tab\'s withdrawal', async () => {
+    // The old tab runs the page from before revisions (origin/main public/js/my/tools.js saveAiActivityPrefs): every
+    // change sends both switches as its boxes show, with no revision. It loaded with activity on and lender off.
+    const real = await realServer();
+    try {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+        const oldTab = { show_ai_activity: true, show_me_as_lender: false };
+        const oldSave = () => fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { ...oldTab } }) })
+            .then(async (r) => ({ status: r.status, body: await r.json() }));
+        assert.strictEqual((await oldSave()).status, 200, 'the old tab turned activity on');
+        const two = realPage(real);
+        await two.ctx.loadAiActivityPrefs();
+        assert.strictEqual(two.a.checked, true);
+        two.a.checked = false; await two.ctx.saveAiActivityPrefs(two.a);
+        assert.strictEqual(two.status(), 'Saved.', 'the new tab withdrew activity');
+        oldTab.show_me_as_lender = true;   // the only change in the old tab; its activity box still shows on
+        const r = await oldSave();
+        assert.strictEqual(r.status, 409, 'refused: ' + JSON.stringify(r.body));
+        assert.ok(/Reload/.test(r.body.error), r.body.error);
+        assert.deepStrictEqual(await storedFor(real, real.token), { show_ai_activity: false, show_me_as_lender: false }, 'public attribution stays off');
+        // The new tab, which read the revision, still turns it on with a click.
+        two.a.checked = true; await two.ctx.saveAiActivityPrefs(two.a);
+        assert.strictEqual((await storedFor(real, real.token)).show_ai_activity, true);
+    } finally {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+        real.server.close();
+    }
+}]);
+cases.push(['minor (review 006a9f18): a skipped opt-in keeps the other switch\'s failure on screen', async () => {
+    // Activity is on. Tab 1 clicks activity off (held), lender on, activity on (both queued). Tab 2 turns activity off.
+    // Tab 1's off is refused and sent again; its lender save fails and so does the read-back, so lender is unconfirmed;
+    // its queued activity on is skipped. Before: the skip's "was changed in another tab" replaced "Could not confirm".
+    const real = await realServer();
+    try {
+        await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
+        const on = await fetch(real.base + '/api/auth/me/preferences', { method: 'PUT', headers: { authorization: `Bearer ${real.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ai_activity: { show_ai_activity: true } }) });
+        assert.strictEqual(on.status, 200);
+        let holdNext = false;
+        const one = realPage(real, (r) => r.method === 'PUT' && holdNext && !(holdNext = false));
+        const two = realPage(real);
+        await one.ctx.loadAiActivityPrefs();
+        await two.ctx.loadAiActivityPrefs();
+        // From the lender save on, tab 1's lender save and its reads answer 500.
+        let failing = false;
+        const forward = one.ctx.fetch;
+        one.ctx.fetch = (url, init) => {
+            const body = init.body ? JSON.parse(init.body) : null;
+            if (body && body.ai_activity && 'show_me_as_lender' in body.ai_activity) failing = true;
+            if (failing && (!init.method || init.method === 'GET' || (body && body.ai_activity && 'show_me_as_lender' in body.ai_activity))) {
+                return Promise.resolve({ ok: false, status: 500, statusText: '', headers: { get: () => null }, json: async () => ({ error: 'Server error' }) });
+            }
+            return forward(url, init);
+        };
+        holdNext = true;
+        one.a.checked = false; one.ctx.saveAiActivityPrefs(one.a);
+        await settle();
+        assert.strictEqual(one.held.length, 1, 'tab 1\'s opt-out is on the wire');
+        one.l.checked = true; one.ctx.saveAiActivityPrefs(one.l);
+        one.a.checked = true; const last = one.ctx.saveAiActivityPrefs(one.a);
+        two.a.checked = false; await two.ctx.saveAiActivityPrefs(two.a);
+        one.held[0]();
+        await last;
+        assert.deepStrictEqual(one.sent.filter((r) => r.method === 'PUT').map((r) => r.body.ai_activity), [{ show_ai_activity: false }, { show_ai_activity: false }], 'the opt-in queued before the refusal is not sent');
+        assert.strictEqual((await storedFor(real, real.token)).show_ai_activity, false, 'the consent stays off');
+        assert.strictEqual(one.l.indeterminate, true, 'lender is unconfirmed');
+        assert.ok(/Could not confirm “Show me as a lender”/.test(one.status()), 'the lender failure stays on screen: ' + one.status());
     } finally {
         await real.db.prepare('DELETE FROM user_preferences WHERE user_id = 91').run();
         real.server.close();

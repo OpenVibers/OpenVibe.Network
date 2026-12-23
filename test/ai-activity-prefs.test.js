@@ -47,9 +47,17 @@ const { getDb } = require('../server/db/database');
     r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { feed_previews: 'sometimes' } });
     assert.strictEqual(r.status, 400, 'feed_previews validation stays');
     assert.strictEqual((await call('PUT', '/api/auth/me/preferences', { body: { ai_activity: { show_ai_activity: true } } })).status, 401, 'a signed-out write is refused');
+    // Turning a withdrawn switch back on names its current revision (as /my does); the helper reads it first.
+    const onAgain = async (body) => {
+        const revs = (await call('GET', '/api/auth/me', { as: 73 })).body.preferences.ai_activity_rev;
+        const ifRev = Object.fromEntries(Object.keys(body.ai_activity).map((k) => [k, revs[k]]));
+        const res = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ...body, ai_activity_if_rev: ifRev } });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        return res;
+    };
     // Concurrent/related saves update only their own fields; every order keeps earlier revocations.
     for (const order of ['ai-first', 'feed-first']) {
-        await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true }, feed_previews: 'on' } });
+        await onAgain({ ai_activity: { show_ai_activity: true }, feed_previews: 'on' });
         if (order === 'ai-first') {
             await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: false } } });
             await call('PUT', '/api/auth/me/preferences', { as: 73, body: { feed_previews: 'off' } });
@@ -62,7 +70,7 @@ const { getDb } = require('../server/db/database');
         assert.strictEqual(r.body.preferences.ai_activity.show_ai_activity, false, `revocation kept (${order})`);
     }
     for (let i = 0; i < 4; i++) {
-        await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true, show_me_as_lender: true }, feed_previews: 'on' } });
+        await onAgain({ ai_activity: { show_ai_activity: true, show_me_as_lender: true }, feed_previews: 'on' });
         const [a, b] = await Promise.all([
             call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: false } } }),
             call('PUT', '/api/auth/me/preferences', { as: 73, body: { feed_previews: 'off' } }),
@@ -116,6 +124,41 @@ const { getDb } = require('../server/db/database');
         r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true }, ai_activity_if_rev: bad } });
         assert.strictEqual(r.status, 400, `invalid ai_activity_if_rev refused: ${JSON.stringify(bad)}`);
     }
+    // Review of 006a9f18, point 2 (mixed versions): a tab loaded before revisions existed sends both switches, each as
+    // its box showed at load, and no revision (origin/main public/js/my/tools.js saveAiActivityPrefs). Both were on
+    // when it loaded; a new tab then turns activity off. Changing only the lender switch in the old tab sends its stale
+    // activity `true`. Before: stored, and public attribution was on again. Now: refused whole, nothing changes.
+    await db.prepare('DELETE FROM user_preferences WHERE user_id = 73').run();
+    const oldPage = (choices) => call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: choices } });
+    r = await oldPage({ show_ai_activity: true, show_me_as_lender: true });
+    assert.strictEqual(r.status, 200, 'an old page\'s opt-in of switches never stored still saves');
+    r = await oldPage({ show_ai_activity: true, show_me_as_lender: true });
+    assert.strictEqual(r.status, 200, 'an old page may resend opt-ins the account still holds');
+    const newTab = (await call('GET', '/api/auth/me', { as: 73 })).body.preferences.ai_activity_rev;
+    r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: false }, ai_activity_if_rev: { show_ai_activity: newTab.show_ai_activity } } });
+    assert.strictEqual(r.status, 200, 'the new tab withdraws');
+    r = await oldPage({ show_ai_activity: true, show_me_as_lender: false });
+    assert.deepStrictEqual([r.status, r.body.code], [409, 'preferences.ai_activity_stale'], 'the old tab\'s stale opt-in is refused');
+    assert.ok(/Reload/.test(r.body.error), 'the old page shows why: ' + r.body.error);
+    assert.deepStrictEqual(r.body.ai_activity, { show_ai_activity: false, show_me_as_lender: true }, 'the refusal answers the stored choices');
+    r = await call('GET', '/api/auth/me', { as: 73 });
+    assert.deepStrictEqual(r.body.preferences.ai_activity, { show_ai_activity: false, show_me_as_lender: true }, 'the withdrawal stays and the lender change is not half stored');
+    // An old page's write that turns nothing on still goes: withdrawing never needs a revision. (An old page that
+    // stored an off itself is refused the same way when it turns that switch on again: the server cannot tell its own
+    // off from another tab's, and the answer asks for a reload.)
+    r = await oldPage({ show_ai_activity: false, show_me_as_lender: false });
+    assert.deepStrictEqual([r.status, r.body.ai_activity], [200, { show_ai_activity: false, show_me_as_lender: false }]);
+    // A turn-on that names the revision of only the other switch is still blind for this one.
+    const revs = r.body.ai_activity_rev;
+    r = await call('PUT', '/api/auth/me/preferences', { as: 73, body: { ai_activity: { show_ai_activity: true, show_me_as_lender: true }, ai_activity_if_rev: { show_me_as_lender: revs.show_me_as_lender } } });
+    assert.strictEqual(r.status, 409, 'every switch turned on needs its own revision');
+    // A withdrawal stored before this release (an explicit off, revision 0) counts too.
+    await db.prepare(`UPDATE user_preferences SET site_prefs = '{"ai_activity":{"show_ai_activity":false,"show_me_as_lender":false}}' WHERE user_id = 73`).run();
+    r = await oldPage({ show_ai_activity: true, show_me_as_lender: false });
+    assert.strictEqual(r.status, 409, 'an explicit off from before revisions is not turned on blind');
+    // With the current revision the same choice is stored (a reloaded page, or a fresh click on /my).
+    r = await onAgain({ ai_activity: { show_ai_activity: true } });
+    assert.strictEqual(r.body.ai_activity.show_ai_activity, true);
     await db.prepare('DELETE FROM user_preferences WHERE user_id IN (73, 74)').run();
     server.close();
     console.log('ai activity account switches: ok');

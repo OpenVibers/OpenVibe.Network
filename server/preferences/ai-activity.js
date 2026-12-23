@@ -84,6 +84,13 @@ const revOf = (k) => `(CASE WHEN jsonb_typeof(${objectAt('ai_activity_rev')}->'$
  * revision is still the one given; otherwise nothing changes and the answer is { stale: true } with the stored state.
  * Every write moves the revision of each choice it sets. The check and the change are one UPDATE, so two writes based
  * on the same revision can never both be stored.
+ *
+ * A choice turned on without its revision (a page loaded before revisions existed sends both switches, each as its box
+ * showed at load) is stored only if that choice is already on or was never stored. An explicit off on the account is a
+ * withdrawal this write may never have seen: another tab turned it off after the old page loaded, and the old page's
+ * lender click would otherwise send its stale activity `true` and switch public attribution back on (review of
+ * 006a9f18, point 2). Such a write is refused whole ({ stale: true, needsRevision: true }); turning a withdrawn choice
+ * back on needs the current revision, which only a page that read it sends.
  */
 async function writeChecked(db, userId, patch, ifRev = null) {
     const next = normalizePatch(patch);
@@ -91,21 +98,30 @@ async function writeChecked(db, userId, patch, ifRev = null) {
     for (const k of [...Object.keys(next), ...Object.keys(base || {})]) if (!KEYS.includes(k)) throw new Error('unknown AI activity choice');   // only fixed names reach the SQL
     await db.prepare(`INSERT INTO user_preferences (user_id, site_prefs, updated_at) VALUES (?, '{}', ov_now()) ON CONFLICT(user_id) DO NOTHING`).run(userId);
     const bumps = Object.keys(next).map((k) => `'${k}', GREATEST(${revOf(k)} + 1, floor(extract(epoch from clock_timestamp()) * 1000)::numeric)`).join(', ');
-    const checks = Object.keys(base || {}).map((k) => `AND ${revOf(k)} = ?::numeric`).join(' ');
+    const blindOn = Object.keys(next).filter((k) => next[k] === true && !(base && k in base));
+    const checks = [
+        ...Object.keys(base || {}).map((k) => `AND ${revOf(k)} = ?::numeric`),
+        ...blindOn.map((k) => `AND (${objectAt('ai_activity')}->'${k}' = 'true'::jsonb OR (${objectAt('ai_activity')}->'${k}' IS NULL AND ${revOf(k)} = 0))`),
+    ].join(' ');
     const row = await db.prepare(`UPDATE user_preferences SET site_prefs = (${PREFS} || jsonb_build_object(
                 'ai_activity', ${objectAt('ai_activity')} || ?::jsonb,
                 'ai_activity_rev', ${objectAt('ai_activity_rev')} || jsonb_build_object(${bumps})
             ))::text, updated_at = ov_now()
             WHERE user_id = ? ${checks} RETURNING site_prefs`)
         .get(JSON.stringify(next), userId, ...Object.values(base || {}).map(String));
-    if (!row) return { stale: true, ...(await readState(db, userId)) };
+    if (!row) {
+        const state = await readState(db, userId);
+        return { stale: true, needsRevision: blindOn.some((k) => state.choices[k] !== true), ...state };
+    }
     let prefs = {};
     try { prefs = JSON.parse(row.site_prefs); } catch { prefs = {}; }
     return { stale: false, choices: storedChoices(prefs), revs: storedRevs(prefs) };
 }
 
 async function write(db, userId, patch) {
-    return (await writeChecked(db, userId, patch)).choices;
+    const saved = await writeChecked(db, userId, patch);
+    if (saved.stale) throw Object.assign(new Error('a withdrawn AI activity choice is turned on only with its revision'), { status: 409 });
+    return saved.choices;
 }
 
 module.exports = { read, readState, write, writeChecked, normalizePatch, normalizeIfRev, KEYS, DEFAULTS };

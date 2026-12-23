@@ -10,7 +10,11 @@
 revision it was based on (`ai_activity_if_rev`) is stored only if no other write of
 that switch was stored since, otherwise it answers `409 preferences.ai_activity_stale`
 with the stored choices and changes nothing, so a save that arrives late never
-undoes a newer one. `/my` sends a refused turn-off again on the stored revision,
+undoes a newer one. A write that turns a switch on without naming that switch's
+revision (a page loaded before revisions, which sends both switches as its boxes
+showed) is stored only if the switch is already on or was never stored; over a
+stored off it gets the same 409 and asks for a reload, so a stale tab never turns
+a withdrawn consent back on. `/my` sends a refused turn-off again on the stored revision,
 but never a refused turn-on: that needs a fresh click, so another tab's withdrawal
 is not undone. A turn-on clicked before a refusal of that switch (queued behind the
 refused save) is not sent either: only a click made after it turns the switch on. A write may name `expect_user_id`, the account the page verified;

@@ -210,7 +210,8 @@ function saveAiActivityPrefs(input) {
             const on = aiActivityStored[key] === true;
             if (!(key in aiActivityPending)) input.checked = on;
             aiActivityPaint(input.id, key);
-            aiActivityStatus('“' + AI_ACTIVITY_NAMES[key] + '” was changed in another tab or on another device and is ' + (on ? 'on.' : 'off. Turn it on again to save it.'));
+            // The other switch's unconfirmed save keeps the status (as after a refusal below): it is the one to act on.
+            aiActivityStatus(aiActivityUnresolvedText() || ('“' + AI_ACTIVITY_NAMES[key] + '” was changed in another tab or on another device and is ' + (on ? 'on.' : 'off. Turn it on again to save it.')));
             return;
         }
         const wire = (n) => { aiActivityInFlight[key] = (aiActivityInFlight[key] || 0) + n; aiActivityWrites[key] = (aiActivityWrites[key] || 0) + 1; };

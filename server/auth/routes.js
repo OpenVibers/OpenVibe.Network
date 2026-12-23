@@ -454,11 +454,14 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
     }
     const out = { ok: true };
     // The AI activity choices first: a write refused as older than the stored one changes nothing, the feed choice
-    // beside it included. ai_activity_if_rev is optional, so a page loaded before this release still saves.
+    // beside it included. ai_activity_if_rev is optional, so a page loaded before this release still saves,
+    // except a turn-on of a switch the account holds off (it needs the revision; server/preferences/ai-activity.js).
     if (hasAi) {
         const saved = await aiActivity.writeChecked(db, userId, normalizedAi, ifRev);
         if (saved.stale) {
-            return res.status(409).set('Cache-Control', 'private, no-store').json({ error: 'This choice was changed since this page loaded it.', code: 'preferences.ai_activity_stale', ai_activity: saved.choices, ai_activity_rev: saved.revs });
+            // needsRevision: a turn-on without the switch's revision (a page from before revisions) over a stored off.
+            const error = saved.needsRevision ? 'This page is out of date. Reload it to turn this choice on.' : 'This choice was changed since this page loaded it.';
+            return res.status(409).set('Cache-Control', 'private, no-store').json({ error, code: 'preferences.ai_activity_stale', ai_activity: saved.choices, ai_activity_rev: saved.revs });
         }
         out.ai_activity = saved.choices;
         out.ai_activity_rev = saved.revs;
