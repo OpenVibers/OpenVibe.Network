@@ -522,7 +522,7 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
     if (updates.length === 0 && display_name === undefined) return res.status(400).json({ error: 'No fields to update' });
 
     const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || public_page_featured !== undefined || profile_public !== undefined;
-    const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places FROM users WHERE id = ?').get(req.user.id) : null;
+    const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places, public_page_featured FROM users WHERE id = ?').get(req.user.id) : null;
 
     updates.push('updated_at = ov_now()');
     params.push(req.user.id);
@@ -553,6 +553,7 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         const changed = String(beforePage.public_page_bio || '') !== String(user.public_page_bio || '')
             || JSON.stringify(json(beforePage.public_page_links) || []) !== JSON.stringify(json(user.public_page_links) || [])
             || JSON.stringify(json(beforePage.public_page_places) || {}) !== JSON.stringify(json(user.public_page_places) || {})
+            || String(beforePage.public_page_featured || '') !== String(user.public_page_featured || '')
             || Number(beforePage.profile_public) !== Number(user.profile_public);
         let links = json(user.public_page_links);
         if (!Array.isArray(links)) links = [];

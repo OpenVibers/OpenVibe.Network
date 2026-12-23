@@ -59,7 +59,8 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     const { signToken } = require('../server/auth/routes');
     const app = express();
     app.use(express.json());
-    Object.assign(app.locals, { db, config: cfg, privateKey: keys.privateKey, publicKey: keys.publicKey });
+    const pings = [];   // IndexNow: the page changed, so search engines are told (routes.js publicPageIndexNow)
+    Object.assign(app.locals, { db, config: cfg, privateKey: keys.privateKey, publicKey: keys.publicKey, publicPageIndexNow: { pingSoon: (url) => pings.push(url) } });
     app.use('/api/auth', require('../server/auth/routes'));
     const server = http.createServer(app);
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -95,9 +96,15 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     assert.strictEqual((await call('GET', '/api/auth/profile/featured', { as: 81 })).body.current, VIDEO);
     r = await call('PUT', '/api/auth/profile', { as: 81, body: { public_page_bio: 'Hi again' } });
     assert.strictEqual(await pinOf(81), VIDEO, 'saving the rest keeps the pin');
+    // A change of the pin alone changes the page: IndexNow is told, as for the bio or links. The same pin again is no change.
+    pings.length = 0;
     r = await call('PUT', '/api/auth/profile', { as: 81, body: { public_page_featured: '' } });
     assert.deepStrictEqual([r.status, await pinOf(81)], [200, null], 'empty unpins');
+    assert.deepStrictEqual(pings, ['https://openvibe.network/@ana'], 'unpinning alone pings IndexNow');
     await call('PUT', '/api/auth/profile', { as: 81, body: { public_page_featured: VIDEO } });
+    assert.deepStrictEqual(pings.length, 2, 'pinning alone pings IndexNow');
+    await call('PUT', '/api/auth/profile', { as: 81, body: { public_page_featured: VIDEO } });
+    assert.deepStrictEqual(pings.length, 2, 'the same pin again is no change');
     r = await call('PUT', '/api/auth/profile', { as: 81, body: { public_page_featured: null } });
     assert.deepStrictEqual([r.status, await pinOf(81)], [200, null], 'null unpins');
     await new Promise((done) => server.close(done));
