@@ -17,6 +17,9 @@ const { SITES, fullName } = require('../frame/sites');
 
 const TIMEOUT_MS = 3500;
 const TTL_SEC = 60;
+// The longest link kept, as the URL writes it (a name in Cyrillic or Japanese is three to nine times longer
+// once escaped). A longer link is not kept at all: a cut one opens nothing, and the Share sheet would send it.
+const MAX_LINK = 2048;
 
 /** The manifest of a service, or null when the service is not one of ours. */
 function manifestOf(service) {
@@ -88,7 +91,7 @@ function pick(body, fields) {
     return null;
 }
 
-/** The first link of a list of fields, kept only when it is https and on one of the service's hosts. */
+/** The first link of a list of fields, kept only when it is https, on one of the service's hosts, and whole. */
 function pickLink(body, service) {
     const allowed = hostsOf(service);
     for (const f of ['url', 'link', 'item_url', 'href']) {
@@ -97,7 +100,9 @@ function pickLink(body, service) {
         try {
             const u = new URL(String(v).trim());
             if (u.protocol !== 'https:' || !allowed.has(u.hostname.toLowerCase())) continue;
-            return u.toString().slice(0, 500);
+            const link = u.toString();
+            if (link.length > MAX_LINK) continue;
+            return link;
         } catch { /* not a link */ }
     }
     return null;
@@ -144,4 +149,4 @@ function defaultBase(ctx, service) {
     return m && m.publicOrigin ? String(m.publicOrigin) : null;
 }
 
-module.exports = { resolveItem, mintViewerToken, siteOf, audienceOf, manifestOf, hostsOf, TIMEOUT_MS };
+module.exports = { resolveItem, mintViewerToken, siteOf, audienceOf, manifestOf, hostsOf, TIMEOUT_MS, MAX_LINK };
