@@ -7,7 +7,9 @@
 //     digest choice (the page shows the device's zone then), and only fill in when none was sent; with no zone at all
 //     it stays 08:00 UTC;
 //   - one person, one zone: the zone sent with the latest digest choice is the zone of every digested category, so
-//     the hour no longer depends on which category's notice happens to be the oldest.
+//     the hour no longer depends on which category's notice happens to be the oldest;
+//   - a digest chosen without `tz` (a /my tab from before this release) keeps its own zone, else takes the zone of
+//     the person's other digests, never UTC beside them.
 //   node --import ./test/helpers/pg-preload.mjs test/notification-digest-zone.test.js
 const assert = require('assert');
 const http = require('http');
@@ -153,6 +155,24 @@ await notifications.setPreference(5, 'social', { digest: 'off' });
 await notifications.setPreference(5, 'economy', { digest: 'weekly' });
 assert.strictEqual(await zoneOf(5, 'social'), null);
 assert.strictEqual(await zoneOf(5, 'economy'), 'America/Los_Angeles');
+
+// ── 7. A choice without a zone, on a category that never had one, takes the person's ─────────
+// Kai picked Daily for social on the new /my in Los Angeles, then Daily for economy in a /my tab loaded before this
+// release (its script sends no zone). Read in UTC, economy's digest came at 08:00Z, midnight in Los Angeles.
+await db.prepare("INSERT INTO users (id, username, email, password_hash, email_verified) VALUES (8, 'kai', 'kai@example.test', 'x', 1)").run();
+await notifications.setPreference(8, 'social', { digest: 'daily', tz: 'America/Los_Angeles' });
+await notifications.setPreference(8, 'economy', { digest: 'daily' });
+assert.strictEqual(await zoneOf(8, 'economy'), 'America/Los_Angeles', 'a choice without a zone takes the zone of the person\'s other digests');
+await notifications.create({ user_id: 8, type: 'COINS_RECEIVED', category: 'economy', priority: 'normal', title: 'Coins for Kai', service: 'network' });
+sent.length = 0;
+result = await runDigests(Date.parse('2026-01-18T08:00:00Z'), deps);   // 00:00 PST
+assert.strictEqual(sent.filter((m) => m.to === 'kai@example.test').length, 0, 'not at midnight in Los Angeles');
+result = await runDigests(Date.parse('2026-01-18T16:00:00Z'), deps);   // 08:00 PST
+assert.strictEqual(sent.filter((m) => m.to === 'kai@example.test').length, 1, '08:00 in Los Angeles sends it');
+// A row from before 0134 (a digest with no zone) gets the person's zone the next time its digest is chosen.
+await db.prepare("UPDATE notification_preferences SET digest_tz = NULL WHERE user_id = 8 AND category = 'economy'").run();
+await notifications.setPreference(8, 'economy', { digest: 'weekly' });
+assert.strictEqual(await zoneOf(8, 'economy'), 'America/Los_Angeles', 'a zoneless row takes the person\'s zone');
 
 console.log = log;
 console.log('digest in the person\'s own zone: ok');

@@ -675,11 +675,20 @@ class NotificationService {
         }
         const cols = Object.keys(set);   // names from PREF_CHANNELS/digest only, never from the request
         const row = { ...PREF_DEFAULTS, ...set };
+        // A digest chosen without a zone (a /my tab loaded before 0134, a device whose Intl gives none) keeps the
+        // row's own zone, else takes the person's: the one their other digests already read 08:00 in. Without this a
+        // new category's digest came at 08:00 UTC (midnight in Los Angeles) beside one that comes at 08:00 there.
+        const inherit = !!set.digest && set.digest_tz === undefined;
+        const assigns = cols.map((c) => `${c} = excluded.${c}`);
+        if (inherit) assigns.push('digest_tz = COALESCE(notification_preferences.digest_tz, excluded.digest_tz)');
         const upsert = () => this.db.prepare(`
             INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push, digest_tz)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_id, category) DO ${cols.length ? `UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}` : 'NOTHING'}
-        `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push, row.digest_tz);
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${inherit
+                ? `(SELECT z.digest_tz FROM notification_preferences z
+                     WHERE z.user_id = ? AND z.digest IS NOT NULL AND z.digest_tz IS NOT NULL ORDER BY z.category LIMIT 1)`
+                : '?'})
+            ON CONFLICT(user_id, category) DO ${assigns.length ? `UPDATE SET ${assigns.join(', ')}` : 'NOTHING'}
+        `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push, inherit ? userId : row.digest_tz);
         if (typeof set.digest_tz !== 'string') { await upsert(); return; }
         // The zone is the person's, not the category's: the latest one sent becomes the zone of every category they
         // digest, so the digest's hour does not depend on which category holds the oldest notice. Only that column.
