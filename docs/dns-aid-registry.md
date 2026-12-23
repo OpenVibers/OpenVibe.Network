@@ -63,9 +63,12 @@ that answer differently (two blocks on one name, nginx's implicit `*:80` include
 and that is a problem. Relative (`/path`), `$scheme://$host` and scheme-relative (`//host`) targets resolve against
 the host they come from, and a server-level `return` answers before any location. The files are read the way nginx
 reads them (quoted words keep their braces and `#`), so every redirect nginx can answer is listed: `return URL` (a
-302), a rewrite to an absolute URL or with `redirect`/`permanent`, and one inside an `if` or a nested location (a
-rewrite of some paths or an `if` is marked conditional and never makes a whole-host redirect). Every `server_name`
-directive counts, and a wildcard (`*.x`, `.x`, `x.*`) must stay inside the owned zones. A server `root` serves only
+302), a rewrite to an absolute URL or with `redirect`/`permanent`, an `error_page` to a URL (a 302 or its `=30x`),
+and one inside an `if`, a nested location or the acme-challenge location (a rewrite of some paths, an `if` or an
+error page is marked conditional and never makes a whole-host redirect). A regex location that matches every URI
+(`~ ^/`) answers the whole host before `location /`. Every `server_name` directive counts, and a wildcard (`*.x`,
+`.x`, `x.*`) must stay inside the owned zones; the redirects of a block named only by a wildcard, a regex or `_` are
+checked too, with `$host` as whichever host was asked for. `${var}` reads as `$var`. A server `root` serves only
 what no location answers itself, so it does not hide a whole-host redirect. `$server_name` is the block's first name;
 a variable inside a target's host (`https://a.test$arg_x`) or a target that is a variable (`$arg_next`) has no
 readable host and is a problem. certbot's re-issued lineage (`<name>-0001`) is the name's own directory. A retired or not-live host keeps

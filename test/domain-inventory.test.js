@@ -315,6 +315,53 @@ server { listen 443 ssl; server_name part.a.test; ${C} rewrite ^/old/(.*)$ https
     assert.deepStrictEqual(backward, eight, 'the same rows and problems in any order');
 }
 
+// (9) Open check (server code): redirects nginx answers that the reader still missed, so an off-network redirect
+// exited 0: an error_page to a URL, a block named only by a wildcard, a regex or `_`, and a redirect inside the
+// acme-challenge location. A regex location that matches every URI answers the whole host, and `${host}` is $host.
+{
+    const C = 'ssl_certificate /etc/letsencrypt/live/a.test/fullchain.pem;';
+    const P = 'location / { proxy_pass http://127.0.0.1:1; }';
+    const conf = `
+server { listen 443 ssl; server_name e1.a.test; ${C} error_page 404 https://stray.example/; ${P} }
+server { listen 443 ssl; server_name e2.a.test; ${C} location / { error_page 500 502 =301 https://stray.example/oops; proxy_pass http://127.0.0.1:1; } }
+server { listen 443 ssl; server_name e3.a.test; ${C} error_page 404 /404.html; error_page 500 @fallback; ${P} }
+server { listen 443 ssl; server_name *.w.a.test; ${C} return 301 https://stray.example$request_uri; }
+server { listen 443 ssl; server_name ~^(?<s>.+)\\.r\\.a\\.test$; ${C} return 301 https://stray.example/; }
+server { listen 443 ssl default_server; server_name _; ${C} return 302 https://stray.example/; }
+server { listen 80 default_server; server_name _; return 301 https://$host$request_uri; }
+server { listen 443 ssl; server_name *.ok.a.test; ${C} return 301 https://\${host}\${request_uri}; }
+server { listen 443 ssl; server_name *.far.example; ${C} return 301 https://stray.example/; }
+server { listen 443 ssl; server_name acme.a.test; ${C} location /.well-known/acme-challenge/ { return 301 https://stray.example/; } ${P} }
+server { listen 443 ssl; server_name a.test; ${C} location ~ ^/ { return 301 https://b.a.test$request_uri; } }
+server { listen 80; server_name brace.a.test; return 301 https://\${host}\${request_uri}; }
+server { listen 443 ssl; server_name brace.a.test; ${C} ${P} }
+`;
+    const ms = [{ id: 'site-a', status: 'stable', publicOrigin: 'https://a.test', domains: ['a.test'], exposure: { state: 'live', publicSite: 'service' } }];
+    const blocks = parseVhosts(conf, 'n.conf');
+    assert.deepStrictEqual(blocks[1].redirects.map((d) => [d.route, d.code, d.conditional]), [['/ error_page 500 502', 301, true]], 'error_page =301 URL is a conditional 301');
+    assert.deepStrictEqual(blocks[0].redirects.map((d) => [d.route, d.code]), [['error_page 404', 302]], 'error_page URL is a 302');
+    assert.deepStrictEqual(blocks[2].redirects, [], 'an error_page to a path or a named location is internal');
+    assert.strictEqual(blocks[0].served, true, 'an error page does not make a served host a redirect');
+    assert.strictEqual(blocks[10].redirect, 'https://b.a.test$request_uri', 'a regex location that matches every URI is the whole-host answer');
+    const nine = buildInventory({ zones: ['a.test'], manifests: ms, vhosts: blocks });
+    const r = Object.fromEntries(nine.hosts.map((h) => [h.host, h]));
+    assert.strictEqual(r['a.test'].role, 'redirect', 'a live host behind `location ~ ^/ { return 301 … }` is not canonical');
+    assert.strictEqual(r['acme.a.test'].role, 'unknown', 'the acme-challenge location still never makes a host a redirect');
+    assert.strictEqual(r['brace.a.test'].listeners.find((l) => l.scheme === 'http').outcome, 'same-host', '${host} is $host');
+    assert.deepStrictEqual(nine.problems, [
+        '*.far.example: a vhost in n.conf for a host outside the owned zones',
+        '*.w.a.test: n.conf redirects off the network to https://stray.example$request_uri',
+        '_: n.conf redirects off the network to https://stray.example/',
+        'a.test: manifest site-a calls it live, but n.conf redirects it to b.a.test',
+        'acme.a.test: n.conf redirects /.well-known/acme-challenge/ off the network to https://stray.example/',
+        'e1.a.test: n.conf redirects error_page 404 off the network to https://stray.example/',
+        'e2.a.test: n.conf redirects / error_page 500 502 off the network to https://stray.example/oops',
+        '~^(?<s>.+)\\.r\\.a\\.test$: n.conf redirects off the network to https://stray.example/',
+    ], 'no false problem for ${host}, a wildcard or `_` that keeps the asked-for host, or an internal error page');
+    const backward = buildInventory({ zones: ['a.test'], manifests: ms, vhosts: [...blocks].reverse() });
+    assert.deepStrictEqual(backward, nine, 'the same rows and problems in any order');
+}
+
 // This checkout: every owned zone is listed, nothing contradicts itself, and the reader never leaves the disk.
 const { OWNED_ZONES } = require('../server/auth/sso-owned');
 const real = localInventory();
@@ -327,5 +374,17 @@ assert.strictEqual(realBy['realtime.openvibe.network'].role, 'redirect', 'the cl
 assert.deepStrictEqual(realBy['api.openvibe.network'].redirects.filter((d) => d.route === '= /').map((d) => d.target), ['https://openvibe.services/'], 'api.\'s front page goes to the developer console');
 const src = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'domain-inventory.js'), 'utf8');
 assert.ok(!/require\(['"](?:node:)?(?:dns|net|http|https|tls|child_process)['"]\)|fetch\(/.test(src), 'no DNS, network or process access');
+
+// The command itself: its whole --json output reaches a pipe (process.exit() used to cut it at 64 KiB, so
+// `--json | jq` read broken JSON), and it exits 0 on this checkout.
+{
+    const { spawnSync } = require('child_process');
+    const script = path.join(__dirname, '..', 'scripts', 'domain-inventory.js');
+    const piped = spawnSync('/bin/sh', ['-c', '"$0" "$1" --json | cat', process.execPath, script], { encoding: 'utf8', maxBuffer: 1 << 26 });
+    assert.strictEqual(piped.status, 0, piped.stderr);
+    assert.deepStrictEqual(JSON.parse(piped.stdout), JSON.parse(JSON.stringify(real)), 'the whole inventory comes through a pipe');
+    assert.ok(piped.stdout.length > 65536, 'the output is larger than one pipe buffer, so this checks the cut');
+    assert.strictEqual(spawnSync(process.execPath, [script], { encoding: 'utf8' }).status, 0, 'no problem, exit 0');
+}
 
 console.log('domain-inventory: ok');

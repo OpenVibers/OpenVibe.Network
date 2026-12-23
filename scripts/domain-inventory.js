@@ -112,6 +112,18 @@ function rewriteOf(args) {
 }
 
 /** Does this level serve content itself (a *_pass, root or alias here, or in an `if`/`limit_except` it holds)? */
+/** One `error_page` that answers a redirect: { codes, code, target }, else null. */
+function errorPageOf(args) {
+    const target = args[args.length - 1];
+    if (args.length < 2 || !target || target.startsWith('/') || target.startsWith('@')) return null;
+    const over = args.find((a) => /^=\d*$/.test(a));
+    const code = over && REDIRECT_CODES.has(Number(over.slice(1))) ? Number(over.slice(1)) : 302;
+    return { codes: args.filter((a) => /^\d{3}$/.test(a)), code, target };
+}
+
+/** A regex location that matches every URI (`~ ^/`, `~* .*`, `~^/(.*)$`): it answers before `location /` does. */
+const regexCatchAll = (route) => { const m = String(route).match(/^~\*?\s*(.+)$/); return !!m && CATCH_ALL.has(m[1]); };
+
 const servesHere = (dirs) => dirs.some((d) => (d.children
     ? (d.name === 'if' || d.name === 'limit_except') && servesHere(d.children)
     : SERVE_DIRECTIVES.has(d.name)));
@@ -141,6 +153,12 @@ function levelAnswers(dirs, route, { conditional, inert, out }) {
             if (r.catchAll && !terminal) terminal = { code: r.code, entry };
         } else if (d.name === 'if' && d.children) {
             levelAnswers(d.children, sub(`if ${d.args.join(' ')}`), { conditional: true, inert: dead, out });
+        } else if (d.name === 'error_page' && !d.children) {
+            // `error_page 404 https://x/;` answers an error with a redirect (a 302, or the =30x it names); a URI
+            // that begins with '/' or '@' is an internal redirect instead. The error may come from this level's
+            // own return, so only an inert level makes it inert.
+            const r = errorPageOf(d.args);
+            if (r) out.push({ route: sub(`error_page ${r.codes.join(' ')}`), code: r.code, target: r.target, front: false, inert: !!inert, conditional: true });
         }
     }
     return terminal;
@@ -155,13 +173,14 @@ const ACME = /\/\.well-known\/acme-challenge\/?$/;
  */
 function locationOf(d, { inert, root, out }) {
     const route = d.args.join(' ');
-    if (ACME.test(route)) return null;
+    // The acme-challenge location never makes a host a served site, but a redirect in it is still a redirect.
     const terminal = levelAnswers(d.children, route, { conditional: false, inert, out });
     let serves = !terminal && servesHere(d.children);
     for (const n of d.children.filter((c) => c.name === 'location' && c.children)) {
         const inner = locationOf(n, { inert, root, out });
         if (inner && inner.serves) serves = true;
     }
+    if (ACME.test(route)) return null;
     if (!terminal && !servesHere(d.children) && root) serves = true;
     return { route, terminal, serves };
 }
@@ -198,17 +217,23 @@ function parseVhosts(text, file) {
         const root = plain('root').length > 0 || plain('alias').length > 0;
         const locations = dirs.filter((d) => d.name === 'location' && d.children)
             .map((d) => locationOf(d, { inert: !!serverTerminal, root, out: redirects })).filter(Boolean);
-        const catchAll = locations.some((l) => l.route === '/' || l.route === '^~ /');
+        const catchAll = locations.some((l) => l.route === '/' || l.route === '^~ /' || regexCatchAll(l.route));
         const served = !serverTerminal && (locations.some((l) => l.serves) || (root && !catchAll) || servesHere(dirs.filter((d) => d.children)));
         const frontOf = (route) => { const l = locations.find((x) => x.route === route); return l && l.terminal ? l.terminal.entry : null; };
-        const front = serverTerminal ? serverTerminal.entry : (frontOf('/') || frontOf('^~ /') || frontOf('= /'));
+        // nginx's order for the whole host: `^~ /` stops the regex search, else a regex that matches every URI
+        // answers before `location /`; `= /` is only the front page.
+        const regexAll = locations.find((l) => regexCatchAll(l.route));
+        const front = serverTerminal ? serverTerminal.entry
+            : (frontOf('^~ /') || (regexAll && regexAll.terminal ? regexAll.terminal.entry : null) || frontOf('/') || frontOf('= /'));
         if (front && !served) front.front = true;
         return { file, line: block.line, names, listens, ports, tls, certs, served, redirects, redirect: front && !served ? front.target : null };
     });
 }
 
+// One nginx variable, written `$name` or `${name}`.
+const VAR = (names) => new RegExp(`\\$(?:\\{(?:${names})\\}|(?:${names})\\b)`, 'g');
 // The variables that always begin a path ('/') or a query ('?'): they end a host, never extend it.
-const PATH_VARS = /\$(?:request_uri|uri|document_uri)\b/g;
+const PATH_VARS = VAR('request_uri|uri|document_uri');
 
 /**
  * A redirect target as the client reads it on `name`: $scheme, $host and $http_host filled in, $server_name with the
@@ -218,8 +243,8 @@ const PATH_VARS = /\$(?:request_uri|uri|document_uri)\b/g;
  * is a variable (`$arg_next` can be any URL).
  */
 function resolveTarget(raw, name, scheme, primary = name) {
-    const target = raw.replace(/\$scheme\b/g, scheme).replace(/\$server_name\b/g, primary).replace(/\$(?:host|http_host)\b/g, name);
-    const probe = target.replace(PATH_VARS, '/').replace(/\$is_args\b/g, '?');
+    const target = raw.replace(VAR('scheme'), scheme).replace(VAR('server_name'), primary).replace(VAR('host|http_host'), name);
+    const probe = target.replace(PATH_VARS, '/').replace(VAR('is_args'), '?');
     const abs = probe.match(/^([a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)/i);
     if (abs) {
         const relative = !abs[1];
@@ -307,17 +332,41 @@ function buildInventory({ zones, manifests, doors = [], vhosts = [], repo = THIS
     const blocksOf = new Map();
     // A wildcard is no host of its own, but what it serves must still be owned: `*.x` and `.x` are x's subdomains
     // (`.x` is x itself as well), `x.*` is x under any zone. A regex name (`~…`) and the catch-all `_` say nothing.
+    // A block with no host of its own (only wildcards under an owned zone, a regex, `_` or no name) still answers
+    // for owned hosts, so its redirects are checked too: $host is then whichever host was asked for.
+    const patternOnly = [];
     for (const v of vhosts) {
+        let named = false; let outsideAll = v.names.length > 0;
         for (const raw of v.names) {
-            if (raw === '_' || raw === '' || raw.startsWith('~')) continue;
+            if (raw === '_' || raw === '' || raw.startsWith('~')) { outsideAll = false; continue; }
             const outside = () => problems.push(`${raw}: a vhost in ${v.file} for a host outside the owned zones`);
             if (raw.endsWith('.*')) { outside(); continue; }
             const name = raw.replace(/^\*?\./, '');
             if (name !== raw && (!name || name.includes('*') || !owned(name))) { outside(); continue; }
+            outsideAll = false;
             if (raw.startsWith('*')) continue;
             if (!owned(name)) outside();
+            named = true;
             if (!blocksOf.has(name)) blocksOf.set(name, []);
             if (!blocksOf.get(name).includes(v)) blocksOf.get(name).push(v);
+        }
+        if (!named && !outsideAll) patternOnly.push(v);
+    }
+    /** A problem for one redirect a block answers on name ($host), or null when it stays on the network. */
+    const offNetwork = (label, name, v, rd, to) => {
+        if (rd.inert || to === name) return null;   // never reached, or http → https / a path on the same name
+        const where = rd.route === '*' ? '' : `${rd.route} `;
+        if (to === null) return `${label}: ${v.file} redirects ${where}to ${rd.target}, a host this checkout cannot read`;
+        if (!owned(to)) return `${label}: ${v.file} redirects ${where}off the network to ${rd.target}`;
+        return null;
+    };
+    const ASKED = 'asked-for-host.invalid';   // stands for $host in a block that has no name of its own
+    for (const v of patternOnly) {
+        const label = v.names.length ? v.names.join(' ') : '(no server_name)';
+        for (const rd of v.redirects) {
+            const { to } = resolveTarget(rd.target, ASKED, v.tls ? 'https' : 'http', v.names[0] || '');
+            const p = offNetwork(label, ASKED, v, rd, to);
+            if (p) problems.push(p);
         }
     }
     for (const [name, blocks] of blocksOf) {
@@ -360,10 +409,8 @@ function buildInventory({ zones, manifests, doors = [], vhosts = [], repo = THIS
                 const entry = { file: v.file, line: v.line || null, scheme, listen, ports: v.ports, route: rd.route, code: rd.code, target, to, relative, inert: !!rd.inert, conditional: !!rd.conditional };
                 r.redirects.push(entry);
                 if (rd.front && !v.served) answer = entry;
-                if (rd.inert || to === name) continue;   // never reached, or http → https / a path on the same name
-                const where = rd.route === '*' ? '' : `${rd.route} `;
-                if (to === null) problems.push(`${name}: ${v.file} redirects ${where}to ${rd.target}, a host this checkout cannot read`);
-                else if (!owned(to)) problems.push(`${name}: ${v.file} redirects ${where}off the network to ${rd.target}`);
+                const p = offNetwork(name, name, v, rd, to);
+                if (p) problems.push(p);
             }
             const outcome = v.served ? 'serves' : !answer ? 'nothing' : answer.to === name ? 'same-host' : 'redirects';
             r.listeners.push({ file: v.file, line: v.line || null, scheme, listen, outcome, target: outcome === 'redirects' ? answer.target : null, to: outcome === 'redirects' ? answer.to : null });
@@ -415,7 +462,8 @@ if (require.main === module) {
         }
         for (const p of inv.problems) console.log(`PROBLEM ${p}`);
     }
-    process.exit(inv.problems.length ? 1 : 0);
+    // exitCode, not exit(): stdout into a pipe (`--json | jq`) is written in the background, and exit() cut it at 64 KiB.
+    process.exitCode = inv.problems.length ? 1 : 0;
 }
 
 module.exports = { ROLES, parseListen, listenerId, resolveTarget, parseVhosts, buildInventory, localInventory };
