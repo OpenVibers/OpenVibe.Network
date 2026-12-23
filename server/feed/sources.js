@@ -135,6 +135,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     async function goneTwice(service, type, keep, opts = {}) {
         return (await store.confirmMissing(db, service, type, keep, { ...opts, reads: 2 })).removed;
     }
+    // A row its source still names but marks not public is no silence to doubt: it leaves on this read, as a site list's
+    // `withdrawn` does (site-feeds.js). Only silence waits for a second read; a private episode or an unlisted picture
+    // does not stay on the public feed until the next whole read. → rows removed
+    async function withdrawNow(service, type, id) { return await store.removeItem(db, service, type, id); }
 
     // ── Community ─────────────────────────────────────────────
     /** Community's public activity, read directly from its tables: no Pulse store, no second pipeline. */
@@ -146,10 +150,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const listed = Array.isArray(out.items) ? out.items : [];
         const seen = new Map();   // type -> ids Community still lists
         let oldest = null;
+        let named = 0;            // entries that name a row: only those are news (an answer of nameless entries is an empty one)
         for (const a of listed) {
             const id = clean(a && a.id, 120);
             const url = https(a && a.url);
             const title = clean(a && a.title, 300);
+            if (id) named++;
             if (!id || !url || !title) continue;
             if (store.isItemDiscussionUrl(url)) continue;   // an item's discussion: the item's comments (store.js)
             const type = clean(a.type, 40) || 'post';
@@ -173,7 +179,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         // the menu's Feed, each opening "Paste not found"). Within the span this read covered: the 30-day window, or from
         // its oldest item when the list was cut at the limit. An empty or failed read removes nothing; one read that misses
         // a row leaves a receipt, the next one removes it (goneTwice).
-        if (listed.length) {
+        if (named) {
             const bound = listed.length >= LIMIT && oldest ? oldest : since;
             await db.tx(async () => {
                 const types = (await db.prepare("SELECT DISTINCT source_type FROM feed_items WHERE source_service = 'community'").all()).map((r) => r.source_type);
@@ -278,7 +284,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // ── Play achievements ─────────────────────────────────────
     async function playAchievements() {
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0, oldest = null;
         const seen = new Set();
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/achievements/feed', urls.play);
@@ -290,9 +296,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 const game = clean(a && a.title, 64);
                 const id = clean(a && a.id, 80);
                 const at = sqlFrom(a && a.unlocked_at);
-                if (!who || !/^[a-z0-9-]{2,40}$/.test(game) || !/^[a-z0-9_-]{1,64}$/.test(id) || !at) continue;
+                if (!who || !/^[a-z0-9-]{2,40}$/.test(game) || !/^[a-z0-9_-]{1,64}$/.test(id)) continue;
+                listed++;
+                if (!at) continue;
                 const sourceId = `${who}:${game}:${id}`;
                 seen.add(sourceId);
+                if (!oldest || at < oldest) oldest = at;
                 const r = await upsert({ source_service: 'games', source_type: 'achievement', source_id: sourceId, kind: 'game',
                     title: `Unlocked ${clean(a.name, 120)} in ${clean(a.title_name || game, 80)}`,
                     url: `https://openvibe.games/play?game=${encodeURIComponent(game)}`, site: 'games', site_name: 'Games',
@@ -302,8 +311,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
             if (!cursor) break;
         }
-        const old = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'games' AND source_type = 'achievement'").all();
-        for (const row of old) if (!seen.has(String(row.source_id))) await store.removeItem(db, 'games', 'achievement', row.source_id);
+        // What Play stopped listing leaves as the other readers' rows do (SRC-01): on the second read in a row that misses
+        // it. An empty answer, or one that names no achievement, is no news that every one is gone; a read cut at 20 pages
+        // asks only about the stretch it read, the whole list about all of them.
+        if (listed && (!cursor || oldest)) await db.tx(() => goneTwice('games', 'achievement', seen, cursor ? { since: oldest } : {}));
         return created;
     }
 
@@ -335,6 +346,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // ── Pics ──────────────────────────────────────────────────
     async function publicPictures() {
         const seen = new Set();
+        const hidden = new Set();   // pictures the gallery names as unlisted: gone at once
         let cursor = null, created = 0, listed = 0;
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/gallery', urls.pics);
@@ -342,11 +354,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             url.searchParams.set('limit', '30');
             if (cursor) url.searchParams.set('cursor', cursor);
             const out = await getJson(url.href);
-            if (Array.isArray(out.pictures)) listed += out.pictures.length;
             for (const p of (Array.isArray(out.pictures) ? out.pictures : [])) {
                 const id = clean(p && p.id, 80);
                 const links = p && p.links || {};
-                if (!/^pic_[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || !p.listed || !https(links.page) || !https(links.thumb)) continue;
+                // Only an entry that names a picture is news about the gallery: one without an id is no more than an empty list.
+                if (!/^pic_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+                listed++;
+                if (p.listed === false) { hidden.add(id); seen.delete(id); await withdrawNow('pics', 'picture', id); continue; }
+                if (hidden.has(id) || !p.listed || !https(links.page) || !https(links.thumb)) continue;
                 seen.add(id);
                 const r = await upsert({ source_service: 'pics', source_type: 'picture', source_id: id, kind: 'pic',
                     title: clean(p.title, 160) || 'Picture on OpenVibe.Pics', url: https(links.page), site: 'pics', site_name: 'Pics',
@@ -367,14 +382,20 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     async function rundownEpisodes() {
         let before = null, created = 0, listed = 0;
         const seen = new Set();
+        const hidden = new Set();   // episodes Live names with an audience other than Everyone: gone at once
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/rundown/streams', urls.live);
             if (before) url.searchParams.set('before', before);
             const out = await getJson(url.href);
-            if (Array.isArray(out.streams)) listed += out.streams.length;
             for (const s of (Array.isArray(out.streams) ? out.streams : [])) {
-                if (!s || s.live || !s.episode || s.episode.audience !== 'public' || !Number.isSafeInteger(Number(s.stream_id)) || Number(s.stream_id) < 1) continue;
+                // Only an entry that names a stream is news about the Rundown: one without an id is no more than an empty list.
+                if (!s || !Number.isSafeInteger(Number(s.stream_id)) || Number(s.stream_id) < 1) continue;
+                listed++;
                 const id = String(s.stream_id);
+                if (s.episode && typeof s.episode.audience === 'string' && s.episode.audience !== 'public') {
+                    hidden.add(id); seen.delete(id); await withdrawNow('live', 'episode', id); continue;
+                }
+                if (hidden.has(id) || s.live || !s.episode || s.episode.audience !== 'public') continue;
                 const title = clean(s.episode.title || s.title, 160);
                 if (!title) continue;
                 seen.add(id);
@@ -470,11 +491,13 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             if (cursor) url.searchParams.set('cursor', cursor);
             const out = await getJson(url.href);
             if (out.partial || (out.sources && (out.sources.vods !== 'ok' || out.sources.clips !== 'ok'))) throw new Error('Live Content feed was partial; retaining prior cards');
-            if (Array.isArray(out.items)) listed += out.items.length;
             for (const v of (Array.isArray(out.items) ? out.items : [])) {
-                if (!v || !['vod', 'clip'].includes(v.kind) || !https(v.href)) continue;
+                if (!v || !['vod', 'clip'].includes(v.kind)) continue;
                 const id = clean(v.id, 80);
+                // Only an entry that names a recording or a clip is news about the list: others are no more than an empty one.
                 if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) continue;
+                listed++;
+                if (!https(v.href)) continue;
                 const type = v.kind === 'vod' ? 'recording' : 'clip';
                 const at = sqlFrom(v.created_at);
                 if (!at) continue;
@@ -560,11 +583,13 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             url.searchParams.set('limit', '100');
             if (cursor) url.searchParams.set('cursor', cursor);
             const out = await getJson(url.href);
-            if (Array.isArray(out.spaces)) listed += out.spaces.length;
             for (const s of (Array.isArray(out.spaces) ? out.spaces : [])) {
                 const id = clean(s && s.id, 80);
                 const at = Number(s && s.published_at);
-                if (!/^spc_[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || !Number.isFinite(at) || at <= 0 || !https(s.url)) continue;
+                // Only an entry that names a space is news about the gallery: one without an id is no more than an empty list.
+                if (!/^spc_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+                listed++;
+                if (!Number.isFinite(at) || at <= 0 || !https(s.url)) continue;
                 seen.add(id);
                 const r = await upsert({ source_service: 'space', source_type: 'space', source_id: id, kind: 'space',
                     title: clean(s.name, 160) || 'New space', url: https(s.url), site: 'space', site_name: 'Space',
