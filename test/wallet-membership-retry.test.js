@@ -125,6 +125,13 @@ function sheet(answer) {
                 if (url.endsWith('/cancel')) return server.cancel(me);
                 const l = lose; lose = null;
                 if (l === false) throw lost();
+                // Billing's charge prices the join again and refuses it above the price the person approved (the
+                // bound Network passes through); a replayed key is answered before any price.
+                const k = `me-membership:${me}:${options.body.idempotency_key}`;
+                const p = server.plans.find((x) => x.plan === options.body.plan);
+                if (!ledger.has(k) && (!(p.price_cents <= options.body.max_price_cents) || !(p.vibes <= options.body.max_vibes))) {
+                    throw Object.assign(new Error(`The price of this plan is now ${p.price_cents / 100} dollars a month. Nothing was charged.`), { status: 409 });
+                }
                 const out = server.join(me, options.body.plan, options.body.idempotency_key);
                 if (l === true) throw lost();
                 return out;
@@ -399,18 +406,64 @@ function sheet(answer) {
         assert.equal(b.members.usr_a.status, 'active');
     }
 
-    // B is signed in while the sheet's own read is out: that read is nobody's, so a press on it reads again and sends
-    // nothing; the next press is from the sheet now read for B.
+    // B is signed in while the sheet's own read is out: that read is dropped and the sheet is read again for B, so
+    // the first press is B's own join from B's own sheet.
     {
         const b = billing();
         const t = tab(b);
         b.afterNextRead(() => t.signIn('usr_b', 2));
         await t.open();
         await t.press('Join Plus');
-        assert.equal(b.posts.length, 0, 'a sheet read across a switch charges nobody');
-        await t.press('Join Plus');
+        assert.equal(b.posts.length, 1);
         assert.equal(b.posts[0].who, 'usr_b');
         assert.equal(b.members.usr_b.plan, 'plus');
+        assert.equal(t.state(), 'Welcome to Plus.');
+    }
+
+    // The review's point 2 (12-23): A is on Pro, B has no membership. B is signed in while A's first read is out. A's
+    // Pro and its renewal date must never be shown to B: the read is dropped and B's own membership is shown.
+    {
+        const b = billing();
+        b.join('usr_a', 'pro', 'a1');
+        const t = tab(b);
+        let reads = 0;
+        const handle = b.handle;
+        b.handle = async (me, url, options = {}) => { if (options.method !== 'POST') reads++; return handle(me, url, options); };
+        b.afterNextRead(() => t.signIn('usr_b', 2));
+        await t.open();
+        assert.equal(reads, 2, "A's answer is dropped and the membership is read again for B");
+        const now = t.document.querySelector('#w-member-now').textContent;
+        assert.doesNotMatch(now, /Pro|renews|ends/, "A's plan and renewal date are not shown while B is signed in");
+        assert.equal(t.button('Stop renewing'), undefined, "no Stop for A's membership on B's sheet");
+        assert.ok(t.button('Join Plus') && t.button('Join Pro'), "B's own sheet: no membership, both plans to join");
+        assert.equal(t.state(), '');
+    }
+
+    // The same after an answered ask: B is signed in while the read after A's join is out. A's new Plus is not shown.
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        b.beforeNextPost(() => b.afterNextRead(() => t.signIn('usr_b', 2)));
+        await t.press('Join Plus');
+        assert.equal(b.members.usr_a.plan, 'plus');
+        assert.doesNotMatch(t.document.querySelector('#w-member-now').textContent, /Plus|renews/, "A's Plus is not shown to B");
+        assert.ok(t.button('Join Plus'), "B's own sheet");
+        assert.match(t.state(), /signed in to another account now/);
+    }
+
+    // An account that keeps changing while it is read: nothing of any account is shown.
+    {
+        const b = billing();
+        b.join('usr_a', 'pro', 'a1');
+        const t = tab(b);
+        let n = 1;
+        const handle = b.handle;
+        b.handle = async (me, url, options = {}) => { const out = await handle(me, url, options); t.signIn(n % 2 ? 'usr_b' : 'usr_a', ++n); return out; };
+        await t.open();
+        assert.equal(t.document.querySelector('#w-member-now').textContent, '');
+        assert.equal(t.document.querySelectorAll('.w-plan').length, 0);
+        assert.match(t.state(), /account changed while this was loading/);
     }
 
     // The review's point 3: the sheet shows Plus at $5; the promotion ends while it is open and Plus is $7 now. The press
@@ -457,6 +510,27 @@ function sheet(answer) {
         await t.press('Join Plus');
         assert.equal(b.posts[1].idempotency_key, b.posts[0].idempotency_key);
         assert.equal(b.charges, 1);
+    }
+
+    // The review's point 3 (12-23): the sheet and the read before the ask both say Plus is $5; the promotion ends
+    // between that read and Billing's charge. The ask carries the $5 (5 Vibes) the person approved, Billing refuses the
+    // $7 instead of debiting it, and the sheet shows $7 for a new press.
+    {
+        const b = billing();
+        const t = tab(b);
+        await t.open();
+        b.beforeNextPost(() => b.price('plus', 700, 7));
+        await t.press('Join Plus');
+        assert.equal(b.posts.length, 1);
+        assert.equal(b.posts[0].max_price_cents, 500, 'the join carries the price the person approved');
+        assert.equal(b.posts[0].max_vibes, 5, 'and the Vibes it takes');
+        assert.deepEqual(b.charged, [], 'nothing is debited above the approved price');
+        assert.match(t.state(), /Nothing was charged/);
+        assert.match(t.document.querySelector('.w-plan .w-plan-price').textContent, /^\$7 a month/, 'the sheet now shows $7');
+        await t.press('Join Plus');
+        assert.equal(b.posts[1].max_price_cents, 700);
+        assert.deepEqual(b.charged, [{ who: 'usr_a', plan: 'plus', cents: 700 }], 'pressed again on $7, $7 is charged');
+        assert.equal(t.state(), 'Welcome to Plus.');
     }
 
     console.log('wallet-membership-retry: a join asked again keeps its key only from the state it was made from; Welcome only when Billing shows the plan on; another account gets its own key');

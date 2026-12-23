@@ -610,8 +610,19 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
         if (!['plus', 'pro'].includes(plan)) return problem(res, 422, 'wallet.invalid_plan', 'plan is plus or pro');
         const key = String(b.idempotency_key || '').trim();
         if (!KEY_RE.test(key)) return problem(res, 422, 'wallet.invalid_key', 'idempotency_key is 8-128 letters, digits, dot, colon, underscore or dash');
+        // The price the person approved on the sheet (its dollars and the Vibes it takes) is the most this join may
+        // debit; Billing prices it again in its charge and refuses it above this. A join without it is never sent.
+        const maxCents = b.max_price_cents;
+        if (!Number.isSafeInteger(maxCents) || maxCents < 0) return problem(res, 422, 'wallet.invalid_amount', 'max_price_cents is the price approved, a whole number of cents');
+        const maxVibes = b.max_vibes;
+        if (typeof maxVibes !== 'number' || !Number.isFinite(maxVibes) || maxVibes < 0 || !Number.isSafeInteger(Math.round(maxVibes * 100)) || Math.abs(maxVibes * 100 - Math.round(maxVibes * 100)) > 1e-6) {
+            return problem(res, 422, 'wallet.invalid_amount', 'max_vibes is the Vibes approved, at most two decimals');
+        }
         try {
-            const out = await ask(`${billingUrl}/api/me/membership`, { authorization: personToken(req), method: 'POST', body: { plan, idempotency_key: key } });
+            const out = await ask(`${billingUrl}/api/me/membership`, {
+                authorization: personToken(req), method: 'POST',
+                body: { plan, idempotency_key: key, max_price_cents: maxCents, max_vibes: maxVibes },
+            });
             return relay(res, out, 'the membership could not be started');
         } catch { return problem(res, 502, 'billing.unavailable', 'the membership could not be started'); }
     });

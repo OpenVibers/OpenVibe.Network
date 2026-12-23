@@ -24,8 +24,8 @@
     //  - they are kept for each account (the token's subject), so another account signed in never gets one.
     // And "Welcome" is said only when Billing's answer shows the plan on.
     const pending = new Map();
-    // What the sheet shows now, and for whom: the account it was read for (null when another account was signed in
-    // while that read was out), the membership state and each plan's offer (its price and Vibes). A press is an ask
+    // What the sheet shows now, and for whom: the account it was read for (a read across a switch of account is
+    // dropped and read again, never shown), the membership state and each plan's offer (its price and Vibes). A press is an ask
     // for that account, from that state, at that price only. If the press is on another account's sheet, or the read
     // before the ask finds another state or another price (a lost join landed, another tab changed it, a promotion
     // ended), the sheet shows where it stands now and charges nothing: the person presses again on what they see.
@@ -144,22 +144,44 @@
         }
     }
 
-    /** Read and show the membership; the account's kept keys follow what was read. */
+    // What is said when the answer came for the account pressed on but the sheet now shows another one's.
+    const MOVED = 'Done for the account you pressed on. You are signed in to another account now; this is its membership.';
+
+    /** Empty the sheet: nothing of an account is left on it for whoever is signed in now. */
+    function blank() {
+        sheet.querySelector('#w-member-now').replaceChildren();
+        sheet.querySelector('#w-plans').replaceChildren();
+        shown = { who: null, state: null, offers: {} };
+    }
+
+    /**
+     * Read and show the membership of the account signed in; its kept keys follow what was read. A read across a
+     * switch of account (another tab signed in to another one while it was out) may be either account's, so it is never
+     * shown: it is dropped and the membership is read again for the account signed in now.
+     */
     async function load() {
         say('');
-        const who = account();
-        try {
-            const data = await W.api('/api/wallet/membership');
-            // Signed in to another account while the read was out: the read may be either one's, so it belongs to
-            // nobody and a press on it only reads again.
-            const same = account() === who;
-            if (same) reconcile(who, stateOf(data && data.membership));
-            render(data, same ? who : null);
+        for (let tries = 0; tries < 3; tries++) {
+            const who = account();
+            let data;
+            try {
+                data = await W.api('/api/wallet/membership');
+            } catch (err) {
+                if (account() !== who) continue;
+                // Nothing read: the sheet keeps no other account's membership.
+                if (shown.who !== who) blank();
+                say(err && err.message ? err.message : 'Membership is not open yet.');
+                return null;
+            }
+            if (account() !== who) continue;
+            reconcile(who, stateOf(data && data.membership));
+            render(data, who);
             return data;
-        } catch (err) {
-            say(err && err.message ? err.message : 'Membership is not open yet.');
-            return null;
         }
+        // The account kept changing while it was read: show nobody's membership.
+        blank();
+        say('Your account changed while this was loading. Open Membership again.');
+        return null;
     }
 
     function lock() {
@@ -208,7 +230,7 @@
                 return;
             }
             const offer = offerOf(now, plan);
-            if (offer !== seen.offers[plan]) {
+            if (offer == null || offer !== seen.offers[plan]) {
                 // The price (or the Vibes it takes) is not the one the person pressed on: Billing debits today's price,
                 // so show it and let them press again on it.
                 render(now, who);
@@ -218,14 +240,25 @@
                     : `${name} is not offered just now. Nothing was charged.`);
                 return;
             }
-            const out = await W.api('/api/wallet/membership', { method: 'POST', body: { plan, idempotency_key: keyFor(who, plan, state) } });
+            // The price and Vibes the person pressed on (the same as read just now) go with the ask as the most it may
+            // take: Billing prices the join again when it charges, and refuses it if that is more (a promotion ended
+            // after this read), rather than debit more than the person approved.
+            const approved = ((now && now.plans) || []).find((x) => x && x.plan === plan);
+            const out = await W.api('/api/wallet/membership', {
+                method: 'POST',
+                body: { plan, idempotency_key: keyFor(who, plan, state), max_price_cents: Number(approved.price_cents), max_vibes: Number(approved.vibes) },
+            });
             pending.delete(who);
             if (typeof onDone === 'function') onDone();
             const after = await load();
+            if (account() !== who) { say(MOVED); return; }
             const m = (out && out.membership) || (after && after.membership);
             say(isOn(m, plan) ? `Welcome to ${name}.` : `${name} did not start: Billing had already answered that ask. Nothing more was charged; press again to join.`);
         } catch (err) {
-            say(err && err.message ? err.message : 'That did not go through. Nothing was charged.');
+            const message = err && err.message ? err.message : 'That did not go through. Nothing was charged.';
+            // Refused (a price above the one approved): show the sheet as it is now, so a press is on today's price.
+            if (err && err.status === 409) await load();
+            say(message);
             for (const b of were) b.disabled = false;
         }
     }
@@ -242,7 +275,7 @@
             say(done);
             if (typeof onDone === 'function') onDone();
             await load();
-            say(done);
+            say(account() === who ? done : MOVED);
         } catch (err) {
             say(err && err.message ? err.message : 'That did not go through. Nothing was charged.');
             for (const b of were) b.disabled = false;

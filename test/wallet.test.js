@@ -257,11 +257,21 @@ const KEY = (n) => `idem-${String(n).padStart(4, '0')}`;
         assert.strictEqual(plans.status, 200);
         assert.deepStrictEqual(plans.body.plans.map((p) => p.plan), ['plus', 'pro']);
         assert.strictEqual(asked.find((a) => a.url === '/api/me/membership').auth, 'Bearer person-token', 'as the person');
-        assert.strictEqual((await call('POST', '/api/wallet/membership', { body: { plan: 'gold', idempotency_key: KEY(5) } })).status, 422);
-        assert.strictEqual((await call('POST', '/api/wallet/membership', { body: { plan: 'plus' } })).status, 422, 'a key is required');
-        const joined = await call('POST', '/api/wallet/membership', { body: { plan: 'plus', idempotency_key: KEY(6) } });
+        const approved = { max_price_cents: 500, max_vibes: 5 };
+        assert.strictEqual((await call('POST', '/api/wallet/membership', { body: { plan: 'gold', idempotency_key: KEY(5), ...approved } })).status, 422);
+        assert.strictEqual((await call('POST', '/api/wallet/membership', { body: { plan: 'plus', ...approved } })).status, 422, 'a key is required');
+        // A join carries the price the person approved; without it (or with a malformed one) it never reaches Billing.
+        const joinsBefore = asked.filter((a) => a.url === '/api/me/membership' && a.method === 'POST').length;
+        for (const bad of [{}, { max_price_cents: 500 }, { max_vibes: 5 }, { max_price_cents: '500', max_vibes: 5 }, { max_price_cents: 4.5, max_vibes: 5 },
+            { max_price_cents: -1, max_vibes: 5 }, { max_price_cents: 500, max_vibes: '5' }, { max_price_cents: 500, max_vibes: 4.999 }]) {
+            const r = await call('POST', '/api/wallet/membership', { body: { plan: 'plus', idempotency_key: KEY(6), ...bad } });
+            assert.strictEqual(r.status, 422, `a join without a well-formed approved price is refused: ${JSON.stringify(bad)}`);
+        }
+        assert.strictEqual(asked.filter((a) => a.url === '/api/me/membership' && a.method === 'POST').length, joinsBefore, 'a refused join never reaches Billing');
+        const joined = await call('POST', '/api/wallet/membership', { body: { plan: 'plus', idempotency_key: KEY(6), max_price_cents: 499, max_vibes: 4.99 } });
         assert.strictEqual(joined.status, 201);
-        assert.deepStrictEqual(JSON.parse(asked.filter((a) => a.url === '/api/me/membership').pop().body), { plan: 'plus', idempotency_key: KEY(6) });
+        assert.deepStrictEqual(JSON.parse(asked.filter((a) => a.url === '/api/me/membership').pop().body),
+            { plan: 'plus', idempotency_key: KEY(6), max_price_cents: 499, max_vibes: 4.99 }, 'Billing gets the approved price as the most it may charge');
         assert.strictEqual((await call('POST', '/api/wallet/membership/cancel', { body: {} })).status, 200);
 
         const topup = await call('POST', '/api/wallet/topups', { body: { provider: 'stripe', amount_cents: 2000 } });
