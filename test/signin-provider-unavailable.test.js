@@ -509,6 +509,47 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
             assert.strictEqual(mount.hidden, false);
         }
 
+        // ── A clock that ran ahead: a place in line no Test can have started by now orders nothing ──
+        // Google was recorded off while the server's clock ran an hour ahead; the clock was set right and Network
+        // restarted, so its Tests take their place from the real clock again. The owner turns Google's app back on and
+        // presses Test: that pass is the latest answer, and Google is back, not "a newer Test is already recorded".
+        {
+            const health = require('../server/auth/providers/health');
+            const { latestTests } = require('../server/admin/setup');
+            googleToken = OFF;
+            t = await test({ ticket: health.ticket() });
+            assert.strictEqual(await reasonOf(), 'disabled_client');
+            await db.prepare("UPDATE signin_provider_health SET checked_at = ? WHERE provider = 'google'").run(Date.now() + 60 * 60 * 1000);
+            googleToken = PASS;
+            t = await test({ ticket: Date.now() });
+            assert.strictEqual(t.ok, true, `a pass after a clock that ran ahead is recorded: ${t.message}`);
+            assert.strictEqual(await reasonOf(), null, 'Google is usable again');
+            assert.ok((await listed()).includes('google'), 'and offered on the sign-in page');
+            // Inside the margin the order still holds: a Test that started a little later than this one stands.
+            googleToken = OFF;
+            const later = Date.now() + 2 * 60 * 1000;
+            t = await test({ ticket: later });
+            assert.strictEqual(await reasonOf(), 'disabled_client');
+            googleToken = PASS;
+            t = await test({ ticket: later - 1 });
+            assert.match(t.message, /^Unknown: a newer Test of these settings is already recorded/, 'an older answer still does not stand over a newer one');
+            assert.strictEqual(await reasonOf(), 'disabled_client');
+            t = await test({ ticket: health.ticket(later + 1) });
+            assert.strictEqual(await reasonOf(), null);
+
+            // Setup's twin (setup.js latestTests): its last answer is ordered by the same tickets.
+            const owner = (await db.prepare('SELECT id FROM users ORDER BY id LIMIT 1').get()).id;
+            const row = (key, passed, ticket) => db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+                .run(owner, 'ai_config_test', JSON.stringify({ service: 'probe', namespace: 'probe.clock', key, passed, message: passed ? 'It works.' : 'It did not work.', ticket, tested_at: new Date().toISOString() }));
+            await row('ahead', false, Date.now() + 60 * 60 * 1000);   // written while the clock ran an hour ahead
+            await row('near', false, health.ticket() + 1000);         // started a second after the next one: it stands
+            await row('ahead', true, health.ticket());
+            await row('near', true, health.ticket());
+            const shown = await latestTests(db);
+            assert.strictEqual(shown.get('probe|probe.clock|ahead').passed, true, 'Setup shows the pass, not an answer from an hour ahead');
+            assert.strictEqual(shown.get('probe|probe.clock|near').passed, false, 'inside the margin the Test that started later still stands');
+        }
+
         console.log = quiet;
         console.log('sign-in provider unavailable: switched-off app hidden, refused in plain words, back after a passing Test: passed');
     } finally {

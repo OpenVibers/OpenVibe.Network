@@ -125,7 +125,7 @@ const day = (iso) => { const t = Date.parse(iso || ''); return Number.isFinite(t
  * written. An answer that confirmed nothing (`unknown`) is not a test result: it neither fails nor passes the key, and
  * the answer before it stands.
  */
-async function latestTests(db) {
+async function latestTests(db, { now = () => Date.now() } = {}) {
     const out = new Map();
     let rows = [];
     try {
@@ -136,7 +136,8 @@ async function latestTests(db) {
         try { d = JSON.parse(r.details); } catch { continue; }
         if (!d || typeof d !== 'object' || d.unknown === true) continue;
         const id = `${d.service}|${d.namespace}|${d.key}`;
-        const ticket = Number.isSafeInteger(d.ticket) ? d.ticket : null;
+        // A ticket from a clock that ran ahead orders nothing (health.fromTheFuture): the newer row by id wins instead.
+        const ticket = Number.isSafeInteger(d.ticket) && !require('../auth/providers/health').fromTheFuture(d.ticket, now()) ? d.ticket : null;
         const seen = out.get(id);
         if (seen && !(ticket !== null && seen.ticket !== null && ticket > seen.ticket)) continue;
         out.set(id, {

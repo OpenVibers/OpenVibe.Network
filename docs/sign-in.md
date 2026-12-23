@@ -147,7 +147,9 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   changed. Each Test has a place in line, when it started (never two the same): its answer is recorded only when the
   provider's settings did not change while it ran and no Test that started later is recorded; otherwise, or when the
   record cannot be saved, the Test answers "Unknown: …" (`unknown: true`), never a pass and never a failure. Setup's row
-  keeps the answer of the Test that started last and was confirmed; an unknown answer does not change it. A `/login`
+  keeps the answer of the Test that started last and was confirmed; an unknown answer does not change it. A recorded
+  place more than five minutes past the clock (written while the clock ran ahead) orders nothing, for the page and for
+  Setup's row, so a passing Test after the clock is set right still brings the provider back. A `/login`
   drawn with no provider keeps an empty, hidden place for them, so a cached copy shows a provider that is back, and a
   page restored by Back or Forward (the back-forward cache) reads the providers again.
 
@@ -166,8 +168,9 @@ switched OpenVibe's app off (Google's `disabled_client`), deleted it or stopped 
 anyone pressing Test. Set `NETWORK_SIGNIN_WATCH_MINUTES` (at least 15, at most a day) to turn it on. Each run tests every
 switched-on provider with the same check as Test (nothing is granted). A provider that fails two runs in a row opens
 one operator alert for the owner (source `signin-watch`, pushed). The next pass, or switching the provider off, closes
-it. The watch only reads and tells: it never changes a switch, a key or a button. `test/signin-key-watch.test.js`
-covers it.
+it. An unknown answer (see above) is neither: no strike, and an open alert stays open as it is. The watch never changes
+a switch or a key; its Test is recorded like Setup's, so a confirmed "off" hides the button and a pass brings it back.
+`test/signin-key-watch.test.js` covers it.
 
 ## Signing out
 

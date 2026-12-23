@@ -11,9 +11,11 @@
  *   fails two runs in a row   the alert opens (a pushed notification for the owner and OPERATOR_ALERT_SUBJECTS)
  *   still failing             nothing new (the alerts module reminds once a day)
  *   passes, or switched off   the alert resolves (the app's own switch or the one for all of them)
+ *   unknown                   nothing changes: no strike, no pass, an open alert stays as it is
  *
  * One failed run is not enough (a provider that timed out once is not a broken app), except when the alert is already
- * open: then a restart does not close it. The watch only reads and tells: it never changes a switch, a key or a button.
+ * open: then a restart does not close it. The watch never changes a switch or a key; its Test is recorded like Setup's
+ * (health.js), so a confirmed "off" hides the button and a pass brings it back.
  */
 const presets = require('./presets');
 const configNs = require('./config');
@@ -44,8 +46,9 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
 
     async function once() {
         const store = await configNs.forDb(db, baseUrl);
-        const open = new Map((await db.prepare("SELECT fingerprint, started_at FROM operator_alerts WHERE source = ? AND state = 'firing'").all(SOURCE))
-            .map((r) => [r.fingerprint, r.started_at]));
+        const openRows = new Map((await db.prepare("SELECT fingerprint, started_at, summary, description FROM operator_alerts WHERE source = ? AND state = 'firing'").all(SOURCE))
+            .map((r) => [r.fingerprint, r]));
+        const open = new Map([...openRows].map(([fp, r]) => [fp, r.started_at]));
         const firing = [];
         const checked = [];
         // The master switch off offers no provider at all, so none is tested (and any open alert closes).
@@ -57,6 +60,18 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
                 result = await testProvider({ db, baseUrl, providerId: p.id, ...(fetchImpl ? { fetch: fetchImpl } : {}) });
             } catch (err) {
                 result = { ok: false, message: `${p.name} could not be checked: ${String(err && err.message || 'no answer').slice(0, 120)}` };
+            }
+            // An answer that confirms nothing (internal.js testProvider `unknown`: a newer Test is recorded, the settings
+            // changed while it ran, or the answer could not be saved) is neither a pass nor a failure: the strikes stay
+            // as they are, and an open alert stays open with its own words until a run that does confirm.
+            if (result && result.unknown === true) {
+                checked.push({ id: p.id, ok: false, unknown: true });
+                const prev = openRows.get(fingerprint(p.id));
+                if (prev) {
+                    firing.push({ fingerprint: fingerprint(p.id), name: NAME, severity: 'critical', service: 'network', started_at: prev.started_at,
+                        summary: prev.summary, ...(prev.description ? { description: prev.description } : {}) });
+                }
+                continue;
             }
             checked.push({ id: p.id, ok: !!(result && result.ok) });
             if (result && result.ok) { strikes.delete(p.id); continue; }
