@@ -44,6 +44,7 @@ const PUBLIC_PLACE_TIMEOUT_MS = 2000;
 const PROFILE_AVATAR = Object.freeze({ request: 160, wide: 112, phone: 92, phoneMax: 560 });
 const PUBLIC_PLACE_TTL_MS = 5 * 60_000;
 const MAX_ITEMS = 400;   // two pages of Inventory's 200; the rest is one link away on OpenVibe.Inventory
+const COLLECTION_MAX = 24;   // owned items a profile lends other sites for their inventory grids (12-20)
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const NAME_FX_RE = /^name-fx-[a-z]{2,24}$/;   // live.name_effect.css@1 tokens (openvibe-shared items.css)
 const RARITY = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
@@ -53,6 +54,23 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const itemUrl = (definitionId) => `${INVENTORY_SITE}/${encodeURIComponent(definitionId)}`;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const rarityRank = (r) => Math.max(0, RARITY.indexOf(r));
+
+/**
+ * The view-store ref for a public profile page (plan views analytics, network:profile). The immutable Network
+ * subject is the stable item key — renames never split one person's counts and a reused handle is a different
+ * person's item — and Media derives the creator from that key server-side. Rollout is gated on Media #764 being
+ * deployed (stable-subject creator attribution), verified with one profile view reaching the right owner. A
+ * hidden/private profile, a test (QA) account, an untracked DNT/GPC request (header or browser preference), or a
+ * user without a valid subject has no ref (no private ID exposure and no ordinary public views from QA visits).
+ */
+function profileViewRef(u, { track = true } = {}) {
+    if (!u || !track || Number(u.is_test)) return null;
+    if (Number(u.profile_public) !== 1) return null;
+    if (!String(u.username || '').trim()) return null;
+    const subject = String(u.subject_id || '');
+    if (!SUBJECT_RE.test(subject)) return null;
+    return { service: 'network', kind: 'profile', id: subject, site: 'network' };
+}
 
 /** 'YYYY-MM-DD …' → 'October 2026' (null when the date is unusable). */
 function monthOf(ts) {
@@ -359,7 +377,11 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             bio: String(u.bio || '').slice(0, 500),
             color: COLOR_RE.test(String(u.profile_color || '')) ? u.profile_color : null,
             member_since: String(u.created_at || '').slice(0, 10) || null,
-            showcase: inv.showcase.map((i) => ({ slot: i.slot, kind: i.kind, kind_name: i.kind_name, definition_id: i.definition_id, name: i.name, rarity: i.rarity, art: i.art, url: i.url })),
+            showcase: inv.showcase.map((i) => ({ instance_id: i.instance_id, slot: i.slot, kind: i.kind, kind_name: i.kind_name, definition_id: i.definition_id, name: i.name, rarity: i.rarity, art: i.art, url: i.url })),
+            // What they own, worn or not (12-20, the owner's Live About note: "show more, decor included"):
+            // other sites merge this under the worn showcase in their inventory grids. Capped; the whole
+            // inventory stays one link away at inventory_url.
+            collection: inv.items.slice(0, COLLECTION_MAX).map((i) => ({ instance_id: i.instance_id, definition_id: i.definition_id, kind: i.kind, kind_name: i.kind_name, name: i.name, rarity: i.rarity, art: i.art, url: i.url })),
             items: { count: inv.total, more: inv.more, by_kind: [...counts.values()], unavailable: !!inv.unavailable },
             inventory_url: SUBJECT_RE.test(String(u.subject_id || '')) ? `${INVENTORY_SITE}/u/${u.subject_id}` : null,
             // §Z.3 (11-13): a public profile's subject (its inventory_url already carries it), so the name wears its effect.
@@ -412,7 +434,8 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             res.set('Content-Type', 'text/html; charset=utf-8');
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent));
+            const declined = String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && (req.headers['sec-gpc'] || '')) || '') === '1';
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined }));
         } catch (err) { next(err); }
     }
 
@@ -584,7 +607,7 @@ function pageFacts(u, isPublic) {
     return { isTest, bio, publicLinks, links, indexable };
 }
 
-function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [], videos: [] }, level = null, recent = []) {
+function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [], videos: [] }, level = null, recent = [], options = {}) {
     const canonicalUrl = `${origin}/@${encodeURIComponent(u.username)}`;
     const name = u.display_name || u.username;
     // A test account is marked wherever the person's own page is shown: it never reaches a public list or feed, so
@@ -603,6 +626,8 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const badgeId = badge && /^med_[0-9A-HJKMNP-TV-Z]{26}$/.test(String((badge.art || {}).media_id || '')) ? badge.art.media_id : null;
     const color = COLOR_RE.test(String(u.profile_color || '')) ? u.profile_color : '#3b82f6';
     const since = monthOf(u.created_at);
+    const viewRef = profileViewRef(u, { track: !(options && options.track === false) });
+    const viewMeta = viewRef ? `<meta name="ov-open-view" content="${esc(JSON.stringify(viewRef))}">` : '';
     const { bio, publicLinks, links, indexable } = pageFacts(u, isPublic);
     const title = `${name} (@${u.username}) · OpenVibe`;
     const description = !isPublic
@@ -635,6 +660,7 @@ ${indexable ? '' : '<meta name="robots" content="noindex">'}
 <meta property="og:url" content="${esc(canonicalUrl)}">
 <meta property="og:image" content="${esc(avatarUrl(u, 256))}">
 <meta property="profile:username" content="${esc(u.username)}">
+${viewMeta}
 <link rel="alternate" type="application/json" href="/api/v1/profiles/${esc(encodeURIComponent(u.username))}">
 ${require('openvibe-shared/app-icon').headTags({ site: 'network', iconBase: '/assets' })}
 <meta name="color-scheme" content="dark light">
@@ -722,11 +748,12 @@ ${isPublic ? recentHtml(recent, places) : ''}
 ${isPublic ? showcaseHtml(inv, name) + badgesHtml(inv) + gamesHtml(inv) + itemsHtml(inv, u) : ''}
 </main>
 ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' })}
+${viewRef ? '<script src="/shared/ov-views.js" defer></script>' : ''}
 <script src="/shared/navbar.js" defer></script>
 <script src="/js/account-safety.js" defer></script>
-<script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:location.origin,links:${JSON.stringify(pageLinks.NETWORK)}});}catch(e){}});</script>
+<script>document.addEventListener('DOMContentLoaded',function(){try{if(window.OpenVibeNavbar)OpenVibeNavbar.init({service:'network',apiBase:location.origin,links:${JSON.stringify(pageLinks.NETWORK)}});}catch(e){}${viewRef ? "try{var m=document.querySelector('meta[name=\"ov-open-view\"]');var ref=m?JSON.parse(m.getAttribute('content')||'null'):null;if(ref&&window.OpenVibeViews&&typeof window.OpenVibeViews.open==='function'&&!(navigator.globalPrivacyControl===true||navigator.doNotTrack==='1'))window.OpenVibeViews.open(ref);}catch(e){}" : ''}});</script>
 </body>
 </html>`;
 }
 
-module.exports = { createPublicProfiles, renderPage, pageFacts, PROFILE_AVATAR, recentHtml, monthOf, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
+module.exports = { createPublicProfiles, renderPage, pageFacts, PROFILE_AVATAR, recentHtml, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };

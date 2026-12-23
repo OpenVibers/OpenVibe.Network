@@ -142,6 +142,14 @@ once. Each row's description carries the exact redirect URI to copy into that pr
 
 `test/signin-providers.test.js` covers it with recorded provider answers (no network).
 
+**The key watch** (`server/auth/providers/watch.js`, off by default) runs Setup's Test on a schedule, so a provider that
+switched OpenVibe's app off (Google's `disabled_client`), deleted it or stopped taking its keys is caught without
+anyone pressing Test. Set `NETWORK_SIGNIN_WATCH_MINUTES` (at least 15, at most a day) to turn it on. Each run tests every
+switched-on provider with the same check as Test (nothing is granted). A provider that fails two runs in a row opens
+one operator alert for the owner (source `signin-watch`, pushed). The next pass, or switching the provider off, closes
+it. The watch only reads and tells: it never changes a switch, a key or a button. `test/signin-key-watch.test.js`
+covers it.
+
 ## Signing out
 
 A site's **Sign out** ends that site's session and keeps the browser from signing back in quietly (`ov_sso_hint=guest`).

@@ -805,3 +805,153 @@ async function markFlaggedSpeech(id, status) {
         loadFlaggedSpeech();
     } catch (e) { toast(e.message, 'error'); }
 }
+
+// ═══════════════════════════════════════════════════════════════
+// Public chat archive removal requests (Live GET/POST /api/mod/archive-removal-requests through the streamer-mod proxy)
+// A guest or relayed name cannot sign in to opt out, so every archived message carries "Request removal". Staff open
+// the message, then remove it from the public archive only (native chat history stays) or decline with a note.
+// ═══════════════════════════════════════════════════════════════
+const ARCHIVE_REQ_FILTERS = [['open', 'Open'], ['removed', 'Removed'], ['declined', 'Declined']];
+const ARCHIVE_REQ_REASONS = { mine: 'It is mine', about_me: 'It is about me', private: 'Contains private information', illegal: 'It is illegal' };
+let archiveRequestStatus = 'open';
+let archiveRequestSeq = 0;
+let archiveRequestCursor = null;
+let archiveRequestNextCursor = null;
+let archiveRequestItems = [];
+
+function _archiveReqWhen(value) {
+    const s = String(value || '');
+    if (!s) return '';
+    const iso = /Z$|[+-]\d{2}:?\d{2}$/.test(s) ? s : `${s.replace(' ', 'T')}Z`;
+    try { return timeAgo(iso); } catch { return s; }
+}
+
+function _archiveReqInside(parent, node) {
+    return !!(parent && node && typeof parent.contains === 'function' && parent.contains(node));
+}
+
+function _archiveReqRenderFilters(bar) {
+    if (!bar) return;
+    const tabs = typeof bar.querySelectorAll === 'function' ? bar.querySelectorAll('button[role="tab"]') : [];
+    if (!tabs || tabs.length !== ARCHIVE_REQ_FILTERS.length) {
+        bar.innerHTML = ARCHIVE_REQ_FILTERS.map(([s, label]) => `<button type="button" role="tab" aria-selected="${s === archiveRequestStatus}" class="${s === archiveRequestStatus ? 'active' : ''}" onclick="loadArchiveRemovalRequests('${s}')">${esc(label)}</button>`).join('');
+        return;
+    }
+    tabs.forEach((tab, i) => {
+        const s = ARCHIVE_REQ_FILTERS[i][0];
+        tab.setAttribute('aria-selected', String(s === archiveRequestStatus));
+        tab.setAttribute('class', s === archiveRequestStatus ? 'active' : '');
+    });
+}
+
+function _archiveReqFocusSnapshot(c) {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!c || !active || active === (typeof document !== 'undefined' ? document.body : null) || !_archiveReqInside(c, active)) return null;
+    const attr = (name) => (active.getAttribute ? active.getAttribute(name) : null);
+    return { id: active.id || null, action: attr('data-archive-action'), requestId: attr('data-archive-id') };
+}
+
+function _archiveReqRestoreFocus(snapshot, c, bar) {
+    if (!snapshot) return;
+    const docEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const body = typeof document !== 'undefined' ? document.body : null;
+    // Focus moved somewhere else while the refresh ran: never pull it back to the queue.
+    if (docEl && docEl !== body && docEl.isConnected !== false) return;
+    const q = (parent, sel) => (parent && typeof parent.querySelector === 'function' ? parent.querySelector(sel) : null);
+    let target = snapshot.id && typeof document.getElementById === 'function' ? document.getElementById(snapshot.id) : null;
+    if (!target && snapshot.action && snapshot.requestId) {
+        target = q(c, `[data-archive-action="${snapshot.action}"][data-archive-id="${snapshot.requestId}"]`);
+    }
+    if (!target) target = q(c, 'input[data-archive-note], button[data-archive-action]');
+    if (!target) target = q(c, 'a[href], button, input');
+    if (!target) target = q(bar, 'button[role="tab"][aria-selected="true"]');
+    if (target && typeof target.focus === 'function') {
+        try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch { /* old node */ } }
+    }
+}
+
+async function loadArchiveRemovalRequests(status, options = {}) {
+    const nextStatus = typeof status === 'string' && status ? status : archiveRequestStatus;
+    const sameQueue = nextStatus === archiveRequestStatus;
+    const hasCursor = Object.prototype.hasOwnProperty.call(options, 'cursor');
+    // A cursor comes only from Show more; every other load (filter change, decision or 409 refresh) reads the
+    // first page of the current status scope again instead of carrying a previous page's cursor.
+    archiveRequestCursor = hasCursor ? options.cursor : null;
+    archiveRequestStatus = nextStatus;
+    const seq = ++archiveRequestSeq;
+    const wanted = archiveRequestStatus;
+    const cursor = archiveRequestCursor;
+    const appending = sameQueue && hasCursor && !!cursor;
+    const c = document.getElementById('archive-requests-content');
+    const bar = document.getElementById('archive-requests-filter');
+    if (!c) return;
+    _archiveReqRenderFilters(bar);
+    const focus = _archiveReqFocusSnapshot(c);
+    if (!appending && !focus) c.innerHTML = '<div class="loading">Loading...</div>';
+    try {
+        const q = `status=${encodeURIComponent(wanted)}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+        const data = await api(`/api/admin/streamer-mod/archive-removal-requests?${q}`);
+        if (seq !== archiveRequestSeq) return;
+        const page = data && Array.isArray(data.requests) ? data.requests : [];
+        const current = appending ? archiveRequestItems : [];
+        const seen = new Set(current.map((r) => String(r && r.id)));
+        const requests = appending ? current.concat(page.filter((r) => !seen.has(String(r && r.id)))) : page;
+        archiveRequestItems = requests;
+        archiveRequestNextCursor = data && typeof data.next_cursor === 'string' && data.next_cursor ? data.next_cursor : null;
+        _archiveReqRenderFilters(bar);
+        if (!requests.length) {
+            c.innerHTML = `<p class="muted">${wanted === 'open' ? 'Nothing is waiting. A request appears here as soon as someone uses "Request removal" on an archived message.' : 'None here.'}</p>`;
+            _archiveReqRestoreFocus(focus, c, bar);
+            return;
+        }
+        const settled = (r) => (r.status === 'open' ? '' : ` · ${r.status === 'removed' ? 'Removed from the archive' : 'Declined'}${r.decided_by ? ` by ${esc(r.decided_by)}` : ''}${r.decided_at ? ` ${esc(_archiveReqWhen(r.decided_at))}` : ''}`);
+        c.innerHTML = `<ul class="ban-list">${requests.map((r) => {
+            const id = Number(r.id);
+            const ref = String(r.ref || '');
+            const href = `https://openvibe.chat/logs/m/${encodeURIComponent(ref)}`;
+            const note = r.note ? `“${esc(r.note)}”` : '<span class="muted">No note.</span>';
+            const decisionNote = r.decision_note ? `<p class="archive-req-note">Staff note: ${esc(r.decision_note)}</p>` : '';
+            const who = r.requester_subject ? `signed-in requester ${esc(r.requester_subject)}` : 'guest or relayed name';
+            const acts = r.status === 'open'
+                ? `<input class="form-input" id="archive-decision-note-${id}" data-archive-note="${id}" type="text" maxlength="500" placeholder="Decision note (optional)" aria-label="Decision note for request ${id}">
+                   <button type="button" class="btn btn-sm btn-primary" data-archive-action="remove" data-archive-id="${id}" onclick="decideArchiveRemoval(${id},'remove')"><i class="fa-solid fa-check"></i> Remove from archive</button>
+                   <button type="button" class="btn btn-sm btn-outline" data-archive-action="decline" data-archive-id="${id}" onclick="decideArchiveRemoval(${id},'decline')"><i class="fa-solid fa-xmark"></i> Decline</button>`
+                : '';
+            return `
+            <li class="ban-card">
+                <div class="ban-top"><a class="ban-who" href="${esc(href)}" target="_blank" rel="noopener">${esc(ref)}</a><span class="ban-len">${esc(ARCHIVE_REQ_REASONS[r.reason] || r.reason || 'Removal request')}</span></div>
+                <p class="archive-req-note">${note}</p>${decisionNote}
+                <div class="ban-meta muted">Requested ${esc(_archiveReqWhen(r.created_at))} · ${who}${r.source ? ` · ${esc(r.source)}` : ''}${settled(r)}</div>
+                <div class="flag-act">${acts}</div>
+            </li>`;
+        }).join('')}</ul>${archiveRequestNextCursor ? `<div class="flag-act"><button type="button" class="btn btn-sm" data-archive-more onclick="loadMoreArchiveRemovalRequests()"><i class="fa-solid fa-chevron-right"></i> Show more</button></div>` : ''}`;
+        _archiveReqRestoreFocus(focus, c, bar);
+    } catch (e) {
+        if (seq !== archiveRequestSeq) return;
+        if (appending && archiveRequestItems.length) {
+            // Keep the page already shown and its retry cursor/button: a failed next page must not erase it.
+            archiveRequestNextCursor = archiveRequestNextCursor || cursor;
+        } else {
+            c.innerHTML = `<p class="muted">${e && e.status === 403 ? 'Moderators and admins only.' : 'Live did not answer: ' + esc(e.message || 'error')}</p>`;
+        }
+        _archiveReqRestoreFocus(focus, c, bar);
+    }
+}
+
+async function loadMoreArchiveRemovalRequests() {
+    if (!archiveRequestNextCursor) return;
+    await loadArchiveRemovalRequests(archiveRequestStatus, { cursor: archiveRequestNextCursor });
+}
+
+async function decideArchiveRemoval(id, decision) {
+    const input = document.getElementById(`archive-decision-note-${Number(id)}`);
+    const note = input && typeof input.value === 'string' ? input.value.trim() : '';
+    try {
+        await api(`/api/admin/streamer-mod/archive-removal-requests/${Number(id)}`, { method: 'POST', body: { decision, ...(note ? { note } : {}) } });
+        toast(decision === 'remove' ? 'Removed from the public archive' : 'Request declined', 'success');
+        await loadArchiveRemovalRequests();
+    } catch (e) {
+        toast(e.message || 'Could not decide the request', 'error');
+        if (e && e.status === 409) await loadArchiveRemovalRequests();
+    }
+}

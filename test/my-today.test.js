@@ -233,7 +233,8 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     assert.strictEqual(p.ids['needs-you-sub'].textContent, '2 things waiting');
     const rows = p.ids['needs-you-list'].children;
     assert.strictEqual(rows.length, 2);
-    assert.strictEqual(rows[0].all((c) => c.tagName === 'BUTTON').length, 2, 'inline approve and decline');
+    // Plan 378: a Network approval is never one tap from here; its one button is Review, named for the request.
+    assert.deepStrictEqual(rows[0].all((c) => c.tagName === 'BUTTON').map((b) => b.textContent), ['Review'], 'Review, no inline approve or decline');
     assert.strictEqual(rows[0].all((c) => c.tagName === 'H3')[0].textContent, 'Run a command on devprobe');
     assert.match(rows[0].textContent, /rm -rf \/tmp\/actor-gate-proof/);
     assert.doesNotMatch(rows[0].textContent, /"arguments"|\[object Object\]/, 'structured arguments stay hidden');
