@@ -186,9 +186,16 @@ async function loadFollowAlerts() {
         [`Added a device within ${h} h of a follow`, 'turned_on'], ['… of them, a further device', 'another_device'],
         [`Still inside the ${h} h (pending)`, 'pending'], ['Counted in the share', 'decided'], ['Devices added (any reason)', 'devices_added'],
     ];
+    const bs = fa.by_source || null;
+    const srcRows = [['The Follow offer', 'follow_offer'], ['The bell', 'bell'], ['A settings page', 'settings'], ['Not said', 'unknown'], ['All', 'total']];
+    const offer = !bs ? '' : !bs.counted_since
+        ? '<p class="muted" style="margin:4px 0 10px">Turned on from the Follow offer: not counted yet. No page has said where a device was turned on from.</p>'
+        : `<p style="margin:4px 0 6px"><strong>Turned on from the Follow offer: ${fmtNum(bs.this_week.follow_offer)} devices</strong> in the last 7 days · ${fmtNum(bs.last_week.follow_offer)} the 7 before. <span class="muted">Counted since ${esc(bs.counted_since)}; days before that are missing.</span></p>
+        <table class="data-table" style="width:100%;font-size:13px;margin-bottom:12px"><tr><th style="text-align:left">Devices turned on from</th><th style="text-align:right">Last 7 days</th><th style="text-align:right">Previous 7 days</th></tr>${srcRows.map(([label, k]) => `<tr><td>${esc(label)}</td><td style="text-align:right">${fmtNum(bs.this_week[k])}</td><td style="text-align:right">${fmtNum(bs.last_week[k])}</td></tr>`).join('')}</table>`;
     el.innerHTML = `<div class="card" style="margin-bottom:16px">
         <h3><i class="fa-solid fa-bell"></i> Alerts after a follow <small class="muted">${esc(fa.this_week.from)} to today · previous seven days</small></h3>
-        <p class="admin-intro">After a follow, the channel offers go-live alerts on that device. This counts devices people added within ${h} hours of a follow, not notices sent. It is a time proxy: a device turned on in that time from any switch counts, because Network is not told it came from the offer. People whose ${h} hours are still running are pending and left out of the share. Counts only, never a person.</p>
+        <p class="admin-intro">After a follow, the channel offers go-live alerts on that device. The first count is devices turned on from that offer, as the page says, not notices sent. Below it, a time proxy: devices people added within ${h} hours of a follow, from any switch. People whose ${h} hours are still running are pending and left out of the share. Counts only, never a person.</p>
+        ${offer}
         <p class="muted" style="margin:4px 0 10px">Now: ${fmtNum(fa.now.people_with_push)} people have alerts on ${fmtNum(fa.now.devices)} devices · share who added a device this week: ${pct(fa.this_week)} · previous week: ${pct(fa.last_week)}.</p>
         <table class="data-table" style="width:100%;font-size:13px"><tr><th style="text-align:left">Count</th><th style="text-align:right">Last 7 days</th><th style="text-align:right">Previous 7 days</th></tr>${rows.map(([label, k]) => `<tr><td>${esc(label)}</td><td style="text-align:right">${fmtNum(fa.this_week[k])}</td><td style="text-align:right">${fmtNum(fa.last_week[k])}</td></tr>`).join('')}</table>
     </div>`;

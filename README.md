@@ -908,6 +908,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `locker_key_backups` | The wrapped private keys, one row per person and kind (`passphrase`, `recovery`, `passkey`); opaque to Network |
 | `locker_key_history` | Every Locker key change, append-only: the fingerprint before and after |
 | `user_follows` | The follow graph by subject (follower, target type and id, active, notify flags, per-pair revision, source) |
+| `push_uptake_daily` | Devices turned on for push per UTC day and source (the Follow offer, the bell, a settings page, unknown); no person |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
 
 ---

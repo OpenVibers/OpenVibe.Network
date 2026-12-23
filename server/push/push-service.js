@@ -82,24 +82,48 @@ async function getPublicKey() {
     return _publicKey || await _db?.getSetting('vapid_public_key') || null;
 }
 
+// Where a device was turned on from, as the page says (POST /api/push/subscribe { source }): the Follow offer, the
+// bell's switch, a settings page. Anything else, or nothing (an older client), is 'unknown'. Only counted, never kept
+// on the device's row.
+const PUSH_SOURCES = new Set(['follow_offer', 'bell', 'settings']);
+function pushSource(source) { return typeof source === 'string' && PUSH_SOURCES.has(source) ? source : 'unknown'; }
+
 /**
  * Save a push subscription for a user. created_at is when this person registered this device: the browser posting the
  * same endpoint again (a refresh, the bell's switch on a device already on) keeps it, so a refresh never reads as a
  * device just turned on (server/push/follow-uptake.js); an endpoint that moves to another person starts again.
+ * A device new to this person also adds one to today's count for its source (push_uptake_daily, no person), in the same
+ * transaction: the same request sent twice, or twice at once, counts once (the row is locked before it is read).
+ * Returns { added } (true when the device is new to this person).
  */
-async function subscribe(userId, subscription) {
+async function subscribe(userId, subscription, { source } = {}) {
     if (!_db) throw new Error('Push service not initialized');
     if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
         throw new Error('Invalid push subscription');
     }
     if (String(subscription.endpoint).length > 1000 || !endpointAllowed(subscription.endpoint)) throw new Error('Invalid push subscription endpoint');
-    const stmt = _db.prepare(`
-        INSERT INTO push_subscriptions (user_id, endpoint, keys_p256dh, keys_auth, user_agent, created_at)
-        VALUES (?, ?, ?, ?, ?, ov_now())
-        ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, keys_p256dh = excluded.keys_p256dh, keys_auth = excluded.keys_auth, user_agent = excluded.user_agent,
-            created_at = CASE WHEN push_subscriptions.user_id = excluded.user_id THEN push_subscriptions.created_at ELSE excluded.created_at END
-    `);
-    await stmt.run(userId, subscription.endpoint, subscription.keys.p256dh, subscription.keys.auth, subscription.userAgent || null);
+    const db = _db;
+    const values = [subscription.endpoint, subscription.keys.p256dh, subscription.keys.auth, subscription.userAgent || null];
+    return db.tx(async () => {
+        let added = false;
+        for (let tries = 0; ; tries++) {
+            const inserted = await db.prepare(`INSERT INTO push_subscriptions (user_id, endpoint, keys_p256dh, keys_auth, user_agent, created_at)
+                VALUES (?, ?, ?, ?, ?, ov_now()) ON CONFLICT (endpoint) DO NOTHING RETURNING id`).get(userId, ...values);
+            if (inserted) { added = true; break; }
+            const prev = await db.prepare('SELECT user_id FROM push_subscriptions WHERE endpoint = ? FOR UPDATE').get(subscription.endpoint);
+            if (!prev) { if (tries < 2) continue; throw new Error('Push subscription could not be saved'); }   // removed in between: insert again
+            added = Number(prev.user_id) !== Number(userId);
+            await db.prepare(`UPDATE push_subscriptions SET user_id = ?, keys_p256dh = ?, keys_auth = ?, user_agent = ?,
+                created_at = CASE WHEN user_id = ? THEN created_at ELSE ov_now() END WHERE endpoint = ?`)
+                .run(userId, values[1], values[2], values[3], userId, subscription.endpoint);
+            break;
+        }
+        if (added) {
+            await db.prepare(`INSERT INTO push_uptake_daily (day, source, added) VALUES (substring(ov_now(), 1, 10), ?, 1)
+                ON CONFLICT (day, source) DO UPDATE SET added = push_uptake_daily.added + 1`).run(pushSource(source));
+        }
+        return { added };
+    });
 }
 
 /**
@@ -176,4 +200,4 @@ async function sendPushBulk(userIds, payload) {
     await Promise.allSettled(userIds.map(async uid => await sendPush(uid, payload)));
 }
 
-module.exports = { initVapid, getPublicKey, subscribe, unsubscribe, unsubscribeAll, sendPush, sendPushBulk, endpointAllowed };
+module.exports = { initVapid, getPublicKey, subscribe, pushSource, PUSH_SOURCES, unsubscribe, unsubscribeAll, sendPush, sendPushBulk, endpointAllowed };

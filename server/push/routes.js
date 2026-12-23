@@ -13,12 +13,12 @@ router.get('/vapid-key', async (req, res) => {
     res.json({ publicKey: key });
 });
 
-/** POST /api/push/subscribe — save a PushSubscription */
+/** POST /api/push/subscribe — save a PushSubscription; optional source: where it was turned on from (counted only) */
 router.post('/subscribe', async (req, res) => {
     try {
-        const { subscription } = req.body;
+        const { subscription, source } = req.body;
         if (!subscription) return res.status(400).json({ error: 'Missing subscription' });
-        await pushService.subscribe(req.user.id, subscription);
+        await pushService.subscribe(req.user.id, subscription, { source });
         res.json({ success: true });
     } catch (err) {
         res.status(400).json({ error: err.message });
