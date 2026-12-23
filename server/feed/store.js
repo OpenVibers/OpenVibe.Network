@@ -260,6 +260,20 @@ async function confirmMissing(db, service, type, keepIds, { since = null, reads 
  * Forget a service's miss receipts: those of the rows a read named (`keys`: ['type:id', …]), or every one of them when
  * `keys` is null (a read that owns its removals, or one that cannot be believed, breaks every chain of misses). → count
  */
+/**
+ * What a site's latest whole read answers for (feed_source_spans, read by listItems' `reach`): spans is a Map of
+ * source_type → covered_since (an ISO time, or null for a type the site withdraws explicitly). The site's other spans
+ * are dropped, so a type it stopped listing, or a read that answers for nothing (an empty Map), covers nothing.
+ */
+async function setSpans(db, service, spans = new Map()) {
+    await db.prepare('DELETE FROM feed_source_spans WHERE source_service = ?').run(service);
+    for (const [type, since] of spans) {
+        await db.prepare(`INSERT INTO feed_source_spans (source_service, source_type, covered_since, updated_at) VALUES (?, ?, ?, now())
+            ON CONFLICT (source_service, source_type) DO UPDATE SET covered_since = excluded.covered_since, updated_at = now()`)
+            .run(service, String(type), since == null ? null : iso(since));
+    }
+}
+
 async function clearMisses(db, service, keys = null) {
     const held = await db.prepare(`SELECT m.item_id, i.source_type, i.source_id FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id
         WHERE i.source_service = ?`).all(service);
@@ -297,6 +311,8 @@ async function affinityServices(db, userId) {
  *   opts.before                         [at, id] of the last row already read
  *   opts.viewerSubject                  the signed-in reader (their own followers items)
  *   opts.since                          only this recent (the collectors read the last 7 days)
+ *   opts.reach                          and, older than `since` back to this, the rows a site's latest read still
+ *                                       answers for (feed_source_spans; the review of #1684)
  * → { rows, hasMore }
  */
 // What a source posts with no person behind it, in runs (a Deals poll, a News or Today import, the Work board). The
@@ -311,7 +327,7 @@ const RUN_KINDS = ['deal', 'news', 'event', 'work'];
 const ITEM_DISCUSSION_RE = '/forum/(pastes|clips|videos)/item-[0-9]+(#.*)?$';
 const isItemDiscussionUrl = (url) => new RegExp(ITEM_DISCUSSION_RE).test(String(url || ''));
 
-async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, skipBursts = [], runsApart = false } = {}) {
+async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, reach = null, skipBursts = [], runsApart = false } = {}) {
     const where = [];
     const args = [];
     // A burst an earlier page showed as one card (its kind, site and UTC hour, no person): its rows are not read again.
@@ -333,7 +349,15 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
         where.push(`(CASE WHEN ${COUPON_OFFER} THEN ${COUPON_TERMS} ELSE (i.title ILIKE ? OR i.text ILIKE ?) END)`);
         args.push(q, q, `%${q}%`, `%${q}%`);
     }
-    if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
+    if (since && reach && Date.parse(reach) < Date.parse(since)) {
+        // Past `since`, only a row its site's latest whole read covers: one the site would have withdrawn or stopped
+        // listing by now. Any other old row may be a thing its site has since hidden or deleted (the review of #1684: a
+        // Community paste deleted at 90 days, a Tips goal hidden at 100 days, both back on their site's own feed).
+        where.push(`(i.occurred_at >= ? OR (i.occurred_at >= ? AND EXISTS (SELECT 1 FROM feed_source_spans s
+            WHERE s.source_service = i.source_service AND s.source_type = i.source_type
+            AND (s.covered_since IS NULL OR s.covered_since <= i.occurred_at))))`);
+        args.push(since, reach);
+    } else if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
     if (runsApart) {
         // People's things only (listRuns reads the runs); and a Report line only while it is the newest of its kind (a
         // peak, a page-view total, who is on now, a trend): an older one is a stale number under the new one.
@@ -454,4 +478,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeMissing, confirmMissing, clearMisses, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeMissing, confirmMissing, clearMisses, setSpans, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
