@@ -8,7 +8,7 @@
  * person's own Authorization header to Billing's person routes, exactly as /api/coins/me does for the navbar:
  *
  *   GET  /api/wallet                     Balance + Vibes + OpenCoins + projects + activity, one answer
- *   GET  /api/wallet/rates               Billing's public pack prices (no person data), cached a minute
+ *   GET  /api/wallet/rates               Billing's public pack prices and whether payments are open (no person data), cached a minute
  *   POST /api/wallet/transfers           personal Balance → a project's Balance
  *   POST /api/wallet/vibes/from-balance  personal Balance → Vibes, at the pack value rate
  *   POST /api/wallet/topups              Add money: start a provider checkout
@@ -117,6 +117,18 @@ function relay(res, out, detail) {
     cacheHeaders(res);
     if (out && out.body && typeof out.body === 'object') return res.status(out.status).json(out.body);
     return problem(res, 502, 'billing.unavailable', detail);
+}
+
+/**
+ * Whether Billing takes money now (its `payments` in /api/v1/rates, ops/payments-open.js): open only when Billing says
+ * `open: true`. Closed, its own title and message travel as they are, for the wallet to show in place of the buy form;
+ * an answer without the field (or a Billing from before it) reads as closed with no words.
+ */
+function paymentsOf(p) {
+    if (p && typeof p === 'object' && p.open === true) return { open: true };
+    const title = p && typeof p === 'object' && typeof p.title === 'string' ? text(p.title.trim(), 160) : '';
+    const message = p && typeof p === 'object' && typeof p.message === 'string' ? text(p.message.trim(), 400) : '';
+    return title && message ? { open: false, title, message } : { open: false };
 }
 
 function needsSignIn(res, out) {
@@ -310,13 +322,22 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
 
     const json = express.json({ limit: '16kb' });
 
-    /** Billing's public rates (packs, bits per USD): no person data, safe to cache for a minute. */
+    /**
+     * Billing's public rates (packs, bits per USD): no person data, safe to cache for a minute. When Billing does not
+     * answer, the last prices still show, but payments read as closed (with no words, so the page uses its own plain
+     * ones): only a fresh answer from Billing can say they are open.
+     */
+    function stale() {
+        const b = ratesCache.body;
+        if (!b) return null;
+        return b.payments.open ? { ...b, payments: { open: false }, providers: {} } : b;
+    }
     async function rates() {
         if (ratesCache.body && Date.now() - ratesCache.at < RATES_TTL_MS) return ratesCache.body;
         if (!billingUrl) return null;
         try {
             const out = await ask(`${billingUrl}/api/v1/rates`, { timeoutMs: 2000 });
-            if (out.status !== 200 || !out.body) return ratesCache.body;
+            if (out.status !== 200 || !out.body) return stale();
             const b = out.body;
             ratesCache = {
                 at: Date.now(),
@@ -326,11 +347,12 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
                     packages: Array.isArray(b.packages) ? b.packages.filter((p) => p && Number.isInteger(Number(p.bits))).slice(0, 12)
                         .map((p) => ({ bits: Number(p.bits), price_cents: Number(p.price_cents) || 0 })) : [],
                     providers: b.providers && typeof b.providers === 'object' ? b.providers : {},
+                    payments: paymentsOf(b.payments),
                 },
             };
             return ratesCache.body;
         } catch {
-            return ratesCache.body;
+            return stale();
         }
     }
 

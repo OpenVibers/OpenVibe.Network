@@ -328,9 +328,24 @@
     }
 
     // ── Add money ────────────────────────────────────────────
+    /** Payments closed at Billing (or Billing not answering): its words in place of the form, the same as Add Vibes. */
+    function addClosed(words) {
+        const dialog = $('w-add-dialog');
+        for (const f of dialog.querySelectorAll('.w-field')) f.hidden = !!words;
+        $('w-add-go').hidden = !!words;
+        dialog.querySelector('.w-sheet-lede').textContent = words ? words.title
+            : "You go to the provider's own secure checkout. Your Balance is credited when the payment confirms.";
+        if (words) $('w-add-state').textContent = words.message;
+        return !!words;
+    }
+
     function openAddMoney() {
         const dialog = $('w-add-dialog');
         const state = $('w-add-state');
+        if (addClosed(S.paymentsClosed(DATA && DATA.rates))) {
+            if (!dialog.open) dialog.showModal();
+            return;
+        }
         state.textContent = balanceOpen() ? '' : "Balance isn't open yet.";
         $('w-add-amount').value = '';
         $('w-add-go').disabled = !balanceOpen();
@@ -381,6 +396,10 @@
             state.textContent = 'The checkout did not open. Try again, or add money from OpenVibe.Live.';
             go.disabled = false;
         } catch (e) {
+            if (e.status === 409 && e.body && e.body.code === 'billing.payments_closed') {
+                addClosed(S.closedWords(e.body.details && e.body.details.payments));
+                return;
+            }
             state.textContent = e.status === 422 ? "That amount isn't offered right now. Try another."
                 : e.status === 409 ? 'That payment provider is not open right now.'
                     : e.status === 404 || e.status === 503 ? "Adding money isn't open yet."

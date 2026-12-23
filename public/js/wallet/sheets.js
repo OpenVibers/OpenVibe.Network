@@ -21,6 +21,21 @@
         return `$${Math.floor(c / 100)}.${String(c % 100).padStart(2, '0')}`;
     }
 
+    // Billing not answering: the buy form stays closed and says so in plain words (never Billing's words typed here).
+    const PLAIN = Object.freeze({ title: "Adding Vibes isn't open right now", message: 'Your Vibes still work for everything here. Try again later.' });
+
+    /**
+     * Whether Billing takes money now: null only when its answer says payments are open (Billing's `payments` in
+     * /api/v1/rates, as Network relays it). Closed, Billing's own title and message; no answer or no words, PLAIN.
+     */
+    function closedWords(p) {
+        if (p && p.open === true) return null;
+        const title = p && typeof p.title === 'string' ? p.title.trim() : '';
+        const message = p && typeof p.message === 'string' ? p.message.trim() : '';
+        return title && message ? { title, message } : PLAIN;
+    }
+    const paymentsClosed = (rates) => closedWords(rates && rates.payments);
+
     function randomKey() {
         try { if (root.crypto && typeof root.crypto.randomUUID === 'function') return root.crypto.randomUUID(); } catch { /* older browser */ }
         return `wallet-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
@@ -56,6 +71,11 @@
                     <button type="button" class="ovk-btn ovk-btn--primary w-sheet-go" id="w-vibes-buy" disabled>Add Vibes</button>
                     <p class="w-sheet-note" id="w-vibes-state" role="status" aria-live="polite"></p>
                 </section>
+                <section class="w-closed" id="w-closed" role="status" hidden>
+                    <h3 class="w-closed-title" id="w-closed-title"></h3>
+                    <p class="w-closed-message" id="w-closed-message"></p>
+                    <button type="button" class="ovk-btn ovk-btn--primary w-sheet-go" id="w-closed-ok">Got it</button>
+                </section>
                 <button type="button" class="w-quiet w-sheet-cancel" data-close>Cancel</button>
             </div>`;
         document.body.appendChild(sheet);
@@ -85,9 +105,30 @@
             });
         });
 
+        sheet.querySelector('#w-closed-ok').addEventListener('click', () => sheet.close());
+        // Closed, the focus goes back to the button that opened the sheet.
+        sheet.addEventListener('close', () => {
+            const back = ctx && ctx.opener;
+            if (back && back.isConnected && typeof back.focus === 'function') back.focus();
+        });
         sheet.querySelector('#w-vibes-input').addEventListener('input', preview);
         sheet.querySelector('#w-vibes-buy').addEventListener('click', buy);
         return sheet;
+    }
+
+    /** While payments are closed, Billing's two sentences stand in place of the whole buy form, with one button. */
+    function showClosed(words, withBalance) {
+        const closed = !!words;
+        sheet.querySelector('#w-closed').hidden = !closed;
+        sheet.querySelector('#w-closed-title').textContent = closed ? words.title : '';
+        sheet.querySelector('#w-closed-message').textContent = closed ? words.message : '';
+        sheet.querySelector('.w-sheet-lede').hidden = closed;
+        sheet.querySelector('.w-sheet-cancel').hidden = closed;
+        sheet.querySelector('.w-tabs').hidden = closed || withBalance === false;
+        sheet.querySelector('#w-tab-balance').hidden = withBalance === false;
+        sheet.querySelector('#w-panel-card').hidden = closed;
+        sheet.querySelector('#w-panel-balance').hidden = true;
+        if (ctx) ctx.closed = closed;
     }
 
     function cost() {
@@ -115,7 +156,7 @@
         costEl.textContent = M.money(c.nano);
         buyBtn.textContent = `Get ${M.vibes(c.vibes)} Vibes`;
         const short = ctx.balanceNano != null && BigInt(ctx.balanceNano) < BigInt(c.nano);
-        buyBtn.disabled = !!short || !ctx.canBuy || state.dataset.busy === '1';
+        buyBtn.disabled = !!short || !ctx.canBuy || ctx.closed || state.dataset.busy === '1';
         buyBtn.title = short ? 'Not enough Balance' : '';
         if (ctx.balanceNano != null) have.textContent = short
             ? `You need ${M.money(BigInt(c.nano) - BigInt(ctx.balanceNano))} more Balance.`
@@ -142,6 +183,11 @@
             sheet.querySelector('#w-vibes-input').value = '';
             preview();
         } catch (e) {
+            // Billing closed payments since the sheet opened: nothing was charged, and its words take the form's place.
+            if (e.status === 409 && e.body && e.body.code === 'billing.payments_closed') {
+                showClosed(closedWords(e.body.details && e.body.details.payments), ctx && ctx.withBalance);
+                return;
+            }
             state.textContent = e.status === 402 ? 'Not enough Balance for that many Vibes.'
                 : e.status === 404 ? 'Getting Vibes with Balance is not open yet.'
                     : e.status === 422 ? 'That amount is not offered right now.'
@@ -185,10 +231,11 @@
             onDone: options.onDone,
             onAddMoney: options.onAddMoney,
             scale: options.scale === 2 ? 2 : 0,
+            withBalance: options.withBalance,
+            opener: document.activeElement,
+            closed: false,
         };
-        // One currency (D13): with no Balance, Vibes come with a card only, and the sheet says what a Vibe is.
-        sheet.querySelector('#w-tab-balance').hidden = options.withBalance === false;
-        sheet.querySelector('.w-tabs').hidden = options.withBalance === false;
+        const closed = paymentsClosed(rates);
         sheet.querySelector('.w-sheet-lede').textContent = ctx.scale === 2
             ? 'Credit for OpenVibe\'s goods and services: 1.00 Vibes is $1.00 of credit, spent on AI, tips, cheers, memberships and apps. Not a bank account, and Vibes you buy can\'t be withdrawn.'
             // Vibes v2 (12-11): whole Vibes, 100 of them a dollar of credit, never expiring.
@@ -199,11 +246,14 @@
         costEl.textContent = '—';
         state.textContent = options.canBuy === false ? 'Getting Vibes with Balance is not open yet.' : '';
         sheet.querySelector('#w-vibes-input').value = '';
+        // One currency (D13): with no Balance, Vibes come with a card only, and the sheet says what a Vibe is.
+        showClosed(closed, options.withBalance);
         preview();
         // The first tab is the card flow, as in the design; the balance tab keeps the exact price live once chosen.
-        sheet.querySelector('#w-tab-card').click();
+        if (!closed) sheet.querySelector('#w-tab-card').click();
         if (!sheet.open) sheet.showModal();
+        if (closed) setTimeout(() => sheet.querySelector('#w-closed-ok').focus(), 0);
     }
 
-    root.OVWalletSheets = { openVibes: open, close() { if (sheet && sheet.open) sheet.close(); } };
+    root.OVWalletSheets = { openVibes: open, paymentsClosed, closedWords, close() { if (sheet && sheet.open) sheet.close(); } };
 }(window));
