@@ -530,6 +530,9 @@ async function eraseOnce(db, candidate, at, now) {
         // Notifications this person sent others stay, without their name or picture.
         if (await tableExists(db, 'notifications')) await db.prepare(`UPDATE notifications SET sender_id = NULL, sender_name = 'Deleted account', sender_avatar = NULL WHERE sender_id IN ${inU}`).run(...userIds);
         if (await tableExists(db, 'analytics_events')) await db.prepare(`UPDATE analytics_events SET user_id = NULL WHERE user_id IN ${inU}`).run(...userIds);
+        // A guest this person joined (POST /api/auth/anon/:token/link) stays a guest, no longer tied to the deleted account,
+        // so the same person signing up again can link it.
+        count('guest_links', (await db.prepare(`UPDATE anon_users SET linked_user_id = NULL, linked_at = NULL WHERE linked_user_id IN ${inU}`).run(...userIds)).changes);
         await del('analytics_p1_events', `account IN ${inS}`, subjects);
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
         await del('person_presence', `subject_id IN ${inS}`, subjects, 'presence');

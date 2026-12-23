@@ -553,7 +553,7 @@ Anonymous users can browse and interact without creating an account:
 - Stats and preferences are tracked via a session token
 - Fingerprint matching reconnects returning anonymous visitors
 - Anon identities can be linked to a registered account at any time, merging stats; the guest's user modules move to the account (the account's own record wins in a namespace where it has one)
-- A guest joins one account, once: the first account to link it gets its number and user modules; the same account again is answered `already_linked: true` without a second merge, and any other account gets 409 `auth.guest_already_linked`
+- A guest joins one account, once: the first account to link it gets its number and user modules; the same account again is answered `already_linked: true` without a second merge, and any other account gets 409 `auth.guest_already_linked`; once that account is deleted the guest can join a new one
 - Multi-account switcher includes a "Continue as Anonymous" option
 
 ### API

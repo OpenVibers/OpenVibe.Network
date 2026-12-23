@@ -768,7 +768,10 @@ router.put('/anon/:token/preferences', async (req, res) => {
 // transaction, so two accounts holding the same guest token (a shared computer, two tabs at once) cannot both take the
 // guest's number and preferences: the first wins, the same account again is answered as done without merging twice,
 // and any other account is refused. A guest linked by the previous release carries no linked_user_id; the account that
-// already holds its number counts as the one it joined.
+// already holds its number counts as the one it joined. Only a live account holds a guest: once the account it joined
+// is deleted (a tombstone keeps its number) or folded into another, the guest can join again. The caller's account is
+// read again under a lock inside the transaction, so an account erased while this waited takes nothing.
+const GUEST_HOLDER = 'deleted_at IS NULL AND merged_into IS NULL AND COALESCE(is_anon, 0) = 0';
 router.post('/anon/:token/link', requireAuth, async (req, res) => {
     const db = await getDb(req);
     const anon = await db.prepare('SELECT * FROM anon_users WHERE session_token = ?').get(req.params.token);
@@ -776,22 +779,30 @@ router.post('/anon/:token/link', requireAuth, async (req, res) => {
 
     const userSubject = await subjects.ensureUserSubject(db, req.user);
     const joined = await db.tx(async () => {
+        // Users before anon_users, the order the account erasure locks them in.
+        const me = await db.prepare(`SELECT id FROM users WHERE id = ? AND ${GUEST_HOLDER} AND COALESCE(is_banned, 0) = 0 FOR SHARE`).get(req.user.id);
+        if (!me) return 'account_gone';
+        const row = await db.prepare('SELECT id, anon_number, linked_user_id FROM anon_users WHERE id = ? FOR UPDATE').get(anon.id);
+        if (!row) return 'guest_gone';
+        const linked = row.linked_user_id == null ? null
+            : await db.prepare(`SELECT id FROM users WHERE id = ? AND ${GUEST_HOLDER}`).get(row.linked_user_id);
+        if (linked) return Number(linked.id) === Number(req.user.id) ? 'already' : 'other';
+        const carrier = await db.prepare(`SELECT 1 AS held FROM users WHERE anon_number = ? AND id <> ? AND ${GUEST_HOLDER} LIMIT 1`).get(row.anon_number, req.user.id);
+        if (carrier) return 'other';
         const claimed = await db.prepare(`UPDATE anon_users SET linked_user_id = ?, linked_at = ov_now()
-            WHERE id = ? AND linked_user_id IS NULL
-              AND NOT EXISTS (SELECT 1 FROM users u WHERE u.anon_number = anon_users.anon_number AND u.id <> ? AND COALESCE(u.is_anon, 0) = 0)`)
-            .run(req.user.id, anon.id, req.user.id);
-        if (!claimed.changes) {
-            const now = await db.prepare('SELECT linked_user_id FROM anon_users WHERE id = ?').get(anon.id);
-            return now && Number(now.linked_user_id) === Number(req.user.id) ? 'already' : 'other';
-        }
+            WHERE id = ? AND ${row.linked_user_id == null ? 'linked_user_id IS NULL' : 'linked_user_id = ?'}`)
+            .run(req.user.id, row.id, ...(row.linked_user_id == null ? [] : [row.linked_user_id]));
+        if (!claimed.changes) return 'other';
         // Store anon number on the user for reference
         await db.prepare('UPDATE users SET anon_number = ? WHERE id = ? AND anon_number IS NULL')
-            .run(anon.anon_number, req.user.id);
+            .run(row.anon_number, req.user.id);
         // The guest's user modules (portable preferences) move to the account; where the account already
         // has a record in a namespace, the account's is kept (server/identity/modules.js onGuestLinked).
         if (anon.subject_id && userSubject) await require('../identity/modules').onGuestLinked(db, { from: anon.subject_id, into: userSubject });
         return 'linked';
     });
+    if (joined === 'account_gone') return res.status(401).json({ error: 'Account not available' });
+    if (joined === 'guest_gone') return res.status(404).json({ error: 'Anonymous session not found' });
     if (joined === 'other') {
         return res.status(409).json({ error: 'This guest is already part of another account.', code: 'auth.guest_already_linked' });
     }
