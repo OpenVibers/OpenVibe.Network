@@ -194,6 +194,21 @@ async function loadFollowAlerts() {
     </div>`;
 }
 
+// One line on OpenVibe.Network's own hourly and daily counts, checked every hour against the raw requests
+// (server/analytics/rollup-check.js). A check that could not run is said so, never shown as complete.
+function rollupHealthLine(r) {
+    const who = "OpenVibe.Network's own counts";
+    if (!r) return `${who} are checked 10 minutes after a start, then every hour.`;
+    if (r.complete == null) return `${who} could not be checked (${esc(r.error || 'no answer')}). The next check is within the hour.`;
+    const at = esc(String(r.checked_at || '').slice(11, 16));
+    const periods = (list) => esc([...new Set(list.map((g) => g.period.slice(5, 10)))].join(', '));
+    let line = r.complete ? `${who}, ${esc(r.from.slice(5))} to ${esc(r.to.slice(5))}: every day is complete (checked ${at} UTC).`
+        : `${who} are still incomplete for ${periods(r.incomplete)} (checked ${at} UTC). The next check is within the hour.`;
+    if (r.rebuilt?.length) line += ` Counted again from the raw requests: ${periods(r.rebuilt)}.`;
+    if (r.visitors_unknown?.length) line += ` Visitors for ${periods(r.visitors_unknown.map((period) => ({ period })))} are not known: that day's private visitor keys were already deleted.`;
+    return line;
+}
+
 async function loadAnalyticsOverview() {
     loadInsights();
     loadMenu();
@@ -205,6 +220,8 @@ async function loadAnalyticsOverview() {
         const data = await api(`/api/admin/analytics/overview?${period.qs}`);
         const ov = data.overview;
         const t = ov.totals || {};
+        const rollupsEl = document.getElementById('analytics-rollups');
+        if (rollupsEl) rollupsEl.innerHTML = rollupHealthLine(ov.rollups);
         const bw = ov.bandwidth || {};
 
         statsEl.innerHTML = [

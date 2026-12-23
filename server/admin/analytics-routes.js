@@ -11,7 +11,7 @@
 const express = require('express');
 const router = express.Router();
 
-module.exports = function createAnalyticsRoutes(analytics, requireAuth, config, { selfToken = () => null } = {}) {
+module.exports = function createAnalyticsRoutes(analytics, requireAuth, config, { selfToken = () => null, rollups = () => null } = {}) {
 
     // Tools is asked with a Network service token (tools.analytics.read).
 
@@ -296,6 +296,8 @@ module.exports = function createAnalyticsRoutes(analytics, requireAuth, config, 
                     sessionCount: totalSessions,
                     authTrend,
                     perServiceTrend,
+                    // OpenVibe.Network's own rollups against their raw requests (server/analytics/rollup-check.js).
+                    rollups: rollups(),
                 },
             });
         } catch (err) {
