@@ -6,6 +6,8 @@
  *
  *   GET  /api/admin/setup                 every row, grouped, Needed first, with the counted summary
  *   POST /api/admin/setup/tasks/:key      { done } marks one of Network's own to-dos done (or not done)
+ *   POST /api/admin/setup/sign-in-check   "Check all now" under Sign-in apps: the sign-in key watch's check, right away
+ *                                         (server/auth/providers/watch.js checkAll), one answer per switched-on app
  *
  * Owner only on every route. Setup holds no value: a key row is a field of the owning service's config namespace
  * that carries x-owner-input (openvibe-shared 4.125.0), read through the owner settings proxy's caller
@@ -425,6 +427,32 @@ function createSetupRoutes(opts = {}) {
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'The to-do could not be saved', code: 'setup.internal' });
+        }
+    });
+
+    // "Check all now" (plan new 31): the very check the sign-in key watch runs on its schedule, Setup's Test on every
+    // sign-in app that is set up and switched on, now, with each app's answer. It only reads: no switch, key, row state
+    // or alert changes. One check at a time: a second press while one runs gets the same answer.
+    let signinCheck = null;
+    r.post('/sign-in-check', async (req, res) => {
+        try {
+            const db = dbOf(req);
+            const locals = req.app.locals || {};
+            const baseUrl = opts.baseUrl || String((locals.config || {}).baseUrl || 'https://openvibe.network');
+            const fetchImpl = opts.signinFetch || (locals.signIn && locals.signIn.fetch) || null;
+            if (!signinCheck) {
+                signinCheck = require('../auth/providers/watch').checkAll({ db, baseUrl, fetch: fetchImpl, ...(opts.signinTest ? { test: opts.signinTest } : {}) })
+                    .finally(() => { signinCheck = null; });
+            }
+            const out = await signinCheck;
+            try {
+                await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+                    .run(req.user.id, 'setup_signin_check', JSON.stringify({ checked: out.results.length, failing: out.results.filter((x) => !x.ok).map((x) => x.id) }));
+            } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
+            send(res, 200, { ok: true, checked_at: new Date(now()).toISOString(), master_on: out.master_on, apps: out.results });
+        } catch (err) {
+            log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
+            send(res, 500, { ok: false, error: 'The sign-in apps could not be checked', code: 'setup.internal' });
         }
     });
 

@@ -150,6 +150,10 @@ one operator alert for the owner (source `signin-watch`, pushed). The next pass,
 it. The watch only reads and tells: it never changes a switch, a key or a button. `test/signin-key-watch.test.js`
 covers it.
 
+**Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
+(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. It only reads: no switch, key,
+row state or alert changes; the press is audited as `setup_signin_check`. `test/setup-signin-check.test.js` covers it.
+
 ## Signing out
 
 A site's **Sign out** ends that site's session and keeps the browser from signing back in quietly (`ov_sso_hint=guest`).
