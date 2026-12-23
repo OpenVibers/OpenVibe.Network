@@ -123,6 +123,32 @@ try {
     assert.ok(!r.html.includes('This link is gone'), 'a failed read is not "gone"');
     broken = null;
 
+    // Share pressed twice at once: one token, so the link each answer carries opens the page.
+    const twice = await store.save(cleo, { catalog, layout: { ...layout, name: 'Twice' } });
+    const [first, second] = await Promise.all([store.share(cleo, twice.id), store.share(cleo, twice.id)]);
+    assert.strictEqual(first.token, second.token, 'two shares at once give one link');
+    assert.strictEqual((await get(new URL(first.url).pathname)).status, 200, 'the first answer\'s link opens');
+    assert.strictEqual((await get(new URL(second.url).pathname)).status, 200, 'the second answer\'s link opens');
+
+    // Sharing a layout that is in the gallery gives its link and leaves it in the gallery.
+    const listed = await store.save(cleo, { catalog, layout: { ...layout, name: 'Listed' } });
+    await store.publish(cleo, listed.id);
+    const link = await store.share(cleo, listed.id);
+    assert.strictEqual(link.layout.sharing, 'gallery', 'sharing does not take it out of the gallery');
+    assert.ok((await get('/layouts')).html.includes('<h2>Listed</h2>'), 'still in the gallery after Share');
+    assert.ok((await get(new URL(link.url).pathname)).html.includes('<h2>Listed</h2>'), 'and its link opens');
+
+    // A banned account is hidden here as on its profile: off the gallery, its links gone, nothing to copy.
+    const dan = await mk('lytpagedan', null);
+    await db.prepare('UPDATE users SET is_banned = 1 WHERE id = ?').run(cleo.id);
+    r = await get('/layouts');
+    assert.ok(!r.html.includes('Listed'), 'a banned account\'s layout leaves the gallery');
+    assert.strictEqual((await get(new URL(link.url).pathname)).status, 404, 'a banned account\'s link is gone');
+    assert.strictEqual((await get(new URL(first.url).pathname)).status, 404);
+    await assert.rejects(store.copy(dan, listed.id), (e) => e.status === 404, 'nothing to copy from a banned account');
+    await db.prepare('UPDATE users SET is_banned = 0 WHERE id = ?').run(cleo.id);
+    assert.ok((await get('/layouts')).html.includes('<h2>Listed</h2>'), 'lifting the ban shows it again');
+
     console.log('layouts pages: share link page, gallery, filters, take-back, escaping and failures passed');
 } finally {
     await new Promise((r) => server.close(r));
