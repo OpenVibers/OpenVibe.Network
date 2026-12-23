@@ -42,7 +42,7 @@ async function optionalAuth(req, res, next) {
         // Routes here read both req.user.sub (JWT shape) and req.user.id (row shape) — give them both.
         req.user = { ...out.decoded, ...out.user, sub: out.user.id, id: out.user.id }; req.token = token;
         if (out.renew) {
-            try { const fresh = require('../auth/routes').signToken(out.user, req.app.locals.privateKey, req.app.locals.config, { renew: out.decoded }); res.cookie('ov_token', fresh, COOKIE); res.set('X-OV-Token', fresh); res.set('Access-Control-Expose-Headers', 'X-OV-Token'); } catch { /* */ }
+            try { const fresh = require('../auth/routes').signToken(out.user, req.app.locals.privateKey, req.app.locals.config, { renew: out.decoded }); res.cookie('ov_token', fresh, COOKIE); res.set('X-OV-Token', fresh); res.set('Access-Control-Expose-Headers', 'X-OV-Token, Retry-After'); } catch { /* */ }
         }
     } catch { /* treat as anonymous */ }
     next();
@@ -187,10 +187,13 @@ router.get('/me/active', (req, res, next) => {
 // on), line or solid, on every OpenVibe site.
 // motion: auto, full, reduced or off (openvibe-shared 4.183.0): full plays everything even when the device asks for
 // less, reduced is calm, and only off stops motion. The account keeps the choice; the shared theme loader applies it.
-const DISPLAY = { motion: ['auto', 'full', 'reduced', 'off'], text: ['100', '112', '125'], seasonal: ['on', 'off'], scheme: ['manual', 'auto'], contrast: ['normal', 'more'], font: ['default', 'readable'], colors: ['default', 'cb-safe'], oled: ['off', 'on'], icons: ['auto', 'line', 'solid'], window: ['glass', 'solid', 'outline'], clock: ['auto', '12', '24'], tz: ['auto'] };
+const DISPLAY = { motion: ['auto', 'full', 'reduced', 'off'], text: ['100', '112', '125'], seasonal: ['on', 'off'], scheme: ['manual', 'auto'], contrast: ['normal', 'more'], font: ['default', 'readable'], colors: ['default', 'cb-safe'], oled: ['off', 'on'], icons: ['auto', 'line', 'solid'], window: ['glass', 'solid', 'outline'], clock: ['auto', '12', '24'], tz: ['auto'], data: ['auto', 'full', 'saver'] };
 // window (openvibe-shared 4.202.0) was kept only in the browser until now. clock and tz (4.248.0; the owner, 11-14: "show
 // the time based on the users computer by default or configurable setting if logged in and changed"): tz is 'auto' (the
 // device's zone) or an IANA zone this server's Intl knows.
+// data (plan 215, low-bandwidth mode): 'auto' follows the device (its Save-Data hint and connection), 'full' always plays
+// previews and media, 'saver' shows still art in place of preview playback. Kept here so the choice follows the person
+// to their other devices; nothing applies it until the shared theme loader reads it.
 const zoneOk = (z) => { const s = String(z || ''); if (s.length > 40 || !/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/.test(s)) return false; try { new Intl.DateTimeFormat('en-US', { timeZone: s }); return true; } catch { return false; } };
 function cleanDisplay(d) {
     if (!d || typeof d !== 'object') return null;
@@ -275,12 +278,8 @@ async function readSites(db, userId) {
     catch { return cleanSites(null); }   // the column arrives with migration 0029
 }
 async function writeSites(db, userId, sites) {
-    // site_prefs holds more than the switcher (the label choices, L1): keep every key this route does not own.
-    let current = {};
-    try { const row = await db.prepare('SELECT site_prefs FROM user_preferences WHERE user_id = ?').get(userId); current = row && row.site_prefs ? JSON.parse(row.site_prefs) : {}; } catch { current = {}; }
-    const next = { ...(current && typeof current === 'object' && !Array.isArray(current) ? current : {}), pinned: sites.pinned, recent: sites.recent };
-    await db.prepare(`INSERT INTO user_preferences (user_id, site_prefs, updated_at) VALUES (?, ?, ov_now())
-        ON CONFLICT(user_id) DO UPDATE SET site_prefs = excluded.site_prefs, updated_at = ov_now()`).run(userId, JSON.stringify(next));
+    // site_prefs holds more than the switcher (labels, feed_previews, ai_activity): set only pinned and recent.
+    await require('../preferences/site-prefs').setKeys(db, userId, { pinned: sites.pinned, recent: sites.recent });
     return sites;
 }
 router.get('/me/sites', requireAuth, async (req, res) => {
