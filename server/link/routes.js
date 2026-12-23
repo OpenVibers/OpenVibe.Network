@@ -184,6 +184,11 @@ function createLinkRoutes({ releaseId, releaseApi = release, db = null, config =
         const url = new URL(req.url, SITE);
         const path = url.pathname;
 
+        // Link's middleware routes have no Express route template; label the machines hub and its aliases for analytics.
+        if (path === '/machines' || path.startsWith('/machines/') || path === '/pair' || path === '/panel' || path === '/add-computer') {
+            req.ovAnalyticsRoute = '/machines';
+        }
+
         // www is not a second name for Link: every path lands on the apex, and nginx does the same before us.
         if (host === WWW_HOST) return res.redirect(301, `${SITE}${path}${url.search}`);
 

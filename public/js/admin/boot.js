@@ -14,6 +14,7 @@ const tabLoaders = {
     lineage: () => loadLineage(),
     bans: loadBans,
     'flagged-speech': () => loadFlaggedSpeech(),
+    'archive-requests': () => loadArchiveRemovalRequests(),
     'chat-logs': () => {}, // manual search
     moderators: loadModerators,
     settings: loadSettings,
@@ -67,7 +68,7 @@ async function _adminTryRefresh() {
 async function _bootAdmin() {
     const data = await api('/api/auth/me');
     currentUser = data.user || data;
-    if (currentUser.role !== 'admin') {
+    if (!['admin', 'global_mod'].includes(currentUser.role)) {
         // A way back from here (UI note #196, Codex 12-09: only "Access Denied" and "Admin privileges required", no action).
         document.querySelector('.page').innerHTML = '<div class="card" style="text-align:center;padding:60px"><h3 style="color:var(--live-red-text, var(--live-red))"><i class="fa-solid fa-lock"></i> Access Denied</h3><p class="muted" style="margin-top:8px">The admin panel is for OpenVibe staff. Your account is not an admin.</p><p style="margin-top:18px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><a class="btn btn-primary" href="/profile">Back to your account</a><a class="btn" href="/">OpenVibe home</a></p></div>';
         return;
