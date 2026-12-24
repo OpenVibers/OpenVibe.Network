@@ -1044,6 +1044,7 @@ require('./developer/confirmations').start(db);
 // The Action Center (plan 2026-10-28 §3.10, server/actions): the person's agent work from Actor, Codes and AI and their
 // pending confirmations, in five buckets, for the ✦ beside the bell on every site.
 let feedApi = null;
+let termDiscovery = null;
 {
     const actions = require('./actions').createActions({ db, selfToken, urls: {
         actor: process.env.OV_ACTOR_INTERNAL_URL || 'http://127.0.0.1:4950',
@@ -1081,6 +1082,16 @@ let feedApi = null;
     terms.refresh().catch(() => {});
     app.locals.terms = terms;
     app.locals.termDocs = termDocs;
+    // The discovery worker (plan-link-graph-1218 piece 4): a publishing site posts a new page's text, a small
+    // OpenVibe.AI workflow lists notable unknown concepts, and a concept seen twice becomes an open term request.
+    termDiscovery = require('./terms/discovery').createDiscovery({
+        db, terms, sites: () => require('./frame/sites').LISTED_SITES,
+        aiUrl: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700', privateKey, issuer: config.jwt.issuer,
+    });
+    app.use('/api/v1/terms', require('./terms/discovery').router({
+        discovery: termDiscovery, requireAuth,
+        serviceGuard: require('./identity/principals').guard('identity.subject.resolve', { ownApp: (req) => String((req.body && req.body.service) || '') }),
+    }));
     app.use('/api/v1/terms', require('./terms').router({ terms, requireAuth }));
     // /glossary (plan-link-graph-1218 piece 7): the registry as an indexable page, from the same in-memory
     // list the API serves (terms.get()), grouped by kind with DefinedTermSet JSON-LD.
@@ -1164,13 +1175,26 @@ function requireAdmin(req, res, next) {
     // Shared's legal template draws the navbar without links, so its fallback (Home, My Account, Themes) was the
     // Network list on /terms, /privacy and /dmca. Add this host's own list to the init call (Shared stays untouched).
     const navLinks = JSON.stringify(pageLinks.NETWORK);
+    // /privacy's AI companies, from OpenVibe.AI's list (server/privacy/ai-companies.js; NETWORK_PRIVACY_AI_COMPANIES=1).
+    const aiCompanies = require('./privacy/ai-companies');
+    const aiCompanyList = aiCompanies.createAiCompanies({ aiUrl: config.services.ai.internalUrl });
     app.get(legal.PATHS, (req, res, next) => {
         const send = res.send.bind(res);
-        res.send = (body) => send(String(body)
-            .replace('<meta name="twitter:card" content="summary">', '<meta name="twitter:card" content="summary_large_image">')
-            .replace('try{OpenVibeNavbar.init({service:', `try{OpenVibeNavbar.init({links:${navLinks},service:`)
-            .replace('</head>', `${tags}</head>`));
-        next();
+        res.send = (body) => {
+            let html = String(body)
+                .replace('<meta name="twitter:card" content="summary">', '<meta name="twitter:card" content="summary_large_image">')
+                .replace('try{OpenVibeNavbar.init({service:', `try{OpenVibeNavbar.init({links:${navLinks},service:`)
+                .replace('</head>', `${tags}</head>`);
+            const list = res.locals.aiCompanies;
+            if (list) {
+                html = aiCompanies.insert(html, aiCompanies.render(list));
+                // The list changes; a page that could not load it, or has an old one, is asked again soon.
+                res.set('Cache-Control', aiCompanies.cacheControl(list));
+            }
+            return send(html);
+        };
+        if (String(req.path || '').replace(/^\/+|\/+$/g, '') !== 'privacy' || !aiCompanies.enabled()) return next();   // the legal handler's own reading of the path
+        aiCompanyList.get().then((list) => { res.locals.aiCompanies = list; next(); }, () => { res.locals.aiCompanies = { companies: null, at: 0, failedAt: Date.now() }; next(); });
     }, legal.handler({ id: 'network', service: 'network', host: 'openvibe.network', name: 'OpenVibe.Network', profile: 'account' }));
     app.get('/tos', (_req, res) => res.redirect(301, '/terms'));
 }
@@ -1609,6 +1633,14 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
             catch (e) { console.warn('[QR sign-in] sweep failed:', e.message); }
         };
         timers.push(setTimeout(sweepQr, 30 * 1000), setInterval(sweepQr, 60 * 1000));
+    }
+
+    // Weekly unknown-term review for the link registry: checks the persisted schedule soon after boot and hourly, so
+    // restarts catch up a missed week instead of resetting a seven-day timer (the discovery worker above fills
+    // term_discoveries; the registry's known terms are excluded at review time).
+    if (termDiscovery) {
+        const weekly = () => termDiscovery.reviewIfDue().catch((e) => console.warn('[Terms] weekly review failed:', e && e.message ? e.message : e));
+        timers.push(setTimeout(weekly, 60 * 1000), setInterval(weekly, 60 * 60 * 1000));
     }
 
     // The sign-in key watch (server/auth/providers/watch.js): Setup's Test of every switched-on sign-in app on a
