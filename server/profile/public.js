@@ -20,6 +20,7 @@ const pageLinks = require('../frame/page-links');
 const express = require('express');
 const seo = require('openvibe-shared/seo');
 const usernames = require('../identity/usernames');
+const aiTraining = require('../identity/ai-training');
 const { nameAttr } = require('../identity/name-mark');
 const glyphs = require('openvibe-shared/glyphs');
 const { siteForHost, fullName } = require('../frame/sites');
@@ -37,6 +38,11 @@ const ITEMS_TTL_MS = 60_000;
 const KINDS_TTL_MS = 10 * 60_000;
 const TIMEOUT_MS = 4000;
 const PUBLIC_PLACE_TIMEOUT_MS = 2000;
+// The profile picture: the resolution the page asks /avatar for (s=, which /avatar doubles for sharp screens) is not
+// the size it is drawn at. The page draws it at `wide` px, and at `phone` px on a screen `phoneMax` px wide or less.
+// The CSS and the <img> below use these numbers, and the admin brand readback (server/profile/brand-check.js) shows
+// the picture at the same drawn sizes.
+const PROFILE_AVATAR = Object.freeze({ request: 160, wide: 112, phone: 92, phoneMax: 560 });
 const PUBLIC_PLACE_TTL_MS = 5 * 60_000;
 const MAX_ITEMS = 400;   // two pages of Inventory's 200; the rest is one link away on OpenVibe.Inventory
 const COLLECTION_MAX = 24;   // owned items a profile lends other sites for their inventory grids (12-20)
@@ -425,12 +431,14 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
                 return move(req, res, canonical);
             }
             const u = found.user;
-            const [inv, page, recent] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : []]);
+            const [inv, page, recent, noTraining] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : [], aiTraining.offFor(db, u.id)]);
             res.set('Content-Type', 'text/html; charset=utf-8');
+            // "Use my public posts for AI training" off: the page says so in its head and headers (server/identity/ai-training.js).
+            if (noTraining) res.set({ 'X-Robots-Tag': aiTraining.NO_AI, 'Content-Signal': aiTraining.NO_TRAIN_SIGNAL });
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
             const declined = String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && (req.headers['sec-gpc'] || '')) || '') === '1';
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined }));
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, noTraining }));
         } catch (err) { next(err); }
     }
 
@@ -582,6 +590,26 @@ function recentHtml(items, places = {}) {
     return `<section class="pf-section" aria-labelledby="pf-recent"><h2 id="pf-recent">Lately on OpenVibe</h2><ul class="pf-places">${cards.join('')}</ul></section>`;
 }
 
+/**
+ * What the page shows of the stored public fields: the description, the links it draws (the first 8 stored, https
+ * without a user or password) and whether search engines may list it (public, not a test account, and a page
+ * description or any stored link). The admin brand readback (server/profile/brand-check.js) reads this same answer.
+ */
+function pageFacts(u, isPublic) {
+    const isTest = !!Number(u.is_test);
+    const bio = isPublic ? String(u.public_page_bio || u.bio || '').trim().slice(0, 280) : '';
+    let publicLinks = [];
+    try { publicLinks = typeof u.public_page_links === 'string' ? JSON.parse(u.public_page_links) : (u.public_page_links || []); } catch {}
+    if (!Array.isArray(publicLinks)) publicLinks = [];
+    const links = !isPublic ? [] : publicLinks.slice(0, 8).map((link) => {
+        let href = '';
+        try { const parsed = new URL(link.url); if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) href = parsed.href; } catch {}
+        return href ? { href, label: String(link.label || '').slice(0, 40) } : null;
+    }).filter(Boolean);
+    const indexable = isPublic && !isTest && (!!String(u.public_page_bio || '').trim() || publicLinks.length > 0);
+    return { isTest, bio, publicLinks, links, indexable };
+}
+
 function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [], videos: [] }, level = null, recent = [], options = {}) {
     const canonicalUrl = `${origin}/@${encodeURIComponent(u.username)}`;
     const name = u.display_name || u.username;
@@ -603,10 +631,8 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const since = monthOf(u.created_at);
     const viewRef = profileViewRef(u, { track: !(options && options.track === false) });
     const viewMeta = viewRef ? `<meta name="ov-open-view" content="${esc(JSON.stringify(viewRef))}">` : '';
-    const bio = isPublic ? String(u.public_page_bio || u.bio || '').trim().slice(0, 280) : '';
-    let publicLinks = [];
-    try { publicLinks = typeof u.public_page_links === 'string' ? JSON.parse(u.public_page_links) : (u.public_page_links || []); } catch {}
-    const indexable = isPublic && !isTest && (!!String(u.public_page_bio || '').trim() || (Array.isArray(publicLinks) && publicLinks.length > 0));
+    const { bio, publicLinks, links, indexable } = pageFacts(u, isPublic);
+    const robots = [...(indexable ? [] : ['noindex']), ...(options && options.noTraining ? ['noai', 'noimageai'] : [])];
     const title = `${name} (@${u.username}) · OpenVibe`;
     const description = !isPublic
         ? `${name} on OpenVibe. This profile is private.`
@@ -631,7 +657,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
 <link rel="canonical" href="${esc(canonicalUrl)}">
-${indexable ? '' : '<meta name="robots" content="noindex">'}
+${robots.length ? `<meta name="robots" content="${robots.join(', ')}">` : ''}
 <meta property="og:type" content="profile">
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
@@ -656,7 +682,7 @@ a{color:var(--accent)}
 .pf-banner{height:96px;background:linear-gradient(120deg,color-mix(in srgb,var(--pf-color) 70%,transparent),color-mix(in srgb,var(--pf-color) 18%,transparent) 60%,transparent),var(--bg-card)}
 .pf-head{display:flex;gap:20px;align-items:flex-end;padding:0 24px 20px;margin-top:-52px;flex-wrap:wrap}
 .pf-pic{position:relative;flex:none}.pf-hat{position:absolute;top:-22px;left:50%;transform:translateX(-50%) rotate(-12deg);font-size:40px;line-height:1;filter:drop-shadow(0 3px 4px rgba(0,0,0,.45));pointer-events:none}
-.pf-avatar{width:112px;height:112px;border-radius:50%;object-fit:cover;border:4px solid var(--bg-secondary);box-shadow:0 0 0 2px var(--pf-color);background:var(--bg-card);flex:none}
+.pf-avatar{width:${PROFILE_AVATAR.wide}px;height:${PROFILE_AVATAR.wide}px;border-radius:50%;object-fit:cover;border:4px solid var(--bg-secondary);box-shadow:0 0 0 2px var(--pf-color);background:var(--bg-card);flex:none}
 .pf-who{flex:1;min-width:200px;padding-top:56px}
 .pf-who h1{margin:0;font-size:clamp(1.5rem,4vw,2.1rem);line-height:1.15;overflow-wrap:anywhere}
 .pf-name-badge{width:.85em;height:.85em;margin-right:.25em;vertical-align:-.08em;border-radius:6px;object-fit:contain}
@@ -704,7 +730,7 @@ a{color:var(--accent)}
 .pf-links{display:flex;flex-wrap:wrap;gap:10px;list-style:none;margin:0 0 18px;padding:0 24px}.pf-links a{display:inline-flex;min-height:44px;align-items:center;padding:8px 14px;border:1px solid var(--border);border-radius:999px;color:var(--text-primary);text-decoration:none}
 @media(max-width:600px){.pf-links{display:grid;padding:0 24px}.pf-links a{justify-content:center;min-height:50px;border-radius:14px;font-weight:650}}
 .pf-places{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;list-style:none;padding:0;margin:0}.pf-places li{min-width:0}.pf-places a{display:flex;align-items:center;gap:12px;min-height:72px;padding:10px 14px 10px 10px;transition:border-color .15s ease,transform .15s ease;border:1px solid var(--border);border-radius:14px;background:var(--bg-secondary);color:var(--text-primary);text-decoration:none;overflow-wrap:anywhere}.pf-places a:hover{border-color:color-mix(in srgb,var(--accent,#3b82f6) 55%,var(--border))}.pf-places a:active{transform:scale(.99)}.pf-place-t{display:grid;gap:3px;min-width:0}.pf-place-t strong{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.pf-place-t>span{font-size:.82rem;color:var(--text-secondary)}.pf-place-i{display:grid;place-items:center;flex:none;width:52px;height:52px;border-radius:14px;background:color-mix(in srgb,var(--accent,#3b82f6) 13%,transparent);color:var(--accent-text,var(--accent,#3b82f6))}.pf-place-i svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.pf-place-i--live{background:color-mix(in srgb,var(--live-red,#e5484d) 14%,transparent);color:var(--live-red,#e5484d)}.pf-place.is-live a{border-color:color-mix(in srgb,var(--live-red,#e5484d) 55%,var(--border))}.pf-place-i--site{background:color-mix(in srgb,var(--success,#34d399) 13%,transparent);color:var(--success-text,var(--success,#34d399))}.pf-place-i--paste,.pf-place-i--picture{background:color-mix(in srgb,#a78bfa 15%,transparent);color:#a78bfa}.pf-place-pic{position:relative;flex:none;width:96px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:var(--bg-primary)}.pf-place-pic img{display:block;width:100%;height:100%;object-fit:cover}.pf-place-pic b{position:absolute;right:4px;bottom:4px;padding:1px 5px;border-radius:6px;background:rgba(0,0,0,.72);color:#fff;font-size:.68rem;font-weight:700;font-variant-numeric:tabular-nums}
-@media (max-width:560px){.pf-head{padding:0 16px 16px;gap:14px}.pf-avatar{width:92px;height:92px}.pf-hat{font-size:32px;top:-18px}.pf-who{padding-top:0;min-width:100%}.pf-bio,.pf-stats,.pf-private{padding-left:16px;padding-right:16px}.pf-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.pf-stats li{min-width:0}.pf-stats li:last-child:nth-child(odd){grid-column:1/-1}.pf-grid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}.pf-badge small{display:none}.pf-badge{padding:6px 12px 6px 9px}}
+@media (max-width:${PROFILE_AVATAR.phoneMax}px){.pf-head{padding:0 16px 16px;gap:14px}.pf-avatar{width:${PROFILE_AVATAR.phone}px;height:${PROFILE_AVATAR.phone}px}.pf-hat{font-size:32px;top:-18px}.pf-who{padding-top:0;min-width:100%}.pf-bio,.pf-stats,.pf-private{padding-left:16px;padding-right:16px}.pf-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.pf-stats li{min-width:0}.pf-stats li:last-child:nth-child(odd){grid-column:1/-1}.pf-grid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}.pf-badge small{display:none}.pf-badge{padding:6px 12px 6px 9px}}
 </style>
 </head>
 <body>
@@ -714,11 +740,11 @@ ${require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links
 <section class="pf-hero" aria-label="Profile">
 <div class="pf-banner" aria-hidden="true"></div>
 <div class="pf-head">
-<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u))}" alt="" width="112" height="112">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
+<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u, PROFILE_AVATAR.request))}" alt="" width="${PROFILE_AVATAR.wide}" height="${PROFILE_AVATAR.wide}">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
 <div class="pf-who">${level ? `<p><a href="https://openvibe.quest/levels">Level ${level.level}</a> · ${level.xp} experience <progress aria-label="Experience to next level" value="${level.into}" max="${level.span}"></progress></p>` : ''}<h1>${badgeId ? `<img class="pf-name-badge" src="https://openvibe.media/o/${badgeId}?w=96&amp;fmt=webp" alt="" title="${esc(badge.name)}" width="32" height="32">` : ''}${fxClass ? `<span class="ov-fx ${fxClass}" title="${esc(fx.name)}"${mark}>${esc(name)}</span>` : mark ? `<span${mark}>${esc(name)}</span>` : esc(name)}</h1><p class="pf-handle">@${esc(u.username)}${isTest ? '<span class="pf-test-tag" title="A test account: it is hidden from public lists and never reaches a public feed">Test account</span>' : ''}</p></div>
 </div>
 ${bio ? `<p class="pf-bio">${esc(bio)}</p>` : ''}
-${isPublic && Array.isArray(publicLinks) && publicLinks.length ? `<nav aria-label="${esc(name)}'s links"><ul class="pf-links">${publicLinks.slice(0, 8).map((link) => { let href = ''; try { const parsed = new URL(link.url); if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) href = parsed.href; } catch {} return href ? `<li><a rel="me noopener noreferrer" href="${esc(href)}">${esc(String(link.label || '').slice(0, 40))}</a></li>` : ''; }).join('')}</ul></nav>` : ''}
+${isPublic && publicLinks.length ? `<nav aria-label="${esc(name)}'s links"><ul class="pf-links">${links.map((link) => `<li><a rel="me noopener noreferrer" href="${esc(link.href)}">${esc(link.label)}</a></li>`).join('')}</ul></nav>` : ''}
 ${isPublic ? `<ul class="pf-stats">${stats}</ul>` : '<p class="pf-private">This profile is private.</p>'}
 </section>
 ${isPublic ? publicPlacesHtml(places) : ''}
@@ -734,4 +760,4 @@ ${viewRef ? '<script src="/shared/ov-views.js" defer></script>' : ''}
 </html>`;
 }
 
-module.exports = { createPublicProfiles, renderPage, recentHtml, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
+module.exports = { createPublicProfiles, renderPage, pageFacts, PROFILE_AVATAR, recentHtml, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };

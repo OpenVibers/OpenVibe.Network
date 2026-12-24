@@ -398,6 +398,9 @@ app.use(await require('./link/auth').createLinkAuthRoutes({ db, config }));
 // rollups are kept.
 const analytics = networkAnalytics.openAnalytics(db);
 app.locals.analytics = analytics;
+// Its hourly/daily rollups are checked against the raw requests every hour; a missing or half-counted closed hour or
+// day of the last six is counted again (Ask 19). The admin overview shows the last result.
+const analyticsRollups = require('./analytics/rollup-check').createRollupCheck(analytics);
 analyticsP1Maintenance = analyticsP1Routes.maintenance({
     db, directUrl: config.db.directUrl, createDb: require('openvibe-sdk/db').createDb, active: () => !!analyticsP1,
 });
@@ -609,6 +612,9 @@ app.get('/internal/integrations/github-token', require('./identity/principals').
 // Platform blocks (WS-E task 5): a person's own list, and who blocked whom for Chat and Community
 // (network.blocks.read, service token only). Every change is network.block.changed (server/identity/blocks.js).
 app.use('/api/v1/me/blocks', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/blocks').userRouter(requireAuth));
+// "Use my public posts for AI training" (Contracts 0.494.0): the person's own switch, on until they turn it off; every
+// change queues network.ai_training.changed. Services holding network.ai_training.read ask POST /internal/ai-training/check.
+app.use('/api/v1/me/ai-training', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/ai-training').userRouter(requireAuth));
 app.use('/api/v1/me/emails', rateLimit({ windowMs: 60_000, max: 30 }), require('./identity/emails').meRouter({ requireAuth }));
 app.use('/api/v1/identity/emails/verified-check', rateLimit({ windowMs: 60_000, max: 120 }), require('./identity/emails').verifiedCheckRouter(require('./identity/principals')));
 // Privacy-limited age and abuse signals: the /me route accepts its own account or guest token, while service reads need
@@ -754,6 +760,7 @@ app.use('/api/v1/me/placement', rateLimit({ windowMs: 60_000, max: 30 }), requir
     app.use('/internal', machineInternal.internal);
 }
 app.get('/internal/blocks', require('./identity/principals').guard('network.blocks.read'), require('./identity/blocks').internalHandler(db));
+app.post('/internal/ai-training/check', require('./identity/principals').guard('network.ai_training.read'), require('./identity/ai-training').internalHandler(db));
 // The person's mutual friends as subjects only (network.friend-subjects@1, Contracts 0.431.0): a service
 // holding network.friends.read (Chat's contacts) asks for the person it is acting for.
 app.get('/internal/friends', require('./identity/principals').guard('network.friends.read'), require('./identity/friends').internalHandler(db));
@@ -886,6 +893,9 @@ require('./auth/oidc').mountAuthMd(app);
 app.use(require('./search-facade').searchFacade({ config, log: console }));
 // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the public pages as Markdown twins. It
 // answers their HTML as well, with the discovery tags in the head, so it mounts before the routes for those pages.
+// A person whose AI training switch is off gets noai, noimageai and ai-train=no on /@name, any Markdown copy of it and its
+// JSON reads; before the agent layer, which sets its own Content-Signal on a copy.
+app.use(require('./identity/ai-training').profileSignals(db));
 require('openvibe-shared/agent-layer').mount(app, {
     descriptor: require('./agent-descriptor'),
     render: require('./agent-pages').createAgentPages({ openStats, release }).renderPublicPage,
@@ -901,16 +911,8 @@ app.get('/api/v1/home/popular', (_req, res) => {
 // site; this says it in words.
 const standing = require('./identity/standing').createStanding({ db });
 require('./identity/standing').setShared(standing);
-app.get('/api/v1/me/standing', rateLimit({ windowMs: 60_000, max: 30 }), requireAuth, async (req, res) => {
-    if (!req.user || req.user.is_anon) return res.status(403).json({ error: 'Sign in to see your standing', code: 'auth.required' });
-    try {
-        const user = await db.prepare('SELECT id, subject_id, role, is_banned, email_verified, created_at FROM users WHERE id = ?').get(req.user.id);
-        // Their Vibes with their own token (Billing shows a person's credits to nobody else).
-        const auth = String(req.headers.authorization || '');
-        if (/^Bearer\s+\S/i.test(auth)) await require('./identity/standing').readVibes(user.subject_id, auth);
-        res.set('Cache-Control', 'private, no-store').json(await standing.view(user));
-    } catch (err) { res.status(503).json({ error: 'Standing is unavailable right now', code: 'standing.unavailable' }); }
-});
+// in_force is the level the session's signed token carries (what sites enforce); the fresh level reaches it on renewal.
+app.get('/api/v1/me/standing', rateLimit({ windowMs: 60_000, max: 30 }), requireAuth, require('./identity/standing').meStandingRoute({ db, standing }));
 app.get('/api/v1/me/try-next', rateLimit({ windowMs: 60_000, max: 60 }), requireAuth, async (req, res) => {
     if (!req.user || req.user.is_anon) return res.status(403).json({ error: 'Sign in to get Try next' });
     const limit = Math.min(10, Math.max(1, parseInt(req.query.limit, 10) || 3));
@@ -1044,6 +1046,7 @@ require('./developer/confirmations').start(db);
 // The Action Center (plan 2026-10-28 §3.10, server/actions): the person's agent work from Actor, Codes and AI and their
 // pending confirmations, in five buckets, for the ✦ beside the bell on every site.
 let feedApi = null;
+let termDiscovery = null;
 {
     const actions = require('./actions').createActions({ db, selfToken, urls: {
         actor: process.env.OV_ACTOR_INTERNAL_URL || 'http://127.0.0.1:4950',
@@ -1081,6 +1084,16 @@ let feedApi = null;
     terms.refresh().catch(() => {});
     app.locals.terms = terms;
     app.locals.termDocs = termDocs;
+    // The discovery worker (plan-link-graph-1218 piece 4): a publishing site posts a new page's text, a small
+    // OpenVibe.AI workflow lists notable unknown concepts, and a concept seen twice becomes an open term request.
+    termDiscovery = require('./terms/discovery').createDiscovery({
+        db, terms, sites: () => require('./frame/sites').LISTED_SITES,
+        aiUrl: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700', privateKey, issuer: config.jwt.issuer,
+    });
+    app.use('/api/v1/terms', require('./terms/discovery').router({
+        discovery: termDiscovery, requireAuth,
+        serviceGuard: require('./identity/principals').guard('identity.subject.resolve', { ownApp: (req) => String((req.body && req.body.service) || '') }),
+    }));
     app.use('/api/v1/terms', require('./terms').router({ terms, requireAuth }));
     // /glossary (plan-link-graph-1218 piece 7): the registry as an indexable page, from the same in-memory
     // list the API serves (terms.get()), grouped by kind with DefinedTermSet JSON-LD.
@@ -1164,13 +1177,26 @@ function requireAdmin(req, res, next) {
     // Shared's legal template draws the navbar without links, so its fallback (Home, My Account, Themes) was the
     // Network list on /terms, /privacy and /dmca. Add this host's own list to the init call (Shared stays untouched).
     const navLinks = JSON.stringify(pageLinks.NETWORK);
+    // /privacy's AI companies, from OpenVibe.AI's list (server/privacy/ai-companies.js; NETWORK_PRIVACY_AI_COMPANIES=1).
+    const aiCompanies = require('./privacy/ai-companies');
+    const aiCompanyList = aiCompanies.createAiCompanies({ aiUrl: config.services.ai.internalUrl });
     app.get(legal.PATHS, (req, res, next) => {
         const send = res.send.bind(res);
-        res.send = (body) => send(String(body)
-            .replace('<meta name="twitter:card" content="summary">', '<meta name="twitter:card" content="summary_large_image">')
-            .replace('try{OpenVibeNavbar.init({service:', `try{OpenVibeNavbar.init({links:${navLinks},service:`)
-            .replace('</head>', `${tags}</head>`));
-        next();
+        res.send = (body) => {
+            let html = String(body)
+                .replace('<meta name="twitter:card" content="summary">', '<meta name="twitter:card" content="summary_large_image">')
+                .replace('try{OpenVibeNavbar.init({service:', `try{OpenVibeNavbar.init({links:${navLinks},service:`)
+                .replace('</head>', `${tags}</head>`);
+            const list = res.locals.aiCompanies;
+            if (list) {
+                html = aiCompanies.insert(html, aiCompanies.render(list));
+                // The list changes; a page that could not load it, or has an old one, is asked again soon.
+                res.set('Cache-Control', aiCompanies.cacheControl(list));
+            }
+            return send(html);
+        };
+        if (String(req.path || '').replace(/^\/+|\/+$/g, '') !== 'privacy' || !aiCompanies.enabled()) return next();   // the legal handler's own reading of the path
+        aiCompanyList.get().then((list) => { res.locals.aiCompanies = list; next(); }, () => { res.locals.aiCompanies = { companies: null, at: 0, failedAt: Date.now() }; next(); });
     }, legal.handler({ id: 'network', service: 'network', host: 'openvibe.network', name: 'OpenVibe.Network', profile: 'account' }));
     app.get('/tos', (_req, res) => res.redirect(301, '/terms'));
 }
@@ -1256,6 +1282,9 @@ app.use('/api/admin/themes', requireAuth, requireAdmin, require('./themes/routes
 // The admin panel's Hosting tab, live (12-12): production measured now, on this machine; the shared nodes come from
 // /api/v1/machines on the page.
 app.use('/api/admin/hosting-plan', requireAuth, requireAdmin, require('./admin/hosting-plan').router({ db }));
+// Brand profiles, read back (plan new 373): what each listed brand account shows the public now. Read only; off
+// until NETWORK_BRAND_PROFILES lists handles.
+app.use('/api/admin/brand-profiles', requireAuth, requireAdmin, require('./profile/brand-check').router({ db, list: () => config.brandProfiles }));
 app.use('/api/admin/operator-checklist', requireAuth, requireAdmin, require('./admin/operator-checklist').router({ statusRows: () => require('./status/routes').rows(ecosystem) }));
 // The Storage tab's cloud scan: Network asks OpenVibe.Media itself, with Network's own service token and the
 // owner's usr_ in X-OV-Subject (server/admin/storage.js).
@@ -1270,7 +1299,7 @@ app.use('/api/admin', createAdminRoutes(db, notificationService, emailService, r
 
 // Analytics admin API
 const createAnalyticsRoutes = require('./admin/analytics-routes');
-app.use('/api/admin/analytics', createAnalyticsRoutes(analytics, requireAuth, config, { selfToken }));
+app.use('/api/admin/analytics', createAnalyticsRoutes(analytics, requireAuth, config, { selfToken, rollups: analyticsRollups.state }));
 
 // Internal API (server-to-server, capability-scoped service tokens only)
 app.use('/internal', require('./internal/routes'));
@@ -1571,6 +1600,8 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
 
     // Raw analytics retention (ADR-021) is scheduled by the PostgreSQL tracker itself: events older
     // than 30 days go, in bounded batches; hourly/daily rollups stay.
+    // The rollups against the raw requests (server/analytics/rollup-check.js): 10 minutes after boot, then hourly.
+    timers.push(setTimeout(() => void analyticsRollups.check(), 10 * 60_000), setInterval(() => void analyticsRollups.check(), 60 * 60_000));
 
     // User modules of a retired owning service (onOwnerRemoved, server/identity/modules.js): writes stop at
     // once; delete-after-retention records go retentionDays after Network first saw the retirement.
@@ -1604,6 +1635,14 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
             catch (e) { console.warn('[QR sign-in] sweep failed:', e.message); }
         };
         timers.push(setTimeout(sweepQr, 30 * 1000), setInterval(sweepQr, 60 * 1000));
+    }
+
+    // Weekly unknown-term review for the link registry: checks the persisted schedule soon after boot and hourly, so
+    // restarts catch up a missed week instead of resetting a seven-day timer (the discovery worker above fills
+    // term_discoveries; the registry's known terms are excluded at review time).
+    if (termDiscovery) {
+        const weekly = () => termDiscovery.reviewIfDue().catch((e) => console.warn('[Terms] weekly review failed:', e && e.message ? e.message : e));
+        timers.push(setTimeout(weekly, 60 * 1000), setInterval(weekly, 60 * 60 * 1000));
     }
 
     // The sign-in key watch (server/auth/providers/watch.js): Setup's Test of every switched-on sign-in app on a

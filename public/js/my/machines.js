@@ -39,6 +39,31 @@ const MC_ROLE_ICON = { 'codes.worker': 'fa-code', 'desks.host': 'fa-display', 'a
    worker, Desk host, AI host) stay the API's; the card says what each does, for whom. */
 const MC_SHORT = { 'codes.worker': 'Runs my coding tasks', 'desks.host': 'Browsers for my agents', 'ai.host': 'My AI models', 'bot.robot': 'My robot' };
 
+/* What the machine is doing right now (network.machine@1's running: Bot's count of what its Link reports), in plain
+   words. Only an online machine runs anything; a kind the page does not know is left out, never shown as an id. */
+const MC_NOW = {
+    'codes.jobs': (n) => (n === 1 ? '1 coding task running' : `${n} coding tasks running`),
+    desks: (n) => (n === 1 ? '1 agent browser open' : `${n} agent browsers open`),
+    models: (n, label) => (n === 1 ? '1 AI model ready' : `${n} AI models ready`) + (label ? `: ${label}` : ''),
+    robots: (n) => (n === 1 ? 'Drives 1 robot' : `Drives ${n} robots`),
+};
+/** At most `n` characters, never half of one (an emoji is two UTF-16 units: a cut between them shows as \uFFFD). */
+const mcCut = (text, n) => Array.from(String(text).slice(0, 2 * n)).slice(0, n).join('');
+function mcNowWords(m) {
+    if (!m || m.online !== true || !Array.isArray(m.running)) return [];
+    // Own keys only: a kind such as "toString" or "constructor" is not one the page knows.
+    return m.running.filter((r) => r && Object.prototype.hasOwnProperty.call(MC_NOW, r.kind) && Number.isInteger(r.count) && r.count > 0)
+        .slice(0, 4).map((r) => MC_NOW[r.kind](r.count, typeof r.label === 'string' ? mcCut(r.label, 120) : ''));
+}
+/** The head as the machine is now: online or not, and what it is doing. A read on return to the page redraws it too. */
+function mcPaintNow(s) {
+    const m = s.m, now = mcNowWords(m);
+    if (s.dot) s.dot.className = `mc-dot ${m.online ? 'is-on' : ''}`;
+    if (s.state) s.state.textContent = m.online ? `Online · ${now.length ? 'working' : 'idle'}` : (m.last_seen_at ? `Offline · seen ${mcAgo(m.last_seen_at)}` : 'Offline');
+    // Empty when nothing runs (.mc-running:empty is not shown).
+    if (s.now) s.now.replaceChildren(...now.map((t) => mcEl('li', '', [t])));
+}
+
 function mcSay(text, bad) {
     const s = document.getElementById('mc-status');
     if (!s) return;
@@ -55,9 +80,10 @@ function mcCard(read, t) {
     saver.draw = {};
     // Addressable (plan 8.6): a share on Connect links its machine here as #machine-<id>.
     const card = mcEl('article', 'mc-card', [], { 'data-machine': m.id, id: `machine-${m.id}` });
-    const dot = mcEl('span', `mc-dot ${m.online ? 'is-on' : ''}`, [], { 'aria-hidden': 'true' });
+    // The dot, the state and what runs now are drawn by mcPaint (mcPaintNow), from the newest read of the machine.
+    const dot = saver.dot = mcEl('span', 'mc-dot', [], { 'aria-hidden': 'true' });
     const name = mcEl('h4', 'mc-name', [m.name || MC_KIND[m.kind] || 'A machine']);
-    const state = mcEl('span', 'mc-state', [m.online ? 'Online' : (m.last_seen_at ? `Offline · seen ${mcAgo(m.last_seen_at)}` : 'Offline')]);
+    const state = saver.state = mcEl('span', 'mc-state');
     const os = String(m.os || '').toLowerCase();
     const meta = mcEl('p', 'mc-meta', [mcOsIcon(os), ' ', [MC_KIND[m.kind], m.os, m.node_version ? `Node ${m.node_version}` : ''].filter(Boolean).join(' · ')]);
     const head = mcEl('div', 'mc-head', [dot, mcEl('div', 'mc-title', [name, state]), meta]);
@@ -69,9 +95,8 @@ function mcCard(read, t) {
     card.append(head);
     saver.chips = mcEl('div', 'mc-role-chips');
     card.append(saver.chips);
-    if (Array.isArray(m.running) && m.running.length) {
-        card.append(mcEl('ul', 'mc-running', m.running.slice(0, 6).map((r) => mcEl('li', '', [String((r && (r.title || r.kind || r.id)) || r)]))));
-    }
+    saver.now = mcEl('ul', 'mc-running', [], { 'aria-label': 'Running now' });
+    card.append(saver.now);
 
     // What it does for you, and, kept apart, what it does for other people (2026-11-12).
     const forYou = mcForYou(card, m);
@@ -397,6 +422,7 @@ function mcPaint(s) {
         }
         if (notes.length) r.text.append(r.why = mcEl('small', 'mc-why', [notes.join(' ')]));
     }
+    mcPaintNow(s);
     const on = mcOnNow(s.m);
     if (s.chips) s.chips.replaceChildren(...(on.length ? on.map((t) => mcEl('span', 'mc-role-chip', [t])) : [mcEl('span', 'mc-role-chip is-empty', ['Nothing turned on yet'])]));
     if (s.tabs) for (const side of ['you', 'others']) s.tabs.count(side, s.rows.filter((r) => r.side === side && r.box.checked).length + (side === 'others' && ((s.m.controls || {}).ai || {}).offered ? 1 : 0));

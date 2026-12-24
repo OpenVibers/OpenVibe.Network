@@ -186,6 +186,13 @@
                 <pre tabindex="0" id="account-id-value"><code>Loading…</code></pre>
             </div>
         </div>
+        <!-- Your standing (plan card 07 ID-03): the person's own level from /api/v1/me/standing, my/standing.js. -->
+        <section class="card" id="standing-card" aria-labelledby="standing-title" hidden>
+            <h3 id="standing-title"><span class="icon"><i class="fa-solid fa-signal"></i></span> Your standing</h3>
+            <p>Every OpenVibe site scales your limits by the level your session carries. It changes how much you can do, not what you may do, and only you see it here.</p>
+            <div id="standing-body" role="status"><p class="muted">Loading your standing…</p></div>
+            <p class="muted">Some limits stay the same at every level: file size, disk space, how many things run at once, and limits for apps, services and people who are not signed in. A site may also cap a limit that grows, so it can stop short of the full multiple.</p>
+        </section>
         <div class="card" id="avatar-card">
             <h3><span class="icon"><i class="fa-solid fa-user-circle"></i></span> Avatar</h3>
             <p class="muted" style="margin-top:0">One picture for every OpenVibe site. Choose a photo from your phone or computer, or paste a link to one (one of <a href="https://openvibe.community/my" target="_blank" rel="noopener">your pastes</a>, or any picture): we clean it and keep it on <b>openvibe.media</b>.</p>
@@ -451,9 +458,23 @@
         <!-- Your data choices (L24, 2026-10-31): every purpose is off until the person turns it on. One kit fold row
              per purpose, the wording, the kinds, the 18+ confirmation inside the row, the history, and equal On/Off
              buttons. Nothing is pre-ticked; the rows are drawn from GET /api/v1/me/consent. -->
+        <!-- AI training (the owner, 12-23): on until the person turns it off (GET/PUT /api/v1/me/ai-training); the switch shows a side only once the server answered. Off sends
+             noai, noimageai and ai-train=no on their profile page; separate from the consent purposes below. -->
+        <div class="card" id="ai-training-card">
+            <h3><span class="icon"><i class="fa-solid fa-robot"></i></span> Your public posts and AI</h3>
+            <div class="form-field">
+                <label class="ovk-set-row ovk-set-switch">
+                    <input type="checkbox" role="switch" class="ovk-switch" id="ai-training-use" disabled data-state="unknown" aria-describedby="ai-training-note ai-training-status">
+                    <span class="ovk-set-text">Use my public posts for AI training
+                        <small id="ai-training-note">When this is off, your profile page asks AI crawlers not to train on it, but it can’t undo copies already made. <a href="/terms">Read the terms</a></small>
+                    </span>
+                </label>
+                <p id="ai-training-status" role="status"></p>
+            </div>
+        </div>
         <div class="card" id="consent-card">
             <h3><span class="icon"><i class="fa-solid fa-circle-check"></i></span> Your data choices</h3>
-            <p>AI training, the open dataset, face recognition and apps that use your content are <b>off until you turn them on</b>. Each choice is yours, and you can turn it off again at any time. Nothing here is on by default. We never sell your data.</p>
+            <p>OpenVibe’s own AI training on your content, the open dataset, face recognition and apps that use your content are <b>off until you turn them on</b>. Each choice is yours, and you can turn it off again at any time. Nothing here is on by default. We never sell your data.</p>
             <div id="consent-choices"><div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div></div>
             <!-- Apps you allowed (C4, 2026-11-07): what each app asked for when you signed in to it (consent:<purpose>)
                  and was given, one Turn off per purpose, and what you said no to in the last 30 days
@@ -735,7 +756,9 @@
 <script src="/js/my/themes.js" defer></script>
 <script src="/js/my/profile.js" defer></script>
 <script src="/js/my/username.js" defer></script>
+<script src="/js/my/standing.js" defer></script>
 <script src="/js/my/emails.js" defer></script>
+<script src="/js/my/ai-training.js" defer></script>
 <script src="/js/my/consent.js" defer></script>
 <script src="/js/my/labels.js" defer></script>
 <script src="/js/my/security.js" defer></script>

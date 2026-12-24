@@ -18,8 +18,11 @@ const quiet = { log() {}, warn() {}, error() {} };
     const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
     const OURS = ['0130_stream_live_resume_proof.sql', '0131_stream_live_serialize.sql'];
     assert.ok(OURS.every((f) => files.includes(f)), 'our two migrations are named');
-    const mainFiles = files.filter((f) => !OURS.includes(f));
-    const mainMax = Math.max(...mainFiles.map((f) => Number(f.slice(0, f.indexOf('_')))));
+    // Migrations numbered after ours (added by later changes) are not part of the ledger this test simulates.
+    const num = (f) => Number(f.slice(0, f.indexOf('_')));
+    const lastOurs = Math.max(...OURS.map(num));
+    const mainFiles = files.filter((f) => !OURS.includes(f) && num(f) < lastOurs);
+    const mainMax = Math.max(...mainFiles.map(num));
     assert.ok(mainMax < Number(OURS[0].slice(0, 4)), 'our migrations take free slots after main');
     for (const f of mainFiles) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
 
@@ -38,12 +41,13 @@ const quiet = { log() {}, warn() {}, error() {} };
 
         const dry = await asOwner((db) => db.migrate({ dir: MIGRATIONS, log: quiet, dryRun: true }));
         assert.deepStrictEqual(dry.applied, []);
-        assert.deepStrictEqual(dry.pending.map((m) => [m.id, m.name, m.phase]), [
+        const ours = (list) => list.filter((m) => Number(m.id) <= lastOurs).map((m) => [m.id, m.name, m.phase]);
+        assert.deepStrictEqual(ours(dry.pending), [
             ['0130', 'stream_live_resume_proof', 'expand'],
             ['0131', 'stream_live_serialize', 'expand'],
         ], 'the two new migrations are pending after the current-main ledger, never refused as older');
         const first = await asOwner((db) => db.migrate({ dir: MIGRATIONS, log: quiet }));
-        assert.deepStrictEqual(first.applied.map((m) => [m.id, m.name, m.phase]), [
+        assert.deepStrictEqual(ours(first.applied), [
             ['0130', 'stream_live_resume_proof', 'expand'],
             ['0131', 'stream_live_serialize', 'expand'],
         ]);
