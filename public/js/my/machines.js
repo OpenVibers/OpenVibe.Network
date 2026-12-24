@@ -1046,15 +1046,63 @@ function mcConfirmRevoke(acts, m) {
     back.focus();
 }
 
+/**
+ * What pairing a computer means (change list 13), in Network's words (server/registry/pairing-words.js, which OpenVibe
+ * Link reads too): the line, with each phrase linked to the switch it names. A switch of a machine not paired yet would
+ * only reload this page, so it stays plain words until the machine arrives; then it jumps to that machine's tab here.
+ */
+function mcPairWords(words) {
+    if (!words || typeof words.text !== 'string' || !words.text) return null;
+    const line = mcEl('p', 'mc-pair-means');
+    let rest = words.text;
+    for (const l of Array.isArray(words.links) ? words.links : []) {
+        const at = l && typeof l.text === 'string' && l.text ? rest.indexOf(l.text) : -1;
+        if (at < 0) continue;
+        if (at) line.append(rest.slice(0, at));
+        line.append(mcPairLink(l));
+        rest = rest.slice(at + l.text.length);
+    }
+    if (rest) line.append(rest);
+    return line;
+}
+function mcPairLink(l) {
+    const href = String(l.href || '');
+    const hub = /^https:\/\/openvibe\.link\/machines(#machine-[A-Za-z0-9_]{1,80}-(?:you|others))?$/.exec(href);
+    if (hub) {
+        if (!hub[1]) return l.text;
+        const a = mcEl('a', '', [l.text], { href: hub[1] });
+        a.addEventListener('click', (e) => { if ((location.hash || '') === hub[1]) { e.preventDefault(); mcGoToTab(hub[1]); } });
+        return a;
+    }
+    // Elsewhere (your browsing switch): a new tab, so the code and the wait stay here.
+    return /^https:\/\/[^\s"<>]+$/.test(href) ? mcEl('a', '', [l.text], { href, target: '_blank', rel: 'noopener' }) : l.text;
+}
+/** #machine-<id>-you or -others: that machine's card, on that tab. → whether the card was there. */
+function mcGoToTab(hash) {
+    const m = /^#machine-([A-Za-z0-9_]{1,80})-(you|others)$/.exec(hash || '');
+    const card = m && document.getElementById(`machine-${m[1]}`);
+    if (!card) return false;
+    const tab = document.getElementById(`mc-${m[1]}-tab-${m[2]}`);
+    if (tab && tab.click) tab.click();
+    if (card.scrollIntoView) card.scrollIntoView({ block: 'start' });
+    card.classList.toggle('is-linked', true);
+    return true;
+}
+if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('hashchange', () => mcGoToTab(location.hash));
+
+let mcPairRun = 0;         // the newest pairing step: an older one's late answers draw nothing
+
 /** A one-time code and the command to run, then watch for the machine to arrive. */
 async function mcPair() {
     const box = document.getElementById('mc-pair');
     const btn = document.getElementById('mc-pair-btn');
     if (!box) return;
     btn.disabled = true;
+    const run = ++mcPairRun;
     try {
         const before = new Set([...document.querySelectorAll('[data-machine]')].map((c) => c.getAttribute('data-machine')));
         const out = await apiFetch('/api/v1/machines/pairings', { method: 'POST', body: '{}' });
+        if (run !== mcPairRun) return;
         const p = (out && out.pairing) || {};
         const code = mcEl('p', 'mc-code', [String(p.code || '')]);
         code.setAttribute('aria-label', 'Pairing code');
@@ -1066,18 +1114,20 @@ async function mcPair() {
         copy.addEventListener('click', () => navigator.clipboard.writeText(String(p.installer || '')).then(() => mcSay('Copied. Run it on the machine.')));
         const until = p.expires_at ? mcEl('span', 'mc-until', [`The code works until ${new Date(p.expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`]) : null;
         const wait = mcEl('p', 'mc-wait', [mcEl('span', 'mc-wait-dot', [], { 'aria-hidden': 'true' }), 'Waiting for your machine…'], { role: 'status' });
-        const pairContent = [mcEl('h4', '', ['Pair your computer']), mcEl('ol', 'mc-steps', [mcEl('li', '', ['Open OpenVibe Link on the computer.']), mcEl('li', '', ['Enter this code or scan the QR code.']), mcEl('li', '', ['Give it a name when it connects.'])]), mcEl('div', 'mc-pair-code-row', [code, copyCode])];
+        const pairContent = [mcEl('h4', '', ['Pair your computer']), mcPairWords(out && out.words), mcEl('ol', 'mc-steps', [mcEl('li', '', ['Open OpenVibe Link on the computer.']), mcEl('li', '', ['Enter this code or scan the QR code.']), mcEl('li', '', ['Give it a name when it connects.'])]), mcEl('div', 'mc-pair-code-row', [code, copyCode])];
         if (qr) pairContent.push(qr);
         pairContent.push(mcEl('p', 'muted', ['Or install Link with this command:']), cmd, mcEl('div', 'mc-pair-acts', [copy, until]), wait);
-        box.replaceChildren(...pairContent);
+        box.replaceChildren(...pairContent.filter(Boolean));
         box.hidden = false;
         clearInterval(mcWatch);
         const t0 = Date.now();
+        let arrived = false;
         mcWatch = setInterval(async () => {
             if (Date.now() - t0 > 15 * 60000) { clearInterval(mcWatch); wait.textContent = 'No machine yet. Pair again for a new code.'; return; }
             const list = await apiFetch('/api/v1/machines').catch(() => null);
             const fresh = ((list && list.machines) || []).find((m) => !before.has(m.id));
-            if (!fresh) return;
+            if (!fresh || run !== mcPairRun || arrived) return;
+            arrived = true;   // a slow read and the next tick both finding it draw it once
             clearInterval(mcWatch);
             const returnTo = new URLSearchParams(location.search).get('return_to');
             if (returnTo) {
@@ -1087,9 +1137,17 @@ async function mcPair() {
                 location.assign(done.toString());
                 return;
             }
-            box.hidden = true;
             mcSay(`${fresh.name || 'Your machine'} is paired. Choose what it does for you below.`);
-            loadMachines();
+            // The same line, now with this machine's own switches linked (its card is drawn first, so the links land).
+            // Words that cannot be read keep the line without them: what pairing means is never left out.
+            const [mine] = await Promise.all([
+                apiFetch(`/api/v1/machines/pairing-words?machine=${encodeURIComponent(fresh.id)}`).catch(() => null),
+                loadMachines(),
+            ]);
+            if (run !== mcPairRun) return;
+            const words = mcPairWords(mine && mine.machine === fresh.id ? mine : out && out.words);
+            box.replaceChildren(...[mcEl('h4', '', [`${fresh.name || 'Your machine'} is paired`]), words].filter(Boolean));
+            box.hidden = !words;
         }, 5000);
     } catch (e) {
         mcSay(e.message || 'A code could not be made.', true);
@@ -1153,6 +1211,8 @@ async function loadMachines() {
         list.replaceChildren(...machines.map((m) => mcCard(m, t)), ...mcPoolPickers(pools.candidates || []));
         // A link to one machine (#machine-<id>, from a share on Connect): the cards arrive after the page, so go to it now.
         const wanted = /^#machine-[A-Za-z0-9_-]{1,80}$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
+        // #machine-<id>-you or -others (pairing's line, here or in OpenVibe Link): that card, on that tab.
+        if (!mcEl._wentTo && mcGoToTab(location.hash)) mcEl._wentTo = true;
         if (wanted && !mcEl._wentTo) { mcEl._wentTo = true; wanted.scrollIntoView({ block: 'start' }); wanted.classList.add('is-linked'); }
         if (typeof loadMachineAccess === 'function') loadMachineAccess().catch(() => {});
     } catch (e) {

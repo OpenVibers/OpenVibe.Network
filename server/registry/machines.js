@@ -9,7 +9,8 @@
  *   GET    /api/v1/machines             network.machines.read   → { machines: [machine] }
  *   GET    /api/v1/machines/roles       network.machines.read   → { roles: [role] }          (the catalogue)
  *   GET    /api/v1/machines/:id         network.machines.read   → { machine }
- *   POST   /api/v1/machines/pairings    network.machines.manage → 201 { pairing }
+ *   POST   /api/v1/machines/pairings    network.machines.manage → 201 { pairing, words }
+ *   GET    /api/v1/machines/pairing-words[?machine=dev_…]  public → { text, links }  (pairing-words.js; Link reads it too)
  *   PATCH  /api/v1/machines/:id         network.machines.manage → { machine }                (a new name)
  *   PUT    /api/v1/machines/:id/roles   network.machines.manage → { machine }                (the whole set)
  *   POST   /api/v1/machines/:id/roles/:role                     → { machine, stale? }  (one role on or off, own session)
@@ -48,6 +49,7 @@ const config = require('../config');
 const { capabilities, http, ids, serviceAuth, validate } = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
 const switchIntents = require('./switch-intents');
+const { pairingWords } = require('./pairing-words');
 
 const READ = 'network.machines.read';
 const MANAGE = 'network.machines.manage';
@@ -518,6 +520,13 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         }
     };
 
+    // What pairing a computer means (change list 13): the same line the pairing step shows, for OpenVibe Link's own
+    // pairing screen, which has no session yet. Words only: the machine id is checked and only echoed into its links.
+    hub.get('/pairing-words', (req, res) => {
+        res.set('Cache-Control', 'public, max-age=300');
+        res.json(pairingWords(typeof req.query.machine === 'string' ? req.query.machine : null));
+    });
+
     // The catalogue, so the page can show what a machine may do for the network.
     hub.get('/roles', read, async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
@@ -592,7 +601,7 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
             code: String(p.code || ''), expires_at: p.expires_at, installer: String(p.installer || ''),
             qr_data: await QRCode.toDataURL(String(p.code || ''), { width: 220, margin: 1 }),
             ...(p.pairing_id ? { pairing_id: p.pairing_id } : {}),
-        } });
+        }, words: pairingWords(null) });
     }));
 
     // A new name for the machine.
