@@ -7,9 +7,11 @@
 const assert = require('assert');
 const http = require('http');
 const express = require('express');
+const jwt = require('jsonwebtoken');
 const contracts = require('openvibe-contracts');
 const { ROWS } = require('openvibe-shared/analytics/agents');
 const { createCrawlersRouter, OPERATORS, bytesText } = require('../server/admin/crawlers');
+const { makeRequireAuth } = require('../server/auth/session');
 
 const ADMIN_CAPS = contracts.staff.capabilitiesOf({ role: 'admin' });
 const MOD_CAPS = contracts.staff.capabilitiesOf({ role: 'global_mod' });
@@ -26,9 +28,15 @@ const summary = (people) => ({
     ],
 });
 
+// Report's /traffic stops at 100 agents, the busiest by requests: Bot001 (100 requests) … Bot100 (1 request, the most bytes).
+const full = () => ({
+    totals: { people: 5, own: 0, bots: 5050, total: 5055 },
+    bots: Array.from({ length: 100 }, (_, i) => bot(`Bot${String(i + 1).padStart(3, '0')}`, 'bot', 100 - i, i === 99 ? 9e9 : 1e3)),
+});
+
 (async () => {
     const seen = [];
-    const mode = { day1: 'ok', bot: 'ok' };
+    const mode = { day1: 'ok', bot: 'ok', full: false };
     const upstream = http.createServer((req, res) => {
         const u = new URL(req.url, 'http://x');
         seen.push(u.pathname + u.search);
@@ -40,7 +48,7 @@ const summary = (people) => ({
             if (days === '1' && mode.day1 === 'hang') return;   // never answers
             if (days === '1' && mode.day1 === 'html') return res.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Back soon</h1>');
             if (days === '1' && mode.day1 === 'other') return send(200, { ok: true });
-            return send(200, summary(days === '1' ? 111 : 9999));
+            return send(200, mode.full ? full() : summary(days === '1' ? 111 : 9999));
         }
         if (u.pathname === '/api/v1/traffic/bots/GPTBot') {
             if (mode.bot === 'missing') return send(404, { error: 'traffic.not_found' });
@@ -66,11 +74,20 @@ const summary = (people) => ({
         req.tokenClaims = { staff_caps: u.caps || [] };
         next();
     };
+    // The real session guard (server/auth/session.js) over an account row the test changes: authentication loads the
+    // account as it is now and keeps the claims the token was signed with.
+    const SECRET = 'admin-crawlers-test-secret';
+    const sessionConfig = { jwt: { issuer: 'https://openvibe.network' } };
+    const accounts = new Map();
+    const db = { prepare: () => ({ get: async (id) => accounts.get(Number(id)) }) };
+    const realAuth = makeRequireAuth(() => ({ db, publicKey: SECRET, config: sessionConfig }), null);
+    const signed = (id, claims) => jwt.sign({ sub: id, id, ...claims }, SECRET, { algorithm: 'HS256', issuer: sessionConfig.jwt.issuer, expiresIn: 3600 });
     const app = express();
     app.use('/admin/crawlers', createCrawlersRouter({ requireAuth, config: { baseUrl: 'https://openvibe.network', feed: { reportUrl } }, timeoutMs: 400 }));
+    app.use('/session/crawlers', createCrawlersRouter({ requireAuth: realAuth, config: { baseUrl: 'https://openvibe.network', feed: { reportUrl } }, timeoutMs: 400 }));
     const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
     const base = `http://127.0.0.1:${server.address().port}`;
-    const as = (caps) => ({ 'x-test-user': JSON.stringify({ id: 7, role: 'admin', caps }) });
+    const as = (caps, role = 'admin') => ({ 'x-test-user': JSON.stringify({ id: 7, role, caps }) });
     const get = async (path, headers = as(ADMIN_CAPS)) => { const r = await fetch(base + path, { headers }); return { status: r.status, text: await r.text(), cache: r.headers.get('cache-control') }; };
     // fetch() resolves %2E segments itself; a raw request (a script, a proxy) sends them as they are.
     const raw = (path, headers = as(ADMIN_CAPS)) => new Promise((ok, no) => http.get({ host: '127.0.0.1', port: server.address().port, path, headers }, (res) => {
@@ -82,6 +99,32 @@ const summary = (people) => ({
         // Staff who read the site's numbers only: a moderator holds no staff.site.view.
         assert.strictEqual((await get('/admin/crawlers', {})).status, 401);
         assert.strictEqual((await get('/admin/crawlers', as(MOD_CAPS))).status, 403);
+
+        // A demoted admin: the account is a user now, the token still carries the admin's claims. Both are asked.
+        for (const path of ['/admin/crawlers', '/admin/crawlers/GPTBot']) {
+            assert.strictEqual((await get(path, as(ADMIN_CAPS, 'user'))).status, 403, `${path}: the account as it is now decides too`);
+            assert.strictEqual((await get(path, as(MOD_CAPS, 'admin'))).status, 403, `${path}: the token presented decides too`);
+        }
+        // The same through the real session guard: signed as an admin, demoted by PUT /users/:id/role (role only, no revocation).
+        accounts.set(41, { id: 41, role: 'admin', username: 'was-admin', is_banned: 0 });
+        const adminToken = signed(41, { role: 'admin', staff_caps: ADMIN_CAPS });
+        const bearer = { authorization: `Bearer ${adminToken}` };
+        for (const path of ['/session/crawlers', '/session/crawlers/GPTBot']) {
+            accounts.get(41).role = 'admin';
+            assert.strictEqual((await get(path, bearer)).status, 200, `${path}: an admin opens it`);
+            accounts.get(41).role = 'user';
+            const r = await get(path, bearer);
+            assert.strictEqual(r.status, 403, `${path}: demoted, the old token no longer opens it`);
+            assert.ok(r.text.includes('Staff only') && !r.text.includes('GPTBot</'), `${path}: nothing from Report`);
+            accounts.get(41).role = 'global_mod';
+            assert.strictEqual((await get(path, bearer)).status, 403, `${path}: demoted to moderator, still refused`);
+        }
+        // Promoted after signing: the old token without the claim is not enough either.
+        accounts.set(42, { id: 42, role: 'admin', username: 'new-admin', is_banned: 0 });
+        assert.strictEqual((await get('/session/crawlers', { authorization: `Bearer ${signed(42, { role: 'user' })}` })).status, 403);
+        accounts.get(41).is_banned = 1;
+        assert.strictEqual((await get('/session/crawlers', bearer)).status, 403, 'a banned account');
+        assert.strictEqual((await get('/session/crawlers', {})).status, 401, 'no session');
 
         // The overview: both windows' cards, the table by bandwidth, our own services apart from the crawlers.
         let p = await get('/admin/crawlers');
@@ -107,6 +150,24 @@ const summary = (people) => ({
         const [g2, gpt2] = order(p.text, ['Googlebot', 'GPTBot']);
         assert.ok(g2 > 0 && g2 < gpt2, 'by requests Googlebot (3000) comes first');
         assert.ok(seen.includes('/api/v1/traffic?days=30'), 'the table reads the window it was asked for');
+        assert.ok(p.text.includes('>Every crawler</h2>') && !p.text.includes('busiest by requests'), 'a list under Report\'s cut is every crawler');
+
+        // Report's list is at its cut (100, by requests): one ranked 101st can take more bandwidth than any row, so the
+        // page never calls the table every crawler nor its bandwidth order complete.
+        mode.full = true;
+        for (const sort of ['bytes', 'requests']) {
+            p = await get(`/admin/crawlers?sort=${sort}&days=7`);
+            assert.strictEqual(p.status, 200);
+            assert.ok(!p.text.includes('Every crawler'), `${sort}: a cut list is not every crawler`);
+            assert.ok(p.text.includes('>The 100 busiest by requests</h2>'), `${sort}: the heading says what the rows are`);
+            assert.ok(p.text.includes('A crawler outside them can take more bandwidth than any row here'), `${sort}: the cut is said`);
+            assert.ok(p.text.includes('Sent to the 100 busiest'), `${sort}: the bandwidth card is of those 100`);
+        }
+        p = await get('/admin/crawlers?sort=bytes&days=7');
+        const [first, last] = order(p.text, ['Bot001', 'Bot100']);
+        assert.ok(last > 0 && last < first, 'within the 100, the most bandwidth still comes first');
+        assert.ok(p.text.includes('the bandwidth order is of those 100'));
+        mode.full = false;
 
         // Report fails for today: the page says so and still shows 7 days; today is not a row of zeros.
         mode.day1 = 'fail';

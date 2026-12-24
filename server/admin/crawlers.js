@@ -20,6 +20,9 @@ const shell = require('openvibe-shared/shell');
 const { WHO, WHO_LINE } = require('openvibe-shared/analytics/agents');
 const { createClient } = require('openvibe-sdk/core');
 const { createReportClient } = require('openvibe-sdk/report');
+const { staffClaims } = require('../auth/staff-claims');
+
+const VIEW = 'staff.site.view';
 
 const PURPOSE = Object.freeze({
     search: 'Search', ai_training: 'AI training', ai_answers: 'AI answers', seo: 'SEO tool', preview: 'Link preview',
@@ -99,6 +102,11 @@ function bytesText(v) {
 }
 
 const SORTS = ['bytes', 'requests'];
+// Report's /traffic lists the agents with the most requests in the window and stops at 100 (OpenVibe.Report
+// server/traffic/query.js summary, ORDER BY SUM(requests) DESC LIMIT 100). Sorting those rows by bytes here cannot reach
+// one ranked 101st by requests, which can still take the most bandwidth: a full list is said to be cut, never "every".
+const REPORT_BOTS = 100;
+const isCut = (v) => (v.bots || []).length >= REPORT_BOTS;
 const DAYS = ['7', '1', '30'];
 const crawlerHref = (agent) => `/admin/crawlers/${encodeURIComponent(agent)}`;
 
@@ -135,7 +143,7 @@ function cards(label, answer) {
     const bots = (answer.v.bots || []).filter((b) => b.who !== 'own');
     const sent = bots.reduce((a, b) => a + (Number(b.bytes) || 0), 0);
     return `<h2 class="cw-h">${kit.esc(label)}</h2>` + kit.stats([
-        [Number(t.bots) || 0, 'Crawler requests'], [bytesText(sent), (answer.v.bots || []).length >= 100 ? 'Sent to the 100 busiest' : 'Sent to crawlers'],
+        [Number(t.bots) || 0, 'Crawler requests'], [bytesText(sent), isCut(answer.v) ? `Sent to the ${REPORT_BOTS} busiest` : 'Sent to crawlers'],
         [Number(t.people) || 0, 'People requests'], [Number(t.own) || 0, 'OpenVibe services'],
     ], { label: `${label} in numbers` });
 }
@@ -177,6 +185,7 @@ function page({ config, title, body }) {
 
 function renderOverview({ answers, days, sort, config }) {
     const main = answers[days];
+    const cut = Boolean(main && !main.error && isCut(main.v));
     const qs = (s, d) => `/admin/crawlers?sort=${s}&days=${d}`;
     const table = main && !main.error ? kit.table({
         label: 'Crawlers',
@@ -191,9 +200,10 @@ function renderOverview({ answers, days, sort, config }) {
     const body = `${kit.head({ title: 'Crawlers', sub: 'Who reads our sites, how much they take, and who runs them. Crawlers are welcome: nothing here blocks one.', back: { href: '/admin', label: 'Admin' } })}
 ${cards('Today', answers[1])}
 ${cards('7 days', answers[7])}
-<h2 class="cw-h">Every crawler</h2>
+<h2 class="cw-h">${cut ? `The ${REPORT_BOTS} busiest by requests` : 'Every crawler'}</h2>
 ${kit.tabs({ items: SORTS.map((s) => ({ key: s, label: s === 'bytes' ? 'Most bandwidth' : 'Most requests', href: qs(s, days) })), active: sort, label: 'Sort by' })}
 ${kit.tabs({ items: DAYS.map((d) => ({ key: d, label: d === '1' ? 'Today' : `${d} days`, href: qs(sort, d) })), active: String(days), label: 'Window' })}
+${cut ? kit.notice({ kind: 'warn', text: `OpenVibe.Report lists only the ${REPORT_BOTS} crawlers and services with the most requests in this window. A crawler outside them can take more bandwidth than any row here: ${sort === 'requests' ? 'this table' : 'the bandwidth order'} is of those ${REPORT_BOTS}, not of every crawler.` }) : ''}
 ${table}
 <p class="cw-note">Counted by OpenVibe.Report from every site's server log. No visitor's address is kept. "Address" says whether the address was its maker's (published address lists, reverse DNS) or the request only used the name.</p>`;
     return page({ config, title: 'Crawlers', body });
@@ -229,7 +239,9 @@ function createCrawlersRouter({ requireAuth, config = {}, fetchImpl = globalThis
     const router = express.Router();
     const baseUrl = String((config.feed && config.feed.reportUrl) || 'https://openvibe.report').replace(/\/+$/, '');
     const report = createReportClient(createClient({ fetch: fetchImpl, timeoutMs, retries: 1, autoDiscover: false }), { baseUrl });
-    const staff = (req) => Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, 'staff.site.view'));
+    // Both halves: the token presented (what it was signed with) and the account as it stands now. A demotion changes the
+    // stored role without revoking the token, so the claims alone would keep a demoted admin in until the token ends.
+    const staff = (req) => Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, VIEW) && contracts.staff.can(staffClaims(req.user), VIEW));
     const guard = [requireAuth, (req, res, next) => (staff(req) ? next() : res.status(403).type('html').set('Cache-Control', 'no-store')
         .send(page({ config, title: 'Staff only', body: '<h1>Staff only</h1><p>Only OpenVibe staff who read the site\'s numbers see the crawlers.</p>' })))];
 
