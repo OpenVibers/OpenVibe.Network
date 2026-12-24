@@ -398,6 +398,9 @@ app.use(await require('./link/auth').createLinkAuthRoutes({ db, config }));
 // rollups are kept.
 const analytics = networkAnalytics.openAnalytics(db);
 app.locals.analytics = analytics;
+// Its hourly/daily rollups are checked against the raw requests every hour; a missing or half-counted closed hour or
+// day of the last six is counted again (Ask 19). The admin overview shows the last result.
+const analyticsRollups = require('./analytics/rollup-check').createRollupCheck(analytics);
 analyticsP1Maintenance = analyticsP1Routes.maintenance({
     db, directUrl: config.db.directUrl, createDb: require('openvibe-sdk/db').createDb, active: () => !!analyticsP1,
 });
@@ -901,16 +904,8 @@ app.get('/api/v1/home/popular', (_req, res) => {
 // site; this says it in words.
 const standing = require('./identity/standing').createStanding({ db });
 require('./identity/standing').setShared(standing);
-app.get('/api/v1/me/standing', rateLimit({ windowMs: 60_000, max: 30 }), requireAuth, async (req, res) => {
-    if (!req.user || req.user.is_anon) return res.status(403).json({ error: 'Sign in to see your standing', code: 'auth.required' });
-    try {
-        const user = await db.prepare('SELECT id, subject_id, role, is_banned, email_verified, created_at FROM users WHERE id = ?').get(req.user.id);
-        // Their Vibes with their own token (Billing shows a person's credits to nobody else).
-        const auth = String(req.headers.authorization || '');
-        if (/^Bearer\s+\S/i.test(auth)) await require('./identity/standing').readVibes(user.subject_id, auth);
-        res.set('Cache-Control', 'private, no-store').json(await standing.view(user));
-    } catch (err) { res.status(503).json({ error: 'Standing is unavailable right now', code: 'standing.unavailable' }); }
-});
+// in_force is the level the session's signed token carries (what sites enforce); the fresh level reaches it on renewal.
+app.get('/api/v1/me/standing', rateLimit({ windowMs: 60_000, max: 30 }), requireAuth, require('./identity/standing').meStandingRoute({ db, standing }));
 app.get('/api/v1/me/try-next', rateLimit({ windowMs: 60_000, max: 60 }), requireAuth, async (req, res) => {
     if (!req.user || req.user.is_anon) return res.status(403).json({ error: 'Sign in to get Try next' });
     const limit = Math.min(10, Math.max(1, parseInt(req.query.limit, 10) || 3));
@@ -1033,6 +1028,7 @@ app.use('/api/v1/confirmations', rateLimit({ windowMs: 60_000, max: 60 }), requi
 // Their network.app.* / credential / grant events go to OpenVibe.Events through an outbox when
 // OV_EVENTS_INTERNAL_URL is set (server/developer/event-relay.js); off otherwise.
 await require('./developer/event-relay').startRelay(db, { eventsUrl: config.eventsInternalUrl, privateKey, issuer: config.jwt.issuer });
+require('./registry/machines').resumeOwed(db);   // machine events an earlier process could not write before it stopped
 // network.user.updated (WS-B task 2): profile, role and ban changes, recorded by triggers on users and relayed
 // through the same outbox (server/identity/profile-events.js).
 await require('./identity/profile-events').start(db);
@@ -1043,6 +1039,7 @@ require('./developer/confirmations').start(db);
 // The Action Center (plan 2026-10-28 §3.10, server/actions): the person's agent work from Actor, Codes and AI and their
 // pending confirmations, in five buckets, for the ✦ beside the bell on every site.
 let feedApi = null;
+let termDiscovery = null;
 {
     const actions = require('./actions').createActions({ db, selfToken, urls: {
         actor: process.env.OV_ACTOR_INTERNAL_URL || 'http://127.0.0.1:4950',
@@ -1080,6 +1077,16 @@ let feedApi = null;
     terms.refresh().catch(() => {});
     app.locals.terms = terms;
     app.locals.termDocs = termDocs;
+    // The discovery worker (plan-link-graph-1218 piece 4): a publishing site posts a new page's text, a small
+    // OpenVibe.AI workflow lists notable unknown concepts, and a concept seen twice becomes an open term request.
+    termDiscovery = require('./terms/discovery').createDiscovery({
+        db, terms, sites: () => require('./frame/sites').LISTED_SITES,
+        aiUrl: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700', privateKey, issuer: config.jwt.issuer,
+    });
+    app.use('/api/v1/terms', require('./terms/discovery').router({
+        discovery: termDiscovery, requireAuth,
+        serviceGuard: require('./identity/principals').guard('identity.subject.resolve', { ownApp: (req) => String((req.body && req.body.service) || '') }),
+    }));
     app.use('/api/v1/terms', require('./terms').router({ terms, requireAuth }));
     // /glossary (plan-link-graph-1218 piece 7): the registry as an indexable page, from the same in-memory
     // list the API serves (terms.get()), grouped by kind with DefinedTermSet JSON-LD.
@@ -1255,6 +1262,9 @@ app.use('/api/admin/themes', requireAuth, requireAdmin, require('./themes/routes
 // The admin panel's Hosting tab, live (12-12): production measured now, on this machine; the shared nodes come from
 // /api/v1/machines on the page.
 app.use('/api/admin/hosting-plan', requireAuth, requireAdmin, require('./admin/hosting-plan').router({ db }));
+// Brand profiles, read back (plan new 373): what each listed brand account shows the public now. Read only; off
+// until NETWORK_BRAND_PROFILES lists handles.
+app.use('/api/admin/brand-profiles', requireAuth, requireAdmin, require('./profile/brand-check').router({ db, list: () => config.brandProfiles }));
 app.use('/api/admin/operator-checklist', requireAuth, requireAdmin, require('./admin/operator-checklist').router({ statusRows: () => require('./status/routes').rows(ecosystem) }));
 // The Storage tab's cloud scan: Network asks OpenVibe.Media itself, with Network's own service token and the
 // owner's usr_ in X-OV-Subject (server/admin/storage.js).
@@ -1269,7 +1279,7 @@ app.use('/api/admin', createAdminRoutes(db, notificationService, emailService, r
 
 // Analytics admin API
 const createAnalyticsRoutes = require('./admin/analytics-routes');
-app.use('/api/admin/analytics', createAnalyticsRoutes(analytics, requireAuth, config, { selfToken }));
+app.use('/api/admin/analytics', createAnalyticsRoutes(analytics, requireAuth, config, { selfToken, rollups: analyticsRollups.state }));
 
 // Internal API (server-to-server, capability-scoped service tokens only)
 app.use('/internal', require('./internal/routes'));
@@ -1570,6 +1580,8 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
 
     // Raw analytics retention (ADR-021) is scheduled by the PostgreSQL tracker itself: events older
     // than 30 days go, in bounded batches; hourly/daily rollups stay.
+    // The rollups against the raw requests (server/analytics/rollup-check.js): 10 minutes after boot, then hourly.
+    timers.push(setTimeout(() => void analyticsRollups.check(), 10 * 60_000), setInterval(() => void analyticsRollups.check(), 60 * 60_000));
 
     // User modules of a retired owning service (onOwnerRemoved, server/identity/modules.js): writes stop at
     // once; delete-after-retention records go retentionDays after Network first saw the retirement.
@@ -1603,6 +1615,14 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
             catch (e) { console.warn('[QR sign-in] sweep failed:', e.message); }
         };
         timers.push(setTimeout(sweepQr, 30 * 1000), setInterval(sweepQr, 60 * 1000));
+    }
+
+    // Weekly unknown-term review for the link registry: checks the persisted schedule soon after boot and hourly, so
+    // restarts catch up a missed week instead of resetting a seven-day timer (the discovery worker above fills
+    // term_discoveries; the registry's known terms are excluded at review time).
+    if (termDiscovery) {
+        const weekly = () => termDiscovery.reviewIfDue().catch((e) => console.warn('[Terms] weekly review failed:', e && e.message ? e.message : e));
+        timers.push(setTimeout(weekly, 60 * 1000), setInterval(weekly, 60 * 60 * 1000));
     }
 
     // The sign-in key watch (server/auth/providers/watch.js): Setup's Test of every switched-on sign-in app on a
@@ -1652,6 +1672,7 @@ gracefulStop({
         () => svc.telemetry.stop(),
     ],
     close: [
+        () => within(1000, require('./registry/machines').flushOwed()),   // the events of machine changes the outbox had not taken yet
         () => within(1500, require('./developer/event-relay').stopRelay(db)),
         () => analytics.destroy().catch(() => {}),
         () => db.close(),
