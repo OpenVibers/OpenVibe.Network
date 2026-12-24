@@ -111,6 +111,9 @@ const server = http.createServer(app);
         // Presence (plan X9) is part of the person's export and is erased with the account.
         await db.prepare(`INSERT INTO person_presence (subject_id, state, status_text, emoji, last_active_at, last_heartbeat_at, updated_at)
             VALUES (?, 'dnd', 'Writing', '✍️', ov_now_iso(), ov_now_iso(), ov_now_iso())`).run(dana.subject_id);
+        // The latest version Network kept of a Today stream of theirs (events consumer): exported, erased with them.
+        await db.prepare(`INSERT INTO today_event_states (today_event_id, owner_subject, seq, status, title, starts_at, visibility)
+            VALUES ('tev_01JDANASTREAM0001', ?, 2, 'scheduled', 'Dana builds', '2026-12-30T20:00:00.000Z', 'followers')`).run(dana.subject_id);
         // Linked accounts (plan-restream B1): metadata exported, credential never, and erased with the person.
         await db.prepare(`INSERT INTO connections (subject_id, platform, account_id, label, avatar, secret_enc, scopes, state)
             VALUES (?, 'robotstreamer', 'rs-dana', 'Dana robot', NULL, 'k1.iv.tag.ciphertext-secret', '["chat"]', 'linked')`).run(dana.subject_id);
@@ -190,6 +193,7 @@ const server = http.createServer(app);
         assert.deepStrictEqual(JSON.parse(files['network/follows.json']).followers_count, 1, 'followers as a count, never their names');
         assert.deepStrictEqual(JSON.parse(files['network/presence.json'])[0].state, 'dnd', 'presence is in the export');
         assert.strictEqual(JSON.parse(files['network/presence.json'])[0].status_text, 'Writing');
+        assert.deepStrictEqual(JSON.parse(files['network/today_streams.json']).map((t) => [t.today_event_id, t.title]), [['tev_01JDANASTREAM0001', 'Dana builds']], 'kept Today versions are in the export');
         const exportedConns = JSON.parse(files['network/connections.json']);
         assert.ok(Array.isArray(exportedConns) && exportedConns.some((c) => c.platform === 'robotstreamer' && c.account_id === 'rs-dana' && c.label === 'Dana robot'), 'connection metadata is exported');
         assert.ok(Array.isArray(JSON.parse(files['network/connection_grants.json'])) && JSON.parse(files['network/connection_grants.json']).some((g) => g.site === 'live' && g.platform === 'robotstreamer'), 'connection grants are exported');
@@ -317,6 +321,7 @@ const server = http.createServer(app);
         }
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM user_modules WHERE subject_id = ?').get(dana.subject_id)).n, 0);
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM person_presence WHERE subject_id = ?').get(dana.subject_id)).n, 0, 'presence erased');
+        assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM today_event_states WHERE owner_subject = ?').get(dana.subject_id)).n, 0, 'kept Today versions erased');
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM connections WHERE subject_id IN (?, ?, ?)').get(dana.subject_id, old.subject_id, older.subject_id)).n, 0, 'connections erased for the person, direct and nested folded aliases');
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM connection_grants WHERE subject_id IN (?, ?, ?)').get(dana.subject_id, old.subject_id, older.subject_id)).n, 0, 'connection grants erased for the person, direct and nested folded aliases');
         for (const t of ['stream_live_announcements', 'stream_live_ends', 'stream_live_locks']) {

@@ -20,6 +20,8 @@ module.exports = {
         baseUrl: process.env.OV_MY_URL || 'https://openvibe.my',
     },
     setupToken: process.env.SETUP_TOKEN || '',
+    // Brand accounts whose public profile staff read back (server/profile/brand-check.js): 'handle=Name,…'. Empty: off.
+    brandProfiles: process.env.NETWORK_BRAND_PROFILES || '',
     bootstrapProfile: process.env.BOOTSTRAP_PROFILE || 'local-dev',
 
     jwt: {
