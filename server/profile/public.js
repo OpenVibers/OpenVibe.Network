@@ -20,6 +20,7 @@ const pageLinks = require('../frame/page-links');
 const express = require('express');
 const seo = require('openvibe-shared/seo');
 const usernames = require('../identity/usernames');
+const aiTraining = require('../identity/ai-training');
 const { nameAttr } = require('../identity/name-mark');
 const glyphs = require('openvibe-shared/glyphs');
 const { siteForHost, fullName } = require('../frame/sites');
@@ -430,12 +431,14 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
                 return move(req, res, canonical);
             }
             const u = found.user;
-            const [inv, page, recent] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : []]);
+            const [inv, page, recent, noTraining] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : [], aiTraining.offFor(db, u.id)]);
             res.set('Content-Type', 'text/html; charset=utf-8');
+            // "Use my public posts for AI training" off: the page says so in its head and headers (server/identity/ai-training.js).
+            if (noTraining) res.set({ 'X-Robots-Tag': aiTraining.NO_AI, 'Content-Signal': aiTraining.NO_TRAIN_SIGNAL });
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
             const declined = String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && (req.headers['sec-gpc'] || '')) || '') === '1';
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined }));
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, noTraining }));
         } catch (err) { next(err); }
     }
 
@@ -629,6 +632,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const viewRef = profileViewRef(u, { track: !(options && options.track === false) });
     const viewMeta = viewRef ? `<meta name="ov-open-view" content="${esc(JSON.stringify(viewRef))}">` : '';
     const { bio, publicLinks, links, indexable } = pageFacts(u, isPublic);
+    const robots = [...(indexable ? [] : ['noindex']), ...(options && options.noTraining ? ['noai', 'noimageai'] : [])];
     const title = `${name} (@${u.username}) · OpenVibe`;
     const description = !isPublic
         ? `${name} on OpenVibe. This profile is private.`
@@ -653,7 +657,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
 <link rel="canonical" href="${esc(canonicalUrl)}">
-${indexable ? '' : '<meta name="robots" content="noindex">'}
+${robots.length ? `<meta name="robots" content="${robots.join(', ')}">` : ''}
 <meta property="og:type" content="profile">
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">

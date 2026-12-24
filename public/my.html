@@ -458,9 +458,23 @@
         <!-- Your data choices (L24, 2026-10-31): every purpose is off until the person turns it on. One kit fold row
              per purpose, the wording, the kinds, the 18+ confirmation inside the row, the history, and equal On/Off
              buttons. Nothing is pre-ticked; the rows are drawn from GET /api/v1/me/consent. -->
+        <!-- AI training (the owner, 12-23): on until the person turns it off (GET/PUT /api/v1/me/ai-training); the switch shows a side only once the server answered. Off sends
+             noai, noimageai and ai-train=no on their profile page; separate from the consent purposes below. -->
+        <div class="card" id="ai-training-card">
+            <h3><span class="icon"><i class="fa-solid fa-robot"></i></span> Your public posts and AI</h3>
+            <div class="form-field">
+                <label class="ovk-set-row ovk-set-switch">
+                    <input type="checkbox" role="switch" class="ovk-switch" id="ai-training-use" disabled data-state="unknown" aria-describedby="ai-training-note ai-training-status">
+                    <span class="ovk-set-text">Use my public posts for AI training
+                        <small id="ai-training-note">When this is off, your profile page asks AI crawlers not to train on it, but it can’t undo copies already made. <a href="/terms">Read the terms</a></small>
+                    </span>
+                </label>
+                <p id="ai-training-status" role="status"></p>
+            </div>
+        </div>
         <div class="card" id="consent-card">
             <h3><span class="icon"><i class="fa-solid fa-circle-check"></i></span> Your data choices</h3>
-            <p>AI training, the open dataset, face recognition and apps that use your content are <b>off until you turn them on</b>. Each choice is yours, and you can turn it off again at any time. Nothing here is on by default. We never sell your data.</p>
+            <p>OpenVibe’s own AI training on your content, the open dataset, face recognition and apps that use your content are <b>off until you turn them on</b>. Each choice is yours, and you can turn it off again at any time. Nothing here is on by default. We never sell your data.</p>
             <div id="consent-choices"><div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div></div>
             <!-- Apps you allowed (C4, 2026-11-07): what each app asked for when you signed in to it (consent:<purpose>)
                  and was given, one Turn off per purpose, and what you said no to in the last 30 days
@@ -744,6 +758,7 @@
 <script src="/js/my/username.js" defer></script>
 <script src="/js/my/standing.js" defer></script>
 <script src="/js/my/emails.js" defer></script>
+<script src="/js/my/ai-training.js" defer></script>
 <script src="/js/my/consent.js" defer></script>
 <script src="/js/my/labels.js" defer></script>
 <script src="/js/my/security.js" defer></script>
