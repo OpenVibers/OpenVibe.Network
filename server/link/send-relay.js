@@ -6,7 +6,8 @@
 // A large envelope can be uploaded in parts: start an upload, PUT each part in order, then finish. A dropped
 // connection resumes from the last part the relay acknowledged (`GET /upload/:id`), and finishing twice returns the
 // same item rather than making a second one. The sender can read its own outbox to see whether the receiving machine
-// accepted, declined or saved the item.
+// accepted, declined or saved the item, and withdraw it while it is still waiting (`DELETE /:id`), so an undo has
+// something to call. A withdrawn item loses its ciphertext at once; the receiver can no longer list or accept it.
 const crypto = require('crypto');
 const express = require('express');
 const { http } = require('openvibe-contracts');
@@ -107,11 +108,7 @@ function uploadRoutes(actor) {
             if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_ENVELOPE) {
                 throw bad(400, 'send.bad_size', 'the encrypted item is missing or too large');
             }
-            const quota = await db.prepare(`SELECT COUNT(*) AS items, COALESCE(SUM(octet_length(envelope)), 0) AS bytes
-                FROM link_send_items WHERE owner_subject = ? AND state <> 'declined' AND completed_at IS NULL AND expires_at > now()`).get(owner);
-            if (Number(quota.items) >= MAX_OWNER_ITEMS || Number(quota.bytes) + bytes > MAX_OWNER_BYTES) {
-                throw bad(429, 'send.queue_full', 'your transfer queue is full; accept or decline a waiting item first');
-            }
+            await assertQuota(db, owner, bytes);
             const row = { id: uploadId(), owner, sender, target: target.id, bytes };
             await db.prepare(`INSERT INTO link_send_uploads (id, owner_subject, sender_node, target_node, bytes, expires_at)
                 VALUES (?, ?, ?, ?, ?, ?)`).run(row.id, owner, sender, target.id, bytes, new Date(Date.now() + UPLOAD_TTL_MS).toISOString());
@@ -179,7 +176,8 @@ function uploadRoutes(actor) {
                     .get(req.params.id, owner, sender);
                 if (!row) throw bad(404, 'send.upload_unavailable', 'that transfer is no longer available');
                 if (row.item_id) {
-                    const item = await t.prepare('SELECT expires_at FROM link_send_items WHERE id = ?').get(row.item_id);
+                    const item = await t.prepare('SELECT state, expires_at FROM link_send_items WHERE id = ?').get(row.item_id);
+                    if (item?.state === 'withdrawn') throw bad(409, 'send.withdrawn', 'you withdrew that item');
                     return { id: row.item_id, expires_at: item?.expires_at || null };
                 }
                 const parts = await t.prepare('SELECT seq, body, bytes FROM link_send_chunks WHERE upload_id = ? ORDER BY seq').all(row.id);
@@ -203,9 +201,38 @@ function uploadRoutes(actor) {
     return r;
 }
 
+/**
+ * The sender takes back an item the receiving machine has not accepted. One UPDATE decides it, so an accept that
+ * arrives at the same moment either wins (the withdraw answers 409) or finds nothing (the accept answers 404).
+ * Asking again after a lost reply answers the same 200.
+ */
+function withdrawRoute(actor) {
+    return async (req, res) => {
+        try {
+            const db = req.app.locals.db;
+            const { owner, sender } = await actor(db, req);
+            if (!ITEM.test(req.params.id)) throw bad(404, 'send.item_unavailable', 'that item is no longer waiting');
+            const done = await db.prepare(`UPDATE link_send_items SET state = 'withdrawn', envelope = '', decided_at = now()
+                WHERE id = ? AND owner_subject = ? AND sender_node IS NOT DISTINCT FROM ? AND state = 'pending'
+                    AND accepted_at IS NULL AND completed_at IS NULL AND expires_at > now()
+                RETURNING id, decided_at`).get(req.params.id, owner, sender);
+            if (done) return res.set('Cache-Control', 'no-store').json({ id: done.id, state: 'withdrawn', decided_at: done.decided_at });
+            const row = await db.prepare(`SELECT id, state, accepted_at, completed_at, decided_at, expires_at FROM link_send_items
+                WHERE id = ? AND owner_subject = ? AND sender_node IS NOT DISTINCT FROM ? AND expires_at > now()`)
+                .get(req.params.id, owner, sender);
+            if (!row) throw bad(404, 'send.item_unavailable', 'that item is no longer waiting');
+            const state = deliveryState(row);
+            if (state === 'withdrawn') return res.set('Cache-Control', 'no-store').json({ id: row.id, state, decided_at: row.decided_at });
+            if (state === 'declined') throw bad(409, 'send.already_declined', 'the other machine already declined it');
+            throw bad(409, 'send.already_accepted', 'the other machine already took it');
+        } catch (e) { return sendError(res, e); }
+    };
+}
+
 /** What the sender's own list calls each row, in plain words. */
 function deliveryState(row) {
     if (row.completed_at) return 'saved';
+    if (row.state === 'withdrawn') return 'withdrawn';
     if (row.state === 'declined') return 'declined';
     if (row.accepted_at) return 'accepted';
     if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return 'expired';
@@ -319,6 +346,7 @@ function router({ nodeGuard, requireAuth, db }) {
         } catch (e) { return sendError(res, e); }
     });
     self.use('/upload', uploadRoutes(selfActor));
+    self.delete('/:id', withdrawRoute(selfActor));
     self.post('/:id/:decision', async (req, res) => {
         try {
             const db = req.app.locals.db;
@@ -329,12 +357,12 @@ function router({ nodeGuard, requireAuth, db }) {
             if (decision === 'accept') {
                 // Accept keeps the ciphertext until the receiver says it finished opening it, so an interrupted
                 // download can be retried. A second accept is therefore allowed.
-                const row = await db.prepare(`SELECT id, envelope FROM link_send_items
-                    WHERE id = ? AND target_node = ? AND state = 'pending' AND completed_at IS NULL AND expires_at > now()`)
-                    .get(req.params.id, target.id);
+                // One statement checks and marks it, so a withdraw cannot land between reading the ciphertext and
+                // recording the accept.
+                const row = await db.prepare(`UPDATE link_send_items SET accepted_at = COALESCE(accepted_at, now())
+                    WHERE id = ? AND target_node = ? AND state = 'pending' AND completed_at IS NULL AND expires_at > now()
+                    RETURNING id, envelope`).get(req.params.id, target.id);
                 if (!row) throw bad(404, 'send.item_unavailable', 'that item is no longer waiting');
-                await db.prepare('UPDATE link_send_items SET accepted_at = COALESCE(accepted_at, now()) WHERE id = ? AND target_node = ?')
-                    .run(row.id, target.id);
                 return res.set('Cache-Control', 'no-store').json({ id: row.id, envelope: row.envelope });
             }
             if (decision === 'decline') {
@@ -403,6 +431,7 @@ function router({ nodeGuard, requireAuth, db }) {
         } catch (e) { return sendError(res, e); }
     });
     web.use('/upload', uploadRoutes(webActor));
+    web.delete('/:id', withdrawRoute(webActor));
     const cleanup = setInterval(() => {
         if (db) cleanupExpired(db).catch((e) => console.error('[Link Send] relay expiry cleanup failed:', e.message));
     }, 15 * 60_000);
@@ -413,7 +442,7 @@ function router({ nodeGuard, requireAuth, db }) {
 
 async function assertQuota(db, owner, adding) {
     const quota = await db.prepare(`SELECT COUNT(*) AS items, COALESCE(SUM(octet_length(envelope)), 0) AS bytes
-        FROM link_send_items WHERE owner_subject = ? AND state <> 'declined' AND completed_at IS NULL AND expires_at > now()`).get(owner);
+        FROM link_send_items WHERE owner_subject = ? AND state NOT IN ('declined', 'withdrawn') AND completed_at IS NULL AND expires_at > now()`).get(owner);
     if (Number(quota.items) >= MAX_OWNER_ITEMS || Number(quota.bytes) + adding > MAX_OWNER_BYTES) {
         throw bad(429, 'send.queue_full', 'your transfer queue is full; accept or decline a waiting item first');
     }
