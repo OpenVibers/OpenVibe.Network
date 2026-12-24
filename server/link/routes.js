@@ -57,7 +57,7 @@ function hubPage(env = process.env) {
     if (!require('./mesh-domains').isEnabled(env) || !html.includes(SPARE_BOX) || !html.includes(MACHINES_SCRIPT)) return html;
     return html
         .replace(SPARE_BOX, () => `${SPARE_BOX}\n            <div class="ma-box md-box" id="mc-domains" hidden aria-labelledby="md-h"></div>`)
-        .replace(MACHINES_SCRIPT, () => `${MACHINES_SCRIPT}\n<script src="/js/my/mesh-domains.js" defer></script>`);
+        .replace(MACHINES_SCRIPT, () => `${MACHINES_SCRIPT}\n<script src="/js/link/mesh-domains.js" defer></script>`);
 }
 
 /** The request's host, lowercased, without the port. */

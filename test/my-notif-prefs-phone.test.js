@@ -81,8 +81,15 @@ const ctx = {
     console, Promise, JSON, Map, Number, setTimeout,
     isAnonSession: () => false,
     toast: () => {},
+    // The page's account (the header's, set by loadUser before the cards load) is the active one: the read goes with its token.
+    myPageAccount: { active: '1', token: 'tokA', userId: '1' },
+    localStorage: { getItem: (k) => (k === 'openvibe_active_account' ? '1' : null) },
+    getAuthToken: () => 'tokA',
     document: { getElementById: (id) => (id === 'notif-prefs' ? { querySelectorAll: () => [], insertAdjacentHTML: (_w, h) => { rendered += h; } } : null) },
-    apiFetch: async () => ({ preferences: [{ category: 'social', enabled: 1, sound: 1, toasts: 1, email: 1, push: null, digest: 'daily' }] }),
+    apiFetch: async (_url, opts) => {
+        assert.strictEqual(opts && opts.token, 'tokA', 'the settings are read with the page account\'s token');
+        return { preferences: [{ category: 'social', enabled: 1, sound: 1, toasts: 1, email: 1, push: null, digest: 'daily' }] };
+    },
 };
 vm.createContext(ctx);
 vm.runInContext(src.slice(start, end), ctx);

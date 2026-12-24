@@ -1,6 +1,6 @@
 'use strict';
 // Your domains on openvibe.link/machines (plan 167): the box and its script are on the hub only while
-// NETWORK_MESH_DOMAINS is on, openvibe.link proxies the API, and the page (public/js/my/mesh-domains.js) shows the record
+// NETWORK_MESH_DOMAINS is on, openvibe.link proxies the API, and the page (public/js/link/mesh-domains.js) shows the record
 // to publish and a Check that sends once, keeps a failed read from looking like "no domains", and drops an answer that
 // came back for another account.
 //   ov test test/mesh-domains-hub.test.js   (or: node test/mesh-domains-hub.test.js)
@@ -14,7 +14,7 @@ const { Node } = require('./helpers/machines-page');
 const { createLinkRoutes } = require('../server/link/routes');
 
 const ROOT = path.join(__dirname, '..');
-const SRC = fs.readFileSync(path.join(ROOT, 'public/js/my/mesh-domains.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(ROOT, 'public/js/link/mesh-domains.js'), 'utf8');
 
 async function hub(env) {
     const was = process.env.NETWORK_MESH_DOMAINS;
@@ -88,7 +88,7 @@ const DOMAIN = (over = {}) => ({
     const on = await hub('1');
     assert.ok(on.body.includes('<div class="ma-box md-box" id="mc-domains" hidden'), 'switch on: the box');
     assert.ok(on.body.indexOf('id="mc-domains"') > on.body.indexOf('id="mc-spare"') && on.body.indexOf('id="mc-domains"') < on.body.indexOf('id="sec-security"'), 'the box is in the Machines section');
-    assert.ok(on.body.includes('<script src="/js/my/mesh-domains.js" defer></script>'), 'switch on: the script');
+    assert.ok(on.body.includes('<script src="/js/link/mesh-domains.js" defer></script>'), 'switch on: the script');
     assert.ok(!fs.readFileSync(path.join(ROOT, 'public/my.html'), 'utf8').includes('mesh-domains'), 'openvibe.my keeps its own Machines section');
 
     // openvibe.link sends the API to Network on its own session (not a 301 to openvibe.network).
