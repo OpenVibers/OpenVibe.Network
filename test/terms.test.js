@@ -148,7 +148,8 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         await limitedTerms.refresh();
         const limitedApp = express();
         limitedApp.set('trust proxy', true);   // X-Forwarded-For stands in for distinct addresses
-        limitedApp.use('/api/v1/terms', T.router({ terms: limitedTerms, requireAuth, clicksLimit: T.clickLimiter({ maxActors: 3, now: limitedTerms.now }) }));
+        const clickLimits = T.clickLimiter({ maxActors: 3, now: limitedTerms.now });
+        limitedApp.use('/api/v1/terms', T.router({ terms: limitedTerms, requireAuth, clicksLimit: clickLimits }));
         const ls = http.createServer(limitedApp).listen(0);
         const lb = `http://127.0.0.1:${ls.address().port}/api/v1/terms`;
         const click = (id, addr) => fetch(`${lb}/${encodeURIComponent(id)}/click`, { method: 'POST', headers: { 'x-forwarded-for': addr } });
@@ -167,6 +168,12 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
             assert.strictEqual((await click('whip', '198.51.100.1')).status, 429);
             assert.strictEqual((await click('whip', '198.51.100.3')).status, 200, 'a new address is not locked out when the counters are full');
             assert.strictEqual((await click('whip', '198.51.100.1')).status, 429, 'new addresses at the cap do not reset a caller who keeps clicking');
+            // Unknown ids never reach the counters, so a flood of them cannot push out the refused caller's counter
+            // (with the limiter ahead of the lookup, 40 made-up ids would evict it at the cap and hand back a fresh 30).
+            const held = clickLimits.stats();
+            for (let i = 0; i < 40; i++) assert.strictEqual((await click(`made-up-${i}`, '198.51.100.1')).status, 404);
+            assert.deepStrictEqual(clickLimits.stats(), held, 'a 404 touches no counter');
+            assert.strictEqual((await click('whip', '198.51.100.1')).status, 429, 'unknown ids at the cap do not reset a caller who is refused');
             clock = Date.UTC(2026, 11, 23, 0, 0, 1);
             assert.strictEqual((await click('whip', '198.51.100.1')).status, 200, 'a new UTC day gives a fresh 30');
         } finally { ls.close(); }
