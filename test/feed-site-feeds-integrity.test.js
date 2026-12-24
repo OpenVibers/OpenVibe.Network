@@ -13,7 +13,10 @@
 //      it no longer restates; the second whole read in a row that misses a row removes it;
 //   5. one 404/410 from a row's page removes nothing (a site restarting, a lookup that failed as "not found"): a row
 //      outside the list never comes back, so only the same answer an hour later, the row unchanged, removes it; any
-//      other answer, or a rewrite, clears the first one.
+//      other answer, or a rewrite, clears the first one;
+//   6. main's Today rule (feed_today_tombstones, #1580) holds on this reader's own removals too: a Today event a whole
+//      list stops naming, or whose page is gone, leaves a position receipt, so the event listed again returns at its
+//      original feed id and time; the feed read carries Today's service token, the sweep's page checks never do.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -218,6 +221,51 @@ const MIGRATIONS = path.join(__dirname, '..', 'migrations');
         assert.deepStrictEqual(await left(), ['h1', 'n1', 'n2'], 'one-404: the edited row leaves on its second 404 after the edit');
     }
 
-    console.log('feed-site-feeds-integrity: the migration follows main\'s, a price before stays with its price, MediaHub\'s other rows get swept, one bad read or one 404 removes nothing');
+    // ── 6. a Today event this reader removes keeps its position ─────────────────────────────────────────────────
+    {
+        const BASE = 'https://openvibe.today';
+        const heard = [];
+        const withHeaders = async (url, opts = {}) => {
+            heard.push({ href: new URL(url).href, auth: !!(opts.headers && opts.headers.Authorization) });
+            return await fetchImpl(url, opts);
+        };
+        const today = { id: 'today', name: 'Today', url: BASE, authHeaders: () => ({ Authorization: 'Bearer test-only' }) };
+        const feeds = createSiteFeeds({ db, fetchImpl: withHeaders, now: () => t, log: null, sites: [today] });
+        const event = (id, h) => ({ id, type: 'event', kind: 'event', title: `Event ${id}`, url: `${BASE}/e/${id}`, at: `2026-12-21T${h}:00:00Z` });
+        const row = async (id) => await db.prepare("SELECT id, occurred_at FROM feed_items WHERE source_service = 'today' AND source_type = 'event' AND source_id = ?").get(id);
+        const receipt = async (id) => await db.prepare('SELECT feed_id, occurred_at FROM feed_today_tombstones WHERE source_id = ?').get(id);
+        const read = async (list) => { lists[BASE] = () => ({ site: 'today', ...list }); t += 5 * 60 * 1000; await feeds.run(); };
+        await read({ items: [event('e2', '11'), event('e1', '05')], complete: true, total: 2 });
+        const e2 = await row('e2');
+        assert.ok(e2 && await row('e1'), 'today: the whole list is stored');
+        // A whole list that stops naming e2, twice: e2 leaves, and its place is kept.
+        await read({ items: [event('e1', '05')], complete: true, total: 1 });
+        await read({ items: [event('e1', '05')], complete: true, total: 1 });
+        assert.strictEqual(await row('e2'), undefined, 'today: the second whole read that misses e2 removes it');
+        const kept = await receipt('e2');
+        assert.ok(kept, 'today: a complete list\'s removal leaves the position receipt (main\'s rule for every Today withdrawal)');
+        assert.strictEqual(Number(kept.feed_id), Number(e2.id), 'today: the receipt holds e2\'s feed id');
+        // Listed again (now with a later time): it returns at its original id and time, and the receipt is used up.
+        await read({ items: [event('e2', '12')] });
+        const back = await row('e2');
+        assert.deepStrictEqual([Number(back.id), store.iso(back.occurred_at)], [Number(e2.id), store.iso(e2.occurred_at)], 'today: e2 returns at its original feed id and time');
+        assert.strictEqual(await receipt('e2'), undefined, 'today: the restored card\'s receipt is gone');
+        // e1 is no longer listed: its page answers 404 twice, an hour apart, so the sweep removes it, keeping its place.
+        const e1 = await row('e1');
+        pages[`${BASE}/e/e1`] = () => new Response(null, { status: 404 });
+        heard.length = 0;
+        await feeds.sweep();
+        t += 61 * 60 * 1000;
+        assert.strictEqual((await feeds.sweep()).removed, 1, 'today: e1, gone twice, leaves');
+        const r1 = await receipt('e1');
+        assert.ok(r1 && Number(r1.feed_id) === Number(e1.id), 'today: the sweep\'s removal leaves the position receipt');
+        assert.ok(heard.some((h) => h.href === `${BASE}/e/e1`), 'today: the sweep asked e1\'s page');
+        assert.ok(heard.every((h) => !h.auth), 'today: no page check carries Today\'s service token');
+        heard.length = 0;
+        await read({ items: [event('e2', '12')] });
+        assert.ok(heard.length > 0 && heard.every((h) => h.auth), 'today: the feed read carries it');
+    }
+
+    console.log('feed-site-feeds-integrity: the migration follows main\'s, a price before stays with its price, MediaHub\'s other rows get swept, one bad read or one 404 removes nothing, a removed Today event keeps its place');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

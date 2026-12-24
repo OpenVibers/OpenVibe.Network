@@ -81,6 +81,12 @@ function isMediaUrl(url) {
     try { return new URL(String(url)).hostname.toLowerCase() === MEDIA_HOST; } catch { return false; }
 }
 
+/** Whether /avatar shows the stored picture (true) or the generated letter (false). The admin brand readback
+ *  (server/profile/brand-check.js) asks the same question, so it never calls a picture shown that the public never sees. */
+function shownAvatar(url) {
+    return !!url && isMediaUrl(url) && !!normalizeAvatar(url).url;
+}
+
 const initialSvg = (name, size) => {
     const s = Math.max(16, Math.min(512, parseInt(size, 10) || 96));
     const ch = (String(name || '?').match(/[A-Za-z0-9]/) || ['?'])[0].toUpperCase();
@@ -244,7 +250,7 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
     function sendAvatar(req, res, row, fallback = '?') {
         // Do not cache redirects or missing-name initials; both can change owners immediately.
         res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' });
-        const ok = row && row.avatar_url && isMediaUrl(row.avatar_url) && !!normalizeAvatar(row.avatar_url).url;
+        const ok = row && shownAvatar(row.avatar_url);
         if (ok) return res.redirect(302, sizedAvatar(row.avatar_url, req.query.s));
         res.type('image/svg+xml').send(initialSvg(row ? row.username : fallback, req.query.s));
     }
@@ -292,4 +298,4 @@ function tuneOut(o) {
     };
 }
 
-module.exports = { createAvatarService, normalizeAvatar, verifyImage, initialSvg, tuneOut };
+module.exports = { createAvatarService, normalizeAvatar, verifyImage, initialSvg, tuneOut, shownAvatar, sizedAvatar };
