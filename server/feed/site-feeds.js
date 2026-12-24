@@ -157,6 +157,8 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // Back off only when every configured endpoint answered 404. A 404 from one endpoint plus a connection
             // failure (or another error) from the other is transient, so the next poll must retry immediately.
             if (!failed && endpoints.length > 0 && absent === endpoints.length) {
+                // No list any more: nothing answers for the site's old rows (feed_source_spans).
+                await store.setSpans(db, site.id);
                 state.set(site.id, { missingUntil: now() + MISSING_WAIT_MS });
                 return { missing: true };
             }
@@ -258,6 +260,17 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // (or more) may be at a cap that dropped a still-public row (Design: a new release pushes out the
             // thirteenth, whatever its date): silence there proves nothing, and its receipts wait as they are.
             const byType = new Map();
+            // How far back this read answers for the site's rows (feed_source_spans, main's #1684): a site's own feed
+            // page shows a row older than 60 days only while a span covers it. A whole read with `withdrawn` covers
+            // every row of the types it serves. A clean one without it covers, per listed type, the rows from where
+            // every stored row of the type is one it named or one waiting on a miss receipt (set below); any other
+            // read covers nothing, so the site's old rows fall back to the 60 days.
+            const spans = new Map();
+            if (explicit && !markedPartial(d)) {
+                const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
+                const served = [...d.items, ...(Array.isArray(d.restored) ? d.restored : []), ...d.withdrawn].filter(named);
+                for (const it of served) spans.set(String(it.type), null);
+            }
             if (!clean) {
                 await store.clearMisses(db, site.id);
             } else {
@@ -295,7 +308,15 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         pending += gone.pending;
                     }
                 }
+                // A type's span starts at its oldest listed row, unless a stored row from then on is neither named nor
+                // waiting on a receipt: a row this read cannot prove gone (a tie at the oldest time, a type whose cap
+                // may be full) may be one the site hid, so the span starts just after the newest such row.
+                for (const [type, e] of byType) {
+                    const unproven = await store.newestUnnamed(db, site.id, type, new Date(e.oldest).toISOString(), [...(kept.get(type) || [])]);
+                    spans.set(type, new Date(unproven == null ? e.oldest : unproven + 1).toISOString());
+                }
             }
+            await store.setSpans(db, site.id, spans);
             const counts = new Map(st.counts || []);
             const named = new Map(st.named || []);
             if (clean) {

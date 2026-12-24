@@ -991,6 +991,10 @@ router.get('/users/:id/card', async (req, res) => {
         WHERE user_id = ? AND is_active = 1
     `).all(userId);
 
+    // "Use my public posts for AI training" off: this card says no training too, as /api/v1/people/:username/card and
+    // /@name do; a switch that cannot be read counts as off (server/identity/ai-training.js).
+    const aiTraining = require('../identity/ai-training');
+    if (await aiTraining.offFor(db, userId)) aiTraining.noTrainingHeaders(res);
     res.json({
         ok: true,
         user: {
