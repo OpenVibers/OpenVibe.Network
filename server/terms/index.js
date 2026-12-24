@@ -19,7 +19,14 @@
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
- * Never a person: a request that looks like a username or a person's name is refused.
+ * Never a person: a request that looks like a username or a person's name is refused. Never a private identifier: a
+ * request is read in its NFKC safety form, so a full-width email, IP or domain is refused like its ASCII spelling.
+ *
+ * Bounded (plan 197): the sites that read this list refuse a whole reply that is too large or too long
+ * (openvibe-shared/ov-terms-linker: 2 MiB, 10,000 terms) and drop a term whose fields are too long (OpenVibe.Live's
+ * glossary: 500-character URLs). So the registry stays well inside the strictest of them (LIMITS): each term's fields
+ * are bounded or the term is left out, answered concepts are capped (most asked kept), and the list is cut from its
+ * end, so curated features, sites, products, tools and answered concepts are kept before harvested docs pages.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -54,10 +61,43 @@ const CURATED = [
     { id: 'json-schema', label: 'JSON Schema', aliases: [], url: 'https://json-schema.org/', summary: 'A shared vocabulary for describing and validating JSON documents', site: 'external', kind: 'concept' },
 ];
 
+// Half of what the shared reader accepts, and the field lengths of the strictest site reader.
+const LIMITS = Object.freeze({ terms: 5000, bytes: 1024 * 1024, answered: 2000, aliases: 32,
+    id: 120, label: 120, alias: 120, url: 500, summary: 240, site: 40, kind: 40 });
+
 const ONE_WORD_OK = (s) => /\s/.test(s);
 const https = (u) => (/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[^\s"<>]*)?$/i.test(String(u || '')) ? String(u) : null);
 const key = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const clip = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
+
+/** The term as served: known fields only, each within LIMITS; null when its id, label or URL is too long to keep. */
+function bounded(t) {
+    if (!t || typeof t !== 'object') return null;
+    const id = typeof t.id === 'string' ? t.id : '';
+    const label = typeof t.label === 'string' ? t.label.trim() : '';
+    const url = https(t.url);
+    if (!id || id.length > LIMITS.id || !label || label.length > LIMITS.label || !url || url.length > LIMITS.url) return null;
+    const aliases = (Array.isArray(t.aliases) ? t.aliases : [])
+        .filter((a) => typeof a === 'string' && a.trim() && a.length <= LIMITS.alias).slice(0, LIMITS.aliases);
+    const out = { id, label, aliases, url, summary: clip(t.summary, LIMITS.summary), site: clip(t.site, LIMITS.site), kind: clip(t.kind, LIMITS.kind) };
+    const sameAs = https(t.sameAs);
+    if (sameAs && sameAs.length <= LIMITS.url) out.sameAs = sameAs;
+    if (t.bareStart === true) out.bareStart = true;
+    return out;
+}
+
+/** Keep terms in order until the count or the reply's size would pass LIMITS. */
+function withinLimits(terms) {
+    const kept = [];
+    let bytes = 100;   // the reply's envelope: {"version":"…","count":N,"terms":[]}
+    for (const t of terms) {
+        if (kept.length >= LIMITS.terms) break;
+        bytes += Buffer.byteLength(JSON.stringify(t)) + 1;
+        if (bytes > LIMITS.bytes) break;
+        kept.push(t);
+    }
+    return kept;
+}
 
 function siteTerms(listed) {
     return (listed || []).filter((s) => s && s.status === 'open' && s.host).map((s) => {
@@ -68,7 +108,7 @@ function siteTerms(listed) {
 }
 
 function toolTerms(catalog) {
-    const tools = (catalog && Array.isArray(catalog.tools)) ? catalog.tools : [];
+    const tools = (catalog && Array.isArray(catalog.tools)) ? catalog.tools.slice(0, LIMITS.terms) : [];
     return tools.filter((t) => t && t.name && ONE_WORD_OK(t.name)).map((t) => {
         const host = t.hosts && (t.hosts.canonical || t.hosts.short);
         const url = https(t.url) || (host ? `https://${host}/` : null);
@@ -86,15 +126,50 @@ function conceptName(raw) {
     return name;
 }
 
+/** Private identifiers and data that must never enter the public request list or the unknown-term queue. */
+const PRIVATE_ID_PATTERNS = [
+    /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i,                       // email address
+    /\b\d{1,3}(?:\.\d{1,3}){3}\b/,                                      // IPv4 address
+    /\b(?:[a-f0-9]{1,4}:){2,}[a-f0-9]{1,4}\b/i,                         // IPv6 address
+    /\bwww\.[a-z0-9-]+/i,                                               // bare www host
+    /\bhttps?:\/\//i,                                                   // URL
+    /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|ai|app|dev|edu|gov|co|uk|de|fr|es|it|nl|ca|au|info|biz|me|tv|xyz|so|example|local|internal|lan|test)\b/i,
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, // UUID
+    /\b(?:usr|obj|chn|msg|tok|run|prj|app|bea|sk|pk|rk|gh[sopur]|AKIA|AIza)[_-][A-Za-z0-9_-]{6,}\b/, // ids/tokens/keys
+    /\b[a-f0-9]{24,}\b/i,                                               // long hex hash/token
+    /(^|\s)(?:~\/|\/?(?:home|Users|etc|var|tmp|private)\/|\b[A-Za-z]:\\)/, // file path
+    /^\+?[()\d][\d ()-]{6,}$/,                                         // phone-like string
+];
+/**
+ * The form the safety checks read: NFKC (full-width ＠ ． and digits become ASCII), invisible format characters
+ * dropped, the ideographic full stop NFKC keeps read as a dot, dash lookalikes as '-'.
+ */
+const safetyForm = (s) => String(s == null ? '' : s).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\u3002/g, '.').replace(/[\u2010-\u2015\u2212]/g, '-');
+function isPrivateIdentifier(name) {
+    const forms = [String(name || ''), safetyForm(name)];
+    return forms.some((f) => PRIVATE_ID_PATTERNS.some((re) => re.test(f)));
+}
+/**
+ * A name that may be asked for in public: read in its safety form (so a full-width email or IP is refused like its
+ * ASCII spelling, and the stored name is that form), a concept name, and no private identifier.
+ */
+function requestName(raw) {
+    if (typeof raw !== 'string' || isPrivateIdentifier(raw)) return null;
+    const name = conceptName(safetyForm(raw));
+    return name && !isPrivateIdentifier(name) ? name : null;
+}
+
 function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(), log = console } = {}) {
     let cached = null;
     let answered = [];   // done requests: concept terms with an OpenVibe page
     async function loadAnswered() {
         if (!db) return;
         try {
-            const rows = await db.prepare("SELECT name, url, summary FROM term_requests WHERE status = 'done' AND url IS NOT NULL ORDER BY name_key").all();
+            // The most asked answers are kept when there are more than LIMITS.answered; served in name order.
+            const rows = await db.prepare(`SELECT name, url, summary FROM (SELECT name_key, name, url, summary FROM term_requests
+                WHERE status = 'done' AND url IS NOT NULL ORDER BY count DESC, name_key LIMIT ?) AS kept ORDER BY name_key`).all(LIMITS.answered);
             answered = rows.map((r) => ({ id: `concept:${key(r.name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`, label: r.name, aliases: [],
-                url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url);
+                url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url).slice(0, LIMITS.answered);
         } catch (err) { if (log.warn) log.warn(`[terms] answered requests: ${err && err.message}`); }
     }
     function productList() {
@@ -120,10 +195,11 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
             taken.add(k);
             docTerms.push(t);
         }
-        const all = [...base, ...docTerms, ...answered];
+        // Curated, sites, products, tools and approved answers come before harvested docs, so a cut drops docs first.
+        const all = [...base, ...answered, ...docTerms];
         const seen = new Set();
         const externalOk = (t) => t.site !== 'external' || !/(^|\.)openvibe\.[a-z]+$/i.test(new URL(t.url).hostname);
-        const terms = all.filter((t) => t && https(t.url) && externalOk(t) && !seen.has(t.id) && seen.add(t.id));
+        const terms = withinLimits(all.map(bounded).filter((t) => t && externalOk(t) && !seen.has(t.id) && seen.add(t.id)));
         const version = crypto.createHash('sha256').update(JSON.stringify(terms)).digest('base64url').slice(0, 16);
         return { version, terms, at: now() };
     }
@@ -133,7 +209,7 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     }
     async function refresh() { await loadAnswered(); cached = build(); return cached; }
     async function request(rawName, contextUrl) {
-        const name = conceptName(rawName);
+        const name = requestName(rawName);
         if (!name) return { ok: false, error: 'not a concept name' };
         const k = key(name);
         if (get().terms.some((t) => key(t.label) === k || (t.aliases || []).some((a) => key(a) === k))) return { ok: true, known: true };
@@ -141,17 +217,29 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
             ON CONFLICT (name_key) DO UPDATE SET count = term_requests.count + 1, last_at = ov_now()`).run(k, name, https(contextUrl));
         return { ok: true, requested: name };
     }
+    /** Take back one ask (the discovery worker's, when its source pages are gone): an open request nobody else asked for is removed. */
+    async function retract(rawName) {
+        const name = conceptName(safetyForm(rawName));
+        if (!name) return { ok: false, error: 'not a concept name' };
+        const k = key(name);
+        await db.prepare("UPDATE term_requests SET count = count - 1, last_at = ov_now() WHERE name_key = ? AND status = 'open' AND count > 0").run(k);
+        const removed = await db.prepare("DELETE FROM term_requests WHERE name_key = ? AND status = 'open' AND count <= 0").run(k);
+        return { ok: true, removed: !!(removed && (removed.changes || removed.rowCount)) };
+    }
     async function open(limit = 100) {
-        return db.prepare("SELECT name, count, first_at, last_at FROM term_requests WHERE status = 'open' ORDER BY count DESC, first_at ASC LIMIT ?").all(Math.min(500, limit));
+        // The list is public: a request kept from before the safety check that reads as a private identifier is never shown.
+        const rows = await db.prepare("SELECT name, count, first_at, last_at FROM term_requests WHERE status = 'open' ORDER BY count DESC, first_at ASC LIMIT ?").all(Math.min(500, limit));
+        return rows.filter((r) => !isPrivateIdentifier(r.name));
     }
     async function done(rawName, url, summary) {
         const k = key(rawName);
         if (!https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
+        if (url.length > LIMITS.url) return { ok: false, error: `an address of at most ${LIMITS.url} characters` };
         const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ?").run(url, clip(summary, 200) || null, k);
         await refresh();
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
-    return { get, refresh, request, open, done, CURATED };
+    return { get, refresh, request, retract, open, done, CURATED };
 }
 
 function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {
@@ -196,4 +284,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, CURATED, conceptName, siteTerms, toolTerms };
+module.exports = { createTerms, router, CURATED, LIMITS, bounded, conceptName, requestName, safetyForm, isPrivateIdentifier, siteTerms, toolTerms };

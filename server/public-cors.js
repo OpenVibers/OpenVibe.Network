@@ -122,11 +122,14 @@ function originGuard(isAllowed, { log = console, everyMs = 60 * 60 * 1000 } = {}
 // after 5 s: 2,508 of ~11,400 requests in three hours were preflights (2026-10-17). Ten minutes keeps a change to the
 // allow-list quick to take effect.
 const RESTRICTED_MAX_AGE_S = 600;
+// Retry-After is not a header a page on another origin may read unless it is exposed: the account hub on openvibe.my
+// waits for it before its one retry of a 429 or 5xx read (public/js/my/core.js, plan new 32).
+const RESTRICTED_EXPOSE_HEADERS = ['Retry-After'];
 function restrictedCors(origin) {
-    return require('cors')({ origin, credentials: true, maxAge: RESTRICTED_MAX_AGE_S });
+    return require('cors')({ origin, credentials: true, maxAge: RESTRICTED_MAX_AGE_S, exposedHeaders: RESTRICTED_EXPOSE_HEADERS });
 }
 function bearerCors(origin) {
-    return require('cors')({ origin, credentials: false, maxAge: RESTRICTED_MAX_AGE_S });
+    return require('cors')({ origin, credentials: false, maxAge: RESTRICTED_MAX_AGE_S, exposedHeaders: RESTRICTED_EXPOSE_HEADERS });
 }
 
 module.exports = { gate, publicCors, extensionCors, restrictedCors, bearerCors, isPublicDiscoveryPath, originGuard, ALLOW_HEADERS, EXPOSE_HEADERS, RESTRICTED_MAX_AGE_S };
