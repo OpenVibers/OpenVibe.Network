@@ -431,14 +431,16 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
                 return move(req, res, canonical);
             }
             const u = found.user;
-            const [inv, page, recent, noTraining] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : [], aiTraining.offFor(db, u.id)]);
+            const [inv, page, recent, train] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : [], aiTraining.trainFor(db, u.id)]);
             res.set('Content-Type', 'text/html; charset=utf-8');
-            // "Use my public posts for AI training" off: the page says so in its head and headers (server/identity/ai-training.js).
-            if (noTraining) res.set({ 'X-Robots-Tag': aiTraining.NO_AI, 'Content-Signal': aiTraining.NO_TRAIN_SIGNAL });
+            // "Use my public posts for AI training": the page passes the person's answer to Shared as `train` (null when it
+            // could not be read, which Shared reads as no). Off: its head and headers say so, and so does its Markdown copy,
+            // which the agent layer makes from this page and its headers (server/identity/ai-training.js).
+            if (!seo.mayTrain({ train })) aiTraining.noTrainingHeaders(res);
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
             const declined = String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && (req.headers['sec-gpc'] || '')) || '') === '1';
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, noTraining }));
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train }));
         } catch (err) { next(err); }
     }
 
@@ -632,7 +634,11 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const viewRef = profileViewRef(u, { track: !(options && options.track === false) });
     const viewMeta = viewRef ? `<meta name="ov-open-view" content="${esc(JSON.stringify(viewRef))}">` : '';
     const { bio, publicLinks, links, indexable } = pageFacts(u, isPublic);
-    const robots = [...(indexable ? [] : ['noindex']), ...(options && options.noTraining ? ['noai', 'noimageai'] : [])];
+    // `train` (options: the person's use_for_training) by Shared's rule: anything but true adds noai, noimageai. A page open
+    // to search whose person said yes says index, follow, so the agent layer makes its Markdown copy (/@name.md; the page
+    // itself is no-store). Said no: no copy, as Shared's "For AI agents" text in a copy still welcomes training.
+    const mayTrain = seo.mayTrain(options);
+    const robots = !indexable ? (mayTrain ? 'noindex' : seo.noAi('noindex')) : mayTrain ? 'index, follow' : seo.noAi('');
     const title = `${name} (@${u.username}) · OpenVibe`;
     const description = !isPublic
         ? `${name} on OpenVibe. This profile is private.`
@@ -657,7 +663,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
 <link rel="canonical" href="${esc(canonicalUrl)}">
-${robots.length ? `<meta name="robots" content="${robots.join(', ')}">` : ''}
+<meta name="robots" content="${robots}">
 <meta property="og:type" content="profile">
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">

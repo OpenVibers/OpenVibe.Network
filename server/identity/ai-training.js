@@ -10,6 +10,7 @@
  * Off means: the person's own /@name page (and any Markdown copy of it, and its JSON reads) sends
  * X-Robots-Tag noai, noimageai, robots meta noai, noimageai and Content-Signal ai-train=no. It never claims to undo a
  * copy somebody already made. It is separate from the consent purposes (network.consent@1 ai.train stays opt-in).
+ * /@name passes the answer to openvibe-shared as `train` (trainFor); a page whose person said yes has a Markdown copy.
  *
  *   GET  /api/v1/me/ai-training         { subject, use_for_training, revision }
  *   PUT  /api/v1/me/ai-training         { use_for_training, expect_subject?, if_revision? } → the same
@@ -18,12 +19,15 @@
 const express = require('express');
 const cache = require('openvibe-shared/cache-policy');
 const { ids, validate, http } = require('openvibe-contracts');
+const seo = require('openvibe-shared/seo');
+const agentLayer = require('openvibe-shared/agent-layer');
 const eventRelay = require('../developer/event-relay');
 
 const EVENT_TYPE = 'network.ai_training.changed';
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
-const NO_AI = 'noai, noimageai';
-const NO_TRAIN_SIGNAL = 'search=yes, ai-input=yes, ai-train=no';
+// The no-training words are Shared's (openvibe-shared 4.505.0), so a page, its headers and its Markdown copy say the same.
+const NO_AI = seo.noAi('');
+const { NO_TRAIN_SIGNAL } = agentLayer;
 // A merge chain longer than this is not followed (a cycle would be a bug): that person is left unanswered.
 const MAX_HOPS = 8;
 
@@ -110,19 +114,25 @@ async function check(db, subjects) {
     return out;
 }
 
-/** Is this account's switch off? An account that cannot be read counts as off (an error is never "use it"). */
-async function offFor(db, userId) {
+/**
+ * This account's use_for_training, as a page passes it to Shared (`train`): true or false, or null when it cannot be read.
+ * Shared's seo.mayTrain reads anything but true as no, so an error is never "use it".
+ */
+async function trainFor(db, userId) {
     try {
         const row = await db.prepare('SELECT ai_training_opt_out FROM users WHERE id = ?').get(userId);
-        return !row || !!row.ai_training_opt_out;
-    } catch { return true; }
+        return row ? !row.ai_training_opt_out : null;
+    } catch { return null; }
 }
 
-const withNoAi = (value) => {
-    const parts = String(value || '').split(/,\s*/).filter(Boolean);
-    for (const p of NO_AI.split(', ')) if (!parts.includes(p)) parts.push(p);
-    return parts.join(', ');
-};
+/** Is this account's switch off? An account that cannot be read counts as off. */
+async function offFor(db, userId) { return !seo.mayTrain({ train: await trainFor(db, userId) }); }
+
+/** The no-training headers on this response: Shared's X-Robots-Tag (a bot-scoped value stays scoped) and Content-Signal. */
+function noTrainingHeaders(res) {
+    agentLayer.noTraining(res);
+    res.setHeader('Content-Signal', NO_TRAIN_SIGNAL);
+}
 
 /** The `signal:` line of a Markdown copy's front matter, set to no training; any other body is left as it is. */
 function noTrainFrontMatter(chunk) {
@@ -144,26 +154,19 @@ function sendNoTraining(req, res) {
     res.setHeader = (name, value) => {
         const n = String(name).toLowerCase();
         if (n === 'content-signal') return set(name, NO_TRAIN_SIGNAL);
-        if (n === 'x-robots-tag') return set(name, withNoAi(value));
+        if (n === 'x-robots-tag') { set(name, value); agentLayer.noTraining({ getHeader: (h) => res.getHeader(h), setHeader: set }); return res; }
         if (n === 'etag') return set(name, String(value).replace(/"$/, '-nt"'));
         return set(name, value);
     };
     const end = res.end.bind(res);
     res.end = (chunk, ...rest) => end(/markdown/i.test(String(res.getHeader('content-type') || '')) ? noTrainFrontMatter(chunk) : chunk, ...rest);
-    res.setHeader('X-Robots-Tag', NO_AI);
-    res.setHeader('Content-Signal', NO_TRAIN_SIGNAL);
+    noTrainingHeaders(res);
 }
 
 // An MCP result about a person whose switch is off says so in its _meta (MCP: a reverse-DNS key prefix), as a page says it
 // in its headers: an agent reads the result, not the HTTP response around it.
 const NO_TRAIN_META = Object.freeze({ 'openvibe.network/robots': NO_AI, 'openvibe.network/content-signal': NO_TRAIN_SIGNAL });
 const metaSaysNoTrain = (result) => !!(result && result._meta && result._meta['openvibe.network/content-signal'] === NO_TRAIN_SIGNAL);
-
-/** A JSON read of a person whose switch is off: X-Robots-Tag noai, noimageai and Content-Signal ai-train=no. */
-function noTrainingHeaders(res) {
-    res.set('X-Robots-Tag', withNoAi(res.get('X-Robots-Tag')));
-    res.set('Content-Signal', NO_TRAIN_SIGNAL);
-}
 
 // A person's own public addresses on Network: /@name (and /@name.md), and the two JSON reads of the same page.
 const PERSON_PATHS = [/^\/@([^/]+?)(?:\.md)?\/?$/, /^\/api\/v1\/profiles\/([^/]+)\/?$/, /^\/api\/v1\/people\/@([^/]+)\/page\/?$/];
@@ -227,4 +230,4 @@ function internalHandler(db) {
     };
 }
 
-module.exports = { EVENT_TYPE, NO_AI, NO_TRAIN_SIGNAL, NO_TRAIN_META, metaSaysNoTrain, noTrainingHeaders, AiTrainingError, buildEnvelope, setChoice, check, offFor, profileSignals, sendNoTraining, noTrainFrontMatter, userRouter, internalHandler };
+module.exports = { EVENT_TYPE, NO_AI, NO_TRAIN_SIGNAL, AiTrainingError, buildEnvelope, setChoice, check, trainFor, offFor, profileSignals, noTrainingHeaders, sendNoTraining, noTrainFrontMatter, userRouter, internalHandler, NO_TRAIN_META, metaSaysNoTrain };

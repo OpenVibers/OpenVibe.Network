@@ -630,7 +630,7 @@ on the account page (AI & Data); it is separate from the consent purposes, which
   `network_event_outbox` in the same transaction; a save that changes nothing writes nothing. An account deletion
   writes it too, off for the account and each account folded into it, above every revision they had.
 - Services: `POST /internal/ai-training/check` with up to 500 subjects, service token with `network.ai_training.read`
-  (nobody holds it yet). Unknown subjects answer on at revision 0, a deleted account off one revision above its last
+  (Blog, Chat, Community, Live and Media hold it). Unknown subjects answer on at revision 0, a deleted account off one revision above its last
   change, a merged-away subject its survivor's switch; a failed read is a 503, never an answer.
 - Off: `/@name`, any Markdown copy of it and its JSON reads send `X-Robots-Tag: noai, noimageai` and
   `Content-Signal: search=yes, ai-input=yes, ai-train=no`, and the page has `<meta name="robots" content="noai, noimageai">`.
@@ -639,6 +639,10 @@ on the account page (AI & Data); it is separate from the consent purposes, which
   a script on `/mcp/all`) puts `openvibe.network/robots` and `openvibe.network/content-signal` in the result's `_meta`
   and sends the headers. If the switch cannot be read, all of these send the no-training signals. It never undoes a
   copy already made.
+- `/@name` passes the switch to openvibe-shared as `train` (`seo.mayTrain`, `seo.noAi`, the agent layer's `noTraining`
+  and `NO_TRAIN_SIGNAL`), so the words are Shared's. A profile open to search whose person said yes says
+  `index, follow`, and the agent layer makes its Markdown copy (`/@name.md`, or `Accept: text/markdown`) with
+  `ai-train=yes`. Said no, or unreadable: no copy is made (Shared's "For AI agents" text in a copy still welcomes training).
 
 ---
 
