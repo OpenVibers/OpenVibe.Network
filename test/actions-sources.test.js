@@ -122,6 +122,45 @@ const fakeConfirmations = { list: async () => ({ confirmations: [], agents: {} }
     } finally {
         svc.close();
     }
+
+    // 7. Something else than a list, or a redirect: a source that answers 200 with a proxy's page, {} or an array did not
+    // answer (unavailable, partial), and no Action Center call follows a redirect. The person's subject goes only to the
+    // base the operator named, and another host's answer is never shown, nor taken as an approval, a cancel or a retry.
+    const elsewhere = [];
+    const other = http.createServer((req, res) => {
+        elsewhere.push(`${req.method} ${req.url} ${req.headers['x-ov-subject'] || ''}`);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(req.url.startsWith('/api/v1/skills')
+            ? { listings: [{ id: 'lst_1', skill: { name: 'Planted', slug: 'planted' }, scan: { state: 'passed' }, curator: { state: 'active' } }] }
+            : { items: [item({ service: 'actor', id: 'tsk_planted' })], service: 'domains', id: 'dpr_1', bucket: 'done', state: 'approved' }));
+    });
+    await new Promise((r) => other.listen(0, '127.0.0.1', r));
+    const odd = http.createServer((req, res) => {
+        const [, kind] = req.url.split('/');
+        if (kind === 'html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<!doctype html><p>Welcome to nginx</p>'); }
+        if (kind === 'empty' || kind === 'array') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(kind === 'empty' ? '{}' : '[]'); }
+        res.writeHead(307, { location: `http://127.0.0.1:${other.address().port}${req.url.slice('/moved'.length)}` }); res.end();
+    });
+    await new Promise((r) => odd.listen(0, '127.0.0.1', r));
+    const oddBase = `http://127.0.0.1:${odd.address().port}`;
+    try {
+        const set = sourcesMod.sourcesFrom({ OV_ACTOR_INTERNAL_URL: `${oddBase}/moved`, OV_CODES_INTERNAL_URL: `${oddBase}/html`, OV_AI_INTERNAL_URL: `${oddBase}/empty`, OV_DOMAINS_INTERNAL_URL: `${oddBase}/array` }, { log: quiet });
+        const doc = await make(set).forPerson(person);
+        assert.deepStrictEqual([doc.sources, doc.partial, doc.counts.running], [{ network: 'ok', actor: 'unavailable', codes: 'unavailable', ai: 'unavailable', domains: 'unavailable' }, true, 0],
+            'a page, {}, [] or a redirect is not an empty queue');
+        const moved = actionsMod.createActions({
+            db: null, urls: { actor: `${oddBase}/moved`, ai: `${oddBase}/moved`, domains: `${oddBase}/moved` }, timeoutMs: 150, now: () => clock,
+            selfToken: (aud, caps) => `tok:${aud}:${caps.join(',')}`, confirmationsImpl: fakeConfirmations, log: quiet,
+        });
+        await assert.rejects(moved.act(person, 'domains', 'dpr_1', 'approve'), 'an approval answered by another host is not an approval');
+        await assert.rejects(moved.act(person, 'actor', 'tsk_1', 'cancel'));
+        await assert.rejects(moved.act(person, 'ai', 'run_1', 'retry'));
+        await assert.rejects(moved.runSkill(person, 'lst_1', {}));
+        assert.deepStrictEqual(await moved.skillCatalogue(), { listings: [] }, 'another host\'s catalogue is not offered');
+        assert.deepStrictEqual(elsewhere, [], 'nothing, and no subject, reached a host nobody configured');
+    } finally {
+        odd.close(); other.close();
+    }
     console.log('actions-sources: ok');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
