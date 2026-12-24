@@ -26,8 +26,9 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('accou
         const page = await h.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
         // Static page with scripts stripped: a short settle is enough (the evaluate below forces layout).
         await page.goto(`http://127.0.0.1:${server.address().port}/`, { quietMs: 150, minMs: 50, maxMs: 10000 });
+        // The Profile section's two rows; the AI training row in AI & Data has its own test (my-ai-training-switch-chrome).
         const got = JSON.parse(await page.evaluate(`JSON.stringify((() => {
-            const rows = [...document.querySelectorAll('label.ovk-set-row.ovk-set-switch')].map((row) => {
+            const rows = [...document.querySelectorAll('#sec-profile label.ovk-set-row.ovk-set-switch')].map((row) => {
                 const cs = getComputedStyle(row), inp = row.querySelector('input'), r = row.getBoundingClientRect(), ir = inp.getBoundingClientRect();
                 return { display: cs.display, textTransform: cs.textTransform, marginBottom: cs.marginBottom, width: r.width, input: [ir.width, ir.height], href: row.querySelector('a') ? row.querySelector('a').href : null };
             });
