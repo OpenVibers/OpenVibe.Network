@@ -36,9 +36,10 @@ const summary = (people) => ({
 const groups = Array.from({ length: 101 }, (_, i) => bot(`Bot${String(i + 1).padStart(3, '0')}`, 'bot', 101 - i, i === 100 ? 1e9 : i === 99 ? 5e3 : 1e3));
 const sumOf = (rows) => rows.reduce((a, b) => a + b.requests, 0);
 // A stub of OpenVibe.Report's /traffic over the rows it holds (`db`), each answer read at once: the totals, the rows and
-// their count from one snapshot. 'old' is Report as it runs today (query.js summary: ORDER BY SUM(requests) DESC LIMIT
-// 100, no word on its order or count); 'new' ranks by ?sort=bytes|requests before the limit and says bots_sort and
-// bots_count, counted by the statement that read the rows.
+// their count from one snapshot. 'old' is Report before OpenVibe.Report#536 (query.js summary: ORDER BY SUM(requests)
+// DESC LIMIT 100, no word on its order or count); 'new' is Report with it: ranks by ?sort=bytes|requests before the limit
+// and says bots_sort and bots_count, counted by the statement that read the rows (its test/traffic-bots-rank.test.js
+// runs that query over these 101 groups in a real database).
 const answerOf = (db, sort, kind) => {
     const all = db.map((b) => ({ ...b }));
     const by = kind === 'new' && sort === 'bytes' ? 'bytes' : 'requests';

@@ -104,11 +104,12 @@ function bytesText(v) {
 const SORTS = ['bytes', 'requests'];
 // Report's /traffic lists at most 100 agents (OpenVibe.Report server/traffic/query.js summary, LIMIT 100). Which 100, and
 // whether that was every one, are Report's to say, from the one statement that read the rows:
-//   ?sort=bytes|requests   the order Report ranks by before its limit (today it ranks by requests and ignores the word)
+//   ?sort=bytes|requests   the order Report ranks by before its limit (OpenVibe.Report#536; a Report before it ranks by
+//                          requests and ignores the word)
 //   bots_sort              the order the rows were ranked by before the limit, as Report did it
 //   bots_count             how many agents the window holds, counted by that same statement (COUNT(*) OVER ()), so one
 //                          database snapshot gives both the rows and whether they are all of them
-// An answer without them is today's Report: ranked by requests, and a list at the limit may be cut (nothing in one answer
+// An answer without them is a Report before #536: ranked by requests, and a list at the limit may be cut (nothing in one answer
 // can prove 100 rows whole, and a second read is another snapshot: see the review of #1732). A cut list ranked by bytes
 // is the 100 that took the most bandwidth, so Most bandwidth shows its leader; a cut list ranked by anything else has no
 // bandwidth ranking here, and the page says so.
@@ -216,7 +217,7 @@ function renderOverview({ answers, days, sort, config }) {
     const ok = Boolean(main && !main.error);
     const list = ok ? main.list : null;
     const cut = ok && list.cut;
-    // A cut list in another order than the one asked (today's Report ranks by requests only): the leader may be one Report
+    // A cut list in another order than the one asked (a Report before #536 ranks by requests only): the leader may be one Report
     // left out, so no row is shown as that ranking.
     const noRanking = cut && list.ranked !== sort;
     const qs = (s, d) => `/admin/crawlers?sort=${s}&days=${d}`;
