@@ -1041,7 +1041,11 @@ require('./developer/confirmations').start(db);
 let feedApi = null;
 let termDiscovery = null;
 {
-    const actions = require('./actions').createActions({ db, selfToken, urls: {
+    // The queue's sources (server/actions/sources.js): the four built in, plus any typed in OV_ACTIONS_SOURCES (empty by
+    // default), each checked against openvibe-contracts; the built-ins keep their own URLs below.
+    const actionSources = require('./actions/sources').sourcesFrom(process.env);
+    const actions = require('./actions').createActions({ db, selfToken, sources: actionSources.sources, refused: actionSources.refused, urls: {
+        ...actionSources.urls,
         actor: process.env.OV_ACTOR_INTERNAL_URL || 'http://127.0.0.1:4950',
         codes: process.env.OV_CODES_INTERNAL_URL || 'http://127.0.0.1:4900',
         ai: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700',
