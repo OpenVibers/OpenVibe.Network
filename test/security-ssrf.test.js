@@ -157,6 +157,7 @@ const REVIEWED = {
     'server/auth/providers/openid2.js fetch': [2, 'Steam\'s fixed OpenID endpoint and GetPlayerSummaries'],
     'server/auth/providers/routes.js fetch': [2, 'the owner\'s verify read: the fixed authorize or OpenID endpoint'],
     'server/developer/event-relay.js sdk client': [4, 'OV_EVENTS_INTERNAL_URL (operator config)'],
+    'server/admin/crawlers.js sdk client': [1, 'the staff Crawlers page (12-23): openvibe-sdk/report at Report\'s operator-configured public base (config.feed.reportUrl, OV_REPORT_URL, default https://openvibe.report), the SDK\'s fixed /api/v1/traffic and /api/v1/traffic/bots/<name> paths with the name cut to 80 characters and percent-encoded, a 1/7/30 day window, no token or cookie sent, 5 s timeout, one retry; no request value names a host'],
     'server/discord/discord-service.js fetch': [2, 'discord.js channels.fetch: Discord API only'],
     'server/discord/discord-service.js discord.js': [1, 'discord.js login: Discord gateway only'],
     // The generic .login matcher also catches the SDK's non-Discord handler.
