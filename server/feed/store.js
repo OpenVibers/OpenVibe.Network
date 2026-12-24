@@ -61,11 +61,18 @@ const GENERIC_TITLE = /^(New post on (the |an )|News: a new story$)/i;
 
 async function upsertItem(db, it) {
     it = { ...it, title: readableTitle(it) };
-    const at = iso(it.occurred_at) || new Date().toISOString();
+    let at = iso(it.occurred_at) || new Date().toISOString();
     const key = [it.source_service, it.source_type, String(it.source_id)];
+    const todayEvent = it.source_service === 'today' && String(it.source_type) === 'event';
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
         const had = await find.get(...key);
+        // A removed Today card keeps one original feed position (id and occurrence time) across site-first and
+        // legacy-first readers, including equal timestamps and feed cursors: any later upsert restores that row.
+        const position = todayEvent && !had
+            ? await db.prepare('SELECT feed_id, occurred_at FROM feed_today_tombstones WHERE source_id = ?').get(String(it.source_id))
+            : null;
+        if (position && iso(position.occurred_at)) at = iso(position.occurred_at);
         const incomingOrigin = it.origin || 'user';
         // A later read that only knows a system/default author never downgrades an existing user/ai attribution.
         const origin = had && incomingOrigin === 'system' && had.origin && had.origin !== 'system' ? had.origin : incomingOrigin;
@@ -108,13 +115,24 @@ async function upsertItem(db, it) {
                     occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, updated_at = now()
                 WHERE source_service = ? AND source_type = ? AND source_id = ?`)
                 .run(...values.slice(0, 19), ...values.slice(20), moving ? true : false, at, ...key);
+            if (todayEvent) await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(String(it.source_id));
             return { item: await find.get(...key), created: false };
         }
-        await db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name,
-                actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
-                price_amount, price_currency, was_price, store_name)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .run(...key, ...values);
+        const restoreId = position && Number.isSafeInteger(Number(position.feed_id)) && Number(position.feed_id) > 0 ? Number(position.feed_id) : null;
+        if (restoreId != null) {
+            await db.prepare(`INSERT INTO feed_items (id, source_service, source_type, source_id, kind, title, text, url, site, site_name,
+                    actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
+                    price_amount, price_currency, was_price, store_name)
+                    OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(restoreId, ...key, ...values);
+        } else {
+            await db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name,
+                    actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
+                    price_amount, price_currency, was_price, store_name)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(...key, ...values);
+        }
+        if (todayEvent) await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(String(it.source_id));
         return { item: await find.get(...key), created: true };
     });
 }
@@ -212,8 +230,47 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
 }
 
 async function removeItem(db, service, type, id) {
-    const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, String(id));
+    const sid = String(id);
+    if (service === 'today' && type === 'event') {
+        // Every Today withdrawal reaching this generic path (site-feeds, the old reader, a hidden/out-of-window
+        // reconciliation) is reversible: it leaves a position receipt so a later public event returns at the same
+        // spot, including when its original timestamp ties another card. Today's public feed withdraws by
+        // { type, id } only, so nothing a feed response says can erase a saved position here; the one exception
+        // is Network's own record that the card's owner account was erased. A removal Today verified to Network's
+        // service token goes through purgeTodayEvent instead.
+        return await db.tx(async () => {
+            const row = await db.prepare(`SELECT f.id, f.occurred_at,
+                    CASE WHEN u.deleted_at IS NOT NULL THEN 1 ELSE 0 END AS owner_erased
+                FROM feed_items f
+                LEFT JOIN users u ON u.subject_id = f.actor_subject
+                WHERE f.source_service = 'today' AND f.source_type = 'event' AND f.source_id = ?`).get(sid);
+            const erased = Boolean(row && Number(row.owner_erased) === 1);
+            const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, sid);
+            if (erased) {
+                await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(sid);
+            } else if (row) {
+                await db.prepare(`INSERT INTO feed_today_tombstones (source_id, feed_id, occurred_at, removed_at) VALUES (?, ?, ?, now())
+                    ON CONFLICT (source_id) DO UPDATE SET removed_at = now()`).run(sid, row.id, row.occurred_at);
+            }
+            return Number(r.changes || 0);
+        });
+    }
+    const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, sid);
     return Number(r.changes || 0);
+}
+
+/**
+ * A Today event removal Today verified (cancelled, or deleted after it was publicly served), read with Network's
+ * own today.feed.reconcile service token: the active card and any saved position receipt both go. Only the
+ * authenticated feed_status reconciliation in sources.js may call this; feed responses never reach it.
+ */
+async function purgeTodayEvent(db, id) {
+    const sid = String(id);
+    return await db.tx(async () => {
+        const r = await db.prepare("DELETE FROM feed_items WHERE source_service = 'today' AND source_type = 'event' AND source_id = ?").run(sid);
+        await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(sid);
+        return Number(r.changes || 0);
+    });
 }
 
 /** Remove every item a source no longer lists (a gallery page, a recordings feed): the kept ids survive. */
@@ -478,4 +535,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeMissing, confirmMissing, clearMisses, setSpans, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeMissing, confirmMissing, clearMisses, setSpans, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
