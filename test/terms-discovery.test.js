@@ -105,6 +105,22 @@ const PRIVATE_SUBJECT = ['usr', '01JAB2C3D4E5F6G7H8J9K0MNPQ'].join('_');
     calls.length = 0;
     for (const table of ['term_discovery_heads', 'term_discovery_publications']) await db.prepare(`DELETE FROM ${table}`).run();
 
+    // Dots and hosts: a middle dot, a katakana middle dot, a two-dot leader or a host under an unlisted top-level domain
+    // reads as the IP or domain it spells, so discovery never promotes it to the public request list either.
+    const DOTTED = ['Call 10\u00b70\u00b70\u00b71 Now', 'Call 10\u30fb0\u30fb0\u30fb1 Now', 'Call 10\u20250\u20250\u20251 Now', 'Visit Example\u00b7shop Today', 'Visit Example.online Today'];
+    for (const d of DOTTED) assert.ok(isPrivateIdentifier(d), `private as a dot: ${d}`);
+    for (const [i, path] of [[1, 'dot-one'], [2, 'dot-two']]) {
+        nextConcepts = [...DOTTED, 'Dotted Protocol'];
+        const dotted = await discovery.discover({ service: 'blog', url: `https://openvibe.blog/post/${path}`, revision: `dot${i}`, title: 'Contact',
+            text: `${DOTTED.join(', ')} and Dotted Protocol.`, ...PUB });
+        assert.deepStrictEqual(dotted.concepts, ['Dotted Protocol'], 'only the eligible concept');
+    }
+    assert.deepStrictEqual((await terms.open()).map((r) => r.name), ['Dotted Protocol'], 'no dotted private identifier reaches the public request list');
+    for (const path of ['dot-one', 'dot-two']) await discovery.discover({ service: 'blog', url: `https://openvibe.blog/post/${path}`, deleted: true });
+    assert.deepStrictEqual(await terms.open(), [], 'deleting both pages clears the automatic request');
+    calls.length = 0;
+    for (const table of ['term_discovery_heads', 'term_discovery_publications']) await db.prepare(`DELETE FROM ${table}`).run();
+
     // One public page: known terms, OpenVibe terms, people/author names, handles, private identifiers, URLs/markup,
     // ungrounded answers and the author name are dropped; the valid source-grounded concept is recorded once.
     nextConcepts = ['OpenVibe Connect', '@someone', 'lowercase', 'http://x.y/z', 'a b c d e f g', '<script>', 'Tailscale Funnel', 'tailscale  funnel',

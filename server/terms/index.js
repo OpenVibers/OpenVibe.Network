@@ -20,7 +20,10 @@
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
  * Never a person: a request that looks like a username or a person's name is refused. Never a private identifier: a
- * request is read in its NFKC safety form, so a full-width email, IP or domain is refused like its ASCII spelling.
+ * request is read in its NFKC safety form, so a full-width email, IP or domain is refused like its ASCII spelling, a
+ * middle dot or a two-dot leader reads as a dot (10·0·0·1, 10‥0‥0‥1), and a host under any top-level domain is a domain.
+ * Every field is a JSON string (or absent where it is optional): a number, an array or an object is refused, never
+ * turned into text.
  *
  * Bounded (plan 197): the sites that read this list refuse a whole reply that is too large or too long
  * (openvibe-shared/ov-terms-linker: 2 MiB, 10,000 terms) and drop a term whose fields are too long (OpenVibe.Live's
@@ -118,6 +121,7 @@ function toolTerms(catalog) {
 
 /** A request must be a concept: two to five words or one word with a capital or digit, no @, no URL, not a known name. */
 function conceptName(raw) {
+    if (typeof raw !== 'string') return null;   // ['A B'], 12345 or { toString } would pass once made text
     const name = clip(raw, 80).replace(/\s+/g, ' ');
     if (name.length < 3 || /[@<>{}\\]|https?:|\.\w{2,}\//i.test(name)) return null;
     const words = name.split(' ');
@@ -133,7 +137,9 @@ const PRIVATE_ID_PATTERNS = [
     /\b(?:[a-f0-9]{1,4}:){2,}[a-f0-9]{1,4}\b/i,                         // IPv6 address
     /\bwww\.[a-z0-9-]+/i,                                               // bare www host
     /\bhttps?:\/\//i,                                                   // URL
-    /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|ai|app|dev|edu|gov|co|uk|de|fr|es|it|nl|ca|au|info|biz|me|tv|xyz|so|example|local|internal|lan|test)\b/i,
+    // Any host name, not only a list of top-level domains (example.shop, example.online, 例子.中国, example.xn--p1ai);
+    // a few file suffixes that are no top-level domain stay concepts (Node.js, Vue.js).
+    /(?<![\p{L}\p{N}_-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:xn--[a-z0-9-]+|(?!(?:js|ts|jsx|tsx|mjs|cjs|json|ya?ml|toml|txt)(?![\p{L}\p{N}_-]))\p{L}{2,63})(?![\p{L}\p{N}_-])/iu,
     /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, // UUID
     /\b(?:usr|obj|chn|msg|tok|run|prj|app|bea|sk|pk|rk|gh[sopur]|AKIA|AIza)[_-][A-Za-z0-9_-]{6,}\b/, // ids/tokens/keys
     /\b[a-f0-9]{24,}\b/i,                                               // long hex hash/token
@@ -145,8 +151,15 @@ const PRIVATE_ID_PATTERNS = [
  * dropped, the ideographic full stop NFKC keeps read as a dot, dash lookalikes as '-'.
  */
 const safetyForm = (s) => String(s == null ? '' : s).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\u3002/g, '.').replace(/[\u2010-\u2015\u2212]/g, '-');
+/** Characters NFKC keeps that a reader still takes for a dot: middle dots, bullets, dot operators, other scripts' full stops. */
+const DOT_LOOKALIKES = /[\u00b7\u0387\u06d4\u0701\u0702\u1362\u16eb\u2022\u2027\u2219\u22c5\u2981\u2e31\u2e33\u2e3c\u3002\u30fb\ua60e\uff61\uff65]/gu;
+/**
+ * The form the private-identifier check also reads (never stored): the safety form with every dot lookalike as '.' and
+ * a run of dots (the two-dot leader ‥ is '..' after NFKC) as one, so 10·0·0·1, 10・0・0・1 and 10‥0‥0‥1 read as 10.0.0.1.
+ */
+const dotForm = (s) => safetyForm(s).replace(DOT_LOOKALIKES, '.').replace(/\.{2,}/g, '.');
 function isPrivateIdentifier(name) {
-    const forms = [String(name || ''), safetyForm(name)];
+    const forms = [String(name || ''), safetyForm(name), dotForm(name)];
     return forms.some((f) => PRIVATE_ID_PATTERNS.some((re) => re.test(f)));
 }
 /**
@@ -157,6 +170,15 @@ function requestName(raw) {
     if (typeof raw !== 'string' || isPrivateIdentifier(raw)) return null;
     const name = conceptName(safetyForm(raw));
     return name && !isPrivateIdentifier(name) ? name : null;
+}
+
+const optionalText = (v) => v === undefined || v === null || typeof v === 'string';
+
+/** Why a request body is refused before anything is counted or recorded, or null when it may go on. */
+function requestProblem(rawName, contextUrl) {
+    if (!requestName(rawName)) return 'not a concept name';
+    if (!optionalText(contextUrl)) return 'context_url must be a string';
+    return null;
 }
 
 function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(), log = console } = {}) {
@@ -209,8 +231,9 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     }
     async function refresh() { await loadAnswered(); cached = build(); return cached; }
     async function request(rawName, contextUrl) {
+        const problem = requestProblem(rawName, contextUrl);
+        if (problem) return { ok: false, error: problem };
         const name = requestName(rawName);
-        if (!name) return { ok: false, error: 'not a concept name' };
         const k = key(name);
         if (get().terms.some((t) => key(t.label) === k || (t.aliases || []).some((a) => key(a) === k))) return { ok: true, known: true };
         await db.prepare(`INSERT INTO term_requests (name_key, name, context_url) VALUES (?, ?, ?)
@@ -232,20 +255,67 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         return rows.filter((r) => !isPrivateIdentifier(r.name));
     }
     async function done(rawName, url, summary) {
+        if (typeof rawName !== 'string' || !rawName.trim()) return { ok: false, error: 'name must be a string' };
+        if (!optionalText(summary)) return { ok: false, error: 'summary must be a string' };
         const k = key(rawName);
-        if (!https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
+        if (typeof url !== 'string' || !https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
         if (url.length > LIMITS.url) return { ok: false, error: `an address of at most ${LIMITS.url} characters` };
         const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ?").run(url, clip(summary, 200) || null, k);
         await refresh();
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
-    return { get, refresh, request, retract, open, done, CURATED };
+    return { get, refresh, request, retract, open, done, CURATED, requestCounts: db ? requestCounts(db) : null };
 }
 
-function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role) }) {
+/**
+ * The day's request counts in the database (migrations/0138_term_request_days.sql), as an openvibe-sdk/limits store:
+ * a restart, a deploy or a second process keeps counting the same day. One statement checks and counts, so two requests
+ * at once cannot both take the 30th. The caller is kept only as a SHA-256 of the limit's name and actor, and only for
+ * the current UTC day: the first count of a new day deletes the days before it.
+ */
+function requestCounts(db) {
+    let prunedBefore = null;
+    return {
+        async hit(name, actor, windows, t) {
+            if (windows.length !== 1 || windows[0][0] !== 'day') throw new Error('terms: the stored counts keep UTC days only');
+            const [, max, len] = windows[0];
+            const start = Math.floor(t / len) * len;
+            const day = new Date(start * 1000).toISOString().slice(0, 10);
+            if (prunedBefore !== day) {
+                await db.prepare('DELETE FROM term_request_days WHERE day < ?').run(day);
+                prunedBefore = day;
+            }
+            const who = crypto.createHash('sha256').update(`${name}|${actor}`).digest('hex');
+            const counted = await db.prepare(`INSERT INTO term_request_days (who, day, count) VALUES (?, ?, 1)
+                ON CONFLICT (who, day) DO UPDATE SET count = term_request_days.count + 1 WHERE term_request_days.count < ?
+                RETURNING count`).get(who, day, max);
+            return counted ? { limited: false } : { limited: true, window: 'day', max, retry: start + len - t };
+        },
+    };
+}
+
+/**
+ * The request limit: 30 a day for each signed-in caller, counted by openvibe-sdk/limits in fixed UTC-day windows. The
+ * counts are kept in the database (requestCounts above, from terms.requestCounts), so they survive a restart; only if
+ * the database fails is a request counted in this process instead (at most `maxActors` counters, the least recently
+ * seen forgotten first). A body that is not a concept name (a string) is refused before it is counted, so a typo never
+ * spends the day.
+ */
+const REQUESTS_PER_DAY = 30;
+function requestLimiter({ maxActors = 50_000, now, store = null, log } = {}) {
+    const { createActorLimiter, defaultActor } = require('openvibe-sdk/limits');
+    return createActorLimiter({ limits: { day: REQUESTS_PER_DAY }, maxActors, standing: false, actor: defaultActor, store,
+        ...(now ? { now } : {}), ...(log ? { log } : {}) })('terms.request');
+}
+
+function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), limits = {} }) {
     const r = express.Router();
     const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', Vary: 'Origin' });
-    const perDay = new Map();
+    const perDay = requestLimiter({ store: terms.requestCounts || null, ...limits });
+    const conceptFirst = (req, res, next) => {
+        const problem = requestProblem(req.body && req.body.name, req.body && req.body.context_url);
+        return problem ? res.status(400).json({ ok: false, error: problem }) : next();
+    };
     r.get('/', (req, res) => {
         const g = terms.get();
         cors(res).set({ ETag: `"${g.version}"`, 'Cache-Control': 'public, max-age=300' });
@@ -256,14 +326,7 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
         cors(res).set('Cache-Control', 'public, max-age=60');
         try { res.json({ requests: await terms.open(Number(req.query.limit) || 100) }); } catch { res.status(503).json({ error: 'unavailable' }); }
     });
-    r.post('/request', requireAuth, express.json({ limit: '4kb' }), async (req, res) => {
-        const who = req.user && (req.user.subject_id || req.user.id);
-        const day = new Date().toISOString().slice(0, 10);
-        const k = `${day}:${who}`;
-        const n = (perDay.get(k) || 0) + 1;
-        if (perDay.size > 50_000) perDay.clear();
-        perDay.set(k, n);
-        if (n > 30) return res.status(429).json({ error: '30 requests a day' });
+    r.post('/request', requireAuth, express.json({ limit: '4kb' }), conceptFirst, perDay, async (req, res) => {
         try {
             const out = await terms.request(req.body && req.body.name, req.body && req.body.context_url);
             res.status(out.ok ? 200 : 400).json(out);
@@ -284,4 +347,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, CURATED, LIMITS, bounded, conceptName, requestName, safetyForm, isPrivateIdentifier, siteTerms, toolTerms };
+module.exports = { createTerms, router, requestLimiter, requestCounts, REQUESTS_PER_DAY, CURATED, LIMITS, bounded, conceptName, requestName, safetyForm, dotForm, isPrivateIdentifier, siteTerms, toolTerms };
