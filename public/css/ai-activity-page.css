@@ -33,6 +33,7 @@ a:focus-visible { outline: 2px solid currentColor; outline-offset: .25rem; }
     overflow-wrap: anywhere;
 }
 .aia-nav { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; align-items: center; justify-content: space-between; min-height: 4rem; }
+.aia-nav a { display: inline-flex; align-items: center; min-height: 44px; }
 .aia-nav a:first-child { font-weight: 740; }
 .aia-hero {
     padding: clamp(2rem, 6vw, 5rem) clamp(1.125rem, 5vw, 3.5rem);
