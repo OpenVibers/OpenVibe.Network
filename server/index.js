@@ -556,15 +556,12 @@ const connectLimiter = require('./connect/limits').createLimiter({
 const connectGateway = require('./connect/gateway').createGateway({ db, config, limiter: connectLimiter });
 app.locals.connectGateway = connectGateway;
 app.use('/api/v1/connect', require('./connect/routes').createConnectRoutes({ db, config, requireAuth, gateway: connectGateway }));
+// The public person-page tool of /mcp and /mcp/all, with that person's AI training switch (./connect/mcp.js).
+const mcpPublicPage = (handle) => require('./connect/mcp').createPersonPage({ db, profiles: publicProfiles })(handle);
 // The MCP server: https://connect.openvibe.network/mcp (streamable HTTP). One JSON-RPC call per request.
 app.post('/mcp', rateLimit({ windowMs: 60_000, max: 600 }), require('./connect/mcp').createMcpHandler({
     db, config, gateway: connectGateway, publicKey, issuer: config.jwt.issuer,
-    publicPage: async (handle) => {
-        const found = await publicProfiles.find(handle);
-        if (!found) return null;
-        if (found.moved) return { moved_to: found.moved };
-        return await publicProfiles.pageOf(found.user);
-    },
+    publicPage: mcpPublicPage,
     myTrust: async (subject) => {
         const signals = await require('./identity/trust').trustSignals(db, String(subject || ''));
         if (!signals) throw Object.assign(new Error('No trust signals are available for this account.'), { status: 404 });
@@ -584,12 +581,7 @@ app.post('/mcp/all', rateLimit({ windowMs: 60_000, max: 300 }), require('./conne
         }),
     }),
     db, config, gateway: connectGateway, publicKey, issuer: config.jwt.issuer,
-    publicPage: async (handle) => {
-        const found = await publicProfiles.find(handle);
-        if (!found) return null;
-        if (found.moved) return { moved_to: found.moved };
-        return await publicProfiles.pageOf(found.user);
-    },
+    publicPage: mcpPublicPage,
     myTrust: async (subject) => {
         const signals = await require('./identity/trust').trustSignals(db, String(subject || ''));
         if (!signals) throw Object.assign(new Error('No trust signals are available for this account.'), { status: 404 });
@@ -1540,6 +1532,9 @@ app.get(['/login', '/forgot-password', '/reset-password'], async (req, res, next
 // The publication reviewer queue: a server-rendered staff page (openvibe-shared/kit) before the
 // admin SPA's catch-all. It asks each publication's own review-queue endpoint with the person's token.
 app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter({ requireAuth, config, privateKey: app.locals.privateKey }));
+// Crawlers (the owner, 12-23): which crawlers read the sites and how much they take, from OpenVibe.Report's traffic;
+// a server-rendered staff page, read-only, before the admin SPA's catch-all.
+app.use('/admin/crawlers', require('./admin/crawlers').createCrawlersRouter({ requireAuth, config }));
 
 // Admin panel — serve the SPA for /admin and any client-routed sub-path
 // (e.g. /admin/settings, /admin/analytics/overview). Auth is checked client-side.
@@ -1547,9 +1542,17 @@ app.get(['/admin', '/admin/*'], (req, res) => {
     lookBoot.send(res, 'admin.html');
 });
 
-// The direct feed entry: send readers to the same public feed the menu consumes.
+// The direct feed entry. A person typing openvibe.network/feed (a page load) gets the home with the menu's Feed open
+// (#ov-menu=feed), which has a visible Close, Escape and Back and the home under it (plan 83); raw JSON had none of them.
+// A script, a reader or curl (not asking for a page) still gets the same public feed the menu consumes, filters kept.
 if (feedApi) app.get('/feed/coupons', feedApi.handleCouponOffers);
-app.get('/feed', (req, res) => res.redirect(302, '/api/v1/feed' + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '')));
+app.get('/feed', (req, res) => {
+    res.vary('Accept').vary('Sec-Fetch-Dest');
+    const dest = String(req.get('sec-fetch-dest') || '');
+    const page = dest ? dest === 'document' && req.accepts(['json', 'html']) === 'html' : req.accepts(['json', 'html']) === 'html';
+    if (page) return res.redirect(302, '/#ov-menu=feed');
+    return res.redirect(302, '/api/v1/feed' + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''));
+});
 
 // Anything no route above answered is a 404: JSON under /api, /internal and /oauth, otherwise a small
 // noindex page (server/not-found.js). The account hub is served only at its own paths.
