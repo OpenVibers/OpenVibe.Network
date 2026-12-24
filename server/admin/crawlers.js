@@ -104,32 +104,63 @@ function bytesText(v) {
 const SORTS = ['bytes', 'requests'];
 // Report's /traffic lists the agents with the most requests in the window and stops at 100 (OpenVibe.Report
 // server/traffic/query.js summary, ORDER BY SUM(requests) DESC LIMIT 100), and has no way to ask for its list by bytes.
-// Sorting those rows by bytes here cannot reach one ranked 101st by requests, which can still take the most bandwidth
-// (one request of a 1 GB file): a full list is said to be cut, never "every", and is never shown as a bandwidth ranking.
-// Its rows keep Report's request order until Report ranks by bytes before its limit.
+// One ranked 101st by requests can still take the most bandwidth (one request of a 1 GB file), so a list Report cut has
+// no bandwidth ranking here at all: Most bandwidth says so and shows no rows, until Report ranks by bytes before its limit.
 //
 // 100 rows are not yet a cut list: the window may hold exactly 100. Report's totals are counted apart, from every request
 // with no limit (whoTotals over the daily rows: bots = neither people nor own, own = OpenVibe's services), and its list is
-// every name that is not a person, own included. So 100 rows are every crawler only when their requests add up to exactly
-// bots + own; a sum short of that, or totals that are missing or not numbers, is a cut list. Equality, not "at least":
-// the two reads are not one snapshot, and a mismatch either way says cut, never complete.
+// every name that is not a person, own included. The two are separate queries of one answer, not one snapshot: a request
+// to a listed crawler counted between them can offset one Report left out, and the sums agree over a cut list. So one
+// answer never proves itself whole. A second answer, asked only after the first came back, has totals counted after the
+// first one's rows; Report's counts only grow inside a window (collect.js adds, and deletes only days past 30), so when
+// those later totals equal the first rows' requests, nothing was left out of them. Any other second answer (failed, not
+// traffic, another window, totals lower than the first's, a sum that differs) leaves the list cut.
 const REPORT_BOTS = 100;
 const countOf = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
-function isCut(summary) {
-    const rows = (summary && summary.bots) || [];
-    if (rows.length < REPORT_BOTS) return false;
-    const t = (summary && summary.totals) || {};
-    const bots = countOf(t.bots), own = countOf(t.own);
-    if (bots === null || own === null) return true;
+/** The requests of a list's rows that are not people, or null when one is not a count. */
+function rowRequests(summary) {
     let sum = 0;
-    for (const b of rows) {
+    for (const b of (summary && summary.bots) || []) {
         if (b.who === 'person') continue;
         const n = countOf(b.requests);
-        if (n === null) return true;
+        if (n === null) return null;
         sum += n;
     }
-    return sum !== bots + own;
+    return sum;
 }
+/** bots + own of an answer's totals, or null when either is not a count. */
+function listedTotal(summary) {
+    const t = (summary && summary.totals) || {};
+    const bots = countOf(t.bots), own = countOf(t.own);
+    return bots === null || own === null ? null : bots + own;
+}
+// The window an answer covers: its first and last day (Report's daily, one row a day). Absent, two answers cannot be
+// shown to be of the same window.
+const windowOf = (summary) => {
+    const d = summary && Array.isArray(summary.daily) ? summary.daily : [];
+    const first = d[0] && d[0].day, last = d.length && d[d.length - 1].day;
+    return typeof first === 'string' && typeof last === 'string' ? `${first}..${last}` : null;
+};
+/** Whether a list may miss crawlers: true at Report's limit unless `later` (an answer asked after it came back, same
+ *  window, totals not lower) counts exactly its rows' requests. Without `later`, a list at the limit is cut. */
+function isCut(summary, later) {
+    const rows = (summary && summary.bots) || [];
+    if (rows.length < REPORT_BOTS) return false;
+    if (!later) return true;
+    const sum = rowRequests(summary), total = listedTotal(later);
+    if (sum === null || total === null) return true;
+    const w = windowOf(summary);
+    if (!w || w !== windowOf(later)) return true;
+    const before = countOf(summary.totals && summary.totals.total), after = countOf(later.totals && later.totals.total);
+    if (before === null || after === null || after < before) return true;
+    return sum !== total;
+}
+// The first answer's own sums can already show a cut: rows short of its totals stay short of any later totals (they only
+// grow), so no second read is asked then. Rows over them (read after a request landed) may still be whole: asked again.
+const mayBeWhole = (summary) => {
+    const sum = rowRequests(summary), total = listedTotal(summary);
+    return sum !== null && total !== null && sum >= total;
+};
 const DAYS = ['7', '1', '30'];
 const crawlerHref = (agent) => `/admin/crawlers/${encodeURIComponent(agent)}`;
 
@@ -144,11 +175,21 @@ const NOT_SEEN = 'traffic.not_found';
 // "." and ".." are path steps, not names: sent on, the URL resolves them and Report answers another route (".." is /traffic itself).
 const isDotName = (agent) => agent === '.' || agent === '..';
 
-/** Report's traffic answers for the overview: each window apart, a failed one is { error } and is said on the page. */
+/** Report's traffic answers for the overview: each window apart, a failed one is { error } and is said on the page.
+ *  An answer is { v, cut }; a list at Report's limit is asked for again, after the first came back, to tell whole from cut. */
 async function overview(report, days) {
     const windows = [...new Set([1, 7, days])];
-    const got = await Promise.all(windows.map((d) => report.traffic.network({ days: d })
-        .then((v) => (isSummary(v) ? { v } : { error: notAnswer() }), (err) => ({ error: err }))));
+    // The later answer is asked only once the first is back, so its totals are counted after the first one's rows. One
+    // that fails or is not traffic proves nothing: the list stays cut.
+    const later = (d) => report.traffic.network({ days: d }).then((v) => (isSummary(v) ? v : null), () => null);
+    const got = await Promise.all(windows.map(async (d) => {
+        let v;
+        try { v = await report.traffic.network({ days: d }); } catch (error) { return { error }; }
+        if (!isSummary(v)) return { error: notAnswer() };
+        if ((v.bots || []).length < REPORT_BOTS) return { v, cut: false };
+        if (!mayBeWhole(v)) return { v, cut: true };
+        return { v, cut: isCut(v, await later(d)) };
+    }));
     return Object.fromEntries(windows.map((d, i) => [d, got[i]]));
 }
 
@@ -166,14 +207,14 @@ function cards(label, answer) {
     const bots = (answer.v.bots || []).filter((b) => b.who !== 'own');
     const sent = bots.reduce((a, b) => a + (Number(b.bytes) || 0), 0);
     return `<h2 class="cw-h">${kit.esc(label)}</h2>` + kit.stats([
-        [Number(t.bots) || 0, 'Crawler requests'], [bytesText(sent), isCut(answer.v) ? `Sent to the ${REPORT_BOTS} busiest` : 'Sent to crawlers'],
+        [Number(t.bots) || 0, 'Crawler requests'], [bytesText(sent), answer.cut !== false ? `Sent to the ${REPORT_BOTS} busiest` : 'Sent to crawlers'],
         [Number(t.people) || 0, 'People requests'], [Number(t.own) || 0, 'OpenVibe services'],
     ], { label: `${label} in numbers` });
 }
 
-/** The table's rows. A list at Report's cut is in request order whatever was asked: its bandwidth order would put a
- *  1 KB row first while a crawler Report left out sent 1 GB. */
-function crawlerRows(summary, sort) {
+/** The table's rows. Sorted by bytes only when the list is whole (`cut` false; by default one at Report's limit is cut):
+ *  a cut list has no bandwidth order, and renderOverview shows none of its rows under Most bandwidth. */
+function crawlerRows(summary, sort, cut = isCut(summary)) {
     const rows = (summary.bots || []).filter((b) => b.who !== 'own').map((b) => {
         const op = operatorOf(b.agent, b.who);
         return {
@@ -182,7 +223,7 @@ function crawlerRows(summary, sort) {
             sites: Number(b.sites) || 0, last: b.last_at ? kit.when(b.last_at) : '', _bytes: Number(b.bytes) || 0, _agent: String(b.agent),
         };
     });
-    const key = sort === 'requests' || isCut(summary) ? 'requests' : '_bytes';
+    const key = sort === 'requests' || cut ? 'requests' : '_bytes';
     return rows.sort((a, b) => b[key] - a[key] || a._agent.localeCompare(b._agent));
 }
 
@@ -210,25 +251,34 @@ function page({ config, title, body }) {
 
 function renderOverview({ answers, days, sort, config }) {
     const main = answers[days];
-    const cut = Boolean(main && !main.error && isCut(main.v));
+    const ok = Boolean(main && !main.error);
+    const cut = ok && main.cut !== false;
+    // Most bandwidth of a cut list: the leader may be one Report left out, so no row is shown as a bandwidth ranking.
+    const noRanking = cut && sort === 'bytes';
     const qs = (s, d) => `/admin/crawlers?sort=${s}&days=${d}`;
-    const table = main && !main.error ? kit.table({
-        label: 'Crawlers',
-        columns: [
-            { key: 'name', label: 'Crawler', primary: true }, { key: 'operator', label: 'Run by' }, { key: 'purpose', label: 'For' },
-            { key: 'bytes', label: 'Sent' }, { key: 'requests', label: 'Requests', num: true, fmt: 'int' }, { key: 'errors', label: 'Errors' },
-            { key: 'proof', label: 'Address' }, { key: 'sites', label: 'Sites', num: true, hide: 'sm' }, { key: 'last', label: 'Last seen', hide: 'sm' },
-        ],
-        rows: crawlerRows(main.v, sort),
-        empty: { title: 'No crawler yet', text: 'Report counted no crawler in this window.', icon: 'inbox' },
-    }) : kit.notice({ kind: 'warn', text: 'OpenVibe.Report did not answer: the crawler table is missing. Reload in a minute.' });
+    const table = !ok ? kit.notice({ kind: 'warn', text: 'OpenVibe.Report did not answer: the crawler table is missing. Reload in a minute.' })
+        : noRanking ? `<p class="cw-note"><a href="${kit.esc(qs('requests', days))}">See the ${REPORT_BOTS} busiest by requests</a>, with what each was sent.</p>`
+            : kit.table({
+                label: 'Crawlers',
+                columns: [
+                    { key: 'name', label: 'Crawler', primary: true }, { key: 'operator', label: 'Run by' }, { key: 'purpose', label: 'For' },
+                    { key: 'bytes', label: 'Sent' }, { key: 'requests', label: 'Requests', num: true, fmt: 'int' }, { key: 'errors', label: 'Errors' },
+                    { key: 'proof', label: 'Address' }, { key: 'sites', label: 'Sites', num: true, hide: 'sm' }, { key: 'last', label: 'Last seen', hide: 'sm' },
+                ],
+                rows: crawlerRows(main.v, sort, cut),
+                empty: { title: 'No crawler yet', text: 'Report counted no crawler in this window.', icon: 'inbox' },
+            });
+    const heading = !cut ? 'Every crawler' : noRanking ? 'Most bandwidth: not known for this window' : `The ${REPORT_BOTS} busiest by requests`;
+    const cutText = `OpenVibe.Report lists only the ${REPORT_BOTS} crawlers and services with the most requests in this window. A crawler outside them can take more bandwidth than any of them: ${noRanking
+        ? 'Report does not rank by bandwidth, so this page cannot say which crawler took the most, and shows no bandwidth ranking.'
+        : `this table is of those ${REPORT_BOTS}, in request order, not of every crawler.`}`;
     const body = `${kit.head({ title: 'Crawlers', sub: 'Who reads our sites, how much they take, and who runs them. Crawlers are welcome: nothing here blocks one.', back: { href: '/admin', label: 'Admin' } })}
 ${cards('Today', answers[1])}
 ${cards('7 days', answers[7])}
-<h2 class="cw-h">${cut ? `The ${REPORT_BOTS} busiest by requests` : 'Every crawler'}</h2>
+<h2 class="cw-h">${kit.esc(heading)}</h2>
 ${kit.tabs({ items: SORTS.map((s) => ({ key: s, label: s === 'bytes' ? 'Most bandwidth' : 'Most requests', href: qs(s, days) })), active: sort, label: 'Sort by' })}
 ${kit.tabs({ items: DAYS.map((d) => ({ key: d, label: d === '1' ? 'Today' : `${d} days`, href: qs(sort, d) })), active: String(days), label: 'Window' })}
-${cut ? kit.notice({ kind: 'warn', text: `OpenVibe.Report lists only the ${REPORT_BOTS} crawlers and services with the most requests in this window. A crawler outside them can take more bandwidth than any row here: ${sort === 'requests' ? 'this table is of those ' + REPORT_BOTS + ', not of every crawler.' : 'Report does not rank by bandwidth, so this page cannot say which crawler took the most. The rows stay in request order; "Sent" is what each was sent.'}` }) : ''}
+${cut ? kit.notice({ kind: 'warn', text: cutText }) : ''}
 ${table}
 <p class="cw-note">Counted by OpenVibe.Report from every site's server log. No visitor's address is kept. "Address" says whether the address was its maker's (published address lists, reverse DNS) or the request only used the name.</p>`;
     return page({ config, title: 'Crawlers', body });
