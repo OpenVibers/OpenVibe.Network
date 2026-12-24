@@ -16,8 +16,8 @@ const db = { prepare(sql) {
     return {
         run: async (...a) => {
             if (/^INSERT INTO term_mentions/.test(q)) {
-                const [termId, url, site, title] = a;
-                mentionRows.set(`${termId}|${url}`, { term_id: termId, url, site, title, seen_at: '2026-12-19 00:00:00' });
+                const [termId, url, key, site, title] = a;
+                mentionRows.set(`${termId}|${url}`, { term_id: termId, url, publication_key: key, site, title, seen_at: '2026-12-19 00:00:00' });
                 return { changes: 1 };
             }
             if (/^INSERT INTO term_requests/.test(q)) {
@@ -35,6 +35,7 @@ const db = { prepare(sql) {
             }
             return { changes: 0 };
         },
+        get: async () => undefined,   // no publication head: discovery never saw these pages (withdrawals: term-mentions-migration.test.js)
         all: async (...a) => {
             if (/FROM term_mentions/.test(q)) return [...mentionRows.values()].filter((r) => r.term_id === a[0]).reverse().slice(0, a[1]);
             if (/status = 'done'/.test(q)) return [...rows.values()].filter((r) => r.status === 'done');
@@ -42,7 +43,7 @@ const db = { prepare(sql) {
             return [];
         },
     };
-} };
+}, tx: (fn) => fn() };
 const sites = [
     { id: 'live', name: 'Live', host: 'openvibe.live', tagline: 'Go live from your browser', status: 'open' },
     { id: 'soonish', name: 'Soonish', host: 'openvibe.soonish', status: 'soon' },
@@ -82,16 +83,18 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     assert.ok(tf && tf.url === 'https://openvibe.wiki/glossary/tailscale-funnel' && tf.kind === 'concept' && tf.id === 'concept:tailscale-funnel');
     assert.notStrictEqual(g.version, v1, 'the version moves when the registry does');
 
-    // Mentions: only known terms on OpenVibe https pages are recorded, and they read back as backlinks.
+    // Mentions: only known terms on pages of open OpenVibe sites are recorded, and they read back as backlinks.
     assert.deepStrictEqual(await terms.recordMentions([
-        { term_id: 'connect', url: 'https://openvibe.blog/post-1', site: 'blog', title: 'Post one' },
-        { term_id: 'nope', url: 'https://openvibe.blog/post-1' },
+        { term_id: 'connect', url: 'https://openvibe.live/post-1', site: 'blog', title: 'Post one' },
+        { term_id: 'nope', url: 'https://openvibe.live/post-1' },
         { term_id: 'connect', url: 'https://example.com/x' },
-        { term_id: 'connect', url: 'http://openvibe.blog/insecure' },
-    ]), { ok: true, recorded: 1 }, 'only known terms on OpenVibe https pages are recorded');
+        { term_id: 'connect', url: 'http://openvibe.live/insecure' },
+        { term_id: 'connect', url: 'https://openvibe.soonish/x' },
+    ]), { ok: true, recorded: 1, withdrawn: 0 }, 'only known terms on pages of open OpenVibe sites are recorded');
     const links0 = await terms.backlinks('connect');
     assert.strictEqual(links0.length, 1);
     assert.strictEqual(links0[0].title, 'Post one');
+    assert.strictEqual(links0[0].site, 'live', 'the site is the one the page belongs to, not what the report claims');
 
     // The routes: public read with an ETag, signed-in requests, staff answers.
     const app = express();

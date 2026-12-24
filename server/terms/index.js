@@ -18,11 +18,14 @@
  *   POST /api/v1/terms/request         { name, context_url? } a concept that needs a page (signed in; 30 a day each)
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
- *   POST /api/v1/terms/mentions        { mentions: [{ term_id, url, site?, title? }] } a linking site records
- *                                      where it linked a term (staff/service only, bounded per caller per day;
+ *   POST /api/v1/terms/mentions        { mentions: [{ term_id, url, title? }] } a linking site records where
+ *                                      it linked a term (the page's site comes from its URL; staff/service only,
+ *                                      one transaction per batch, bounded per caller per day;
  *                                      matching stays in shared ov-terms; a service-token capability is the
- *                                      follow-up once Contracts registers it)
- *   GET  /api/v1/terms/:id             one term, with backlinks (the pages that mentioned it, newest first)
+ *                                      follow-up once Contracts registers it); a page its publisher withdrew
+ *                                      through discovery is refused ({ withdrawn: n })
+ *   GET  /api/v1/terms/:id             one term, with backlinks (the pages that mentioned it, newest first, never
+ *                                      a withdrawn one; backlinks_unavailable when the read failed)
  *
  * Never a person: a request that looks like a username or a person's name is refused. Never a private identifier: a
  * request is read in its NFKC safety form, so a full-width email, IP or domain is refused like its ASCII spelling.
@@ -245,25 +248,49 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
     // Mentions are the outcome records of in-process linking (shared ov-terms): the linking site reports
-    // the term ids it linked on a page, and only known terms on https OpenVibe pages enter the store.
+    // the term ids it linked on a page, and only known terms on pages of open OpenVibe sites enter the store.
+    // A page is keyed by the canonical publication key discovery uses (server/terms/discovery.js locatePage), so
+    // a publisher's unpublish/hide/delete there removes its backlinks, and a late report for a withdrawn
+    // publication is refused here rather than republishing its title and URL.
+    const locate = (url) => require('./discovery').locatePage(url, sites);
     async function recordMentions(list) {
         const known = new Set(get().terms.map((t) => t.id));
         const clean = [];
         for (const row of Array.isArray(list) ? list.slice(0, 100) : []) {
             const termId = clip(row && (row.term_id || row.id), 120);
-            const url = https(row && row.url);
-            if (!known.has(termId) || !url || !/^https:\/\/(?:[a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) continue;
-            clean.push({ termId, url, site: clip(row.site, 40) || null, title: clip(row.title, 200) || null });
+            const page = row && typeof row.url === 'string' ? locate(row.url) : null;
+            if (!known.has(termId) || !page || page.url.length > LIMITS.url) continue;
+            clean.push({ termId, url: page.url, key: page.key, site: page.site, title: clip(row.title, 200) || null });
         }
-        if (clean.length && db) {
-            for (const m of clean) await db.prepare(`INSERT INTO term_mentions (term_id, url, site, title) VALUES (?, ?, ?, ?)
-                ON CONFLICT (term_id, url) DO UPDATE SET site = EXCLUDED.site, title = EXCLUDED.title, seen_at = ov_now()`).run(m.termId, m.url, m.site, m.title);
-        }
-        return { ok: true, recorded: clean.length };
+        const out = { ok: true, recorded: 0, withdrawn: 0 };
+        if (!clean.length || !db) return out;
+        // One transaction, so a failure part way records nothing (the route refunds the whole reservation). Lock
+        // order matches discovery's withdrawal: the publication head first, then the page's mention rows; heads in
+        // key order so two batches never wait on each other.
+        clean.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+        await db.tx(async () => {
+            out.recorded = 0; out.withdrawn = 0;
+            for (const m of clean) {
+                const head = await db.prepare('SELECT status FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(m.key);
+                if (head && head.status === 'withdrawn') { out.withdrawn++; continue; }
+                await db.prepare(`INSERT INTO term_mentions (term_id, url, publication_key, site, title) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT (term_id, url) DO UPDATE SET publication_key = EXCLUDED.publication_key, site = EXCLUDED.site, title = EXCLUDED.title, seen_at = ov_now()`)
+                    .run(m.termId, m.url, m.key, m.site, m.title);
+                out.recorded++;
+            }
+        });
+        return out;
     }
+    /**
+     * The pages that mentioned a term, newest first; never a page its publisher withdrew (even one reported while it
+     * was being withdrawn), nor a row without a publication key (recorded before 0138), which cannot be checked.
+     */
     async function backlinks(termId, limit = 50) {
         if (!db) return [];
-        return db.prepare("SELECT url, site, title, seen_at FROM term_mentions WHERE term_id = ? ORDER BY seen_at DESC LIMIT ?")
+        return db.prepare(`SELECT m.url, m.site, m.title, m.seen_at FROM term_mentions m
+            LEFT JOIN term_discovery_heads h ON h.publication_key = m.publication_key
+            WHERE m.term_id = ? AND m.publication_key IS NOT NULL AND (h.status IS NULL OR h.status <> 'withdrawn')
+            ORDER BY m.seen_at DESC LIMIT ?`)
             .all(termId, Math.min(200, Math.max(1, Number(limit) || 50)));
     }
     return { get, refresh, request, retract, open, done, recordMentions, backlinks, CURATED };
@@ -335,11 +362,14 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     });
     r.get('/:id', async (req, res) => {
         const t = terms.get().terms.find((x) => x.id === String(req.params.id));
-        cors(res).set('Cache-Control', 'public, max-age=300');
+        // The reply carries other sites' page titles, which a publisher can withdraw at any time: no shared cache
+        // keeps serving them after that.
+        cors(res).set('Cache-Control', 'no-cache');
         if (!t) return res.status(404).json({ error: 'no such term' });
-        let links = [];
-        try { links = await terms.backlinks(t.id); } catch { links = []; }
-        return res.json({ term: t, backlinks: links });
+        try { return res.json({ term: t, backlinks: await terms.backlinks(t.id) }); } catch {
+            // A failed read is not "no backlinks": say so, and let nothing cache it.
+            return res.set('Cache-Control', 'no-store').json({ term: t, backlinks: [], backlinks_unavailable: true });
+        }
     });
     return r;
 }
