@@ -119,7 +119,7 @@ person's username and picture (a service token, `identity.subject.resolve`).
 
 Implemented here (the service manifest's `capabilities`, audience `openvibe.network`):
 `identity.subject.resolve`, `mods.grant.manage`, `network.account.deletion.confirm`,
-`network.account.export.contribute`, `network.analytics.creator.read`, `network.blocks.read`,
+`network.account.export.contribute`, `network.ai_training.read`, `network.analytics.creator.read`, `network.blocks.read`,
 `network.coins.credit|debit|transfer`, `network.follows.read|write`, `network.presence.read`, `network.integration.github.read`,
 `network.modules.read|write`, `network.notifications.push`, `network.operator.alert`,
 `network.project.manage|read`, `network.secret.use`, `network.staff.read` and `network.status.incident`. The grants other
@@ -617,6 +617,35 @@ Contracts 0.49.0; `server/identity/blocks.js`). `user_blocks` is keyed by subjec
 
 ---
 
+## AI training switch
+
+"Use my public posts for AI training" (Contracts 0.494.0; `server/identity/ai-training.js`) is on until the person
+turns it off (`users.ai_training_opt_out`, default false; accounts made before it are on at revision 0). The switch is
+on the account page (AI & Data); it is separate from the consent purposes, which stay off until chosen.
+
+- People: `GET|PUT /api/v1/me/ai-training` → `{ subject, use_for_training, revision }`. A save names the account the
+  page showed (`expect_subject`); turning it on again names the revision the page saw (`if_revision`), so a late "on"
+  is refused. Turning it off always goes.
+- Every change raises `users.ai_training_revision` by one and writes `network.ai_training.changed` into
+  `network_event_outbox` in the same transaction; a save that changes nothing writes nothing. An account deletion
+  writes it too, off for the account and each account folded into it, above every revision they had.
+- Services: `POST /internal/ai-training/check` with up to 500 subjects, service token with `network.ai_training.read`
+  (Blog, Chat, Community, Live, Media and MediaHub hold it). Unknown subjects answer on at revision 0, a deleted account off one revision above its last
+  change, a merged-away subject its survivor's switch; a failed read is a 503, never an answer.
+- Off: `/@name`, any Markdown copy of it and its JSON reads send `X-Robots-Tag: noai, noimageai` and
+  `Content-Signal: search=yes, ai-input=yes, ai-train=no`, and the page has `<meta name="robots" content="noai, noimageai">`.
+  The person card (`/api/v1/people/:username/card`, and `/api/users/:id/card`) sends the same two headers, with the
+  switch read on each request, outside the card's 30 s cache. The MCP tool `network.person_page.read` (on `/mcp`, and in
+  a script on `/mcp/all`) puts `openvibe.network/robots` and `openvibe.network/content-signal` in the result's `_meta`
+  and sends the headers. If the switch cannot be read, all of these send the no-training signals. It never undoes a
+  copy already made.
+- `/@name` passes the switch to openvibe-shared as `train` (`seo.mayTrain`, `seo.noAi`, the agent layer's `noTraining`
+  and `NO_TRAIN_SIGNAL`), so the words are Shared's. A profile open to search whose person said yes says
+  `index, follow`, and the agent layer makes its Markdown copy (`/@name.md`, or `Accept: text/markdown`) with
+  `ai-train=yes`. Said no, or unreadable: no copy is made (Shared's "For AI agents" text in a copy still welcomes training).
+
+---
+
 ## Follow graph (ADR-030)
 
 Network owns follows, keyed by subjects (`server/identity/follows.js`; roadmap WS-E task 4, Contracts 0.65.0).
@@ -923,6 +952,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `user_follows` | The follow graph by subject (follower, target type and id, active, notify flags, per-pair revision, source) |
 | `today_event_states` | The latest version of each OpenVibe.Today stream the events consumer heard about (seq, status, title, time, visibility) |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
+| `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
 
 ---
 
@@ -1127,7 +1157,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.491.0
-- openvibe-sdk: v0.239.0
-- openvibe-shared: v4.495.0
+- openvibe-contracts: v0.494.0
+- openvibe-sdk: v0.243.0
+- openvibe-shared: v4.510.0
 <!-- versions:end -->

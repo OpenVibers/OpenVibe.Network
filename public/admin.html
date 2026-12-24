@@ -56,6 +56,7 @@
                 <button class="admin-tab-btn owner-only" onclick="showTab('guide',this)"><i class="fa-solid fa-compass"></i> Guided setup</button>
                 <button class="admin-tab-btn active" onclick="showTab('dashboard',this)"><i class="fa-solid fa-chart-line"></i> Dashboard</button>
                 <button class="admin-tab-btn" onclick="location.href='/admin/review'"><i class="fa-solid fa-inbox"></i> Review queue <span class="tab-count" id="review-count" hidden></span></button>
+                <button class="admin-tab-btn" onclick="location.href='/admin/crawlers'"><i class="fa-solid fa-globe"></i> Crawlers</button>
                 <button class="admin-tab-btn owner-only" onclick="showTab('users',this)"><i class="fa-solid fa-users"></i> Users</button>
                 <button class="admin-tab-btn" onclick="showTab('streams',this)"><i class="fa-solid fa-broadcast-tower"></i> Streams</button>
                 <button class="admin-tab-btn" onclick="showTab('lineage',this)"><i class="fa-solid fa-diagram-project"></i> Lineage</button>
@@ -473,6 +474,7 @@
             <div id="analytics-insights"></div>
             <div id="analytics-menu"></div>
             <div id="analytics-follow-alerts"></div>
+            <p class="muted" id="analytics-rollups" style="margin:0 0 12px;overflow-wrap:anywhere"></p>
             <div class="stats-grid" id="analytics-stats"><div class="loading">Loading analytics...</div></div>
             <div class="card" id="analytics-realtime-card" style="display:none">
                 <h3><i class="fa-solid fa-signal" style="color:var(--success-text, var(--success))"></i> Real-time (last 5 min)</h3><p class="admin-intro">These counts cover requests in the last five minutes. Check them during an incident; higher request counts mean more activity and higher error counts mean more failures.</p>

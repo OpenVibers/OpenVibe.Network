@@ -260,6 +260,92 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     p.sandbox.renderNeedsYou({ buckets: { waiting: [] } });
     assert.strictEqual(p.ids['needs-you'].hidden, true, 'an empty queue leaves the section out');
 
+    // ── Agents (plan 61): the phone's way into the Action Center, counted from the lists it opens ──
+    p = page();
+    assert.ok(HTML.indexOf('id="me-acts"') < HTML.indexOf('id="me-agents"') && HTML.indexOf('id="me-agents"') < HTML.indexOf('id="today"'), 'Agents sits under the quick actions');
+    assert.match(HTML, /<a class="me-agents" id="me-agents" href="#notifications" hidden>/, 'hidden until today.js has drawn it, a real link first');
+    assert.match(CSS, /\.me-agents \{[^}]*min-height: 56px/, 'a tap target taller than 44 px');
+    assert.doesNotMatch(CSS, /@media[^{]*\{[^}]*\.me-agents\b[^}]*display: none/, 'no screen size hides it');
+    assert.match(CSS, /\.link-hub :is\([^)]*#me-agents/, 'the Machines hub alone leaves it out');
+    const agents = p.ids['me-agents'];
+    agents.hidden = true;
+    const task = (id) => ({ service: 'actor', id, kind: 'agent_task', title: id });
+    const queue = { buckets: { running: [task('r1'), task('r2')], waiting: [task('w1')], scheduled: [], done: [task('d1'), task('d2'), task('d3')], failed: [task('f1')] },
+        counts: { running: 9, waiting: 9, scheduled: 9, done: 9, failed: 9 } };
+    p.sandbox.renderAgents(queue);
+    assert.strictEqual(agents.hidden, false);
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running1 waiting3 done1 failed', 'each count is the length of its list, never the answer\'s counts; a zero is left out');
+    assert.deepStrictEqual(p.ids['me-agents-counts'].children.map((c) => c.getAttribute('data-b')), ['running', 'waiting', 'done', 'failed'], 'each state its own chip');
+    assert.strictEqual(agents.getAttribute('aria-label'), 'Agents: 2 running, 1 waiting, 3 done, 1 failed');
+    // A tap opens the Action Center with this page's own session, read at the tap. The shared bell's openActions sends
+    // the token the bell got in loadUser, and before that (a slow or failed /api/auth/me) it had none: the Action
+    // Center opened signed out while this row counted the person's work.
+    const turn = () => new Promise((r) => setImmediate(r));
+    const opened = [];
+    const bell = [];
+    p.sandbox.API = 'https://openvibe.network';
+    let token = 'tok-A';
+    p.sandbox.getAuthToken = () => token;
+    p.sandbox.OpenVibeNotifications = { openActions: (anchor) => bell.push(anchor) };   // init() not called yet
+    const scripts = [];
+    p.sandbox.document.head = { appendChild: (s) => scripts.push(s) };
+    agents.click();
+    await turn();
+    assert.deepStrictEqual([scripts.length, scripts[0] && scripts[0].src, bell.length], [1, '/shared/action-center.js', 0], 'the Action Center is loaded from this host, not through a bell with no token');
+    p.sandbox.OpenVibeActionCenter = { toggle: (o) => opened.push(o) };
+    scripts[0].onload();
+    await turn();
+    assert.deepStrictEqual([opened.length, opened[0].anchor === agents, opened[0].apiBase, p.shown.length], [1, true, 'https://openvibe.network', 0], 'a tap opens the Action Center, anchored on the row');
+    assert.strictEqual(await opened[0].token(), 'tok-A', 'as the person who is signed in, before the bell has a token');
+    token = 'tok-A2';
+    assert.strictEqual(await opened[0].token(), 'tok-A2', 'the token is read when the Action Center asks, so a renewed one is used');
+    p.sandbox.renderAgents(queue);
+    agents.click();
+    await turn();
+    assert.deepStrictEqual([opened.length, scripts.length], [2, 1], 'drawn again, one tap still opens it once, loaded once');
+    {
+        const q = page();
+        const failed = [];
+        q.sandbox.document.head = { appendChild: (s) => failed.push(s) };
+        q.sandbox.renderAgents(queue);
+        q.ids['me-agents'].click();
+        await turn();
+        failed[0].onerror();
+        await turn();
+        assert.deepStrictEqual(q.shown, ['notifications'], 'when the Action Center does not load, the Notifications section below');
+    }
+    p.sandbox.renderAgents({ buckets: { running: [], waiting: [], scheduled: [], done: [], failed: [] } });
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, 'Nothing running or waiting');
+    // An answer without the lists is not "nothing": apiFetch hands back {} for a 200 that was not JSON (a proxy's page).
+    p.sandbox.renderAgents({});
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, 'See what your agents are doing', 'no lists: never "nothing running"');
+    p.sandbox.renderAgents({ buckets: null, counts: { running: 0 } });
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, 'See what your agents are doing');
+    // A slow or failing agent service is left out of the answer (partial, named in sources): its empty lists are not
+    // "nothing", so the row does not say so; what did answer still counts.
+    const none = { running: [], waiting: [], scheduled: [], done: [], failed: [] };
+    p.sandbox.renderAgents({ buckets: none, partial: true, sources: { network: 'ok', actor: 'timeout', codes: 'unavailable', ai: 'timeout', domains: 'ok' } });
+    assert.deepStrictEqual([p.ids['me-agents-counts'].textContent, agents.getAttribute('aria-label')], ['See what your agents are doing', 'Agents: See what your agents are doing'], 'a partial empty answer never reads as nothing running');
+    p.sandbox.renderAgents({ buckets: { ...none, waiting: [task('w1')] }, partial: true, sources: { network: 'ok', actor: 'timeout' } });
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '1 waiting', 'a partial answer still counts what came');
+    agents.hidden = true;
+    p.sandbox.renderAgents(null);
+    assert.deepStrictEqual([agents.hidden, p.ids['me-agents-counts'].textContent], [false, 'See what your agents are doing'], 'no answer: still shown, still opens');
+    // Approving in Needs you takes the item out of the Agents count as well.
+    p.sandbox.apiFetch = () => Promise.resolve({ item: {} });
+    p.sandbox.toast = () => {};
+    p.sandbox.document.querySelectorAll = () => [];
+    p.sandbox.renderAgents(queue);
+    const retry = { service: 'actor', id: 'w1', kind: 'agent_task', title: 'w1', actions: ['retry', 'open'] };
+    await p.sandbox.nyDo(retry, 'retry', Object.assign(new Node('button'), { textContent: 'Try again', closest: () => null }));
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running3 done1 failed');
+    // loadToday draws it from the same answer the Needs you list reads.
+    p = page();
+    p.ids['me-agents'].hidden = true;
+    p.sandbox.apiFetch = (url) => url === '/api/v1/me/actions' ? Promise.resolve(queue) : Promise.reject(new Error('down'));
+    await p.sandbox.loadToday();
+    assert.deepStrictEqual([p.ids['me-agents'].hidden, p.ids['me-agents-counts'].textContent], [false, '2 running1 waiting3 done1 failed']);
+
     // ── Nothing to show: each block stays out; a new account gets "Start here" ──
     p = page();
     p.sandbox.renderNow({ live: [], following: 0, anyone_live: 4 }, { count: 0 });
@@ -282,6 +368,7 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     await p.sandbox.loadToday();
     assert.ok(/td-ready/.test(p.ids.today.className), 'drawn');
     assert.ok(p.ids['td-greeting'] === undefined && /Good|Up late/.test(p.ids['user-greeting'].textContent), 'with a greeting');
+    assert.strictEqual(p.ids['me-agents'].hidden, false, 'and the Agents row, so the queue is still one tap away');
 
     console.log('my today: live follows, continue, your sites by your own use, money and numbers; empty blocks stay out; APIs down still draws');
 })().catch((e) => { console.error(e); process.exit(1); });
