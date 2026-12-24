@@ -854,7 +854,7 @@ const DEFAULT_GRANTS = [
     // both also follow network.block.changed through their own Events subscriptions.
     ['chat', 'network.blocks.read', SELF_AUDIENCE, []],
     ['community', 'network.blocks.read', SELF_AUDIENCE, []],
-    // "Use my public posts for AI training" (Contracts 0.494.0, POST /internal/ai-training/check): the five sites that show
+    // "Use my public posts for AI training" (Contracts 0.494.0, POST /internal/ai-training/check): the sites that show
     // people's public pages ask what the switch says and send the no-training signals. Read only, and it only narrows:
     // the answer never opens anything. New rows, no namespaces: no RESTORED_GRANTS or CHANGED_DEFAULT_NAMESPACES entry.
     ['blog', 'network.ai_training.read', SELF_AUDIENCE, []],
@@ -862,6 +862,7 @@ const DEFAULT_GRANTS = [
     ['community', 'network.ai_training.read', SELF_AUDIENCE, []],
     ['live', 'network.ai_training.read', SELF_AUDIENCE, []],
     ['media', 'network.ai_training.read', SELF_AUDIENCE, []],
+    ['media-hub', 'network.ai_training.read', SELF_AUDIENCE, []],   // OpenVibe.Pics and OpenVibe.Video
     // Friends across every site (plan §AB.51, Contracts 0.431.0): Chat reads a person's mutual friends from
     // Network's GET /internal/friends (network.friends.read) to offer them in its contacts and to start a DM.
     // The row is new (never granted and never revoked before), so it needs no RESTORED_GRANTS entry, and it
