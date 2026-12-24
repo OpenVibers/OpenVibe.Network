@@ -190,6 +190,93 @@ const { startApp } = require('./helpers/connect-app');
             assert.strictEqual(lost.used, true);
             assert.ok(/already ran/.test(lost.error), lost.error);
         });
+
+        await check('a yes after the expiry is refused, through the API too, and nothing runs on it', async () => {
+            await clear();
+            const a = await ask();
+            const late = new Date(Date.now() - 1000).toISOString();
+            await db.prepare('UPDATE connect_approvals SET expires_at = ? WHERE id = ?').run(late, a.id);
+            let code = null;
+            try { await approvals.decide(db, owner, a.id, 'approve'); } catch (e) { code = `${e.status} ${e.code}`; }
+            assert.strictEqual(code, '409 connect.approval_expired', 'the owner cannot approve an expired ask');
+            const row = await db.prepare('SELECT state, decided_at FROM connect_approvals WHERE id = ?').get(a.id);
+            assert.deepStrictEqual({ ...row }, { state: 'expired', decided_at: null }, 'the ask is expired, not approved');
+            assert.deepStrictEqual(await approvals.wait(db, a.id, { timeoutMs: 0 }), { state: 'expired' });
+            // The same through POST /api/v1/connect/approvals/:id, what the Apps page and any API caller send.
+            const b = await ask();
+            await db.prepare('UPDATE connect_approvals SET expires_at = ? WHERE id = ?').run(late, b.id);
+            require('../server/async-routes');   // as server/index.js: a rejected handler reaches the error handler
+            const express = require('express');
+            const http = require('http');
+            const { createConnectRoutes } = require('../server/connect/routes');
+            const api = express();
+            api.use(express.json());
+            api.use('/api/v1/connect', createConnectRoutes({ db, config, requireAuth: (req, _res, next) => { req.user = { subject_id: owner }; next(); }, gateway: {} }));
+            const s = http.createServer(api);
+            await new Promise((r) => s.listen(0, '127.0.0.1', r));
+            try {
+                const res = await fetch(`http://127.0.0.1:${s.address().port}/api/v1/connect/approvals/${b.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision: 'approve' }) });
+                assert.strictEqual(res.status, 409);
+                assert.strictEqual((await res.json()).error, 'connect.approval_expired');
+            } finally { await new Promise((r) => s.close(r)); }
+            assert.deepStrictEqual(await approvals.wait(db, b.id, { timeoutMs: 0 }), { state: 'expired' });
+        });
+
+        await check('an approval written or waited on after its expiry is expired, not run, and stays unspent', async () => {
+            await clear();
+            // An older release's decide never looked at the expiry: its late yes is in the table as approved.
+            const a = await ask();
+            const late = new Date(Date.now() - 1000).toISOString();
+            await db.prepare("UPDATE connect_approvals SET state = 'approved', expires_at = ?, decided_at = ? WHERE id = ?").run(new Date(Date.now() - 5000).toISOString(), late, a.id);
+            assert.deepStrictEqual(await approvals.wait(db, a.id, { timeoutMs: 0 }), { state: 'expired' });
+            // A yes in time, but the clock moved on past the expiry before the wait saw it.
+            const b = await ask();
+            await approvals.decide(db, owner, b.id, 'approve');
+            await db.prepare('UPDATE connect_approvals SET expires_at = ? WHERE id = ?').run(late, b.id);
+            assert.deepStrictEqual(await approvals.wait(db, b.id, { timeoutMs: 0 }), { state: 'expired' });
+            const rows = await db.prepare('SELECT used_at FROM connect_approvals WHERE id IN (?, ?)').all(a.id, b.id);
+            assert.deepStrictEqual(rows.map((r) => r.used_at), [null, null], 'neither was spent');
+        });
+
+        await check('the used_at migration comes after every migration main has, and reaches a database main already migrated', async () => {
+            const fs = require('fs');
+            const os = require('os');
+            const path = require('path');
+            const { createTestDb } = require('openvibe-sdk/testing');
+            const { createDb } = require('openvibe-sdk/db');
+            const MIGRATIONS = path.join(__dirname, '..', 'migrations');
+            const silent = { log() {}, warn() {}, error() {} };
+            const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f));
+            const own = files.filter((f) => /_connect_approval_used\.sql$/.test(f));
+            assert.strictEqual(own.length, 1, 'one migration adds used_at');
+            const id = own[0].slice(0, 4);
+            // The SDK runner stops the boot on two files with one number, or a pending file below an applied one:
+            // main had 0138 when this was merged.
+            assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === id), own, 'no other migration has its number');
+            assert.ok(id > '0138', `${own[0]} comes after main's newest migration, 0138_term_request_days.sql`);
+            const before = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-connect-approval-used-'));
+            for (const f of files) if (f.slice(0, 4) < id) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+            const t = await createTestDb({ migrations: before, store: process.env.NETWORK_TEST_STORE || 'pglite', service: 'network', log: silent });
+            const asOwner = async (fn) => {
+                if (!t.directUrl) return fn(t.db);
+                const o = createDb({ url: t.directUrl, service: 'network-test-owner', max: 1, log: silent });
+                try { return await fn(o); } finally { await o.close(); }
+            };
+            try {
+                // Rows the release before this one wrote: an approval it already ran, and one still waiting.
+                const at = new Date().toISOString();
+                const later = new Date(Date.now() + 600000).toISOString();
+                const ins = `INSERT INTO connect_approvals (id, subject, caller_id, app, action, summary, input_digest, state, created_at, expires_at, decided_at)
+                             VALUES (?, 'usr_x', 'cal_x', 'mail', 'mail.send', 'Send', 'd', ?, ?, ?, ?)`;
+                await t.db.prepare(ins).run('cap_ran', 'approved', at, later, at);
+                await t.db.prepare(ins).run('cap_wait', 'pending', at, later, null);
+                const up = await asOwner((d) => d.migrate({ dir: MIGRATIONS, log: silent }));
+                assert.ok(up.applied.some((m) => m.id === id && m.name === 'connect_approval_used'), 'the upgrade applies it');
+                const rows = await t.db.prepare('SELECT id, used_at FROM connect_approvals ORDER BY id').all();
+                assert.deepStrictEqual(rows.map((r) => [r.id, r.used_at]), [['cap_ran', at], ['cap_wait', null]], 'an approval from before counts as spent');
+                assert.deepStrictEqual((await asOwner((d) => d.migrate({ dir: MIGRATIONS, log: silent }))).applied, [], 'once');
+            } finally { await t.close(); fs.rmSync(before, { recursive: true, force: true }); }
+        });
     } finally {
         await app.stop();
         console.log = quiet;

@@ -108,17 +108,30 @@ async function insertAsk(db, { subject, callerId, app, action, summary, digest, 
     return { ...view(await db.prepare('SELECT * FROM connect_approvals WHERE id = ?').get(id)), resumed: false };
 }
 
-/** The person decides. Only a pending request can be decided, and only by its owner. */
+/**
+ * The person decides. Only a pending request can be decided, only by its owner, and only before it expires:
+ * a request past its expiry is expired whether or not anyone noticed, so a late yes cannot make it run.
+ */
 async function decide(db, subject, id, decision) {
     if (!['approve', 'deny'].includes(decision)) fail(422, 'connect.invalid_decision', 'the decision is approve or deny');
     const row = await db.prepare('SELECT * FROM connect_approvals WHERE id = ? AND subject = ?').get(String(id), subject);
     if (!row) fail(404, 'connect.approval_not_found', 'no such request');
+    const at = nowIso();
+    const expired = async () => {
+        await db.prepare("UPDATE connect_approvals SET state = 'expired' WHERE id = ? AND state = 'pending'").run(row.id);
+        fail(409, 'connect.approval_expired', 'that request expired before it was decided');
+    };
+    if (row.state === 'expired' || (row.state === 'pending' && row.expires_at <= at)) await expired();
     if (row.state !== 'pending') fail(409, 'connect.approval_decided', 'that request was already decided');
     const state = decision === 'approve' ? 'approved' : 'denied';
-    const at = nowIso();
-    const r = await db.prepare(`UPDATE connect_approvals SET state = ?, decided_at = ? WHERE id = ? AND state = 'pending'`)
-        .run(state, at, row.id);
-    if (!r.changes) fail(409, 'connect.approval_decided', 'that request was already decided');
+    // The expiry is checked again in the write itself, so a yes that lands just after it cannot slip in.
+    const r = await db.prepare(`UPDATE connect_approvals SET state = ?, decided_at = ? WHERE id = ? AND state = 'pending' AND expires_at > ?`)
+        .run(state, at, row.id, at);
+    if (!r.changes) {
+        const after = await db.prepare('SELECT state FROM connect_approvals WHERE id = ?').get(row.id);
+        if (after && after.state === 'pending') await expired();
+        fail(409, 'connect.approval_decided', 'that request was already decided');
+    }
     return view(await db.prepare('SELECT * FROM connect_approvals WHERE id = ?').get(row.id));
 }
 
@@ -126,6 +139,8 @@ async function decide(db, subject, id, decision) {
  * Wait for the answer. → { state: 'approved' | 'denied' | 'expired' | 'pending' | 'used' }
  * A request past its expiry is expired, whether or not anyone noticed. An approval is spent by the wait
  * that sees it: one approval, one action; a second waiter on the same row gets 'used', not a second run.
+ * Only an approval spent before the expiry runs: a yes written after it (an older release's decide never
+ * looked) or a wait that comes after it is expired, not approved.
  */
 async function wait(db, id, { timeoutMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL_MS, now = () => Date.now() } = {}) {
     const start = now();
@@ -133,8 +148,14 @@ async function wait(db, id, { timeoutMs = DEFAULT_WAIT_MS, pollMs = DEFAULT_POLL
         const row = await db.prepare('SELECT * FROM connect_approvals WHERE id = ?').get(String(id));
         if (!row) return { state: 'expired' };
         if (row.state === 'approved') {
-            const r = await db.prepare("UPDATE connect_approvals SET used_at = ? WHERE id = ? AND state = 'approved' AND used_at IS NULL").run(nowIso(), row.id);
-            return { state: r.changes ? 'approved' : 'used' };
+            const at = nowIso();
+            if (row.used_at) return { state: 'used' };
+            if (row.expires_at <= at) return { state: 'expired' };
+            const r = await db.prepare("UPDATE connect_approvals SET used_at = ? WHERE id = ? AND state = 'approved' AND used_at IS NULL AND expires_at > ?")
+                .run(at, row.id, at);
+            if (r.changes) return { state: 'approved' };
+            const after = await db.prepare('SELECT used_at FROM connect_approvals WHERE id = ?').get(row.id);
+            return { state: after && after.used_at ? 'used' : 'expired' };
         }
         if (row.state !== 'pending') return { state: row.state };
         if (row.expires_at <= nowIso()) {
