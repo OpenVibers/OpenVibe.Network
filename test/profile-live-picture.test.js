@@ -18,7 +18,7 @@ const PIC = (id = 9) => `https://openvibe.live/api/thumbnails/stream-${id}-live.
 
 /** A stand-in Live whose answer the test changes between views; every read it is asked is kept in `reads`. */
 function fakeLive() {
-    const state = { streams: [], channel: CHANNEL, down: false };
+    const state = { streams: [], channel: CHANNEL, down: false, missing: false, notJson: false };
     const reads = [];
     const held = [];
     const ctl = { hold: false, release: () => { for (const go of held.splice(0)) go(); } };
@@ -26,8 +26,9 @@ function fakeLive() {
         const u = new URL(url);
         if (u.pathname === `/api/streams/channel/by-subject/${A}`) reads.push(u.search);
         // What Live says is taken when the read starts; a held read answers it only when released.
-        const body = !state.down && u.pathname === `/api/streams/channel/by-subject/${A}` ? { channel: state.channel, streams: state.streams, vods: [] } : null;
-        const answer = { ok: !!body, status: body ? 200 : (state.down ? 503 : 404), json: async () => body };
+        const body = !state.down && !state.missing && u.pathname === `/api/streams/channel/by-subject/${A}` ? { channel: state.channel, streams: state.streams, vods: [] } : null;
+        const answer = state.notJson ? { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } }
+            : { ok: !!body, status: body ? 200 : (state.down ? 503 : 404), json: async () => body || { error: 'Channel not found' } };
         if (ctl.hold) await new Promise((go) => held.push(go));
         return answer;
     };
@@ -142,7 +143,7 @@ async function liveOf(streams, channel = CHANNEL) {
     w.state.down = true;
     w.tick(LIVE_STATE_TTL_MS);
     page = await w.profiles.pageOf(user);
-    assert.deepStrictEqual([page.places.live.is_live, page.places.live.stream_title, page.places.live.picture], [false, undefined, undefined], 'Live down: unknown is not live');
+    assert.deepStrictEqual([page.places.live.is_live, page.places.live.stream_title, page.places.live.picture], [undefined, undefined, undefined], 'Live down: unknown, neither live nor offline');
     html = publicPlacesHtml(page.places);
     assert.ok(!html.includes('<img') && html.includes('pf-place-i--live') && html.includes('Live channel'), 'Live down: the fallback mark');
     const downReads = w.reads.length;
@@ -152,7 +153,7 @@ async function liveOf(streams, channel = CHANNEL) {
     w.state.down = false;
     w.state.channel = { ...CHANNEL, subject_id: 'usr_01JZ0000000000000000000BBB' };
     w.tick(LIVE_STATE_TTL_MS);
-    assert.strictEqual((await w.profiles.pageOf(user)).places.live.is_live, false, 'not this person\'s channel');
+    assert.strictEqual((await w.profiles.pageOf(user)).places.live.is_live, undefined, 'not this person\'s channel: unknown');
     assert.strictEqual(w.reads.filter((q) => q !== '?pollOnly=1').length, 1, 'the places were read once in all of this');
 
     // profile-live-picture::recovery-reversed-reads-end-and-unknown
@@ -224,11 +225,11 @@ async function liveOf(streams, channel = CHANNEL) {
     await new Promise((res) => setImmediate(res));
     o.hold = false;
     o.state.down = true;
-    assert.strictEqual((await o.profiles.pageOf(user)).places.live.is_live, false, 'Live down in the newer read: unknown');
+    assert.strictEqual((await o.profiles.pageOf(user)).places.live.is_live, undefined, 'Live down in the newer read: unknown');
     o.release();
     await olderUnknown;
     page = await o.profiles.pageOf(user);
-    assert.deepStrictEqual([page.places.live.is_live, page.places.live.stream_title], [false, undefined], 'an older live answer does not undo unknown');
+    assert.deepStrictEqual([page.places.live.is_live, page.places.live.stream_title], [undefined, undefined], 'an older live answer does not undo unknown');
 
     // (c) Only a stream Live says is live is "Live now": a listed stream that is not live, or ended, is the channel card.
     for (const [why, streams] of [
@@ -248,7 +249,7 @@ async function liveOf(streams, channel = CHANNEL) {
     assert.deepStrictEqual([live.is_live, live.stream_title, live.picture], [true, 'Now', PIC(10)]);
     // An answer with no stream list is unknown, not offline and not live.
     live = await liveOf(undefined);
-    assert.deepStrictEqual([live.is_live, live.stream_title, live.picture], [false, undefined, undefined], 'no stream list');
+    assert.deepStrictEqual([live.is_live, live.stream_title, live.picture], [undefined, undefined, undefined], 'no stream list');
 
     // Offline from the start: the channel card as before, the handle and no picture, even if a stale picture were in the data.
     live = await liveOf([]);
@@ -258,6 +259,40 @@ async function liveOf(streams, channel = CHANNEL) {
     // A picture that is not Live's alias is never drawn.
     html = publicPlacesHtml({ live: { ...live, is_live: true, picture: 'https://example.com/x.jpg' } });
     assert.ok(!html.includes('<img'));
+
+    // profile-live-picture::unknown-is-not-offline-and-404-is-no-channel
+    // (d) Live unable to say while the person is live (5xx, a page that is not JSON, no stream list, someone else's
+    // channel) is unknown in the JSON and MCP reads: no is_live, never a false "not live". The HTML is the plain card.
+    for (const [why, fail] of [
+        ['Live answers 503', (l) => { l.state.down = true; }],
+        ['Live answers 200 with a page that is not JSON', (l) => { l.state.notJson = true; }],
+        ['no stream list', (l) => { l.state.streams = undefined; }],
+        ['someone else\'s channel', (l) => { l.state.channel = { ...CHANNEL, subject_id: 'usr_01JZ0000000000000000000BBB' }; }],
+    ]) {
+        const u = fakeLive();
+        u.state.streams = [stream()];
+        assert.strictEqual((await u.profiles.pageOf(user)).places.live.is_live, true, `live before: ${why}`);
+        fail(u);
+        u.tick(LIVE_STATE_TTL_MS);
+        live = (await u.profiles.pageOf(user)).places.live;
+        assert.ok(live && !('is_live' in live), `unknown is not "not live": ${why}`);
+        assert.deepStrictEqual([live.stream_title, live.picture, live.url], [undefined, undefined, `https://openvibe.live/u/${A}`], `the plain card: ${why}`);
+        html = publicPlacesHtml({ live });
+        assert.ok(!html.includes('Live now') && !html.includes('<img') && html.includes('<strong>@ana</strong><span>Live channel</span>'), `the plain card HTML: ${why}`);
+    }
+    // A person with no Live channel: Live's 404 is "no channel", kept with the places for five minutes like before, not
+    // an unknown that asks Live again every 15 s.
+    const none = fakeLive();
+    none.state.missing = true;
+    for (let i = 0; i < 4; i++) {
+        assert.strictEqual((await none.profiles.pageOf(user)).places.live, undefined, 'no channel: no card');
+        none.tick(LIVE_STATE_TTL_MS + 1);
+    }
+    assert.deepStrictEqual(none.reads, ['?vodLimit=3&vodOrderBy=newest&clipLimit=1'], 'no channel: one read of Live in five minutes');
+    none.tick(PUBLIC_PLACE_TTL_MS);
+    await none.profiles.pageOf(user);
+    assert.strictEqual(none.reads.length, 2, 'asked again when the places are read again');
+    // Live down is still unknown (not "no channel"): the card comes back from the live-state read (a, above).
 
     // The person turned their live channel off for the page: no card, no picture.
     const off = fakeLive();

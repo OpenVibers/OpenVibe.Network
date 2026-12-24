@@ -265,7 +265,7 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
 
     async function publicJson(url) {
         const r = await fetchImpl(url, { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(PUBLIC_PLACE_TIMEOUT_MS) });
-        if (!r.ok) throw new Error(`answered ${r.status}`);
+        if (!r.ok) throw Object.assign(new Error(`answered ${r.status}`), { status: r.status });
         return await r.json();
     }
 
@@ -289,6 +289,9 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         } catch (err) {
             // Live could not say: unknown, as of this read's start (a newer read that answered stays).
             rememberLiveState(subject, null, seq);
+            // Live's 404 is its answer, "Channel not found": no channel, kept with the places for five minutes, not an
+            // unknown that asks Live again every 15 s for every person without a channel.
+            if (err && err.status === 404) return null;
             throw err;
         }
         const ch = ownChannel(channel, subject);
@@ -414,9 +417,10 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             // The channel card from the five-minute read; what is on now from a read at most 15 s old. Live unable to
             // say: the channel card with its mark, never an older title or picture. Live down at the five-minute read:
             // the live-state read, not the places cache, decides when the card is back (it names this person's channel).
+            // Unknown says nothing about being live: no is_live at all, never a false "not live" in the JSON and MCP reads.
             const state = await liveStateOf(subject);
             const card = all.live || (state ? channelCard(user) : null);
-            if (card) live = { ...card, is_live: !!(state && state.is_live), ...(state && state.is_live && state.stream_title ? { stream_title: state.stream_title } : {}),
+            if (card) live = { ...card, ...(state ? { is_live: !!state.is_live } : {}), ...(state && state.is_live && state.stream_title ? { stream_title: state.stream_title } : {}),
                 ...(state && state.is_live && state.picture ? { picture: state.picture } : {}) };
         }
         const value = {
