@@ -493,10 +493,15 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
 
     const token = localStorage.getItem('ov_token') || getCookie('ov_token');
 
+    // navbar.js is deferred: it runs after the page is parsed, just before DOMContentLoaded. readyState turns
+    // "interactive" before the deferred scripts run, so a sign-in answer that came back in that gap found no bar and
+    // no longer "loading", and the bar was never started: no menu, no signed-in styles (plan 148, 12-23).
+    let parsed = false;
+    document.addEventListener('DOMContentLoaded', function () { parsed = true; }, { once: true });
     function initNavbar(user) {
-        // navbar.js is deferred: it runs after the page is parsed. A signed-out visit called this at once, before it had
-        // run, and the bar stayed the plain server row (2026-11-12). Until it is there, wait for the parse to finish.
-        if (typeof OpenVibeNavbar === 'undefined' && document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', function () { initNavbar(user); }, { once: true }); return; }
+        // A signed-out visit called this at once, before navbar.js had run, and the bar stayed the plain server row
+        // (2026-11-12). Until the parse has finished (and the deferred scripts with it), wait for it.
+        if (typeof OpenVibeNavbar === 'undefined' && !parsed) { document.addEventListener('DOMContentLoaded', function () { initNavbar(user); }, { once: true }); return; }
         if (typeof OpenVibeNavbar !== 'undefined') {
             OpenVibeNavbar.init({ service: 'network', notificationsRealtime: true, token: token || null, user: user || null, menu: { before: [{ id: 'ov-wallet', label: 'Wallet', short: 'Wallet', icon: 'fa-wallet', href: 'https://openvibe.network/wallet' }] }, links: [{"label":"Network","href":"/"},{"label":"Link","href":"https://openvibe.link/","icon":"fa-desktop","featured":true},{"label":"My Account","href":"https://openvibe.my/"},{"label":"Wallet","href":"/wallet"},{"label":"Themes","href":"/themes"}], networkLinks: 5 });
         }

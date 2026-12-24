@@ -1,5 +1,5 @@
 'use strict';
-// A daily or weekly digest chosen before its zone was kept (migration 0136) still comes at 08:00 UTC. /my fills it in:
+// A daily or weekly digest chosen before its zone was kept (migration 0139) still comes at 08:00 UTC. /my fills it in:
 //   - POST /api/notifications/preferences/digest-zone { tz } gives every daily and weekly digest with no zone one,
 //     the person's own zone when another digest has one, else `tz`; hourly, "off" and zoned rows are left alone;
 //   - it only fills: a repeat, two at once, or a call that lands after the digest was turned off or given a zone
@@ -35,7 +35,7 @@ await db.prepare(`INSERT INTO users (id, username, email, password_hash, email_v
 
 const notifications = new NotificationService(db);
 const zones = async (userId) => Object.fromEntries((await db.prepare('SELECT category, digest_tz FROM notification_preferences WHERE user_id = ? ORDER BY category').all(userId)).map((r) => [r.category, r.digest_tz]));
-// Rows as the release before 0136 left them: a digest with no zone.
+// Rows as the release before 0139 left them: a digest with no zone.
 const bornBefore = async (userId, choices) => {
     for (const [category, digest] of Object.entries(choices)) await notifications.setPreference(userId, category, { digest });
     await db.prepare('UPDATE notification_preferences SET digest_tz = NULL WHERE user_id = ?').run(userId);
