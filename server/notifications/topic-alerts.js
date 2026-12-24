@@ -18,7 +18,7 @@
  *     arriving from two collectors (a publish event and the site's own list) is one item; an
  *     address many items share (a channel page for every stream, a chat room for every hour)
  *     falls back to the source key the caller marks with urlShared.
- *   - topic_alert_done (migrations/0136) records which topics of that identity were fully
+ *   - topic_alert_done (migrations/0138) records which topics of that identity were fully
  *     processed. A replay or re-read processes only topics not yet done, so tags that arrive
  *     with a second collector still alert; a pass where a creation threw records nothing, so the
  *     next sighting retries it (topic_alert_sent claims keep everyone else at one notice).
@@ -26,7 +26,7 @@
  *     row is not news), and neither does one with no time or dated more than FRESH_MS ahead
  *     (third review round): every alertable item has a bounded window, which is what lets the
  *     sweep forget its claims. A pass with a failed recipient opens a retry in topic_alert_retry
- *     (migrations/0137; an item key and a time, no person): for RETRY_MS after that first
+ *     (migrations/0139; an item key and a time, no person): for RETRY_MS after that first
  *     failure, a later sighting retries the pass even once the item itself is past FRESH_MS.
  *   - sweep() (run by the notification service's hourly maintenance) forgets claims and done
  *     topics after RETAIN_MS and retries after RETRY_MS. RETAIN_MS is longer than any item can
@@ -42,7 +42,7 @@
  *     the notice. An item whose author must be known (item.authorRequired: Blog) and is not stays
  *     held — nothing is sent or recorded, so a later sighting that names the author can alert.
  *
- * Schema is migrations/0134-0137 (plan T2); nothing is created at runtime — request-time DDL
+ * Schema is migrations/0136-0139 (plan T2); nothing is created at runtime — request-time DDL
  * fails for the non-owner app role once migrations have run as owner.
  */
 const crypto = require('crypto');
@@ -116,7 +116,7 @@ function identityOf(item) {
     return null;
 }
 
-function ensureSchema(db) { /* the schema is migrations/0134-0137 (plan T2); nothing is created at runtime */ }
+function ensureSchema(db) { /* the schema is migrations/0136-0139 (plan T2); nothing is created at runtime */ }
 
 /** Claim (recipient, item) for one alert; false when it was already claimed (replay/concurrency). */
 async function claimAlert(db, userId, key, now = Date.now()) {

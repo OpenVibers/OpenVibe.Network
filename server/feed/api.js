@@ -130,7 +130,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     // (server/index.js passes its instance where its own wiring allows), else this feed's own —
     // the service is stateless over the same db, and alerts must not wait on that wiring.
     const notify = notifications || new (require('../notifications/notification-service').NotificationService)(db);
-    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, notifications: notify });
+    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, notifications: notify, selfToken: mediaSelfToken });
     const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now, notifications: notify });
     // The name effect a person wears (actor.fx): asked of OpenVibe.Inventory by the feed's own server,
     // so no site needs Inventory in its connect-src. Inventory down leaves the cards without one.
