@@ -630,7 +630,7 @@ on the account page (AI & Data); it is separate from the consent purposes, which
   `network_event_outbox` in the same transaction; a save that changes nothing writes nothing. An account deletion
   writes it too, off for the account and each account folded into it, above every revision they had.
 - Services: `POST /internal/ai-training/check` with up to 500 subjects, service token with `network.ai_training.read`
-  (Blog, Chat, Community, Live and Media hold it). Unknown subjects answer on at revision 0, a deleted account off one revision above its last
+  (Blog, Chat, Community, Live, Media and MediaHub hold it). Unknown subjects answer on at revision 0, a deleted account off one revision above its last
   change, a merged-away subject its survivor's switch; a failed read is a 503, never an answer.
 - Off: `/@name`, any Markdown copy of it and its JSON reads send `X-Robots-Tag: noai, noimageai` and
   `Content-Signal: search=yes, ai-input=yes, ai-train=no`, and the page has `<meta name="robots" content="noai, noimageai">`.
