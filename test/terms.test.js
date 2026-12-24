@@ -10,7 +10,7 @@ const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real table is migrations/0108_term_requests.sql).
 const rows = new Map();
-const days = new Map();   // term_request_days (migrations/0136_term_request_days.sql)
+const days = new Map();   // term_request_days (migrations/0137_term_request_days.sql)
 const db = { prepare(sql) {
     const q = sql.trim();
     return {
@@ -90,6 +90,23 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     assert.strictEqual((await terms.done('Tailscale Funnel', 'https://openvibe.wiki/glossary/tailscale-funnel', { s: 1 })).ok, false, 'and a string summary');
     assert.strictEqual(rows.get('tailscale funnel').status, 'open', 'none of them answered the request');
     assert.deepStrictEqual((await terms.open()).map((r) => r.name), ['Tailscale Funnel']);
+    // dots-and-hosts: a middle dot (·, ・, ･), a two-dot leader (‥) or any other dot lookalike reads as a dot, and a host
+    // name under any top-level domain is a domain, for the stored request and for the public list.
+    const DOTTED = ['Server 10\u00b70\u00b70\u00b71', 'Server 10\u30fb0\u30fb0\u30fb1', 'Server 10\uff650\uff650\uff651', 'Server 10\u20250\u20250\u20251',
+        'Visit example\u00b7shop', 'Visit example.shop', 'Visit example.online', 'Mail \u4f8b\u5b50.\u4e2d\u56fd', 'Visit example.xn--p1ai'];
+    for (const d of DOTTED) {
+        assert.ok(T.conceptName(d), `${d} passes conceptName alone`);
+        assert.ok(T.isPrivateIdentifier(d), `${d} reads as a private identifier`);
+        assert.deepStrictEqual(await terms.request(d), { ok: false, error: 'not a concept name' }, `${d} is refused`);
+    }
+    assert.ok(![...rows.values()].some((r) => DOTTED.includes(r.name)), 'none of them was recorded');
+    for (const ok of ['Node.js', 'Vue.js 3', 'Ph.D Program', 'Web 2.0', 'Caf\u00e9 \u00b7 Bar']) assert.ok(!T.isPrivateIdentifier(ok), `${ok} stays a concept`);
+    // A row kept from before this rule (main stored "Server 10·0·0·1") is not shown on the public list.
+    rows.set('server 10\u00b70\u00b70\u00b71', { name: 'Server 10\u00b70\u00b70\u00b71', count: 9, status: 'open' });
+    rows.set('visit example.shop', { name: 'Visit example.shop', count: 8, status: 'open' });
+    assert.deepStrictEqual((await terms.open()).map((r) => r.name), ['Tailscale Funnel'], 'an old dotted row is not listed');
+    rows.delete('server 10\u00b70\u00b70\u00b71');
+    rows.delete('visit example.shop');
     assert.strictEqual((await terms.done('Tailscale Funnel', 'https://example.com/x')).ok, false, 'only an OpenVibe page answers a request');
     assert.strictEqual((await terms.done('Tailscale Funnel', 'https://openvibe.wiki/glossary/tailscale-funnel', 'Publish a local service to the internet')).ok, true);
     g = terms.get();
@@ -146,8 +163,8 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         for (let i = 0; i < 31; i++) assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect', { context_url: ['https://openvibe.blog/x'] })).status, 400, 'a context_url that is not a string is refused');
         // private-names-first: main's rule (requestName) reads a name in its NFKC safety form and refuses a private
         // identifier. Each of these is a concept name to conceptName alone, so the route checks the same rule before it
-        // counts: 33 private identifiers get 400 and the caller keeps the day's 30.
-        for (const priv of ['Alice\uff20example\uff0ecom', 'Server 10.0.0.1', 'Visit example.com']) {
+        // counts: 66 private identifiers get 400 and the caller keeps the day's 30.
+        for (const priv of ['Alice\uff20example\uff0ecom', 'Server 10.0.0.1', 'Visit example.com', 'Server 10\u00b70\u00b70\u00b71', 'Server 10\u20250\u20250\u20251', 'Visit example.shop']) {
             assert.ok(T.conceptName(priv), `${priv} passes conceptName alone`);
             for (let i = 0; i < 11; i++) {
                 const r = await ask('usr_typo', priv);
@@ -179,7 +196,7 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200, 'a new UTC day is a new 30');
     } finally { server2.close(); }
 
-    // count-retention: the day's counts are in the database (migrations/0136_term_request_days.sql), so a restart, a
+    // count-retention: the day's counts are in the database (migrations/0137_term_request_days.sql), so a restart, a
     // deploy or a second process keeps counting the same day; a new UTC day starts again and drops the old rows.
     if (!globalThis.__ovNetworkTestDb) await import('./helpers/pg-preload.mjs');
     const realDb = require('../server/db/database').getDb();
@@ -213,7 +230,7 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     } finally { second.close(); }
     // upgrade-from-current-main-schema: the day's counts table reaches a database production already migrated. The
     // openvibe-sdk/db runner refuses a pending file numbered below an applied one, and two files with one number, and the
-    // boot stops; so the table is a forward migration after every other one in the folder (main's newest; 0135 when this
+    // boot stops; so the table is a forward migration after every other one in the folder (main's newest; 0136 when this
     // was last merged), its number unique.
     {
         const fs = require('fs');

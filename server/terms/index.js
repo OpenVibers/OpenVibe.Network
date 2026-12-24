@@ -20,7 +20,8 @@
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
  * Never a person: a request that looks like a username or a person's name is refused. Never a private identifier: a
- * request is read in its NFKC safety form, so a full-width email, IP or domain is refused like its ASCII spelling.
+ * request is read in its NFKC safety form, so a full-width email, IP or domain is refused like its ASCII spelling, a
+ * middle dot or a two-dot leader reads as a dot (10·0·0·1, 10‥0‥0‥1), and a host under any top-level domain is a domain.
  * Every field is a JSON string (or absent where it is optional): a number, an array or an object is refused, never
  * turned into text.
  *
@@ -136,7 +137,9 @@ const PRIVATE_ID_PATTERNS = [
     /\b(?:[a-f0-9]{1,4}:){2,}[a-f0-9]{1,4}\b/i,                         // IPv6 address
     /\bwww\.[a-z0-9-]+/i,                                               // bare www host
     /\bhttps?:\/\//i,                                                   // URL
-    /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|ai|app|dev|edu|gov|co|uk|de|fr|es|it|nl|ca|au|info|biz|me|tv|xyz|so|example|local|internal|lan|test)\b/i,
+    // Any host name, not only a list of top-level domains (example.shop, example.online, 例子.中国, example.xn--p1ai);
+    // a few file suffixes that are no top-level domain stay concepts (Node.js, Vue.js).
+    /(?<![\p{L}\p{N}_-])[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.(?:xn--[a-z0-9-]+|(?!(?:js|ts|jsx|tsx|mjs|cjs|json|ya?ml|toml|txt)(?![\p{L}\p{N}_-]))\p{L}{2,63})(?![\p{L}\p{N}_-])/iu,
     /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, // UUID
     /\b(?:usr|obj|chn|msg|tok|run|prj|app|bea|sk|pk|rk|gh[sopur]|AKIA|AIza)[_-][A-Za-z0-9_-]{6,}\b/, // ids/tokens/keys
     /\b[a-f0-9]{24,}\b/i,                                               // long hex hash/token
@@ -148,8 +151,15 @@ const PRIVATE_ID_PATTERNS = [
  * dropped, the ideographic full stop NFKC keeps read as a dot, dash lookalikes as '-'.
  */
 const safetyForm = (s) => String(s == null ? '' : s).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\u3002/g, '.').replace(/[\u2010-\u2015\u2212]/g, '-');
+/** Characters NFKC keeps that a reader still takes for a dot: middle dots, bullets, dot operators, other scripts' full stops. */
+const DOT_LOOKALIKES = /[\u00b7\u0387\u06d4\u0701\u0702\u1362\u16eb\u2022\u2027\u2219\u22c5\u2981\u2e31\u2e33\u2e3c\u3002\u30fb\ua60e\uff61\uff65]/gu;
+/**
+ * The form the private-identifier check also reads (never stored): the safety form with every dot lookalike as '.' and
+ * a run of dots (the two-dot leader ‥ is '..' after NFKC) as one, so 10·0·0·1, 10・0・0・1 and 10‥0‥0‥1 read as 10.0.0.1.
+ */
+const dotForm = (s) => safetyForm(s).replace(DOT_LOOKALIKES, '.').replace(/\.{2,}/g, '.');
 function isPrivateIdentifier(name) {
-    const forms = [String(name || ''), safetyForm(name)];
+    const forms = [String(name || ''), safetyForm(name), dotForm(name)];
     return forms.some((f) => PRIVATE_ID_PATTERNS.some((re) => re.test(f)));
 }
 /**
@@ -258,7 +268,7 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
 }
 
 /**
- * The day's request counts in the database (migrations/0136_term_request_days.sql), as an openvibe-sdk/limits store:
+ * The day's request counts in the database (migrations/0137_term_request_days.sql), as an openvibe-sdk/limits store:
  * a restart, a deploy or a second process keeps counting the same day. One statement checks and counts, so two requests
  * at once cannot both take the 30th. The caller is kept only as a SHA-256 of the limit's name and actor, and only for
  * the current UTC day: the first count of a new day deletes the days before it.
@@ -337,4 +347,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, requestLimiter, requestCounts, REQUESTS_PER_DAY, CURATED, LIMITS, bounded, conceptName, requestName, safetyForm, isPrivateIdentifier, siteTerms, toolTerms };
+module.exports = { createTerms, router, requestLimiter, requestCounts, REQUESTS_PER_DAY, CURATED, LIMITS, bounded, conceptName, requestName, safetyForm, dotForm, isPrivateIdentifier, siteTerms, toolTerms };
