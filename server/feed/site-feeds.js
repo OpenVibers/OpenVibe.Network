@@ -208,6 +208,8 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // Back off only when every configured endpoint answered 404. A 404 from one endpoint plus a connection
             // failure (or another error) from the other is transient, so the next poll must retry immediately.
             if (!failed && endpoints.length > 0 && absent === endpoints.length) {
+                // No list any more: nothing answers for the site's old rows (feed_source_spans).
+                await store.setSpans(db, site.id);
                 state.set(site.id, { missingUntil: now() + MISSING_WAIT_MS });
                 listed.delete(site.id);
                 return { missing: true };
@@ -319,6 +321,16 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // chain of misses: only two whole, believable reads in a row remove a row (SRC-01). A validated whole list
             // does not need the window: it removes by ownership below, so another collector's row inside it stays.
             const believable = !explicit && !complete && !unsure && listedItems.every((it) => plausibleAt(it.at, now()));
+            // How far back this read answers for the site's rows (feed_source_spans): a site's own feed page shows an
+            // older row only while it is covered (the review of #1684). A whole read with `withdrawn` covers every row
+            // of the types it serves; a believable one without, each listed type from its oldest item (the removals
+            // below reach no further); a validated whole list (`complete`), every type of the rows this reader alone
+            // stored, for those rows only (it removes no other); any other read covers nothing, so the site's old rows
+            // fall back to the 60 days.
+            const spans = new Map();
+            if (explicit && !markedPartial(d)) {
+                for (const it of [...sighted, ...d.withdrawn.filter(named)]) spans.set(String(it.type), null);
+            }
             if (complete) {
                 // A validated whole list: every row this reader alone stored for the site that is not what an item became
                 // leaves (the oldest, the last, an empty list), but like any silence only on the second whole read in a
@@ -329,6 +341,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 const gone = await store.confirmOwnedMissing(db, site.id, VIA, stored, { reads: 2, skip: (x) => videoFeed && x.source_type === 'video' });
                 removed += gone.removed;
                 pending += gone.pending;
+                for (const type of gone.types) if (!spans.has(type)) spans.set(type, { since: null, via: VIA });
             } else if (!believable) {
                 await store.clearMisses(db, site.id);
             } else {
@@ -345,11 +358,13 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 }
                 for (const [type, e] of byType) {
                     if (videoFeed && type === 'video') continue; // Video retirement uses its explicit receipt path.
+                    spans.set(type, new Date(e.oldest).toISOString());
                     const gone = await store.confirmMissing(db, site.id, type, [...e.ids, ...(storedIds.get(type) || [])], { since: new Date(e.oldest - 1).toISOString(), reads: 2 });
                     removed += gone.removed;
                     pending += gone.pending;
                 }
             }
+            await store.setSpans(db, site.id, spans);
             return { created, removed, pending };
         });
         // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.

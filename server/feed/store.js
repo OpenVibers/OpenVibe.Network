@@ -381,14 +381,16 @@ async function confirmMissing(db, service, type, keepIds, { since = null, reads 
  * the list does not name (`keepKeys`: ['type:id', …], the rows its items became) gets a miss receipt; the second whole
  * read in a row that misses it too removes it (removeOwned, so a row another producer wrote meanwhile stays). Every other
  * receipt of the service breaks its chain: a named row was seen, and another producer's row was not asked about.
- * `skip(row)` leaves a row to another rule (MediaHub's videos). In the read's transaction. → { removed, pending }
+ * `skip(row)` leaves a row to another rule (MediaHub's videos). In the read's transaction. → { removed, pending, types }:
+ * `types` are the source types of the rows it answered for, which the read's spans cover for `via` alone (setSpans).
  */
 async function confirmOwnedMissing(db, service, via, keepKeys, { reads = 2, skip = () => false } = {}) {
-    if (!VIA.test(String(via || ''))) return { removed: 0, pending: 0 };
+    if (!VIA.test(String(via || ''))) return { removed: 0, pending: 0, types: [] };
     const keep = new Set([...keepKeys].map(String));
     const need = Math.max(1, Math.floor(Number(reads)) || 1);
     const own = await db.prepare('SELECT id, source_type, source_id FROM feed_items WHERE source_service = ? AND via = ?').all(service, String(via));
-    const missing = own.filter((x) => !skip(x) && !keep.has(`${x.source_type}:${x.source_id}`));
+    const answered = own.filter((x) => !skip(x));
+    const missing = answered.filter((x) => !keep.has(`${x.source_type}:${x.source_id}`));
     const missed = new Set(missing.map((x) => String(x.id)));
     const held = await db.prepare(`SELECT m.item_id FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id WHERE i.source_service = ?`).all(service);
     for (const h of held) if (!missed.has(String(h.item_id))) await db.prepare('DELETE FROM feed_item_misses WHERE item_id = ?').run(h.item_id);
@@ -400,7 +402,24 @@ async function confirmOwnedMissing(db, service, via, keepKeys, { reads = 2, skip
         if (Number(miss && miss.misses) >= need) removed += await removeOwned(db, x.id, via);
         else pending++;
     }
-    return { removed, pending };
+    return { removed, pending, types: [...new Set(answered.map((x) => String(x.source_type)))] };
+}
+
+/**
+ * What a site's latest whole read answers for (feed_source_spans, read by listItems' `reach`): spans is a Map of
+ * source_type → covered_since (an ISO time, or null for a type the site withdraws explicitly), or → { since, via } for a
+ * span that answers only for the rows `via` alone stored (a validated whole list, confirmOwnedMissing: it removes no
+ * other row, so it vouches for no other). The site's other spans are dropped, so a type it stopped listing, or a read
+ * that answers for nothing (an empty Map), covers nothing.
+ */
+async function setSpans(db, service, spans = new Map()) {
+    await db.prepare('DELETE FROM feed_source_spans WHERE source_service = ?').run(service);
+    for (const [type, span] of spans) {
+        const { since = null, via = null } = span && typeof span === 'object' && !(span instanceof Date) ? span : { since: span };
+        await db.prepare(`INSERT INTO feed_source_spans (source_service, source_type, covered_since, via, updated_at) VALUES (?, ?, ?, ?, now())
+            ON CONFLICT (source_service, source_type) DO UPDATE SET covered_since = excluded.covered_since, via = excluded.via, updated_at = now()`)
+            .run(service, String(type), since == null ? null : iso(since), VIA.test(String(via || '')) ? String(via) : null);
+    }
 }
 
 /**
@@ -444,6 +463,8 @@ async function affinityServices(db, userId) {
  *   opts.before                         [at, id] of the last row already read
  *   opts.viewerSubject                  the signed-in reader (their own followers items)
  *   opts.since                          only this recent (the collectors read the last 7 days)
+ *   opts.reach                          and, older than `since` back to this, the rows a site's latest read still
+ *                                       answers for (feed_source_spans; the review of #1684)
  * → { rows, hasMore }
  */
 // What a source posts with no person behind it, in runs (a Deals poll, a News or Today import, the Work board). The
@@ -458,7 +479,7 @@ const RUN_KINDS = ['deal', 'news', 'event', 'work'];
 const ITEM_DISCUSSION_RE = '/forum/(pastes|clips|videos)/item-[0-9]+(#.*)?$';
 const isItemDiscussionUrl = (url) => new RegExp(ITEM_DISCUSSION_RE).test(String(url || ''));
 
-async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, skipBursts = [], runsApart = false } = {}) {
+async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, reach = null, skipBursts = [], runsApart = false } = {}) {
     const where = [];
     const args = [];
     // A burst an earlier page showed as one card (its kind, site and UTC hour, no person): its rows are not read again.
@@ -480,7 +501,20 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
         where.push(`(CASE WHEN ${COUPON_OFFER} THEN ${COUPON_TERMS} ELSE (i.title ILIKE ? OR i.text ILIKE ?) END)`);
         args.push(q, q, `%${q}%`, `%${q}%`);
     }
-    if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
+    if (since && reach && Date.parse(reach) < Date.parse(since)) {
+        // Past `since`, only a row its site's latest whole read covers: one the site would have withdrawn or stopped
+        // listing by now. Any other old row may be a thing its site has since hidden or deleted (the review of #1684: a
+        // Community paste deleted at 90 days, a Tips goal hidden at 100 days, both back on their site's own feed). Nor a
+        // covered row that read left out: its miss receipt waits for a second read to remove it (confirmMissing), and
+        // until then, or while the polls after it fail, it is likely hidden on its site (a 90-day Tips goal omitted
+        // beside a listed 133-day one). A span with a `via` (a validated whole list) covers only the rows that reader
+        // alone stored: it removes no other row, so another producer's or an older unmarked row is not vouched for.
+        where.push(`(i.occurred_at >= ? OR (i.occurred_at >= ? AND EXISTS (SELECT 1 FROM feed_source_spans s
+            WHERE s.source_service = i.source_service AND s.source_type = i.source_type
+            AND (s.covered_since IS NULL OR s.covered_since <= i.occurred_at) AND (s.via IS NULL OR s.via = i.via))
+            AND NOT EXISTS (SELECT 1 FROM feed_item_misses m WHERE m.item_id = i.id)))`);
+        args.push(since, reach);
+    } else if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
     if (runsApart) {
         // People's things only (listRuns reads the runs); and a Report line only while it is the newest of its kind (a
         // peak, a page-view total, who is on now, a trend): an older one is a stale number under the new one.
@@ -601,4 +635,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeOwned, purgeTodayEvent, removeMissing, confirmMissing, confirmOwnedMissing, statedAmount, statedPrice, clearMisses, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeOwned, purgeTodayEvent, removeMissing, confirmMissing, confirmOwnedMissing, statedAmount, statedPrice, clearMisses, setSpans, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
