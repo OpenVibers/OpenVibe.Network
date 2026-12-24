@@ -620,6 +620,14 @@ async function eraseOnce(db, candidate, at, now) {
             await db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => set[k]), id);
             count('accounts', 1);
         }
+        // "Use my public posts for AI training" (network.ai_training.changed@1): a deletion is off for the account, at a
+        // revision above every revision its ids had, queued here with the deletion so a site that only knew "on" stops
+        // while it is still erasing. The tombstone keeps that revision; the check answers one above it.
+        if (cols.includes('ai_training_revision')) {
+            const revision = Math.max(0, ...locked.map((u) => Number(u.ai_training_revision) || 0)) + 1;
+            await db.prepare('UPDATE users SET ai_training_opt_out = true, ai_training_revision = ? WHERE id = ?').run(revision, user.id);
+            for (const s of subjects) await eventRelay.writerFor(db).enqueue(require('./ai-training').buildEnvelope({ subject: s, revision, use: false, at }));
+        }
         await revocation.revokeTokens(db, user.id, { reason: 'account_deleted', actor: { type: 'user', id: subject }, strict: true });
         const expected = await expectedServices(db, CONFIRM);
         await db.prepare("UPDATE account_deletions SET status = 'deleted', deleted_at = ?, expected = ?, erased = ? WHERE id = ?")

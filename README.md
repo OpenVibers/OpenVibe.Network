@@ -627,7 +627,8 @@ on the account page (AI & Data); it is separate from the consent purposes, which
   page showed (`expect_subject`); turning it on again names the revision the page saw (`if_revision`), so a late "on"
   is refused. Turning it off always goes.
 - Every change raises `users.ai_training_revision` by one and writes `network.ai_training.changed` into
-  `network_event_outbox` in the same transaction; a save that changes nothing writes nothing.
+  `network_event_outbox` in the same transaction; a save that changes nothing writes nothing. An account deletion
+  writes it too, off for the account and each account folded into it, above every revision they had.
 - Services: `POST /internal/ai-training/check` with up to 500 subjects, service token with `network.ai_training.read`
   (nobody holds it yet). Unknown subjects answer on at revision 0, a deleted account off one revision above its last
   change, a merged-away subject its survivor's switch; a failed read is a 503, never an answer.

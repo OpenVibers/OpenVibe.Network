@@ -203,6 +203,32 @@ const row = async (id) => await db.prepare('SELECT ai_training_opt_out, ai_train
     r = await call('GET', '/@bob', { at: failBase });
     assert.deepStrictEqual([r.status, r.headers.get('x-robots-tag'), r.headers.get('content-signal')], [200, 'noai, noimageai', 'search=yes, ai-input=yes, ai-train=no']);
 
+    // ── A deletion is "off" for the account, queued with it (network.ai_training.changed@1) ──
+    // Lee never touched the switch (on, revision 0) and has an account folded into it at revision 2: a site that only
+    // knew "on" hears "off" for both ids, above every revision they had, before network.account.deleted.
+    const accounts = require('../server/identity/account-data');
+    const LEE = 'usr_01JAB2C3D4E5F6G7H8J9K0GGGG';
+    const LEE_OLD = 'usr_01JAB2C3D4E5F6G7H8J9K0HHHH';
+    await db.prepare("INSERT INTO users (id, username, password_hash, subject_id) VALUES (8, 'lee', 'x', ?)").run(LEE);
+    await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, merged_into, ai_training_opt_out, ai_training_revision) VALUES (9, 'leeold', 'x', ?, 8, true, 2)").run(LEE_OLD);
+    const lee = await db.prepare('SELECT * FROM users WHERE id = 8').get();
+    const scheduled = await accounts.scheduleDeletion(db, lee, { auth_time: Math.floor(Date.now() / 1000) }, 'lee');
+    const work = await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(scheduled.body.deletion_id);
+    const mark = (await db.prepare('SELECT coalesce(max(id), 0) AS n FROM network_event_outbox').get()).n;
+    assert.ok(await accounts.erase(db, work, { now: Date.parse(work.delete_after) }), 'erased');
+    const afterDeletion = (await db.prepare('SELECT envelope FROM network_event_outbox WHERE id > ? ORDER BY id').all(mark)).map((x) => x.envelope)
+        .filter((e) => ['network.ai_training.changed', 'network.account.deleted'].includes(e.event_type));
+    assert.deepStrictEqual(afterDeletion.map((e) => [e.event_type, e.payload.subject_id || e.payload.subject, e.payload.revision, e.payload.use_for_training]), [
+        ['network.ai_training.changed', LEE, 3, false],
+        ['network.ai_training.changed', LEE_OLD, 3, false],
+        ['network.account.deleted', LEE, undefined, undefined],
+    ]);
+    assert.ok(afterDeletion.slice(0, 2).every((e) => validate('network.ai_training.changed@1', e.payload).valid));
+    r = await call('POST', '/internal/ai-training/check', { body: { subjects: [LEE, LEE_OLD] }, headers: auth });
+    assert.deepStrictEqual(r.body.subjects, { [LEE]: { use_for_training: false, revision: 4 }, [LEE_OLD]: { use_for_training: false, revision: 4 } }, 'the check stays above the event');
+    assert.strictEqual(await accounts.erase(db, work, { now: Date.parse(work.delete_after) }), null, 'a second run changes nothing');
+    assert.strictEqual((await db.prepare("SELECT count(*)::int AS n FROM network_event_outbox WHERE id > ? AND envelope->>'event_type' = 'network.ai_training.changed'").get(mark)).n, 2);
+
     // ── The export and the account page ──
     const part = await require('../server/identity/account-data').networkPart(db, 1);
     const account = part.files.find((f) => f.name === 'account.json').content;
