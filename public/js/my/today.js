@@ -462,6 +462,9 @@ async function nyDo(item, action, button) {
         const sub = document.getElementById('needs-you-sub');
         if (sub) sub.textContent = left ? `${left} more waiting` : '';
         if (!left && box) box.hidden = true;
+        // The Agents row counts the same list: the item leaves its waiting count too.
+        const kept = globalThis.__tdActs;
+        if (kept && kept.buckets && Array.isArray(kept.buckets.waiting)) renderAgents({ ...kept, buckets: { ...kept.buckets, waiting: kept.buckets.waiting.filter((x) => !(x.service === item.service && x.id === item.id)) } });
         if (typeof toast === 'function') toast(action === 'retry' ? 'Trying it again' : action === 'decline' ? 'Declined' : 'Approved', 'success');
     } catch (err) {
         button.disabled = false;
@@ -535,6 +538,67 @@ function renderNeedsYou(doc, confirmationDoc) {
     box.hidden = false;
 }
 
+/* ── Agents (plan 61): the phone's door to the Action Center ─────────────────────────────────────────────
+   The ✦ beside the bell is hidden under 640 px; this row opens the same queue on every screen. Its counts are the
+   lengths of the lists GET /api/v1/me/actions returned, the lists the Action Center draws under each tab (AL12), never
+   the answer's separate counts. With no answer it still shows, so the queue is never out of reach. */
+const AG_BUCKETS = ['running', 'waiting', 'scheduled', 'done', 'failed'];
+function agentCounts(doc) {
+    const b = doc && doc.buckets;
+    return Object.fromEntries(AG_BUCKETS.map((id) => [id, b && Array.isArray(b[id]) ? b[id].length : 0]));
+}
+
+// The Action Center itself (openvibe-shared action-center.js, the file the bell's ✦ loads), from this host's /shared/.
+let agLoading = null;
+function agActionCenter() {
+    if (globalThis.OpenVibeActionCenter) return Promise.resolve(globalThis.OpenVibeActionCenter);
+    return agLoading || (agLoading = new Promise((ok) => {
+        const s = document.createElement('script');
+        s.src = '/shared/action-center.js';
+        s.async = true;
+        s.onload = () => ok(globalThis.OpenVibeActionCenter || null);
+        s.onerror = () => { agLoading = null; ok(null); };
+        document.head.appendChild(s);
+    }));
+}
+
+// Opened with this page's own session, read at the tap: the shared bell's openActions sends the token the bell got in
+// loadUser, and before that finished (or when /api/auth/me failed) it had none, so the Action Center opened signed out
+// ("Sign in to see your agents" on openvibe.my) while this row counted the person's work.
+function openAgents(anchor) {
+    return agActionCenter().then((AC) => {
+        if (AC && AC.toggle) { AC.toggle({ anchor, token: () => getAuthToken(), apiBase: API }); return; }
+        // Without the Action Center (it did not load), the Notifications section's AI tab still links to every agent's work.
+        showSection('notifications');
+        document.getElementById('sec-notifications')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
+}
+
+function renderAgents(doc) {
+    const a = document.getElementById('me-agents');
+    const line = document.getElementById('me-agents-counts');
+    if (!a || !line) return;
+    globalThis.__tdActs = doc || null;
+    const n = agentCounts(doc);
+    const shown = AG_BUCKETS.filter((id) => n[id] > 0);
+    // A partial answer left out a service that was slow or down (sources says which): its empty lists are not "nothing".
+    // Nor is an answer without the lists: apiFetch hands back {} for a 200 that was not JSON (a proxy's page).
+    const known = !!(doc && doc.buckets && typeof doc.buckets === 'object' && !doc.partial);
+    const words = shown.length ? shown.map((id) => `${tdNum(n[id])} ${id}`).join(', ') : known ? 'Nothing running or waiting' : 'See what your agents are doing';
+    if (doc && shown.length) line.replaceChildren(...shown.map((id) => tdEl('span', 'me-agents-c', [tdEl('b', '', [tdNum(n[id])]), ` ${id}`], { 'data-b': id })));
+    else line.replaceChildren(words);
+    a.setAttribute('aria-label', `Agents: ${words}`);
+    if (!a.getAttribute('data-wired')) {
+        a.setAttribute('data-wired', '1');
+        a.addEventListener('click', (e) => {
+            if (e && (e.metaKey || e.ctrlKey || e.shiftKey)) return;
+            if (e && e.preventDefault) e.preventDefault();
+            openAgents(a);
+        });
+    }
+    a.hidden = false;
+}
+
 function openMachines(pair) {
     showSection('machines');
     document.getElementById('sec-machines')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -576,6 +640,7 @@ async function loadToday() {
     ]);
     globalThis.__tdUnread = unread;
     renderNeedsYou(acts, confirmationsDoc);
+    renderAgents(acts);
     renderActions(unread);
     renderNet(frame);
     renderNow(live, unread);
