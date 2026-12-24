@@ -10,7 +10,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const contracts = require('openvibe-contracts');
 const { ROWS } = require('openvibe-shared/analytics/agents');
-const { createCrawlersRouter, OPERATORS, bytesText, crawlerRows, isCut } = require('../server/admin/crawlers');
+const { createCrawlersRouter, OPERATORS, bytesText, crawlerRows, listOf } = require('../server/admin/crawlers');
 const { makeRequireAuth } = require('../server/auth/session');
 
 const ADMIN_CAPS = contracts.staff.capabilitiesOf({ role: 'admin' });
@@ -31,38 +31,40 @@ const summary = (people) => ({
     ],
 });
 
-// 101 crawlers in the window: Bot001 (101 requests, 1 KB) … Bot100 (2 requests, 5 KB, the most of any row Report sends)
-// and Bot101 (1 request, 1 GB: the true bandwidth leader). Report's /traffic does what OpenVibe.Report
-// server/traffic/query.js does: ORDER BY SUM(requests) DESC LIMIT 100, so Bot101 never reaches Network.
+// 101 crawlers in the window: Bot001 (101 requests, 1 KB) … Bot100 (2 requests, 5 KB, the most of the first 100 by
+// requests) and Bot101 (1 request, 1 GB: the true bandwidth leader).
 const groups = Array.from({ length: 101 }, (_, i) => bot(`Bot${String(i + 1).padStart(3, '0')}`, 'bot', 101 - i, i === 100 ? 1e9 : i === 99 ? 5e3 : 1e3));
-const full = () => ({
-    daily,
-    totals: { people: 5, own: 0, bots: groups.reduce((a, b) => a + b.requests, 0), total: 5 + groups.reduce((a, b) => a + b.requests, 0) },
-    bots: [...groups].sort((a, b) => b.requests - a.requests).slice(0, 100),
-});
-// Exactly 100 crawlers in the window (Bot001 … Bot100): Report sends every one, and its totals (counted with no limit)
-// are their requests, so the list is whole and ranks by bandwidth (Bot100, 5 KB, first).
-const hundred = groups.slice(0, 100);
-const exact = () => ({
-    daily,
-    totals: { people: 5, own: 0, bots: hundred.reduce((a, b) => a + b.requests, 0), total: 5 + hundred.reduce((a, b) => a + b.requests, 0) },
-    bots: hundred.map((b) => ({ ...b })),
-});
-// 101 crawlers, and Report's totals and rows are two queries of one answer. The totals are read first (S requests, the
-// 101 groups); one request to Bot001 lands; the rows are read (the top 100, Bot001 now 102): their requests are
-// S - 1 (Bot101 left out) + 1 = S, the totals exactly. The next answer's totals count that request too: S + 1.
-const raced = (later) => {
-    const S = groups.reduce((a, b) => a + b.requests, 0) + (later ? 1 : 0);
+const sumOf = (rows) => rows.reduce((a, b) => a + b.requests, 0);
+// A stub of OpenVibe.Report's /traffic over the rows it holds (`db`), each answer read at once: the totals, the rows and
+// their count from one snapshot. 'old' is Report as it runs today (query.js summary: ORDER BY SUM(requests) DESC LIMIT
+// 100, no word on its order or count); 'new' ranks by ?sort=bytes|requests before the limit and says bots_sort and
+// bots_count, counted by the statement that read the rows.
+const answerOf = (db, sort, kind) => {
+    const all = db.map((b) => ({ ...b }));
+    const by = kind === 'new' && sort === 'bytes' ? 'bytes' : 'requests';
+    const bots = [...all].sort((a, b) => b[by] - a[by] || a.agent.localeCompare(b.agent)).slice(0, 100);
+    const S = sumOf(all.filter((b) => b.who !== 'own'));
+    const own = sumOf(all.filter((b) => b.who === 'own'));
+    return { daily, totals: { people: 5, own, bots: S, total: 5 + S + own }, bots, ...(kind === 'new' ? { bots_sort: by, bots_count: all.length } : {}) };
+};
+// The race #1732's review found: Report's totals read with S requests over the 101 groups, one request to Bot001 lands, the
+// rows read after (the top 100, Bot001 now 102): their requests are S - 1 (Bot101 left out) + 1 = S, the totals exactly.
+// Replayed (a cache, a proxy), a second read is the same answer and agrees with it.
+const raced = () => {
+    const S = sumOf(groups);
     return { daily, totals: { people: 5, own: 0, bots: S, total: 5 + S },
         bots: groups.slice(0, 100).map((b) => (b.agent === 'Bot001' ? { ...b, requests: b.requests + 1 } : { ...b })) };
 };
 
 (async () => {
     const seen = [];
+    // full: false (the small summary), 'replay' (the raced answer, every time), or Report's rows: { db, kind, landing }
+    // (landing: one more request to Bot001 after every answer, as traffic does between two reads).
     const mode = { day1: 'ok', bot: 'ok', full: false };
-    // How many times each window was asked since the mode last changed: the first answer, then any later one.
+    // How many times each window was asked since the mode last changed.
     const asked = new Map();
     const setFull = (m) => { mode.full = m; asked.clear(); };
+    const holding = (rows, kind, landing = false) => ({ db: rows.map((b) => ({ ...b })), kind, landing });
     const upstream = http.createServer((req, res) => {
         const u = new URL(req.url, 'http://x');
         seen.push(u.pathname + u.search);
@@ -74,19 +76,12 @@ const raced = (later) => {
             if (days === '1' && mode.day1 === 'hang') return;   // never answers
             if (days === '1' && mode.day1 === 'html') return res.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Back soon</h1>');
             if (days === '1' && mode.day1 === 'other') return send(200, { ok: true });
-            const n = (asked.get(days) || 0) + 1;
-            asked.set(days, n);
-            const later = n > 1;
-            if (mode.full === 'race') return send(200, raced(later));
-            if (later && mode.full === 'exact-fail') return send(503, { error: 'traffic.unavailable' });
-            if (later && mode.full === 'exact-hang') return;   // the later answer never comes
-            if (later && mode.full === 'exact-other') return send(200, { ok: true });
-            if (later && mode.full === 'exact-shift') return send(200, { ...exact(), daily: [{ day: '2026-12-18' }, { day: '2026-12-24' }] });
-            if (later && mode.full === 'exact-lower') { const v = exact(); v.totals.total -= 1; return send(200, v); }
-            // Exactly 100, the first answer's totals read before one more request to Bot001 landed and its rows after.
-            if (!later && mode.full === 'exact-over') { const v = exact(); v.bots[0].requests += 1; return send(200, v); }
-            if (later && mode.full === 'exact-over') { const v = exact(); v.bots[0].requests += 1; v.totals.bots += 1; v.totals.total += 1; return send(200, v); }
-            return send(200, String(mode.full).startsWith('exact') ? exact() : mode.full ? full() : summary(days === '1' ? 111 : 9999));
+            asked.set(days, (asked.get(days) || 0) + 1);
+            if (mode.full === 'replay') return send(200, raced());
+            if (!mode.full) return send(200, summary(days === '1' ? 111 : 9999));
+            const v = answerOf(mode.full.db, u.searchParams.get('sort'), mode.full.kind);
+            if (mode.full.landing) mode.full.db.find((b) => b.agent === 'Bot001').requests += 1;
+            return send(200, v);
         }
         if (u.pathname === '/api/v1/traffic/bots/GPTBot') {
             if (mode.bot === 'missing') return send(404, { error: 'traffic.not_found' });
@@ -187,96 +182,78 @@ const raced = (later) => {
         p = await get('/admin/crawlers?sort=requests&days=30');
         const [g2, gpt2] = order(p.text, ['Googlebot', 'GPTBot']);
         assert.ok(g2 > 0 && g2 < gpt2, 'by requests Googlebot (3000) comes first');
-        assert.ok(seen.includes('/api/v1/traffic?days=30'), 'the table reads the window it was asked for');
+        assert.ok(seen.includes('/api/v1/traffic?days=30&sort=requests'), 'the table reads the window and the order it was asked for');
         assert.ok(p.text.includes('>Every crawler</h2>') && !p.text.includes('busiest by requests'), 'a list under Report\'s cut is every crawler');
 
-        // Report's list is at its cut (100, by requests): one ranked 101st can take more bandwidth than any row, so the
-        // page never calls the table every crawler nor shows a bandwidth order.
-        setFull(true);
-        for (const sort of ['bytes', 'requests']) {
-            p = await get(`/admin/crawlers?sort=${sort}&days=7`);
-            assert.strictEqual(p.status, 200);
-            assert.ok(!p.text.includes('Every crawler'), `${sort}: a cut list is not every crawler`);
-            assert.ok(p.text.includes('A crawler outside them can take more bandwidth than any of them'), `${sort}: the cut is said`);
-            assert.ok(p.text.includes('Sent to the 100 busiest'), `${sort}: the bandwidth card is of those 100`);
-        }
-        assert.ok(p.text.includes('>The 100 busiest by requests</h2>'), 'requests: the heading says what the rows are');
-        assert.ok(p.text.includes('>Bot001</a>') && order(p.text, ['Bot001', 'Bot100'])[0] < order(p.text, ['Bot001', 'Bot100'])[1], 'requests: the 100 in request order');
-        // Most bandwidth asked of a cut list: the leader (Bot101, 1 GB) is not in it, so no row stands as a bandwidth
-        // ranking: neither Bot001 (1 KB, first by requests) nor Bot100 (5 KB, first of the rows by bytes) is shown.
-        p = await get('/admin/crawlers?sort=bytes&days=7');
-        for (const n of ['Bot001', 'Bot100', 'Bot101']) assert.ok(!p.text.includes(`>${n}</a>`), `Most bandwidth of a cut list: ${n} is not shown as a ranking`);
-        assert.ok(p.text.includes('>Most bandwidth: not known for this window</h2>'), 'the heading says there is no bandwidth ranking');
-        assert.ok(p.text.includes('Report does not rank by bandwidth, so this page cannot say which crawler took the most, and shows no bandwidth ranking'));
-        assert.ok(p.text.includes('href="/admin/crawlers?sort=requests&amp;days=7"'), 'the way to the 100 busiest by requests');
-        // A list under the cut still ranks by bandwidth: 99 groups, every one there, Bot100 (5 KB) first.
-        const under = groups.slice(1, 100);
-        assert.strictEqual(crawlerRows({ bots: under }, 'bytes')[0]._agent, 'Bot100', 'every crawler there: the most bandwidth first');
-        assert.strictEqual(crawlerRows({ bots: groups.slice(0, 100) }, 'bytes')[0]._agent, 'Bot001', 'at the cut with no later answer: request order');
-
-        // Exactly 100 crawlers, every one sent: a later answer's totals are their requests, so the table is every crawler
-        // and Most bandwidth ranks it (Bot100, 5 KB, before Bot001, 1 KB).
-        setFull('exact');
+        // Report ranks by bandwidth before its limit (#1732 review, point 2): 101 crawlers, Most bandwidth shows the 100
+        // that took the most, the leader first: Bot101 (1 request, 1 GB), which a list by requests never holds.
+        setFull(holding(groups, 'new'));
         p = await get('/admin/crawlers?sort=bytes&days=7');
         assert.strictEqual(p.status, 200);
-        assert.strictEqual(asked.get('7'), 2, 'a list at the limit is asked for again, once');
-        assert.ok(p.text.includes('>Every crawler</h2>') && !p.text.includes('busiest by requests'), 'exactly 100, all there: every crawler');
-        assert.ok(!p.text.includes('A crawler outside them'), 'exactly 100, all there: no cut notice');
-        assert.ok(p.text.includes('Sent to crawlers') && !p.text.includes('Sent to the 100 busiest'), 'exactly 100, all there: the card is of every crawler');
-        const [lead, low] = order(p.text, ['Bot100', 'Bot001']);
-        assert.ok(lead > 0 && lead < low, 'exactly 100, all there: the most bandwidth (Bot100, 5 KB) first');
+        assert.ok(seen.includes('/api/v1/traffic?days=7&sort=bytes'), 'Report is asked to rank by bandwidth');
+        const [b101, b100, b001] = order(p.text, ['Bot101', 'Bot100', 'Bot001']);
+        assert.ok(b101 > 0 && b101 < b100 && b100 < b001, 'Most bandwidth: Bot101 (1 GB) first, then Bot100 (5 KB), then the 1 KB ones');
+        assert.ok(p.text.includes('>The 100 that took the most bandwidth</h2>') && !p.text.includes('Every crawler'), 'the heading says what the rows are');
+        assert.ok(p.text.includes('every crawler outside them took less than any of them'), 'the cut is said, and what it means');
+        assert.ok(p.text.includes('Sent to the 100 that took the most'), 'the bandwidth card is of those 100');
         p = await get('/admin/crawlers?sort=requests&days=7');
-        const [r1, r100] = order(p.text, ['Bot001', 'Bot100']);
-        assert.ok(r1 > 0 && r1 < r100, 'exactly 100 by requests: Bot001 (101 requests) first');
+        assert.ok(p.text.includes('>The 100 busiest by requests</h2>') && !p.text.includes('Every crawler'), 'by requests: the 100 busiest');
+        assert.ok(!p.text.includes('>Bot101</a>') && order(p.text, ['Bot001', 'Bot100'])[0] < order(p.text, ['Bot001', 'Bot100'])[1], 'by requests: Bot001 first, Bot101 not among them');
+        assert.ok(p.text.includes('A crawler outside them can take more bandwidth than any of them'), 'by requests: the cut is said');
 
-        // 100 of 101 whose rows were read after a new request to a listed crawler: the first answer's own sums agree, the
-        // later answer's totals (that request counted) do not. A cut list, never "every", never ranked by bandwidth.
-        setFull('race');
+        // Report as it runs today ranks by requests whatever is asked: a list at its limit has no bandwidth ranking.
+        setFull(holding(groups, 'old'));
+        p = await get('/admin/crawlers?sort=bytes&days=7');
+        for (const n of ['Bot001', 'Bot100', 'Bot101']) assert.ok(!p.text.includes(`>${n}</a>`), `today's Report, cut: ${n} is not shown as a bandwidth ranking`);
+        assert.ok(p.text.includes('>Most bandwidth: not known for this window</h2>'), 'the heading says there is no bandwidth ranking');
+        assert.ok(p.text.includes('shows no bandwidth ranking') && !p.text.includes('Every crawler'));
+        assert.ok(p.text.includes('href="/admin/crawlers?sort=requests&amp;days=7"'), 'the way to the list by requests');
+        assert.ok(p.text.includes('Sent to the 100 busiest'), 'the card is of those 100');
         p = await get('/admin/crawlers?sort=requests&days=7');
-        assert.strictEqual(asked.get('7'), 2, 'the raced answer is checked against a later one');
-        assert.ok(!p.text.includes('Every crawler') && p.text.includes('>The 100 busiest by requests</h2>'), 'raced 100 of 101: not every crawler');
-        assert.ok(p.text.includes('Sent to the 100 busiest') && !p.text.includes('Sent to crawlers'), 'raced 100 of 101: the card is of those 100');
+        assert.ok(p.text.includes('>The 100 busiest by requests</h2>') && p.text.includes('>Bot001</a>'), "today's Report by requests: the 100 busiest");
+
+        // Exactly 100 crawlers while requests keep landing (point 3): every read is one snapshot that says its own count,
+        // so a request between two reads changes nothing. Every crawler, ranked by bandwidth, each window asked once.
+        setFull(holding(groups.slice(0, 100), 'new', true));
         p = await get('/admin/crawlers?sort=bytes&days=7');
-        assert.ok(!p.text.includes('>Bot100</a>') && p.text.includes('>Most bandwidth: not known for this window</h2>'), 'raced 100 of 101: no bandwidth ranking');
-        // Exactly 100 whose rows were read after a request its totals had not counted: the rows sum over the totals, and the
-        // later answer (that request counted) proves them whole.
-        setFull('exact-over');
+        assert.strictEqual(asked.get('7'), 1, 'one read a window: whether it is whole comes with its rows');
+        assert.ok(p.text.includes('>Every crawler</h2>') && !p.text.includes('A crawler outside them') && !p.text.includes('took less than any'), 'exactly 100, traffic landing: every crawler');
+        assert.ok(p.text.includes('Sent to crawlers') && !p.text.includes('Sent to the 100'), 'exactly 100: the card is of every crawler');
+        assert.ok(order(p.text, ['Bot100', 'Bot001'])[0] > 0 && order(p.text, ['Bot100', 'Bot001'])[0] < order(p.text, ['Bot100', 'Bot001'])[1], 'exactly 100: Bot100 (5 KB) first');
+        p = await get('/admin/crawlers?sort=requests&days=7');
+        assert.ok(p.text.includes('>Every crawler</h2>') && order(p.text, ['Bot001', 'Bot100'])[0] < order(p.text, ['Bot001', 'Bot100'])[1], 'exactly 100 by requests: Bot001 first');
+        // 100 of 101 while requests land: never every crawler, the leader still first by bandwidth.
+        setFull(holding(groups, 'new', true));
         p = await get('/admin/crawlers?sort=bytes&days=7');
-        assert.strictEqual(asked.get('7'), 2, 'rows over the totals: asked again');
-        assert.ok(p.text.includes('>Every crawler</h2>') && order(p.text, ['Bot100', 'Bot001'])[0] < order(p.text, ['Bot100', 'Bot001'])[1], 'rows over the totals, proven whole: by bandwidth');
-        // Rows short of the first totals stay short of any later ones: not asked again, cut.
-        setFull(true);
-        await get('/admin/crawlers?sort=bytes&days=7');
-        assert.strictEqual(asked.get('7'), 1, 'rows short of the totals: not asked again');
-        // A later answer that cannot vouch for the first leaves the list cut: failed, never come (the page still does, after
-        // the timeout), not traffic, another window, lower totals.
-        for (const m of ['exact-fail', 'exact-hang', 'exact-other', 'exact-shift', 'exact-lower']) {
-            setFull(m);
-            p = await get('/admin/crawlers?sort=bytes&days=7');
-            assert.strictEqual(p.status, 200, m);
-            assert.ok(p.text.includes('>7 days</h2>'), `${m}: the first answer's numbers still show`);
-            assert.ok(!p.text.includes('Every crawler') && !p.text.includes('>Bot100</a>'), `${m}: no later proof, a cut list`);
+        assert.ok(!p.text.includes('Every crawler') && order(p.text, ['Bot101', 'Bot100'])[0] < order(p.text, ['Bot101', 'Bot100'])[1], '100 of 101, traffic landing: cut, Bot101 first');
+        // The raced 100 of 101 whose sums equal its totals, replayed on every read (Report sends max-age=60): not every
+        // crawler. Today's Report says no count, so 100 rows are never proven whole by sums or by asking again.
+        setFull('replay');
+        for (const sort of ['bytes', 'requests']) {
+            p = await get(`/admin/crawlers?sort=${sort}&days=7`);
+            assert.ok(!p.text.includes('Every crawler') && !p.text.includes('Sent to crawlers'), `replayed race, ${sort}: not every crawler`);
         }
+        assert.ok(p.text.includes('>The 100 busiest by requests</h2>'));
+        assert.ok(!(await get('/admin/crawlers?sort=bytes&days=7')).text.includes('>Bot100</a>'), 'replayed race: no bandwidth ranking');
         setFull(false);
 
-        const sumOf = (rows) => rows.reduce((a, b) => a + b.requests, 0);
-        assert.strictEqual(isCut(exact()), true, 'one answer at the limit never proves itself whole');
-        assert.strictEqual(isCut(exact(), exact()), false, 'a later answer counting exactly its rows does');
-        assert.strictEqual(isCut(raced(false), raced(true)), true, 'raced: the later totals count one more');
-        assert.strictEqual(crawlerRows(exact(), 'bytes', isCut(exact(), exact()))[0]._agent, 'Bot100', 'exactly 100, proven whole: by bandwidth');
-        assert.strictEqual(isCut(full(), full()), true, '100 of 101: one request short of the totals');
-        // OpenVibe's own services are in Report's list and in totals.own: a whole list with them is still whole.
-        const withOwn = { daily, totals: { bots: sumOf(hundred.slice(1)), own: 50, total: sumOf(hundred) + 50 }, bots: [...hundred.slice(1), bot('OpenVibe', 'own', 50, 8e12)] };
-        assert.strictEqual(isCut(withOwn, withOwn), false, 'own services counted on both sides');
-        assert.strictEqual(crawlerRows(withOwn, 'bytes', false)[0]._agent, 'Bot100');
-        // Anything that is not exactly the later totals is a cut, never "every".
-        for (const [why, totals] of [['one short', { bots: sumOf(hundred) + 1, own: 0, total: 1e6 }], ['one over', { bots: sumOf(hundred) - 1, own: 0, total: 1e6 }],
-            ['no totals', undefined], ['totals not numbers', { bots: String(sumOf(hundred)), own: 0, total: 1e6 }], ['no own count', { bots: sumOf(hundred), total: 1e6 }]]) {
-            const v = { daily, totals, bots: hundred };
-            assert.strictEqual(isCut(v, v), true, `${why}: cut`);
-            assert.strictEqual(crawlerRows(v, 'bytes')[0]._agent, 'Bot001', `${why}: request order`);
-        }
-        assert.strictEqual(isCut({ ...exact(), daily: undefined }, { ...exact(), daily: undefined }), true, 'no window to compare: cut');
+        // What an answer says of its own list, and nothing else.
+        const hundred = groups.slice(0, 100);
+        const listed = (extra, rows = hundred) => listOf({ daily, totals: {}, bots: rows, ...extra });
+        assert.deepStrictEqual(listed({}), { ranked: 'requests', cut: true }, 'no count at the limit: cut, whatever the sums');
+        assert.deepStrictEqual(listed({}, hundred.slice(1)), { ranked: 'requests', cut: false }, 'under the limit: every one its statement found');
+        assert.deepStrictEqual(listed({ bots_sort: 'bytes', bots_count: 100 }), { ranked: 'bytes', cut: false }, 'Report counts 100: whole');
+        assert.deepStrictEqual(listed({ bots_sort: 'bytes', bots_count: 101 }), { ranked: 'bytes', cut: true }, 'Report counts 101: cut');
+        assert.strictEqual(listed({ bots_count: 120 }, hundred.slice(1)).cut, true, 'a count over the rows is a cut even under the limit');
+        assert.strictEqual(listed({ bots_count: 99 }).cut, true, 'a count under the rows is no proof');
+        for (const bad of ['100', 100.5, -1, null]) assert.strictEqual(listed({ bots_count: bad }).cut, true, `count ${JSON.stringify(bad)}: not a count, cut`);
+        assert.strictEqual(listed({ bots_sort: 'speed' }).ranked, null, 'an order the page does not know is no order');
+        assert.strictEqual(crawlerRows({ bots: hundred }, 'bytes')[0]._agent, 'Bot001', 'cut and ranked by requests: never put in bandwidth order');
+        assert.strictEqual(crawlerRows({ bots: hundred.slice(1) }, 'bytes')[0]._agent, 'Bot100', 'under the limit: by bandwidth');
+        // OpenVibe's own services are in Report's list and its count; they are not a crawler row.
+        const withOwn = answerOf([...hundred.slice(1), bot('OpenVibe', 'own', 50, 8e12)], 'bytes', 'new');
+        assert.strictEqual(listOf(withOwn).cut, false, 'own services counted on both sides');
+        assert.strictEqual(crawlerRows(withOwn, 'bytes')[0]._agent, 'Bot100');
 
         // Report fails for today: the page says so and still shows 7 days; today is not a row of zeros.
         mode.day1 = 'fail';

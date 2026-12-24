@@ -102,65 +102,28 @@ function bytesText(v) {
 }
 
 const SORTS = ['bytes', 'requests'];
-// Report's /traffic lists the agents with the most requests in the window and stops at 100 (OpenVibe.Report
-// server/traffic/query.js summary, ORDER BY SUM(requests) DESC LIMIT 100), and has no way to ask for its list by bytes.
-// One ranked 101st by requests can still take the most bandwidth (one request of a 1 GB file), so a list Report cut has
-// no bandwidth ranking here at all: Most bandwidth says so and shows no rows, until Report ranks by bytes before its limit.
-//
-// 100 rows are not yet a cut list: the window may hold exactly 100. Report's totals are counted apart, from every request
-// with no limit (whoTotals over the daily rows: bots = neither people nor own, own = OpenVibe's services), and its list is
-// every name that is not a person, own included. The two are separate queries of one answer, not one snapshot: a request
-// to a listed crawler counted between them can offset one Report left out, and the sums agree over a cut list. So one
-// answer never proves itself whole. A second answer, asked only after the first came back, has totals counted after the
-// first one's rows; Report's counts only grow inside a window (collect.js adds, and deletes only days past 30), so when
-// those later totals equal the first rows' requests, nothing was left out of them. Any other second answer (failed, not
-// traffic, another window, totals lower than the first's, a sum that differs) leaves the list cut.
+// Report's /traffic lists at most 100 agents (OpenVibe.Report server/traffic/query.js summary, LIMIT 100). Which 100, and
+// whether that was every one, are Report's to say, from the one statement that read the rows:
+//   ?sort=bytes|requests   the order Report ranks by before its limit (today it ranks by requests and ignores the word)
+//   bots_sort              the order the rows were ranked by before the limit, as Report did it
+//   bots_count             how many agents the window holds, counted by that same statement (COUNT(*) OVER ()), so one
+//                          database snapshot gives both the rows and whether they are all of them
+// An answer without them is today's Report: ranked by requests, and a list at the limit may be cut (nothing in one answer
+// can prove 100 rows whole, and a second read is another snapshot: see the review of #1732). A cut list ranked by bytes
+// is the 100 that took the most bandwidth, so Most bandwidth shows its leader; a cut list ranked by anything else has no
+// bandwidth ranking here, and the page says so.
 const REPORT_BOTS = 100;
-const countOf = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
-/** The requests of a list's rows that are not people, or null when one is not a count. */
-function rowRequests(summary) {
-    let sum = 0;
-    for (const b of (summary && summary.bots) || []) {
-        if (b.who === 'person') continue;
-        const n = countOf(b.requests);
-        if (n === null) return null;
-        sum += n;
-    }
-    return sum;
+/** How Report ranked an answer's list and whether it may miss agents: { ranked: 'bytes'|'requests'|null, cut }. */
+function listOf(summary) {
+    const rows = (summary && Array.isArray(summary.bots)) ? summary.bots : [];
+    const sortBy = summary ? summary.bots_sort : undefined;
+    const ranked = sortBy === undefined ? 'requests' : SORTS.includes(sortBy) ? sortBy : null;
+    const n = summary ? summary.bots_count : undefined;
+    const count = Number.isSafeInteger(n) && n >= 0 ? n : null;
+    // Report's own count decides; without one, a list short of the limit is every agent its statement found.
+    const cut = count !== null ? count !== rows.length : rows.length >= REPORT_BOTS;
+    return { ranked, cut };
 }
-/** bots + own of an answer's totals, or null when either is not a count. */
-function listedTotal(summary) {
-    const t = (summary && summary.totals) || {};
-    const bots = countOf(t.bots), own = countOf(t.own);
-    return bots === null || own === null ? null : bots + own;
-}
-// The window an answer covers: its first and last day (Report's daily, one row a day). Absent, two answers cannot be
-// shown to be of the same window.
-const windowOf = (summary) => {
-    const d = summary && Array.isArray(summary.daily) ? summary.daily : [];
-    const first = d[0] && d[0].day, last = d.length && d[d.length - 1].day;
-    return typeof first === 'string' && typeof last === 'string' ? `${first}..${last}` : null;
-};
-/** Whether a list may miss crawlers: true at Report's limit unless `later` (an answer asked after it came back, same
- *  window, totals not lower) counts exactly its rows' requests. Without `later`, a list at the limit is cut. */
-function isCut(summary, later) {
-    const rows = (summary && summary.bots) || [];
-    if (rows.length < REPORT_BOTS) return false;
-    if (!later) return true;
-    const sum = rowRequests(summary), total = listedTotal(later);
-    if (sum === null || total === null) return true;
-    const w = windowOf(summary);
-    if (!w || w !== windowOf(later)) return true;
-    const before = countOf(summary.totals && summary.totals.total), after = countOf(later.totals && later.totals.total);
-    if (before === null || after === null || after < before) return true;
-    return sum !== total;
-}
-// The first answer's own sums can already show a cut: rows short of its totals stay short of any later totals (they only
-// grow), so no second read is asked then. Rows over them (read after a request landed) may still be whole: asked again.
-const mayBeWhole = (summary) => {
-    const sum = rowRequests(summary), total = listedTotal(summary);
-    return sum !== null && total !== null && sum >= total;
-};
 const DAYS = ['7', '1', '30'];
 const crawlerHref = (agent) => `/admin/crawlers/${encodeURIComponent(agent)}`;
 
@@ -175,20 +138,15 @@ const NOT_SEEN = 'traffic.not_found';
 // "." and ".." are path steps, not names: sent on, the URL resolves them and Report answers another route (".." is /traffic itself).
 const isDotName = (agent) => agent === '.' || agent === '..';
 
-/** Report's traffic answers for the overview: each window apart, a failed one is { error } and is said on the page.
- *  An answer is { v, cut }; a list at Report's limit is asked for again, after the first came back, to tell whole from cut. */
-async function overview(report, days) {
+/** Report's traffic answers for the overview, each window asked once, ranked by the page's sort: { v, list } or { error }
+ *  (a failed window is said on the page). Whether a list is whole comes with its rows, never from a second read. */
+async function overview(traffic, days, sort) {
     const windows = [...new Set([1, 7, days])];
-    // The later answer is asked only once the first is back, so its totals are counted after the first one's rows. One
-    // that fails or is not traffic proves nothing: the list stays cut.
-    const later = (d) => report.traffic.network({ days: d }).then((v) => (isSummary(v) ? v : null), () => null);
     const got = await Promise.all(windows.map(async (d) => {
         let v;
-        try { v = await report.traffic.network({ days: d }); } catch (error) { return { error }; }
+        try { v = await traffic({ days: d, sort }); } catch (error) { return { error }; }
         if (!isSummary(v)) return { error: notAnswer() };
-        if ((v.bots || []).length < REPORT_BOTS) return { v, cut: false };
-        if (!mayBeWhole(v)) return { v, cut: true };
-        return { v, cut: isCut(v, await later(d)) };
+        return { v, list: listOf(v) };
     }));
     return Object.fromEntries(windows.map((d, i) => [d, got[i]]));
 }
@@ -201,20 +159,23 @@ async function crawlerAnswer(report, agent) {
         (error) => ({ error, notSeen: Boolean(error && error.status === 404 && error.code === NOT_SEEN) }));
 }
 
+// What the bandwidth card adds up: every crawler, or the 100 Report listed (by bandwidth, or by requests).
+const sentLabel = (list) => (!list || list.cut ? `Sent to the ${REPORT_BOTS} ${list && list.ranked === 'bytes' ? 'that took the most' : 'busiest'}` : 'Sent to crawlers');
+
 function cards(label, answer) {
     if (!answer || answer.error) return kit.notice({ kind: 'warn', text: `OpenVibe.Report did not answer for ${label.toLowerCase()}: those numbers are missing, not zero.` });
     const t = answer.v.totals || {};
     const bots = (answer.v.bots || []).filter((b) => b.who !== 'own');
     const sent = bots.reduce((a, b) => a + (Number(b.bytes) || 0), 0);
     return `<h2 class="cw-h">${kit.esc(label)}</h2>` + kit.stats([
-        [Number(t.bots) || 0, 'Crawler requests'], [bytesText(sent), answer.cut !== false ? `Sent to the ${REPORT_BOTS} busiest` : 'Sent to crawlers'],
+        [Number(t.bots) || 0, 'Crawler requests'], [bytesText(sent), sentLabel(answer.list)],
         [Number(t.people) || 0, 'People requests'], [Number(t.own) || 0, 'OpenVibe services'],
     ], { label: `${label} in numbers` });
 }
 
-/** The table's rows. Sorted by bytes only when the list is whole (`cut` false; by default one at Report's limit is cut):
- *  a cut list has no bandwidth order, and renderOverview shows none of its rows under Most bandwidth. */
-function crawlerRows(summary, sort, cut = isCut(summary)) {
+/** The table's rows in the page's order. A cut list is only put in an order Report ranked it by before its limit (one
+ *  Report ranked by requests has no bandwidth order: renderOverview shows none of its rows under Most bandwidth). */
+function crawlerRows(summary, sort, list = listOf(summary)) {
     const rows = (summary.bots || []).filter((b) => b.who !== 'own').map((b) => {
         const op = operatorOf(b.agent, b.who);
         return {
@@ -223,7 +184,8 @@ function crawlerRows(summary, sort, cut = isCut(summary)) {
             sites: Number(b.sites) || 0, last: b.last_at ? kit.when(b.last_at) : '', _bytes: Number(b.bytes) || 0, _agent: String(b.agent),
         };
     });
-    const key = sort === 'requests' || cut ? 'requests' : '_bytes';
+    const byBytes = sort === 'bytes' && (!list.cut || list.ranked === 'bytes');
+    const key = byBytes ? '_bytes' : 'requests';
     return rows.sort((a, b) => b[key] - a[key] || a._agent.localeCompare(b._agent));
 }
 
@@ -252,12 +214,15 @@ function page({ config, title, body }) {
 function renderOverview({ answers, days, sort, config }) {
     const main = answers[days];
     const ok = Boolean(main && !main.error);
-    const cut = ok && main.cut !== false;
-    // Most bandwidth of a cut list: the leader may be one Report left out, so no row is shown as a bandwidth ranking.
-    const noRanking = cut && sort === 'bytes';
+    const list = ok ? main.list : null;
+    const cut = ok && list.cut;
+    // A cut list in another order than the one asked (today's Report ranks by requests only): the leader may be one Report
+    // left out, so no row is shown as that ranking.
+    const noRanking = cut && list.ranked !== sort;
     const qs = (s, d) => `/admin/crawlers?sort=${s}&days=${d}`;
+    const other = sort === 'bytes' ? 'requests' : 'bytes';
     const table = !ok ? kit.notice({ kind: 'warn', text: 'OpenVibe.Report did not answer: the crawler table is missing. Reload in a minute.' })
-        : noRanking ? `<p class="cw-note"><a href="${kit.esc(qs('requests', days))}">See the ${REPORT_BOTS} busiest by requests</a>, with what each was sent.</p>`
+        : noRanking ? `<p class="cw-note"><a href="${kit.esc(qs(other, days))}">See the ${REPORT_BOTS} Report listed, by ${other === 'bytes' ? 'bandwidth' : 'requests'}</a>, with what each was sent.</p>`
             : kit.table({
                 label: 'Crawlers',
                 columns: [
@@ -265,13 +230,18 @@ function renderOverview({ answers, days, sort, config }) {
                     { key: 'bytes', label: 'Sent' }, { key: 'requests', label: 'Requests', num: true, fmt: 'int' }, { key: 'errors', label: 'Errors' },
                     { key: 'proof', label: 'Address' }, { key: 'sites', label: 'Sites', num: true, hide: 'sm' }, { key: 'last', label: 'Last seen', hide: 'sm' },
                 ],
-                rows: crawlerRows(main.v, sort, cut),
+                rows: crawlerRows(main.v, sort, list),
                 empty: { title: 'No crawler yet', text: 'Report counted no crawler in this window.', icon: 'inbox' },
             });
-    const heading = !cut ? 'Every crawler' : noRanking ? 'Most bandwidth: not known for this window' : `The ${REPORT_BOTS} busiest by requests`;
-    const cutText = `OpenVibe.Report lists only the ${REPORT_BOTS} crawlers and services with the most requests in this window. A crawler outside them can take more bandwidth than any of them: ${noRanking
-        ? 'Report does not rank by bandwidth, so this page cannot say which crawler took the most, and shows no bandwidth ranking.'
-        : `this table is of those ${REPORT_BOTS}, in request order, not of every crawler.`}`;
+    const sortName = sort === 'bytes' ? 'bandwidth' : 'requests';
+    const heading = !cut ? 'Every crawler'
+        : noRanking ? `Most ${sortName}: not known for this window`
+            : sort === 'bytes' ? `The ${REPORT_BOTS} that took the most bandwidth` : `The ${REPORT_BOTS} busiest by requests`;
+    const cutText = noRanking
+        ? `OpenVibe.Report listed ${REPORT_BOTS} crawlers and services of this window, and not by ${sortName}. One outside them can have more ${sortName} than any of them, so this page cannot say which had the most, and shows no ${sortName} ranking.`
+        : sort === 'bytes'
+            ? `OpenVibe.Report lists the ${REPORT_BOTS} crawlers and services that took the most bandwidth in this window: every crawler outside them took less than any of them. The table is of those ${REPORT_BOTS}, not of every crawler.`
+            : `OpenVibe.Report lists only the ${REPORT_BOTS} crawlers and services with the most requests in this window. A crawler outside them can take more bandwidth than any of them: this table is of those ${REPORT_BOTS}, in request order, not of every crawler.`;
     const body = `${kit.head({ title: 'Crawlers', sub: 'Who reads our sites, how much they take, and who runs them. Crawlers are welcome: nothing here blocks one.', back: { href: '/admin', label: 'Admin' } })}
 ${cards('Today', answers[1])}
 ${cards('7 days', answers[7])}
@@ -313,7 +283,10 @@ ${kit.chart({ type: 'bar', title: 'Requests a day', series: [{ name: 'Requests',
 function createCrawlersRouter({ requireAuth, config = {}, fetchImpl = globalThis.fetch, timeoutMs = 5000 }) {
     const router = express.Router();
     const baseUrl = String((config.feed && config.feed.reportUrl) || 'https://openvibe.report').replace(/\/+$/, '');
-    const report = createReportClient(createClient({ fetch: fetchImpl, timeoutMs, retries: 1, autoDiscover: false }), { baseUrl });
+    const client = createClient({ fetch: fetchImpl, timeoutMs, retries: 1, autoDiscover: false });
+    const report = createReportClient(client, { baseUrl });
+    // /traffic with the order to rank by before Report's limit. openvibe-sdk/report's traffic.network() sends days only.
+    const traffic = ({ days, sort }) => client.json({ baseUrl, path: '/api/v1/traffic', query: { days, sort }, service: 'report' });
     // Both halves: the token presented (what it was signed with) and the account as it stands now. A demotion changes the
     // stored role without revoking the token, so the claims alone would keep a demoted admin in until the token ends.
     const staff = (req) => Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, VIEW) && contracts.staff.can(staffClaims(req.user), VIEW));
@@ -324,7 +297,7 @@ function createCrawlersRouter({ requireAuth, config = {}, fetchImpl = globalThis
         try {
             const sort = kit.tabOf(req.query, SORTS, 'sort');
             const days = Number(kit.tabOf(req.query, DAYS, 'days'));
-            const answers = await overview(report, days);
+            const answers = await overview(traffic, days, sort);
             res.set('Cache-Control', 'no-store').type('html').send(renderOverview({ answers, days, sort, config }));
         } catch (err) { next(err); }
     });
@@ -341,4 +314,4 @@ function createCrawlersRouter({ requireAuth, config = {}, fetchImpl = globalThis
     return router;
 }
 
-module.exports = { createCrawlersRouter, OPERATORS, PURPOSE, operatorOf, proofOf, bytesText, crawlerRows, isCut };
+module.exports = { createCrawlersRouter, OPERATORS, PURPOSE, operatorOf, proofOf, bytesText, crawlerRows, listOf };
