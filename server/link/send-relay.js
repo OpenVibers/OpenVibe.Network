@@ -212,10 +212,18 @@ function withdrawRoute(actor) {
             const db = req.app.locals.db;
             const { owner, sender } = await actor(db, req);
             if (!ITEM.test(req.params.id)) throw bad(404, 'send.item_unavailable', 'that item is no longer waiting');
-            const done = await db.prepare(`UPDATE link_send_items SET state = 'withdrawn', envelope = '', decided_at = now()
-                WHERE id = ? AND owner_subject = ? AND sender_node IS NOT DISTINCT FROM ? AND state = 'pending'
-                    AND accepted_at IS NULL AND completed_at IS NULL AND expires_at > now()
-                RETURNING id, decided_at`).get(req.params.id, owner, sender);
+            // An item finished from an upload also has its ciphertext in that upload's parts (kept for the hour so a
+            // finish retry answers the same): the same statement drops them. The upload row stays, so a finish retry
+            // still finds the item and answers that it was withdrawn.
+            const done = await db.prepare(`WITH w AS (
+                    UPDATE link_send_items SET state = 'withdrawn', envelope = '', decided_at = now()
+                    WHERE id = ? AND owner_subject = ? AND sender_node IS NOT DISTINCT FROM ? AND state = 'pending'
+                        AND accepted_at IS NULL AND completed_at IS NULL AND expires_at > now()
+                    RETURNING id, decided_at
+                ), parts AS (
+                    DELETE FROM link_send_chunks WHERE upload_id IN (SELECT u.id FROM link_send_uploads u JOIN w ON u.item_id = w.id)
+                )
+                SELECT id, decided_at FROM w`).get(req.params.id, owner, sender);
             if (done) return res.set('Cache-Control', 'no-store').json({ id: done.id, state: 'withdrawn', decided_at: done.decided_at });
             const row = await db.prepare(`SELECT id, state, accepted_at, completed_at, decided_at, expires_at FROM link_send_items
                 WHERE id = ? AND owner_subject = ? AND sender_node IS NOT DISTINCT FROM ? AND expires_at > now()`)
