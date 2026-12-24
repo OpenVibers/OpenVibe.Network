@@ -20,6 +20,12 @@
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
  * Never a person: a request that looks like a username or a person's name is refused.
+ *
+ * Bounded (plan 197): the sites that read this list refuse a whole reply that is too large or too long
+ * (openvibe-shared/ov-terms-linker: 2 MiB, 10,000 terms) and drop a term whose fields are too long (OpenVibe.Live's
+ * glossary: 500-character URLs). So the registry stays well inside the strictest of them (LIMITS): each term's fields
+ * are bounded or the term is left out, answered concepts are capped (most asked kept), and the list is cut from its
+ * end, so curated features, sites, products, tools and answered concepts are kept before harvested docs pages.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -54,10 +60,43 @@ const CURATED = [
     { id: 'json-schema', label: 'JSON Schema', aliases: [], url: 'https://json-schema.org/', summary: 'A shared vocabulary for describing and validating JSON documents', site: 'external', kind: 'concept' },
 ];
 
+// Half of what the shared reader accepts, and the field lengths of the strictest site reader.
+const LIMITS = Object.freeze({ terms: 5000, bytes: 1024 * 1024, answered: 2000, aliases: 32,
+    id: 120, label: 120, alias: 120, url: 500, summary: 240, site: 40, kind: 40 });
+
 const ONE_WORD_OK = (s) => /\s/.test(s);
 const https = (u) => (/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[^\s"<>]*)?$/i.test(String(u || '')) ? String(u) : null);
 const key = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const clip = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
+
+/** The term as served: known fields only, each within LIMITS; null when its id, label or URL is too long to keep. */
+function bounded(t) {
+    if (!t || typeof t !== 'object') return null;
+    const id = typeof t.id === 'string' ? t.id : '';
+    const label = typeof t.label === 'string' ? t.label.trim() : '';
+    const url = https(t.url);
+    if (!id || id.length > LIMITS.id || !label || label.length > LIMITS.label || !url || url.length > LIMITS.url) return null;
+    const aliases = (Array.isArray(t.aliases) ? t.aliases : [])
+        .filter((a) => typeof a === 'string' && a.trim() && a.length <= LIMITS.alias).slice(0, LIMITS.aliases);
+    const out = { id, label, aliases, url, summary: clip(t.summary, LIMITS.summary), site: clip(t.site, LIMITS.site), kind: clip(t.kind, LIMITS.kind) };
+    const sameAs = https(t.sameAs);
+    if (sameAs && sameAs.length <= LIMITS.url) out.sameAs = sameAs;
+    if (t.bareStart === true) out.bareStart = true;
+    return out;
+}
+
+/** Keep terms in order until the count or the reply's size would pass LIMITS. */
+function withinLimits(terms) {
+    const kept = [];
+    let bytes = 100;   // the reply's envelope: {"version":"…","count":N,"terms":[]}
+    for (const t of terms) {
+        if (kept.length >= LIMITS.terms) break;
+        bytes += Buffer.byteLength(JSON.stringify(t)) + 1;
+        if (bytes > LIMITS.bytes) break;
+        kept.push(t);
+    }
+    return kept;
+}
 
 function siteTerms(listed) {
     return (listed || []).filter((s) => s && s.status === 'open' && s.host).map((s) => {
@@ -68,7 +107,7 @@ function siteTerms(listed) {
 }
 
 function toolTerms(catalog) {
-    const tools = (catalog && Array.isArray(catalog.tools)) ? catalog.tools : [];
+    const tools = (catalog && Array.isArray(catalog.tools)) ? catalog.tools.slice(0, LIMITS.terms) : [];
     return tools.filter((t) => t && t.name && ONE_WORD_OK(t.name)).map((t) => {
         const host = t.hosts && (t.hosts.canonical || t.hosts.short);
         const url = https(t.url) || (host ? `https://${host}/` : null);
@@ -92,9 +131,11 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     async function loadAnswered() {
         if (!db) return;
         try {
-            const rows = await db.prepare("SELECT name, url, summary FROM term_requests WHERE status = 'done' AND url IS NOT NULL ORDER BY name_key").all();
+            // The most asked answers are kept when there are more than LIMITS.answered; served in name order.
+            const rows = await db.prepare(`SELECT name, url, summary FROM (SELECT name_key, name, url, summary FROM term_requests
+                WHERE status = 'done' AND url IS NOT NULL ORDER BY count DESC, name_key LIMIT ?) AS kept ORDER BY name_key`).all(LIMITS.answered);
             answered = rows.map((r) => ({ id: `concept:${key(r.name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`, label: r.name, aliases: [],
-                url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url);
+                url: https(r.url), summary: clip(r.summary, 160), site: 'wiki', kind: 'concept' })).filter((t) => t.url).slice(0, LIMITS.answered);
         } catch (err) { if (log.warn) log.warn(`[terms] answered requests: ${err && err.message}`); }
     }
     function productList() {
@@ -120,10 +161,11 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
             taken.add(k);
             docTerms.push(t);
         }
-        const all = [...base, ...docTerms, ...answered];
+        // Curated, sites, products, tools and approved answers come before harvested docs, so a cut drops docs first.
+        const all = [...base, ...answered, ...docTerms];
         const seen = new Set();
         const externalOk = (t) => t.site !== 'external' || !/(^|\.)openvibe\.[a-z]+$/i.test(new URL(t.url).hostname);
-        const terms = all.filter((t) => t && https(t.url) && externalOk(t) && !seen.has(t.id) && seen.add(t.id));
+        const terms = withinLimits(all.map(bounded).filter((t) => t && externalOk(t) && !seen.has(t.id) && seen.add(t.id)));
         const version = crypto.createHash('sha256').update(JSON.stringify(terms)).digest('base64url').slice(0, 16);
         return { version, terms, at: now() };
     }
@@ -147,6 +189,7 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     async function done(rawName, url, summary) {
         const k = key(rawName);
         if (!https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
+        if (url.length > LIMITS.url) return { ok: false, error: `an address of at most ${LIMITS.url} characters` };
         // Transition only an open request: a second answer must not overwrite the first (409), and a
         // missing request is missing (404) — neither reports success.
         const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ? AND status = 'open'").run(url, clip(summary, 200) || null, k);
@@ -200,4 +243,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, CURATED, conceptName, siteTerms, toolTerms };
+module.exports = { createTerms, router, CURATED, LIMITS, bounded, conceptName, siteTerms, toolTerms };

@@ -118,7 +118,7 @@ async function loadNotifPrefs() {
                 ${sw('push', 'push', ' col-push')}
                 ${sw('toasts', 'toast', ' col-toast')}
                 ${sw('email', 'email', ' col-email')}
-                <select class="digest pref-row col-digest" data-cat="${cat}" data-was="${digest}" aria-label="${label}: how emails come" onchange="setDigest(this)">${opt('off', 'Each one')}${opt('hourly', 'Hourly')}${opt('daily', 'Daily')}${opt('weekly', 'Weekly')}</select>
+                <label class="digest-cell pref-row col-digest"><span class="digest-word">Emails</span><select class="digest" data-cat="${cat}" data-was="${digest}" aria-label="${label}: how emails come" onchange="setDigest(this)">${opt('off', 'Each one')}${opt('hourly', 'Hourly')}${opt('daily', 'Daily')}${opt('weekly', 'Weekly')}</select></label>
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
@@ -501,19 +501,27 @@ async function loadSessions() {
     try {
         const data = await apiFetch('/api/auth/sessions');
         const list = document.getElementById('sessions-list');
-        if (data.sessions.length === 0) {
-            list.innerHTML = '<p style="color:var(--text-muted);font-size:13px">No active sessions.</p>';
-        } else {
-            list.innerHTML = data.sessions.map(s => `
-                <div class="linked-item">
-                    <span class="svc-icon"><i class="fa-solid fa-mobile-screen"></i></span>
-                    <div>
-                        <div class="svc-name">${s.device_name || 'Unknown Device'}</div>
-                        <div class="svc-user">IP: ${s.ip || '?'} · Last used: ${new Date(s.last_used).toLocaleDateString()}</div>
-                    </div>
-                    <button class="btn btn-danger" onclick="revokeSession(${s.id})">Revoke</button>
-                </div>
-            `).join('');
+        list.replaceChildren();
+        if (!(data.sessions || []).length) {
+            const p = document.createElement('p'); p.style.cssText = 'color:var(--text-muted);font-size:13px'; p.textContent = 'No active sessions.';
+            list.appendChild(p); return;
+        }
+        // Built from DOM nodes, never markup: device_name is free text from POST /api/auth/sessions (or a User-Agent),
+        // and this page allows inline script, so "<img onerror=…>" as a device name ran here, beside the sign-in token.
+        for (const s of data.sessions) {
+            const row = document.createElement('div'); row.className = 'linked-item session-row';
+            const icon = document.createElement('span'); icon.className = 'svc-icon';
+            const i = document.createElement('i'); i.className = 'fa-solid fa-mobile-screen'; icon.appendChild(i);
+            const main = document.createElement('div');
+            const name = document.createElement('div'); name.className = 'svc-name'; name.textContent = s.device_name || 'Unknown Device';
+            const meta = document.createElement('div'); meta.className = 'svc-user';
+            meta.textContent = `IP: ${s.ip || '?'} · Last used: ${new Date(s.last_used).toLocaleDateString()}`;
+            main.append(name, meta);
+            const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-danger';
+            btn.textContent = 'Revoke'; btn.setAttribute('aria-label', 'Revoke ' + (s.device_name || 'Unknown Device'));
+            btn.addEventListener('click', () => revokeSession(s.id, btn));
+            row.append(icon, main, btn);
+            list.appendChild(row);
         }
     } catch (err) { showLoadFailed(document.getElementById('sessions-list'), 'your sessions', err, loadSessions); }
 }
@@ -576,9 +584,10 @@ async function unblockPerson(b, btn) {
     loadBlocks();
 }
 
-async function revokeSession(id) {
-    try { await apiFetch('/api/auth/sessions/' + id, { method: 'DELETE' }); loadSessions(); }
-    catch (err) { alert('Error: ' + err.message); }
+async function revokeSession(id, btn) {
+    if (btn) btn.disabled = true;   // one press, one revoke
+    try { await apiFetch('/api/auth/sessions/' + encodeURIComponent(id), { method: 'DELETE' }); loadSessions(); }
+    catch (err) { if (btn) btn.disabled = false; alert('Error: ' + err.message); }
 }
 
 async function revokeAllSessions() {

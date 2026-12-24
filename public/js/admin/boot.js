@@ -34,7 +34,7 @@ const tabLoaders = {
     grants: () => loadGrants(),
     themes: () => loadThemeReview(),
     'term-requests': () => loadTermRequests(),
-    checklist: () => loadOperatorChecklist(),
+    checklist: () => { loadOperatorChecklist(); loadBrandProfiles(); },
     eventsops: () => loadDeliveries(),
     analytics: loadAnalytics,
     domains: loadDomains,

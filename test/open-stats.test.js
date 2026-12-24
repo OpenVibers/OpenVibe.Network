@@ -59,7 +59,7 @@ const { createOpenStats, render } = require('../server/stats/open');
     const d = await stats.collect(7);
     const site = (id) => d.sites.find((s) => s.id === id);
     assert.strictEqual(site('tools').pageviews, 60, 'a subdomain counts for its site');
-    assert.deepStrictEqual(site('tools').daily.map((p) => p.n), [0, 0, 0, 20, 0, 0, 40], 'one point a day, oldest first');
+    assert.deepStrictEqual(site('tools').daily.map((p) => p.n), [null, null, null, 20, null, null, 40], 'one point a day, oldest first; uncovered days unknown');
     assert.deepStrictEqual([site('chat').pageviews, site('chat').pageviews_prev, site('chat').change_pct], [15, 30, -50], 'against the window before');
     assert.deepStrictEqual([site('live').pageviews, site('live').pageviews_prev, site('live').unique_visitors, site('live').daily], [500, 300, 120, null], 'Live counts its own visits');
     assert.ok(!d.sites.some((s) => s.host === 'evil.example'), 'only OpenVibe sites');
