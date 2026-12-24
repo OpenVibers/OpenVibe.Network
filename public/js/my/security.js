@@ -151,6 +151,7 @@ async function loadNotifPrefs() {
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
+        fillDigestZone(data.preferences, token);
     } catch (err) {
         console.error('Failed to load notif prefs:', err);
         // A failed read says so and offers Try again: column names over no rows looked like a page with no settings.
@@ -161,6 +162,27 @@ async function loadNotifPrefs() {
         grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
         showLoadFailed(grid.querySelector('.notif-load'), 'your notification settings', err, () => loadNotifPrefs());
     }
+}
+
+// A daily or weekly digest chosen before its zone was kept (or on a device that sent none) comes at 08:00 UTC. Send
+// this device's zone once per page, as the page's account; the server fills only digests that still have none, so a
+// repeat changes nothing. An answer without ok is no save: the next load tries again.
+let _digestZoneSent = false;
+function fillDigestZone(prefs, token) {
+    if (_digestZoneSent || !token || !(prefs || []).some((p) => (p.digest === 'daily' || p.digest === 'weekly') && !p.digest_tz)) return;
+    let tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* no zone: the server keeps UTC */ }
+    if (!tz) return;
+    _digestZoneSent = true;
+    apiFetch('/api/notifications/preferences/digest-zone', { method: 'POST', token, body: JSON.stringify({ tz }) })
+        .then(savedOk)
+        .catch(() => { _digestZoneSent = false; });   // not saved: the next load tries again
+}
+
+// The zone sent with a digest choice (daily and weekly come around 08:00 on this clock, even with no quiet hours saved).
+function digestZone(choice) {
+    if (choice === 'off') return '';
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }   // the server keeps UTC
 }
 
 // A digest choice that fails is read back: the menu shows what the server holds, and says when that is not the choice.
@@ -178,9 +200,9 @@ function setDigest(sel) {
     const newest = () => seq === entry.seq;
     entry.chain = entry.chain.then(async () => {
         try {
-            // A daily or weekly digest comes around 08:00 on this device's clock, even with no quiet hours saved.
             const body = { category: cat, digest: chosen };
-            if (chosen !== 'off') { try { const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz) body.tz = tz; } catch (e) { /* the server keeps UTC */ } }
+            const tz = digestZone(chosen);
+            if (tz) body.tz = tz;
             savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify(body) }));
             sel.dataset.was = chosen;
         } catch (err) {
