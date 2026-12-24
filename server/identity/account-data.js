@@ -214,7 +214,8 @@ async function networkPart(db, userId) {
     const truncated = [];
     const add = (name, content, cut) => { files.push({ name, content }); if (cut) truncated.push(name); };
     const keep = ['id', 'username', 'email', 'display_name', 'avatar_url', 'bio', 'role', 'profile_color', 'created_at', 'updated_at', 'last_seen',
-        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'history_ai_allowed', 'history_ai_read_at', 'history_ai_read_items', 'card_visibility', 'subject_id'];
+        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'history_ai_allowed', 'history_ai_read_at', 'history_ai_read_items', 'card_visibility', 'subject_id',
+        'ai_training_opt_out', 'ai_training_revision'];
     const account = {};
     for (const k of keep) if (k in u) account[k] = u[k];
     add('account.json', account);
@@ -319,6 +320,8 @@ async function networkPart(db, userId) {
     // Presence (plan X9): the chosen state, status line, emoji, switch and the heartbeat times. No last seen
     // beyond the heartbeat the person's own tabs sent.
     add('presence.json', (await rowsOf(db, 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
+    // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
+    add('today_streams.json', (await rowsOf(db, 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
     add('developer_projects.json', {
         owned: (await rowsOf(db, 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
         memberships: (await rowsOf(db, 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
@@ -553,6 +556,8 @@ async function eraseOnce(db, candidate, at, now) {
         // People's own controls (2026-11-11): the layouts they made, and their share links, go with them.
         await del('ui_layouts', `subject_id IN ${inS}`, subjects, 'ui_layouts');
         await del('user_follows', `follower_subject IN ${inS} OR target_id IN ${inS}`, [...subjects, ...subjects], 'follows');
+        // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
+        await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');
@@ -614,6 +619,14 @@ async function eraseOnce(db, candidate, at, now) {
             const keys = Object.keys(set).filter((k) => cols.includes(k));
             await db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => set[k]), id);
             count('accounts', 1);
+        }
+        // "Use my public posts for AI training" (network.ai_training.changed@1): a deletion is off for the account, at a
+        // revision above every revision its ids had, queued here with the deletion so a site that only knew "on" stops
+        // while it is still erasing. The tombstone keeps that revision; the check answers one above it.
+        if (cols.includes('ai_training_revision')) {
+            const revision = Math.max(0, ...locked.map((u) => Number(u.ai_training_revision) || 0)) + 1;
+            await db.prepare('UPDATE users SET ai_training_opt_out = true, ai_training_revision = ? WHERE id = ?').run(revision, user.id);
+            for (const s of subjects) await eventRelay.writerFor(db).enqueue(require('./ai-training').buildEnvelope({ subject: s, revision, use: false, at }));
         }
         await revocation.revokeTokens(db, user.id, { reason: 'account_deleted', actor: { type: 'user', id: subject }, strict: true });
         const expected = await expectedServices(db, CONFIRM);

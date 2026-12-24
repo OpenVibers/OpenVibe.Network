@@ -15,8 +15,11 @@
  *     each item   a row of feed_items: source_service the site, source_type and source_id the item's, the site's name,
  *                 public; a list that names another site, or a row that is not a thing of the site, is not taken
  *     withdrawn   optional [{ type, id }]: explicit withdrawals for rows the site no longer lists (last/oldest item,
- *                 empty feed, unlisted/hidden/cancelled work). Processed in bounded batches until every entry is
- *                 handled before the ETag is accepted; withdrawal wins over any same-key item/restored entry.
+ *                 empty feed, unlisted/hidden/cancelled work). A withdrawal is always reversible: any other field
+ *                 (e.g. a `permanent` flag) is ignored, so a public feed response can never erase a saved Today
+ *                 position; only Today's authenticated feed_status read (sources.js) purges one. Processed in
+ *                 bounded batches until every entry is handled before the ETag is accepted; withdrawal wins over
+ *                 any same-key item/restored entry.
  *     restored    optional [item]: full items for republished rows that are outside the site's page limit; ingested
  *                 at their original timestamp even though they are not in the current page.
  *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
@@ -115,9 +118,10 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const altBase = site.altUrl ? String(site.altUrl).replace(/\/+$/, '') : null;
         const bases = [...new Set([base, fetchBase, altBase].filter(Boolean))];
         const endpoints = [...new Set([fetchBase, altBase].filter(Boolean))];
+        const auth = site.authHeaders && typeof site.authHeaders === 'function' ? (site.authHeaders() || {}) : {};
         const request = async (b) => await fetchImpl(`${b}${PATH}?limit=50`, {
             redirect: 'error', signal: AbortSignal.timeout(5000),
-            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}) },
+            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}), ...auth },
         });
         let r = null;
         let absent = 0;
@@ -192,8 +196,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     : await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
                 if (res && res.created) created++;
             }
-            // Republished rows outside the page window arrive as full items in `restored`; keep their original
-            // timestamp (touch ensures an existing row is moved to the source's original publication time too).
+            // Republished rows outside the page window arrive as full items in `restored`. A Today row already
+            // restored by the legacy reader (or replayed here) keeps its original position; other sites keep their
+            // existing touch behavior so a restored row takes the source's stated publication time.
             if (Array.isArray(d.restored)) {
                 for (let i = 0; i < d.restored.length; i += WITHDRAW_BATCH) {
                     for (const it of d.restored.slice(i, i + WITHDRAW_BATCH)) {
@@ -202,7 +207,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                         const res = videoFeed && row.source_type === 'video'
                             ? await store.applyVideoSiteItem(db, row, { touch: true })
-                            : await store.upsertItem(db, { ...row, touch: true });
+                            : await store.upsertItem(db, site.id === 'today' ? row : { ...row, touch: true });
                         if (res && res.created) created++;
                     }
                 }
