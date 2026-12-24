@@ -158,11 +158,19 @@ function later() { let settle; const p = new Promise((r) => { settle = r; }); re
         page = makePage();
         s = sel('hourly', 'off');
         await page.ctx.setDigest(s);
-        // A digest choice carries the device's zone (its 08:00 is on this clock), when the device has one.
-        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        assert.deepStrictEqual(page.puts, [{ category: 'social', digest: 'hourly', ...(zone ? { tz: zone } : {}) }]);
+        // The choice carries this device's zone, so a daily or weekly digest comes around 08:00 on its clock (#1647).
+        const deviceTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        assert.ok(deviceTz, 'the test machine names its zone');
+        assert.deepStrictEqual(page.puts, [{ category: 'social', digest: 'hourly', tz: deviceTz }]);
         assert.strictEqual(s.dataset.was, 'hourly');
         assert.deepStrictEqual(page.toasts, []);
+
+        // "Each one" (off) sends no zone: the server forgets it.
+        page = makePage();
+        s = sel('off', 'daily');
+        await page.ctx.setDigest(s);
+        assert.deepStrictEqual(page.puts, [{ category: 'social', digest: 'off' }]);
+        assert.strictEqual(s.dataset.was, 'off');
     }
 
     // 4. Two digest choices close together, the first one's save failing: only the newest choice speaks, the saves
