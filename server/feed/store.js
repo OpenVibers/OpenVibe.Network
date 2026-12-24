@@ -61,11 +61,18 @@ const GENERIC_TITLE = /^(New post on (the |an )|News: a new story$)/i;
 
 async function upsertItem(db, it) {
     it = { ...it, title: readableTitle(it) };
-    const at = iso(it.occurred_at) || new Date().toISOString();
+    let at = iso(it.occurred_at) || new Date().toISOString();
     const key = [it.source_service, it.source_type, String(it.source_id)];
+    const todayEvent = it.source_service === 'today' && String(it.source_type) === 'event';
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
         const had = await find.get(...key);
+        // A removed Today card keeps one original feed position (id and occurrence time) across site-first and
+        // legacy-first readers, including equal timestamps and feed cursors: any later upsert restores that row.
+        const position = todayEvent && !had
+            ? await db.prepare('SELECT feed_id, occurred_at FROM feed_today_tombstones WHERE source_id = ?').get(String(it.source_id))
+            : null;
+        if (position && iso(position.occurred_at)) at = iso(position.occurred_at);
         const incomingOrigin = it.origin || 'user';
         // A later read that only knows a system/default author never downgrades an existing user/ai attribution.
         const origin = had && incomingOrigin === 'system' && had.origin && had.origin !== 'system' ? had.origin : incomingOrigin;
@@ -108,13 +115,24 @@ async function upsertItem(db, it) {
                     occurred_at = CASE WHEN ? THEN ? ELSE occurred_at END, updated_at = now()
                 WHERE source_service = ? AND source_type = ? AND source_id = ?`)
                 .run(...values.slice(0, 19), ...values.slice(20), moving ? true : false, at, ...key);
+            if (todayEvent) await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(String(it.source_id));
             return { item: await find.get(...key), created: false };
         }
-        await db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name,
-                actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
-                price_amount, price_currency, was_price, store_name)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .run(...key, ...values);
+        const restoreId = position && Number.isSafeInteger(Number(position.feed_id)) && Number(position.feed_id) > 0 ? Number(position.feed_id) : null;
+        if (restoreId != null) {
+            await db.prepare(`INSERT INTO feed_items (id, source_service, source_type, source_id, kind, title, text, url, site, site_name,
+                    actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
+                    price_amount, price_currency, was_price, store_name)
+                    OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(restoreId, ...key, ...values);
+        } else {
+            await db.prepare(`INSERT INTO feed_items (source_service, source_type, source_id, kind, title, text, url, site, site_name,
+                    actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
+                    price_amount, price_currency, was_price, store_name)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(...key, ...values);
+        }
+        if (todayEvent) await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(String(it.source_id));
         return { item: await find.get(...key), created: true };
     });
 }
@@ -212,8 +230,47 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
 }
 
 async function removeItem(db, service, type, id) {
-    const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, String(id));
+    const sid = String(id);
+    if (service === 'today' && type === 'event') {
+        // Every Today withdrawal reaching this generic path (site-feeds, the old reader, a hidden/out-of-window
+        // reconciliation) is reversible: it leaves a position receipt so a later public event returns at the same
+        // spot, including when its original timestamp ties another card. Today's public feed withdraws by
+        // { type, id } only, so nothing a feed response says can erase a saved position here; the one exception
+        // is Network's own record that the card's owner account was erased. A removal Today verified to Network's
+        // service token goes through purgeTodayEvent instead.
+        return await db.tx(async () => {
+            const row = await db.prepare(`SELECT f.id, f.occurred_at,
+                    CASE WHEN u.deleted_at IS NOT NULL THEN 1 ELSE 0 END AS owner_erased
+                FROM feed_items f
+                LEFT JOIN users u ON u.subject_id = f.actor_subject
+                WHERE f.source_service = 'today' AND f.source_type = 'event' AND f.source_id = ?`).get(sid);
+            const erased = Boolean(row && Number(row.owner_erased) === 1);
+            const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, sid);
+            if (erased) {
+                await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(sid);
+            } else if (row) {
+                await db.prepare(`INSERT INTO feed_today_tombstones (source_id, feed_id, occurred_at, removed_at) VALUES (?, ?, ?, now())
+                    ON CONFLICT (source_id) DO UPDATE SET removed_at = now()`).run(sid, row.id, row.occurred_at);
+            }
+            return Number(r.changes || 0);
+        });
+    }
+    const r = await db.prepare('DELETE FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').run(service, type, sid);
     return Number(r.changes || 0);
+}
+
+/**
+ * A Today event removal Today verified (cancelled, or deleted after it was publicly served), read with Network's
+ * own today.feed.reconcile service token: the active card and any saved position receipt both go. Only the
+ * authenticated feed_status reconciliation in sources.js may call this; feed responses never reach it.
+ */
+async function purgeTodayEvent(db, id) {
+    const sid = String(id);
+    return await db.tx(async () => {
+        const r = await db.prepare("DELETE FROM feed_items WHERE source_service = 'today' AND source_type = 'event' AND source_id = ?").run(sid);
+        await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(sid);
+        return Number(r.changes || 0);
+    });
 }
 
 /** Remove every item a source no longer lists (a gallery page, a recordings feed): the kept ids survive. */
@@ -257,6 +314,20 @@ async function confirmMissing(db, service, type, keepIds, { since = null, reads 
 }
 
 /**
+ * What a site's latest whole read answers for (feed_source_spans, read by listItems' `reach`): spans is a Map of
+ * source_type → covered_since (an ISO time, or null for a type the site withdraws explicitly). The site's other spans
+ * are dropped, so a type it stopped listing, or a read that answers for nothing (an empty Map), covers nothing.
+ */
+async function setSpans(db, service, spans = new Map()) {
+    await db.prepare('DELETE FROM feed_source_spans WHERE source_service = ?').run(service);
+    for (const [type, since] of spans) {
+        await db.prepare(`INSERT INTO feed_source_spans (source_service, source_type, covered_since, updated_at) VALUES (?, ?, ?, now())
+            ON CONFLICT (source_service, source_type) DO UPDATE SET covered_since = excluded.covered_since, updated_at = now()`)
+            .run(service, String(type), since == null ? null : iso(since));
+    }
+}
+
+/**
  * Forget a service's miss receipts: those of the rows a read named (`keys`: ['type:id', …]), or every one of them when
  * `keys` is null (a read that owns its removals, or one that cannot be believed, breaks every chain of misses). → count
  */
@@ -297,6 +368,8 @@ async function affinityServices(db, userId) {
  *   opts.before                         [at, id] of the last row already read
  *   opts.viewerSubject                  the signed-in reader (their own followers items)
  *   opts.since                          only this recent (the collectors read the last 7 days)
+ *   opts.reach                          and, older than `since` back to this, the rows a site's latest read still
+ *                                       answers for (feed_source_spans; the review of #1684)
  * → { rows, hasMore }
  */
 // What a source posts with no person behind it, in runs (a Deals poll, a News or Today import, the Work board). The
@@ -311,7 +384,7 @@ const RUN_KINDS = ['deal', 'news', 'event', 'work'];
 const ITEM_DISCUSSION_RE = '/forum/(pastes|clips|videos)/item-[0-9]+(#.*)?$';
 const isItemDiscussionUrl = (url) => new RegExp(ITEM_DISCUSSION_RE).test(String(url || ''));
 
-async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, skipBursts = [], runsApart = false } = {}) {
+async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, reach = null, skipBursts = [], runsApart = false } = {}) {
     const where = [];
     const args = [];
     // A burst an earlier page showed as one card (its kind, site and UTC hour, no person): its rows are not read again.
@@ -333,7 +406,19 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
         where.push(`(CASE WHEN ${COUPON_OFFER} THEN ${COUPON_TERMS} ELSE (i.title ILIKE ? OR i.text ILIKE ?) END)`);
         args.push(q, q, `%${q}%`, `%${q}%`);
     }
-    if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
+    if (since && reach && Date.parse(reach) < Date.parse(since)) {
+        // Past `since`, only a row its site's latest whole read covers: one the site would have withdrawn or stopped
+        // listing by now. Any other old row may be a thing its site has since hidden or deleted (the review of #1684: a
+        // Community paste deleted at 90 days, a Tips goal hidden at 100 days, both back on their site's own feed). Nor a
+        // covered row that read left out: its miss receipt waits for a second read to remove it (confirmMissing), and
+        // until then, or while the polls after it fail, it is likely hidden on its site (a 90-day Tips goal omitted
+        // beside a listed 133-day one).
+        where.push(`(i.occurred_at >= ? OR (i.occurred_at >= ? AND EXISTS (SELECT 1 FROM feed_source_spans s
+            WHERE s.source_service = i.source_service AND s.source_type = i.source_type
+            AND (s.covered_since IS NULL OR s.covered_since <= i.occurred_at))
+            AND NOT EXISTS (SELECT 1 FROM feed_item_misses m WHERE m.item_id = i.id)))`);
+        args.push(since, reach);
+    } else if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
     if (runsApart) {
         // People's things only (listRuns reads the runs); and a Report line only while it is the newest of its kind (a
         // peak, a page-view total, who is on now, a trend): an older one is a stale number under the new one.
@@ -454,4 +539,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeMissing, confirmMissing, clearMisses, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeMissing, confirmMissing, clearMisses, setSpans, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
