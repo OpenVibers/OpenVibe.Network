@@ -1183,8 +1183,8 @@ function requireAdmin(req, res, next) {
             const list = res.locals.aiCompanies;
             if (list) {
                 html = aiCompanies.insert(html, aiCompanies.render(list));
-                // The list changes; a page that could not load it, or loaded an old one, is asked again soon.
-                res.set('Cache-Control', list.companies && !(list.failedAt > list.at) ? 'public, max-age=300' : 'no-cache');
+                // The list changes; a page that could not load it, or has an old one, is asked again soon.
+                res.set('Cache-Control', aiCompanies.cacheControl(list));
             }
             return send(html);
         };

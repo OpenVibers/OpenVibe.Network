@@ -5,7 +5,7 @@
 //   node test/privacy-ai-companies.test.js
 const assert = require('assert');
 const http = require('http');
-const { createAiCompanies, render, insert, MAX_BYTES } = require('../server/privacy/ai-companies');
+const { createAiCompanies, render, insert, cacheControl, MAX_BYTES } = require('../server/privacy/ai-companies');
 
 const ANTHROPIC = {
     id: 'anthropic', company: 'Anthropic', label: 'private', says: 'Keeps what you send for 30 days, and does not train on it.',
@@ -24,6 +24,7 @@ function stubFetch() {
         if (next.hang) {
             return new Promise((resolve, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason)));
         }
+        if (next.held) await next.held;   // answered only when the test lets it (a read under way)
         if (next.throws) throw new Error('ECONNREFUSED');
         return { status: next.status || 200, text: async () => (typeof next.body === 'string' ? next.body : JSON.stringify(next.body)) };
     };
@@ -106,8 +107,49 @@ async function units() {
     t += 61 * 60_000;
     await list.get();
     await list.refresh();
-    assert.match(render(await list.get()), /Right now no site sends work to an AI company\./);
-    console.log('ai companies: kept an hour, one read at a time, the last good list when AI fails, never "nobody" for a failure');
+    got = await list.get();
+    assert.match(render(got), /Right now no site sends work to an AI company\./);
+    assert.strictEqual(cacheControl(got), 'public, max-age=300');
+
+    // That empty list's hour runs out and AI answers 503: while the read is under way and after it failed, the page
+    // says only what the last good check found, on its day, never "right now no site", and is not cached.
+    const emptyAt = got.at;
+    const emptyDay = `The last successful check listed no companies (<time datetime="${new Date(emptyAt).toISOString()}">${new Date(emptyAt).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' })}</time>).`;
+    const onlyDated = (view, when) => {
+        html = render(view);
+        assert.ok(html.includes(emptyDay), `${when}: the dated result (${html})`);
+        assert.doesNotMatch(html, /no site sends work|Right now|could not be loaded just now|<ul/i, `${when}: nothing but the dated result`);
+        assert.strictEqual(cacheControl(view), 'no-cache', `${when}: not cached`);
+    };
+    let letGo;
+    fetchImpl.answers.push({ status: 503, body: {}, held: new Promise((r) => { letGo = r; }) });
+    t += 61 * 60_000;
+    const callsBefore = fetchImpl.calls.length;
+    got = await list.get();
+    assert.strictEqual(fetchImpl.calls.length, callsBefore + 1, 'the expired list is read again');
+    assert.deepStrictEqual(got.companies, []);
+    onlyDated(got, 'during the read');
+    letGo();
+    await list.refresh();
+    got = await list.get();
+    assert.ok(got.failedAt > got.at, 'the read failed');
+    assert.strictEqual(fetchImpl.calls.length, callsBefore + 1, 'not asked again within the minute');
+    onlyDated(got, 'after the 503');
+    t += 61_000;
+    await list.get();
+    await list.refresh();
+    got = await list.get();
+    assert.strictEqual(fetchImpl.calls.length, callsBefore + 2, 'asked again after the minute');
+    onlyDated(got, 'the outage goes on');
+    // AI answers the empty list again: fresh, so "right now" is true again.
+    fetchImpl.answers.push({ body: { companies: [], count: 0 } });
+    t += 61_000;
+    await list.get();
+    await list.refresh();
+    got = await list.get();
+    assert.match(render(got), /Right now no site sends work to an AI company\./);
+    assert.doesNotMatch(render(got), /last successful check/);
+    console.log('ai companies: kept an hour, one read at a time, the last good list when AI fails, never "nobody" for a failure or an old empty list');
 }
 
 // A huge answer is refused while it is read, not after it is held: the cap is on what is read off the wire.
