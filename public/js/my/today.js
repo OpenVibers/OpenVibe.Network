@@ -574,6 +574,45 @@ function openAgents(anchor) {
     });
 }
 
+/* Redrawn when the Action Center closes (plan 61), so what was approved, declined or finished inside it leaves its count.
+   Shared's Action Center has no close callback, but its dialog (div.ovac) loses the class "open" on every way out: ×,
+   Escape, a tap outside, a drag down, the row or the ✦ again, another panel. So the row watches that dialog, whoever
+   opened it: this row or the ✦ beside the bell. Only the newest answer draws; a failed one says "See what your agents
+   are doing", never the old counts or "nothing". Needs you, the same waiting list, is redrawn from a complete answer. */
+let agAsk = 0, agRowAt = 0, agNyAt = 0, agDialog = null, agConfirm = null;
+async function agRefresh() {
+    const mine = ++agAsk;
+    const quiet = (p) => p.catch(() => null);
+    const [acts, conf] = await Promise.all([quiet(apiFetch('/api/v1/me/actions')), quiet(apiFetch('/api/v1/confirmations?state=pending&limit=100'))]);
+    if (mine !== agAsk) return;
+    if (conf) agConfirm = conf;
+    agRowAt = mine;
+    renderAgents(acts);
+    if (acts && acts.buckets && typeof acts.buckets === 'object' && !acts.partial) { agNyAt = mine; renderNeedsYou(acts, agConfirm); }
+}
+function agWatch(el) {
+    if (!el || el === agDialog || typeof MutationObserver !== 'function') return;
+    agDialog = el;
+    let was = el.classList.contains('open');
+    // Closed, or something inside changed while closed: an Approve tapped just before × answers after it, and its
+    // "Approved" or the Action Center's own reload is the sign to ask once more.
+    new MutationObserver((list) => {
+        const now = el.classList.contains('open');
+        if (!now && (was || list.some((m) => m.target !== el))) agRefresh();
+        was = now;
+    }).observe(el, { attributes: true, attributeFilter: ['class'], childList: true, characterData: true, subtree: true });
+}
+// From loadToday, for a signed-in person only, before its answers come: a close while they are asked counts too.
+let agWatching = false;
+function agWatchDialogs() {
+    if (agWatching || typeof MutationObserver !== 'function' || !document.body) return;
+    agWatching = true;
+    agWatch(document.querySelector('div.ovac[role="dialog"]'));
+    new MutationObserver((list) => {
+        for (const m of list) for (const n of m.addedNodes) if (n.classList && n.classList.contains('ovac') && n.getAttribute('role') === 'dialog') agWatch(n);
+    }).observe(document.body, { childList: true });
+}
+
 function renderAgents(doc) {
     const a = document.getElementById('me-agents');
     const line = document.getElementById('me-agents-counts');
@@ -624,6 +663,8 @@ async function loadToday() {
     const quiet = (p) => p.catch(() => null);
     renderActions(null);
     renderStatus();
+    agWatchDialogs();
+    const asked = agAsk;   // an Action Center closed while these were asked already drew a newer answer
     const [acts, live, hist, coins, last, unread, sites, nodes, frame, tryNext, confirmationsDoc, machineList] = await Promise.all([
         quiet(apiFetch('/api/v1/me/actions')),
         quiet(apiFetch('/api/v1/me/live-follows')),
@@ -639,8 +680,9 @@ async function loadToday() {
         quiet(apiFetch('/api/v1/machines')),
     ]);
     globalThis.__tdUnread = unread;
-    renderNeedsYou(acts, confirmationsDoc);
-    renderAgents(acts);
+    if (!agConfirm) agConfirm = confirmationsDoc;
+    if (agNyAt <= asked) renderNeedsYou(acts, confirmationsDoc);
+    if (agRowAt <= asked) renderAgents(acts);
     renderActions(unread);
     renderNet(frame);
     renderNow(live, unread);
