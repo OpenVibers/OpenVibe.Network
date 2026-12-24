@@ -693,6 +693,21 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .checklist-places{display:flex;gap:8px;flex-wrap:wrap;align-items:center;flex:1 1 100%;min-width:0}
 .checklist-places :is(.btn,button,a,code){font-size: 12px}
 .checklist-gap{color:var(--warning-text,var(--warning,#f59e0b));font-size: 12px}
+/* The brand profiles read back (plan new 373): one card per account, a row per field, pictures at their real size. */
+.brand-card{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px;min-width:0}
+.brand-head{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.brand-head a{min-height:44px;display:inline-flex;align-items:center;font-weight:700;overflow-wrap:anywhere}
+.brand-row{display:flex;gap:6px 10px;flex-wrap:wrap;align-items:baseline;padding:8px 0;border-top:1px solid var(--border)}
+.brand-row strong{text-transform:capitalize;min-width:84px}
+.brand-state{font-size:12px;font-weight:700;color:var(--text-muted)}
+.brand-card.is-complete>.brand-head .brand-state,.brand-row.is-ok .brand-state{color:var(--success-text,var(--success))}
+.brand-card.is-partial>.brand-head .brand-state,.brand-row.is-partial .brand-state{color:var(--warning-text,var(--warning))}
+.brand-card.is-missing>.brand-head .brand-state,.brand-row.is-missing .brand-state{color:var(--danger-text,var(--danger))}
+.brand-say{flex:1 1 220px;min-width:0;color:var(--text-secondary);margin:0}
+.brand-shown{flex:1 1 100%;min-width:0;overflow-wrap:anywhere;color:var(--text);font-size:13px}
+.brand-pics{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;flex:1 1 100%}
+.brand-pics figure{margin:0;display:grid;gap:4px;justify-items:start}
+.brand-pics img{border-radius:50%;background:var(--bg-secondary);max-width:100%;height:auto}
 
 /* 7. The card's title is the recording's title: it wraps, it is never cut off. */
 @media(max-width:700px){
