@@ -297,7 +297,7 @@ const respond = (body) => ({ ok: true, status: 200, async json() { return body; 
     await legacy('post', 'pg_mig', 'Mig', 'Mig words');
     await legacy('page', 'pg_mig', 'Mig', '');
     await legacy('post', 'pg_mig2', 'Mig two', '');
-    await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0134_feed_wiki_one_row.sql'), 'utf8'));
+    await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0136_feed_wiki_one_row.sql'), 'utf8'));
     assert.deepStrictEqual([...await wikiRows('pg_mig'), ...await wikiRows('pg_mig2')].map((x) => [x.source_type, x.title, x.text]),
         [['page', 'Mig', 'Mig words'], ['page', 'Mig two', '']], 'the migration folds the rows already there');
 

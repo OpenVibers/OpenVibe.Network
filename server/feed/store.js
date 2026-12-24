@@ -61,7 +61,7 @@ const ONE_ROW_PER_URL = new Set(['post', 'story', 'page']);
 /** A title that only says something was published, never what. */
 const GENERIC_TITLE = /^(New post on (the |an )|News: a new story$)/i;
 
-// When the words were true at the source (migrations/0132_feed_content_at.sql): an event's own time, or the write's
+// When the words were true at the source (migrations/0134_feed_content_at.sql): an event's own time, or the write's
 // time for a collector's read of the source as it is now. Never later than now, so a clock ahead cannot freeze a row.
 const contentAt = (v) => {
     const t = ms(v);
@@ -71,7 +71,7 @@ const contentAt = (v) => {
 
 // One thing, one row, whichever producer writes it first (review of #1595): a Wiki page's Events topics and the Wiki search
 // read both write wiki/page/<page id>. A row an earlier release wrote as wiki/post/<page id> is folded into it on the next
-// write (migrations/0134_feed_wiki_one_row.sql folds the rows already there).
+// write (migrations/0136_feed_wiki_one_row.sql folds the rows already there).
 const LEGACY_TYPES = { 'wiki:page': ['post'] };
 
 async function foldLegacy(db, key) {
@@ -124,7 +124,7 @@ async function upsertItem(db, it) {
             it.store_name ? String(it.store_name).slice(0, 60) : null,
         ];
         // Each field by its own clock (review of #1595): the title by title_at, the text by text_at, everything else by
-        // content_at (migrations/0133_feed_field_clocks.sql). A write older than a field's clock leaves that field as it is
+        // content_at (migrations/0135_feed_field_clocks.sql). A write older than a field's clock leaves that field as it is
         // and still sets the fields it is newer for, so the order writes arrive in never decides the card: a newer update
         // that left the text out does not shut out an older one that cleared it. A field a write left out (`keep`) moves
         // neither the field nor its clock. The row is locked and read in the write itself, so of two overlapping writers
@@ -302,7 +302,7 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
 }
 
 /**
- * A withdrawal that sticks (migrations/0135_feed_withdrawals.sql). Wiki's search read cannot see Wiki's listing gate, so
+ * A withdrawal that sticks (migrations/0137_feed_withdrawals.sql). Wiki's search read cannot see Wiki's listing gate, so
  * a page the gate holds back, or one deleted after a read fetched it, would come back on the next read. Every writer of
  * one such card takes the same per-card lock (the ledger row, created on first touch) before it writes, so a read and a
  * withdrawal at once end withdrawn whichever commits last.
