@@ -24,14 +24,22 @@
  * request is read in its NFKC safety form, so a full-width email, IP or domain is refused like its ASCII spelling.
  *
  * Clicks (piece 7): term_clicks_daily holds one count per term per UTC day and nothing about who clicked. The click
- * route is public and answers any origin (CORS *, like the reads): the beacon comes from a term link's card on any
- * OpenVibe site, signed in or not, so the Origin header is not a trust signal and is not checked. The address used
+ * route needs no account (a term link's card beacons it, signed in or not), but it is not open to every origin: it
+ * is not a public discovery path (server/public-cors.js), so the app's first-party allow-list runs before it. A
+ * browser request from an OpenVibe origin gets that allow-list's CORS answer (its Origin echoed, never *); one from an
+ * unlisted web origin is refused with 403 before the route runs and counts nothing; a request with no Origin
+ * (curl, a server) reaches the route, so the Origin is not what stops inflation: the limit below is. The address used
  * for the limit is Express's req.ip under the app's trust proxy (Cloudflare → Nginx → Node, server/index.js); it is
- * kept only in memory, never written. The limit (clickLimiter) is 30 clicks per address per term per day, held in
- * one Map per process: it starts empty on every restart and is not shared between processes, so the counts are a
- * ranking signal, not an audit. The Map keeps at most 50,000 address:term pairs; when full it forgets the pair
- * clicked least recently instead of refusing newcomers, so many addresses cannot freeze counting for everyone.
+ * kept only in memory, never written by the app, and the supplied nginx vhosts keep no access or error log for this
+ * route (deploy/nginx/openvibe.network.conf, parked-domains.conf), so no log says which address clicked which term.
+ * The limit (clickLimiter) is 30 counted clicks per address per term per UTC day, held in one Map per process: it
+ * starts empty on every restart and at UTC midnight, and is not shared between processes, so the counts are a ranking
+ * signal, not an audit. A click that is not counted (the write failed: 503; the term went away meanwhile: 404) gives
+ * its slot back. The Map keeps at most 50,000 address:term pairs; when full it forgets the pair clicked least
+ * recently instead of refusing newcomers, so many addresses cannot freeze counting for everyone.
  * Every day here (the limiter's and the stored row's) comes from the one injected clock, createTerms({ now }).
+ * GET /:id carries clicks: { today, last_30d }; when they cannot be read it says clicks: null and is not cached
+ * (no-store), never zeros kept for five minutes.
  *
  * Bounded (plan 197): the sites that read this list refuse a whole reply that is too large or too long
  * (openvibe-shared/ov-terms-linker: 2 MiB, 10,000 terms) and drop a term whose fields are too long (OpenVibe.Live's
@@ -296,6 +304,16 @@ function clickLimiter({ max = 50_000, perPair = 30 } = {}) {
             seen.set(key, n);
             return n <= perPair;
         },
+        /** Give back the slot a hit() took for a click that was not counted. Only on the day it was taken (a click
+         *  that straddles midnight finds a fresh Map and changes nothing) and only for a pair still remembered. A hit
+         *  refused meanwhile took no slot (the count stops at perPair + 1), so the slots taken are at most perPair. */
+        refund(key, today) {
+            if (day !== today) return;
+            const n = seen.get(key);
+            if (!n) return;
+            const taken = Math.min(n, perPair) - 1;
+            if (taken <= 0) seen.delete(key); else seen.set(key, taken);
+        },
         get size() { return seen.size; },
     };
 }
@@ -334,22 +352,28 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
             res.status(out.ok ? 200 : 400).json(out);
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
+    // No cors(res) here: the app's allow-list has already answered the Origin (see the header), and a * on top of its
+    // credentialed answer would make an OpenVibe page's credentialed beacon unreadable.
     r.post('/:id/click', async (req, res) => {
-        cors(res);
         const id = String(req.params.id);
         if (!terms.get().terms.some((t) => t.id === id)) return res.status(404).json({ error: 'no such term' });
         const addr = req.ip || (req.socket && req.socket.remoteAddress) || '';
-        if (!clicksLimit.hit(`${addr}:${id}`, terms.today())) return res.status(429).json({ error: 'click limit for today' });
-        try {
-            const out = await terms.click(id);
-            return out.ok ? res.json(out) : res.status(404).json({ error: 'no such term' });
-        } catch { return res.status(503).json({ error: 'unavailable' }); }
+        const key = `${addr}:${id}`;
+        const day = terms.today();
+        if (!clicksLimit.hit(key, day)) return res.status(429).json({ error: 'click limit for today' });
+        let out;
+        try { out = await terms.click(id); } catch { out = null; }
+        if (out && out.ok) return res.json(out);
+        clicksLimit.refund(key, day);   // nothing was counted: the slot is not spent
+        return out ? res.status(404).json({ error: 'no such term' }) : res.status(503).json({ error: 'unavailable' });
     });
     r.get('/:id', async (req, res) => {
         const t = terms.get().terms.find((x) => x.id === String(req.params.id));
         cors(res).set('Cache-Control', 'public, max-age=300');
         if (!t) return res.status(404).json({ error: 'no such term' });
-        const clicks = await terms.clicks(t.id).catch(() => ({ today: 0, last_30d: 0 }));
+        // A failed read is not "no clicks": say unknown, and keep it out of every cache so the next read asks again.
+        const clicks = await terms.clicks(t.id).catch(() => null);
+        if (!clicks) res.set('Cache-Control', 'no-store');
         return res.json({ term: t, clicks });
     });
     return r;

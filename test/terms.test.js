@@ -169,6 +169,83 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         const out = await next.json();
         assert.deepStrictEqual([out.day, out.clicks], ['2026-12-02', 1], 'and the row is stored on that same day');
     } finally { server2.close(); }
+    // Review of 420b8c26, point 1. The route behind the app's real origin guard (server/index.js mounts the gate and its
+    // 403 handler before every route): the click is not an any-origin endpoint, and an OpenVibe page gets the
+    // allow-list's own answer (its Origin echoed with credentials), not a * laid over it that the browser refuses.
+    const pc = require('../server/public-cors');
+    const guard = pc.originGuard((o) => o === 'https://openvibe.live', { log: { warn() {} } });
+    let failNext = null;   // 'throw': the write fails; 'gone': the term went away between the route's check and the write
+    let failDetail = false;
+    const flaky = { ...terms,
+        click: async (id) => {
+            const f = failNext; failNext = null;
+            if (f === 'throw') throw new Error('database unavailable');
+            if (f === 'gone') return { ok: false };
+            return terms.click(id);
+        },
+        clicks: async (id) => { if (failDetail) throw new Error('database unavailable'); return terms.clicks(id); },
+    };
+    const app3 = express();
+    app3.use(pc.gate(pc.restrictedCors(guard.origin), pc.bearerCors(guard.origin)));
+    app3.use(guard.denied);
+    app3.use('/api/v1/terms', T.router({ terms: flaky, requireAuth }));
+    const server3 = http.createServer(app3).listen(0);
+    const base3 = `http://127.0.0.1:${server3.address().port}/api/v1/terms`;
+    const click3 = (id, origin) => fetch(`${base3}/${id}/click`, { method: 'POST', headers: origin ? { origin } : {} });
+    try {
+        const before = (await terms.clicks('link-download')).today;
+        const foreign = await click3('link-download', 'https://evil.example');
+        assert.strictEqual(foreign.status, 403, 'an unlisted web origin is refused before the route runs');
+        assert.strictEqual((await foreign.json()).code, 'cors.origin_denied');
+        assert.strictEqual((await terms.clicks('link-download')).today, before, 'and counts nothing');
+        const own = await click3('link-download', 'https://openvibe.live');
+        assert.strictEqual(own.status, 200);
+        assert.strictEqual(own.headers.get('access-control-allow-origin'), 'https://openvibe.live', 'an OpenVibe page gets its Origin echoed, never *');
+        assert.strictEqual(own.headers.get('access-control-allow-credentials'), 'true');
+        assert.strictEqual((await click3('link-download')).status, 200, 'no Origin (not a browser) reaches the limit, not a CORS check');
+        assert.ok(!/answers any origin/.test(require('fs').readFileSync(require.resolve('../server/terms'), 'utf8')), 'the header no longer says any origin');
+
+        // A click that was not counted does not spend the address's slot: a failed write (503) and a term that went
+        // away meanwhile (404) each give it back, so 30 counted clicks still go through and the 31st is refused.
+        failNext = 'throw';
+        assert.strictEqual((await click3('tool:yt')).status, 503);
+        failNext = 'gone';
+        assert.strictEqual((await click3('tool:yt')).status, 404);
+        for (let i = 1; i <= 30; i++) assert.strictEqual((await click3('tool:yt')).status, 200, `counted click ${i} of 30 after two uncounted ones`);
+        assert.strictEqual((await click3('tool:yt')).status, 429, 'the 31st counted click is refused');
+        assert.strictEqual((await terms.clicks('tool:yt')).today, 30, 'exactly 30 were stored');
+        // Two at once at the edge: the slot is taken before the write, so they cannot both be the 30th.
+        for (let i = 1; i <= 29; i++) assert.strictEqual((await click3('rss')).status, 200);
+        const edge = await Promise.all([click3('rss'), click3('rss')]);
+        assert.deepStrictEqual(edge.map((x) => x.status).sort(), [200, 429], 'one of two clicks at once is the 30th');
+
+        // A failed detail read is not zero clicks, and is not kept for five minutes.
+        failDetail = true;
+        const broken = await fetch(`${base3}/connect`);
+        assert.strictEqual(broken.status, 200, 'the term itself is still served');
+        assert.strictEqual((await broken.json()).clicks, null, 'unknown, not { today: 0, last_30d: 0 }');
+        assert.strictEqual(broken.headers.get('cache-control'), 'no-store', 'and not cached');
+        failDetail = false;
+        const healthy = await fetch(`${base3}/connect`);
+        assert.strictEqual(healthy.headers.get('cache-control'), 'public, max-age=300');
+        assert.ok((await healthy.json()).clicks.today >= 3, 'the next read has the real count');
+    } finally { server3.close(); }
+
+    // The refund is for the day the slot was taken: a click that straddles midnight changes nothing on the new day.
+    const lim2 = T.clickLimiter({ perPair: 2 });
+    assert.strictEqual(lim2.hit('a:x', '2026-12-22'), true);            // its write is still in flight at midnight
+    assert.strictEqual(lim2.hit('a:x', '2026-12-23'), true);
+    assert.strictEqual(lim2.hit('a:x', '2026-12-23'), true);
+    lim2.refund('a:x', '2026-12-22');                                    // ...and fails after it
+    assert.strictEqual(lim2.hit('a:x', '2026-12-23'), false, 'yesterday\'s refund does not free today\'s slot');
+    // A late failure after a refused hit: the refused one took no slot, so the failed one's slot is free again.
+    const lim3 = T.clickLimiter({ perPair: 2 });
+    assert.strictEqual(lim3.hit('a:x', '2026-12-23'), true);
+    assert.strictEqual(lim3.hit('a:x', '2026-12-23'), true);            // in flight
+    assert.strictEqual(lim3.hit('a:x', '2026-12-23'), false);           // refused meanwhile
+    lim3.refund('a:x', '2026-12-23');                                    // the in-flight write failed
+    assert.strictEqual(lim3.hit('a:x', '2026-12-23'), true, 'the failed click\'s slot is free');
+    assert.strictEqual(lim3.hit('a:x', '2026-12-23'), false, 'and only that one');
     // Mounted on the network.
     assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'server', 'index.js'), 'utf8'), /app\.use\('\/api\/v1\/terms', require\('\.\/terms'\)\.router\(\{ terms, requireAuth \}\)\)/);
     console.log('terms: sites, tools and curated features are terms; requests are concepts, counted, answered by an OpenVibe page; public read with an ETag');
