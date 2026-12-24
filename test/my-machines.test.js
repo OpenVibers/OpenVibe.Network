@@ -48,7 +48,7 @@ assert.ok(NOT_FOUND.ACCOUNT_HUB_PATHS.includes('/machines'), '/machines is the a
     // ── Two machines: the online one first, its roles as switches ──
     let machines = [
         { id: 'dev_A', kind: 'onboard', online: false, name: 'Old laptop', os: 'Linux', last_seen_at: ago(120), roles: [], running: [] },
-        { id: 'dev_B', kind: 'onboard', online: true, name: 'Studio PC', os: 'Windows 11', node_version: '0.31.0', roles: ['codes.worker'], running: [{ title: 'Fix the WHIP reconnect' }], fleet: [{ agent: 'muse', installed: true, signed_in: true }], fleet_at: new Date().toISOString() },
+        { id: 'dev_B', kind: 'onboard', online: true, name: 'Studio PC', os: 'Windows 11', node_version: '0.31.0', roles: ['codes.worker'], running: [{ kind: 'codes.jobs', count: 2 }, { kind: 'models', count: 1, label: 'Llama 3' }, { kind: 'shell', count: 1 }], fleet: [{ agent: 'muse', installed: true, signed_in: true }], fleet_at: new Date().toISOString() },
     ];
     let p = page({ answers: (m, url, body) => {
         if (url === '/api/v1/machines/roles') return { roles: ROLES };
@@ -65,8 +65,54 @@ assert.ok(NOT_FOUND.ACCOUNT_HUB_PATHS.includes('/machines'), '/machines is the a
     await p.sandbox.loadMachines();
     const cards = p.ids['mc-list'].children;
     assert.deepStrictEqual(cards.map((c) => c.getAttribute('data-machine')), ['dev_B', 'dev_A'], 'online first');
-    assert.match(cards[0].textContent, /Studio PC.*Online.*Windows 11 · Node 0\.31\.0/);
-    assert.match(cards[0].textContent, /Fix the WHIP reconnect/, 'what it runs');
+    assert.match(cards[0].textContent, /Studio PC.*Online · working.*Windows 11 · Node 0\.31\.0/);
+    // What it is doing now (network.machine@1's running), in plain words; a kind the page does not know is left out.
+    const now = cards[0].all((n) => n.className === 'mc-running')[0];
+    assert.ok(now && now.getAttribute('aria-label') === 'Running now', 'a list of what runs now');
+    assert.deepStrictEqual(now.children.map((li) => li.textContent), ['2 coding tasks running', '1 AI model ready: Llama 3'], 'what it runs, in words');
+    assert.ok(!/codes\.jobs|shell/.test(cards[0].textContent), 'never a raw kind');
+    assert.ok(cards[1].all((n) => n.className === 'mc-running').every((u) => !u.children.length), 'an offline machine lists nothing running');
+    assert.match(fs.readFileSync(path.join(__dirname, '..', 'public/css/my.css'), 'utf8'), /\.mc-running:empty \{ display: none; \}/, 'an empty list is not shown');
+    assert.deepStrictEqual([...p.sandbox.mcNowWords({ online: true, running: [{ kind: 'desks', count: 1 }, { kind: 'robots', count: 2 }] })], ['1 agent browser open', 'Drives 2 robots']);
+    assert.deepStrictEqual([...p.sandbox.mcNowWords({ online: false, running: [{ kind: 'codes.jobs', count: 1 }] })], [], 'offline: nothing runs');
+    assert.match(p.sandbox.mcCard({ id: 'dev_I', kind: 'onboard', online: true, name: 'Idle box', roles: [], running: [] }).textContent, /Idle box.*Online · idle/, 'online with nothing to do says idle');
+    // A kind named like an object's own method is not a kind the page knows (it showed "[object Object]", "2", "false").
+    assert.deepStrictEqual([...p.sandbox.mcNowWords({ online: true, running: [{ kind: 'toString', count: 1 }, { kind: 'constructor', count: 2 }, { kind: 'hasOwnProperty', count: 1 }] })], [], 'only the page\'s own kinds');
+    // A label of 120 characters ending in an emoji stays whole (a cut by UTF-16 units left half of it: \uFFFD on screen).
+    {
+        const [said] = p.sandbox.mcNowWords({ online: true, running: [{ kind: 'models', count: 1, label: `${'a'.repeat(119)}\u{1F600}` }] });
+        assert.ok(said.isWellFormed() && said.endsWith('\u{1F600}'), 'never half a character');
+        const [long] = p.sandbox.mcNowWords({ online: true, running: [{ kind: 'models', count: 1, label: '\u{1F600}'.repeat(200) }] });
+        assert.ok(long.isWellFormed() && Array.from(long.split(': ')[1]).length === 120, 'a long label is cut at 120 whole characters');
+    }
+    // Back on the page (mcReturn reads the machines again): the head says what the machine does now, not what it did
+    // when the page was opened. Both ways: the work ended and it went offline; an idle one started working.
+    {
+        let list = [
+            { id: 'dev_W', kind: 'onboard', online: true, name: 'Busy box', roles: [], running: [{ kind: 'codes.jobs', count: 2 }] },
+            { id: 'dev_Z', kind: 'onboard', online: true, name: 'Quiet box', roles: [], running: [] },
+        ];
+        const q = page({ answers: (m, url) => (url === '/api/v1/machines/roles' ? { roles: ROLES } : m === 'GET' && url === '/api/v1/machines' ? { machines: list } : {}) });
+        await q.sandbox.loadMachines();
+        const head = (id) => {
+            const card = q.ids['mc-list'].children.find((c) => c.getAttribute('data-machine') === id);
+            return [card.all((n) => n.className.startsWith('mc-dot'))[0].className.trim(), card.all((n) => n.className === 'mc-state')[0].textContent,
+                card.all((n) => n.className === 'mc-running').flatMap((u) => u.children.map((li) => li.textContent))];
+        };
+        assert.deepStrictEqual(head('dev_W'), ['mc-dot is-on', 'Online · working', ['2 coding tasks running']]);
+        assert.deepStrictEqual(head('dev_Z'), ['mc-dot is-on', 'Online · idle', []]);
+        list = [
+            { id: 'dev_W', kind: 'onboard', online: false, name: 'Busy box', last_seen_at: ago(120), roles: [], running: [] },
+            { id: 'dev_Z', kind: 'onboard', online: true, name: 'Quiet box', roles: [], running: [{ kind: 'desks', count: 1 }] },
+        ];
+        // The clock moved on past the page's 10 s between reads.
+        const RealDate = Date;
+        q.sandbox.Date = class extends RealDate { static now() { return RealDate.now() + 11000; } };
+        await Promise.all(q.leave('visibilitychange'));
+        assert.strictEqual(q.calls.filter((c) => c[0] === 'GET' && c[1] === '/api/v1/machines').length, 2, 'it read the machines again');
+        assert.deepStrictEqual(head('dev_W'), ['mc-dot', 'Offline · seen 2 h ago', []], 'the work ended and it went offline');
+        assert.deepStrictEqual(head('dev_Z'), ['mc-dot is-on', 'Online · working', ['1 agent browser open']], 'it started working');
+    }
     // 11-12: every coding agent Codes runs, with the machine's own report of each; Muse's setup stays on the card.
     assert.match(cards[0].textContent, /Muse CodeSigned in on this machine\.Ready.*muse login.*--plan-logins.*install.ps1/, 'ready and Windows setup on its card');
     assert.match(cards[0].textContent, /Claude Code.*Codex.*OpenCode.*Command Code.*MiniMax Code.*Muse Code.*DeepSeek.*Aider/, 'every agent Codes runs');

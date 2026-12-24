@@ -675,7 +675,7 @@ class NotificationService {
         }
         const cols = Object.keys(set);   // names from PREF_CHANNELS/digest only, never from the request
         const row = { ...PREF_DEFAULTS, ...set };
-        // A digest chosen without a zone (a /my tab loaded before 0134, a device whose Intl gives none) keeps the
+        // A digest chosen without a zone (a /my tab loaded before 0136, a device whose Intl gives none) keeps the
         // row's own zone, else takes the person's: the one their other digests already read 08:00 in. Without this a
         // new category's digest came at 08:00 UTC (midnight in Los Angeles) beside one that comes at 08:00 there.
         const inherit = !!set.digest && set.digest_tz === undefined;
@@ -700,7 +700,7 @@ class NotificationService {
     }
 
     /**
-     * Give a zone to the daily and weekly digests chosen before 0134 (or on a device that sent none), so their 08:00
+     * Give a zone to the daily and weekly digests chosen before 0136 (or on a device that sent none), so their 08:00
      * stops being UTC. Fill only: one statement that writes a row only while it is still daily or weekly and still
      * has no zone, so a late or repeated call, a digest turned off meanwhile, or a zone chosen meanwhile is left as it
      * is. A row takes the person's own zone when another digest already has one (one person, one zone), else `tz`.

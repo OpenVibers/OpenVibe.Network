@@ -1,12 +1,13 @@
 'use strict';
-// A daily or weekly digest chosen before its zone was kept (migration 0134) still comes at 08:00 UTC. /my fills it in:
+// A daily or weekly digest chosen before its zone was kept (migration 0136) still comes at 08:00 UTC. /my fills it in:
 //   - POST /api/notifications/preferences/digest-zone { tz } gives every daily and weekly digest with no zone one,
 //     the person's own zone when another digest has one, else `tz`; hourly, "off" and zoned rows are left alone;
 //   - it only fills: a repeat, two at once, or a call that lands after the digest was turned off or given a zone
 //     changes nothing; an unknown or missing zone is refused and changes nothing; it needs a session;
 //   - after the fill a Tokyo daily digest waits for 08:00 in Tokyo, not 08:00 UTC;
 //   - /my (public/js/my/security.js, run in a VM) sends the device's zone once per page, only when a daily or
-//     weekly digest has no zone, and tries again on the next load when the send failed.
+//     weekly digest has no zone, as the page's account (none after another tab switched accounts), and tries again
+//     on the next load when the send failed or was answered without ok; a digest choice carries the device's zone.
 //   node --import ./test/helpers/pg-preload.mjs test/notification-digest-zone-fill.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -34,7 +35,7 @@ await db.prepare(`INSERT INTO users (id, username, email, password_hash, email_v
 
 const notifications = new NotificationService(db);
 const zones = async (userId) => Object.fromEntries((await db.prepare('SELECT category, digest_tz FROM notification_preferences WHERE user_id = ? ORDER BY category').all(userId)).map((r) => [r.category, r.digest_tz]));
-// Rows as the release before 0134 left them: a digest with no zone.
+// Rows as the release before 0136 left them: a digest with no zone.
 const bornBefore = async (userId, choices) => {
     for (const [category, digest] of Object.entries(choices)) await notifications.setPreference(userId, category, { digest });
     await db.prepare('UPDATE notification_preferences SET digest_tz = NULL WHERE user_id = ?').run(userId);
@@ -128,33 +129,43 @@ assert.ok(start > 0 && end > start, 'the preferences code is where this test loo
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
 function page(deviceZone) {
     const posts = [];
-    const grid = { querySelectorAll: () => [], querySelector: () => null, insertAdjacentHTML: () => {} };
+    const grid = { querySelectorAll: () => [], querySelector: () => ({ textContent: '' }), insertAdjacentHTML: () => {} };
+    // The browser's accounts: the page (its header) is account 1; another tab may switch the active one to 2.
+    const store = { openvibe_active_account: '1', ov_token: 'tokA' };
     const ctx = {
-        console, Promise, JSON, Map, Number, setTimeout,
+        console, Promise, JSON, Map, Number, String, setTimeout,
         Intl: { DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone: deviceZone }) }) },
         isAnonSession: () => false,
+        myPageAccount: { active: '1', token: 'tokA', userId: '1' },
+        localStorage: { getItem: (k) => (k in store ? store[k] : null) },
+        getAuthToken: () => store.ov_token,
         toast: () => {},
+        showLoadFailed: () => {},
         document: { getElementById: (id) => (id === 'notif-prefs' ? grid : null) },
         prefs: [],
         failPosts: false,
+        postAnswer: { ok: true, filled: 1 },
         apiFetch: async (url, opts) => {
-            if (!opts) return { ok: true, preferences: JSON.parse(JSON.stringify(ctx.prefs)) };
-            posts.push({ url, method: opts.method, body: JSON.parse(opts.body) });
+            // apiFetch sends options.token when given, otherwise whichever account is active as the request leaves.
+            const token = opts && opts.token !== undefined ? opts.token : store.ov_token;
+            if (!opts || !opts.method) return { ok: true, preferences: JSON.parse(JSON.stringify(ctx.prefs)) };
+            posts.push({ url, method: opts.method, token, body: JSON.parse(opts.body) });
             if (ctx.failPosts) throw new Error('offline');
-            return { ok: true, filled: 1 };
+            return JSON.parse(JSON.stringify(ctx.postAnswer));
         },
     };
     vm.createContext(ctx);
     vm.runInContext(src.slice(start, end), ctx);
     const zonePosts = () => posts.filter((p) => p.url === '/api/notifications/preferences/digest-zone');
-    return { ctx, posts, zonePosts };
+    const switchTo = (active, token) => { store.openvibe_active_account = active; store.ov_token = token; };
+    return { ctx, posts, zonePosts, switchTo };
 }
 const row = (category, digest, digest_tz = null) => ({ category, enabled: 1, sound: 1, toasts: 1, email: null, push: null, digest, digest_tz });
 
 let p = page('Asia/Tokyo');
 p.ctx.prefs = [row('social', 'daily'), row('economy', 'off')];
 await p.ctx.loadNotifPrefs(); await flush();
-assert.deepStrictEqual(p.zonePosts().map((x) => [x.method, x.body]), [['POST', { tz: 'Asia/Tokyo' }]], 'a daily digest with no zone: the device zone is sent');
+assert.deepStrictEqual(p.zonePosts().map((x) => [x.method, x.body, x.token]), [['POST', { tz: 'Asia/Tokyo' }, 'tokA']], 'a daily digest with no zone: the device zone is sent, as the page\'s account');
 await p.ctx.loadNotifPrefs(); await flush();
 assert.strictEqual(p.zonePosts().length, 1, 'once per page, not on every render');
 assert.strictEqual(p.posts.length, 1, 'nothing else is written');
@@ -185,6 +196,34 @@ p = page('');
 p.ctx.prefs = [row('social', 'daily')];
 await p.ctx.loadNotifPrefs(); await flush();
 assert.strictEqual(p.zonePosts().length, 0, 'a device with no zone sends nothing');
+
+// A 200 without ok (a captive portal's or a proxy's page, which apiFetch hands back as {}) is no save: tried again.
+p = page('Asia/Tokyo');
+p.ctx.prefs = [row('social', 'daily')];
+p.ctx.postAnswer = {};
+await p.ctx.loadNotifPrefs(); await flush();
+p.ctx.postAnswer = { ok: true, filled: 1 };
+await p.ctx.loadNotifPrefs(); await flush();
+await p.ctx.loadNotifPrefs(); await flush();
+assert.strictEqual(p.zonePosts().length, 2, 'an answer without ok is tried again on the next load, then not again');
+
+// Another tab switched to account B: A's page sends no zone, with neither account's token.
+p = page('Asia/Tokyo');
+p.ctx.prefs = [row('social', 'daily')];
+p.switchTo('2', 'tokB');
+await p.ctx.loadNotifPrefs(); await flush();
+assert.strictEqual(p.zonePosts().length, 0, 'after another tab switched accounts, nothing is sent');
+
+// ── 7. A digest choice carries the device's zone, through the page's ordered save ──────────────
+p = page('America/Chicago');
+const choice = (value, was) => ({ value, dataset: { cat: 'social', was } });
+await p.ctx.setDigest(choice('daily', 'off'));
+await p.ctx.setDigest(choice('off', 'daily'));
+const puts = p.posts.filter((x) => x.method === 'PUT');
+assert.deepStrictEqual(puts.map((x) => [x.body, x.token]), [
+    [{ category: 'social', digest: 'daily', tz: 'America/Chicago' }, 'tokA'],
+    [{ category: 'social', digest: 'off' }, 'tokA'],
+], 'daily takes the device zone; off sends none');
 
 console.log = log;
 console.log('digest zone fill: ok');

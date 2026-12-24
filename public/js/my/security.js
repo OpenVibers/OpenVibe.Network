@@ -59,6 +59,26 @@ function renderNotifInbox() {
 }
 
 // Notification preferences
+// The account these settings belong to: the one the page's header shows (myPageAccount, set by loadUser). Every read
+// and save here goes with the token of that account, taken when the read starts or the choice is made, never the one
+// active when a queued save leaves: another tab switching from A to B must not put A's choice on B, nor show B's
+// settings (or B's read-back) under A's name. Once another tab switched, the card asks for a reload instead.
+const NOTIF_SWITCHED = 'You switched accounts in another tab. Reload this page to manage these settings.';
+function notifAccountToken() {
+    const owner = typeof myPageAccount !== 'undefined' ? myPageAccount : null;
+    const token = getAuthToken();
+    if (!owner || !token) return null;
+    const active = localStorage.getItem('openvibe_active_account');
+    if (String(active ?? '') !== String(owner.active ?? '')) return null;
+    return active != null || token === owner.token ? token : null;   // no account list: only the very same token
+}
+// A save is done only when the server says so: an answer without ok (a proxy's page, which apiFetch hands back as {})
+// is no save.
+function savedOk(answer) {
+    if (!answer || answer.ok !== true) throw new Error('Unexpected answer');
+    return answer;
+}
+
 const CATEGORIES = ['social','chat','game','stream','economy','achievement','moderation','system','service','admin'];
 
 // What one channel of a stored row means: push NULL (no explicit choice) is on; email NULL is on for go-live
@@ -80,8 +100,17 @@ async function loadNotifPrefs() {
     if (isAnonSession()) return;
     const render = ++_prefRender;
     const epoch = _prefEpoch;
+    const token = notifAccountToken();
+    if (!token) {
+        const grid = document.getElementById('notif-prefs');
+        if (!grid) return;
+        grid.querySelectorAll('.notif-load').forEach(r => r.remove());
+        grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
+        grid.querySelector('.notif-load').textContent = NOTIF_SWITCHED;
+        return;
+    }
     try {
-        const data = await apiFetch('/api/notifications/preferences');
+        const data = await apiFetch('/api/notifications/preferences', { token });
         if (render !== _prefRender) return;
         const prefsMap = {};
         for (const p of data.preferences) prefsMap[p.category] = p;
@@ -122,32 +151,76 @@ async function loadNotifPrefs() {
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
-        fillDigestZone(data.preferences);
-    } catch (err) { console.error('Failed to load notif prefs:', err); }
+        fillDigestZone(data.preferences, token);
+    } catch (err) {
+        console.error('Failed to load notif prefs:', err);
+        // A failed read says so and offers Try again: column names over no rows looked like a page with no settings.
+        if (render !== _prefRender) return;
+        const grid = document.getElementById('notif-prefs');
+        if (!grid) return;
+        grid.querySelectorAll('.notif-load').forEach(r => r.remove());
+        grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
+        showLoadFailed(grid.querySelector('.notif-load'), 'your notification settings', err, () => loadNotifPrefs());
+    }
 }
 
 // A daily or weekly digest chosen before its zone was kept (or on a device that sent none) comes at 08:00 UTC. Send
-// this device's zone once per page; the server fills only digests that still have none, so a repeat changes nothing.
+// this device's zone once per page, as the page's account; the server fills only digests that still have none, so a
+// repeat changes nothing. An answer without ok is no save: the next load tries again.
 let _digestZoneSent = false;
-function fillDigestZone(prefs) {
-    if (_digestZoneSent || !(prefs || []).some((p) => (p.digest === 'daily' || p.digest === 'weekly') && !p.digest_tz)) return;
+function fillDigestZone(prefs, token) {
+    if (_digestZoneSent || !token || !(prefs || []).some((p) => (p.digest === 'daily' || p.digest === 'weekly') && !p.digest_tz)) return;
     let tz = '';
     try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* no zone: the server keeps UTC */ }
     if (!tz) return;
     _digestZoneSent = true;
-    apiFetch('/api/notifications/preferences/digest-zone', { method: 'POST', body: JSON.stringify({ tz }) })
+    apiFetch('/api/notifications/preferences/digest-zone', { method: 'POST', token, body: JSON.stringify({ tz }) })
+        .then(savedOk)
         .catch(() => { _digestZoneSent = false; });   // not saved: the next load tries again
 }
 
-async function setDigest(sel) {
-    const before = sel.dataset.was || 'off';
-    try {
-        // A daily or weekly digest comes around 08:00 on this device's clock, even with no quiet hours saved.
-        const body = { category: sel.dataset.cat, digest: sel.value };
-        if (sel.value !== 'off') { try { const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz) body.tz = tz; } catch (e) { /* the server keeps UTC */ } }
-        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify(body) });
-        sel.dataset.was = sel.value;
-    } catch (err) { sel.value = before; }
+// The zone sent with a digest choice (daily and weekly come around 08:00 on this clock, even with no quiet hours saved).
+function digestZone(choice) {
+    if (choice === 'off') return '';
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }   // the server keeps UTC
+}
+
+// A digest choice that fails is read back: the menu shows what the server holds, and says when that is not the choice.
+// Choices of one category are saved one after another (two quick choices cannot reach the server out of order), and
+// only the newest choice moves the menu or speaks: an older save's late failure or read-back never undoes it.
+const _digestSaves = new Map();   // category -> { chain, seq }
+function setDigest(sel) {
+    const cat = sel.dataset.cat;
+    const chosen = sel.value;
+    const token = notifAccountToken();
+    if (!token) { sel.value = sel.dataset.was || 'off'; toast(NOTIF_SWITCHED, 'error'); return Promise.resolve(); }
+    const entry = _digestSaves.get(cat) || { chain: Promise.resolve(), seq: 0 };
+    _digestSaves.set(cat, entry);
+    const seq = ++entry.seq;
+    const newest = () => seq === entry.seq;
+    entry.chain = entry.chain.then(async () => {
+        try {
+            const body = { category: cat, digest: chosen };
+            const tz = digestZone(chosen);
+            if (tz) body.tz = tz;
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify(body) }));
+            sel.dataset.was = chosen;
+        } catch (err) {
+            let held = null;
+            try {
+                const data = await apiFetch('/api/notifications/preferences', { token });
+                if (!data || !Array.isArray(data.preferences)) throw new Error('Unexpected answer');
+                const p = data.preferences.find((r) => r.category === cat);
+                held = p && ['hourly', 'daily', 'weekly'].includes(p.digest) ? p.digest : 'off';
+            } catch (e) { held = null; }
+            if (held !== null) sel.dataset.was = held;
+            if (!newest()) return;
+            if (held === null) { sel.value = sel.dataset.was || 'off'; toast('Not confirmed: reload to see how these emails come.', 'error'); return; }
+            sel.value = held;
+            if (held !== chosen) toast('Not saved: ' + (err && err.message ? err.message : 'try again'), 'error');
+        }
+    });
+    return entry.chain;
 }
 
 // Quiet hours: the person's window in their own time zone (Network keeps it; the bell and email follow it).
@@ -155,13 +228,35 @@ async function loadQuietHours() {
     if (isAnonSession()) return;
     const form = document.getElementById('quiet-form');
     if (!form || form.dataset.ready) return;
+    // A failed read hides the form until Try again works: showing "Off" with the default hours was not what the
+    // person had, and saving that form would have replaced their window.
+    // An answer without ok (a captive portal's or a proxy's page, which apiFetch hands back as {}) is no read either.
+    const token = notifAccountToken();
+    if (!token) {
+        form.style.display = 'none';
+        let box = document.getElementById('quiet-load');
+        if (!box) { box = document.createElement('div'); box.id = 'quiet-load'; form.after(box); }
+        box.textContent = NOTIF_SWITCHED;
+        return;
+    }
+    let q = null;
+    try {
+        q = await apiFetch('/api/notifications/quiet-hours', { token });
+        if (!q || q.ok !== true) throw new Error('Unexpected answer');
+    } catch (e) {
+        form.style.display = 'none';   // not hidden: .quiet-form's display:grid would win over it
+        let box = document.getElementById('quiet-load');
+        if (!box) { box = document.createElement('div'); box.id = 'quiet-load'; form.after(box); }
+        showLoadFailed(box, 'your quiet hours', e, () => loadQuietHours());
+        return;
+    }
+    document.getElementById('quiet-load')?.remove();
+    form.style.display = '';
     const tzSel = document.getElementById('quiet-tz');
     const device = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { return 'UTC'; } })();
     let zones = [];
     try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) { zones = [device, 'UTC']; }
     if (!zones.includes('UTC')) zones.unshift('UTC');
-    let q = null;
-    try { q = await apiFetch('/api/notifications/quiet-hours'); } catch (e) { q = null; }
     const tz = q && q.enabled ? q.tz : device;
     if (!zones.includes(tz)) zones.unshift(tz);
     tzSel.textContent = '';
@@ -174,11 +269,13 @@ async function loadQuietHours() {
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const status = document.getElementById('quiet-status');
+        const saveToken = notifAccountToken();
+        if (!saveToken) { status.textContent = NOTIF_SWITCHED; return; }
         status.textContent = 'Saving…';
         try {
-            const saved = await apiFetch('/api/notifications/quiet-hours', { method: 'PUT', body: JSON.stringify({
+            const saved = savedOk(await apiFetch('/api/notifications/quiet-hours', { method: 'PUT', token: saveToken, body: JSON.stringify({
                 enabled: document.getElementById('quiet-on').checked, start: document.getElementById('quiet-start').value,
-                end: document.getElementById('quiet-end').value, tz: tzSel.value }) });
+                end: document.getElementById('quiet-end').value, tz: tzSel.value }) }));
             showQuietStatus(saved, 'Saved. ');
         } catch (err) { status.textContent = 'Not saved: ' + (err && err.message ? err.message : 'try again'); }
     });
@@ -216,10 +313,11 @@ function prefSwitchNow(cat, field, tapped) {
     return now || tapped;
 }
 // What the server holds for one channel, read back now; null when it cannot be read.
-async function readPrefBack(cat, field) {
+async function readPrefBack(cat, field, token) {
     try {
-        const data = await apiFetch('/api/notifications/preferences');
-        const p = (data.preferences || []).find((r) => r.category === cat);
+        const data = await apiFetch('/api/notifications/preferences', { token });
+        if (!data || !Array.isArray(data.preferences)) return null;
+        const p = data.preferences.find((r) => r.category === cat);
         return prefOn(p || null, cat, field);
     } catch (err) { return null; }
 }
@@ -234,6 +332,8 @@ function togglePref(btn) {
     const field = btn.dataset.field;
     const key = cat + ':' + field;
     const want = !btn.classList.contains('on');
+    const token = notifAccountToken();
+    if (!token) { toast(NOTIF_SWITCHED, 'error'); return Promise.resolve(); }
     const entry = _prefSaves.get(key) || { chain: Promise.resolve(), seq: 0, pending: 0, want, saved: !want, known: true, settledAt: 0 };
     const seq = ++entry.seq;
     entry.want = want;
@@ -243,12 +343,12 @@ function togglePref(btn) {
         let outcome = 'saved';
         let reason = '';
         try {
-            await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, [field]: want }) });
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify({ category: cat, [field]: want }) }));
             entry.saved = want; entry.known = true;
         } catch (err) {
             reason = err && err.message ? err.message : 'try again';
             if (seq === entry.seq) {
-                const held = await readPrefBack(cat, field);
+                const held = await readPrefBack(cat, field, token);
                 if (held === null) { entry.known = false; outcome = 'unknown'; }
                 else { entry.saved = held; entry.known = true; outcome = held === want ? 'saved' : 'refused'; }
             } else {
