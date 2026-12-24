@@ -10,7 +10,7 @@ const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real table is migrations/0108_term_requests.sql).
 const rows = new Map();
-const days = new Map();   // term_request_days (migrations/0137_term_request_days.sql)
+const days = new Map();   // term_request_days (migrations/0138_term_request_days.sql)
 const db = { prepare(sql) {
     const q = sql.trim();
     return {
@@ -196,7 +196,7 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200, 'a new UTC day is a new 30');
     } finally { server2.close(); }
 
-    // count-retention: the day's counts are in the database (migrations/0137_term_request_days.sql), so a restart, a
+    // count-retention: the day's counts are in the database (migrations/0138_term_request_days.sql), so a restart, a
     // deploy or a second process keeps counting the same day; a new UTC day starts again and drops the old rows.
     if (!globalThis.__ovNetworkTestDb) await import('./helpers/pg-preload.mjs');
     const realDb = require('../server/db/database').getDb();
