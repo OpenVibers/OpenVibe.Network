@@ -33,15 +33,21 @@ const summary = (people) => ({
         const u = new URL(req.url, 'http://x');
         seen.push(u.pathname + u.search);
         const send = (status, body) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
-        if (u.pathname === '/api/v1/traffic') {
+        // Report is Express with loose routing: /api/v1/traffic/ is /api/v1/traffic (where /traffic/bots/.. resolves to).
+        if (u.pathname.replace(/\/$/, '') === '/api/v1/traffic') {
             const days = u.searchParams.get('days');
             if (days === '1' && mode.day1 === 'fail') return send(500, { error: 'boom' });
             if (days === '1' && mode.day1 === 'hang') return;   // never answers
+            if (days === '1' && mode.day1 === 'html') return res.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Back soon</h1>');
+            if (days === '1' && mode.day1 === 'other') return send(200, { ok: true });
             return send(200, summary(days === '1' ? 111 : 9999));
         }
         if (u.pathname === '/api/v1/traffic/bots/GPTBot') {
             if (mode.bot === 'missing') return send(404, { error: 'traffic.not_found' });
             if (mode.bot === 'fail') return send(503, { error: 'traffic.unavailable' });
+            if (mode.bot === 'noroute') return send(404, { error: 'Not found' });   // an older Report, or a proxy: not Report's "not seen"
+            if (mode.bot === 'html') return res.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Back soon</h1>');
+            if (mode.bot === 'other') return send(200, summary(5));               // another route's answer
             return send(200, { agent: 'GPTBot', who: 'ai_crawler', days: 30,
                 totals: { requests: 1000, bytes: 9e9, missing: 100, refused: 0, errors: 50, verified_yes: 1000, verified_no: 0, sites: 4, last_at: '2026-12-23T10:00:00.000Z' },
                 daily: [{ day: '2026-12-22', requests: 400 }, { day: '2026-12-23', requests: 600 }],
@@ -66,6 +72,10 @@ const summary = (people) => ({
     const base = `http://127.0.0.1:${server.address().port}`;
     const as = (caps) => ({ 'x-test-user': JSON.stringify({ id: 7, role: 'admin', caps }) });
     const get = async (path, headers = as(ADMIN_CAPS)) => { const r = await fetch(base + path, { headers }); return { status: r.status, text: await r.text(), cache: r.headers.get('cache-control') }; };
+    // fetch() resolves %2E segments itself; a raw request (a script, a proxy) sends them as they are.
+    const raw = (path, headers = as(ADMIN_CAPS)) => new Promise((ok, no) => http.get({ host: '127.0.0.1', port: server.address().port, path, headers }, (res) => {
+        let text = ''; res.setEncoding('utf8'); res.on('data', (c) => { text += c; }); res.on('end', () => ok({ status: res.statusCode, text }));
+    }).on('error', no));
     const order = (text, names) => names.map((n) => text.indexOf(`>${n}</a>`));
 
     try {
@@ -112,6 +122,15 @@ const summary = (people) => ({
         p = await get('/admin/crawlers');
         assert.ok(Date.now() - t0 < 5000, 'a hanging Report does not hold the page');
         assert.ok(p.text.includes('did not answer for today'));
+
+        // Report answers 200 but not its traffic (a maintenance page, another JSON): missing, not zero.
+        for (const m of ['html', 'other']) {
+            mode.day1 = m;
+            p = await get('/admin/crawlers');
+            assert.strictEqual(p.status, 200);
+            assert.ok(p.text.includes('did not answer for today'), `a ${m} answer for today is named as missing`);
+            assert.ok(!p.text.includes('>Today</h2>'), `a ${m} answer for today is no cards of zeros`);
+        }
         mode.day1 = 'ok';
 
         // One crawler: who runs it with its maker's page, 30 days of requests, its sites and pages.
@@ -130,7 +149,28 @@ const summary = (people) => ({
         p = await get('/admin/crawlers/GPTBot');
         assert.strictEqual(p.status, 502, 'a Report that failed is not "never seen"');
         assert.ok(p.text.includes('did not answer') && !p.text.includes('Not seen in 30 days'));
+        // Only Report's own traffic.not_found is "not seen": a 404 without it (an older Report, a proxy) did not answer.
+        mode.bot = 'noroute';
+        p = await get('/admin/crawlers/GPTBot');
+        assert.strictEqual(p.status, 502, 'a 404 that is not Report\'s "not found" is not "never seen"');
+        assert.ok(p.text.includes('did not answer') && !p.text.includes('Not seen in 30 days'));
+        // A 200 that is not this crawler's answer is no answer, not a page of zeros.
+        for (const m of ['html', 'other']) {
+            mode.bot = m;
+            p = await get('/admin/crawlers/GPTBot');
+            assert.strictEqual(p.status, 502, `a ${m} 200 is not GPTBot's numbers`);
+            assert.ok(p.text.includes('did not answer') && !p.text.includes('Requests, 30 days'));
+        }
         mode.bot = 'ok';
+
+        // "." and ".." are path steps: sent on, /traffic/bots/.. is Report's /traffic. They are no crawler, and Report is not asked.
+        for (const dot of ['%2E%2E', '..', '%2e', '.']) {
+            const before = seen.length;
+            p = await raw(`/admin/crawlers/${dot}`);
+            assert.strictEqual(p.status, 404, `${dot}: not a crawler`);
+            assert.ok(p.text.includes('Not seen in 30 days') && !p.text.includes('Requests, 30 days'), `${dot}: no page built from /traffic`);
+            assert.strictEqual(seen.length, before, `${dot}: Report is not asked`);
+        }
 
         // The one table names only crawlers the shared classifier can give, each with a known purpose.
         const names = new Set(ROWS.map((r) => r[0]));

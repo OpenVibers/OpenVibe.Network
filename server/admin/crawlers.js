@@ -102,11 +102,31 @@ const SORTS = ['bytes', 'requests'];
 const DAYS = ['7', '1', '30'];
 const crawlerHref = (agent) => `/admin/crawlers/${encodeURIComponent(agent)}`;
 
+const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+// An answer that is not Report's traffic (a maintenance page sent as 200, another route's JSON) is not zero: it is no answer.
+const isSummary = (v) => isObject(v) && isObject(v.totals) && Array.isArray(v.bots);
+// One crawler's answer names the crawler asked for: Report's /traffic/bots/:agent answers { agent: <that name>, totals … }.
+const isBotOf = (v, agent) => isObject(v) && v.agent === agent && isObject(v.totals);
+const notAnswer = () => Object.assign(new Error('OpenVibe.Report answered something other than its traffic'), { code: 'crawlers.bad_answer', status: 0 });
+// "Not seen" is Report's own answer only (traffic.not_found); a 404 from an older Report without the route, or from a proxy, is no answer.
+const NOT_SEEN = 'traffic.not_found';
+// "." and ".." are path steps, not names: sent on, the URL resolves them and Report answers another route (".." is /traffic itself).
+const isDotName = (agent) => agent === '.' || agent === '..';
+
 /** Report's traffic answers for the overview: each window apart, a failed one is { error } and is said on the page. */
 async function overview(report, days) {
     const windows = [...new Set([1, 7, days])];
-    const got = await Promise.all(windows.map((d) => report.traffic.network({ days: d }).then((v) => ({ v }), (err) => ({ error: err }))));
+    const got = await Promise.all(windows.map((d) => report.traffic.network({ days: d })
+        .then((v) => (isSummary(v) ? { v } : { error: notAnswer() }), (err) => ({ error: err }))));
     return Object.fromEntries(windows.map((d, i) => [d, got[i]]));
+}
+
+/** One crawler's 30 days: { v }, { error, notSeen: true } when Report says it counted none, or { error } when it did not answer. */
+async function crawlerAnswer(report, agent) {
+    if (!agent || isDotName(agent)) return { error: { code: NOT_SEEN, status: 404 }, notSeen: true };
+    return report.traffic.bot(agent, { days: 30 }).then(
+        (v) => (isBotOf(v, agent) ? { v } : { error: notAnswer() }),
+        (error) => ({ error, notSeen: Boolean(error && error.status === 404 && error.code === NOT_SEEN) }));
 }
 
 function cards(label, answer) {
@@ -182,7 +202,7 @@ ${table}
 function renderCrawler({ agent, answer, config }) {
     const back = { href: '/admin/crawlers', label: 'Crawlers' };
     if (answer.error) {
-        const none = answer.error.status === 404;
+        const none = answer.notSeen === true;
         return page({ config, title: agent, body: kit.head({ title: agent, back }) + (none
             ? kit.empty({ title: 'Not seen in 30 days', text: `Report counted no request from ${agent} in the last 30 days.`, icon: 'inbox' })
             : kit.notice({ kind: 'warn', text: 'OpenVibe.Report did not answer: this crawler\'s numbers are missing. Reload in a minute.' })) });
@@ -225,8 +245,8 @@ function createCrawlersRouter({ requireAuth, config = {}, fetchImpl = globalThis
     router.get('/:agent', guard, async (req, res, next) => {
         try {
             const agent = String(req.params.agent || '').trim().slice(0, 80);
-            const answer = agent ? await report.traffic.bot(agent, { days: 30 }).then((v) => ({ v }), (error) => ({ error })) : { error: { status: 404 } };
-            const status = answer.error ? (answer.error.status === 404 ? 404 : 502) : 200;
+            const answer = await crawlerAnswer(report, agent);
+            const status = answer.error ? (answer.notSeen ? 404 : 502) : 200;
             res.status(status).set('Cache-Control', 'no-store').type('html').send(renderCrawler({ agent, answer, config }));
         } catch (err) { next(err); }
     });
