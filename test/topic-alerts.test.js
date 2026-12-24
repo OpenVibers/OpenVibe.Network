@@ -47,8 +47,22 @@ const { getDb } = require('../server/db/database');
     const alerts = require('../server/notifications/topic-alerts');
     const events = require('../server/feed/events');
     const { createSiteFeeds } = require('../server/feed/site-feeds');
-    // No ensureSchema call: the tables are migrations/0129-0131, applied by getDb (request-time
+    // No ensureSchema call: the tables are migrations/0134-0137, applied by getDb (request-time
     // DDL fails for the non-owner app role).
+    {
+        // The topic migrations keep numbers of their own: the runner keys the ledger by the four-digit id, so a number
+        // main already took (0129-0133 went to push channels, stream-live, Today states and analytics) would collide.
+        const fs = require('fs');
+        const path = require('path');
+        const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
+        const idOf = (f) => f.slice(0, f.indexOf('_'));
+        const dupes = files.map(idOf).filter((id, i, all) => all.indexOf(id) !== i);
+        assert.deepStrictEqual(dupes, [], 'every migration id is used once');
+        const topicFiles = ['0134_topic_follows.sql', '0135_topic_alert_sent.sql', '0136_topic_alert_items.sql', '0137_topic_alert_retention.sql'];
+        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0134-0137');
+        const applied = (await db.prepare('SELECT id FROM ov_migrations').all()).map((r) => String(r.id));
+        assert.ok(topicFiles.every((f) => applied.includes(idOf(f))), 'getDb applied every topic migration');
+    }
 
     const NOW = Date.now();
     const iso = (ms) => new Date(ms).toISOString();
