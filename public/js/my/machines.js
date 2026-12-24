@@ -1090,7 +1090,8 @@ function mcGoToTab(hash) {
 }
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('hashchange', () => mcGoToTab(location.hash));
 
-let mcPairRun = 0;         // the newest pairing step: an older one's late answers draw nothing
+let mcPairRun = 0;         // the newest pairing step on screen: an older one's late answers draw nothing
+let mcPairAsk = 0;         // the newest request for a code: an older request's late answer draws nothing
 
 /** A one-time code and the command to run, then watch for the machine to arrive. */
 async function mcPair() {
@@ -1098,11 +1099,14 @@ async function mcPair() {
     const btn = document.getElementById('mc-pair-btn');
     if (!box) return;
     btn.disabled = true;
-    const run = ++mcPairRun;
+    const ask = ++mcPairAsk;
     try {
         const before = new Set([...document.querySelectorAll('[data-machine]')].map((c) => c.getAttribute('data-machine')));
         const out = await apiFetch('/api/v1/machines/pairings', { method: 'POST', body: '{}' });
-        if (run !== mcPairRun) return;
+        if (ask !== mcPairAsk) return;
+        // Only a new code on screen makes the step before it old: a request that failed leaves that code, and its
+        // watch for the machine, as they were (the code still works).
+        const run = ++mcPairRun;
         const p = (out && out.pairing) || {};
         const code = mcEl('p', 'mc-code', [String(p.code || '')]);
         code.setAttribute('aria-label', 'Pairing code');

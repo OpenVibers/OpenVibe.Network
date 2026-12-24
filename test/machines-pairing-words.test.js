@@ -10,13 +10,14 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const express = require('express');
 const { ids } = require('openvibe-contracts');
 const { pairingWords, TEXT } = require('../server/registry/pairing-words');
 const { routers, machineOf } = require('../server/registry/machines');
 const egress = require('../server/link/egress');
 const access = require('../server/link/access');
-const { page } = require('./helpers/machines-page');
+const { page, Node } = require('./helpers/machines-page');
 
 const flush = () => new Promise((r) => setImmediate(r));
 const SAID = 'Your own agents can use this computer, its files you allow and its internet connection. Nobody else can, unless you switch sharing on.';
@@ -147,5 +148,60 @@ const SAID = 'Your own agents can use this computer, its files you allow and its
     release(); await first; await flush();
     assert.doesNotMatch(p.ids['mc-pair'].textContent, /Old box is paired/, 'the late arrival did not draw');
     assert.match(p.ids['mc-pair'].textContent, /K7Q-4PX/, 'the new code is still there');
+    // A second "Pair" whose request fails (429, Bot 5xx) leaves the first code on screen, and that code still works: its
+    // machine arriving is still told and drawn, not left "Waiting for your machine…" for 15 minutes.
+    machines = [];
+    let posts = 0;
+    p = page({ answers: (m, url) => (m === 'POST' && url === '/api/v1/machines/pairings' && ++posts === 2
+        ? Object.assign(new Error('Too many requests'), { status: 429 }) : answers(m, url)) });
+    wordsAnswer = () => pairingWords(id);
+    await p.sandbox.loadMachines();
+    await p.sandbox.mcPair();
+    await p.sandbox.mcPair();
+    assert.equal(posts, 2);
+    assert.match(p.ids['mc-pair'].textContent, /K7Q-4PX/, 'the first code stays');
+    machines = [{ id, kind: 'onboard', online: true, name: 'First box', roles: [], running: [] }];
+    await p.tick(); await flush(); await flush();
+    assert.match(p.ids['mc-pair'].textContent, /First box is paired/, 'the first code\'s machine is told after a failed second request');
+    assert.equal(links(means(p.ids['mc-pair'])).length, 3, 'with its own switches linked');
+
+    // Arriving from OpenVibe Link at openvibe.link/machines#machine-<id>-others: Machines opens (core.js) and, once the
+    // cards are drawn, that card is on its For others tab; the address is not overwritten with #machines first.
+    const CORE = fs.readFileSync(path.join(__dirname, '..', 'public/js/my/core.js'), 'utf8');
+    const fn = (name) => {
+        const at = CORE.indexOf(`function ${name}(`);
+        let depth = 0;
+        for (let i = CORE.indexOf('{', at); i < CORE.length; i++) {
+            if (CORE[i] === '{') depth++;
+            else if (CORE[i] === '}' && --depth === 0) return CORE.slice(at, i + 1);
+        }
+        throw new Error(name);
+    };
+    for (const tabName of ['others', 'you']) {
+        machines = [{ id, kind: 'onboard', online: true, name: 'New box', roles: [], running: [], computer: { level: 'observe' } }];
+        p = page({ answers });
+        const loc = { pathname: '/machines', hash: `#machine-${id}-${tabName}`, search: '', hostname: 'openvibe.link' };
+        p.ids['sec-machines'] = { classList: { add: () => {}, remove: () => {} } };
+        const byId = (n, want) => n.all((x) => x.attrs && x.attrs.id === want)[0] || null;
+        Object.assign(p.sandbox, {
+            location: loc,
+            history: { replaceState: (_s, _t, url) => { const h = String(url).indexOf('#'); loc.hash = h >= 0 ? String(url).slice(h) : ''; } },
+            isAnonSession: () => false, mcPair: () => {}, handleVerifyEmailToken: () => {},
+        });
+        Object.assign(p.sandbox.window, { location: loc });
+        Object.assign(p.sandbox.document, {
+            body: new Node('body'),
+            getElementById: (x) => p.ids[x] || byId(p.ids['mc-list'], x),
+        });
+        vm.runInContext(`${fn('showSection')}\n${fn('openInitialSection')}`, p.sandbox);
+        p.sandbox.openInitialSection();
+        for (let i = 0; i < 8; i++) await flush();
+        assert.equal(loc.hash, `#machine-${id}-${tabName}`, 'the address still names the card and its tab');
+        const card = byId(p.ids['mc-list'], `machine-${id}`);
+        assert.ok(card, 'the card is drawn');
+        assert.equal(byId(p.ids['mc-list'], `mc-${id}-tab-${tabName}`).getAttribute('aria-selected'), 'true', `the card opens on its ${tabName} tab`);
+        assert.match(card.className, /is-linked/, 'the card is the one the link named');
+    }
+
     console.log('pairing words: one line from Network, true to the defaults, on the pairing step and for Link, switches linked');
 })().catch((e) => { console.error(e); process.exit(1); });
