@@ -86,6 +86,21 @@ const token = async (id) => signToken(await db.prepare('SELECT * FROM users WHER
     assert.strictEqual((await call('GET', '/api/themes/ember-night-copy', { as: 3 })).status, 404, 'rejected stays private');
     assert.strictEqual((await call('POST', '/api/admin/themes/vibe/review', { as: 3, body: { decision: 'reject', note: 'x' } })).status, 404, 'built-ins are not reviewed');
 
+    // take-down: an approved theme can still be taken back by an admin who says it is the approved one they mean
+    // (`from`); a stale card that still thinks it is pending cannot flip it (409), and nothing changes then.
+    r = await call('POST', '/api/admin/themes/community-ember-night/review', { as: 3, body: { decision: 'reject', note: 'stale card' } });
+    assert.deepStrictEqual([r.status, r.body.code], [409, 'theme.already_decided'], 'a pending-era card does not take it down');
+    assert.ok((await call('GET', '/api/themes')).body.themes.some((t) => t.slug === 'ember-night'), 'still public after the stale try');
+    r = await call('POST', '/api/admin/themes/community-ember-night/review', { as: 3, body: { decision: 'reject', note: 'its name names a person', from: 'approved' } });
+    assert.deepStrictEqual([r.status, r.body.theme && r.body.theme.review_status, r.body.theme && Number(r.body.theme.is_public)], [200, 'rejected', 0], 'an approved theme is taken down');
+    assert.ok(!(await call('GET', '/api/themes')).body.themes.some((t) => t.slug === 'ember-night'), 'taken down: not in the catalog');
+    assert.strictEqual((await call('GET', '/api/themes/ember-night', { as: 2 })).status, 404, 'taken down: private to its author again');
+    r = await call('POST', '/api/admin/themes/community-ember-night/review', { as: 3, body: { decision: 'reject', note: 'again', from: 'approved' } });
+    assert.strictEqual(r.status, 409, 'a retried take-down changes nothing');
+    assert.strictEqual((await call('POST', '/api/admin/themes/community-ember-night/review', { as: 3, body: { decision: 'approve', from: 'nonsense' } })).status, 400);
+    r = await call('POST', '/api/admin/themes/community-ember-night/review', { as: 3, body: { decision: 'approve', from: 'rejected' } });
+    assert.deepStrictEqual([r.status, r.body.theme.review_status], [200, 'approved'], 'and approved again on purpose');
+
     // ── Custom overrides are cleaned the same way; the pending limit holds ──
     assert.strictEqual((await call('PUT', '/api/themes/me', { as: 2, body: { theme_id: 'vibe', custom_variables: { '--accent': 'url(x)' } } })).status, 422);
     r = await call('PUT', '/api/themes/me', { as: 2, body: { theme_id: 'vibe', custom_variables: { '--accent': '#00ff88' } } });
