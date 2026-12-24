@@ -634,7 +634,11 @@ on the account page (AI & Data); it is separate from the consent purposes, which
   change, a merged-away subject its survivor's switch; a failed read is a 503, never an answer.
 - Off: `/@name`, any Markdown copy of it and its JSON reads send `X-Robots-Tag: noai, noimageai` and
   `Content-Signal: search=yes, ai-input=yes, ai-train=no`, and the page has `<meta name="robots" content="noai, noimageai">`.
-  If the switch cannot be read, those pages send the no-training signals. It never undoes a copy already made.
+  The person card (`/api/v1/people/:username/card`, and `/api/users/:id/card`) sends the same two headers, with the
+  switch read on each request, outside the card's 30 s cache. The MCP tool `network.person_page.read` (on `/mcp`, and in
+  a script on `/mcp/all`) puts `openvibe.network/robots` and `openvibe.network/content-signal` in the result's `_meta`
+  and sends the headers. If the switch cannot be read, all of these send the no-training signals. It never undoes a
+  copy already made.
 
 ---
 
