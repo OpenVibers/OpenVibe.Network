@@ -103,8 +103,10 @@ function bytesText(v) {
 
 const SORTS = ['bytes', 'requests'];
 // Report's /traffic lists the agents with the most requests in the window and stops at 100 (OpenVibe.Report
-// server/traffic/query.js summary, ORDER BY SUM(requests) DESC LIMIT 100). Sorting those rows by bytes here cannot reach
-// one ranked 101st by requests, which can still take the most bandwidth: a full list is said to be cut, never "every".
+// server/traffic/query.js summary, ORDER BY SUM(requests) DESC LIMIT 100), and has no way to ask for its list by bytes.
+// Sorting those rows by bytes here cannot reach one ranked 101st by requests, which can still take the most bandwidth
+// (one request of a 1 GB file): a full list is said to be cut, never "every", and is never shown as a bandwidth ranking.
+// Its rows keep Report's request order until Report ranks by bytes before its limit.
 const REPORT_BOTS = 100;
 const isCut = (v) => (v.bots || []).length >= REPORT_BOTS;
 const DAYS = ['7', '1', '30'];
@@ -148,6 +150,8 @@ function cards(label, answer) {
     ], { label: `${label} in numbers` });
 }
 
+/** The table's rows. A list at Report's cut is in request order whatever was asked: its bandwidth order would put a
+ *  1 KB row first while a crawler Report left out sent 1 GB. */
 function crawlerRows(summary, sort) {
     const rows = (summary.bots || []).filter((b) => b.who !== 'own').map((b) => {
         const op = operatorOf(b.agent, b.who);
@@ -157,7 +161,7 @@ function crawlerRows(summary, sort) {
             sites: Number(b.sites) || 0, last: b.last_at ? kit.when(b.last_at) : '', _bytes: Number(b.bytes) || 0, _agent: String(b.agent),
         };
     });
-    const key = sort === 'requests' ? 'requests' : '_bytes';
+    const key = sort === 'requests' || isCut(summary) ? 'requests' : '_bytes';
     return rows.sort((a, b) => b[key] - a[key] || a._agent.localeCompare(b._agent));
 }
 
@@ -203,7 +207,7 @@ ${cards('7 days', answers[7])}
 <h2 class="cw-h">${cut ? `The ${REPORT_BOTS} busiest by requests` : 'Every crawler'}</h2>
 ${kit.tabs({ items: SORTS.map((s) => ({ key: s, label: s === 'bytes' ? 'Most bandwidth' : 'Most requests', href: qs(s, days) })), active: sort, label: 'Sort by' })}
 ${kit.tabs({ items: DAYS.map((d) => ({ key: d, label: d === '1' ? 'Today' : `${d} days`, href: qs(sort, d) })), active: String(days), label: 'Window' })}
-${cut ? kit.notice({ kind: 'warn', text: `OpenVibe.Report lists only the ${REPORT_BOTS} crawlers and services with the most requests in this window. A crawler outside them can take more bandwidth than any row here: ${sort === 'requests' ? 'this table' : 'the bandwidth order'} is of those ${REPORT_BOTS}, not of every crawler.` }) : ''}
+${cut ? kit.notice({ kind: 'warn', text: `OpenVibe.Report lists only the ${REPORT_BOTS} crawlers and services with the most requests in this window. A crawler outside them can take more bandwidth than any row here: ${sort === 'requests' ? 'this table is of those ' + REPORT_BOTS + ', not of every crawler.' : 'Report does not rank by bandwidth, so this page cannot say which crawler took the most. The rows stay in request order; "Sent" is what each was sent.'}` }) : ''}
 ${table}
 <p class="cw-note">Counted by OpenVibe.Report from every site's server log. No visitor's address is kept. "Address" says whether the address was its maker's (published address lists, reverse DNS) or the request only used the name.</p>`;
     return page({ config, title: 'Crawlers', body });

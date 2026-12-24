@@ -10,7 +10,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const contracts = require('openvibe-contracts');
 const { ROWS } = require('openvibe-shared/analytics/agents');
-const { createCrawlersRouter, OPERATORS, bytesText } = require('../server/admin/crawlers');
+const { createCrawlersRouter, OPERATORS, bytesText, crawlerRows } = require('../server/admin/crawlers');
 const { makeRequireAuth } = require('../server/auth/session');
 
 const ADMIN_CAPS = contracts.staff.capabilitiesOf({ role: 'admin' });
@@ -28,10 +28,13 @@ const summary = (people) => ({
     ],
 });
 
-// Report's /traffic stops at 100 agents, the busiest by requests: Bot001 (100 requests) … Bot100 (1 request, the most bytes).
+// 101 crawlers in the window: Bot001 (101 requests, 1 KB) … Bot100 (2 requests, 5 KB, the most of any row Report sends)
+// and Bot101 (1 request, 1 GB: the true bandwidth leader). Report's /traffic does what OpenVibe.Report
+// server/traffic/query.js does: ORDER BY SUM(requests) DESC LIMIT 100, so Bot101 never reaches Network.
+const groups = Array.from({ length: 101 }, (_, i) => bot(`Bot${String(i + 1).padStart(3, '0')}`, 'bot', 101 - i, i === 100 ? 1e9 : i === 99 ? 5e3 : 1e3));
 const full = () => ({
-    totals: { people: 5, own: 0, bots: 5050, total: 5055 },
-    bots: Array.from({ length: 100 }, (_, i) => bot(`Bot${String(i + 1).padStart(3, '0')}`, 'bot', 100 - i, i === 99 ? 9e9 : 1e3)),
+    totals: { people: 5, own: 0, bots: groups.reduce((a, b) => a + b.requests, 0), total: 5 + groups.reduce((a, b) => a + b.requests, 0) },
+    bots: [...groups].sort((a, b) => b.requests - a.requests).slice(0, 100),
 });
 
 (async () => {
@@ -163,10 +166,18 @@ const full = () => ({
             assert.ok(p.text.includes('A crawler outside them can take more bandwidth than any row here'), `${sort}: the cut is said`);
             assert.ok(p.text.includes('Sent to the 100 busiest'), `${sort}: the bandwidth card is of those 100`);
         }
+        // Most bandwidth asked of a cut list: the leader (Bot101, 1 GB) is not in it, so no row is shown as the leader. The
+        // rows keep Report's request order; sorted by bytes, Bot100 (5 KB) would lead while 1 GB went unseen.
         p = await get('/admin/crawlers?sort=bytes&days=7');
-        const [first, last] = order(p.text, ['Bot001', 'Bot100']);
-        assert.ok(last > 0 && last < first, 'within the 100, the most bandwidth still comes first');
-        assert.ok(p.text.includes('the bandwidth order is of those 100'));
+        assert.ok(!p.text.includes('>Bot101</a>'), 'Report cut the true leader: Network cannot show what it was not sent');
+        const [first, busiestBytes] = order(p.text, ['Bot001', 'Bot100']);
+        assert.ok(first > 0 && first < busiestBytes, 'a cut list is not ranked by bandwidth: no 5 KB row stands first while a 1 GB crawler is missing');
+        assert.ok(p.text.includes('Report does not rank by bandwidth, so this page cannot say which crawler took the most'), 'the page says why there is no bandwidth order');
+        assert.ok(!p.text.includes('the bandwidth order is of those'), 'the cut rows are never called a bandwidth order');
+        // A list under the cut still ranks by bandwidth: 99 groups, every one there, Bot100 (5 KB) first.
+        const under = groups.slice(1, 100);
+        assert.strictEqual(crawlerRows({ bots: under }, 'bytes')[0]._agent, 'Bot100', 'every crawler there: the most bandwidth first');
+        assert.strictEqual(crawlerRows({ bots: groups.slice(0, 100) }, 'bytes')[0]._agent, 'Bot001', 'at the cut: request order');
         mode.full = false;
 
         // Report fails for today: the page says so and still shows 7 days; today is not a row of zeros.
