@@ -195,7 +195,11 @@ const raced = () => {
         const [b101, b100, b001] = order(p.text, ['Bot101', 'Bot100', 'Bot001']);
         assert.ok(b101 > 0 && b101 < b100 && b100 < b001, 'Most bandwidth: Bot101 (1 GB) first, then Bot100 (5 KB), then the 1 KB ones');
         assert.ok(p.text.includes('>The 100 that took the most bandwidth</h2>') && !p.text.includes('Every crawler'), 'the heading says what the rows are');
-        assert.ok(p.text.includes('every crawler outside them took less than any of them'), 'the cut is said, and what it means');
+        // A tie at 100th place (point 4): Bot098 is listed with 1 KB, Bot099 left out with 1 KB too (Report breaks the tie by
+        // name), so the page never says every omitted crawler took less, only no more than the least listed.
+        assert.ok(!p.text.includes('>Bot099</a>') && p.text.includes('>Bot098</a>'), 'the tie at the limit: Bot098 listed, Bot099 (as many bytes) left out');
+        assert.ok(!p.text.includes('took less than any'), 'a tie at the limit: no claim that every omitted crawler took less');
+        assert.ok(p.text.includes('no crawler outside them took more than the least of them (1.00 KB), and one can have taken as much'), 'the cut is said, and what it means');
         assert.ok(p.text.includes('Sent to the 100 that took the most'), 'the bandwidth card is of those 100');
         p = await get('/admin/crawlers?sort=requests&days=7');
         assert.ok(p.text.includes('>The 100 busiest by requests</h2>') && !p.text.includes('Every crawler'), 'by requests: the 100 busiest');
@@ -218,7 +222,7 @@ const raced = () => {
         setFull(holding(groups.slice(0, 100), 'new', true));
         p = await get('/admin/crawlers?sort=bytes&days=7');
         assert.strictEqual(asked.get('7'), 1, 'one read a window: whether it is whole comes with its rows');
-        assert.ok(p.text.includes('>Every crawler</h2>') && !p.text.includes('A crawler outside them') && !p.text.includes('took less than any'), 'exactly 100, traffic landing: every crawler');
+        assert.ok(p.text.includes('>Every crawler</h2>') && !p.text.includes('A crawler outside them') && !p.text.includes('no crawler outside them'), 'exactly 100, traffic landing: every crawler');
         assert.ok(p.text.includes('Sent to crawlers') && !p.text.includes('Sent to the 100'), 'exactly 100: the card is of every crawler');
         assert.ok(order(p.text, ['Bot100', 'Bot001'])[0] > 0 && order(p.text, ['Bot100', 'Bot001'])[0] < order(p.text, ['Bot100', 'Bot001'])[1], 'exactly 100: Bot100 (5 KB) first');
         p = await get('/admin/crawlers?sort=requests&days=7');

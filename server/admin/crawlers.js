@@ -235,13 +235,17 @@ function renderOverview({ answers, days, sort, config }) {
                 empty: { title: 'No crawler yet', text: 'Report counted no crawler in this window.', icon: 'inbox' },
             });
     const sortName = sort === 'bytes' ? 'bandwidth' : 'requests';
+    // Report breaks a tie at its limit by name (ORDER BY SUM(bytes) DESC, agent, who), so a crawler it left out can have
+    // taken exactly what the least of its 100 took: never fewer bytes than every listed one, only no more than the least.
+    const listedBytes = ok ? (main.v.bots || []).map((b) => Number(b.bytes) || 0) : [];
+    const least = listedBytes.length ? ` (${bytesText(Math.min(...listedBytes))})` : '';
     const heading = !cut ? 'Every crawler'
         : noRanking ? `Most ${sortName}: not known for this window`
             : sort === 'bytes' ? `The ${REPORT_BOTS} that took the most bandwidth` : `The ${REPORT_BOTS} busiest by requests`;
     const cutText = noRanking
         ? `OpenVibe.Report listed ${REPORT_BOTS} crawlers and services of this window, and not by ${sortName}. One outside them can have more ${sortName} than any of them, so this page cannot say which had the most, and shows no ${sortName} ranking.`
         : sort === 'bytes'
-            ? `OpenVibe.Report lists the ${REPORT_BOTS} crawlers and services that took the most bandwidth in this window: every crawler outside them took less than any of them. The table is of those ${REPORT_BOTS}, not of every crawler.`
+            ? `OpenVibe.Report lists the ${REPORT_BOTS} crawlers and services that took the most bandwidth in this window: no crawler outside them took more than the least of them${least}, and one can have taken as much. The table is of those ${REPORT_BOTS}, not of every crawler.`
             : `OpenVibe.Report lists only the ${REPORT_BOTS} crawlers and services with the most requests in this window. A crawler outside them can take more bandwidth than any of them: this table is of those ${REPORT_BOTS}, in request order, not of every crawler.`;
     const body = `${kit.head({ title: 'Crawlers', sub: 'Who reads our sites, how much they take, and who runs them. Crawlers are welcome: nothing here blocks one.', back: { href: '/admin', label: 'Admin' } })}
 ${cards('Today', answers[1])}
