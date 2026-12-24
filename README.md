@@ -119,7 +119,7 @@ person's username and picture (a service token, `identity.subject.resolve`).
 
 Implemented here (the service manifest's `capabilities`, audience `openvibe.network`):
 `identity.subject.resolve`, `mods.grant.manage`, `network.account.deletion.confirm`,
-`network.account.export.contribute`, `network.analytics.creator.read`, `network.blocks.read`,
+`network.account.export.contribute`, `network.ai_training.read`, `network.analytics.creator.read`, `network.blocks.read`,
 `network.coins.credit|debit|transfer`, `network.follows.read|write`, `network.presence.read`, `network.integration.github.read`,
 `network.modules.read|write`, `network.notifications.push`, `network.operator.alert`,
 `network.project.manage|read`, `network.secret.use`, `network.staff.read` and `network.status.incident`. The grants other
@@ -614,6 +614,26 @@ Contracts 0.49.0; `server/identity/blocks.js`). `user_blocks` is keyed by subjec
   (DMs, mentions) and Community (replies) keep projections from their own Events subscriptions.
 - Network's notifications: nothing is created from a person the recipient blocked (`sender_id` as a Network
   id, or `actor_subject`); moderation, system and admin notices always are.
+
+---
+
+## AI training switch
+
+"Use my public posts for AI training" (Contracts 0.494.0; `server/identity/ai-training.js`) is on until the person
+turns it off (`users.ai_training_opt_out`, default false; accounts made before it are on at revision 0). The switch is
+on the account page (AI & Data); it is separate from the consent purposes, which stay off until chosen.
+
+- People: `GET|PUT /api/v1/me/ai-training` → `{ subject, use_for_training, revision }`. A save names the account the
+  page showed (`expect_subject`); turning it on again names the revision the page saw (`if_revision`), so a late "on"
+  is refused. Turning it off always goes.
+- Every change raises `users.ai_training_revision` by one and writes `network.ai_training.changed` into
+  `network_event_outbox` in the same transaction; a save that changes nothing writes nothing.
+- Services: `POST /internal/ai-training/check` with up to 500 subjects, service token with `network.ai_training.read`
+  (nobody holds it yet). Unknown subjects answer on at revision 0, a deleted account off one revision above its last
+  change, a merged-away subject its survivor's switch; a failed read is a 503, never an answer.
+- Off: `/@name`, any Markdown copy of it and its JSON reads send `X-Robots-Tag: noai, noimageai` and
+  `Content-Signal: search=yes, ai-input=yes, ai-train=no`, and the page has `<meta name="robots" content="noai, noimageai">`.
+  If the switch cannot be read, those pages send the no-training signals. It never undoes a copy already made.
 
 ---
 
@@ -1128,7 +1148,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.493.0
+- openvibe-contracts: v0.494.0
 - openvibe-sdk: v0.242.0
 - openvibe-shared: v4.504.0
 <!-- versions:end -->
