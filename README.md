@@ -635,6 +635,10 @@ on the account page (AI & Data); it is separate from the consent purposes, which
 - Off: `/@name`, any Markdown copy of it and its JSON reads send `X-Robots-Tag: noai, noimageai` and
   `Content-Signal: search=yes, ai-input=yes, ai-train=no`, and the page has `<meta name="robots" content="noai, noimageai">`.
   If the switch cannot be read, those pages send the no-training signals. It never undoes a copy already made.
+- `/@name` passes the switch to openvibe-shared as `train` (`seo.mayTrain`, `seo.noAi`, the agent layer's `noTraining`
+  and `NO_TRAIN_SIGNAL`), so the words are Shared's. A profile open to search whose person said yes says
+  `index, follow`, and the agent layer makes its Markdown copy (`/@name.md`, or `Accept: text/markdown`) with
+  `ai-train=yes`. Said no, or unreadable: no copy is made (Shared's "For AI agents" text in a copy still welcomes training).
 
 ---
 
