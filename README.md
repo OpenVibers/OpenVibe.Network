@@ -333,7 +333,7 @@ The bell's tabs (All · Mentions · Live · Deals & alerts · System · Agents) 
 
 A person can set a do-not-disturb window with `GET`/`PUT /api/notifications/quiet-hours` — `{ enabled, start: 'HH:MM', end: 'HH:MM', tz }`, default off at 22:00–07:00 UTC; the GET also reports `in_quiet`. Normal notification email and browser push wait until the window ends; `critical` notifications still go at once. The notification itself is always stored and appears in the bell.
 
-Each category can choose `digest`: `off` (the default, NULL), `hourly`, `daily` or `weekly`, through `PUT /api/notifications/preferences`. A digested category is not emailed one by one: `runDigests()` sends one summary email after the period is due (daily and weekly at 08:00 or later in the person's own zone, never during quiet hours: the quiet-hours zone while quiet hours are on, else the `tz` sent with the latest digest choice, which /my sends from the device and migration `0134_notification_digest_zone.sql` keeps as `digest_tz` on every category the person digests (a choice without `tz` keeps that zone, or takes it from the person's other digests), else the zone of quiet hours saved off, else UTC; an invalid `tz` is refused with 400 and `off` forgets it), lists up to 20 items and says "and N more", then marks them emailed. It runs every 15 minutes in `server/index.js` and uses the same daily caps and verified/bounced-address checks as the email queue.
+Each category can choose `digest`: `off` (the default, NULL), `hourly`, `daily` or `weekly`, through `PUT /api/notifications/preferences`. A digested category is not emailed one by one: `runDigests()` sends one summary email after the period is due (daily and weekly at 08:00 or later in the person's own zone, never during quiet hours: the quiet-hours zone while quiet hours are on, else the `tz` sent with the latest digest choice, which /my sends from the device and migration `0136_notification_digest_zone.sql` keeps as `digest_tz` on every category the person digests (a choice without `tz` keeps that zone, or takes it from the person's other digests), else the zone of quiet hours saved off, else UTC; an invalid `tz` is refused with 400 and `off` forgets it), lists up to 20 items and says "and N more", then marks them emailed. It runs every 15 minutes in `server/index.js` and uses the same daily caps and verified/bounced-address checks as the email queue.
 
 Each category can also choose `push` (migration `0129_notification_push_channel.sql`): NULL (the default) or `true` sends a browser push to the person's subscribed devices, `false` keeps that category's notices in the bell without a push. An explicit `false` wins over everything, `critical` included, as an explicit `email: false` does for mail; otherwise quiet hours hold a normal push (it is not sent later; the bell has it) and let a `critical` one through. `create()` and a keyed `upsert()`'s first sighting share this rule (`pushHeld()`), read from the database at dispatch and once more by `sendPush()` right before it sends, so a "push off" saved a moment earlier holds that push. Each switch takes `true` or `false` (also `1`/`0`; `null` on `email` and `push` for the default); anything else is refused with 400, never read as on. A request writes only the channels it names, so two edits of one category at once both stay.
 
@@ -375,6 +375,7 @@ their per-category email choice.
 | `trade.alert.triggered` | Trade (`source: trade`) | `subject.id` (`subject.type: user`) | `TRADE_ALERT`, `service`, high |
 | `live.stream.started` | Live (`source: live`) | every follower of `payload.channel.subject`, plus everyone with `stream_live_all` on | `STREAM_LIVE`, `stream`, high; the Discord live alert after commit |
 | `today.event.scheduled` | Today (`source: today`) | every follower of `subject.id`, for a public or followers-only stream 15 min to 14 days ahead; at most 3 announced schedules per streamer a day | `STREAM_SCHEDULED`, `stream`, low (the bell, no toast); the time in the stream's own zone |
+| `today.event.updated` | Today | everyone told by the matching `today.event.scheduled` who still follows, has streams on and has no block with the streamer either way (no one new) | those notices take the new title and time in place: read state and order stay, a dismissed notice is left alone, nothing is pushed, an older or repeated `seq` changes nothing |
 | `today.event.cancelled` | Today | everyone told by the matching `today.event.scheduled` | those notices are dismissed |
 
 **Go-lives.** The followers are Network's own follow graph (see "Follow graph"): the active
@@ -387,6 +388,18 @@ announcement an hour, eight a day; `stream_live_cooldown_min`, `stream_live_dail
 `server/notifications/stream-live.js`. This consumer is the only go-live path (compatibility register C-85): Live
 publishes `live.stream.started` and makes no direct call. Follows have been Network's since 2026-09-26, and the
 cutover flag that held the consumer back is gone.
+
+**Scheduled streams.** Network keeps each Today stream's latest version (`today_event_states`: the highest `seq`,
+and a cancellation for good), so the order Events delivers in does not matter: a schedule that arrives after an
+edit announces the stream as edited (under the same window and visibility rules), and one that arrives, or is
+retried, after the cancellation announces nothing. A schedule or an edit Today wrote more than 7 days before it
+arrives (the time in its `event_id`, which every retry keeps) changes nothing either, so neither can outlast the kept
+version that would have stopped it (an old edit cannot put back a time the stream has moved on from). A follower
+with a block with the streamer either way is not told. The kept rows are in the streamer's export, go with their
+account, and are pruned 30 days after their last change once the stream is past (and at once when their owner is
+erased, should an older release have erased the account without them). Each handler locks the streamer's
+`users` row before it writes (the erasure fence), so an event delivered after the account was erased keeps no row
+and tells nobody.
 
 **Project usage.** `tools.usage.recorded` and `events.usage.recorded` (hourly rollups of a developer
 project's use, `common.usage-recorded@1`) are kept per project and day (`server/developer/usage.js`,
@@ -908,7 +921,9 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `locker_key_backups` | The wrapped private keys, one row per person and kind (`passphrase`, `recovery`, `passkey`); opaque to Network |
 | `locker_key_history` | Every Locker key change, append-only: the fingerprint before and after |
 | `user_follows` | The follow graph by subject (follower, target type and id, active, notify flags, per-pair revision, source) |
+| `today_event_states` | The latest version of each OpenVibe.Today stream the events consumer heard about (seq, status, title, time, visibility) |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
+| `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
 
 ---
 
@@ -1113,7 +1128,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.490.0
-- openvibe-sdk: v0.239.0
-- openvibe-shared: v4.492.0
+- openvibe-contracts: v0.491.0
+- openvibe-sdk: v0.240.0
+- openvibe-shared: v4.499.0
 <!-- versions:end -->

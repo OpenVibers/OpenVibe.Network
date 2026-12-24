@@ -1,5 +1,5 @@
 'use strict';
-// A daily or weekly digest at 08:00 in the person's own zone, even with no quiet hours saved (migration 0134):
+// A daily or weekly digest at 08:00 in the person's own zone, even with no quiet hours saved (migration 0136):
 //   - the API: `tz` sent with a digest choice is kept as the digest's zone; an unknown zone is refused and changes
 //     nothing; a later choice without `tz` keeps the saved zone; "off" forgets it;
 //   - runDigests: with no quiet hours, a Tokyo daily digest waits for 08:00 in Tokyo (23:00Z), not 08:00 UTC;
@@ -127,7 +127,7 @@ result = await runDigests(Date.parse('2026-01-16T22:59:00Z'), deps);   // 07:59 
 assert.strictEqual(sent.filter((m) => m.to === 'mika@example.test').length, 0, 'before 08:00 in Tokyo it waits');
 result = await runDigests(Date.parse('2026-01-16T23:00:00Z'), deps);   // 08:00 in Tokyo, 15:00 PST
 assert.strictEqual(sent.filter((m) => m.to === 'mika@example.test').length, 1, '08:00 in Tokyo sends it, quiet hours being off');
-// With no zone sent (a choice from before 0134), quiet hours saved off still give the zone, as before.
+// With no zone sent (a choice from before 0136), quiet hours saved off still give the zone, as before.
 await notifications.setQuietHours(6, { enabled: false, start: '22:00', end: '07:00', tz: 'America/Los_Angeles' });
 await notifications.setPreference(6, 'economy', { digest: 'daily' });
 await notifications.create({ user_id: 6, type: 'COINS_RECEIVED', category: 'economy', priority: 'normal', title: 'Coins for Ana', service: 'network' });
@@ -169,7 +169,7 @@ result = await runDigests(Date.parse('2026-01-18T08:00:00Z'), deps);   // 00:00 
 assert.strictEqual(sent.filter((m) => m.to === 'kai@example.test').length, 0, 'not at midnight in Los Angeles');
 result = await runDigests(Date.parse('2026-01-18T16:00:00Z'), deps);   // 08:00 PST
 assert.strictEqual(sent.filter((m) => m.to === 'kai@example.test').length, 1, '08:00 in Los Angeles sends it');
-// A row from before 0134 (a digest with no zone) gets the person's zone the next time its digest is chosen.
+// A row from before 0136 (a digest with no zone) gets the person's zone the next time its digest is chosen.
 await db.prepare("UPDATE notification_preferences SET digest_tz = NULL WHERE user_id = 8 AND category = 'economy'").run();
 await notifications.setPreference(8, 'economy', { digest: 'weekly' });
 assert.strictEqual(await zoneOf(8, 'economy'), 'America/Los_Angeles', 'a zoneless row takes the person\'s zone');

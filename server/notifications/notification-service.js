@@ -675,7 +675,7 @@ class NotificationService {
         }
         const cols = Object.keys(set);   // names from PREF_CHANNELS/digest only, never from the request
         const row = { ...PREF_DEFAULTS, ...set };
-        // A digest chosen without a zone (a /my tab loaded before 0134, a device whose Intl gives none) keeps the
+        // A digest chosen without a zone (a /my tab loaded before 0136, a device whose Intl gives none) keeps the
         // row's own zone, else takes the person's: the one their other digests already read 08:00 in. Without this a
         // new category's digest came at 08:00 UTC (midnight in Los Angeles) beside one that comes at 08:00 there.
         const inherit = !!set.digest && set.digest_tz === undefined;
