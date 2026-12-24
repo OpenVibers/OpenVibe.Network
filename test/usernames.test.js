@@ -36,6 +36,10 @@ const { writerFor } = require('../server/developer/event-relay');
     for (const bad of ['System', 'anon999', 'Administrator', 'OPEN_VIBE', '0pEnv1be', 'api', 'SUpPort', 'login']) {
         assert.ok(await u.problemWith(db, bad));
     }
+    for (const guest of ['Guest_7Q4KM', 'guest_abcde', 'GUEST_00000']) {
+        assert.ok(await u.problemWith(db, guest), `looks like a guest label: ${guest}`);
+    }
+    assert.equal(await u.problemWith(db, 'guesthouse'), null, 'ordinary names starting with guest stay available');
     assert.throws(() => u.policy({ NETWORK_USERNAME_MIN_LENGTH: '2' }));
     assert.throws(() => u.policy({ NETWORK_USERNAME_MAX_LENGTH: '25' }));
     assert.throws(() => u.policy({ NETWORK_USERNAME_RESERVATION_DAYS: '10' }));

@@ -394,6 +394,10 @@
         <p class="admin-intro">This checklist shows whether key operational areas are ready. Open the linked page when an item needs attention; a missing console means the listed command or API is the available route.</p>
         <p class="muted" style="margin:0 0 10px">Every operator job the old admin did, and where it is done now: a tab here, another service's console, the host CLI, or an API that has no console yet (shown, not hidden). The dot is that service's readiness as the status page last saw it.</p>
         <div id="checklist-content"><div class="loading">Loading...</div></div>
+        <!-- Brand profiles, read back (plan new 373): js/admin/moderation.js loadBrandProfiles; read only -->
+        <h3 class="checklist-area">Brand profiles</h3>
+        <p class="muted" style="margin:0 0 10px">What each brand account shows the public now, read from its saved profile. Nothing here changes an account; a note or an earlier try does not count.</p>
+        <div id="brand-profiles-content"><div class="loading">Loading...</div></div>
     </div>
 
     <!-- Community theme review (WS-E task 2): submissions stay private until approved here -->
@@ -469,6 +473,7 @@
             <div id="analytics-insights"></div>
             <div id="analytics-menu"></div>
             <div id="analytics-follow-alerts"></div>
+            <p class="muted" id="analytics-rollups" style="margin:0 0 12px;overflow-wrap:anywhere"></p>
             <div class="stats-grid" id="analytics-stats"><div class="loading">Loading analytics...</div></div>
             <div class="card" id="analytics-realtime-card" style="display:none">
                 <h3><i class="fa-solid fa-signal" style="color:var(--success-text, var(--success))"></i> Real-time (last 5 min)</h3><p class="admin-intro">These counts cover requests in the last five minutes. Check them during an incident; higher request counts mean more activity and higher error counts mean more failures.</p>
