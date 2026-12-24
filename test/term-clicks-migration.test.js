@@ -1,10 +1,11 @@
 'use strict';
-// The term click counts (migrations/0138_term_clicks.sql) on a real database (review of b7e1ebdf, points 1 and 4).
+// The term click counts (migrations/0139_term_clicks.sql) on a real database (review of b7e1ebdf, points 1 and 4).
 //   1. The file was numbered 0112, below 0119-0129 that production already applied, and the openvibe-sdk/db runner
 //      refuses a pending file numbered below an applied one ("0112 is older than applied migration 0129"), so the
-//      boot after deploy would fail and roll back. This migrates a database with what production had applied when
-//      this was written (every file up to PRODUCTION_LAST, 0129), then adds the click migration: it must apply on top,
-//      once. Later migrations are left out of both steps, so one landing after this does not break the test.
+//      boot after deploy would fail and roll back; main later took 0138 (term_request_days), so the file is 0139. This
+//      migrates a database with what main had when this was last merged (every file up to PRODUCTION_LAST, 0138), then
+//      adds the click migration: it must apply on top, once. Later migrations are left out of both steps, so one
+//      landing after this does not break the test.
 //   2. The fake database in test/terms.test.js matches SQL by pattern, so the real statements never ran. Here
 //      terms.click() and terms.clicks() run on PGlite: the upsert adds to one row per term per day, and the 30-day
 //      window counts today and the 29 days behind it, nothing older.
@@ -19,7 +20,7 @@ const T = require('../server/terms');
 
 const MIGRATIONS = path.join(__dirname, '..', 'migrations');
 const quiet = { log() {}, warn() {}, error() {} };
-const PRODUCTION_LAST = '0129';   // main's (and production's) last applied migration when the click table was added
+const PRODUCTION_LAST = '0138';   // main's newest migration when this was last merged (0138_term_request_days.sql)
 
 (async () => {
     const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4,}_.*\.sql$/.test(f)).sort();
