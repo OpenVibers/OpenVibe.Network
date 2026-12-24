@@ -590,7 +590,7 @@ async function historyAnalysis() {
         if (!r.text) out.textContent = 'Nothing to look at in this period.';
         else {
             const note = document.createElement('small');
-            note.textContent = `OpenVibe.AI saw ${r.items.length} ${r.items.length === 1 ? 'title' : 'titles'} and their kinds, no addresses. OpenVibe.AI keeps this request, the titles and its answer, with your other AI runs (30 days by default).`;
+            note.textContent = `OpenVibe.AI saw ${r.items.length} ${r.items.length === 1 ? 'title' : 'titles'} and their kinds, no addresses, searches, private or mature pages. OpenVibe.AI keeps this request, the titles and its answer, with your other AI runs (30 days by default).`;
             out.append(r.text, note);
         }
         out.hidden = false;

@@ -1,9 +1,15 @@
 'use strict';
 // Plan 372: the opt-in AI analysis of recent history. Off without the server switch; with it, only for a person who
-// turned it on and has not paused; only kinds and titles go to OpenVibe.AI (a stub here) on the person's own token with
-// AI's cache off; a pause or a turn-off that lands while AI answers drops the answer; nothing but when/how many is kept.
+// turned it on and has not paused; only kinds and titles go to OpenVibe.AI on a token Network signs for the person, with
+// AI's cache off; private and mature pages stay home; a pause or a turn-off that lands while AI answers drops the answer;
+// nothing but when/how many is kept. Sign-in is Network's real session guard; the AI stub takes a token exactly as
+// OpenVibe.AI's /api/v1/runs does (server/auth.js personFor through openvibe-sdk/auth verifyUserToken, audience
+// openvibe.ai), so a token AI would refuse is refused here (the forwarded Network session was: token.wrong_audience).
 //   node test/history-ai-analysis.test.js
 const assert = require('assert');
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
+const { verifyUserToken } = require('openvibe-sdk/auth');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -13,17 +19,41 @@ const { createHistoryRoutes } = require('../server/history/routes');
 
 (async () => {
     const db = getDb();
+    // Accounts made before canonical subjects were filled in have none: the AI token still names the person by one.
     await db.prepare("INSERT INTO users (id, username, password_hash) VALUES (1, 'alex', 'x'), (2, 'other', 'x')").run();
-    const TOKEN = 'person.token.' + 'a'.repeat(30);
-    const users = { a: { id: 1, username: 'alex' }, b: { id: 2, username: 'other' } };
-    const requireAuth = (req, res, next) => { const u = users[req.headers['x-user']]; if (!u) return res.status(401).json({ error: 'no' }); req.user = u; req.token = TOKEN; next(); };
+    const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+    const ISSUER = 'https://openvibe.network';
+    const config = { jwt: { issuer: ISSUER, accessTokenExpiry: '1h' } };
+    const { signToken } = require('../server/auth/routes');
+    const requireAuth = require('../server/auth/session').makeRequireAuth(() => ({ db, publicKey: keys.publicKey, config }), signToken);
+    const userRow = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    const sessions = { a: signToken(await userRow(1), keys.privateKey, config), b: signToken(await userRow(2), keys.privateKey, config),
+        // An app's token for the person (an OAuth client other than the account site): reads history, never spends AI.
+        app: signToken(await userRow(1), keys.privateKey, config, { renew: { client_id: 'some-app', jti: 'app-session' } }) };
+
+    // OpenVibe.AI's person check (server/auth.js personFor; /api/v1/runs opts in to no site session): the signature,
+    // issuer and audience openvibe.ai, a person (no principal), acting for no one else, with a canonical usr_ subject.
+    const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+    const aiPerson = async (token) => {
+        let c;
+        try { c = await verifyUserToken(token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.ai', now: Date.now() }); } catch (e) { return { refused: e.code || 'token.invalid' }; }
+        if (/^(svc|app|mod|node|agent):/.test(String(c.sub || '')) || ['service', 'app', 'mod', 'node', 'agent'].includes(c.actor_type)) return { refused: 'not_person' };
+        if (c.on_behalf_of != null) return { refused: 'on_behalf_of' };
+        const id = SUBJECT_RE.test(String(c.subject_id || '')) ? c.subject_id : (SUBJECT_RE.test(String(c.sub || '')) ? c.sub : null);
+        return id ? { id, claims: c } : { refused: 'no_subject' };
+    };
+    // The cause of the 502: a Network session is not for openvibe.ai.
+    assert.strictEqual((await aiPerson(sessions.a)).refused, 'token.wrong_audience', 'AI refuses a Network session');
 
     // The AI stub: records each call; `during` runs while AI "thinks" (the person changing their mind meanwhile).
     const calls = [];
     let during = null, gate = null, onCall = null, fail = null, reply = { status: 201, body: { run: { status: 'succeeded', output: { text: 'You mostly formatted JSON and watched one stream.' } } } };
     const fetchImpl = async (url, init) => {
-        calls.push({ url, init, body: JSON.parse(init.body) });
+        const bearer = String(init.headers.Authorization || '').replace(/^Bearer /, '');
+        const who = await aiPerson(bearer);
+        calls.push({ url, init, body: JSON.parse(init.body), who });
         if (onCall) onCall(calls.length);
+        if (who.refused) return { ok: false, status: 401, json: async () => ({ code: who.refused }) };
         if (gate) await gate;
         if (fail) { const e = fail; fail = null; throw e; }
         if (during) { const f = during; during = null; await f(); }
@@ -33,9 +63,12 @@ const { createHistoryRoutes } = require('../server/history/routes');
     const app = express();
     app.use(express.json());
     app.use('/off', await createHistoryRoutes(db, requireAuth));
+    // A development HS256 key cannot sign a token AI verifies: the analysis stays off there, switch or not.
+    app.use('/hs', await createHistoryRoutes(db, requireAuth, { ai: { enabled: true, aiUrl: 'http://ai.test/', fetchImpl, privateKey: crypto.randomBytes(64).toString('hex'), issuer: ISSUER } }));
     // Like server/index.js: the same routes on two mounts of one database.
-    app.use('/api/history', await createHistoryRoutes(db, requireAuth, { ai: { enabled: true, aiUrl: 'http://ai.test/', fetchImpl } }));
-    app.use('/api/v1/history', await createHistoryRoutes(db, requireAuth, { ai: { enabled: true, aiUrl: 'http://ai.test/', fetchImpl } }));
+    const aiOpts = { enabled: true, aiUrl: 'http://ai.test/', fetchImpl, privateKey: keys.privateKey, issuer: ISSUER };
+    app.use('/api/history', await createHistoryRoutes(db, requireAuth, { ai: aiOpts }));
+    app.use('/api/v1/history', await createHistoryRoutes(db, requireAuth, { ai: aiOpts }));
     // A database whose rows read for the analysis is followed by the person withdrawing (between the read and the send).
     let afterRead = null;
     const racyDb = { prepare: (sql) => {
@@ -43,11 +76,11 @@ const { createHistoryRoutes } = require('../server/history/routes');
         if (!/h\.type <> 'search'/.test(sql)) return st;
         return { all: async (...a) => { const rows = await st.all(...a); if (afterRead) { const f = afterRead; afterRead = null; await f(); } return rows; } };
     } };
-    app.use('/racy', await createHistoryRoutes(racyDb, requireAuth, { ai: { enabled: true, aiUrl: 'http://ai.test/', fetchImpl } }));
+    app.use('/racy', await createHistoryRoutes(racyDb, requireAuth, { ai: aiOpts }));
     const server = http.createServer(app);
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${server.address().port}`;
-    const call = (method, path, user, body) => fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(user ? { 'x-user': user } : {}) }, body: body ? JSON.stringify(body) : undefined })
+    const call = (method, path, user, body) => fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(user ? { authorization: `Bearer ${sessions[user]}` } : {}) }, body: body ? JSON.stringify(body) : undefined })
         .then(async (r) => ({ status: r.status, cache: r.headers.get('cache-control'), body: await r.json().catch(() => ({})) }));
     const mark = async () => db.prepare('SELECT history_ai_read_at, history_ai_read_items FROM users WHERE id = 1').get();
 
@@ -56,6 +89,16 @@ const { createHistoryRoutes } = require('../server/history/routes');
         await call('POST', '/api/v1/history', 'a', { type: 'stream', title: 'goosely\nlive', url: 'https://openvibe.live/@goosely' });
         await call('POST', '/api/v1/history', 'a', { type: 'search', title: 'my private search', url: 'https://search.openvibe.network/?q=x' });
         await call('POST', '/api/v1/history', 'b', { type: 'tool', title: 'someone else', url: 'https://other.openvibe.tools/' });
+        // Private and mature pages the person chose to keep stay on the timeline, and never go to AI; nor does a row
+        // recorded before rows said which they were (not known to be neither).
+        await call('PUT', '/api/v1/history/settings', 'a', { keep_private: true, keep_mature: true });
+        await call('POST', '/api/v1/history', 'a', { type: 'thread', title: 'my private diagnosis', url: 'https://community.openvibe.network/t/1', private: true });
+        await call('POST', '/api/v1/history', 'a', { type: 'video', title: 'mature clip title', url: 'https://media.openvibe.media/v/2', mature: true });
+        await db.prepare("INSERT INTO user_history (user_id, service, type, title, url) VALUES (1, 'live', 'stream', 'recorded before the flag', 'https://openvibe.live/@old')").run();
+        // A page first kept as private stays marked when it is seen again (a merge never unmarks it).
+        await call('POST', '/api/v1/history', 'a', { type: 'thread', title: 'my private diagnosis again', url: 'https://community.openvibe.network/t/1' });
+        let tl = await call('GET', '/api/v1/history?limit=50', 'a');
+        assert.ok(tl.body.items.some((x) => x.title === 'mature clip title'), 'kept on the timeline by the person\'s choice');
 
         // The switch is off by default: the route answers 404 and the page is told there is nothing to show.
         let r = await call('POST', '/off/analysis', 'a', { period: 'day' });
@@ -63,6 +106,10 @@ const { createHistoryRoutes } = require('../server/history/routes');
         r = await call('GET', '/off', 'a');
         assert.strictEqual(r.body.ai_analysis, false, 'the page hides the control when the switch is off');
         assert.strictEqual(r.body.ai_allowed, false, 'and the choice is off by default');
+        r = await call('GET', '/hs', 'a');
+        assert.strictEqual(r.body.ai_analysis, false, 'no RS256 key: hidden');
+        r = await call('POST', '/hs/analysis', 'a', { period: 'day' });
+        assert.strictEqual(r.status, 404);
 
         // Switch on, choice off: refused, AI never called, no mark.
         r = await call('POST', '/api/v1/history/analysis', 'a', { period: 'day' });
@@ -82,8 +129,14 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(calls.length, 0, 'no refused call reaches AI');
         assert.strictEqual((await mark()).history_ai_read_at, null, 'and none leaves a mark');
 
-        // Allowed: only kinds and titles go, on the person's token, with AI's cache off.
+        // Allowed, but asked with an app's token for the person: refused, nothing sent, no mark.
         await call('PUT', '/api/v1/history/settings', 'a', { keep_history: true });
+        r = await call('POST', '/api/v1/history/analysis', 'app', { period: 'week' });
+        assert.strictEqual(r.status, 403); assert.strictEqual(r.body.error, 'session_required');
+        assert.strictEqual(calls.length, 0, 'an app\'s token is never turned into an AI token');
+        assert.strictEqual((await mark()).history_ai_read_at, null);
+
+        // Allowed: only kinds and titles go, on a token for the person that OpenVibe.AI takes, with AI's cache off.
         r = await call('POST', '/api/v1/history/analysis', 'a', { period: 'week' });
         assert.strictEqual(r.status, 200, JSON.stringify(r.body));
         assert.match(r.cache, /no-store/);
@@ -92,12 +145,20 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(calls.length, 1);
         const sent = calls[0];
         assert.strictEqual(sent.url, 'http://ai.test/api/v1/runs?wait=13000');
-        assert.strictEqual(sent.init.headers.Authorization, `Bearer ${TOKEN}`, 'the person\'s own token pays');
+        assert.ok(!sent.who.refused, `OpenVibe.AI takes the token (${sent.who.refused})`);
+        const subject = (await userRow(1)).subject_id;
+        assert.match(String(subject), SUBJECT_RE, 'an account born without a subject gets one');
+        assert.strictEqual(sent.who.id, subject, 'the person pays: AI names them by their subject');
+        const signed = jwt.decode(String(sent.init.headers.Authorization).slice(7));
+        assert.deepStrictEqual(signed.aud, ['openvibe.ai'], 'for AI alone');
+        assert.ok(signed.exp - signed.iat <= 60, 'a minute long');
+        assert.ok(!signed.role && !signed.client_id && signed.on_behalf_of === undefined, 'never staff, never an app');
+        assert.notStrictEqual(String(sent.init.headers.Authorization).slice(7), sessions.a, 'not the session');
         assert.strictEqual(sent.body.workflow, 'ai.chat');
         assert.deepStrictEqual(sent.body.options, { cache: false }, 'AI keeps no cached copy');
         assert.match(String(sent.body.idempotency_key), /^history-ai-[0-9a-f]{32}$/, 'a replay key, so a retry cannot start a second run');
         const wire = JSON.stringify(sent.body);
-        for (const bad of ['openvibe', 'secret', 'meta-stays-home', 'my private search', 'someone else', 'http']) assert.ok(!wire.includes(bad), `"${bad}" never leaves Network`);
+        for (const bad of ['openvibe', 'secret', 'meta-stays-home', 'my private search', 'someone else', 'http', 'diagnosis', 'mature clip', 'before the flag']) assert.ok(!wire.includes(bad), `"${bad}" never leaves Network`);
         assert.ok(wire.includes('- stream: goosely live') && wire.includes('- tool: JSON Formatter'), 'kinds and titles do');
         let m = await mark();
         assert.ok(m.history_ai_read_at); assert.strictEqual(Number(m.history_ai_read_items), 2);
@@ -105,8 +166,7 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(r.body.ai_analysis, true); assert.strictEqual(r.body.ai_allowed, true);
         assert.strictEqual(r.body.ai_last_read.items, 2, 'the person can review when and how much');
         assert.match(r.body.ai_last_read.at, /Z$/);
-        const userRow = JSON.stringify(await db.prepare('SELECT * FROM users WHERE id = 1').get());
-        assert.ok(!userRow.includes('formatted JSON'), 'the answer is not kept');
+        assert.ok(!JSON.stringify(await userRow(1)).includes('formatted JSON'), 'the answer is not kept');
 
         // A pause that lands while AI answers drops the answer; the titles had left, so the mark says so.
         const before = (await mark()).history_ai_read_at;
@@ -164,6 +224,20 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(calls.length, n1, 'the titles never left after the turn-off');
         assert.strictEqual((await mark()).history_ai_read_at, '2000-01-01 00:00:00');
         await call('PUT', '/api/v1/history/settings', 'a', { ai_allowed: true });
+        // An account banned between the read and the send gets no AI token: nothing sent, no mark.
+        afterRead = () => db.prepare('UPDATE users SET is_banned = 1 WHERE id = 1').run();
+        r = await call('POST', '/racy/analysis', 'a', { period: 'week' });
+        assert.ok(r.status === 401 || r.status === 403, String(r.status));
+        assert.strictEqual(calls.length, n1, 'a banned account sends nothing');
+        assert.strictEqual((await mark()).history_ai_read_at, '2000-01-01 00:00:00');
+        await db.prepare('UPDATE users SET is_banned = 0 WHERE id = 1').run();
+        // "Sign out everywhere" between the read and the send: the session is over, so no AI token is signed from it.
+        afterRead = () => db.prepare("UPDATE users SET token_valid_after = '2999-01-01 00:00:00' WHERE id = 1").run();
+        r = await call('POST', '/racy/analysis', 'a', { period: 'week' });
+        assert.strictEqual(r.status, 401);
+        assert.strictEqual(calls.length, n1, 'an ended session sends nothing');
+        assert.strictEqual((await mark()).history_ai_read_at, '2000-01-01 00:00:00');
+        await db.prepare('UPDATE users SET token_valid_after = NULL WHERE id = 1').run();
 
         // AI too slow: 504, but the titles left, so the mark says when and how many. The retry replays that same AI run
         // (its idempotency key) instead of paying for a second one; after a final answer the next ask is a new run.
@@ -199,6 +273,9 @@ const { createHistoryRoutes } = require('../server/history/routes');
         const page = fs.readFileSync(path.join(__dirname, '../public/js/my/security.js'), 'utf8');
         assert.ok(!/Nothing was kept/.test(page), 'the page must not say nothing was kept');
         assert.match(page, /OpenVibe\.AI keeps this request/);
+        assert.match(page, /no addresses, searches, private or mature pages/, 'the page says private and mature pages stay home');
+        const html = fs.readFileSync(path.join(__dirname, '../public/my.html'), 'utf8');
+        assert.match(html, /Let AI look at my recent visits \(not private or mature pages\)/, 'and so does the switch');
 
         // Another account with nothing eligible: AI is not called.
         await db.prepare('UPDATE users SET history_ai_allowed = 1 WHERE id = 2').run();

@@ -456,7 +456,7 @@
                 <label class="hist-pause"><input type="checkbox" id="hist-mature" onchange="toggleHistoryPrivacy(this, 'keep_mature')"> Keep mature pages</label>
                 <button class="btn btn-small btn-danger" onclick="clearHistory()" title="Delete the whole timeline"><i class="fa-solid fa-trash"></i> Clear</button>
                 <span id="hist-ai-row" class="hist-ai" hidden>
-                    <label class="hist-pause"><input type="checkbox" id="hist-ai" onchange="toggleHistoryAi(this)"> Let AI look at my recent visits</label>
+                    <label class="hist-pause" title="Only kinds and titles go to OpenVibe.AI: no addresses, searches, private or mature pages."><input type="checkbox" id="hist-ai" onchange="toggleHistoryAi(this)"> Let AI look at my recent visits (not private or mature pages)</label>
                     <button class="btn btn-small" id="hist-ai-go" onclick="historyAnalysis()">Ask AI</button>
                 </span>
             </div>

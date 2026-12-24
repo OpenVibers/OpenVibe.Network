@@ -12,6 +12,9 @@
 // ═══════════════════════════════════════════════════════════════
 const crypto = require('crypto');
 const express = require('express');
+const jwt = require('jsonwebtoken');
+const { checkSessionUser } = require('../auth/session');
+const { ensureUserSubject } = require('../identity/subjects');
 
 const MAX_PER_USER = 20000;          // oldest rows beyond this are trimmed on write
 const DEDUPE_WINDOW_MIN = 60;       // same URL within this window bumps the entry instead of adding one
@@ -72,7 +75,22 @@ function aiLastRead(u) {
     return { at: isoUtc(u.history_ai_read_at), items: Number(u.history_ai_read_items) || 0 };
 }
 
-const TOKEN_RE = /^[A-Za-z0-9._~+/=-]{20,4096}$/;
+// OpenVibe.AI takes a person's token only with its own audience, openvibe.ai (its auth.personFor); a Network session names
+// openvibe.network and the sites, so the forwarded session was refused (401 token.wrong_audience) and every opted-in ask
+// answered 502 after its titles had been marked as sent. Network is the issuer: for each send it signs the person a token
+// of their own for openvibe.ai alone, a minute long, never staff, kept on the server (the person still pays, as on any
+// of their own AI runs).
+const AI_AUDIENCE = 'openvibe.ai';
+const AI_TOKEN_TTL_S = 60;
+function aiPersonToken({ privateKey, issuer, user, subjectId, nowMs }) {
+    const t = Math.floor(nowMs / 1000);
+    const standing = require('../identity/standing');
+    const claims = {
+        sub: user.id, id: user.id, subject_id: subjectId, username: String(user.username || '').toLowerCase(),
+        stn: standing.levelForToken(user), stn_at: standing.evidenceAtForToken(user), iat: t, exp: t + AI_TOKEN_TTL_S,
+    };
+    return jwt.sign(claims, privateKey, { algorithm: 'RS256', issuer, audience: [AI_AUDIENCE], jwtid: crypto.randomBytes(16).toString('hex') });
+}
 const oneLine = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const AI_SYSTEM = [
     'You help a person look back at what they did on OpenVibe. You get only the kind and the title of pages they visited, newest first.',
@@ -90,12 +108,14 @@ function aiStateFor(db) {
 }
 
 /**
- * `ai`: the opt-in AI analysis (plan 372), { enabled, aiUrl, fetchImpl, timeoutMs, now }. Off unless `enabled` is true
- * (server/index.js: NETWORK_HISTORY_AI=1).
+ * `ai`: the opt-in AI analysis (plan 372), { enabled, aiUrl, privateKey, issuer, fetchImpl, timeoutMs, now }. Off unless
+ * `enabled` is true (server/index.js: NETWORK_HISTORY_AI=1) and Network can sign the person's AI token (an RS256 key and
+ * an issuer: a development HS256 key cannot be verified by OpenVibe.AI, so the control stays hidden there).
  */
 async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
     await ensureSchema(db);
-    const aiEnabled = ai.enabled === true;
+    const aiCanSign = !!(ai.privateKey && String(ai.privateKey).includes('BEGIN') && ai.issuer);
+    const aiEnabled = ai.enabled === true && aiCanSign;
     const router = express.Router();
     router.use(requireAuth);
 
@@ -152,13 +172,15 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
             const s = JSON.stringify(req.body.meta);
             if (s.length <= 1000) meta = s;
         }
+        // A private or mature page kept by choice is marked so (the AI analysis leaves it out); a merge never unmarks one.
+        const sensitive = req.body?.private || req.body?.mature ? 1 : 0;
         const recent = await db.prepare(`SELECT id FROM user_history WHERE user_id = ? AND url = ? AND updated_at > datetime('now', '-${DEDUPE_WINDOW_MIN} minutes')`).get(req.user.id, url);
         if (recent) {
-            await db.prepare('UPDATE user_history SET hits = hits + 1, title = ?, icon = ?, image_url = ?, updated_at = ov_now() WHERE id = ?').run(title, icon, imageUrl, recent.id);
+            await db.prepare('UPDATE user_history SET hits = hits + 1, title = ?, icon = ?, image_url = ?, sensitive = CASE WHEN ? = 1 THEN 1 ELSE sensitive END, updated_at = ov_now() WHERE id = ?').run(title, icon, imageUrl, sensitive, recent.id);
             return res.json({ ok: true, id: recent.id, merged: true });
         }
-        const r = await db.prepare('INSERT INTO user_history (user_id, service, sub, type, title, url, icon, meta, image_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
-            .run(req.user.id, service, sub, type, title, url, icon, meta, imageUrl);
+        const r = await db.prepare('INSERT INTO user_history (user_id, service, sub, type, title, url, icon, meta, image_url, sensitive) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
+            .run(req.user.id, service, sub, type, title, url, icon, meta, imageUrl, sensitive);
         // Trim: keep the newest MAX_PER_USER rows.
         await db.prepare(`DELETE FROM user_history WHERE user_id = ? AND (updated_at < (now() - interval '1 year')::text OR id NOT IN (SELECT id FROM user_history WHERE user_id = ? ORDER BY updated_at DESC LIMIT ${MAX_PER_USER}))`).run(req.user.id, req.user.id);
         res.status(201).json({ ok: true, id: r.lastInsertRowid });
@@ -263,11 +285,17 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
         try {
             const refused = await aiRefusal(uid);
             if (refused) return res.status(403).json({ error: refused });
-            const token = TOKEN_RE.test(String(req.token || '')) ? String(req.token) : null;
-            if (!token) return res.status(401).json({ error: 'Sign in again to use this' });
+            // The person's own session only: an app's token on their behalf (an OAuth client other than the account
+            // site's) is not handed an AI token that spends for them (identity/emails.js ownerOnly, the same rule).
+            const claims = req.tokenClaims;
+            if (!claims || typeof claims !== 'object' || claims.typ !== undefined || claims.actor_type !== undefined) return res.status(401).json({ error: 'Sign in again to use this' });
+            if (claims.client_id && claims.client_id !== 'my') return res.status(403).json({ error: 'session_required' });
             const days = req.body?.period === 'week' ? 7 : 1;
             const period = days === 7 ? 'week' : 'day';
-            const rows = await db.prepare(`SELECT h.type, h.title FROM user_history h WHERE h.user_id = ? AND h.type <> 'search'
+            // Private and mature pages stay home (kept on the timeline only when the person chose "Keep private/mature
+            // pages"): only rows recorded as neither go. Rows recorded before the flag existed (NULL) are not known to be
+            // neither, so they stay home too.
+            const rows = await db.prepare(`SELECT h.type, h.title FROM user_history h WHERE h.user_id = ? AND h.type <> 'search' AND h.sensitive = 0
                 AND h.updated_at >= (now() - (? * interval '1 day'))::text
                 AND EXISTS (SELECT 1 FROM users WHERE users.id = h.user_id AND ${AI_CONSENT})
                 ORDER BY h.updated_at DESC, h.id DESC LIMIT 50`).all(uid, days);
@@ -291,9 +319,18 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
             const hash = crypto.createHash('sha256').update(JSON.stringify(run)).digest('hex');
             const prev = aiPending.get(uid);
             const key = prev && prev.hash === hash && aiNow() - prev.at < AI_REPLAY_MS ? prev.key : `history-ai-${crypto.randomBytes(16).toString('hex')}`;
+            // The account as it is now (a ban, a deletion or a sign-out everywhere since the request began gets no AI
+            // token), and its canonical subject (an older account without one gets it, as on /api/auth/me): AI names a
+            // person by it.
+            const now = await checkSessionUser(db, claims);
+            if (now.error) return res.status(now.status === 403 ? 403 : 401).json({ error: 'Sign in again to use this' });
+            const subjectId = await ensureUserSubject(db, now.user);
+            if (!subjectId) return res.status(401).json({ error: 'Sign in again to use this' });
+            const token = aiPersonToken({ privateKey: ai.privateKey, issuer: ai.issuer, user: now.user, subjectId, nowMs: Date.now() });
             // The mark is written with the consent in force right before the titles leave: a send always leaves one,
             // also when AI then times out or fails, and a choice withdrawn after the read sends nothing.
-            const recorded = await db.prepare(`UPDATE users SET history_ai_read_at = ov_now(), history_ai_read_items = ? WHERE id = ? AND ${AI_CONSENT}`).run(items.length, uid);
+            const recorded = await db.prepare(`UPDATE users SET history_ai_read_at = ov_now(), history_ai_read_items = ? WHERE id = ? AND ${AI_CONSENT}
+                AND COALESCE(is_banned, 0) = 0 AND deleted_at IS NULL AND merged_into IS NULL`).run(items.length, uid);
             if (!recorded?.changes) return res.status(403).json({ error: (await aiRefusal(uid)) || 'not_allowed' });
             if (aiPending.size > 5000) aiPending.clear();
             aiPending.set(uid, { key, hash, at: aiNow() });
