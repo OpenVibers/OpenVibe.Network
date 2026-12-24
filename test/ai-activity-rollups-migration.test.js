@@ -1,6 +1,6 @@
 'use strict';
 // The ai_activity_rollups migration reaches a database already migrated by current main. Production Network has
-// applied every main migration through 0132 (today_event_states); the SDK runner refuses any unapplied migration
+// applied every main migration through 0133 (analytics_visitors_unknown); the SDK runner refuses any unapplied migration
 // numbered below an applied one ("older than applied migration"), and server/db/database.js then stops Network
 // booting. So the rollups migration must take a free number after that ledger, apply once, create its table with
 // the bigint sum column, and be a no-op on the next boot.
@@ -14,7 +14,7 @@ const { createDb } = require('openvibe-sdk/db');
 
 const MIGRATIONS = path.join(__dirname, '..', 'migrations');
 // The last migration current main has applied in production when this one ships.
-const MAIN_APPLIED_THROUGH = 132;
+const MAIN_APPLIED_THROUGH = 133;
 const quiet = { log() {}, warn() {}, error() {} };
 
 (async () => {
