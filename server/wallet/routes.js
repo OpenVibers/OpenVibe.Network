@@ -363,6 +363,9 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
     const billingUrl = billingBase(opts);
     const selfToken = typeof opts.selfToken === 'function' ? opts.selfToken : null;
     let ratesCache = { at: 0, body: null };
+    // Bumped each time Billing refuses a buy as closed: a rates read that went out before it is not cached (it may
+    // say open from before the refusal).
+    let refusals = 0;
 
     const json = express.json({ limit: '16kb' });
 
@@ -379,9 +382,10 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
     async function rates() {
         if (ratesCache.body && Date.now() - ratesCache.at < RATES_TTL_MS) return ratesCache.body;
         if (!billingUrl) return null;
+        const seen = refusals;
         try {
             const out = await ask(`${billingUrl}/api/v1/rates`, { timeoutMs: 2000 });
-            if (out.status !== 200 || !out.body) return stale();
+            if (out.status !== 200 || !out.body || seen !== refusals) return stale();
             const b = out.body;
             ratesCache = {
                 at: Date.now(),
@@ -398,6 +402,20 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
         } catch {
             return stale();
         }
+    }
+
+    /**
+     * Billing refused a buy as closed (409 billing.payments_closed): that is its word now, whatever the minute's cache
+     * says. The cached prices stay as information, closed with the refusal's words, and the next rates read asks Billing
+     * again (only a fresh answer from it can say open).
+     */
+    function closedByRefusal(out) {
+        if (!out || out.status !== 409 || !out.body || out.body.code !== 'billing.payments_closed') return;
+        refusals += 1;
+        const b = ratesCache.body;
+        if (!b) return;
+        const words = paymentsOf(out.body.details && out.body.details.payments);
+        ratesCache = { at: 0, body: { ...b, payments: { ...words, open: false }, providers: {} } };
     }
 
     /**
@@ -658,6 +676,7 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
                 authorization: personToken(req), method: 'POST',
                 body: { vibes, idempotency_key: key },
             });
+            closedByRefusal(out);
             return relay(res, out, 'the Vibes purchase is unavailable');
         } catch { return problem(res, 502, 'billing.unavailable', 'the Vibes purchase is unavailable'); }
     });
@@ -725,6 +744,7 @@ module.exports = function createWalletRoutes(db, requireAuth, opts = {}) {
                 authorization: personToken(req), method: 'POST',
                 body: { provider: String(b.provider), amount_cents: amount },
             });
+            closedByRefusal(out);
             return relay(res, out, 'the top-up is unavailable');
         } catch { return problem(res, 502, 'billing.unavailable', 'the top-up is unavailable'); }
     });

@@ -347,10 +347,17 @@
         return !!words;
     }
 
-    function openAddMoney() {
+    // Each open of Add money counts: a payments read answered after a later open (or another account) is dropped.
+    let addOpens = 0;
+    async function openAddMoney() {
         const dialog = $('w-add-dialog');
         const state = $('w-add-state');
-        if (addClosed(S.paymentsClosed(DATA && DATA.rates))) {
+        const who = W.account();
+        const mine = ++addOpens;
+        // The page's rates are as old as its load: payments are read again (and Billing's refusal kept) on each open.
+        const check = await S.payments(DATA && DATA.rates);
+        if (mine !== addOpens || W.account() !== who || !DATA) return;
+        if (addClosed(check.words)) {
             if (!dialog.open) dialog.showModal();
             return;
         }
@@ -359,7 +366,7 @@
         $('w-add-go').disabled = !balanceOpen();
         // Only the providers that answer with a hosted checkout are offered here; PowerChat is finished in the
         // product that started the tip, not in a wallet dialog.
-        const providers = DATA && DATA.rates && DATA.rates.providers ? DATA.rates.providers : null;
+        const providers = check.rates && check.rates.providers ? check.rates.providers : null;
         const labels = { stripe: 'A card (Stripe)', paypal: 'PayPal', nowpayments: 'Crypto (NOWPayments)' };
         const select = $('w-add-provider');
         select.replaceChildren();
@@ -405,7 +412,8 @@
             go.disabled = false;
         } catch (e) {
             if (e.status === 409 && e.body && e.body.code === 'billing.payments_closed') {
-                addClosed(S.closedWords(e.body.details && e.body.details.payments));
+                // Billing's word: kept for this dialog and the Add Vibes sheet until a fresh read says open.
+                addClosed(S.refuse(e.body.details && e.body.details.payments));
                 return;
             }
             state.textContent = e.status === 422 ? "That amount isn't offered right now. Try another."
@@ -472,7 +480,10 @@
     function openVibes() {
         const rates = DATA && DATA.rates ? DATA.rates : null;
         const personal = DATA && DATA.balance && DATA.balance.personal;
+        const who = W.account();
         S.openVibes({
+            // The sheet reads payments again before it opens: by then this must still be the account it is for.
+            still: () => W.account() === who && dataWho === who,
             rates,
             bitsPerUsd: DATA && DATA.vibes && DATA.vibes.bits_per_usd ? DATA.vibes.bits_per_usd : (rates && rates.bits_per_usd),
             balanceNano: personal ? String(personal.available_nano_usd) : null,
@@ -505,6 +516,9 @@
         renderActions();
         $('w-activity-empty').hidden = true;
         for (const d of document.querySelectorAll('#w-transfer-dialog, #w-add-dialog, dialog.w-vibes-sheet')) if (d.open) d.close();
+        // A sheet still reading payments for the other account does not open either.
+        addOpens += 1;
+        S.close();
         return true;
     }
 

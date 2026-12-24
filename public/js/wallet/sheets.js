@@ -15,6 +15,11 @@
     const LIVE_VIBES = 'https://openvibe.live/#vibes';
     let sheet = null;
     let ctx = null;
+    // Each open (and each close from outside) counts: a rates read answered after a later one is dropped.
+    let opens = 0;
+    // The purchase in flight or not known to be done: its key goes again on the retry, so a buy whose answer was lost
+    // is replayed by Billing, never bought twice. Dropped only when Billing's answer is known (done or refused).
+    let pending = null;
 
     function dollarsCents(cents) {
         const c = Math.max(0, Math.trunc(Number(cents) || 0));
@@ -35,6 +40,30 @@
         return title && message ? { title, message } : PLAIN;
     }
     const paymentsClosed = (rates) => closedWords(rates && rates.payments);
+
+    // Billing's own refusal of a buy (409 billing.payments_closed): its word, kept for every money sheet on the page
+    // until a rates read that went out after it answers. A page's rates are only as old as its load, so each sheet
+    // reads them again when it opens (`payments`), and never shows the form on the strength of an older read.
+    let refusal = null;
+    let refusals = 0;
+    function refuse(p) {
+        refusal = closedWords(p) || PLAIN;
+        refusals += 1;
+        return refusal;
+    }
+
+    /**
+     * Whether payments are open now, read fresh: { rates, words } (words null only when open). A read that fails is
+     * closed, in plain words; a read that went out before a refusal leaves the refusal standing.
+     */
+    async function payments(fallback) {
+        const seen = refusals;
+        let fresh = null;
+        try { fresh = await W.api('/api/wallet/rates'); } catch { fresh = null; }
+        if (fresh && seen === refusals) refusal = null;
+        const words = refusal || (fresh ? paymentsClosed(fresh) : PLAIN);
+        return { rates: fresh || fallback || null, words };
+    }
 
     function randomKey() {
         try { if (root.crypto && typeof root.crypto.randomUUID === 'function') return root.crypto.randomUUID(); } catch { /* older browser */ }
@@ -164,35 +193,61 @@
         else have.textContent = '';
     }
 
+    /** Billing answered, so whether the purchase was made is known: a 2xx, or a refusal it made (not a limit, not an outage). */
+    const known = (status) => (status >= 200 && status < 300) || (status >= 400 && status < 500 && status !== 408 && status !== 429);
+
     async function buy() {
         const c = cost();
         const state = sheet.querySelector('#w-vibes-state');
         const buyBtn = sheet.querySelector('#w-vibes-buy');
         if (!c || buyBtn.disabled) return;
+        const mine = ctx;
         state.dataset.busy = '1';
         state.textContent = 'Getting…';
         buyBtn.disabled = true;
+        // The key of a purchase whose answer never came goes again, whatever the amount now: Billing replays the one
+        // it made (and refuses another amount under it), so a retry never buys twice.
+        const who = W.account();
+        if (!pending || pending.who !== who) pending = { who, key: randomKey() };
+        const sent = pending;
+        const here = () => ctx === mine && sheet.open;
         try {
-            const out = await W.api('/api/wallet/vibes/from-balance', { method: 'POST', body: { vibes: c.vibes, idempotency_key: randomKey() } });
-            const credit = out && Number.isFinite(Number(out.vibes_credit)) ? Number(out.vibes_credit) : null;
-            if (credit != null && ctx) ctx.balanceNano = null;
-            state.textContent = `${M.vibes(c.vibes)} Vibes added to your wallet.`;
-            if (ctx && typeof ctx.onDone === 'function') {
-                try { await ctx.onDone(out); } catch { /* the next visit to the sheet still shows the new number */ }
+            const out = await W.api('/api/wallet/vibes/from-balance', { method: 'POST', body: { vibes: c.vibes, idempotency_key: sent.key } });
+            if (pending === sent) pending = null;
+            if (here()) {
+                const credit = out && Number.isFinite(Number(out.vibes_credit)) ? Number(out.vibes_credit) : null;
+                if (credit != null) mine.balanceNano = null;
+                state.textContent = `${M.vibes(c.vibes)} Vibes added to your wallet.`;
             }
-            sheet.querySelector('#w-vibes-input').value = '';
-            preview();
+            if (typeof mine.onDone === 'function') {
+                try { await mine.onDone(out); } catch { /* the next visit to the sheet still shows the new number */ }
+            }
+            if (here()) sheet.querySelector('#w-vibes-input').value = '';
         } catch (e) {
-            // Billing closed payments since the sheet opened: nothing was charged, and its words take the form's place.
-            if (e.status === 409 && e.body && e.body.code === 'billing.payments_closed') {
-                showClosed(closedWords(e.body.details && e.body.details.payments), ctx && ctx.withBalance);
+            if (known(e.status) && pending === sent) pending = null;
+            const code = e.body && e.body.code;
+            // Billing closed payments since the sheet opened: nothing was charged, and its words take the form's place,
+            // here and on every later open until a fresh read says open.
+            if (e.status === 409 && code === 'billing.payments_closed') {
+                const words = refuse(e.body.details && e.body.details.payments);
+                // The sheet open now (this open or a later one) is closed by it too.
+                if (sheet.open && ctx) showClosed(words, ctx.withBalance);
                 return;
             }
+            // The purchase under this key was made already (its answer was lost): nothing more was bought.
+            if (e.status === 409 && code === 'billing.idempotency_key_reused') {
+                if (here()) state.textContent = 'Your last purchase went through. Your Vibes are up to date.';
+                if (typeof mine.onDone === 'function') { try { await mine.onDone(null); } catch { /* read again next visit */ } }
+                return;
+            }
+            if (!here()) return;
             state.textContent = e.status === 402 ? 'Not enough Balance for that many Vibes.'
                 : e.status === 404 ? 'Getting Vibes with Balance is not open yet.'
                     : e.status === 422 ? 'That amount is not offered right now.'
-                        : 'The Vibes could not be added. Try again in a moment.';
+                        : known(e.status) ? 'The Vibes could not be added. Try again in a moment.'
+                            : "We couldn't confirm that purchase. Try again: it won't be bought twice.";
         } finally {
+            // The one purchase in flight is over: the sheet (this open or a later one) can buy again.
             state.dataset.busy = '0';
             buyBtn.disabled = false;
             preview();
@@ -218,12 +273,18 @@
     }
 
     /**
-     * Open the sheet.
-     *   { bitsPerUsd, minPurchaseBits, packages, balanceNano, canBuy, onDone(result), onAddMoney() }
+     * Open the sheet, once payments are read again (the page's rates are as old as its load).
+     *   { rates, bitsPerUsd, balanceNano, canBuy, scale, withBalance, onDone(result), onAddMoney(), still() }
+     * `still()` false when the read answers (another account signed in, say): the sheet does not open.
      */
     async function open(options = {}) {
         build();
-        const rates = options.rates || null;
+        const opener = document.activeElement;
+        const mine = ++opens;
+        const check = await payments(options.rates || null);
+        if (mine !== opens) return;
+        if (typeof options.still === 'function' && !options.still()) return;
+        const rates = check.rates;
         ctx = {
             bitsPerUsd: Number(options.bitsPerUsd || (rates && rates.bits_per_usd) || 100),
             balanceNano: options.balanceNano == null ? null : String(options.balanceNano),
@@ -232,10 +293,10 @@
             onAddMoney: options.onAddMoney,
             scale: options.scale === 2 ? 2 : 0,
             withBalance: options.withBalance,
-            opener: document.activeElement,
+            opener,
             closed: false,
         };
-        const closed = paymentsClosed(rates);
+        const closed = check.words;
         sheet.querySelector('.w-sheet-lede').textContent = ctx.scale === 2
             ? 'Credit for OpenVibe\'s goods and services: 1.00 Vibes is $1.00 of credit, spent on AI, tips, cheers, memberships and apps. Not a bank account, and Vibes you buy can\'t be withdrawn.'
             // Vibes v2 (12-11): whole Vibes, 100 of them a dollar of credit, never expiring.
@@ -255,5 +316,9 @@
         if (closed) setTimeout(() => sheet.querySelector('#w-closed-ok').focus(), 0);
     }
 
-    root.OVWalletSheets = { openVibes: open, paymentsClosed, closedWords, close() { if (sheet && sheet.open) sheet.close(); } };
+    root.OVWalletSheets = {
+        openVibes: open, paymentsClosed, closedWords, payments, refuse,
+        // Closed from outside (another account signed in): an open still reading the rates does not open either.
+        close() { opens += 1; if (sheet && sheet.open) sheet.close(); },
+    };
 }(window));
