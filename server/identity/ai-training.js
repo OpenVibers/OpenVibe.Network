@@ -163,6 +163,11 @@ function sendNoTraining(req, res) {
     noTrainingHeaders(res);
 }
 
+// An MCP result about a person whose switch is off says so in its _meta (MCP: a reverse-DNS key prefix), as a page says it
+// in its headers: an agent reads the result, not the HTTP response around it.
+const NO_TRAIN_META = Object.freeze({ 'openvibe.network/robots': NO_AI, 'openvibe.network/content-signal': NO_TRAIN_SIGNAL });
+const metaSaysNoTrain = (result) => !!(result && result._meta && result._meta['openvibe.network/content-signal'] === NO_TRAIN_SIGNAL);
+
 // A person's own public addresses on Network: /@name (and /@name.md), and the two JSON reads of the same page.
 const PERSON_PATHS = [/^\/@([^/]+?)(?:\.md)?\/?$/, /^\/api\/v1\/profiles\/([^/]+)\/?$/, /^\/api\/v1\/people\/@([^/]+)\/page\/?$/];
 
@@ -225,4 +230,4 @@ function internalHandler(db) {
     };
 }
 
-module.exports = { EVENT_TYPE, NO_AI, NO_TRAIN_SIGNAL, AiTrainingError, buildEnvelope, setChoice, check, trainFor, offFor, profileSignals, noTrainingHeaders, sendNoTraining, noTrainFrontMatter, userRouter, internalHandler };
+module.exports = { EVENT_TYPE, NO_AI, NO_TRAIN_SIGNAL, AiTrainingError, buildEnvelope, setChoice, check, trainFor, offFor, profileSignals, noTrainingHeaders, sendNoTraining, noTrainFrontMatter, userRouter, internalHandler, NO_TRAIN_META, metaSaysNoTrain };
