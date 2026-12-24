@@ -355,6 +355,9 @@ html[data-ov-motion="off"] .belt-app{transition:none;transform:none}
 .intent:hover,.intent:focus-visible{border-color:var(--accent);background:var(--bg-hover);outline:0;transform:translateY(-1px)}
 .intent.match{border-color:var(--accent);background:var(--bg-hover)}
 .intent.dim{opacity:.38}
+/* On a phone the two columns put the icon above the title, so the words get the card's whole width: beside it they
+   had about 80 px, and Video's line ran over eleven (the owner, 12-23). At most four lines, the count on one. */
+@media (max-width:520px){.intent{flex-direction:column;gap:8px;padding:11px 10px}.intent>.ov-appicon{margin-top:0}.intent>span:not(.ov-appicon){align-self:stretch;min-width:0}.intent small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;line-clamp:4;overflow:hidden}.intent-n{max-width:100%;padding:1px 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;vertical-align:top}}
 .hero-account{margin-top:16px;font-size:13.5px;color:var(--text-secondary)}
 .home-searchline{margin:0 auto;padding:20px 24px 0;max-width:620px;text-align:center;font-size:17px;line-height:1.6;color:var(--text-secondary)}
 .hero-account a{color:var(--accent-light);font-weight:600;text-decoration:none}html[data-theme-mode="light"] .hero-account a{color:color-mix(in srgb,var(--accent) 62%,var(--text-primary))}.hero-account a:hover{text-decoration:underline}
