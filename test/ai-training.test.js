@@ -242,7 +242,10 @@ const row = async (id) => await db.prepare('SELECT ai_training_opt_out, ai_train
     const index = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
     assert.ok(index.indexOf("profileSignals(db)") > 0 && index.indexOf("profileSignals(db)") < index.indexOf("require('openvibe-shared/agent-layer').mount(app"), 'mounted before the agent layer');
     assert.ok(index.includes("app.post('/internal/ai-training/check', require('./identity/principals').guard('network.ai_training.read')"));
-    assert.ok(!fs.readFileSync(path.join(__dirname, '..', 'server', 'identity', 'principals.js'), 'utf8').includes('network.ai_training.read'), 'no service is granted the read yet');
+    // The five sites that show people's public pages may read it, for Network's audience only; nobody else.
+    const { DEFAULT_GRANTS } = require('../server/identity/principals');
+    assert.deepStrictEqual(DEFAULT_GRANTS.filter((g) => g[1] === 'network.ai_training.read').map((g) => [g[0], g[2], g[3]]).sort(),
+        ['blog', 'chat', 'community', 'live', 'media'].map((c) => [c, 'openvibe.network', []]));
 
     for (const s of servers) s.close();
     console.log('ai-training: all checks passed');

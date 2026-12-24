@@ -556,15 +556,12 @@ const connectLimiter = require('./connect/limits').createLimiter({
 const connectGateway = require('./connect/gateway').createGateway({ db, config, limiter: connectLimiter });
 app.locals.connectGateway = connectGateway;
 app.use('/api/v1/connect', require('./connect/routes').createConnectRoutes({ db, config, requireAuth, gateway: connectGateway }));
+// The public person-page tool of /mcp and /mcp/all, with that person's AI training switch (./connect/mcp.js).
+const mcpPublicPage = (handle) => require('./connect/mcp').createPersonPage({ db, profiles: publicProfiles })(handle);
 // The MCP server: https://connect.openvibe.network/mcp (streamable HTTP). One JSON-RPC call per request.
 app.post('/mcp', rateLimit({ windowMs: 60_000, max: 600 }), require('./connect/mcp').createMcpHandler({
     db, config, gateway: connectGateway, publicKey, issuer: config.jwt.issuer,
-    publicPage: async (handle) => {
-        const found = await publicProfiles.find(handle);
-        if (!found) return null;
-        if (found.moved) return { moved_to: found.moved };
-        return await publicProfiles.pageOf(found.user);
-    },
+    publicPage: mcpPublicPage,
     myTrust: async (subject) => {
         const signals = await require('./identity/trust').trustSignals(db, String(subject || ''));
         if (!signals) throw Object.assign(new Error('No trust signals are available for this account.'), { status: 404 });
@@ -584,12 +581,7 @@ app.post('/mcp/all', rateLimit({ windowMs: 60_000, max: 300 }), require('./conne
         }),
     }),
     db, config, gateway: connectGateway, publicKey, issuer: config.jwt.issuer,
-    publicPage: async (handle) => {
-        const found = await publicProfiles.find(handle);
-        if (!found) return null;
-        if (found.moved) return { moved_to: found.moved };
-        return await publicProfiles.pageOf(found.user);
-    },
+    publicPage: mcpPublicPage,
     myTrust: async (subject) => {
         const signals = await require('./identity/trust').trustSignals(db, String(subject || ''));
         if (!signals) throw Object.assign(new Error('No trust signals are available for this account.'), { status: 404 });
