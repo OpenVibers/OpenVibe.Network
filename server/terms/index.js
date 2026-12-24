@@ -258,7 +258,7 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
 }
 
 /**
- * The day's request counts in the database (migrations/0135_term_request_days.sql), as an openvibe-sdk/limits store:
+ * The day's request counts in the database (migrations/0136_term_request_days.sql), as an openvibe-sdk/limits store:
  * a restart, a deploy or a second process keeps counting the same day. One statement checks and counts, so two requests
  * at once cannot both take the 30th. The caller is kept only as a SHA-256 of the limit's name and actor, and only for
  * the current UTC day: the first count of a new day deletes the days before it.

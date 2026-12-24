@@ -10,7 +10,7 @@ const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real table is migrations/0108_term_requests.sql).
 const rows = new Map();
-const days = new Map();   // term_request_days (migrations/0135_term_request_days.sql)
+const days = new Map();   // term_request_days (migrations/0136_term_request_days.sql)
 const db = { prepare(sql) {
     const q = sql.trim();
     return {
@@ -126,7 +126,8 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     // caller, never by emptying everyone's count at once.
     let clock = Date.parse('2026-12-22T10:00:00Z');
     const limited = express();
-    limited.use((req, _res, next) => { const m = /^Bearer (usr_\w+)$/.exec(req.headers.authorization || ''); if (m) req.user = { subject_id: m[1], role: 'user' }; next(); });
+    // A real session carries its standing in the token (req.tokenClaims.stn, server/auth/session.js); level 4 is Trusted.
+    limited.use((req, _res, next) => { const m = /^Bearer (usr_\w+)$/.exec(req.headers.authorization || ''); if (m) { req.user = { subject_id: m[1], role: 'user' }; if (m[1] === 'usr_trusted') req.tokenClaims = { stn: 4 }; } next(); });
     limited.use('/api/v1/terms', T.router({ terms, requireAuth: (req, res, next) => (req.user ? next() : res.status(401).end()), limits: { store: null, maxActors: 3, now: () => clock } }));
     const server2 = http.createServer(limited).listen(0);
     const askAt = (srv, who, name, more = {}) => fetch(`http://127.0.0.1:${srv.address().port}/api/v1/terms/request`, { method: 'POST',
@@ -170,11 +171,15 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 429);
         for (const who of ['usr_x1', 'usr_x2']) { assert.strictEqual((await ask(who, 'OpenVibe Connect')).status, 200); await ask('usr_typo', 'OpenVibe Connect'); }
         assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 429, 'new callers at the cap do not reset a caller who keeps asking');
+        // standing-flat: the documented 30 a day is the same for every standing, not the SDK's ×8 for a Trusted account.
+        let trusted = 0;
+        for (let i = 0; i < T.REQUESTS_PER_DAY + 10; i++) if ((await ask('usr_trusted', 'OpenVibe Connect')).status === 200) trusted++;
+        assert.strictEqual(trusted, T.REQUESTS_PER_DAY, 'a Trusted caller also gets exactly 30 a day');
         clock += 24 * 3600_000;
         assert.strictEqual((await ask('usr_typo', 'OpenVibe Connect')).status, 200, 'a new UTC day is a new 30');
     } finally { server2.close(); }
 
-    // count-retention: the day's counts are in the database (migrations/0135_term_request_days.sql), so a restart, a
+    // count-retention: the day's counts are in the database (migrations/0136_term_request_days.sql), so a restart, a
     // deploy or a second process keeps counting the same day; a new UTC day starts again and drops the old rows.
     if (!globalThis.__ovNetworkTestDb) await import('./helpers/pg-preload.mjs');
     const realDb = require('../server/db/database').getDb();
@@ -206,10 +211,10 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await askAt(second, 'usr_keep', 'OpenVibe Connect')).status, 200, 'a new UTC day is a new 30');
         assert.deepStrictEqual((await realDb.prepare('SELECT DISTINCT day FROM term_request_days').all()).map((x) => x.day), ['2026-12-24'], 'and the old day is gone');
     } finally { second.close(); }
-    // upgrade-from-current-main-schema: the day's counts table reaches a database production already migrated. When this
-    // landed, main's newest migration was 0134_term_discovery.sql (main had taken 0128 for history_agent_reads and 0134
-    // for term_discovery); the openvibe-sdk/db runner refuses a pending file numbered below an applied one and the boot
-    // stops, so the table is a forward migration after 0134, its number unique.
+    // upgrade-from-current-main-schema: the day's counts table reaches a database production already migrated. The
+    // openvibe-sdk/db runner refuses a pending file numbered below an applied one, and two files with one number, and the
+    // boot stops; so the table is a forward migration after every other one in the folder (main's newest; 0135 when this
+    // was last merged), its number unique.
     {
         const fs = require('fs');
         const os = require('os');
@@ -222,11 +227,12 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         const own = files.filter((f) => /_term_request_days\.sql$/.test(f));
         assert.strictEqual(own.length, 1, 'one migration makes the table');
         const id = own[0].slice(0, 4);
-        assert.ok(id > '0134', `${own[0]} comes after main's 0134`);
+        const newest = files.filter((f) => f !== own[0]).map((f) => f.slice(0, 4)).sort().pop();
+        assert.ok(id > newest, `${own[0]} comes after main's newest migration, ${newest}`);
         assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === id), own, 'and no other migration has its number');
-        // Main's schema: every migration up to 0134, without this one.
+        // Main's schema: every other migration, without this one.
         const before = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-terms-upgrade-'));
-        for (const f of files) if (f !== own[0] && f.slice(0, 4) <= '0134') fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+        for (const f of files) if (f !== own[0] && f.slice(0, 4) <= newest) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
         const t = await createTestDb({ migrations: before, store: process.env.NETWORK_TEST_STORE || 'pglite', service: 'network', log: quiet });
         const asOwner = async (fn) => {
             if (!t.directUrl) return fn(t.db);
@@ -234,7 +240,7 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
             try { return await fn(owner); } finally { await owner.close(); }
         };
         try {
-            assert.strictEqual((await t.db.prepare('SELECT max(id) AS id FROM ov_migrations').get()).id, '0134');
+            assert.strictEqual((await t.db.prepare('SELECT max(id) AS id FROM ov_migrations').get()).id, newest);
             const up = await asOwner((d) => d.migrate({ dir: MIGRATIONS, log: quiet }));
             assert.ok(up.applied.some((m) => m.id === id && m.name === 'term_request_days'), 'the upgrade applies the table');
             assert.ok(await t.db.prepare("SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'term_request_days'").get());
