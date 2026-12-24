@@ -141,6 +141,8 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // Back off only when every configured endpoint answered 404. A 404 from one endpoint plus a connection
             // failure (or another error) from the other is transient, so the next poll must retry immediately.
             if (!failed && endpoints.length > 0 && absent === endpoints.length) {
+                // No list any more: nothing answers for the site's old rows (feed_source_spans).
+                await store.setSpans(db, site.id);
                 state.set(site.id, { missingUntil: now() + MISSING_WAIT_MS });
                 return { missing: true };
             }
@@ -228,6 +230,14 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             const listed = d.items.filter(named);
             const sighted = [...listed, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
             const believable = !explicit && !markedPartial(d) && listed.every((it) => plausibleAt(it.at, now()));
+            // How far back this read answers for the site's rows (feed_source_spans): a site's own feed page shows an
+            // older row only while it is covered (the review of #1684). A whole read with `withdrawn` covers every row
+            // of the types it serves; a believable one without, each listed type from its oldest item (the removals
+            // below reach no further); any other read covers nothing, so the site's old rows fall back to the 60 days.
+            const spans = new Map();
+            if (explicit && !markedPartial(d)) {
+                for (const it of [...sighted, ...d.withdrawn.filter(named)]) spans.set(String(it.type), null);
+            }
             if (!believable) {
                 await store.clearMisses(db, site.id);
             } else {
@@ -243,11 +253,13 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     if (e) e.ids.push(String(it.id));
                 }
                 for (const [type, e] of byType) {
+                    spans.set(type, new Date(e.oldest).toISOString());
                     const gone = await store.confirmMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString(), reads: 2 });
                     removed += gone.removed;
                     pending += gone.pending;
                 }
             }
+            await store.setSpans(db, site.id, spans);
             return { created, removed, pending };
         });
         // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.

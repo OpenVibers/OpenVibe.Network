@@ -556,15 +556,12 @@ const connectLimiter = require('./connect/limits').createLimiter({
 const connectGateway = require('./connect/gateway').createGateway({ db, config, limiter: connectLimiter });
 app.locals.connectGateway = connectGateway;
 app.use('/api/v1/connect', require('./connect/routes').createConnectRoutes({ db, config, requireAuth, gateway: connectGateway }));
+// The public person-page tool of /mcp and /mcp/all, with that person's AI training switch (./connect/mcp.js).
+const mcpPublicPage = (handle) => require('./connect/mcp').createPersonPage({ db, profiles: publicProfiles })(handle);
 // The MCP server: https://connect.openvibe.network/mcp (streamable HTTP). One JSON-RPC call per request.
 app.post('/mcp', rateLimit({ windowMs: 60_000, max: 600 }), require('./connect/mcp').createMcpHandler({
     db, config, gateway: connectGateway, publicKey, issuer: config.jwt.issuer,
-    publicPage: async (handle) => {
-        const found = await publicProfiles.find(handle);
-        if (!found) return null;
-        if (found.moved) return { moved_to: found.moved };
-        return await publicProfiles.pageOf(found.user);
-    },
+    publicPage: mcpPublicPage,
     myTrust: async (subject) => {
         const signals = await require('./identity/trust').trustSignals(db, String(subject || ''));
         if (!signals) throw Object.assign(new Error('No trust signals are available for this account.'), { status: 404 });
@@ -584,12 +581,7 @@ app.post('/mcp/all', rateLimit({ windowMs: 60_000, max: 300 }), require('./conne
         }),
     }),
     db, config, gateway: connectGateway, publicKey, issuer: config.jwt.issuer,
-    publicPage: async (handle) => {
-        const found = await publicProfiles.find(handle);
-        if (!found) return null;
-        if (found.moved) return { moved_to: found.moved };
-        return await publicProfiles.pageOf(found.user);
-    },
+    publicPage: mcpPublicPage,
     myTrust: async (subject) => {
         const signals = await require('./identity/trust').trustSignals(db, String(subject || ''));
         if (!signals) throw Object.assign(new Error('No trust signals are available for this account.'), { status: 404 });
@@ -612,6 +604,9 @@ app.get('/internal/integrations/github-token', require('./identity/principals').
 // Platform blocks (WS-E task 5): a person's own list, and who blocked whom for Chat and Community
 // (network.blocks.read, service token only). Every change is network.block.changed (server/identity/blocks.js).
 app.use('/api/v1/me/blocks', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/blocks').userRouter(requireAuth));
+// "Use my public posts for AI training" (Contracts 0.494.0): the person's own switch, on until they turn it off; every
+// change queues network.ai_training.changed. Services holding network.ai_training.read ask POST /internal/ai-training/check.
+app.use('/api/v1/me/ai-training', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/ai-training').userRouter(requireAuth));
 app.use('/api/v1/me/emails', rateLimit({ windowMs: 60_000, max: 30 }), require('./identity/emails').meRouter({ requireAuth }));
 app.use('/api/v1/identity/emails/verified-check', rateLimit({ windowMs: 60_000, max: 120 }), require('./identity/emails').verifiedCheckRouter(require('./identity/principals')));
 // Privacy-limited age and abuse signals: the /me route accepts its own account or guest token, while service reads need
@@ -757,6 +752,7 @@ app.use('/api/v1/me/placement', rateLimit({ windowMs: 60_000, max: 30 }), requir
     app.use('/internal', machineInternal.internal);
 }
 app.get('/internal/blocks', require('./identity/principals').guard('network.blocks.read'), require('./identity/blocks').internalHandler(db));
+app.post('/internal/ai-training/check', require('./identity/principals').guard('network.ai_training.read'), require('./identity/ai-training').internalHandler(db));
 // The person's mutual friends as subjects only (network.friend-subjects@1, Contracts 0.431.0): a service
 // holding network.friends.read (Chat's contacts) asks for the person it is acting for.
 app.get('/internal/friends', require('./identity/principals').guard('network.friends.read'), require('./identity/friends').internalHandler(db));
@@ -889,6 +885,9 @@ require('./auth/oidc').mountAuthMd(app);
 app.use(require('./search-facade').searchFacade({ config, log: console }));
 // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the public pages as Markdown twins. It
 // answers their HTML as well, with the discovery tags in the head, so it mounts before the routes for those pages.
+// A person whose AI training switch is off gets noai, noimageai and ai-train=no on /@name, any Markdown copy of it and its
+// JSON reads; before the agent layer, which sets its own Content-Signal on a copy.
+app.use(require('./identity/ai-training').profileSignals(db));
 require('openvibe-shared/agent-layer').mount(app, {
     descriptor: require('./agent-descriptor'),
     render: require('./agent-pages').createAgentPages({ openStats, release }).renderPublicPage,
@@ -1170,13 +1169,26 @@ function requireAdmin(req, res, next) {
     // Shared's legal template draws the navbar without links, so its fallback (Home, My Account, Themes) was the
     // Network list on /terms, /privacy and /dmca. Add this host's own list to the init call (Shared stays untouched).
     const navLinks = JSON.stringify(pageLinks.NETWORK);
+    // /privacy's AI companies, from OpenVibe.AI's list (server/privacy/ai-companies.js; NETWORK_PRIVACY_AI_COMPANIES=1).
+    const aiCompanies = require('./privacy/ai-companies');
+    const aiCompanyList = aiCompanies.createAiCompanies({ aiUrl: config.services.ai.internalUrl });
     app.get(legal.PATHS, (req, res, next) => {
         const send = res.send.bind(res);
-        res.send = (body) => send(String(body)
-            .replace('<meta name="twitter:card" content="summary">', '<meta name="twitter:card" content="summary_large_image">')
-            .replace('try{OpenVibeNavbar.init({service:', `try{OpenVibeNavbar.init({links:${navLinks},service:`)
-            .replace('</head>', `${tags}</head>`));
-        next();
+        res.send = (body) => {
+            let html = String(body)
+                .replace('<meta name="twitter:card" content="summary">', '<meta name="twitter:card" content="summary_large_image">')
+                .replace('try{OpenVibeNavbar.init({service:', `try{OpenVibeNavbar.init({links:${navLinks},service:`)
+                .replace('</head>', `${tags}</head>`);
+            const list = res.locals.aiCompanies;
+            if (list) {
+                html = aiCompanies.insert(html, aiCompanies.render(list));
+                // The list changes; a page that could not load it, or has an old one, is asked again soon.
+                res.set('Cache-Control', aiCompanies.cacheControl(list));
+            }
+            return send(html);
+        };
+        if (String(req.path || '').replace(/^\/+|\/+$/g, '') !== 'privacy' || !aiCompanies.enabled()) return next();   // the legal handler's own reading of the path
+        aiCompanyList.get().then((list) => { res.locals.aiCompanies = list; next(); }, () => { res.locals.aiCompanies = { companies: null, at: 0, failedAt: Date.now() }; next(); });
     }, legal.handler({ id: 'network', service: 'network', host: 'openvibe.network', name: 'OpenVibe.Network', profile: 'account' }));
     app.get('/tos', (_req, res) => res.redirect(301, '/terms'));
 }
@@ -1518,6 +1530,9 @@ app.get(['/login', '/forgot-password', '/reset-password'], async (req, res, next
 // The publication reviewer queue: a server-rendered staff page (openvibe-shared/kit) before the
 // admin SPA's catch-all. It asks each publication's own review-queue endpoint with the person's token.
 app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter({ requireAuth, config, privateKey: app.locals.privateKey }));
+// Crawlers (the owner, 12-23): which crawlers read the sites and how much they take, from OpenVibe.Report's traffic;
+// a server-rendered staff page, read-only, before the admin SPA's catch-all.
+app.use('/admin/crawlers', require('./admin/crawlers').createCrawlersRouter({ requireAuth, config }));
 
 // Admin panel — serve the SPA for /admin and any client-routed sub-path
 // (e.g. /admin/settings, /admin/analytics/overview). Auth is checked client-side.
