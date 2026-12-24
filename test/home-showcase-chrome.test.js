@@ -112,6 +112,24 @@ async function swipe(p, selector, where) {
     await browser.eventually(async () => assert.ok((await rect(p, selector)).scroll > 80, where + ' actually scrolls on a touch swipe'));
 }
 
+/**
+ * Runs `fn` over `items` with at most `limit` in flight, settling every started item before
+ * rethrowing the first failure: teardown (browser close) never runs under a check still in flight.
+ */
+async function runBounded(items, limit, fn) {
+    const results = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            try { await fn(items[i], i); results[i] = { ok: true }; }
+            catch (e) { results[i] = { ok: false, error: e }; }
+        }
+    }));
+    const bad = results.find((r) => r && !r.ok);
+    if (bad) throw bad.error;
+}
+
 (async () => {
     activity.setEnabled(false);
     const app = express();
@@ -127,10 +145,17 @@ async function swipe(p, selector, where) {
     app.use(express.static(path.join(__dirname, '..', 'public')));
     const server = await new Promise((resolve, reject) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); s.once('error', reject); });
     let b;
+    let primary = null;
     try {
         b = await browser.launch({ tmpDir: process.env.TMPDIR });
         const base = 'http://127.0.0.1:' + server.address().port;
-        for (const width of [390, 1280]) for (const mode of modes) {
+        // Each width x mode check is an independent page (own context, media emulation and
+        // localStorage seed) against the read-only static server: run them through a bounded
+        // pool (at most four pages in flight), settled before the browser closes below.
+        const tasks = [];
+        for (const width of [390, 1280]) for (const mode of modes) tasks.push([width, mode]);
+        try {
+        await runBounded(tasks, 4, async ([width, mode]) => {
             const where = width + 'px ' + mode.setting, off = mode.setting === 'off';
             const ctx = await b.newContext();
             const page = await browser.openPage(b, ctx, { width, height: 900, block: ['https://*'] });
@@ -215,9 +240,16 @@ async function swipe(p, selector, where) {
                 await swipe(staticPage, '.shw-stage', where + ' no-JS stage');
             } finally { await staticPage.close(); await staticCtx.dispose(); }
             console.log('home-showcase-chrome: ' + where + ' Pause/Play, centering, Next, real no-JS swipes');
+        });
+        } catch (e) { primary = e; }
+    } catch (e) { if (!primary) primary = e; }
+    const cleanupErrors = [];
+        if (b) { try { await b.close(); } catch (e) { cleanupErrors.push(e); } }
+        try { await new Promise((resolve) => server.close(resolve)); } catch (e) { cleanupErrors.push(e); }
+        if (primary) {
+            for (const e of cleanupErrors) console.error('home-showcase-chrome: cleanup failed:', e);
+            throw primary;
         }
-    } finally {
-        if (b) await b.close();
-        await new Promise((resolve) => server.close(resolve));
-    }
+        if (cleanupErrors.length === 1) throw cleanupErrors[0];
+        if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'home-showcase-chrome: cleanup failed');
 })().catch((err) => { console.error(err); process.exitCode = 1; });

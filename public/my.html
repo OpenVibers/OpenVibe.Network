@@ -5,11 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="X-UA-Compatible" content="IE=edge">
 <title>My Account - OpenVibe Dashboard</title>
-<link rel="icon" type="image/svg+xml" data-ov-icon="network" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22-32%20-32%2064%2064%22%3E%3Cdefs%3E%3Cmask%20id%3D%22ovh%22%20maskUnits%3D%22userSpaceOnUse%22%20x%3D%22-20%22%20y%3D%22-20%22%20width%3D%22140%22%20height%3D%22140%22%3E%3Crect%20x%3D%22-20%22%20y%3D%22-20%22%20width%3D%22140%22%20height%3D%22140%22%20fill%3D%22%23fff%22%2F%3E%3Cpath%20d%3D%22M70.59%2068.5L53.31%2031.5M70.59%2068.5L88.41%2031.5%22%20fill%3D%22none%22%20stroke%3D%22%23000%22%20stroke-width%3D%2224%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fmask%3E%3ClinearGradient%20id%3D%22ovgo%22%20gradientUnits%3D%22userSpaceOnUse%22%20x1%3D%223.09%22%20y1%3D%2223%22%20x2%3D%2257.09%22%20y2%3D%2277%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2387a6ff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%234268d6%22%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient%20id%3D%22ovgv%22%20gradientUnits%3D%22userSpaceOnUse%22%20x1%3D%220%22%20y1%3D%2231.5%22%20x2%3D%220%22%20y2%3D%2268.5%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23ae8df9%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23784fd4%22%2F%3E%3C%2FlinearGradient%3E%0A%3CradialGradient%20id%3D%22glow%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2360a5fa%22%20stop-opacity%3D%22.3%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2360a5fa%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%0A%3CradialGradient%20id%3D%22bg%22%20cx%3D%22.5%22%20cy%3D%22.38%22%20r%3D%22.8%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2316223a%22%2F%3E%3Cstop%20offset%3D%22.6%22%20stop-color%3D%22%230a0f1c%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23060912%22%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Crect%20x%3D%22-32%22%20y%3D%22-32%22%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2215%22%20fill%3D%22url(%23bg)%22%2F%3E%3Cg%20transform%3D%22scale(0.58)%20translate(-50%20-50)%22%3E%3Cellipse%20cx%3D%2250%22%20cy%3D%2250%22%20rx%3D%2252%22%20ry%3D%2240%22%20fill%3D%22url(%23glow)%22%2F%3E%3Ccircle%20cx%3D%2230.09%22%20cy%3D%2250%22%20r%3D%2218%22%20fill%3D%22none%22%20stroke%3D%22url(%23ovgo)%22%20stroke-width%3D%2218%22%20mask%3D%22url(%23ovh)%22%2F%3E%3Cpath%20d%3D%22M70.59%2068.5L53.31%2031.5M70.59%2068.5L88.41%2031.5%22%20fill%3D%22none%22%20stroke%3D%22url(%23ovgv)%22%20stroke-width%3D%2217%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E">
+<!--ov:brand-->
 <meta name="theme-color" content="#0d131d">
 <meta name="color-scheme" content="dark light">
-<link rel="apple-touch-icon" href="/assets/logo-192.png">
-<link rel="manifest" href="/manifest.webmanifest">
 <meta name="description" content="Manage your OpenVibe account, view profile, settings, and access all 13 integrated services from one dashboard.">
 <meta name="keywords" content="account dashboard, openvibe network, user profile, settings">
 <meta name="robots" content="noindex, follow">
@@ -53,8 +51,8 @@
 
 <div class="page" id="main">
     <!-- Needs you (plan OpenVibe_Seven_Domains_Plan §4): the Action Center's waiting items, first on the screen.
-         my/today.js fills it from GET /api/v1/me/actions; a waiting item has one button (Approve, Try again, or
-         Open), and an empty queue leaves the section out. The hero and the sections follow unchanged.
+         my/today.js fills it from GET /api/v1/me/actions; a waiting item has one button (Review, Try again, or
+         Open), and an empty queue leaves the section out. A Network approval's Review opens that request in Approvals. The hero and the sections follow unchanged.
          An approval says what kind of act it is in plain words (plan HO1: publishing for others to see, sending
          something to someone, spending your money), which agent asked and in which thread; the agent's name is
          shown, never its id. Review opens the approval itself — the hub never approves with one tap. -->
@@ -188,6 +186,13 @@
                 <pre tabindex="0" id="account-id-value"><code>Loading…</code></pre>
             </div>
         </div>
+        <!-- Your standing (plan card 07 ID-03): the person's own level from /api/v1/me/standing, my/standing.js. -->
+        <section class="card" id="standing-card" aria-labelledby="standing-title" hidden>
+            <h3 id="standing-title"><span class="icon"><i class="fa-solid fa-signal"></i></span> Your standing</h3>
+            <p>Every OpenVibe site scales your limits by the level your session carries. It changes how much you can do, not what you may do, and only you see it here.</p>
+            <div id="standing-body" role="status"><p class="muted">Loading your standing…</p></div>
+            <p class="muted">Some limits stay the same at every level: file size, disk space, how many things run at once, and limits for apps, services and people who are not signed in. A site may also cap a limit that grows, so it can stop short of the full multiple.</p>
+        </section>
         <div class="card" id="avatar-card">
             <h3><span class="icon"><i class="fa-solid fa-user-circle"></i></span> Avatar</h3>
             <p class="muted" style="margin-top:0">One picture for every OpenVibe site. Choose a photo from your phone or computer, or paste a link to one (one of <a href="https://openvibe.community/my" target="_blank" rel="noopener">your pastes</a>, or any picture): we clean it and keep it on <b>openvibe.media</b>.</p>
@@ -399,19 +404,20 @@
             <h3><span class="icon"><i class="fa-solid fa-bell"></i></span> Notification Preferences</h3>
             <p style="margin-bottom:16px">Control which notifications you receive and how they are delivered. <strong>Streams</strong> emails you when a streamer you follow goes live (on by default, once your email is verified); every other category is email-off unless you turn it on.</p>
             <div class="notif-grid" id="notif-prefs">
-                <div style="font-weight:700;font-size:11px;color:var(--text-muted)">Category</div>
+                <div style="font-weight:700;font-size:11px;color:var(--text-muted)" class="col-cat">Category</div>
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center">Enabled</div>
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center">Sound</div>
+                <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="col-push">Push</div>
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="col-toast">Toast</div>
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="col-email">Email</div>
-                <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="col-digest">Emails</div>
+                <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="notif-head col-digest">Emails</div>
                 <!-- Rows populated by JS -->
             </div>
-            <p class="muted" style="margin-top:12px;font-size:12px">Emails: one per notice, or gathered into an hourly, daily (around 8 in the morning) or weekly digest. Urgent notices about your account always come at once.</p>
+            <p class="muted" style="margin-top:12px;font-size:12px" id="notif-prefs-help">Push: an alert on each device where you turned push on, even with no OpenVibe tab open. Off stops those alerts for that category; its notices still wait in the bell, and Email keeps its own switch. Emails: one per notice, or gathered into an hourly, daily (around 8 in the morning) or weekly digest. An urgent notice about your account skips the digest and quiet hours, but never a Push or Email switch you turned off.</p>
         </div>
         <div class="card" id="quiet-card">
             <h3><span class="icon"><i class="fa-solid fa-moon"></i></span> Quiet hours</h3>
-            <p class="muted" style="margin:0 0 14px;font-size:13px">During these hours no notice pops up, plays a sound or sends an email: they wait in the bell, and emails go out when the hours end. Urgent notices about your account still come through.</p>
+            <p class="muted" style="margin:0 0 14px;font-size:13px">During these hours no notice pops up, plays a sound or sends an email: they wait in the bell, and emails go out when the hours end. Urgent notices about your account still come through, except on a Push or Email switch you turned off.</p>
             <form id="quiet-form" class="quiet-form">
                 <label class="data-check"><input type="checkbox" id="quiet-on"> <span>Quiet hours on</span></label>
                 <div class="quiet-times">
@@ -440,6 +446,7 @@
                 <label class="hist-pause"><input type="checkbox" id="hist-mature" onchange="toggleHistoryPrivacy(this, 'keep_mature')"> Keep mature pages</label>
                 <button class="btn btn-small btn-danger" onclick="clearHistory()" title="Delete the whole timeline"><i class="fa-solid fa-trash"></i> Clear</button>
             </div>
+            <p id="hist-agents-note" class="hist-agents-note" role="status" hidden></p>
             <p id="hist-summary" role="status" hidden></p>
             <div id="hist-list"><div class="loading-spinner"><span class="ov-mark" data-state="busy" data-size="32" aria-hidden="true"></span></div></div>
             <div class="btn-row" id="hist-more-row" style="display:none;margin-top:10px"><button class="btn" onclick="loadHistory(true)">Load more</button></div>
@@ -469,6 +476,13 @@
             <p>Creators label what they post. For each label, choose what you see on every OpenVibe site: show it, blur it until you tap, or hide it. What you post yourself always shows to you.</p>
             <div id="label-prefs"><p class="muted">Loading your choices…</p></div>
             <p class="muted label-prefs-status" id="label-prefs-status" role="status"></p>
+        </div>
+        <div class="card" id="ai-activity-card">
+            <h3><span class="icon"><i class="fa-solid fa-list-check"></i></span> AI activity and lending</h3>
+            <p>Your AI work and any machine you lend are private by default. These two separate switches let OpenVibe show them on the public AI at work page; turning either on never changes your posts or chats, and turning it off removes you from public counters that need consent.</p>
+            <label class="data-check"><input type="checkbox" id="pref-show-ai-activity" disabled onchange="saveAiActivityPrefs(this)"> Show my AI activity on the public AI at work page</label>
+            <label class="data-check"><input type="checkbox" id="pref-show-me-as-lender" disabled onchange="saveAiActivityPrefs(this)"> Show me as a lender when my machine runs someone else's AI task</label>
+            <div class="btn-row"><span class="data-status" id="ai-activity-prefs-status" role="status"></span></div>
         </div>
         <div class="card">
             <h3><span class="icon"><i class="fa-solid fa-wand-magic-sparkles"></i></span> AI preferences</h3>
@@ -728,6 +742,7 @@
 <script src="/js/my/themes.js" defer></script>
 <script src="/js/my/profile.js" defer></script>
 <script src="/js/my/username.js" defer></script>
+<script src="/js/my/standing.js" defer></script>
 <script src="/js/my/emails.js" defer></script>
 <script src="/js/my/consent.js" defer></script>
 <script src="/js/my/labels.js" defer></script>
