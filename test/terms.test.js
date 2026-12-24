@@ -17,6 +17,7 @@ const db = { prepare(sql) {
     const q = sql.trim();
     return {
         get: async (...a) => {
+            if (/SELECT status FROM term_requests/.test(q)) { const r = rows.get(a[0]); return r ? { status: r.status } : undefined; }
             if (/^INSERT INTO term_clicks_daily/.test(q)) {
                 const [termId, day] = a;
                 const k = `${termId}|${day}`;
@@ -54,6 +55,7 @@ const db = { prepare(sql) {
                 const [url, summary, k] = a;
                 const r = rows.get(k);
                 if (!r) return { changes: 0 };
+                if (/AND status = 'open'/.test(q) && r.status !== 'open') return { changes: 0 };
                 Object.assign(r, { status: 'done', url, summary });
                 return { changes: 1 };
             }
@@ -128,6 +130,11 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     rows.delete('visit example.shop');
     assert.strictEqual((await terms.done('Tailscale Funnel', 'https://example.com/x')).ok, false, 'only an OpenVibe page answers a request');
     assert.strictEqual((await terms.done('Tailscale Funnel', 'https://openvibe.wiki/glossary/tailscale-funnel', 'Publish a local service to the internet')).ok, true);
+    const secondAnswer = await terms.done('Tailscale Funnel', 'https://openvibe.wiki/other', 'overwrite attempt');
+    assert.deepStrictEqual([secondAnswer.ok, secondAnswer.conflict], [false, true], 'a second answer conflicts instead of overwriting');
+    assert.strictEqual(rows.get('tailscale funnel').url, 'https://openvibe.wiki/glossary/tailscale-funnel', 'the first answer stands');
+    const missing = await terms.done('No Such Concept', 'https://openvibe.wiki/x');
+    assert.deepStrictEqual([missing.ok, missing.missing], [false, true], 'answering a missing request reports missing, not success');
     g = terms.get();
     const tf = g.terms.find((t) => t.label === 'Tailscale Funnel');
     assert.ok(tf && tf.url === 'https://openvibe.wiki/glossary/tailscale-funnel' && tf.kind === 'concept' && tf.id === 'concept:tailscale-funnel');
