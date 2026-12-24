@@ -15,5 +15,5 @@ for (const f of files) {
 }
 const shared = [...byNumber.values()].filter((names) => names.length > 1);
 assert.deepStrictEqual(shared, [], 'no two migrations share a number');
-assert.ok(files.includes('0136_mesh_domains.sql'), 'the mesh domains migration sits after main\'s 0135');
+assert.ok(files.includes('0137_mesh_domains.sql'), 'the mesh domains migration sits after main\'s 0136');
 console.log(`migrations: ${files.length} files, each number used once`);
