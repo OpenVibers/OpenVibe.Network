@@ -314,10 +314,6 @@ async function confirmMissing(db, service, type, keepIds, { since = null, reads 
 }
 
 /**
- * Forget a service's miss receipts: those of the rows a read named (`keys`: ['type:id', …]), or every one of them when
- * `keys` is null (a read that owns its removals, or one that cannot be believed, breaks every chain of misses). → count
- */
-/**
  * What a site's latest whole read answers for (feed_source_spans, read by listItems' `reach`): spans is a Map of
  * source_type → covered_since (an ISO time, or null for a type the site withdraws explicitly). The site's other spans
  * are dropped, so a type it stopped listing, or a read that answers for nothing (an empty Map), covers nothing.
@@ -331,6 +327,10 @@ async function setSpans(db, service, spans = new Map()) {
     }
 }
 
+/**
+ * Forget a service's miss receipts: those of the rows a read named (`keys`: ['type:id', …]), or every one of them when
+ * `keys` is null (a read that owns its removals, or one that cannot be believed, breaks every chain of misses). → count
+ */
 async function clearMisses(db, service, keys = null) {
     const held = await db.prepare(`SELECT m.item_id, i.source_type, i.source_id FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id
         WHERE i.source_service = ?`).all(service);
@@ -409,10 +409,14 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
     if (since && reach && Date.parse(reach) < Date.parse(since)) {
         // Past `since`, only a row its site's latest whole read covers: one the site would have withdrawn or stopped
         // listing by now. Any other old row may be a thing its site has since hidden or deleted (the review of #1684: a
-        // Community paste deleted at 90 days, a Tips goal hidden at 100 days, both back on their site's own feed).
+        // Community paste deleted at 90 days, a Tips goal hidden at 100 days, both back on their site's own feed). Nor a
+        // covered row that read left out: its miss receipt waits for a second read to remove it (confirmMissing), and
+        // until then, or while the polls after it fail, it is likely hidden on its site (a 90-day Tips goal omitted
+        // beside a listed 133-day one).
         where.push(`(i.occurred_at >= ? OR (i.occurred_at >= ? AND EXISTS (SELECT 1 FROM feed_source_spans s
             WHERE s.source_service = i.source_service AND s.source_type = i.source_type
-            AND (s.covered_since IS NULL OR s.covered_since <= i.occurred_at))))`);
+            AND (s.covered_since IS NULL OR s.covered_since <= i.occurred_at))
+            AND NOT EXISTS (SELECT 1 FROM feed_item_misses m WHERE m.item_id = i.id)))`);
         args.push(since, reach);
     } else if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
     if (runsApart) {

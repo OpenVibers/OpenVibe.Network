@@ -43,6 +43,7 @@ const DAY = 86400000;
             listed('inventory', 'item', 'itd_c', 'Gold Mic', 70)] },
     };
     const answer = { tips: 'list', inventory: 'list' };
+    const version = {};
     const fetchImpl = async (url, opts = {}) => {
         const u = new URL(String(url));
         const reply = (status, body, etag = null) => ({ status, ok: status >= 200 && status < 300,
@@ -54,7 +55,8 @@ const DAY = 86400000;
         const mode = answer[site];
         if (!mode) return reply(404, {});
         if (mode === 'missing') return reply(404, {});
-        const etag = `"${site}-1"`;
+        if (mode === 'down') throw new Error('connect ECONNREFUSED');
+        const etag = `"${site}-${version[site] || 1}"`;
         if (mode === 'list' && opts.headers && opts.headers['If-None-Match'] === etag) return reply(304, null, etag);
         if (mode === 'partial') return reply(200, { ...lists[site], partial: true });
         return reply(200, lists[site], etag);
@@ -125,6 +127,36 @@ const DAY = 86400000;
         answer.inventory = 'missing';
         await siteFeeds.run();
         assert.deepStrictEqual((await get('/api/v1/feed?site=inventory&limit=20')).titles, [], 'a site with no list any more vouches for nothing');
+
+        // The review of #1684, point 2: a goal Tips listed at 90 days, then hid while it still lists the 133-day one. That
+        // first omission leaves only a miss receipt (two reads remove a row) and the read covers goals from 133 days on, so
+        // the hidden goal was back on Tips' own feed, its search and its chip until a second read, and for as long as the
+        // polls after it failed. A row waiting for its second miss stays out of everything past the 60 days.
+        const raspi = lists.tips.items[0];   // the same item, its date unchanged, as Tips lists it
+        lists.tips = { site: 'tips', items: [listed('tips', 'goal', 'tgoal_arm', 'Robot Arm', 90), raspi] };
+        version.tips = 2;
+        await siteFeeds.run();
+        assert.deepStrictEqual((await get('/api/v1/feed?site=tips&limit=20')).titles, ['Robot Arm', 'Raspi Robot'], 'both goals Tips lists show');
+        lists.tips = { site: 'tips', items: [raspi] };
+        version.tips = 3;
+        await siteFeeds.run();
+        const armHidden = async (when) => {
+            assert.ok(await db.prepare("SELECT 1 FROM feed_items WHERE source_id = 'tgoal_arm'").get(), `${when}: one miss does not remove the goal`);
+            assert.deepStrictEqual((await get('/api/v1/feed?site=tips&limit=20')).titles, ['Raspi Robot'], `${when}: Tips' feed leaves the hidden goal out`);
+            assert.deepStrictEqual((await get('/api/v1/feed?sites=tips,inventory&limit=20')).titles, ['Raspi Robot'], `${when}: so does a list of sites`);
+            assert.deepStrictEqual((await get('/api/frame/feed?site=tips&limit=20')).titles, ['Raspi Robot'], `${when}: and the menu's Tips chip`);
+            assert.deepStrictEqual((await get('/api/v1/feed/wall?site=tips&limit=20')).titles, ['Raspi Robot'], `${when}: and the wall`);
+            assert.deepStrictEqual((await get('/api/v1/feed/search?q=robot&limit=20')).titles, ['Raspi Robot'], `${when}: and a search`);
+        };
+        await armHidden('after the first omission');
+        answer.tips = 'down';
+        await siteFeeds.run();
+        await siteFeeds.run();
+        await armHidden('while Tips is unreachable');
+        answer.tips = 'list';
+        await siteFeeds.run();
+        assert.strictEqual(await db.prepare("SELECT 1 FROM feed_items WHERE source_id = 'tgoal_arm'").get(), undefined, 'the second whole read removes it');
+        assert.deepStrictEqual((await get('/api/v1/feed?site=tips&limit=20')).titles, ['Raspi Robot'], 'and Tips still shows the goal it lists');
     } finally {
         server.close();
     }
