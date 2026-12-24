@@ -10,7 +10,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const contracts = require('openvibe-contracts');
 const { ROWS } = require('openvibe-shared/analytics/agents');
-const { createCrawlersRouter, OPERATORS, bytesText, crawlerRows } = require('../server/admin/crawlers');
+const { createCrawlersRouter, OPERATORS, bytesText, crawlerRows, isCut } = require('../server/admin/crawlers');
 const { makeRequireAuth } = require('../server/auth/session');
 
 const ADMIN_CAPS = contracts.staff.capabilitiesOf({ role: 'admin' });
@@ -36,6 +36,13 @@ const full = () => ({
     totals: { people: 5, own: 0, bots: groups.reduce((a, b) => a + b.requests, 0), total: 5 + groups.reduce((a, b) => a + b.requests, 0) },
     bots: [...groups].sort((a, b) => b.requests - a.requests).slice(0, 100),
 });
+// Exactly 100 crawlers in the window (Bot001 … Bot100): Report sends every one, and its totals (counted with no limit)
+// are their requests, so the list is whole and ranks by bandwidth (Bot100, 5 KB, first).
+const hundred = groups.slice(0, 100);
+const exact = () => ({
+    totals: { people: 5, own: 0, bots: hundred.reduce((a, b) => a + b.requests, 0), total: 5 + hundred.reduce((a, b) => a + b.requests, 0) },
+    bots: hundred.map((b) => ({ ...b })),
+});
 
 (async () => {
     const seen = [];
@@ -51,7 +58,7 @@ const full = () => ({
             if (days === '1' && mode.day1 === 'hang') return;   // never answers
             if (days === '1' && mode.day1 === 'html') return res.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Back soon</h1>');
             if (days === '1' && mode.day1 === 'other') return send(200, { ok: true });
-            return send(200, mode.full ? full() : summary(days === '1' ? 111 : 9999));
+            return send(200, mode.full === 'exact' ? exact() : mode.full ? full() : summary(days === '1' ? 111 : 9999));
         }
         if (u.pathname === '/api/v1/traffic/bots/GPTBot') {
             if (mode.bot === 'missing') return send(404, { error: 'traffic.not_found' });
@@ -177,8 +184,38 @@ const full = () => ({
         // A list under the cut still ranks by bandwidth: 99 groups, every one there, Bot100 (5 KB) first.
         const under = groups.slice(1, 100);
         assert.strictEqual(crawlerRows({ bots: under }, 'bytes')[0]._agent, 'Bot100', 'every crawler there: the most bandwidth first');
-        assert.strictEqual(crawlerRows({ bots: groups.slice(0, 100) }, 'bytes')[0]._agent, 'Bot001', 'at the cut: request order');
+        assert.strictEqual(crawlerRows({ bots: groups.slice(0, 100) }, 'bytes')[0]._agent, 'Bot001', 'at the cut with no totals to check against: request order');
         mode.full = false;
+
+        // Exactly 100 crawlers, every one sent: their requests are Report's totals, so the table is every crawler and
+        // Most bandwidth ranks it (Bot100, 5 KB, before Bot001, 1 KB). The 101-group list above still sums short.
+        mode.full = 'exact';
+        p = await get('/admin/crawlers?sort=bytes&days=7');
+        assert.strictEqual(p.status, 200);
+        assert.ok(p.text.includes('>Every crawler</h2>') && !p.text.includes('busiest by requests'), 'exactly 100, all there: every crawler');
+        assert.ok(!p.text.includes('A crawler outside them'), 'exactly 100, all there: no cut notice');
+        assert.ok(p.text.includes('Sent to crawlers') && !p.text.includes('Sent to the 100 busiest'), 'exactly 100, all there: the card is of every crawler');
+        const [lead, low] = order(p.text, ['Bot100', 'Bot001']);
+        assert.ok(lead > 0 && lead < low, 'exactly 100, all there: the most bandwidth (Bot100, 5 KB) first');
+        p = await get('/admin/crawlers?sort=requests&days=7');
+        const [r1, r100] = order(p.text, ['Bot001', 'Bot100']);
+        assert.ok(r1 > 0 && r1 < r100, 'exactly 100 by requests: Bot001 (101 requests) first');
+        mode.full = false;
+        const sumOf = (rows) => rows.reduce((a, b) => a + b.requests, 0);
+        assert.strictEqual(crawlerRows(exact(), 'bytes')[0]._agent, 'Bot100', 'exactly 100 whose requests are the totals: by bandwidth');
+        assert.strictEqual(isCut(exact()), false);
+        assert.strictEqual(isCut(full()), true, '100 of 101: one request short of the totals');
+        // OpenVibe's own services are in Report's list and in totals.own: a whole list with them is still whole.
+        const withOwn = { totals: { bots: sumOf(hundred.slice(1)), own: 50 }, bots: [...hundred.slice(1), bot('OpenVibe', 'own', 50, 8e12)] };
+        assert.strictEqual(isCut(withOwn), false, 'own services counted on both sides');
+        assert.strictEqual(crawlerRows(withOwn, 'bytes')[0]._agent, 'Bot100');
+        // Anything that is not exactly the totals is a cut, never "every": the two reads are not one snapshot.
+        for (const [why, totals] of [['one short', { bots: sumOf(hundred) + 1, own: 0 }], ['one over', { bots: sumOf(hundred) - 1, own: 0 }],
+            ['no totals', undefined], ['totals not numbers', { bots: String(sumOf(hundred)), own: 0 }], ['no own count', { bots: sumOf(hundred) }]]) {
+            const v = { totals, bots: hundred };
+            assert.strictEqual(isCut(v), true, `${why}: cut`);
+            assert.strictEqual(crawlerRows(v, 'bytes')[0]._agent, 'Bot001', `${why}: request order`);
+        }
 
         // Report fails for today: the page says so and still shows 7 days; today is not a row of zeros.
         mode.day1 = 'fail';

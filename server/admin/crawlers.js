@@ -107,8 +107,29 @@ const SORTS = ['bytes', 'requests'];
 // Sorting those rows by bytes here cannot reach one ranked 101st by requests, which can still take the most bandwidth
 // (one request of a 1 GB file): a full list is said to be cut, never "every", and is never shown as a bandwidth ranking.
 // Its rows keep Report's request order until Report ranks by bytes before its limit.
+//
+// 100 rows are not yet a cut list: the window may hold exactly 100. Report's totals are counted apart, from every request
+// with no limit (whoTotals over the daily rows: bots = neither people nor own, own = OpenVibe's services), and its list is
+// every name that is not a person, own included. So 100 rows are every crawler only when their requests add up to exactly
+// bots + own; a sum short of that, or totals that are missing or not numbers, is a cut list. Equality, not "at least":
+// the two reads are not one snapshot, and a mismatch either way says cut, never complete.
 const REPORT_BOTS = 100;
-const isCut = (v) => (v.bots || []).length >= REPORT_BOTS;
+const countOf = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+function isCut(summary) {
+    const rows = (summary && summary.bots) || [];
+    if (rows.length < REPORT_BOTS) return false;
+    const t = (summary && summary.totals) || {};
+    const bots = countOf(t.bots), own = countOf(t.own);
+    if (bots === null || own === null) return true;
+    let sum = 0;
+    for (const b of rows) {
+        if (b.who === 'person') continue;
+        const n = countOf(b.requests);
+        if (n === null) return true;
+        sum += n;
+    }
+    return sum !== bots + own;
+}
 const DAYS = ['7', '1', '30'];
 const crawlerHref = (agent) => `/admin/crawlers/${encodeURIComponent(agent)}`;
 
@@ -270,4 +291,4 @@ function createCrawlersRouter({ requireAuth, config = {}, fetchImpl = globalThis
     return router;
 }
 
-module.exports = { createCrawlersRouter, OPERATORS, PURPOSE, operatorOf, proofOf, bytesText, crawlerRows };
+module.exports = { createCrawlersRouter, OPERATORS, PURPOSE, operatorOf, proofOf, bytesText, crawlerRows, isCut };
