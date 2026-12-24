@@ -13,10 +13,11 @@ const { SITE, DOCS } = require('./page');
 const PATH = '/automations';
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 
-// Where automations run today, each with the page that manages them.
+// Where automations run today, each with the page that manages them. An agent's schedule is set on Actor's Your agents
+// (/me/agents, its "standing job"); openvibe.actor/agents is the models and engines Actor works with, not your agents.
 const KINDS = [
     { glyph: 'computer', title: 'Copilot on your computer', body: 'An agent proposes each click, key or browser step and outlines where it will act. You accept, edit or skip it. Turn it on with copilot: true in Link\u2019s computer plugin.', href: `${DOCS}/computer.md`, cta: 'How copilot works' },
-    { glyph: 'calendar', title: 'Agents on a schedule', body: 'Ask one of your agents: \u201cevery weekday at 9, sum up my inbox.\u201d Each run keeps the agent\u2019s level and asks first where you said it must.', href: 'https://openvibe.actor/agents', cta: 'OpenVibe.Actor' },
+    { glyph: 'calendar', title: 'Agents on a schedule', body: 'Ask one of your agents: \u201cevery weekday at 9, sum up my inbox.\u201d Each run keeps the agent\u2019s level and asks first where you said it must.', href: 'https://openvibe.actor/me/agents', cta: 'Your agents on OpenVibe.Actor' },
     { glyph: 'robot', title: 'Robot routines', body: 'Write a robot\u2019s steps, one per line. Run them now, on a schedule, or when the robot comes online. Every step passes the robot\u2019s limits, and a refused step stops the routine.', href: 'https://openvibe.bot', cta: 'OpenVibe.Bot' },
 ];
 

@@ -42,9 +42,12 @@ const automations = require('../server/link/automations');
         assert.strictEqual((r.body.match(/<h1[\s>]/g) || []).length, 1, 'one h1');
         assert.ok(r.body.includes('<link rel="canonical" href="https://openvibe.link/automations">'), 'its canonical address');
         // Each kind that works today leads to where it is managed.
-        for (const href of [`${page.DOCS}/computer.md`, 'https://openvibe.actor/agents', 'https://openvibe.bot']) {
+        for (const href of [`${page.DOCS}/computer.md`, 'https://openvibe.actor/me/agents', 'https://openvibe.bot']) {
             assert.ok(r.body.includes(`href="${href}"`), `it leads to ${href}`);
         }
+        // An agent's schedule is set on Actor's Your agents (/me/agents); openvibe.actor/agents is the models and engines
+        // page, where no schedule is (Actor's server/http/pages.js agentsPage), so the card must not lead there.
+        assert.ok(!r.body.includes('href="https://openvibe.actor/agents"'), 'agents on a schedule lead to Your agents, not Actor\u2019s models page');
         assert.strictEqual((r.body.match(/class="la-card"/g) || []).length, automations.KINDS.length, 'one card per kind');
         assert.ok(r.body.includes('does not list your automations'), 'it says plainly that it lists nobody\u2019s automations');
 
