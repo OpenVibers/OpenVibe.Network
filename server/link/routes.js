@@ -79,6 +79,7 @@ function llmsTxt() {
         '',
         `- [Install Link](${SITE}/install): the latest release's installer, as a script to run`,
         `- [Your machines](${SITE}/machines): the signed-in Link machine hub (pair, capabilities, online state)`,
+        `- [Automations](${SITE}/automations): what runs for you (copilot steps, agents on a schedule, robot routines) and where each is managed`,
         '',
         '```sh',
         page.INSTALL_LINE,
@@ -240,6 +241,13 @@ function createLinkRoutes({ releaseId, releaseApi = release, db = null, config =
         if (path === '/panel') {
             return res.set('Cache-Control', 'no-store').redirect(302, `${SITE}/machines`);
         }
+        // Automations (plan 286): the strip's page for what runs for you and where it is managed. The same page for
+        // everyone (no session read), so it may be cached like the home page.
+        if (path === '/automations' && (req.method === 'GET' || req.method === 'HEAD')) {
+            const html = require('./automations').render({ releaseId });
+            res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=600' });
+            return res.end(req.method === 'HEAD' ? undefined : html);
+        }
 
         if (path === '/llms.txt') {
             return res.type('text/plain').set('Cache-Control', 'public, max-age=3600').send(llmsTxt());
@@ -253,7 +261,7 @@ function createLinkRoutes({ releaseId, releaseApi = release, db = null, config =
             return res.type('text/plain').set('Cache-Control', 'public, max-age=3600').send(robots);
         }
         if (path === '/sitemap.xml') {
-            const xml = require('openvibe-shared/seo').sitemapXml([{ loc: `${SITE}/`, changefreq: 'weekly', priority: 1.0 }]);
+            const xml = require('openvibe-shared/seo').sitemapXml([{ loc: `${SITE}/`, changefreq: 'weekly', priority: 1.0 }, { loc: `${SITE}/automations`, changefreq: 'monthly', priority: 0.6 }]);
             return res.type('application/xml').set('Cache-Control', 'public, max-age=3600').send(xml);
         }
 
