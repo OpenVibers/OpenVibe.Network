@@ -19,8 +19,10 @@
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
- * Never a person: a request that looks like a username or a person's name is refused. Every field is a JSON string (or
- * absent where it is optional): a number, an array or an object is refused, never turned into text.
+ * Never a person: a request that looks like a username or a person's name is refused. Never a private identifier: a
+ * request is read in its NFKC safety form, so a full-width email, IP or domain is refused like its ASCII spelling.
+ * Every field is a JSON string (or absent where it is optional): a number, an array or an object is refused, never
+ * turned into text.
  *
  * Bounded (plan 197): the sites that read this list refuse a whole reply that is too large or too long
  * (openvibe-shared/ov-terms-linker: 2 MiB, 10,000 terms) and drop a term whose fields are too long (OpenVibe.Live's
@@ -127,11 +129,44 @@ function conceptName(raw) {
     return name;
 }
 
+/** Private identifiers and data that must never enter the public request list or the unknown-term queue. */
+const PRIVATE_ID_PATTERNS = [
+    /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i,                       // email address
+    /\b\d{1,3}(?:\.\d{1,3}){3}\b/,                                      // IPv4 address
+    /\b(?:[a-f0-9]{1,4}:){2,}[a-f0-9]{1,4}\b/i,                         // IPv6 address
+    /\bwww\.[a-z0-9-]+/i,                                               // bare www host
+    /\bhttps?:\/\//i,                                                   // URL
+    /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|ai|app|dev|edu|gov|co|uk|de|fr|es|it|nl|ca|au|info|biz|me|tv|xyz|so|example|local|internal|lan|test)\b/i,
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i, // UUID
+    /\b(?:usr|obj|chn|msg|tok|run|prj|app|bea|sk|pk|rk|gh[sopur]|AKIA|AIza)[_-][A-Za-z0-9_-]{6,}\b/, // ids/tokens/keys
+    /\b[a-f0-9]{24,}\b/i,                                               // long hex hash/token
+    /(^|\s)(?:~\/|\/?(?:home|Users|etc|var|tmp|private)\/|\b[A-Za-z]:\\)/, // file path
+    /^\+?[()\d][\d ()-]{6,}$/,                                         // phone-like string
+];
+/**
+ * The form the safety checks read: NFKC (full-width ＠ ． and digits become ASCII), invisible format characters
+ * dropped, the ideographic full stop NFKC keeps read as a dot, dash lookalikes as '-'.
+ */
+const safetyForm = (s) => String(s == null ? '' : s).normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\u3002/g, '.').replace(/[\u2010-\u2015\u2212]/g, '-');
+function isPrivateIdentifier(name) {
+    const forms = [String(name || ''), safetyForm(name)];
+    return forms.some((f) => PRIVATE_ID_PATTERNS.some((re) => re.test(f)));
+}
+/**
+ * A name that may be asked for in public: read in its safety form (so a full-width email or IP is refused like its
+ * ASCII spelling, and the stored name is that form), a concept name, and no private identifier.
+ */
+function requestName(raw) {
+    if (typeof raw !== 'string' || isPrivateIdentifier(raw)) return null;
+    const name = conceptName(safetyForm(raw));
+    return name && !isPrivateIdentifier(name) ? name : null;
+}
+
 const optionalText = (v) => v === undefined || v === null || typeof v === 'string';
 
 /** Why a request body is refused before anything is counted or recorded, or null when it may go on. */
 function requestProblem(rawName, contextUrl) {
-    if (!conceptName(rawName)) return 'not a concept name';
+    if (!requestName(rawName)) return 'not a concept name';
     if (!optionalText(contextUrl)) return 'context_url must be a string';
     return null;
 }
@@ -188,15 +223,26 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     async function request(rawName, contextUrl) {
         const problem = requestProblem(rawName, contextUrl);
         if (problem) return { ok: false, error: problem };
-        const name = conceptName(rawName);
+        const name = requestName(rawName);
         const k = key(name);
         if (get().terms.some((t) => key(t.label) === k || (t.aliases || []).some((a) => key(a) === k))) return { ok: true, known: true };
         await db.prepare(`INSERT INTO term_requests (name_key, name, context_url) VALUES (?, ?, ?)
             ON CONFLICT (name_key) DO UPDATE SET count = term_requests.count + 1, last_at = ov_now()`).run(k, name, https(contextUrl));
         return { ok: true, requested: name };
     }
+    /** Take back one ask (the discovery worker's, when its source pages are gone): an open request nobody else asked for is removed. */
+    async function retract(rawName) {
+        const name = conceptName(safetyForm(rawName));
+        if (!name) return { ok: false, error: 'not a concept name' };
+        const k = key(name);
+        await db.prepare("UPDATE term_requests SET count = count - 1, last_at = ov_now() WHERE name_key = ? AND status = 'open' AND count > 0").run(k);
+        const removed = await db.prepare("DELETE FROM term_requests WHERE name_key = ? AND status = 'open' AND count <= 0").run(k);
+        return { ok: true, removed: !!(removed && (removed.changes || removed.rowCount)) };
+    }
     async function open(limit = 100) {
-        return db.prepare("SELECT name, count, first_at, last_at FROM term_requests WHERE status = 'open' ORDER BY count DESC, first_at ASC LIMIT ?").all(Math.min(500, limit));
+        // The list is public: a request kept from before the safety check that reads as a private identifier is never shown.
+        const rows = await db.prepare("SELECT name, count, first_at, last_at FROM term_requests WHERE status = 'open' ORDER BY count DESC, first_at ASC LIMIT ?").all(Math.min(500, limit));
+        return rows.filter((r) => !isPrivateIdentifier(r.name));
     }
     async function done(rawName, url, summary) {
         if (typeof rawName !== 'string' || !rawName.trim()) return { ok: false, error: 'name must be a string' };
@@ -208,11 +254,11 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         await refresh();
         return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
     }
-    return { get, refresh, request, open, done, CURATED, requestCounts: db ? requestCounts(db) : null };
+    return { get, refresh, request, retract, open, done, CURATED, requestCounts: db ? requestCounts(db) : null };
 }
 
 /**
- * The day's request counts in the database (migrations/0134_term_request_days.sql), as an openvibe-sdk/limits store:
+ * The day's request counts in the database (migrations/0135_term_request_days.sql), as an openvibe-sdk/limits store:
  * a restart, a deploy or a second process keeps counting the same day. One statement checks and counts, so two requests
  * at once cannot both take the 30th. The caller is kept only as a SHA-256 of the limit's name and actor, and only for
  * the current UTC day: the first count of a new day deletes the days before it.
@@ -291,4 +337,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, requestLimiter, requestCounts, REQUESTS_PER_DAY, CURATED, LIMITS, bounded, conceptName, siteTerms, toolTerms };
+module.exports = { createTerms, router, requestLimiter, requestCounts, REQUESTS_PER_DAY, CURATED, LIMITS, bounded, conceptName, requestName, safetyForm, isPrivateIdentifier, siteTerms, toolTerms };
