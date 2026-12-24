@@ -398,6 +398,9 @@ app.use(await require('./link/auth').createLinkAuthRoutes({ db, config }));
 // rollups are kept.
 const analytics = networkAnalytics.openAnalytics(db);
 app.locals.analytics = analytics;
+// Its hourly/daily rollups are checked against the raw requests every hour; a missing or half-counted closed hour or
+// day of the last six is counted again (Ask 19). The admin overview shows the last result.
+const analyticsRollups = require('./analytics/rollup-check').createRollupCheck(analytics);
 analyticsP1Maintenance = analyticsP1Routes.maintenance({
     db, directUrl: config.db.directUrl, createDb: require('openvibe-sdk/db').createDb, active: () => !!analyticsP1,
 });
@@ -1276,7 +1279,7 @@ app.use('/api/admin', createAdminRoutes(db, notificationService, emailService, r
 
 // Analytics admin API
 const createAnalyticsRoutes = require('./admin/analytics-routes');
-app.use('/api/admin/analytics', createAnalyticsRoutes(analytics, requireAuth, config, { selfToken }));
+app.use('/api/admin/analytics', createAnalyticsRoutes(analytics, requireAuth, config, { selfToken, rollups: analyticsRollups.state }));
 
 // Internal API (server-to-server, capability-scoped service tokens only)
 app.use('/internal', require('./internal/routes'));
@@ -1577,6 +1580,8 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
 
     // Raw analytics retention (ADR-021) is scheduled by the PostgreSQL tracker itself: events older
     // than 30 days go, in bounded batches; hourly/daily rollups stay.
+    // The rollups against the raw requests (server/analytics/rollup-check.js): 10 minutes after boot, then hourly.
+    timers.push(setTimeout(() => void analyticsRollups.check(), 10 * 60_000), setInterval(() => void analyticsRollups.check(), 60 * 60_000));
 
     // User modules of a retired owning service (onOwnerRemoved, server/identity/modules.js): writes stop at
     // once; delete-after-retention records go retentionDays after Network first saw the retirement.
