@@ -154,6 +154,14 @@ const DOMAIN = (over = {}) => ({
     p.buttons('Check')[0].fire('click'); await settle();
     assert.ok(!p.calls.some((c) => c.method === 'POST'), 'no check is sent once another account is active');
 
+    // No token to bind (a guest session active over a signed-in cookie): nothing is read, and the box says why, once.
+    let reads = 0;
+    p = page(() => (++reads > 3 ? problem(429, 'rate_limited', 'too many requests') : { domains: [] }));  // the old page read in a loop
+    p.switchTo('anon', null);
+    await p.start(); await settle(); await settle();
+    assert.strictEqual(p.calls.length, 0, 'no read goes out on whatever cookie the browser holds');
+    assert.ok(p.text().includes('Sign in with an account') && !p.text().includes('No domains yet'), 'the box asks for an account');
+
     // ── Add: once per press, the record shown, the server's reason for a refusal.
     const add = later();
     p = page((method) => (method === 'GET' ? { domains: [] } : add.p));

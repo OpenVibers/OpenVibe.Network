@@ -126,6 +126,13 @@ async function loadDomains() {
     box.hidden = false;
     const head = [mdEl('h4', 'ma-h', ['Your domains'], { id: 'md-h' }),
         mdEl('p', 'ma-note muted', ['Prove you hold a domain, for a private network of your machines under it later. Proving it turns nothing on.'])];
+    // No token to bind (a guest session is active, or nobody is signed in on this page): nothing is read. A request
+    // without one went out on whatever session cookie the browser held, and its answer never matched the empty owner,
+    // so the list was read again at once, in a loop.
+    if (!mdOwner.token) {
+        box.replaceChildren(...head, mdEl('p', 'ma-say', ['Sign in with an account to add a domain.']));
+        return;
+    }
     let v;
     try { v = await apiFetch(MD_API, { token: mdOwner.token }); } catch (e) {
         if (gen !== mdGen) return;
