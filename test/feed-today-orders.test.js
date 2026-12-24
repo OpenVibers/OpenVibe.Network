@@ -17,11 +17,16 @@ const store = require('../server/feed/store');
     await db.prepare("INSERT INTO users (username, password_hash, subject_id, is_test) VALUES ('oc2_feed_owner', 'x', ?, 0)").run(OWNER);
     await db.prepare("DELETE FROM feed_items WHERE source_service = 'today'").run();
     let answer = { items: [], withdrawn: [], restored: [], etag: '"t0"' };
+    const seenAuth = [];
     const feeds = createSiteFeeds({
-        db, now: () => NOW, log: null, sites: [{ id: 'today', name: 'Today', url: 'https://openvibe.today' }],
-        fetchImpl: async () => new Response(JSON.stringify({ site: 'today', site_name: 'Today', ...answer }), {
-            status: 200, headers: { 'content-type': 'application/json', etag: answer.etag },
-        }),
+        db, now: () => NOW, log: null,
+        sites: [{ id: 'today', name: 'Today', url: 'https://openvibe.today', authHeaders: () => ({ Authorization: 'Bearer today-test-token' }) }],
+        fetchImpl: async (_url, opts = {}) => {
+            seenAuth.push((opts.headers || {}).Authorization || null);
+            return new Response(JSON.stringify({ site: 'today', site_name: 'Today', ...answer }), {
+                status: 200, headers: { 'content-type': 'application/json', etag: answer.etag },
+            });
+        },
     });
     const item = (id, title, actor, at) => ({
         id, type: 'event', kind: 'event', title, text: 'Starts 2026-12-21 15:00 UTC · Details',
@@ -160,6 +165,64 @@ const store = require('../server/feed/store');
     assert.ok(moved.text.startsWith('Starts 2026-12-24 10:00 UTC'), 'legacy reschedule updates the card text');
     assert.strictEqual(moved.starts_at, '2026-12-24T10:00:00.000Z', 'legacy reschedule updates the structured start too');
     assert.strictEqual(cardOf(moved).starts_at, '2026-12-24T10:00:00.000Z');
+
+    assert.ok(seenAuth.length > 0 && seenAuth.every((a) => a === 'Bearer today-test-token'), 'Today site feed sends its service token');
+
+    // An outside-page site restore keeps the original feed position after a legacy restore, in either order and on
+    // replay (no timestamp rewrite or duplicate card).
+    const restoreId = 'tev_restorepos00000001';
+    const restoredItem = {
+        id: restoreId, type: 'event', kind: 'event', title: 'Coming up: Restored position',
+        text: 'Starts 2026-12-21 15:00 UTC · Details', url: `https://openvibe.today/e/${restoreId}`,
+        at: '2026-12-20T12:00:00.000Z', actor: { subject: OWNER }, starts_at: '2026-12-21T15:00:00.000Z',
+    };
+    const seedLegacy = async () => {
+        await db.prepare("DELETE FROM feed_items WHERE source_service = 'today' AND source_id = ?").run(restoreId);
+        await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(restoreId);
+        await store.upsertItem(db, {
+            source_service: 'today', source_type: 'event', source_id: restoreId, kind: 'event',
+            title: 'Coming up: Legacy position', text: 'Starts 2026-12-21 15:00 UTC · Details', url: `https://openvibe.today/e/${restoreId}`,
+            site: 'today', site_name: 'Today', actor_subject: OWNER, origin: 'user', starts_at: '2026-12-21T15:00:00.000Z',
+            occurred_at: '2026-12-18T08:00:00.000Z', counts: {},
+        });
+        const before = await db.prepare("SELECT id FROM feed_items WHERE source_service = 'today' AND source_id = ?").get(restoreId);
+        await store.removeItem(db, 'today', 'event', restoreId);
+        return Number(before.id);
+    };
+    const positionRow = () => db.prepare("SELECT id, occurred_at FROM feed_items WHERE source_service = 'today' AND source_id = ?").get(restoreId);
+    const positionReceipt = () => db.prepare('SELECT * FROM feed_today_tombstones WHERE source_id = ?').get(restoreId);
+    // Order A: Today site-feeds restoration arrives first from the receipt, then a legacy read, then replay.
+    const originalIdA = await seedLegacy();
+    answer = { etag: '"t7"', items: [], withdrawn: [], restored: [restoredItem] };
+    await feeds.run();
+    let pos = await positionRow();
+    assert.strictEqual(Number(pos.id), originalIdA, 'site restore uses the tombstone feed id');
+    assert.strictEqual(new Date(pos.occurred_at).toISOString(), '2026-12-18T08:00:00.000Z', 'site restore keeps the tombstone original timestamp');
+    assert.strictEqual(await positionReceipt(), undefined, 'site restore consumes the receipt');
+    answer = { etag: '"t8"', items: [item(restoreId, 'Coming up: Restored position', OWNER, '2026-12-20T12:00:00.000Z')] };
+    await feeds.run();
+    pos = await positionRow();
+    assert.strictEqual(new Date(pos.occurred_at).toISOString(), '2026-12-18T08:00:00.000Z', 'later legacy/site read keeps the original position');
+    // Order B: legacy restoration happens first, then Today site-feeds restored arrives and replay keeps position.
+    const originalIdB = await seedLegacy();
+    await store.upsertItem(db, {
+        source_service: 'today', source_type: 'event', source_id: restoreId, kind: 'event',
+        title: 'Coming up: Legacy restored first', text: 'Starts 2026-12-21 15:00 UTC · Details', url: `https://openvibe.today/e/${restoreId}`,
+        site: 'today', site_name: 'Today', actor_subject: OWNER, origin: 'user', starts_at: '2026-12-21T15:00:00.000Z',
+        occurred_at: '2026-12-20T12:00:00.000Z', counts: {},
+    });
+    pos = await positionRow();
+    assert.strictEqual(Number(pos.id), originalIdB, 'legacy restore uses the tombstone feed id');
+    assert.strictEqual(new Date(pos.occurred_at).toISOString(), '2026-12-18T08:00:00.000Z', 'legacy restore keeps the tombstone timestamp');
+    answer = { etag: '"t9"', items: [], withdrawn: [], restored: [restoredItem] };
+    await feeds.run();
+    pos = await positionRow();
+    assert.strictEqual(Number(pos.id), originalIdB, 'site restore after legacy keeps the same row');
+    assert.strictEqual(new Date(pos.occurred_at).toISOString(), '2026-12-18T08:00:00.000Z', 'site restore after legacy does not rewrite the original timestamp');
+    answer = { etag: '"t10"', items: [], withdrawn: [], restored: [restoredItem] };
+    await feeds.run();
+    pos = await positionRow();
+    assert.strictEqual(new Date(pos.occurred_at).toISOString(), '2026-12-18T08:00:00.000Z', 'replayed site restore keeps the original timestamp');
 
     console.log('feed-today-orders: both Today readers preserve starts_at attribution and test-account exclusion');
     process.exit(0);
