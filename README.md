@@ -325,7 +325,7 @@ sudo apt install certbot python3-certbot-dns-cloudflare
 
 `social`, `chat`, `game`, `stream`, `economy`, `achievement`, `moderation`, `system`, `service`, `admin`
 
-Users can toggle each category's enabled/sound/toast/email preferences at `openvibe.network/my` → Notifications tab.
+Users can toggle each category's enabled/sound/push/toast/email preferences at `openvibe.network/my` → Notifications tab.
 
 ### Quiet hours and digests
 
@@ -334,6 +334,8 @@ The bell's tabs (All · Mentions · Live · Deals & alerts · System · Agents) 
 A person can set a do-not-disturb window with `GET`/`PUT /api/notifications/quiet-hours` — `{ enabled, start: 'HH:MM', end: 'HH:MM', tz }`, default off at 22:00–07:00 UTC; the GET also reports `in_quiet`. Normal notification email and browser push wait until the window ends; `critical` notifications still go at once. The notification itself is always stored and appears in the bell.
 
 Each category can choose `digest`: `off` (the default, NULL), `hourly`, `daily` or `weekly`, through `PUT /api/notifications/preferences`. A digested category is not emailed one by one: `runDigests()` sends one summary email after the period is due (daily and weekly at 08:00 or later in the person's quiet-hours zone, never during quiet hours), lists up to 20 items and says "and N more", then marks them emailed. It runs every 15 minutes in `server/index.js` and uses the same daily caps and verified/bounced-address checks as the email queue.
+
+Each category can also choose `push` (migration `0129_notification_push_channel.sql`): NULL (the default) or `true` sends a browser push to the person's subscribed devices, `false` keeps that category's notices in the bell without a push. An explicit `false` wins over everything, `critical` included, as an explicit `email: false` does for mail; otherwise quiet hours hold a normal push (it is not sent later; the bell has it) and let a `critical` one through. `create()` and a keyed `upsert()`'s first sighting share this rule (`pushHeld()`), read from the database at dispatch and once more by `sendPush()` right before it sends, so a "push off" saved a moment earlier holds that push. Each switch takes `true` or `false` (also `1`/`0`; `null` on `email` and `push` for the default); anything else is refused with 400, never read as on. A request writes only the channels it names, so two edits of one category at once both stay.
 
 ### Cross-Service Push
 
@@ -373,6 +375,7 @@ their per-category email choice.
 | `trade.alert.triggered` | Trade (`source: trade`) | `subject.id` (`subject.type: user`) | `TRADE_ALERT`, `service`, high |
 | `live.stream.started` | Live (`source: live`) | every follower of `payload.channel.subject`, plus everyone with `stream_live_all` on | `STREAM_LIVE`, `stream`, high; the Discord live alert after commit |
 | `today.event.scheduled` | Today (`source: today`) | every follower of `subject.id`, for a public or followers-only stream 15 min to 14 days ahead; at most 3 announced schedules per streamer a day | `STREAM_SCHEDULED`, `stream`, low (the bell, no toast); the time in the stream's own zone |
+| `today.event.updated` | Today | everyone told by the matching `today.event.scheduled` who still follows, has streams on and has no block with the streamer either way (no one new) | those notices take the new title and time in place: read state and order stay, a dismissed notice is left alone, nothing is pushed, an older or repeated `seq` changes nothing |
 | `today.event.cancelled` | Today | everyone told by the matching `today.event.scheduled` | those notices are dismissed |
 
 **Go-lives.** The followers are Network's own follow graph (see "Follow graph"): the active
@@ -385,6 +388,18 @@ announcement an hour, eight a day; `stream_live_cooldown_min`, `stream_live_dail
 `server/notifications/stream-live.js`. This consumer is the only go-live path (compatibility register C-85): Live
 publishes `live.stream.started` and makes no direct call. Follows have been Network's since 2026-09-26, and the
 cutover flag that held the consumer back is gone.
+
+**Scheduled streams.** Network keeps each Today stream's latest version (`today_event_states`: the highest `seq`,
+and a cancellation for good), so the order Events delivers in does not matter: a schedule that arrives after an
+edit announces the stream as edited (under the same window and visibility rules), and one that arrives, or is
+retried, after the cancellation announces nothing. A schedule or an edit Today wrote more than 7 days before it
+arrives (the time in its `event_id`, which every retry keeps) changes nothing either, so neither can outlast the kept
+version that would have stopped it (an old edit cannot put back a time the stream has moved on from). A follower
+with a block with the streamer either way is not told. The kept rows are in the streamer's export, go with their
+account, and are pruned 30 days after their last change once the stream is past (and at once when their owner is
+erased, should an older release have erased the account without them). Each handler locks the streamer's
+`users` row before it writes (the erasure fence), so an event delivered after the account was erased keeps no row
+and tells nobody.
 
 **Project usage.** `tools.usage.recorded` and `events.usage.recorded` (hourly rollups of a developer
 project's use, `common.usage-recorded@1`) are kept per project and day (`server/developer/usage.js`,
@@ -652,6 +667,37 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
   history it held before; the folded accounts' rows share one more 5000-row limit, and a cut in either is listed in the
   README as usual. Totals and events are read in one snapshot, so an award landing meanwhile shows in both or neither.
 
+### What the leaderboard switch hides
+
+The switch (`person_levels.leaderboard`, on by default) is about the leaderboard only. Turning it off hides the
+person from the all-time and weekly boards (`GET /api/v1/levels/board`: not in `top`, not in anyone's `around`, and
+their own `me` is `null`), gives them no `rank` (`GET /api/v1/levels/people/:username`), and hides their level on
+their user card (`server/profile/card.js`) and on their feed posts (`server/feed/api.js`). The server reads the switch
+on every request, so a card or board it built just before the change is not served again after it. The `rank` a person
+read gives is the board's all-time rank: the same people, with test accounts left out except the person themself.
+
+It does not hide the level or experience on the public page (`/@username`, profile@1), on
+`GET /api/v1/levels/people/:username`, or in `GET /api/v1/levels/batch` (the level next to a name in chat). The
+setting's text in `/my` says so. Hiding the level there too, or changing the default, is a product decision that has
+not been made; until it is, nothing here broadens the switch.
+
+The delay after a change is HTTP caching only, at most 30 seconds: the board's anonymous copy and
+`GET /api/v1/levels/people/:username` (the `rank`) are `Cache-Control: public, max-age=30`, so a shared cache or a
+browser can show the old answer for up to 30 seconds; a signed-in board read is `private, max-age=30`, so only that
+person's own browser can. The card (`no-store`) and a signed-in feed (`private, no-store`) change at once; the
+anonymous feed is `public, max-age=30` like the board. After a save, `/my` says "Saved. The leaderboards and your rank
+can take up to 30 seconds to catch up."
+
+In `/my` the switch shows only a side the server confirmed: an answer that names the setting (a boolean
+`leaderboard`). Before the first read (`GET /api/v1/me/levels`) answers and after a read that failed it shows no side,
+cannot be toggled, and offers Try again, which reads the setting again. A save is settled only by the `PUT`'s own
+answer naming the side, or by a read back that shows the side asked for (a late copy of the same save can only write
+that same side). An empty or malformed answer, a dropped connection, a timeout (408) or a 5xx leaves the outcome
+unknown, so the setting is read back at once; a read back that still shows the old side settles nothing either (the
+save may still land), so the switch keeps no side, says "Not saved yet." and Try again sends the same save once more.
+A refusal (any other 4xx) of a save made from a confirmed side is an answer: the switch returns to that side and says
+"Could not save. Try again."
+
 ## Multi-Account Switching
 
 Google-style account management supporting up to 5 accounts:
@@ -875,6 +921,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `locker_key_backups` | The wrapped private keys, one row per person and kind (`passphrase`, `recovery`, `passkey`); opaque to Network |
 | `locker_key_history` | Every Locker key change, append-only: the fingerprint before and after |
 | `user_follows` | The follow graph by subject (follower, target type and id, active, notify flags, per-pair revision, source) |
+| `today_event_states` | The latest version of each OpenVibe.Today stream the events consumer heard about (seq, status, title, time, visibility) |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
 
 ---
@@ -1080,6 +1127,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-sdk: v0.236.0
-- openvibe-shared: v4.490.0
+- openvibe-contracts: v0.491.0
+- openvibe-sdk: v0.239.0
+- openvibe-shared: v4.495.0
 <!-- versions:end -->
