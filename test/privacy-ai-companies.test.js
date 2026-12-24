@@ -5,7 +5,7 @@
 //   node test/privacy-ai-companies.test.js
 const assert = require('assert');
 const http = require('http');
-const { createAiCompanies, render, insert } = require('../server/privacy/ai-companies');
+const { createAiCompanies, render, insert, MAX_BYTES } = require('../server/privacy/ai-companies');
 
 const ANTHROPIC = {
     id: 'anthropic', company: 'Anthropic', label: 'private', says: 'Keeps what you send for 30 days, and does not train on it.',
@@ -110,6 +110,38 @@ async function units() {
     console.log('ai companies: kept an hour, one read at a time, the last good list when AI fails, never "nobody" for a failure');
 }
 
+// A huge answer is refused while it is read, not after it is held: the cap is on what is read off the wire.
+async function huge() {
+    let pulled = 0;
+    const chunk = new Uint8Array(64 * 1024).fill(32);
+    const endless = () => new Response(new ReadableStream({
+        pull(c) { if (pulled >= 64 * 1024 * 1024) return c.close(); pulled += chunk.length; c.enqueue(chunk); },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+    let list = createAiCompanies({ aiUrl: 'http://ai.test', fetchImpl: async () => endless(), log: quiet });
+    let got = await list.get();
+    assert.strictEqual(got.companies, null, 'a 64 MB answer is a failed read');
+    // The stream itself queues a chunk or two ahead of the reader; the old read took all 64 MB.
+    assert.ok(pulled <= MAX_BYTES + 4 * chunk.length, `read no further than the cap (read ${pulled} bytes)`);
+
+    // A declared length over the cap is not read at all.
+    pulled = 0;
+    const declared = () => new Response(new ReadableStream({ pull(c) { pulled += chunk.length; c.enqueue(chunk); } }),
+        { status: 200, headers: { 'content-length': String(MAX_BYTES + 1) } });
+    list = createAiCompanies({ aiUrl: 'http://ai.test', fetchImpl: async () => declared(), log: quiet });
+    got = await list.get();
+    assert.strictEqual(got.companies, null);
+    assert.ok(pulled <= chunk.length, 'a declared length over the cap is refused before its body is read');
+
+    // A list under the cap that arrives in pieces, one character split between two of them, is read whole.
+    const bytes = Buffer.from(JSON.stringify({ companies: [{ ...ANTHROPIC, company: 'Ünïcode AI' }], count: 1 }));
+    const split = bytes.indexOf(Buffer.from('Ü')) + 1;
+    const pieces = [bytes.subarray(0, split), bytes.subarray(split)];
+    list = createAiCompanies({ aiUrl: 'http://ai.test', fetchImpl: async () => new Response(new ReadableStream({ pull(c) { const p = pieces.shift(); if (p) c.enqueue(new Uint8Array(p)); else c.close(); } }), { status: 200 }), log: quiet });
+    got = await list.get();
+    assert.deepStrictEqual(got.companies.map((c) => c.company), ['Ünïcode AI']);
+    console.log('ai companies: an answer over the cap is refused as it is read, never held whole');
+}
+
 function insertion() {
     const page = '<nav class="ov-legal-toc"><ol><li><a href="#s4">What we collect</a></li><li><a href="#s9">Who we share with</a></li><li><a href="#s10">How long</a></li></ol></nav>\n'
         + '<section><h2 id="s9">Who we share with</h2><p>OVH…</p></section>\n<section><h2 id="s10">How long</h2></section>\n<nav class="ov-legal-more"></nav>';
@@ -178,6 +210,7 @@ process.exitCode = 1;
 const keepAlive = setInterval(() => {}, 1000);
 (async () => {
     await units();
+    await huge();
     insertion();
     await page();
 })().then(() => { clearInterval(keepAlive); process.exit(0); }).catch((err) => { console.error(err); process.exit(1); });

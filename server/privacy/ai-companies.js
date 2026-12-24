@@ -54,6 +54,38 @@ function parse(status, text) {
 }
 
 /**
+ * The answer's text, read no further than MAX_BYTES: a longer answer is a failed read, refused before it is held in
+ * memory (a declared length over the cap is not read at all, a stream is cancelled at the first byte past it).
+ */
+async function bodyText(r) {
+    const declared = Number(r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-length') : NaN);
+    const tooLarge = () => new Error('too large');
+    if (declared > MAX_BYTES) {
+        if (r.body && typeof r.body.cancel === 'function') r.body.cancel().catch(() => {});
+        throw tooLarge();
+    }
+    if (!r.body || typeof r.body.getReader !== 'function') {
+        const text = typeof r.text === 'function' ? await r.text() : '';
+        if (Buffer.byteLength(text) > MAX_BYTES) throw tooLarge();
+        return text;
+    }
+    const reader = r.body.getReader();
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > MAX_BYTES) {
+            reader.cancel().catch(() => {});
+            throw tooLarge();
+        }
+        chunks.push(value);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
  * The kept list. get() answers { companies, at, failedAt } (companies null before the first good read): the kept list
  * while it is less than an hour old; after that one read is started and the kept list answers meanwhile, or the page
  * waits for that read (at most TIMEOUT_MS) when there is none yet.
@@ -65,9 +97,7 @@ function createAiCompanies({ aiUrl = process.env.OV_AI_INTERNAL_URL || 'http://1
 
     async function read() {
         const r = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json', 'user-agent': 'OpenVibe.Network privacy page' } });
-        const text = await r.text();
-        if (text.length > MAX_BYTES) throw new Error('too large');
-        const out = parse(r.status, text);
+        const out = parse(r.status, await bodyText(r));
         if (out instanceof Error) throw out;
         return out;
     }
@@ -134,4 +164,4 @@ function insert(html, section) {
 
 const enabled = () => process.env.NETWORK_PRIVACY_AI_COMPANIES === '1';
 
-module.exports = { createAiCompanies, render, insert, parse, enabled, HOUR_MS, ANCHOR };
+module.exports = { createAiCompanies, render, insert, parse, enabled, HOUR_MS, ANCHOR, MAX_BYTES };
