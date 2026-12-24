@@ -100,7 +100,7 @@ contracts (Contracts) or the Frame (Shared).
   `/oauth/userinfo` returns the same.
 - Capabilities (audience `openvibe.network`): `identity.subject.resolve`, `mods.grant.manage`,
   `network.account.deletion.confirm`, `network.account.export.contribute`, `network.analytics.creator.read`,
-  `network.blocks.read`, `network.coins.credit|debit|transfer`, `network.follows.read|write`,
+  `network.ai_training.read`, `network.blocks.read`, `network.coins.credit|debit|transfer`, `network.follows.read|write`,
   `network.presence.read`, `network.integration.github.read`, `network.modules.read|write`,
   `network.notifications.push`, `network.operator.alert`, `network.project.manage|read`, `network.secret.use`,
   `network.staff.read`, `network.status.incident`; the hub's `network.machines.read|manage`. Grants other services
