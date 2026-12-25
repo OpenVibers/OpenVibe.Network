@@ -19,6 +19,9 @@ const LEVELS = ['read', 'write'];
 const KEY_PREFIX = 'ovc_';
 
 const nowIso = () => new Date().toISOString();
+/** A write for a person goes in only while their account is not erased (INSERT ... SELECT ... WHERE NOT_ERASED, the
+ *  subject as its parameter): a call that started before the erasure committed leaves no Connect row behind it. */
+const NOT_ERASED = 'NOT EXISTS (SELECT 1 FROM users WHERE subject_id = ? AND deleted_at IS NOT NULL)';
 const hash = (text) => crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
 
 class ConnectError extends Error {
@@ -41,9 +44,9 @@ async function ensurePersonCaller(db, subject, name = 'You') {
     const id = `per_${hash(subject).slice(0, 32)}`;
     const row = await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id);
     if (row) return row;
-    await db.prepare(`INSERT INTO connect_callers (id, subject, kind, name, created_at) VALUES (?, ?, 'person', ?, ?)
-                      ON CONFLICT (id) DO NOTHING`).run(id, subject, String(name || 'You').slice(0, 100), nowIso());
-    return await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id);
+    await db.prepare(`INSERT INTO connect_callers (id, subject, kind, name, created_at) SELECT ?, ?, 'person', ?, ? WHERE ${NOT_ERASED}
+                      ON CONFLICT (id) DO NOTHING`).run(id, subject, String(name || 'You').slice(0, 100), nowIso(), subject);
+    return (await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id)) || null;
 }
 
 /** A service acting for the person: one row per service, made on first use. */
@@ -53,9 +56,9 @@ async function ensureServiceCaller(db, subject, service, name) {
     const id = `svc_${String(service || '').replace(/[^a-z0-9-]/gi, '').slice(0, 40).toLowerCase()}_${hash(subject).slice(0, 24)}`;
     const row = await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id);
     if (row) return row;
-    await db.prepare(`INSERT INTO connect_callers (id, subject, kind, name, created_at) VALUES (?, ?, 'service', ?, ?)
-                      ON CONFLICT (id) DO NOTHING`).run(id, subject, String(name || service || 'A service').slice(0, 100), nowIso());
-    return await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id);
+    await db.prepare(`INSERT INTO connect_callers (id, subject, kind, name, created_at) SELECT ?, ?, 'service', ?, ? WHERE ${NOT_ERASED}
+                      ON CONFLICT (id) DO NOTHING`).run(id, subject, String(name || service || 'A service').slice(0, 100), nowIso(), subject);
+    return (await db.prepare('SELECT * FROM connect_callers WHERE id = ?').get(id)) || null;
 }
 
 /**
@@ -176,5 +179,5 @@ async function revokeCaller(db, callerId, subject) {
 
 module.exports = {
     ensurePersonCaller, ensureServiceCaller, createKeyCaller, findByKey, touch, listCallers,
-    grantOf, grantsOf, setGrant, revokeCaller, view, ConnectError, LEVELS, KEY_PREFIX,
+    grantOf, grantsOf, setGrant, revokeCaller, view, ConnectError, LEVELS, KEY_PREFIX, NOT_ERASED,
 };
