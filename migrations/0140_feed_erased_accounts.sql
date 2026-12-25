@@ -1,5 +1,5 @@
 -- phase: migrate
--- An erased account's cards leave the network feed (audit 12-24): erasure (server/identity/account-data.js) now deletes
+-- An erased account's cards leave the network feed: erasure (server/identity/account-data.js) now deletes
 -- them in its own transaction, and this removes what accounts erased before that kept: their feed cards (a Live
 -- "<name> went live: …" card kept the old name in its title), the saved place of a removed Today card of theirs, and
 -- the handles and Quest checks that named them. Idempotent.

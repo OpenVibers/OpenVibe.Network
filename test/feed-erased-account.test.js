@@ -3,7 +3,7 @@
 // the stream's first frame; after their account is erased, /api/v1/feed, /wall, /search and ?site=live name neither
 // their subject nor their old name, and feed_items holds no row for them. A collector's late write stores nothing, and
 // a row from an account erased before this rule (or written before the erasure committed) is left out of every read
-// and removed by migrations/0139_feed_erased_accounts.sql.
+// and removed by migrations/0140_feed_erased_accounts.sql.
 //   node test/feed-erased-account.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -91,7 +91,7 @@ const accounts = require('../server/identity/account-data');
     assert.strictEqual((await store.listItems(db, { viewerSubject: EARLIER, limit: 40 })).rows.some((r) => r.actor_subject === EARLIER), false, 'not even to its own subject');
 
     // Accounts erased before this release: the migration removes what they left.
-    await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0139_feed_erased_accounts.sql'), 'utf8'));
+    await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0140_feed_erased_accounts.sql'), 'utf8'));
     assert.strictEqual(Number((await db.prepare('SELECT count(*) AS n FROM feed_items WHERE actor_subject = ?').get(EARLIER)).n), 0, 'the migration removes an earlier erased account\'s rows');
     assert.strictEqual(Number((await db.prepare('SELECT count(*) AS n FROM feed_items WHERE actor_subject = ?').get(BYSTANDER)).n), 1, 'and keeps everyone else\'s');
 
