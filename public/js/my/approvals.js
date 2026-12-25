@@ -42,7 +42,11 @@ function approvalsHost(agent) {
     return typeof h === 'string' ? h : String(h.id || h.type || '');
 }
 
-function setApprovalsBadge(n) {
+// The tab's number is the agents' requests plus, for a project's owner or admin, the app access requests waiting.
+const approvalsBadgeParts = { agents: 0, grants: 0 };
+function setApprovalsBadge(count, part = 'agents') {
+    approvalsBadgeParts[part] = Math.max(0, Number(count) || 0);
+    const n = approvalsBadgeParts.agents + approvalsBadgeParts.grants;
     const btn = [...document.querySelectorAll('.section-tabs button')].find((b) => b.getAttribute('onclick')?.includes("'approvals'"));
     if (!btn) return;
     let badge = btn.querySelector('.tab-badge');
@@ -147,6 +151,7 @@ async function decideApproval(id, action, row) {
 }
 
 async function loadApprovals() {
+    refreshAppAccess();
     if (approvalsState.loading) return;
     // An anonymous session has no confirmations to read (the API needs a full account): say so, call nothing.
     if (typeof isAnonSession === 'function' && isAnonSession()) {
@@ -173,4 +178,44 @@ async function loadApprovals() {
 async function refreshApprovalsBadge() {
     if (typeof isAnonSession === 'function' && isAnonSession()) return;
     try { const r = await apiFetch('/api/v1/confirmations?state=pending&limit=100'); setApprovalsBadge((r.confirmations || []).filter((c) => c.state === 'pending').length); } catch { /* signed out or offline: no badge */ }
+}
+
+/* App access requests (plan new 328): an owner or admin of a developer project decides which capabilities its apps get,
+   in the review queue (/admin/review). This card says how many wait and links there; it decides nothing itself. Shown
+   only to someone the server counts as such a reviewer (a 403 hides it). A failed read is never "none": a card already
+   shown says it could not check and offers Try again, and the badge keeps its last number. */
+let appAccessSeq = 0;
+let appAccessShownFor = null;
+async function refreshAppAccess() {
+    const card = document.getElementById('app-access-card');
+    if (!card) return;
+    if (typeof isAnonSession === 'function' && isAnonSession()) { card.hidden = true; setApprovalsBadge(0, 'grants'); return; }
+    const seq = ++appAccessSeq;
+    const token = getAuthToken();
+    let r = null;
+    let failed = false;
+    try { r = await apiFetch('/admin/review/count?only=grants', { token }); } catch (e) { if (e.status !== 401 && e.status !== 403) failed = true; }
+    // A later read went out meanwhile, or another account is active now: this answer is not about the page shown.
+    if (seq !== appAccessSeq || getAuthToken() !== token) return;
+    const text = document.getElementById('app-access-text');
+    const retry = document.getElementById('app-access-retry');
+    const open = document.getElementById('app-access-open');
+    if (retry && !retry.dataset.wired) { retry.dataset.wired = '1'; retry.addEventListener('click', () => refreshAppAccess()); }
+    if (failed) {
+        if (appAccessShownFor !== token) return;
+        if (text) text.textContent = 'App access requests could not be checked just now.';
+        if (retry) retry.hidden = false;
+        return;
+    }
+    const n = r && r.counts ? Number(r.counts.grants) : NaN;
+    if (!Number.isInteger(n) || n < 0) { card.hidden = true; appAccessShownFor = null; setApprovalsBadge(0, 'grants'); return; }
+    const days = Number(r.oldest_days);
+    if (text) text.textContent = n
+        ? `${n} app access request${n === 1 ? ' waits' : 's wait'} for your decision in your projects.${Number.isInteger(days) && days > 0 ? ` The oldest has waited ${days} day${days === 1 ? '' : 's'}.` : ''}`
+        : 'No app in your projects waits for access.';
+    if (open) open.textContent = n ? 'Review the requests' : 'Open the review queue';
+    if (retry) retry.hidden = true;
+    card.hidden = false;
+    appAccessShownFor = token;
+    setApprovalsBadge(n, 'grants');
 }

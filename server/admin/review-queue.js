@@ -465,6 +465,22 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     // answer, so someone who is not editorial staff gets a 403 to read, not the staff-only page.
     router.get('/count', requireAuth, async (req, res, next) => {
         try {
+            if (req.query.only === GRANTS.id) {
+                // The account page's App access card: only the project owner's or admin's requests, without asking the
+                // publication services anything. Its own role check, and a failed check or read is said, never 0.
+                const actor = await grantActor(req);
+                if (req.rqGrantFailed) return res.status(503).set('Cache-Control', 'no-store').set('Retry-After', '30').json({ error: 'unavailable', detail: 'your projects could not be checked; try again' });
+                if (!actor) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'owner or admin of a project required' });
+                const g = await collectGrants({ db: await dbOf(req), subject: actor.subject, settings: devSettings(req), now: now() });
+                if (g.errors.length) return res.status(503).set('Cache-Control', 'no-store').set('Retry-After', '30').json({ error: 'unavailable', detail: 'the app access requests could not be read; try again' });
+                const first = g.items.length ? Date.parse(g.items[0].createdAt) : NaN;
+                return res.set('Cache-Control', 'no-store').json({
+                    total: g.total, counts: { [GRANTS.id]: g.total },
+                    oldest_at: Number.isFinite(first) ? new Date(first).toISOString() : null,
+                    oldest_days: Number.isFinite(first) ? Math.max(0, Math.floor((now() - first) / 86400000)) : null,
+                    unreachable: [],
+                });
+            }
             if (!await anyReviewer(req)) {
                 if (req.rqGrantFailed) return res.status(503).set('Cache-Control', 'no-store').set('Retry-After', '30').json({ error: 'unavailable', detail: 'your projects could not be checked; try again' });
                 return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage or admin required' });
