@@ -140,6 +140,73 @@ function aiSetupIsChoice(step, offer) {
     return selected.provider === offer.provider && selected.model === offer.model;
 }
 
+/* 12-24 (plan new 305): "working" or "failing" beside each recommended offer, from evidence only, and what "Use the
+   recommended set" kept with its reason. An offer nobody can vouch for says "Not checked", never "working". */
+let aiSetupPassed = {};      // 'step|provider|model' -> true: a real (not stub) test on this page that this offer answered
+let aiSetupFill = null;      // the last "Use the recommended set": { at, filled, kept: [{ id, name, reason }] } or { at, unread }
+
+const aiSetupSame = (a, b) => !!(a && b) && a.provider === b.provider && (a.model || null) === (b.model || null);
+
+/** A test answer that counts as proof: ok, real, and named for what answered (a fallback vouches for itself only). */
+function aiSetupNotePassed(step, r) {
+    if (step && r && r.ok === true && !r.synthetic && r.provider) aiSetupPassed[`${step.id}|${r.provider}|${r.model || ''}`] = true;
+}
+
+/** 'failing' (AI's circuit is open for it), 'working' (it answered a test here, or it is the route's pick and the route
+ *  answered in the last 30 days with nothing failing), or null: not known. An older AI without these fields is null. */
+function aiSetupOfferHealth(step, offer) {
+    if (!step || !offer) return null;
+    const onRoute = Array.isArray(step.offers) && step.offers.some((o) => aiSetupSame(o, offer));
+    const listed = Array.isArray(step.failing_offers);
+    if (listed && step.failing_offers.some((f) => f && f.provider === offer.provider && (f.model == null || f.model === offer.model))) return 'failing';
+    if (step.state === 'failing' && onRoute) return 'failing';
+    if (aiSetupPassed[`${step.id}|${offer.provider}|${offer.model || ''}`]) return 'working';
+    if (listed && onRoute && step.state === 'ready' && offer.configured && aiSetupSame(step.current, offer)
+        && step.spend && Number(step.spend.calls_30d) > 0) return 'working';
+    return null;
+}
+
+function aiSetupHealthPill(step, offer) {
+    const h = aiSetupOfferHealth(step, offer);
+    if (h === 'failing') return '<span class="setup-pill bad" data-health="failing"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Failing</span>';
+    if (h === 'working') return '<span class="setup-pill ok" data-health="working"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Working</span>';
+    return offer && offer.configured ? '<span class="setup-pill" data-health="unknown">Not checked</span>' : '';
+}
+
+const AI_SETUP_KEPT_WORDS = { 'no route': 'This job has no route yet' };
+
+/** The steps a "Use the recommended set" answer kept as they were, with AI's reason; null when the answer is unreadable. */
+function aiSetupFillKept(out, steps) {
+    if (!out || !Array.isArray(out.applied)) return null;
+    const byId = new Map(out.applied.filter((x) => x && typeof x.step === 'string').map((x) => [x.step, x]));
+    return (steps || []).filter((s) => { const x = byId.get(s.id); return !x || x.ok !== true; }).map((s) => {
+        const x = byId.get(s.id);
+        const reason = !x ? (s.route ? 'OpenVibe.AI did not say it filled this job' : 'This job has no route to fill; set it in its step')
+            : AI_SETUP_KEPT_WORDS[x.error] || String(x.error || 'OpenVibe.AI did not say why');
+        return { id: s.id, name: aiSetupStepName(s), reason };
+    });
+}
+
+/** Start: what the last fill did, every job with its recommended offer and health, the kept ones with their reasons. */
+function aiSetupFillHtml() {
+    if (!aiSetupFill || !aiSetupState) return '';
+    const at = new Date(aiSetupFill.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (aiSetupFill.unread) return `<section class="setup-fill" aria-label="What the recommended set did"><h3>The recommended set, at ${esc(at)}</h3>
+        <p class="setup-note bad">OpenVibe.AI did not say which jobs it filled. Open each job to check it.</p></section>`;
+    const kept = new Map(aiSetupFill.kept.map((k) => [k.id, k]));
+    const rows = aiSetupState.steps.map((s) => {
+        const k = kept.get(s.id);
+        const rec = s.recommended || {};
+        return `<li class="setup-fill-row" data-step="${esc(s.id)}"><span class="setup-done-name"><strong>${esc(aiSetupStepName(s))}</strong>
+            <span class="muted">${esc(rec.provider_name || rec.provider || '')} · ${esc(rec.label || rec.model || '')}</span></span>
+            ${aiSetupHealthPill(s, rec)}
+            <span class="setup-done-out ${k ? 'todo' : 'ok'}">${k ? `Kept: ${esc(k.reason)}` : 'Filled'}</span></li>`;
+    }).join('');
+    return `<section class="setup-fill" aria-label="What the recommended set did"><h3>The recommended set, at ${esc(at)}</h3>
+        <p class="muted">${aiSetupFill.filled} filled, ${aiSetupFill.kept.length} kept as they were.</p>
+        <ul class="setup-done-list">${rows}</ul></section>`;
+}
+
 async function loadAiSetup(force) {
     const main = document.getElementById('setup-main');
     if (!main) return;
@@ -301,7 +368,8 @@ function renderAiSetupStep() {
             <section class="setup-rec" aria-label="Recommended provider">
                 <div class="setup-rec-main">
                     <div class="setup-rec-top"><span class="setup-rec-flag"><i class="fa-solid fa-star" aria-hidden="true"></i> ${aiSetupIsChoice(step, step.recommended) ? 'Recommended' : 'Chosen'}</span>
-                        ${keyless ? '<span class="setup-pill ok">No key needed</span>' : selected.configured ? '<span class="setup-pill ok"><i class="fa-solid fa-check" aria-hidden="true"></i> Key saved</span>' : '<span class="setup-pill todo">Key needed</span>'}</div>
+                        ${keyless ? '<span class="setup-pill ok">No key needed</span>' : selected.configured ? '<span class="setup-pill ok"><i class="fa-solid fa-check" aria-hidden="true"></i> Key saved</span>' : '<span class="setup-pill todo">Key needed</span>'}
+                        ${aiSetupHealthPill(step, selected)}</div>
                     <h4>${esc(selected.provider_name)}<span class="setup-model"> · ${esc(selected.label || selected.model)}</span></h4>
                     <p class="setup-why">${esc(step.recommended.why || selected.why || '')}</p>
                     ${selected.note ? `<p class="setup-note">${esc(selected.note)}</p>` : ''}
@@ -432,6 +500,7 @@ async function runAiSetupTest(stepId) {
         const body = { provider: selected.provider };
         if (step.route) body.model = selected.model;
         const result = await api(`/api/admin/ai/setup/test/${encodeURIComponent(step.id)}`, { method: 'POST', body });
+        aiSetupNotePassed(step, result);
         out.innerHTML = aiSetupTestHtml(step, result);
         out.hidden = false;
         if (status) status.textContent = '';
@@ -483,9 +552,10 @@ function renderAiSetupStart() {
                     <h3><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> One tap</h3>
                     <p class="muted">Proposes a model for every job from the keys you have saved, and a safe monthly cap for each. You read it, then save it all. Keys stay yours: paste each once, in its step.</p>
                     <button class="btn btn-primary btn-sm" onclick="selectAiSetupStep('${AI_SETUP_PLAN}')"><i data-ov-icon="wand" aria-hidden="true"></i> Set this up for me</button>
-                    <button class="btn btn-outline btn-sm" onclick="applyAiSetupRecommended()"><i class="fa-solid fa-check"></i> Use the recommended set</button>
+                    <button class="btn btn-outline btn-sm" onclick="applyAiSetupRecommended()" ${aiSetupBusy ? 'disabled' : ''}><i class="fa-solid fa-check"></i> Use the recommended set</button>
                 </div>
             </section>
+            ${aiSetupFillHtml()}
             <footer class="setup-card-foot">
                 <button class="btn btn-outline" onclick="selectAiSetupStep('${esc(first.id)}')"><i class="fa-solid fa-play"></i> Start with ${esc(aiSetupStepName(first))}</button>
                 <button class="btn btn-primary" onclick="selectAiSetupStep('${AI_SETUP_PROVIDERS}')">Providers and keys <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
@@ -537,6 +607,7 @@ async function testAllAiSetup() {
                 const body = { provider: selected.provider };
                 if (step.route) body.model = selected.model;
                 const r = await api(`/api/admin/ai/setup/test/${encodeURIComponent(step.id)}`, { method: 'POST', body });
+                aiSetupNotePassed(step, r);
                 passed++;
                 if (out) { out.textContent = `Answered${r.latency_ms ? ` in ${Math.round(r.latency_ms)} ms` : ''}`; out.className = 'setup-done-out ok'; }
             } catch (err) {
@@ -725,16 +796,24 @@ async function applyAiSetupPlan() {
 async function applyAiSetupRecommended() {
     if (aiSetupBusy) return;
     aiSetupBusy = true;
+    const steps = (aiSetupState && aiSetupState.steps) || [];
+    if (aiSetupStep === AI_SETUP_START) renderAiSetup();
     try {
         const out = await api('/api/admin/ai/setup/recommended', { method: 'POST', body: {} });
-        const ok = (out.applied || []).filter((x) => x.ok).length;
-        const bad = (out.applied || []).filter((x) => !x.ok);
-        toast(bad.length ? `Recommended set saved for ${ok}; ${bad.length} needs a key first` : `Recommended set saved for all ${ok} task kinds`);
+        const kept = aiSetupFillKept(out, steps);
+        aiSetupFill = kept ? { at: Date.now(), kept, filled: steps.length - kept.length } : { at: Date.now(), unread: true };
+        if (!kept) toast('OpenVibe.AI did not say which jobs it filled', 'warning');
+        else toast(kept.length ? `Recommended set filled ${aiSetupFill.filled}; ${kept.length} kept as they were (see Start)` : `Recommended set filled all ${aiSetupFill.filled} jobs`, kept.length ? 'warning' : undefined);
         aiSetupState = null;
         await loadAiSetup(true);
     } catch (err) {
-        toast(err.message || 'The recommended set was not saved', 'error');
-    } finally { aiSetupBusy = false; }
+        // A lost answer is not "nothing saved": AI may have filled some jobs before it, so the page says it cannot tell.
+        aiSetupFill = { at: Date.now(), unread: true };
+        toast(err.message || 'The recommended set may not be saved', 'error');
+    } finally {
+        aiSetupBusy = false;
+        if (aiSetupState && aiSetupStep === AI_SETUP_START) renderAiSetup();
+    }
 }
 
 /* ═══════════════════════════════════════════════════════════════
