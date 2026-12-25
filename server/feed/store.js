@@ -28,10 +28,25 @@ const iso = (v) => {
     return Number.isFinite(t) ? new Date(t).toISOString() : null;
 };
 const ms = (v) => { const t = Date.parse(String(v == null ? '' : v)); return Number.isFinite(t) ? t : NaN; };
-/** The price of an offer, as the feed states it: a number and an ISO code, or nothing. */
-const priceAmount = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
-const priceCurrency = (v) => (/^[A-Za-z]{3}$/.test(String(v || '')) ? String(v).toUpperCase() : null);
-const wasPrice = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null);
+/**
+ * The price of an offer, as the feed states it: a number and an ISO code together, or nothing. Only a number, or a
+ * string that is a plain decimal ('8', '8.00'), states an amount: nothing (null, undefined), a blank, a boolean, an
+ * array or an object is unknown, never 0 (Number(null), Number(false), Number(' ') and Number([]) are all 0: an edit
+ * that left the price out used to store $0, 12-21). A stated 0 is a genuine free offer and is kept as 0. An amount
+ * without its currency, or a currency without its amount, is half a price and states nothing (review of #1600).
+ */
+const DECIMAL = /^\s*\d+(?:\.\d+)?\s*$/;
+function statedAmount(v) {
+    const n = typeof v === 'number' ? v : (typeof v === 'string' && DECIMAL.test(v) ? Number(v) : NaN);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+}
+const statedCurrency = (v) => (typeof v === 'string' && /^\s*[A-Za-z]{3}\s*$/.test(v) ? v.trim().toUpperCase() : null);
+/** → { amount, currency } or null: both halves stated, or no price at all. */
+function statedPrice(amount, currency) {
+    const a = statedAmount(amount);
+    const c = statedCurrency(currency);
+    return a != null && c ? { amount: a, currency: c } : null;
+}
 
 const countsJson = (v) => {
     if (!v || typeof v !== 'object') return '{}';
@@ -44,6 +59,12 @@ const countsJson = (v) => {
 };
 
 /** → { item, created } */
+/*
+ * `via` (optional): the producer writing the row ('site': server/feed/site-feeds.js). A row is that producer's own only
+ * while that producer alone wrote it: a new row takes it, a write by the same producer keeps it, and a write by anyone
+ * else (another collector, a URL twin of another producer's row) clears it, so a producer's removals never reach a row
+ * it shares. A row with no `via` belongs to nobody alone and is never removed by removeOwned.
+ */
 // A title that is only a file name or a bare code ("1000012166", "IMG_2041.jpg", "22845-00") says nothing on a card
 // (plan §I.2, the owner 11-13). The card leads with the start of its text instead, or a plain line for its kind.
 const FILE_TITLE = /^(?:(?:img|vid|pxl|dsc|dscn|screenshot|photo|video|image|mvimg|signal|wp)[-_ ]?)?[0-9][0-9_ .-]{4,}(?:\.[a-z0-9]{2,4})?$|\.(?:jpe?g|png|gif|webp|mp4|mov|heic|webm|avif)$/i;
@@ -56,6 +77,10 @@ function readableTitle(it) {
     if (it.kind === 'deal' && it.store_name) return `A deal at ${String(it.store_name).slice(0, 60)}`;
     return KIND_TITLE[it.kind] || 'A new post';
 }
+
+const VIA = /^[a-z][a-z0-9_-]{0,23}$/;
+/** A row stays its producer's own only while that producer writes it (see upsertItem). */
+const VIA_KEPT = 'via = CASE WHEN via IS NOT DISTINCT FROM ? THEN via ELSE NULL END';
 
 /** Types whose address is the thing itself: one row each (12-11). */
 const ONE_ROW_PER_URL = new Set(['post', 'story', 'page']);
@@ -108,6 +133,7 @@ async function upsertItem(db, it) {
     it = { ...it, title: readableTitle(it) };
     let at = iso(it.occurred_at) || new Date().toISOString();
     const key = [it.source_service, it.source_type, String(it.source_id)];
+    const via = VIA.test(String(it.via || '')) ? String(it.via) : null;
     const todayEvent = it.source_service === 'today' && String(it.source_type) === 'event';
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
@@ -138,11 +164,15 @@ async function upsertItem(db, it) {
             Number.isFinite(Number(it.media_ratio)) && Number(it.media_ratio) > 0 ? Number(it.media_ratio) : null,
             Number.isFinite(Number(it.media_length)) && Number(it.media_length) >= 0 ? Math.round(Number(it.media_length)) : null,
             countsJson(it.counts), it.live_now === true, it.trend && typeof it.trend === 'object' ? JSON.stringify(it.trend) : null, it.label || null, iso(it.starts_at), at,
-            // What a deal costs (feed.item@1 1.1.0): the price now, the price before, and the shop.
-            // A fact the source stops stating is kept, never erased by a later read.
-            priceAmount(it.price_amount), priceCurrency(it.price_currency), wasPrice(it.was_price),
-            it.store_name ? String(it.store_name).slice(0, 60) : null,
         ];
+        // What a deal costs (feed.item@1 1.1.0): the price now, the price before, and the shop.
+        // A fact the source stops stating is kept, never erased by a later read.
+        // A price is its amount and currency together; the price before is only meaningful beside a price, in that
+        // price's currency. A price before belongs to the price it was stated beside: a new price (another amount or another currency) that does not state its own drops the stored one, which
+        // compared with a price no longer asked ("$25, was $23"); the same price restated without it keeps it.
+        const price = statedPrice(it.price_amount, it.price_currency);
+        const was = price ? statedAmount(it.was_price) : null;
+        const storeName = it.store_name ? String(it.store_name).slice(0, 60) : null;
         // Each field by its own clock (review of #1595): the title by title_at, the text by text_at, everything else by
         // content_at (migrations/0145_feed_field_clocks.sql). A write older than a field's clock leaves that field as it is
         // and still sets the fields it is newer for, so the order writes arrive in never decides the card: a newer update
@@ -175,15 +205,22 @@ async function upsertItem(db, it) {
                     set(`kind = ?, url = ?, site = ?, site_name = ?,
                         actor_subject = COALESCE(actor_subject, ?), actor_name = COALESCE(actor_name, ?), origin = ?, visibility = ?,
                         picture_url = ?, preview_url = ?, media_ratio = ?, media_length = ?, counts = ?, live_now = ?, trend = ?, label = ?, starts_at = COALESCE(?, starts_at),
-                        price_amount = COALESCE(?, price_amount), price_currency = COALESCE(?, price_currency),
-                        was_price = COALESCE(?, was_price), store_name = COALESCE(?, store_name)`,
+                        price_amount = CASE WHEN ? THEN ? ELSE price_amount END, price_currency = CASE WHEN ? THEN ? ELSE price_currency END,
+                        was_price = CASE WHEN ? THEN ? WHEN ? AND (price_currency IS DISTINCT FROM ? OR price_amount IS DISTINCT FROM ?::double precision) THEN NULL ELSE was_price END,
+                        store_name = COALESCE(?, store_name)`,
                     values[0], ...values.slice(3, 8),
                     row.origin && incomingOrigin === 'system' && row.origin !== 'system' ? row.origin : values[8],
-                    ...values.slice(9, 19), ...values.slice(20));
+                    ...values.slice(9, 19),
+                    !!price, price ? price.amount : null, !!price, price ? price.currency : null,
+                    was != null, was, !!price, price ? price.currency : null, price ? price.amount : null, storeName);
                     if (it.touch === true) set('occurred_at = ?', at);
                 }
                 set('content_at = ?', sourceAt);
             }
+            // Any write, older or newer, is a write: a row stays its producer's own only while that producer alone writes
+            // it (VIA_KEPT), and a page the sweep found gone once is not gone while it is still being written (gone_at).
+            set(VIA_KEPT, via);
+            set('gone_at = NULL');
             if (sets.length) {
                 await db.prepare(`UPDATE feed_items SET ${sets.join(', ')}, updated_at = now() WHERE source_service = ? AND source_type = ? AND source_id = ?`)
                     .run(...args, ...k);
@@ -226,10 +263,10 @@ async function upsertItem(db, it) {
         const restoreId = position && Number.isSafeInteger(Number(position.feed_id)) && Number(position.feed_id) > 0 ? Number(position.feed_id) : null;
         const ins = await db.prepare(`INSERT INTO feed_items (${restoreId != null ? 'id, ' : ''}source_service, source_type, source_id, kind, title, text, url, site, site_name,
                 actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, trend, label, starts_at, occurred_at,
-                price_amount, price_currency, was_price, store_name, content_at, title_at, text_at)
-                ${restoreId != null ? 'OVERRIDING SYSTEM VALUE ' : ''}VALUES (${restoreId != null ? '?, ' : ''}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                price_amount, price_currency, was_price, store_name, via, content_at, title_at, text_at)
+                ${restoreId != null ? 'OVERRIDING SYSTEM VALUE ' : ''}VALUES (${restoreId != null ? '?, ' : ''}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (source_service, source_type, source_id) DO NOTHING`)
-            .run(...(restoreId != null ? [restoreId] : []), ...key, ...values, sourceAt, keepTitle ? null : sourceAt, keepText ? null : sourceAt);
+            .run(...(restoreId != null ? [restoreId] : []), ...key, ...values, price ? price.amount : null, price ? price.currency : null, was, storeName, via, sourceAt, keepTitle ? null : sourceAt, keepText ? null : sourceAt);
         if (!Number(ins.changes || 0)) return await settled(await update(key));
         await settled();
         return { item: await find.get(...key), created: true };
@@ -446,6 +483,34 @@ async function removeItem(db, service, type, id) {
 }
 
 /**
+ * Remove one row only while it is still the given producer's own (feed_items.via) and, when `unchanged` is given, still
+ * the row that was looked at: the same address and the same updated_at (text, so no precision is lost). A row another
+ * producer wrote meanwhile, or that its own producer rewrote (listed again, edited), stays. A Today event follows
+ * removeItem's rule: its removal is reversible and leaves the card's position receipt (feed_today_tombstones), unless
+ * Network recorded that the card's owner account was erased; only purgeTodayEvent erases a receipt otherwise. → 0 or 1
+ */
+async function removeOwned(db, id, via, { unchanged = null } = {}) {
+    if (!VIA.test(String(via || ''))) return 0;
+    const match = unchanged ? 'f.id = ? AND f.via = ? AND f.url = ? AND f.updated_at::text = ?' : 'f.id = ? AND f.via = ?';
+    const args = unchanged ? [id, String(via), String(unchanged.url), String(unchanged.stamp)] : [id, String(via)];
+    return await db.tx(async () => {
+        const row = await db.prepare(`SELECT f.id, f.source_service, f.source_type, f.source_id, f.occurred_at,
+                CASE WHEN u.deleted_at IS NOT NULL THEN 1 ELSE 0 END AS owner_erased
+            FROM feed_items f LEFT JOIN users u ON u.subject_id = f.actor_subject WHERE ${match}`).get(...args);
+        if (!row) return 0;
+        const r = await db.prepare('DELETE FROM feed_items WHERE id = ?').run(row.id);
+        const removed = Number(r.changes || 0);
+        if (removed && row.source_service === 'today' && String(row.source_type) === 'event') {
+            const sid = String(row.source_id);
+            if (Number(row.owner_erased) === 1) await db.prepare('DELETE FROM feed_today_tombstones WHERE source_id = ?').run(sid);
+            else await db.prepare(`INSERT INTO feed_today_tombstones (source_id, feed_id, occurred_at, removed_at) VALUES (?, ?, ?, now())
+                    ON CONFLICT (source_id) DO UPDATE SET removed_at = now()`).run(sid, row.id, row.occurred_at);
+        }
+        return removed;
+    });
+}
+
+/**
  * A Today event removal Today verified (cancelled, or deleted after it was publicly served), read with Network's
  * own today.feed.reconcile service token: the active card and any saved position receipt both go. Only the
  * authenticated feed_status reconciliation in sources.js may call this; feed responses never reach it.
@@ -500,6 +565,35 @@ async function confirmMissing(db, service, type, keepIds, { since = null, reads 
 }
 
 /**
+ * A whole list's silence, believed only twice (SRC-01, review of #1600): every row `via` alone stored for `service` that
+ * the list does not name (`keepKeys`: ['type:id', …], the rows its items became) gets a miss receipt; the second whole
+ * read in a row that misses it too removes it (removeOwned, so a row another producer wrote meanwhile stays). Every other
+ * receipt of the service breaks its chain: a named row was seen, and another producer's row was not asked about.
+ * `skip(row)` leaves a row to another rule (MediaHub's videos). In the read's transaction. → { removed, pending, types }:
+ * `types` are the source types of the rows it answered for, which the read's spans cover for `via` alone (setSpans).
+ */
+async function confirmOwnedMissing(db, service, via, keepKeys, { reads = 2, skip = () => false } = {}) {
+    if (!VIA.test(String(via || ''))) return { removed: 0, pending: 0, types: [] };
+    const keep = new Set([...keepKeys].map(String));
+    const need = Math.max(1, Math.floor(Number(reads)) || 1);
+    const own = await db.prepare('SELECT id, source_type, source_id FROM feed_items WHERE source_service = ? AND via = ?').all(service, String(via));
+    const answered = own.filter((x) => !skip(x));
+    const missing = answered.filter((x) => !keep.has(`${x.source_type}:${x.source_id}`));
+    const missed = new Set(missing.map((x) => String(x.id)));
+    const held = await db.prepare(`SELECT m.item_id FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id WHERE i.source_service = ?`).all(service);
+    for (const h of held) if (!missed.has(String(h.item_id))) await db.prepare('DELETE FROM feed_item_misses WHERE item_id = ?').run(h.item_id);
+    let removed = 0;
+    let pending = 0;
+    for (const x of missing) {
+        const miss = await db.prepare(`INSERT INTO feed_item_misses (item_id) VALUES (?)
+            ON CONFLICT (item_id) DO UPDATE SET misses = feed_item_misses.misses + 1, last_missed_at = now() RETURNING misses`).get(x.id);
+        if (Number(miss && miss.misses) >= need) removed += await removeOwned(db, x.id, via);
+        else pending++;
+    }
+    return { removed, pending, types: [...new Set(answered.map((x) => String(x.source_type)))] };
+}
+
+/**
  * The newest stored row of a site's type, from `from` on, that a read neither named (`keepIds`, stored source ids) nor
  * holds a miss receipt for: a row the read cannot prove gone, so its span must not cover it (site-feeds). → ms or null
  */
@@ -521,13 +615,16 @@ async function newestUnnamed(db, service, type, from, keepIds = []) {
  * What a site's latest whole read answers for (feed_source_spans, read by listItems' `reach`): spans is a Map of
  * source_type → covered_since (an ISO time, or null for a type the site withdraws explicitly). The site's other spans
  * are dropped, so a type it stopped listing, or a read that answers for nothing (an empty Map), covers nothing.
+ * A span may also be → { since, via }: it answers only for the rows `via` alone stored (a validated whole list,
+ * confirmOwnedMissing: it removes no other row, so it vouches for no other).
  */
 async function setSpans(db, service, spans = new Map()) {
     await db.prepare('DELETE FROM feed_source_spans WHERE source_service = ?').run(service);
-    for (const [type, since] of spans) {
-        await db.prepare(`INSERT INTO feed_source_spans (source_service, source_type, covered_since, updated_at) VALUES (?, ?, ?, now())
-            ON CONFLICT (source_service, source_type) DO UPDATE SET covered_since = excluded.covered_since, updated_at = now()`)
-            .run(service, String(type), since == null ? null : iso(since));
+    for (const [type, span] of spans) {
+        const { since = null, via = null } = span && typeof span === 'object' && !(span instanceof Date) ? span : { since: span };
+        await db.prepare(`INSERT INTO feed_source_spans (source_service, source_type, covered_since, via, updated_at) VALUES (?, ?, ?, ?, now())
+            ON CONFLICT (source_service, source_type) DO UPDATE SET covered_since = excluded.covered_since, via = excluded.via, updated_at = now()`)
+            .run(service, String(type), since == null ? null : iso(since), VIA.test(String(via || '')) ? String(via) : null);
     }
 }
 
@@ -617,8 +714,11 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
         // covered row that read left out: its miss receipt waits for a second read to remove it (confirmMissing), and
         // until then, or while the polls after it fail, it is likely hidden on its site (a 90-day Tips goal omitted
         // beside a listed 133-day one).
+        // A span with a `via` (a validated whole list) covers only the rows that reader alone stored: it removes no
+        // other row, so another producer's or an older unmarked row is not vouched for.
         where.push(`(i.occurred_at >= ? OR (i.occurred_at >= ? AND EXISTS (SELECT 1 FROM feed_source_spans s
             WHERE s.source_service = i.source_service AND s.source_type = i.source_type
+            AND (s.via IS NULL OR s.via = i.via)
             AND (s.covered_since IS NULL OR s.covered_since <= i.occurred_at))
             AND NOT EXISTS (SELECT 1 FROM feed_item_misses m WHERE m.item_id = i.id)))`);
         args.push(since, reach);
@@ -752,3 +852,4 @@ async function burstStart(db, { kind, site, before }) {
 }
 
 module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeByUrl, withdrawItem, relistItem, upsertUnlessWithdrawn, removeMissing, confirmMissing, clearMisses, setSpans, newestUnnamed, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+Object.assign(module.exports, { removeOwned, confirmOwnedMissing, statedAmount, statedPrice });
