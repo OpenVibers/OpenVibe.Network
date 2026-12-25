@@ -283,6 +283,20 @@ function createServiceCaller(opts = {}) {
     return { state, callService, serviceNamespaces };
 }
 
+/**
+ * Changes saved through this proxy in this process, per service. Setup (server/admin/setup.js) keeps a service's last
+ * answer while it does not answer, and drops it when a change to that service was saved since: by the ai_config_change
+ * audit row (which the release beside this one writes too), and by this count, which is there even when that row could
+ * not be written.
+ */
+const changeCounts = new Map();
+function noteChange(service) {
+    const s = typeof service === 'string' && service ? service : '*';
+    changeCounts.set(s, (changeCounts.get(s) || 0) + 1);
+}
+/** How many changes to `service` (and to no named service) were saved through the proxy in this process. */
+const changesTo = (service) => (changeCounts.get(service) || 0) + (changeCounts.get('*') || 0);
+
 function createAiConfigProxy(opts = {}) {
     const r = express.Router();
     const log = opts.log || console;
@@ -336,6 +350,8 @@ function createAiConfigProxy(opts = {}) {
 
     /** The audit row: names, revision and action only — never a value, never a reason that could hold one. */
     async function audit(req, { service, namespace, keys, action, revision = null }) {
+        // counted first, in this process: an audit row that cannot be written never leaves Setup's kept rows standing
+        noteChange(service);
         const st = state(req);
         if (!st.db || !req.user) return;
         const list = [...new Set((keys || []).filter(Boolean))];
@@ -773,5 +789,5 @@ function createAiConfigProxy(opts = {}) {
 
 module.exports = { keyWords,
     createAiConfigProxy, createServiceCaller, SERVICES, LABELS, label, FRESH_S, WRITES_PER_HOUR, signInUrl, isFresh, dangerOf,
-    normaliseSummary, secretMarkers, triedDigest, sanitizeProvider, redact, ProxyError,
+    normaliseSummary, secretMarkers, triedDigest, sanitizeProvider, redact, ProxyError, changesTo,
 };
