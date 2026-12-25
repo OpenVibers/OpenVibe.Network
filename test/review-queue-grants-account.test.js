@@ -143,12 +143,14 @@ class Node {
     tab.setAttribute('onclick', "showSection('approvals',this)");
     let answer = null;
     let token = 'tok-ann';
+    let active = 1;
     const calls = [];
     const sb = {
         document: { getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), querySelectorAll: () => [tab] },
         console, Date, Number, String, Math, JSON, Promise, Object, Array, Set, Map,
         isAnonSession: () => false,
         getAuthToken: () => token,
+        getActiveAccount: () => ({ id: active }),
         apiFetch: (url, opts) => { calls.push([url, opts && opts.token]); return answer(url, opts); },
         toast: () => {},
     };
@@ -198,17 +200,70 @@ class Node {
     assert.strictEqual(badge(), '2');
     answer = () => new Promise((res) => { release = () => res({ total: 5, counts: { grants: 5 }, oldest_days: 1 }); });
     const late = sb.refreshAppAccess();
-    token = 'tok-dev';
+    token = 'tok-dev'; active = 2;
     release();
     await late;
     assert.strictEqual(ids['app-access-text'].textContent, '1 app access request waits for your decision in your projects.', 'ann\'s answer is not shown to another account');
     answer = refused(503);
     await sb.refreshAppAccess();
-    assert.strictEqual(ids['app-access-text'].textContent, '1 app access request waits for your decision in your projects.', 'a failure for the new account does not reuse ann\'s card');
+    assert.strictEqual(ids['app-access-card'].hidden, true, 'a failure for the new account does not leave ann\'s card shown');
+    assert.strictEqual(badge(), '1', 'nor ann\'s number on the tab');
+    answer = async () => ({ total: 4, counts: { grants: 4 }, oldest_days: 0 });
+    await sb.refreshAppAccess();
+    assert.strictEqual(ids['app-access-card'].hidden, false, 'the new account\'s own card');
+    assert.strictEqual(badge(), '5');
     answer = refused(403);
     await sb.refreshAppAccess();
     assert.strictEqual(ids['app-access-card'].hidden, true, 'the new account is not an owner: the card goes');
     assert.strictEqual(badge(), '1', 'and its number leaves the tab');
+
+    // ── A renewed session is the same account (the page's own apiFetch and getAuthToken from my/core.js) ──
+    // requireAuth renews a token that is due (X-OV-Token), on this read too, and apiFetch stores the new one: the answer
+    // is still this account's, and a later failure is said on its card, not hidden behind the last number.
+    {
+        const core = fs.readFileSync(path.join(PUB, 'js', 'my', 'core.js'), 'utf8');
+        const fnSource = (name) => { const s = core.search(new RegExp(`^(async )?function ${name}\\(`, 'm')); assert.ok(s >= 0, `${name} in core.js`); return core.slice(s, core.indexOf('\n}\n', s) + 3); };
+        const kept = new Map([['openvibe_accounts', JSON.stringify([{ id: 1, token: 'tok-1' }, { id: 2, token: 'tok-2' }])], ['openvibe_active_account', '1'], ['ov_token', 'tok-1']]);
+        const localStorage = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k) };
+        const el = (tag) => Object.assign(new Node(tag), { hidden: true });
+        const page = { 'app-access-card': el('section'), 'app-access-text': el('p'), 'app-access-retry': el('button'), 'app-access-open': el('a') };
+        const tab2 = new Node('button');
+        tab2.setAttribute('onclick', "showSection('approvals',this)");
+        let reply = null;
+        const sent = [];
+        const ctx = vm.createContext({
+            API: 'https://openvibe.network', API_CREDENTIALS: 'omit', localStorage, location: { protocol: 'https:' },
+            document: { cookie: '', getElementById: (id) => page[id] || null, createElement: (t) => new Node(t), querySelectorAll: () => [tab2] },
+            AbortController, Date, Math, Number, String, Object, Error, Promise, JSON, Array, Set, Map, console,
+            setTimeout: () => 0, clearTimeout: () => {},
+            fetch: async (url, opts) => { sent.push(opts.headers.Authorization); const a = reply(); return { ok: a.status < 300, status: a.status, statusText: '', headers: { get: (k) => (a.headers || {})[k] || null }, json: async () => a.body || {} }; },
+        });
+        vm.runInContext(['const RETRY_WAIT_MAX_MS = (' + (core.match(/^const RETRY_WAIT_MAX_MS = (.*);$/m) || [])[1] + ');',
+            ...['getStoredAccounts', 'getActiveAccount', 'isAnonSession', '_getCookieToken', 'getAuthToken', 'retryWaitMs', 'fetchWithTimeout', 'apiFetch'].map(fnSource)].join('\n'), ctx);
+        vm.runInContext(fs.readFileSync(path.join(PUB, 'js', 'my', 'approvals.js'), 'utf8'), ctx);
+        const tabNumber = () => { const b = tab2.children.find((c) => c.className === 'tab-badge'); return b ? b.textContent : null; };
+        reply = () => ({ status: 200, body: { total: 2, counts: { grants: 2 }, oldest_days: 1 }, headers: { 'X-OV-Token': 'tok-1b' } });
+        await vm.runInContext('refreshAppAccess()', ctx);
+        assert.strictEqual(sent[0], 'Bearer tok-1');
+        assert.strictEqual(kept.get('ov_token'), 'tok-1b', 'the page keeps the renewed token');
+        assert.strictEqual(page['app-access-card'].hidden, false, 'the answer to a read that renewed the session is shown');
+        assert.strictEqual(page['app-access-text'].textContent, '2 app access requests wait for your decision in your projects. The oldest has waited 1 day.');
+        assert.strictEqual(tabNumber(), '2');
+        // Another read renews the session meanwhile, then this one fails (Retry-After beyond the wait: no second try).
+        kept.set('ov_token', 'tok-1c');
+        reply = () => ({ status: 503, body: { error: 'unavailable' }, headers: { 'Retry-After': '30' } });
+        await vm.runInContext('refreshAppAccess()', ctx);
+        assert.strictEqual(sent[1], 'Bearer tok-1c');
+        assert.strictEqual(page['app-access-text'].textContent, 'App access requests could not be checked just now.', 'the failure is said, not the last number kept as if read');
+        assert.strictEqual(page['app-access-retry'].hidden, false, 'with Try again');
+        assert.strictEqual(tabNumber(), '2', 'the tab keeps its last number');
+        // Another account becomes active (another tab), and its read fails: the first account's card goes.
+        kept.set('openvibe_active_account', '2'); kept.set('ov_token', 'tok-2');
+        await vm.runInContext('refreshAppAccess()', ctx);
+        assert.strictEqual(sent[2], 'Bearer tok-2');
+        assert.strictEqual(page['app-access-card'].hidden, true, 'account 1\'s card is not left for account 2');
+        assert.strictEqual(tabNumber(), null, 'nor its number on the tab');
+    }
 
     // ── The admin panel's Review queue tab names the app access requests ──
     const boot = fs.readFileSync(path.join(PUB, 'js', 'admin', 'boot.js'), 'utf8');

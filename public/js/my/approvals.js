@@ -186,23 +186,32 @@ async function refreshApprovalsBadge() {
    shown says it could not check and offers Try again, and the badge keeps its last number. */
 let appAccessSeq = 0;
 let appAccessShownFor = null;
+// Whose answer a read is: the active account, not its token. A token is renewed in place (a sliding session's
+// X-OV-Token, sometimes on this very read) and is still the same account; only another account is someone else.
+function appAccessAccount() {
+    const a = typeof getActiveAccount === 'function' ? getActiveAccount() : null;
+    if (a && a.id != null) return `account:${a.id}`;
+    return getAuthToken() ? 'signed-in' : '';
+}
 async function refreshAppAccess() {
     const card = document.getElementById('app-access-card');
     if (!card) return;
     if (typeof isAnonSession === 'function' && isAnonSession()) { card.hidden = true; setApprovalsBadge(0, 'grants'); return; }
     const seq = ++appAccessSeq;
     const token = getAuthToken();
+    const account = appAccessAccount();
     let r = null;
     let failed = false;
     try { r = await apiFetch('/admin/review/count?only=grants', { token }); } catch (e) { if (e.status !== 401 && e.status !== 403) failed = true; }
     // A later read went out meanwhile, or another account is active now: this answer is not about the page shown.
-    if (seq !== appAccessSeq || getAuthToken() !== token) return;
+    if (seq !== appAccessSeq || appAccessAccount() !== account) return;
     const text = document.getElementById('app-access-text');
     const retry = document.getElementById('app-access-retry');
     const open = document.getElementById('app-access-open');
     if (retry && !retry.dataset.wired) { retry.dataset.wired = '1'; retry.addEventListener('click', () => refreshAppAccess()); }
     if (failed) {
-        if (appAccessShownFor !== token) return;
+        // A card shown for another account is not this account's: it goes, with its share of the tab's number.
+        if (appAccessShownFor !== account) { card.hidden = true; appAccessShownFor = null; setApprovalsBadge(0, 'grants'); return; }
         if (text) text.textContent = 'App access requests could not be checked just now.';
         if (retry) retry.hidden = false;
         return;
@@ -216,6 +225,6 @@ async function refreshAppAccess() {
     if (open) open.textContent = n ? 'Review the requests' : 'Open the review queue';
     if (retry) retry.hidden = true;
     card.hidden = false;
-    appAccessShownFor = token;
+    appAccessShownFor = account;
     setApprovalsBadge(n, 'grants');
 }
