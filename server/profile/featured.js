@@ -5,7 +5,8 @@
 // What may be pinned is what Network's own feed already holds for the person: a public feed item of kind video (an
 // OpenVibe.Video upload or a Live recording) or clip whose actor is their subject. Ownership is by subject, never by
 // the spelling of a username. The page checks it again on every read, so an item that left the feed (made private,
-// removed) stops showing within a minute.
+// removed) stops showing within a minute. It is one of the person's videos, so unticking Videos under "Places to show"
+// (public_page_places.media) hides it too; the pin itself is kept for when Videos is ticked again.
 //
 // The picture, title and length come from MediaHub's public read GET /api/v1/video/watchable?url= on OpenVibe.Video:
 // it answers only for a ready video anyone with the link may watch, with no content label in force. Off until the

@@ -512,7 +512,8 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
         let links = [], choices = { live: true, media: true, space: true, community: true };
         try { links = typeof u.public_page_links === 'string' ? JSON.parse(u.public_page_links) : (u.public_page_links || []); } catch {}
         try { choices = { ...choices, ...(typeof u.public_page_places === 'string' ? JSON.parse(u.public_page_places) : (u.public_page_places || {})) }; } catch {}
-        const [places, featured] = Number(u.profile_public) ? await Promise.all([placesOf(u, choices), featuredOf(u)]) : [{ spaces: [], sites: [], community: [], videos: [] }, null];
+        // The pin is one of the person's videos: with Videos unticked under "Places to show" it is not shown (nor read).
+        const [places, featured] = Number(u.profile_public) ? await Promise.all([placesOf(u, choices), choices.media === false ? null : featuredOf(u)]) : [{ spaces: [], sites: [], community: [], videos: [] }, null];
         if (featured) places.featured = featured;
         return { ...(publicSubject(u) ? { subject: u.subject_id, identity_version: u.identity_version } : {}),
             username: u.username, display_name: u.display_name || u.username, avatar_url: avatarUrl(u), profile_url: profileUrl(u.username), bio: Number(u.profile_public) ? String(u.public_page_bio || '').slice(0, 280) : '', links: Number(u.profile_public) && Array.isArray(links) ? links.slice(0, 8) : [], places };

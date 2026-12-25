@@ -7,6 +7,8 @@
 //   node --import ./test/helpers/pg-preload.mjs test/profile-featured.test.js
 const assert = require('assert');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const http = require('http');
 const express = require('express');
 const { getDb } = require('../server/db/database');
@@ -31,6 +33,15 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     assert.strictEqual(featured.readBase({ profile: { featuredVideoUrl: 'https://openvibe.video/' } }), 'https://openvibe.video');
     assert.strictEqual(featured.readBase({ profile: { featuredVideoUrl: 'https://openvibe.video/x?y' } }), '', 'a base, not a page');
     assert.strictEqual(require('../server/config').profile.featuredVideoUrl, process.env.OV_PROFILE_FEATURED_VIDEO_URL || '', 'only the operator turns it on');
+
+    // The column's migration has a number of its own: the runner keys migrations by number and refuses to boot on two
+    // with one number (openvibe-sdk/db migrate.js), so a number main has since taken (0144_feed_content_at) is a
+    // merged tree that never starts.
+    const migrations = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
+    const numbers = migrations.map((f) => f.slice(0, f.indexOf('_')));
+    assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number');
+    const ours = migrations.filter((f) => /_public_page_featured\.sql$/.test(f));
+    assert.deepStrictEqual(ours, ['0149_public_page_featured.sql'], 'the featured migration comes after main\'s 0148');
 
     const log = console.log; console.log = () => {};
     const db = getDb();
@@ -107,6 +118,14 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     assert.deepStrictEqual(pings.length, 2, 'the same pin again is no change');
     r = await call('PUT', '/api/auth/profile', { as: 81, body: { public_page_featured: null } });
     assert.deepStrictEqual([r.status, await pinOf(81)], [200, null], 'null unpins');
+    // A page with no bio and no links is noindex (public.js pageFacts), so a pin there tells IndexNow nothing: search
+    // engines are not to list that page, with or without a pin. The pin is saved all the same.
+    pings.length = 0;
+    r = await call('PUT', '/api/auth/profile', { as: 82, body: { public_page_featured: BOBS } });
+    assert.deepStrictEqual([r.status, await pinOf(82), pings], [200, BOBS, []], 'a pin on a bio- and link-less page pings nothing');
+    const bob = await db.prepare('SELECT * FROM users WHERE id = 82').get();
+    assert.ok(renderPage(bob, { showcase: [], items: [], badges: [], achievements: { total: 0, games: [] }, total: 0 }).includes('<meta name="robots" content="noindex'), 'that page is noindex');
+    await call('PUT', '/api/auth/profile', { as: 82, body: { public_page_featured: null } });
     await new Promise((done) => server.close(done));
 
     // ── The page: MediaHub's public read gives the picture, title and length, fresh within a minute ──
@@ -150,6 +169,17 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     // Within a minute: no second read. After it: the fresh title and picture.
     await profiles.pageOf(ana);
     assert.strictEqual(reads.length, 1);
+    // Videos unticked under "Places to show": the pin is one of her videos, so it is not shown either, and MediaHub is
+    // not asked. Ticked again (or never chosen): it is back.
+    clock += 60_000;
+    for (const places of [JSON.stringify({ live: true, media: false, space: true, community: true }), { media: false }]) {
+        page = await profiles.pageOf({ ...ana, public_page_places: places });
+        assert.strictEqual(page.places.featured, undefined, 'Videos off hides the pin');
+        assert.ok(!publicPlacesHtml(page.places).includes('pf-featured'), 'and draws no featured card');
+    }
+    assert.strictEqual(reads.length, 1, 'no MediaHub read while Videos is off');
+    assert.strictEqual((await profiles.pageOf({ ...ana, public_page_places: { media: true } })).places.featured.title, 'My <best> run');
+    assert.strictEqual(reads.length, 2);
     answers.set(VIDEO, { kind: 'clip', title: 'Renamed', page_url: VIDEO, thumbnail_url: `${PIC}2`, duration_s: null });
     clock += 60_000;
     page = await profiles.pageOf(ana);
