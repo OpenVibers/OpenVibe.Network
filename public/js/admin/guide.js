@@ -11,8 +11,10 @@ let guideAt = 'welcome';
 let guideBusy = false;
 // Plan 35 (owner audit 12-08: a test passed on the settings file key while the key saved in Setup was refused): the
 // last "Test … now" answer, kept for the step it ran on, so the card says which saved value was tested, what the
-// provider said and whether routing can use it, not only that the test answered. Cleared when everything is read again.
+// provider said and whether routing can use it, not only that the test answered. Cleared when everything is read again;
+// a test still waiting then is not drawn when it answers (guideTestEpoch counts the clears).
 let guideTest = null;
+let guideTestEpoch = 0;
 
 const GUIDE_STATE = {
     done: ['Done', 'ok', 'fa-circle-check'], todo: ['To do', 'todo', 'fa-circle-dot'], needs_you: ['Needs you', 'you', 'fa-hand'],
@@ -48,6 +50,7 @@ async function loadGuide() {
     const box = document.getElementById('guide-content');
     if (!box) return;
     guideTest = null;
+    guideTestEpoch += 1;
     box.replaceChildren(gEl('p', 'muted', ['Reading what is set up…']));
     try { await guideRead(); } catch (e) { box.replaceChildren(gEl('p', 'guide-bad', [e.message || 'The guide could not read the live state.'])); return; }
     const want = (location.hash || '').replace(/^#/, '');
@@ -217,6 +220,7 @@ function guideDraw() {
  */
 async function guideStepTest(s, a) {
     let r; let failed = false; let message = '';
+    const epoch = guideTestEpoch;
     try { r = await api(`/api/admin/ai/setup/test/${encodeURIComponent(a.step)}`, { method: 'POST', body: {} }); } catch (e) {
         failed = true; r = (e && e.body) || {}; message = (e && e.message) || 'The test did not answer.';
     }
@@ -227,7 +231,8 @@ async function guideStepTest(s, a) {
         : said === 'accepted' ? ['It works', 'ok'] : said === 'refused' ? ['It answered, but the key was refused', 'bad']
             : facts ? ['It answered, but the key is not proven', 'todo'] : ['It answered', 'todo'];
     const via = !failed && r.provider ? `${r.provider}${r.model ? ' · ' + r.model : ''}${r.latency_ms ? ` · ${Math.round(r.latency_ms)} ms` : ''}` : '';
-    guideTest = { at: s.id, head, tone, message: failed ? message : via, rows: facts ? facts.rows : [] };
+    // "Read everything again" while this waited cleared the answers: the late one is not put back on the card.
+    if (epoch === guideTestEpoch) guideTest = { at: s.id, head, tone, message: failed ? message : via, rows: facts ? facts.rows : [] };
     if (typeof toast === 'function') toast(head, tone === 'ok' ? 'success' : tone === 'bad' ? 'error' : 'warning');
 }
 

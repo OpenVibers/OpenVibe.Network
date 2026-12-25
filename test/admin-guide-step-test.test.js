@@ -139,5 +139,24 @@ async function pressTest() { const b = applyButton(); assert.ok(b, 'the card off
     G.guideGo('decisions');
     assert.match(cardText(), /Tested The key saved in Setup, revision 11/);
 
+    // pending-reread: "Read everything again" while a test waits clears the answer, and the late answer does not put
+    // it (or an older one) back.
+    testAnswer = () => new Promise((res) => { release = () => res({ ok: true, provider: 'gemini', tested: { source: 'vault', revision: 12 }, authorization: 'accepted', availability: { state: 'available' }, setup: { current: { revision: 12, value: 'in_use' } } }); });
+    const late = applyButton().on.click();
+    await new Promise((r) => setImmediate(r));
+    vm.runInContext('globalThis.__last = guideModel.steps[guideModel.steps.length - 1].id;', ctx);
+    G.guideGo(ctx.__last);
+    const readAll = card().all((n) => n.tag === 'button' && /Read everything again/.test(n.textContent))[0];
+    assert.ok(readAll, 'the last step offers "Read everything again"');
+    await readAll.on.click();
+    assert.strictEqual(G.at(), 'decisions');
+    assert.doesNotMatch(cardText(), /Provider said|revision 1[12]/, 'the reset cleared the answer');
+    release();
+    await late;
+    assert.doesNotMatch(cardText(), /Provider said|revision 1[12]/, 'the late answer does not restore the cleared receipt');
+    G.guideGo('credits');
+    G.guideGo('decisions');
+    assert.doesNotMatch(cardText(), /Provider said|revision 1[12]/, 'nor when the step is opened again');
+
     console.log('admin-guide-step-test: the guide\'s step test names the tested revision, the provider\'s answer, routing and the saved and staged values');
 })().catch((e) => { console.error(e); process.exit(1); });
