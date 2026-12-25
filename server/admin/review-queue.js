@@ -40,7 +40,9 @@ const SITE_BY_ID = new Map(SITES.map((s) => [s.id, s]));
 // (a quarantine is Vision's operator report, never a broad inbox) is dropped here as well.
 const MEDIA = Object.freeze({
     id: 'media', name: 'OpenVibe.Media', env: 'OV_MEDIA_INTERNAL_URL', fallback: 'http://127.0.0.1:4100', service: 'media',
-    readOnly: true, capability: 'staff.content.moderate', switch: 'NETWORK_REVIEW_MEDIA',
+    // A staff-map role (contracts.staff), not a service capability: the key is not `capability` so the contracts
+    // check (which reads `capability: '…'` as a route guard of Network's own) does not mistake it for one.
+    readOnly: true, staffCapability: 'staff.content.moderate', switch: 'NETWORK_REVIEW_MEDIA',
     empty: 'No image waits for the image check.',
 });
 const VISION_REVIEW = 'https://openvibe.vision/review';
@@ -313,7 +315,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
     const form = express.urlencoded({ extended: false, limit: '8kb' });
     const editorial = (req) => Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, 'staff.editorial.manage'));
     // Media's images: its own reviewer capability, and only once the switch is on (off by default).
-    const imageModerator = (req) => env[MEDIA.switch] === '1' && Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, MEDIA.capability));
+    const imageModerator = (req) => env[MEDIA.switch] === '1' && Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, MEDIA.staffCapability));
     // Only the sections the person's own role opens; an empty list is "staff only".
     const sourcesFor = (req) => [...(editorial(req) ? SITES : []), ...(imageModerator(req) ? [MEDIA] : [])];
     const refuse = (req, res) => {

@@ -8,6 +8,8 @@
 const assert = require('assert');
 const http = require('http');
 const express = require('express');
+const path = require('path');
+const { spawnSync } = require('child_process');
 const contracts = require('openvibe-contracts');
 const { createReviewQueueRouter, csrfToken } = require('../server/admin/review-queue');
 
@@ -189,6 +191,12 @@ const image = (id, state, createdAt, extra = {}) => ({
             reg.close();
             moved.srv.close();
         }
+        // The contracts check CI runs (openvibe-contracts-check --service network) passes for this file: the Media
+        // source's staff role is not read as a Network service capability that the contracts do not define.
+        const root = path.join(__dirname, '..');
+        const check = spawnSync(process.execPath, [require.resolve('openvibe-contracts/bin/check-service.js'), '--service', 'network', '--src', 'server/admin'], { cwd: root, encoding: 'utf8' });
+        assert.ok(!`${check.stdout}${check.stderr}`.includes('server/admin/review-queue.js:'), `contracts check: ${check.stderr}`);
+        assert.ok(!/\bstaff\.content\.moderate\b/.test(check.stdout.split('capabilities enforced')[1] || ''), 'not counted as an enforced service capability');
         console.log('review-queue-media: ok');
     } finally {
         for (const s of [off.server, on.server, media.srv, wiki.srv, empty.srv]) s.close();
