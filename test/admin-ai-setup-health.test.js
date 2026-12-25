@@ -110,6 +110,24 @@ S.set(STATE());
     S.set({ ...STATE(), steps: [...STATE().steps, quiet] });
     await S.runAiSetupTest('quiet');
     assert.strictEqual(S.aiSetupOfferHealth(quiet, deepseek), null, 'a stub after a pass leaves it not checked');
+    // An answer whose key the provider refused (plan 35) fails the offer over an earlier pass; "not proven" is no proof.
+    S.set(STATE());
+    answer = async () => ({ ok: true, provider: 'deepseek', model: 'deepseek-flash' });
+    S.selectAiSetupStep('chat');
+    await S.runAiSetupTest('chat');
+    answer = async () => ({ ok: true, provider: 'deepseek', model: 'deepseek-flash', tested: { source: 'vault', revision: 2 }, authorization: 'refused' });
+    await S.runAiSetupTest('chat');
+    assert.strictEqual(S.aiSetupOfferHealth(step('chat'), deepseek), 'test-failed', 'a refused key is not working');
+    assert.doesNotMatch(els['setup-main'].innerHTML, /data-health="working"/);
+    S.set({ ...STATE(), steps: [...STATE().steps, quiet] });
+    answer = async () => ({ ok: true, provider: 'deepseek', model: 'deepseek-flash', tested: { source: 'vault', revision: 2 }, authorization: 'accepted' });
+    S.selectAiSetupStep('quiet');
+    await S.runAiSetupTest('quiet');
+    assert.strictEqual(S.aiSetupOfferHealth(quiet, deepseek), 'working', 'an accepted key vouches');
+    S.set({ ...STATE(), steps: [...STATE().steps, quiet] });
+    answer = async () => ({ ok: true, provider: 'deepseek', model: 'deepseek-flash', tested: { source: 'vault', revision: 2 } });
+    await S.runAiSetupTest('quiet');
+    assert.strictEqual(S.aiSetupOfferHealth(quiet, deepseek), null, 'a key neither accepted nor refused is not checked');
     // Testing every ready job: a failure there replaces the pass too.
     S.set(STATE());
     answer = async () => { throw new Error('the route timed out'); };
