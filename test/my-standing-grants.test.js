@@ -132,6 +132,34 @@ const tick = () => new Promise((r) => setImmediate(r));
         ok(await call('owner', 'DELETE', `/api/v1/projects/${P}/agents/${agent}/rules/${again.id}`));
         assert.strictEqual((await db.prepare('SELECT state FROM dev_confirmations WHERE id = ?').get(byRule2.id)).state, 'cancelled', 'the project route cancels it as well');
 
+        // ── A rule revoked while its approval stayed approved (the previous release's revoke, or a create that raced the
+        // revoke) lets nothing run: consume refuses it, and a revoke again cancels what is left ──
+        const fourth = await ask(agent);
+        const leaky = ok(await call('owner', 'POST', `/api/v1/confirmations/${fourth.id}/approve`, { standing_rule: 'always' })).rule;
+        const [left1, left2] = [await ask(agent), await ask(agent)];
+        assert.deepStrictEqual([left1.state, left2.state], ['approved', 'approved']);
+        await db.prepare("UPDATE dev_standing_rules SET revoked_at = ?, revoked_by = 'old release' WHERE id = ?").run(new Date().toISOString(), leaky.id);
+        await assert.rejects(spend(left1), (e) => e.status === 409 && e.code === 'confirmation.cancelled', 'an approval of a revoked rule is not spent');
+        assert.strictEqual((await db.prepare('SELECT used_at FROM dev_confirmations WHERE id = ?').get(left1.id)).used_at, null);
+        ok(await call('owner', 'DELETE', `/api/v1/confirmations/rules/${leaky.id}`));
+        assert.deepStrictEqual(Object.values(await db.prepare('SELECT state, cancel_reason FROM dev_confirmations WHERE id = ?').get(left2.id)), ['cancelled', 'grant_revoked'],
+            'a revoke of a rule revoked before cancels what it left approved');
+
+        // ── Both revokes lock the agent row before the rule, as create and consume do, so a create that races them waits
+        // and its approval is seen and cancelled (PGlite runs transactions one at a time; the order is what PostgreSQL needs) ──
+        const locks = [];
+        const prepare = db.prepare;
+        db.prepare = function (sql) { const m = /FROM (\w+) .*FOR UPDATE/s.exec(sql); if (m) locks.push(m[1]); return prepare.apply(this, arguments); };
+        try {
+            for (const via of ['owner', 'project']) {
+                const c = await ask(agent);
+                const rr = ok(await call('owner', 'POST', `/api/v1/confirmations/${c.id}/approve`, { standing_rule: 'always' })).rule;
+                locks.length = 0;
+                ok(await call('owner', 'DELETE', via === 'owner' ? `/api/v1/confirmations/rules/${rr.id}` : `/api/v1/projects/${P}/agents/${agent}/rules/${rr.id}`));
+                assert.deepStrictEqual(locks, ['dev_agents', 'dev_standing_rules'], `the ${via} revoke locks the agent first`);
+            }
+        } finally { db.prepare = prepare; }
+
         // ── Connect: the app, its host and the action by its title; revoked with on: false ──
         await connectApprovals.setRule(db, S.owner, 'github', 'github.issue.create', true);
         await connectApprovals.setRule(db, S.owner, 'design', 'design.delete_vector', true);

@@ -210,6 +210,12 @@ async function consume(db, { id, audience, requestDigest }, { ctx, settings } = 
         if (c.state !== 'approved') fail(409, 'confirmation.not_pending', `confirmation is ${c.state}`);
         if (c.request_digest !== String(requestDigest)) fail(409, 'confirmation.mismatch', 'the approval is for another action');
         await checkAuthority(db, agent, c.capability, settings);
+        // An approval a standing rule issued goes with the rule: one revoked since (a revoke that raced this approval's
+        // creation, or the previous release's revoke, which left it approved) lets nothing more run.
+        if (c.rule_id != null) {
+            const rule = await db.prepare('SELECT revoked_at FROM dev_standing_rules WHERE id = ?').get(c.rule_id);
+            if (!rule || rule.revoked_at) fail(409, 'confirmation.cancelled', 'cancelled (grant_revoked)');
+        }
         const r = await db.prepare("UPDATE dev_confirmations SET used_at = ? WHERE id = ? AND audience = ? AND state = 'approved' AND used_at IS NULL AND expires_at > ? AND request_digest = ?")
             .run(now, c.id, audience, now, String(requestDigest));
         if (r.changes !== 1) fail(409, 'confirmation.used', 'the confirmation was already used');
@@ -398,24 +404,31 @@ async function revokeRule(db, actor, projectId, agentId, ruleId, { ctx }) {
         fail(403, 'agent.forbidden', "only the agent's owner, an admin or staff revoke its rules");
     }
     const id = /^[1-9][0-9]{0,17}$/.test(String(ruleId)) ? String(ruleId) : null;
-    const rule = id && await db.prepare('SELECT * FROM dev_standing_rules WHERE id = ? AND agent_id = ?').get(id, a.id);
-    if (!rule) fail(404, 'rule.not_found', 'no such rule');
-    await db.tx(async () => { await revokeRuleAndSpendable(db, rule, { actor: actor.label, ctx }); });
-    return ruleView(await db.prepare('SELECT * FROM dev_standing_rules WHERE id = ?').get(rule.id));
+    if (!id) fail(404, 'rule.not_found', 'no such rule');
+    await db.tx(async () => {
+        // The agent row first, as create and consume lock it: an approval the rule issues meanwhile is seen and cancelled.
+        await db.prepare('SELECT id FROM dev_agents WHERE id = ? FOR UPDATE').get(a.id);
+        const rule = await db.prepare('SELECT * FROM dev_standing_rules WHERE id = ? AND agent_id = ? FOR UPDATE').get(id, a.id);
+        if (!rule) fail(404, 'rule.not_found', 'no such rule');
+        await revokeRuleAndSpendable(db, rule, { actor: actor.label, ctx });
+    });
+    return ruleView(await db.prepare('SELECT * FROM dev_standing_rules WHERE id = ?').get(id));
 }
 
 /**
  * Revoke a rule and cancel what it already approved and nobody spent yet (grant_revoked): a revoked rule lets nothing
- * more run, not even an approval it issued a minute ago. In the caller's transaction. → whether this call revoked it.
+ * more run, not even an approval it issued a minute ago. A rule revoked before (by the previous release, which left its
+ * approvals approved) has them cancelled now. In the caller's transaction, the agent row locked. → whether this call
+ * revoked it.
  */
 async function revokeRuleAndSpendable(db, rule, { actor, ctx }) {
-    if (!await revokeRuleRow(db, rule, { actor, ctx })) return false;
+    const revoked = await revokeRuleRow(db, rule, { actor, ctx });
     const at = nowIso();
     for (const c of await db.prepare(`SELECT * FROM dev_confirmations WHERE rule_id = ? AND ${LIVE} AND expires_at > ? ORDER BY id`).all(rule.id, at)) {
         const r = await db.prepare(`UPDATE dev_confirmations SET state = 'cancelled', cancel_reason = 'grant_revoked' WHERE id = ? AND ${LIVE}`).run(c.id);
         if (r.changes) await audit(db, c, 'confirmation.cancelled', { actor, detail: { from: c.state, reason: 'grant_revoked' }, ctx, event: changed(c, 'cancelled', 'cancelled', { cancelReason: 'grant_revoked' }) });
     }
-    return true;
+    return revoked;
 }
 
 // ── The owner's standing rules, under /api/v1/confirmations/rules (the Approvals tab on /my) ──
@@ -448,9 +461,12 @@ async function revokeOwnerRule(db, actor, ruleId, { ctx } = {}) {
     const id = /^[1-9][0-9]{0,17}$/.test(String(ruleId)) ? String(ruleId) : null;
     if (!id) fail(404, 'rule.not_found', 'no such rule');
     await db.tx(async () => {
-        const rule = await db.prepare('SELECT * FROM dev_standing_rules WHERE id = ? FOR UPDATE').get(id);
-        const own = rule && await db.prepare('SELECT 1 AS ok FROM dev_agents WHERE id = ? AND owner_subject = ?').get(rule.agent_id, actor.subject);
+        // The agent row first, as create and consume lock it, so an approval the rule issues meanwhile is seen and
+        // cancelled here; a rule's agent never changes, so the unlocked read only finds which agent to lock.
+        const of = await db.prepare('SELECT agent_id FROM dev_standing_rules WHERE id = ?').get(id);
+        const own = of && await db.prepare('SELECT id FROM dev_agents WHERE id = ? AND owner_subject = ? FOR UPDATE').get(of.agent_id, actor.subject);
         if (!own) fail(404, 'rule.not_found', 'no such rule');
+        const rule = await db.prepare('SELECT * FROM dev_standing_rules WHERE id = ? FOR UPDATE').get(id);
         await revokeRuleAndSpendable(db, rule, { actor: actor.label, ctx });
     });
     const r = await db.prepare(`${OWNER_RULES} AND r.id = ?`).get(actor.subject, id);
