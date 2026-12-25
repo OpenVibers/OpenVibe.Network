@@ -100,7 +100,7 @@ contracts (Contracts) or the Frame (Shared).
   `/oauth/userinfo` returns the same.
 - Capabilities (audience `openvibe.network`): `identity.subject.resolve`, `mods.grant.manage`,
   `network.account.deletion.confirm`, `network.account.export.contribute`, `network.analytics.creator.read`,
-  `network.blocks.read`, `network.coins.credit|debit|transfer`, `network.follows.read|write`,
+  `network.ai_training.read`, `network.blocks.read`, `network.coins.credit|debit|transfer`, `network.follows.read|write`,
   `network.presence.read`, `network.integration.github.read`, `network.modules.read|write`,
   `network.notifications.push`, `network.operator.alert`, `network.project.manage|read`, `network.secret.use`,
   `network.staff.read`, `network.status.incident`; the hub's `network.machines.read|manage`. Grants other services
@@ -117,7 +117,8 @@ contracts (Contracts) or the Frame (Shared).
 ## API and Pages
 
 Pages: `/` (landing), `/login`, `/my` (account), `/@<username>` (public profile), `/wallet`, `/pay`, `/admin`
-(+ `#setup`, `#glossary`), `/admin/review`, `/status`, `/connect`, and the shared Frame/legal pages.
+(+ `#setup`, `#glossary`), `/admin/review`, `/status`, `/connect`, `/feed` (a page load opens `/` with the menu's
+Feed, `#ov-menu=feed`; any other caller is sent to the JSON `/api/v1/feed`), and the shared Frame/legal pages.
 API: `/api/auth/*`, `/oauth/*`, `/.well-known/*`, `/api/v1/{subjects,profiles,registry,projects,machines,presence,
 coins,themes,modules,blocks,follows,notifications,dock,agent-keys,...}`, `/internal/*` (capability tokens),
 `/contracts/*.json`, `/shared/*`, `/api/health`, `/api/ready`, `/release.json`, `/metrics`.

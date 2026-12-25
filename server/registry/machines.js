@@ -9,7 +9,8 @@
  *   GET    /api/v1/machines             network.machines.read   → { machines: [machine] }
  *   GET    /api/v1/machines/roles       network.machines.read   → { roles: [role] }          (the catalogue)
  *   GET    /api/v1/machines/:id         network.machines.read   → { machine }
- *   POST   /api/v1/machines/pairings    network.machines.manage → 201 { pairing }
+ *   POST   /api/v1/machines/pairings    network.machines.manage → 201 { pairing, words }
+ *   GET    /api/v1/machines/pairing-words[?machine=dev_…]  public → { text, links }  (pairing-words.js; Link reads it too)
  *   PATCH  /api/v1/machines/:id         network.machines.manage → { machine }                (a new name)
  *   PUT    /api/v1/machines/:id/roles   network.machines.manage → { machine }                (the whole set)
  *   POST   /api/v1/machines/:id/roles/:role                     → { machine, stale? }  (one role on or off, own session)
@@ -48,6 +49,7 @@ const config = require('../config');
 const { capabilities, http, ids, serviceAuth, validate } = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
 const switchIntents = require('./switch-intents');
+const { pairingWords } = require('./pairing-words');
 
 const READ = 'network.machines.read';
 const MANAGE = 'network.machines.manage';
@@ -108,6 +110,30 @@ function normaliseRoles(list) {
     return want.filter((id) => out.includes(id));
 }
 
+/** The kinds of work a machine reports as running now (network.machine@1's running[].kind). */
+const RUNNING_KINDS = (() => {
+    try { return new Set(require('openvibe-contracts').schema('network.machine@1').properties.running.items.properties.kind.enum); } catch { return new Set(); }
+})();
+
+/**
+ * What the machine is doing right now, as Bot reported it from the Link (its Codes jobs, desks, models, robots):
+ * only the contract's kinds, a whole count above zero and a short label pass. Anything else Bot or a Link adds
+ * (a title, a path, someone's task) stays out of the owner's page.
+ */
+function runningOf(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const r of list.slice(0, 8)) {
+        if (!r || typeof r !== 'object' || !RUNNING_KINDS.has(r.kind) || !Number.isInteger(r.count) || r.count < 1) continue;
+        if (out.some((x) => x.kind === r.kind)) continue;
+        const item = { kind: r.kind, count: Math.min(r.count, 9999) };
+        // 120 characters as the contract counts them (code points): a cut by UTF-16 units splits an emoji in two.
+        if (typeof r.label === 'string' && r.label.trim()) item.label = Array.from(r.label.trim().slice(0, 240)).slice(0, 120).join('');
+        out.push(item);
+    }
+    return out;
+}
+
 /** One machine as the hub shows it (network.machine@1): what Bot said, and nothing else. */
 function machineOf(m) {
     const out = {
@@ -115,7 +141,8 @@ function machineOf(m) {
         kind: KINDS.has(m.kind) ? m.kind : 'onboard',
         online: m.online === true,
         roles: Array.isArray(m.roles) ? m.roles.filter((r) => typeof r === 'string') : [],
-        running: Array.isArray(m.running) ? m.running : [],
+        // An offline machine runs nothing (Bot says so too; a stale report never shows as work in progress).
+        running: m.online === true ? runningOf(m.running) : [],
     };
     if (typeof m.name === 'string' && m.name) out.name = m.name;
     if (typeof m.os === 'string' && m.os) out.os = m.os;
@@ -493,6 +520,13 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         }
     };
 
+    // What pairing a computer means (change list 13): the same line the pairing step shows, for OpenVibe Link's own
+    // pairing screen, which has no session yet. Words only: the machine id is checked and only echoed into its links.
+    hub.get('/pairing-words', (req, res) => {
+        res.set('Cache-Control', 'public, max-age=300');
+        res.json(pairingWords(typeof req.query.machine === 'string' ? req.query.machine : null));
+    });
+
     // The catalogue, so the page can show what a machine may do for the network.
     hub.get('/roles', read, async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
@@ -567,7 +601,7 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
             code: String(p.code || ''), expires_at: p.expires_at, installer: String(p.installer || ''),
             qr_data: await QRCode.toDataURL(String(p.code || ''), { width: 220, margin: 1 }),
             ...(p.pairing_id ? { pairing_id: p.pairing_id } : {}),
-        } });
+        }, words: pairingWords(null) });
     }));
 
     // A new name for the machine.
@@ -872,4 +906,4 @@ function internalRouters({ guard, now = () => Date.now() }) {
     return { internal };
 }
 
-module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, flushOwed, resumeOwed, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
+module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, runningOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, flushOwed, resumeOwed, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
