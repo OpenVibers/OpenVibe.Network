@@ -39,7 +39,7 @@ const SITE_BY_ID = new Map(SITES.map((s) => [s.id, s]));
 // Read-only: no form, no decision through Network. Media sends only pending and hidden images; anything else
 // (a quarantine is Vision's operator report, never a broad inbox) is dropped here as well.
 const MEDIA = Object.freeze({
-    id: 'media', name: 'OpenVibe.Media', env: 'OV_MEDIA_INTERNAL_URL', fallback: 'http://127.0.0.1:4100',
+    id: 'media', name: 'OpenVibe.Media', env: 'OV_MEDIA_INTERNAL_URL', fallback: 'http://127.0.0.1:4100', service: 'media',
     readOnly: true, capability: 'staff.content.moderate', switch: 'NETWORK_REVIEW_MEDIA',
     empty: 'No image waits for the image check.',
 });
@@ -79,8 +79,11 @@ const safeUrl = (u) => {
     return '#';
 };
 
-function serviceBase(site, env = process.env) {
-    return String(env[site.env] || site.fallback).replace(/\/+$/, '');
+/** Where a source is reached. A service Network already resolves (its URL registry, an admin's override included,
+ *  into config.services) is asked where every other Network call to it goes, read now; else the env, else loopback. */
+function serviceBase(site, env = process.env, config = null) {
+    const resolved = site.service && config && config.services && config.services[site.service] ? config.services[site.service].internalUrl : null;
+    return String(resolved || env[site.env] || site.fallback).replace(/\/+$/, '');
 }
 
 /** One item from a service, defensively shaped: a bad row is skipped, never rendered as trusted. */
@@ -140,12 +143,12 @@ function reportedTotal(data, shown) {
 }
 
 /** Fetch every site's queue in parallel; a down service becomes a visible section error, not a blank page. */
-async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = 5000, env = process.env, sources = SITES } = {}) {
+async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = 5000, env = process.env, sources = SITES, config = null } = {}) {
     const errors = [];
     const items = [];
     const totals = {};
     await Promise.all(sources.map(async (site) => {
-        const base = serviceBase(site, env);
+        const base = serviceBase(site, env, config);
         try {
             const res = await fetchImpl(`${base}/api/v1/review-queue`, {
                 headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
@@ -213,7 +216,11 @@ function itemRow(item, csrf) {
 }
 
 function siteSection(site, items, csrf, count = items.length) {
-    const list = items.length ? kit.list(items.slice(0, FIRST).map((i) => itemRow(i, csrf))) : kit.empty({ title: 'Nothing is waiting', text: site.empty || `${site.name} has no page waiting for a person's review.` });
+    // The source says some wait but sent none this page can show: never "nothing is waiting".
+    const unshown = !items.length && count > 0
+        ? kit.empty({ title: `${count} waiting, none shown`, text: `${site.name} says ${count} wait, but sent none this page can show. Reload to ask again.` })
+        : null;
+    const list = items.length ? kit.list(items.slice(0, FIRST).map((i) => itemRow(i, csrf))) : unshown || kit.empty({ title: 'Nothing is waiting', text: site.empty || `${site.name} has no page waiting for a person's review.` });
     const rest = items.slice(FIRST);
     const more = rest.length ? kit.fold({
         id: `rq-${site.id}-more`,
@@ -221,7 +228,7 @@ function siteSection(site, items, csrf, count = items.length) {
         meta: `${count} in all`,
         body: kit.list(rest.map((i) => itemRow(i, csrf))),
     }) : '';
-    const cut = count > items.length ? `<p class="rq-cut">${esc(`This shows the oldest ${items.length} of the ${count} waiting.`)}</p>` : '';
+    const cut = items.length && count > items.length ? `<p class="rq-cut">${esc(`This shows the oldest ${items.length} of the ${count} waiting.`)}</p>` : '';
     return kit.section({ id: `rq-${site.id}`, title: site.name, count, note: count ? 'Oldest first' : '', body: list + more + cut });
 }
 
@@ -325,7 +332,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
             const key = (req.app.locals && req.app.locals.privateKey) || privateKey;
             if (!key) throw new Error('the signing key is not loaded');
             const sources = sourcesFor(req);
-            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env, sources });
+            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env, sources, config });
             const saved = req.query.saved ? { ok: String(req.query.saved).slice(0, 300) } : null;
             const failed = req.query.error ? { error: String(req.query.error).slice(0, 300) } : null;
             res.set('Cache-Control', 'no-store').type('html').send(renderPage({
@@ -343,7 +350,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
         const sources = sourcesFor(req);
         if (!sources.length) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage (or staff.content.moderate, when the Media section is on) required' });
         try {
-            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env, sources });
+            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env, sources, config });
             const oldest = got.items.length ? Date.parse(got.items[0].createdAt) : NaN;
             res.set('Cache-Control', 'no-store').json({
                 total: Object.values(got.counts).reduce((a, b) => a + b, 0),

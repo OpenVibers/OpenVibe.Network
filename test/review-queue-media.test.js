@@ -156,6 +156,39 @@ const image = (id, state, createdAt, extra = {}) => ({
             const fc = await (await fetch(`${on.base}/admin/review/count`, { headers: mod })).json();
             assert.deepStrictEqual(fc.unreachable, ['media']);
         }
+        // Media says some wait but sends none the page can show (an upload finished between its list and its count):
+        // the section says so, never "nothing is waiting" beside a count of 3.
+        media.set({ site: 'media', items: [], counts: { pending: 3, hidden: 0 }, more: false });
+        const unshown = await get(on.base, '/admin/review', mod);
+        assert.ok(unshown.text.includes('id="rq-media"'), 'the Media section is there');
+        assert.ok(!unshown.text.includes('Nothing is waiting') && !unshown.text.includes('No image waits'), 'not shown as empty while Media counts 3');
+        assert.ok(unshown.text.includes('OpenVibe.Media says 3 wait, but sent none this page can show.'), 'the count is said in words');
+        assert.ok(!unshown.text.includes('oldest 0'), 'no "the oldest 0 of 3"');
+        assert.strictEqual((await (await fetch(`${on.base}/admin/review/count`, { headers: mod })).json()).total, 3);
+
+        // Where Media is: Network's resolved address (its URL registry, an admin's override included, in
+        // config.services.media), read at each request like every other Network call to Media; not only the env.
+        media.set({ site: 'media', items: mediaItems, counts: { pending: 1, hidden: 1 } });
+        const moved = await upstream({ site: 'media', items: [image('med_moved', 'pending', '2026-12-03T00:00:00Z')], counts: { pending: 1 } });
+        const liveConfig = { baseUrl: 'https://openvibe.network', services: { media: { internalUrl: media.url } } };
+        const regApp = express();
+        regApp.use('/admin/review', createReviewQueueRouter({ requireAuth, config: liveConfig, privateKey: key, env: { NETWORK_REVIEW_MEDIA: '1' } }));
+        const reg = await new Promise((resolve) => { const s = regApp.listen(0, '127.0.0.1', () => resolve(s)); });
+        const regBase = `http://127.0.0.1:${reg.address().port}`;
+        try {
+            reset();
+            const r1 = await get(regBase, '/admin/review', mod);
+            assert.ok(r1.text.includes('PNG image med_a') && !r1.text.includes('did not answer'), 'the registry\'s Media is asked when the env names none');
+            assert.strictEqual(media.seen.length, 1);
+            liveConfig.services.media.internalUrl = `${moved.url}/`;   // an admin's registry change, applied while running
+            const r2 = await get(regBase, '/admin/review', mod);
+            assert.ok(r2.text.includes('PNG image med_moved') && !r2.text.includes('PNG image med_a'), 'the new address counts at once');
+            assert.deepStrictEqual(moved.seen.map((s) => [s.url, s.auth]), [['/api/v1/review-queue', 'Bearer token-2']]);
+            assert.strictEqual(media.seen.length, 1, 'the old address is not asked again');
+        } finally {
+            reg.close();
+            moved.srv.close();
+        }
         console.log('review-queue-media: ok');
     } finally {
         for (const s of [off.server, on.server, media.srv, wiki.srv, empty.srv]) s.close();
