@@ -24,6 +24,8 @@
 //   (8) an erased account's item is stored by no collector, and alerts no topic follower.
 // Merge with main's consumer acknowledgement (#1633):
 //   (9) a site read whose acknowledgement fails still alerts the rows it committed, once.
+// Merge with main's partial updates and sticky withdrawals (#1595):
+//   (10) an event older than a withdrawal stores and alerts nothing; a partial update's notice names the card's title.
 //   node test/topic-alerts.test.js
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -51,19 +53,19 @@ const { getDb } = require('../server/db/database');
     const alerts = require('../server/notifications/topic-alerts');
     const events = require('../server/feed/events');
     const { createSiteFeeds } = require('../server/feed/site-feeds');
-    // No ensureSchema call: the tables are migrations/0144-0147, applied by getDb (request-time
+    // No ensureSchema call: the tables are migrations/0148-0151, applied by getDb (request-time
     // DDL fails for the non-owner app role).
     {
         // The topic migrations keep numbers of their own: the runner keys the ledger by the four-digit id, so a number
-        // main already took (0129-0143 went to push channels, stream-live, Today states, analytics, term discovery, Today tombstones, the AI training switch, feed source spans, term request days, the erasure sweeps, per-app coin keys and experience refusals) would collide.
+        // main already took (0129-0147 went to push channels, stream-live, Today states, analytics, term discovery, Today tombstones, the AI training switch, feed source spans, term request days, the erasure sweeps, per-app coin keys, experience refusals and the feed's content clocks, field clocks, one Wiki row and withdrawals) would collide.
         const fs = require('fs');
         const path = require('path');
         const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
         const idOf = (f) => f.slice(0, f.indexOf('_'));
         const dupes = files.map(idOf).filter((id, i, all) => all.indexOf(id) !== i);
         assert.deepStrictEqual(dupes, [], 'every migration id is used once');
-        const topicFiles = ['0144_topic_follows.sql', '0145_topic_alert_sent.sql', '0146_topic_alert_items.sql', '0147_topic_alert_retention.sql'];
-        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0144-0147');
+        const topicFiles = ['0148_topic_follows.sql', '0149_topic_alert_sent.sql', '0150_topic_alert_items.sql', '0151_topic_alert_retention.sql'];
+        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0148-0151');
         const applied = (await db.prepare('SELECT id FROM ov_migrations').all()).map((r) => String(r.id));
         assert.ok(topicFiles.every((f) => applied.includes(idOf(f))), 'getDb applied every topic migration');
     }
@@ -330,6 +332,30 @@ const { getDb } = require('../server/db/database');
     assert.deepStrictEqual([await count(2, 'anchors'), await count(3, 'anchors')], [1, 1], 'the committed rows alert although the ack failed');
     await acking.run();
     assert.deepStrictEqual([await count(2, 'anchors'), await count(3, 'anchors')], [1, 1], 'the re-read after the failed ack alerts nobody twice');
+
+    // ── (10) Main's partial updates and sticky withdrawals (#1595) ─────────────────────────────
+    // A delayed public event older than the producer's withdrawal stores nothing (store.relistItem), so it alerts nobody;
+    // a newer one lists the card again and alerts once.
+    for (const id of [2, 3]) await alerts.followTopic(db, id, 'canals');
+    const canalPost = (type, at, over = {}) => envelope(type, { canonical_url: 'https://openvibe.blog/ann/pst_canal', publication_state: 'published',
+        indexability: { decision: 'index', reasons: [] }, visibility: 'public', tags: ['canals'], title: 'Canals at night' },
+    { actor: { type: 'user', id: EDITOR }, subject: { type: 'post', id: 'pst_canal', revision: 1 }, timestamp: iso(at), ...over });
+    await applyEvent(canalPost('blog.post.unpublished', NOW - 30000, { visibility: 'internal' }));
+    await applyEvent(canalPost('blog.post.published', NOW - 90000));
+    assert.strictEqual((await db.prepare("SELECT COUNT(*) AS n FROM feed_items WHERE source_service = 'blog' AND source_id = 'pst_canal'").get()).n, 0, 'the withdrawal holds against an older publish');
+    assert.deepStrictEqual([await count(2, 'canals'), await count(3, 'canals')], [0, 0], 'and a card the feed does not show alerts nobody');
+    await applyEvent(canalPost('blog.post.published', NOW - 10000));
+    assert.deepStrictEqual([await count(2, 'canals'), await count(3, 'canals')], [1, 1], 'published again after the withdrawal: one notice each');
+    // An update that leaves its title out keeps the card's own; its notice names that title, not the stand-in ("A deal").
+    await alerts.followTopic(db, 2, 'kettles');
+    const kettle = (type, payload, at) => envelope(type, { offer_id: 'off_kettle', url: 'https://openvibe.deals/o/off_kettle', ...payload },
+        { subject: { type: 'offer', id: 'off_kettle' }, timestamp: iso(at) });
+    await applyEvent(kettle('deals.offer.created', { title: 'Blue kettle, half off', description: 'Two days only' }, NOW - 120000));
+    assert.strictEqual(await count(2, 'kettles'), 0, 'no topics yet, no notice');
+    await applyEvent(kettle('deals.offer.updated', { counts: { likes: 3 }, tags: ['kettles'] }, NOW - 60000));
+    assert.strictEqual((await db.prepare("SELECT title FROM feed_items WHERE source_service = 'deals' AND source_id = 'off_kettle'").get()).title, 'Blue kettle, half off', 'the card keeps its title');
+    const kettleNotes = await topicNotifs(2, 'kettles');
+    assert.deepStrictEqual(kettleNotes.map((x) => x.message), ['Blue kettle, half off'], 'the notice names the card\'s title');
 
     // ── (7) Tracking parameters, retries past freshness, undated items, the sweep ────────────
     assert.strictEqual(alerts.canonicalUrl('https://openvibe.video/watch/v9/?utm_source=feed&b=2&fbclid=x&a=1#t'), '//openvibe.video/watch/v9?a=1&b=2', 'tracking dropped, the rest ordered');
