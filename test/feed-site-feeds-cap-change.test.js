@@ -37,6 +37,8 @@ const { createFeedSource } = require('openvibe-shared/feed-source');
         const req = { query: { limit: u.searchParams.get('limit') }, get: (h) => opts.headers[h === 'if-none-match' ? 'If-None-Match' : h] };
         const res = {
             set(k, v) { if (typeof k === 'object') Object.assign(headers, k); else headers[k] = v; return res; },
+            setHeader(k, v) { headers[k] = v; return res; },
+            removeHeader(k) { delete headers[k]; },
             status(n) { status = n; return res; },
             send(b) { body = b; return res; },
             end() { return res; },
