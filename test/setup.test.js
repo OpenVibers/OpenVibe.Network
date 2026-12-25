@@ -158,12 +158,12 @@ const sharedConfigStore = (db, schema, log) => require('openvibe-shared/config')
         assert.deepStrictEqual(keys, ['ai/ai.gpus/monthly_cap', 'ai/ai.gpus/vast.key', 'chat/chat.apps/slack_client_id', 'chat/chat.apps/telegram_bot_token', ...expectSignIn].sort(), 'every field with x-owner-input, and only those');
         const tasks = r.body.rows.filter((x) => x.kind === 'task').map((x) => x.key).sort();
         assert.deepStrictEqual(tasks, ['csam_scanning', 'dmca_agent', 'dnssec_records', 'ncmec_registration', 'provider_topup', 'public_suffix_list']);
-        const rank = { needed: 0, not_working: 1, untested: 2, connected: 3, optional: 4 };
-        r.body.rows.forEach((row, i) => { if (i) assert.ok(rank[r.body.rows[i - 1].state] <= rank[row.state], 'rows are Needed, Not working, Not tested, Connected, Optional'); });
+        const rank = { needed: 0, provider: 1, not_working: 2, untested: 3, connected: 4, optional: 5 };
+        r.body.rows.forEach((row, i) => { if (i) assert.ok(rank[r.body.rows[i - 1].state] <= rank[row.state], 'rows are Needed, Provider problem, Not working, Not tested, Connected, Optional'); });
         assert.strictEqual(r.body.rows[0].state, 'needed', 'Needed sorts first');
         assert.strictEqual(r.body.groups[0].rows[0].state, 'needed', 'the page opens on a group with something that needs the owner');
         const c = r.body.counts;
-        assert.strictEqual(c.needed + c.not_working + c.untested + c.connected + c.optional, c.total, 'the counts add up');
+        assert.strictEqual(c.needed + c.provider + c.not_working + c.untested + c.connected + c.optional, c.total, 'the counts add up');
         assert.strictEqual(c.total, r.body.rows.length);
         assert.strictEqual(r.body.groups.reduce((n, g) => n + g.rows.length, 0), c.total, 'every row is in one group');
         const row = (id) => r.body.rows.find((x) => x.id === id);

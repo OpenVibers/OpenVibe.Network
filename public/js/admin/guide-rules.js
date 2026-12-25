@@ -207,17 +207,19 @@
         for (const g of arr(setup && setup.groups)) {
             if (SKIP_GROUPS.has(g.id)) continue;
             const rows = arr(g.rows);
-            const needed = rows.filter((r) => r.state === 'needed' || r.state === 'not_working');
+            const needed = rows.filter((r) => r.state === 'needed' || r.state === 'not_working' || r.state === 'provider');
             // Saved but not tested (plan 332): not done and not "All connected" until a test of each passes.
             const untested = rows.filter((r) => r.state === 'untested');
             const optional = rows.filter((r) => r.state === 'optional');
             // What waits on the owner's input, counted as Setup counts it (plan new 381): a Needed row, a dependent step (one
             // sign-up's other keys, a to-do that follows another) once with the row it follows. A key whose last test
             // failed is an error, not one more thing to give: it is said apart, as Setup's "N not working".
-            const acts = rows.filter((r) => r.state === 'needed' && !r.after).length;
+            // A row whose provider note could not be read is not known to wait on the owner: said apart, never counted.
+            const unknownOf = (r) => !!(r.problem && r.problem.unknown);
+            const acts = rows.filter((r) => r.state === 'needed' && !r.after && !unknownOf(r)).length;
             const broken = rows.filter((r) => r.state === 'not_working').length;
             // A legal to-do marked done without proof still waits on the owner (plan new 332): it is one of acts, said apart.
-            const proofs = rows.filter((r) => r.state === 'needed' && !r.after && r.done && r.done.proof_missing).length;
+            const proofs = rows.filter((r) => r.state === 'needed' && !r.after && !unknownOf(r) && r.done && r.done.proof_missing).length;
             const fresh = acts - proofs;
             const waits = [
                 fresh ? `${fresh} thing${fresh === 1 ? '' : 's'} here wait${fresh === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : '',
@@ -229,10 +231,15 @@
             // A key whose account another service asks for too (plan new 381): counted once, where that account is.
             const shared = rows.filter((r) => r.state === 'needed' && r.after && r.after.why === 'same_account');
             const rides = shared.length ? `${shared.length} ${shared.length === 1 ? 'uses an account' : 'use accounts'} another step asks for too: ${shared.map((r) => `${r.title} comes with ${r.after.title} (${r.after.service_name})`).join('; ')}.` : '';
+            // A provider problem the owner noted (plan new 381): the provider has to fix or decide it, so it is said, never asked.
+            const held = rows.filter((r) => r.state === 'provider').length;
+            const holds = held ? `${held} ${held === 1 ? 'waits' : 'wait'} on the provider: the row says why and since when.` : '';
+            const unread = rows.filter(unknownOf).length;
+            const unknowns = unread ? `${unread} could not be checked for a provider note: reload Setup before you act on ${unread === 1 ? 'it' : 'them'}.` : '';
             steps.push(step(`keys-${g.id}`, 'Keys and accounts', g.label,
-                acts || broken || untested.length || shared.length ? [waits, fails, toTest, rides].filter(Boolean).join(' ') : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
+                acts || broken || untested.length || shared.length || held || unread ? [waits, fails, toTest, rides, holds, unknowns].filter(Boolean).join(' ') : optional.length ? 'Nothing waits on these; add them when you want what they unlock.' : 'All connected.',
                 {
-                    state: acts ? 'needs_you' : broken || untested.length || shared.length ? 'todo' : optional.length ? 'optional' : 'done',
+                    state: acts ? 'needs_you' : broken || untested.length || shared.length || unread ? 'todo' : optional.length || held ? 'optional' : 'done',
                     // The rows themselves (11-14, the owner: "bring you to a place to actually configure it while also having a
                     // link to where to actually obtain it"): the guide draws them with the Setup tab's field, Save, Test and
                     // "Where to get it". Waiting first, then the ones to test, then the optional ones, then what is set.
