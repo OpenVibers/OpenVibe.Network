@@ -10,8 +10,8 @@
  *   DELETE /api/v1/connect/credentials/:app/:label  revoke one
  *   GET    /api/v1/connect/callers                the callers and their grants per app
  *   POST   /api/v1/connect/callers                make a key for one caller of the person's own
- *   DELETE /api/v1/connect/callers/:id            revoke a caller
- *   PUT    /api/v1/connect/callers/:id/grants     one caller's grant in one app
+ *   DELETE /api/v1/connect/callers/:id            revoke one of the person's own callers (anyone else's: 404)
+ *   PUT    /api/v1/connect/callers/:id/grants     one own caller's grant in one app (anyone else's: 404)
  *   GET    /api/v1/connect/log                    the log
  *   GET    /api/v1/connect/approvals              what waits for the person
  *   POST   /api/v1/connect/approvals/:id          approve or deny
@@ -138,7 +138,7 @@ function createConnectRoutes({ db, config, requireAuth, gateway, limiter = null 
     });
 
     router.delete('/callers/:id', async (req, res) => {
-        res.json(await callers.revokeCaller(db, req.params.id));
+        res.json(await callers.revokeCaller(db, req.params.id, subjectOf(req)));
     });
 
     router.put('/callers/:id/grants', async (req, res) => {

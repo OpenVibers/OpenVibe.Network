@@ -120,12 +120,21 @@ async function grantsOf(db, callerId) {
     return Object.fromEntries(rows.map((r) => [r.app, r.level]));
 }
 
-/** Give a caller a grant (read or write), or take it away (null). */
+/** Whether this caller is this person's own. Every change to a caller or its grants asks this first. */
+async function ownsCaller(db, callerId, subject) {
+    if (!subject) return false;
+    return !!(await db.prepare('SELECT 1 AS ok FROM connect_callers WHERE id = ? AND subject = ?').get(String(callerId), String(subject)));
+}
+
+/** Give one of the person's own callers a grant (read or write), or take it away (null). Another person's caller is 404. */
 async function setGrant(db, callerId, app, level, subject) {
     const appKey = String(app || '');
     if (!/^[a-z][a-z0-9_]*$/.test(appKey)) fail(422, 'connect.invalid_app', 'that is not an app in the catalogue');
+    if (!(await ownsCaller(db, callerId, subject))) fail(404, 'connect.not_found', 'no such caller');
+    // Each write names the owner again, so a caller taken away after the check above changes nothing.
+    const owned = 'caller_id IN (SELECT id FROM connect_callers WHERE id = ? AND subject = ?)';
     if (level === null || level === undefined || level === '') {
-        await db.prepare('DELETE FROM connect_grants WHERE caller_id = ? AND app = ?').run(callerId, appKey);
+        await db.prepare(`DELETE FROM connect_grants WHERE caller_id = ? AND app = ? AND ${owned}`).run(callerId, appKey, callerId, String(subject));
         return {};
     }
     if (!LEVELS.includes(level)) fail(422, 'connect.invalid_grant', 'a grant is read or write');
@@ -137,21 +146,25 @@ async function setGrant(db, callerId, app, level, subject) {
         if (!has) fail(409, 'connect.not_connected', 'connect that app first');
     }
     const at = nowIso();
-    await db.prepare(`INSERT INTO connect_grants (caller_id, app, level, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+    const r = await db.prepare(`INSERT INTO connect_grants (caller_id, app, level, created_at, updated_at)
+                      SELECT id, ?, ?, ?, ? FROM connect_callers WHERE id = ? AND subject = ?
                       ON CONFLICT (caller_id, app) DO UPDATE SET level = excluded.level, updated_at = excluded.updated_at`)
-        .run(callerId, appKey, level, at, at);
+        .run(appKey, level, at, at, callerId, String(subject));
+    if (!r.changes) fail(404, 'connect.not_found', 'no such caller');
     return grantsOf(db, callerId);
 }
 
-/** Take a caller away: its grants go with it (the table cascades). */
-async function revokeCaller(db, callerId) {
-    await db.prepare('DELETE FROM connect_grants WHERE caller_id = ?').run(callerId);
-    const r = await db.prepare('DELETE FROM connect_callers WHERE id = ?').run(callerId);
+/** Take one of the person's own callers away: its grants go with it. Another person's caller is 404 and keeps everything. */
+async function revokeCaller(db, callerId, subject) {
+    if (!subject) fail(404, 'connect.not_found', 'no such caller');
+    const r = await db.prepare('DELETE FROM connect_callers WHERE id = ? AND subject = ?').run(String(callerId), String(subject));
     if (!r.changes) fail(404, 'connect.not_found', 'no such caller');
+    // The table cascades; this only makes sure on a store that does not.
+    await db.prepare('DELETE FROM connect_grants WHERE caller_id = ?').run(String(callerId));
     return { revoked: true };
 }
 
 module.exports = {
     ensurePersonCaller, ensureServiceCaller, createKeyCaller, findByKey, touch, listCallers,
-    grantOf, grantsOf, setGrant, revokeCaller, view, ConnectError, LEVELS, KEY_PREFIX,
+    grantOf, grantsOf, ownsCaller, setGrant, revokeCaller, view, ConnectError, LEVELS, KEY_PREFIX,
 };
