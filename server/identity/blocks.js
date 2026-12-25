@@ -79,7 +79,10 @@ function buildEnvelope({ blocker, blocked, active, revision, at }) {
 async function setBlock(db, blocker, blocked, active) {
     if (!SUBJECT_RE.test(String(blocker)) || !SUBJECT_RE.test(String(blocked))) throw new BlockError(400, 'blocks.bad_subject', 'blocks are between usr_ subjects');
     if (blocker === blocked) throw new BlockError(400, 'blocks.self', 'you cannot block yourself');
+    const follows = require('./follows');
     return await db.tx(async () => {
+        // The same pair lock a follow takes, so a follow that races this block waits for it and is refused.
+        if (active) await follows.lockPair(db, blocker, blocked);
         const prev = await db.prepare('SELECT active, revision, updated_at FROM user_blocks WHERE blocker_subject = ? AND blocked_subject = ?').get(blocker, blocked);
         if (prev && !!prev.active === !!active) return { changed: false, active: !!active, revision: prev.revision, at: prev.updated_at };
         if (!prev && !active) return { changed: false, active: false, revision: 0, at: null };
@@ -100,6 +103,8 @@ async function setBlock(db, blocker, blocked, active) {
         // A block ends the friendship: both sides close, and the pair is told (plan §AB.51, network.friend.removed).
         // The friends module is required here, not at the top: it needs this one, and a cycle would break both.
         if (active) await require('./friends').endFriendship(db, blocker, blocked);
+        // It ends the follows too, both ways, so neither sees the other's followers-only posts or presence by follow.
+        if (active) await follows.endFollowsBetween(db, blocker, blocked);
         return { changed: true, active: !!active, revision, at };
     });
 }
