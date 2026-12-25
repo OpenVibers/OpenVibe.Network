@@ -42,14 +42,14 @@ assert.deepStrictEqual(r.done.evidence, { link: null, note: 'javascript:alert(1)
 r = row('ncmec_registration', { done_at: AT, done_by: 'owner' }, given('  ESP id  \n 12345  '));
 assert.deepStrictEqual(r.done.evidence, { link: null, note: 'ESP id 12345' });
 
-// ── Done before proof was asked for: still done, flagged, so nothing that waits on it reopens ──
+// ── Done before proof was asked for: still done and flagged, but counted Needed until the proof is added ──
 r = row('ncmec_registration', { done_at: AT, done_by: 'owner' });
-assert.strictEqual(r.state, 'connected');
+assert.strictEqual(r.state, 'needed');
 assert.strictEqual(r.done.proof_missing, true);
 // A proof counts only for the mark it was given with: one marked done again (by the previous release after a
 // rollback, say) without proof has none, and a proof whose mark never landed shows nothing.
 r = row('ncmec_registration', { done_at: '2026-12-23T08:00:00Z', done_by: 'owner' }, given('ESP id 12345'));
-assert.deepStrictEqual([r.state, r.done.evidence, r.done.proof_missing], ['connected', null, true]);
+assert.deepStrictEqual([r.state, r.done.evidence, r.done.proof_missing], ['needed', null, true]);
 assert.strictEqual(row('ncmec_registration', null, given('ESP id 12345')).done, null);
 assert.strictEqual(row('dnssec_records', { done_at: AT, done_by: 'owner' }).done.proof_missing, undefined, 'a to-do outside the legal group needs none');
 

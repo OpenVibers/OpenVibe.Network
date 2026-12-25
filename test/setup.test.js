@@ -267,6 +267,19 @@ const sharedConfigStore = (db, schema, log) => require('openvibe-shared/config')
             await old.apply({ dnssec_records: { done_at: new Date().toISOString(), done_by: owner.username } }, { merge: true, actor: owner.subject, reason: 'previous release' });
             await old.apply({}, { merge: true, unset: ['dnssec_records'], actor: owner.subject, reason: 'previous release' });
             await (await tasksStore(w.db)).reload();
+            // A legal to-do the previous release marks done (with no proof, as it can) still needs the owner here: the
+            // counts do not drop and the row stays Needed, done but flagged (plan new 332).
+            const before = (await ownerCall('GET', '/api/admin/setup')).body;
+            await old.apply({ dmca_agent: { done_at: new Date().toISOString(), done_by: owner.username } }, { merge: true, actor: owner.subject, reason: 'previous release' });
+            await (await tasksStore(w.db)).reload();
+            const after = (await ownerCall('GET', '/api/admin/setup')).body;
+            const dmca = after.rows.find((x) => x.key === 'dmca_agent');
+            assert.deepStrictEqual([dmca.state, !!dmca.done, dmca.done.proof_missing], ['needed', true, true], 'done without proof is still Needed');
+            assert.deepStrictEqual(after.counts, before.counts, 'a mark without proof takes nothing off what needs the owner');
+            const legal = (b) => b.groups.find((g) => g.id === 'legal').counts;
+            assert.deepStrictEqual(legal(after), legal(before), 'nor off the legal group');
+            await old.apply({}, { merge: true, unset: ['dmca_agent'], actor: owner.subject, reason: 'previous release' });
+            await (await tasksStore(w.db)).reload();
         }
         r = await ownerCall('GET', '/api/admin/setup');
         assert.deepStrictEqual(r.body.rows.find((x) => x.key === 'ncmec_registration').done.evidence, { link: null, note: PROOF }, 'the proof survives the previous release');

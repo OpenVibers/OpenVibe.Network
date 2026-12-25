@@ -221,7 +221,8 @@ function setupRowHtml(row) {
     const tone = step ? 'muted' : noProof ? 'warn' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
-    const unset = row.state === 'needed' || row.state === 'optional' || (row.kind === 'task' && !row.done);
+    // A to-do marked done is not unset, even a legal one counted Needed until its proof is added (plan new 332).
+    const unset = row.kind === 'task' ? !row.done : row.state === 'needed' || row.state === 'optional';
     const host = (() => { try { return new URL(row.get_it_at).host.replace(/^www\./, ''); } catch { return ''; } })();
     const getIt = row.get_it_at
         ? '<a class="setup-get" href="' + esc(row.get_it_at) + '" target="_blank" rel="noopener noreferrer">' + (row.kind === 'task' ? 'Do it at ' : 'Get it at ') + esc(host || 'the site') + ' <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>'

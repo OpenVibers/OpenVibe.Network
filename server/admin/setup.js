@@ -13,17 +13,18 @@
  * a key go through that proxy's routes, with its fresh sign-in rule, vault, audit and alerts. The state of a row:
  *   Needed       unset, and x-required-for names what waits on it
  *   Not working  set, and its last test (an ai_config_test audit row for the value set now) failed
- *   Connected    set, and not failing (tested and passed, or not tested yet); a to-do marked done
+ *   Connected    set, and not failing (tested and passed, or not tested yet); a to-do marked done (a legal one with its proof)
  *   Optional     unset, and nothing waits on it
  * The to-dos are Network's own namespace, network.setup (openvibe-shared/config), so marking one done is a revision
  * with its actor, history and rollback like any other setting.
  * A legal to-do records its proof (plan new 332): who checked it, when, and a link or a note of what shows it is done
  * (NCMEC's confirmation, the Copyright Office's agent record, the Public Suffix List's merged change). Marking one done
  * without that proof is refused; one marked done before proof was asked for stays done, flagged proof_missing, so the
- * page asks for it. The proof text is kept in its own namespace, network.setup_proof, never in the audit row; network.setup
- * keeps exactly the { done_at, done_by } the previous release validates (its schema refuses any other member, so a proof
- * kept there would make every Mark done fail after a rollback). A proof names the done_at of the mark it was given with
- * and counts only for that mark.
+ * page asks for it, and is counted Needed (or Optional) as before its mark: adding the proof is still the owner's to do.
+ * The proof text is kept in its own namespace, network.setup_proof, never in the audit row; network.setup keeps exactly
+ * the { done_at, done_by } the previous release validates (its schema refuses any other member, so a proof kept there
+ * would make every Mark done fail after a rollback). A proof names the done_at of the mark it was given with and counts
+ * only for that mark.
  * Dependent steps are one owner action (plan new 381): the needed keys of one sign-up (the same service, namespace,
  * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
@@ -271,8 +272,9 @@ function settleDependents(rows) {
     }
     const byId = new Map(rows.map((r) => [r.id, r]));
     for (const r of rows) {
-        const first = r.kind === 'task' && r.state === 'needed' && TASK_AFTER[r.key] ? byId.get(`network/${NAMESPACE}/${TASK_AFTER[r.key]}`) : null;
-        if (!first || first.state !== 'needed' || first.after) continue;
+        // A to-do marked done (a legal one may still need its proof) neither waits nor makes another wait: it was done.
+        const first = r.kind === 'task' && r.state === 'needed' && !r.done && TASK_AFTER[r.key] ? byId.get(`network/${NAMESPACE}/${TASK_AFTER[r.key]}`) : null;
+        if (!first || first.state !== 'needed' || first.done || first.after) continue;
         r.after = { id: first.id, title: first.title, why: 'first' };
         first.unblocks = (first.unblocks || []).concat({ id: r.id, title: r.title });
     }
@@ -353,8 +355,18 @@ function taskRow(key, prop, value, proof) {
         id: `network/${NAMESPACE}/${key}`, kind: 'task', service: 'network', service_name: 'OpenVibe.Network', namespace: NAMESPACE, key,
         group: groupOf(owner.group), title: prop.title, description: prop.description, unlocks: owner.unlocks,
         get_it_at: httpsUrl(owner.get_it_at), get_it_how: owner.get_it_how || null, required_for: requiredFor, proof_needed: proofNeeded,
-        testable: false, secret: false, set: !!done, done, state: done ? 'connected' : requiredFor ? 'needed' : 'optional', last_test: null,
+        testable: false, secret: false, set: !!done, done, state: taskState(done, requiredFor), last_test: null,
     };
+}
+
+/**
+ * A to-do's state. A legal one marked done without its proof (plan new 332: a verified checked state, not an assumed
+ * one) is counted as it was before the mark: Needed when something waits on it, so Setup's counts and the guide still
+ * say it needs the owner. It keeps done, so nothing that follows it waits again (settleDependents).
+ */
+function taskState(done, requiredFor) {
+    if (done && !done.proof_missing) return 'connected';
+    return requiredFor ? 'needed' : 'optional';
 }
 
 const byState = (a, b) => STATE_RANK[a.state] - STATE_RANK[b.state]
