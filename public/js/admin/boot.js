@@ -105,7 +105,10 @@ async function loadReviewCount() {
         const days = Number(r.oldest_days);
         const old = Number.isFinite(days) && days >= 7;
         badge.textContent = n > 999 ? '999+' : String(n);
-        const say = `${n} waiting for review${Number.isFinite(days) && days > 0 ? `, the oldest for ${days} day${days === 1 ? '' : 's'}` : ''}`;
+        // App access requests (counts.grants) are a project owner's or admin's to decide, so the label names them apart.
+        const grants = Number(r.counts && r.counts.grants) || 0;
+        const apps = grants > 0 ? ` (${grants === n ? (grants === 1 ? 'an app access request' : 'all app access requests') : `${grants} app access request${grants === 1 ? '' : 's'}`})` : '';
+        const say = `${n} waiting for review${apps}${Number.isFinite(days) && days > 0 ? `, the oldest for ${days} day${days === 1 ? '' : 's'}` : ''}`;
         badge.title = say;
         badge.setAttribute('aria-label', say);
         badge.classList.toggle('is-old', old);

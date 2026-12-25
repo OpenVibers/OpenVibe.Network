@@ -559,6 +559,16 @@
                 <!-- Populated by JS (my/approvals.js) -->
             </div>
         </div>
+        <!-- App access requests (plan new 328): only for an owner or admin of a developer project, from
+             /admin/review/count?only=grants (my/approvals.js). The decisions are made in the review queue. -->
+        <section class="card" id="app-access-card" aria-labelledby="app-access-title" hidden>
+            <h3 id="app-access-title"><span class="icon"><i class="fa-solid fa-key"></i></span> App access requests</h3>
+            <p id="app-access-text" role="status" aria-live="polite"></p>
+            <div class="btn-row">
+                <a class="btn btn-primary" id="app-access-open" href="/admin/review#rq-grants">Open the review queue</a>
+                <button type="button" class="btn btn-outline" id="app-access-retry" hidden>Try again</button>
+            </div>
+        </section>
     </div>
 
     <!-- Apps Section (Compute plan E7): the apps a person's agents act in, with their own keys. -->

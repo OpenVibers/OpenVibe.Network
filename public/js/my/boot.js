@@ -25,4 +25,5 @@ if (_signedIn) {
     loadReceipts();
     openInitialSection();
     refreshApprovalsBadge();
+    refreshAppAccess();
 }
