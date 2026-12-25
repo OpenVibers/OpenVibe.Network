@@ -550,6 +550,28 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
             assert.strictEqual(shown.get('probe|probe.clock|near').passed, false, 'inside the margin the Test that started later still stands');
         }
 
+        // ── Setup's row knows a passing Test is of the settings saved now (main's registrar rule, #1787) ──
+        // A key's `digest` is its own saved value; `tested` compares a pass with what that Test tried: one key, or all of
+        // a sign-in provider's fields (testScope). A pass of Google's settings is tested until any of them changes.
+        {
+            const { keyRow } = require('../server/admin/setup');
+            const { triedDigest, testedDigest } = require('../server/admin/ai-config-proxy');
+            const prop = { type: 'string', 'x-owner-input': { test: true } };
+            const rowOf = (service, ns, key, tried) => keyRow(service, ns, key, prop,
+                new Map([[`${service}|${ns.namespace}|${key}`, { passed: true, message: 'It works.', at: '2026-12-25T00:00:00Z', tried }]]));
+            const signin = { namespace: 'network.signin', values: { 'google.client_id': 'cid-1', 'google.client_secret_hint': 'h-1' } };
+            const triedNow = testedDigest('network', 'network.signin', 'google.client_id', signin.values);
+            let r = rowOf('network', signin, 'google.client_id', triedNow);
+            assert.ok(r.last_test && r.last_test.passed, 'the pass is shown');
+            assert.strictEqual(r.tested, true, 'a sign-in provider\'s pass of the settings saved now is tested');
+            assert.strictEqual(r.digest, triedDigest('network', 'network.signin', 'google.client_id', 'cid-1', null), 'the row binds to its own value');
+            r = rowOf('network', { ...signin, values: { ...signin.values, 'google.client_secret_hint': 'h-2' } }, 'google.client_id', triedNow);
+            assert.ok(!r.tested && !r.last_test, 'another field of the provider saved since: the pass no longer counts');
+            const one = { namespace: 'domains.registrar', values: { namecheap_api_user: 'u-1' } };
+            r = rowOf('domains', one, 'namecheap_api_user', triedDigest('domains', 'domains.registrar', 'namecheap_api_user', 'u-1', null));
+            assert.strictEqual(r.tested, true, 'a one-key Test is tested by its own digest, as before');
+        }
+
         console.log = quiet;
         console.log('sign-in provider unavailable: switched-off app hidden, refused in plain words, back after a passing Test: passed');
     } finally {

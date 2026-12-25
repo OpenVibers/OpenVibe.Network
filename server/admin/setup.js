@@ -34,6 +34,27 @@
  * working row, counted in counts.not_working only. One provider account asked for by two services (AI's Hetzner server
  * key, Host's read-only Hetzner token) is one action too: the groups of alternatives prefer the provider they share or
  * one the owner already has, and the second service's key carries after.why 'same_account' under the first.
+ * A provider problem (plan new 381; setup-sweep-2026-12-08: "a provider-owned broken CAPTCHA isn't solved by asking
+ * the owner to retry") is a dated note the owner keeps on a Needed or Not working row: the provider's CAPTCHA is
+ * broken, it stopped issuing these, or it is deciding an access, billing or identity approval. The row is then
+ *   Provider     what it waits on is the provider's, since the day noted: not an action, not an error
+ * until the note is 30 days old: then the row is what it was again, with "look whether it still holds", since old
+ * evidence is not current. A note is kept as a setup_problem audit row (newest wins, a clear is a row too), has no
+ * account identifiers (an email or a long number is refused), and nothing here retries, signs in or buys anything.
+ * When the notes cannot be read, that is not "no note": each row that could carry one says its note is not known
+ * (problem.unknown, counts.unknown, problems_read false) and is not counted as one more thing that needs the owner.
+ * Registrar access is one prerequisite row (plan new 381; owner-audit-1208: "registry/API provisioning differs between
+ * sandbox and production, and funding or identity eligibility differs from usable capability"): the owner's three
+ * answers about the registrar whose keys Domains holds (a real or a test (sandbox) key, money on the account, the
+ * registrar's yes for real domains), bound to the keys saved when he answered. It is Connected, and so real capacity,
+ * only when that registrar's keys are connected, answered by Domains now (never rows kept from an earlier answer), and
+ * all three say yes for the keys saved now. The answers are kept in their own namespace, network.setup_registrar, so
+ * network.setup stays exactly what the previous release validates.
+ *
+ *   POST /api/admin/setup/problems        { id, kind, note? } notes one (kind null clears it)
+ *   POST /api/admin/setup/registrar       { registrar, basis, key, funded, eligible } keeps the registrar access answers
+ *
+ * test/admin-setup-registrar-access.test.js
  *
  * Service by service (setup-v2-plan.md:53): each service has SECTION_WAIT_MS to answer, so a slow one never holds the
  * page; it is named (services[].slow, retry) and ?service= tries it alone with the full time. A service that does not
@@ -43,18 +64,19 @@
  *
  * test/setup.test.js, test/setup-sections.test.js
  */
+const crypto = require('crypto');
 const express = require('express');
 const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
-const { createServiceCaller, SERVICES, label, testedDigest, changesTo } = require('./ai-config-proxy');
+const { createServiceCaller, SERVICES, label, triedDigest, testedDigest, changesTo } = require('./ai-config-proxy');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
 // How long the checklist waits for each service before it answers without it (it says which, and each can be tried again).
 const SECTION_WAIT_MS = 1500;
 const TESTS_READ = 1000;
-const STATES = ['needed', 'not_working', 'connected', 'optional'];
+const STATES = ['needed', 'provider', 'not_working', 'connected', 'optional'];
 const STATE_RANK = Object.fromEntries(STATES.map((s, i) => [s, i]));
 // The groups and their order come with openvibe-shared (config.OWNER_INPUT_GROUPS, 4.125.0). The same list is here
 // for a Network still pinned to an older release; a row with a group neither knows lands in "Other".
@@ -67,9 +89,40 @@ const GROUP_IDS = Object.keys(GROUPS);
 const KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 // A to-do that can only be done after another one: CSAM scanning is turned on with the email NCMEC gives at registration.
 const TASK_AFTER = Object.freeze({ csam_scanning: 'ncmec_registration' });
+const REGISTRARS_NS = 'domains.registrars';
+const ACCESS = 'registrar_access';
+const ACCESS_WORDS = Object.freeze({
+    key: { real: 'Real key', sandbox: 'Test (sandbox) key', unknown: 'Not answered' },
+    funded: { yes: 'Yes, or it needs none', no: 'No', unknown: 'Not answered' },
+    eligible: { yes: 'Yes', no: 'No, or still waiting', unknown: 'Not answered' },
+});
+const ACCESS_ANSWERS = Object.freeze(Object.fromEntries(Object.entries(ACCESS_WORDS).map(([k, w]) => [k, Object.keys(w)])));
+const answer = (title, description, k) => ({
+    type: 'string', enum: ACCESS_ANSWERS[k], title, description,
+    'x-enum-labels': Object.fromEntries(Object.entries(ACCESS_WORDS[k]).map(([v, label]) => [v, { label }])),
+});
 // A to-do in this group is a legal or technical gate: done means proof is recorded, not just a click (plan new 332).
 const PROOF_GROUP = 'legal';
 const EVIDENCE_MAX = 500;
+
+// What a provider problem can be, and why it is not the owner's to retry. The wording is the page's (js/admin/setup.js).
+const PROBLEMS = Object.freeze({
+    captcha_broken: 'Its CAPTCHA is broken',
+    issuance_discontinued: 'It stopped giving these out',
+    waiting_iam: 'Waiting on its access approval',
+    waiting_billing: 'Waiting on its billing approval',
+    waiting_identity: 'Waiting on its identity check',
+});
+const PROBLEM_STALE_DAYS = 30;
+const PROBLEMS_READ = 500;
+const ROW_ID_RE = /^[a-z][a-z0-9-]{0,40}\/[a-z][a-z0-9._-]{0,100}\/[A-Za-z0-9._-]{1,100}$/;
+// No account identifiers in a note (cleanup-review: surface the step without keeping the owner's account ids): an email,
+// or 7 or more digits, also written in groups ("1234-5678-9012", how AWS shows an account; "123.456.789"). A date is
+// not an identifier ("Asked on 2026-12-08", "12/08/2026"), so dates are taken out before the digits are counted.
+const IDENTIFIER_RE = /[^\s@]+@[^\s@]+\.[^\s@]+|\d(?:[ ._/-]?\d){6,}/;
+const DATE_RE = /\b(?:\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|[12]\d|3[01])[./-](?:\d{4}|\d{2}))\b/g;
+const hasIdentifier = (note) => IDENTIFIER_RE.test(String(note).replace(DATE_RE, ' '));
+const isProblem = (kind) => typeof kind === 'string' && Object.hasOwn(PROBLEMS, kind);
 
 const DONE = Object.freeze({
     type: ['object', 'null'],
@@ -136,8 +189,35 @@ const PROOF_SCHEMA = Object.freeze({
         .map(([k, p]) => [k, { ...PROOF, title: `Proof: ${p.title}`, description: `What shows "${p.title}" is done.` }])),
 });
 
+// The owner's answers behind Setup's "Registrar access" row, in a namespace of their own (network.setup_registrar): not a
+// to-do, and never a member of network.setup, whose schema the previous release validates whole on every Mark done.
+// No account name or number is kept.
+const REGISTRAR_NAMESPACE = 'network.setup_registrar';
+const REGISTRAR_SCHEMA = Object.freeze({
+    title: 'Registrar access',
+    description: 'The owner\'s answers about the registrar account whose keys OpenVibe.Domains holds: a real or a test key, money on the account, the registrar\'s yes for real domains.',
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+        [ACCESS]: {
+            type: ['object', 'null'], additionalProperties: false, title: 'Registrar access',
+            description: 'The owner\'s answers about the registrar account whose keys OpenVibe.Domains holds, kept with the keys they were given for.',
+            properties: {
+                registrar: { type: 'string', maxLength: 80, title: 'Registrar', description: 'The registrar the answers are about, as Setup names it (Namecheap domains).' },
+                basis: { type: 'string', pattern: '^[0-9a-f]{16}$', title: 'For the keys', description: 'A digest of the keys saved when the owner answered: new keys make the answers old.' },
+                key: answer('Key', 'A real key, or a test (sandbox) key that runs no real domain.', 'key'),
+                funded: answer('Money on the account', 'Whether the account has the money or spend the registrar asks for before its API renews or buys.', 'funded'),
+                eligible: answer('Allowed for real domains', 'Whether the registrar has said yes to this account running real domains through its API.', 'eligible'),
+                at: { type: 'string', maxLength: 40, title: 'Answered on', description: 'When the owner answered, as an ISO date and time.' },
+                by: { type: 'string', maxLength: 80, title: 'Answered by', description: 'The username of the person who answered (the owner).' },
+            },
+        },
+    },
+});
+
 const byDb = new WeakMap();
 const proofByDb = new WeakMap();
+const registrarByDb = new WeakMap();
 /** A config store of Network's own (openvibe-shared/config), one per database handle and namespace. */
 async function ownStore(cache, db, log, namespace, schema) {
     if (cache.has(db)) return cache.get(db);
@@ -152,6 +232,8 @@ async function ownStore(cache, db, log, namespace, schema) {
 const tasksStore = (db, log = console) => ownStore(byDb, db, log, NAMESPACE, TASKS_SCHEMA);
 /** The proof of the legal to-dos (namespace network.setup_proof). */
 const proofStore = (db, log = console) => ownStore(proofByDb, db, log, PROOF_NAMESPACE, PROOF_SCHEMA);
+/** The owner's registrar access answers (namespace network.setup_registrar). */
+const registrarStore = (db, log = console) => ownStore(registrarByDb, db, log, REGISTRAR_NAMESPACE, REGISTRAR_SCHEMA);
 
 const isSet = (value, secret) => {
     if (secret) return !!(value && typeof value === 'object' && value.redacted === true && typeof value.fingerprint === 'string');
@@ -193,6 +275,56 @@ async function latestTests(db, { now = () => Date.now() } = {}) {
         });
     }
     return out;
+}
+
+/**
+ * The newest provider problem note of each row (a setup_problem audit row); a cleared one is left out. null when the
+ * notes could not be read: that is evidence missing, not evidence that there is no note (applyProblems).
+ */
+async function latestProblems(db, log = console) {
+    const out = new Map();
+    let rows;
+    try {
+        rows = await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_problem' ORDER BY id DESC LIMIT ?").all(PROBLEMS_READ);
+    } catch (err) {
+        (log.warn || log.log || (() => {})).call(log, `[Setup] provider notes not read: ${err && err.message ? String(err.message).split('\n')[0].slice(0, 160) : 'failed'}`);
+        return null;
+    }
+    const seen = new Set();
+    for (const r of rows) {
+        let d;
+        try { d = JSON.parse(r.details); } catch { continue; }
+        if (!d || typeof d.id !== 'string' || seen.has(d.id)) continue;
+        seen.add(d.id);
+        if (isProblem(d.kind) && day(d.noted_at)) out.set(d.id, { kind: d.kind, note: text(d.note, 160) || null, noted_at: d.noted_at });
+    }
+    return out;
+}
+
+/**
+ * Put each noted provider problem on its row. Only a Needed or Not working row takes one: a connected row works, an
+ * optional one asks nothing, and a to-do marked done without its proof asks for that proof. A note newer than
+ * PROBLEM_STALE_DAYS makes the row Provider; an older one stays on the row (stale) and the row is what it was, so the
+ * owner looks again instead of trusting old evidence. A test newer than the
+ * note is newer evidence too: the key was saved or tried again since, so its failure is said, not hidden under the note.
+ * problems null (the notes could not be read): every row that could carry a note gets problem { unknown: true } and
+ * keeps its state; whether it waits on the owner or on the provider is not known, so it is not counted as an action.
+ */
+function applyProblems(rows, problems, nowMs = Date.now()) {
+    for (const r of rows) {
+        // A to-do marked done still needing its proof waits on the owner, not on the provider (plan new 332): no note on it.
+        if ((r.state !== 'needed' && r.state !== 'not_working') || (r.kind === 'task' && r.done)) continue;
+        if (!problems) { r.problem = { unknown: true }; continue; }
+        const p = problems.get(r.id);
+        if (!p) continue;
+        const notedMs = Date.parse(p.noted_at);
+        const days = Math.max(0, Math.floor((nowMs - notedMs) / 86400000));
+        const testedMs = r.last_test ? Date.parse(r.last_test.at || '') : NaN;
+        const stale = days >= PROBLEM_STALE_DAYS || (Number.isFinite(testedMs) && testedMs > notedMs);
+        r.problem = { kind: p.kind, label: PROBLEMS[p.kind], note: p.note, since: day(p.noted_at), days, stale };
+        if (!stale) r.state = 'provider';
+    }
+    return rows;
 }
 
 /**
@@ -402,7 +534,7 @@ function keyRow(service, ns, key, prop, tests) {
     else if (!set) state = requiredFor ? 'needed' : 'optional';
     else if (test && !test.passed) state = 'not_working';
     else state = 'connected';
-    return {
+    const row = {
         id: `${service}/${ns.namespace}/${key}`, kind: 'key', service, service_name: label(service), namespace: ns.namespace, key,
         group: groupOf(owner.group), account: text(prop['x-group'], 80) || null, provider: providerOf(key, prop), title: text(prop.title, 120) || key, description: text(prop.description, 600),
         unlocks: text(owner.unlocks, 300), get_it_at: httpsUrl(owner.get_it_at), get_it_how: text(owner.get_it_how, 300) || null,
@@ -414,6 +546,58 @@ function keyRow(service, ns, key, prop, tests) {
         by_default: byDefault,
         state, last_test: test ? { passed: test.passed, message: test.message, at: test.at } : null,
     };
+    // Which value is saved, for answers bound to it (registrar access), and whether a passed test is known to be of that
+    // value: a test recorded while its value could not be read (tried null) is of some value, maybe an older one. Never
+    // sent to the page. A test is compared with what it tried (testedDigest: the key's own digest, or for a sign-in
+    // provider's Test all of that provider's fields), the saved value with its own digest.
+    const digest = set ? triedDigest(service, ns.namespace, key, value, marker) : null;
+    const tried = set ? testedDigest(service, ns.namespace, key, ns.values, ns.secret_markers) : null;
+    Object.defineProperty(row, 'digest', { value: digest, enumerable: false });
+    Object.defineProperty(row, 'tested', { value: !!(test && test.passed && test.tried && test.tried === tried), enumerable: false });
+    return row;
+}
+
+/**
+ * The registrar access row (plan new 381): one prerequisite that tells a test (sandbox) key, money on the account and the
+ * registrar's yes for real domains apart. The registrar is the first one whose keys are all saved (a connected one
+ * first). Before that it waits on the registrar row to do first; a failing key is an error it waits on, never an action.
+ * Answers count only for the registrar and the keys they were given for. No Domains rows said now (it did not answer,
+ * or only rows kept from an earlier answer): no row, and nothing is claimed.
+ */
+function registrarRow(rows, record) {
+    // Only what Domains said now: rows kept from an earlier answer (kept_at) are old, and old keys prove no capacity.
+    const keys = rows.filter((r) => r.kind === 'key' && r.service === 'domains' && r.namespace === REGISTRARS_NS && r.required_for && !r.kept_at);
+    if (!keys.length) return null;
+    const by = new Map();
+    for (const r of keys) { if (!by.has(r.required_for)) by.set(r.required_for, []); by.get(r.required_for).push(r); }
+    const full = [...by.values()].filter((g) => g.every((r) => r.set));
+    const pick = full.find((g) => g.every((r) => r.state === 'connected')) || full[0] || null;
+    const row = {
+        id: `network/${REGISTRAR_NAMESPACE}/${ACCESS}`, kind: 'prerequisite', service: 'network', service_name: 'OpenVibe.Network', namespace: REGISTRAR_NAMESPACE, key: ACCESS,
+        group: 'domains', title: 'Registrar access for real domains',
+        description: 'A test (sandbox) key, an account without money and an account the registrar has not said yes to can all pass a test and still run no real domain. Say which is true, so only a real, funded, allowed account counts.',
+        unlocks: 'Says whether the registrar key in Domains can run real domains, or is only for trying things out.',
+        get_it_at: null, get_it_how: null, required_for: 'Running real domains', testable: false, secret: false, set: false, last_test: null,
+        registrar: pick ? pick[0].required_for : null, basis: null, checks: { key: 'unknown', funded: 'unknown', eligible: 'unknown' },
+        answered: null, old_answers: false, capacity: false, state: 'needed',
+    };
+    const waitOn = pick ? pick.find((r) => r.state !== 'connected') : keys.find((r) => r.state === 'not_working') || keys.find((r) => r.state === 'needed' && !r.after);
+    if (waitOn) { row.after = { id: waitOn.id, title: waitOn.title, why: 'first' }; return row; }
+    if (!pick) return row;
+    row.basis = crypto.createHash('sha256').update(`ov-registrar-access|${row.registrar}|${pick.map((r) => r.digest).sort().join('|')}`).digest('hex').slice(0, 16);
+    const fits = record && typeof record === 'object' && record.registrar === row.registrar && record.basis === row.basis;
+    row.old_answers = !!(record && typeof record === 'object' && !fits);
+    if (fits) {
+        for (const k of Object.keys(ACCESS_ANSWERS)) row.checks[k] = ACCESS_ANSWERS[k].includes(record[k]) ? record[k] : 'unknown';
+        row.answered = { at: day(record.at), by: text(record.by, 80) || null };
+    }
+    // A key that has a test and has not passed it yet is not known to work: no capacity until it has. Only a test of the
+    // value saved now counts (keyRow's tested), not one whose value was not known when it was tried.
+    row.untested = pick.some((r) => r.testable && !r.tested);
+    row.capacity = !row.untested && row.checks.key === 'real' && row.checks.funded === 'yes' && row.checks.eligible === 'yes';
+    row.set = row.capacity;
+    row.state = row.capacity ? 'connected' : 'needed';
+    return row;
 }
 
 /**
@@ -483,17 +667,20 @@ function checklist(rows) {
     const place = (r) => { sorted.push(r); for (const f of ranked) if (follows(f) && f.after.id === r.id) place(f); };
     for (const r of ranked) if (!follows(r)) place(r);
     // actions: what really waits on the owner's input: Needed rows, a dependent step counted once with its lead. A Not
-    // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it).
-    const acts = (r) => r.state === 'needed' && !follows(r);
-    const counts = { needed: 0, not_working: 0, connected: 0, optional: 0, total: rows.length, actions: 0 };
-    for (const r of rows) { counts[r.state] += 1; if (acts(r)) counts.actions += 1; }
+    // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it). A row
+    // whose provider note could not be read is not known to wait on the owner: counted in unknown, never as an action.
+    const unknown = (r) => !!(r.problem && r.problem.unknown);
+    const acts = (r) => r.state === 'needed' && !follows(r) && !unknown(r);
+    const counts = { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, total: rows.length, actions: 0, unknown: 0 };
+    for (const r of rows) { counts[r.state] += 1; if (acts(r)) counts.actions += 1; if (unknown(r)) counts.unknown += 1; }
     const groups = new Map();
     for (const r of sorted) {
-        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, not_working: 0, connected: 0, optional: 0, actions: 0 } });
+        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, actions: 0, unknown: 0 } });
         const g = groups.get(r.group);
         g.rows.push(r);
         g.counts[r.state] += 1;
         if (acts(r)) g.counts.actions += 1;
+        if (unknown(r)) g.counts.unknown += 1;
     }
     const rank = (g) => Math.min(...g.rows.map((r) => STATE_RANK[r.state]));
     const order = (id) => (GROUP_IDS.indexOf(id) + 1) || 99;
@@ -551,13 +738,15 @@ function createSetupRoutes(opts = {}) {
             if (only !== null && !services.includes(only)) return send(res, 404, { ok: false, error: 'No such service', code: 'setup.service_not_found' });
             const withKept = req.query.kept === '1';
             const mark = await auditMark(db);
-            const [answers, tests, store, proofs] = await Promise.all([
+            const [answers, tests, store, proofs, problems, registrar] = await Promise.all([
                 // Service by service (setup-v2-plan.md:53): one slow service no longer holds the page. The one being
                 // tried again (?service=) gets the whole LIST_TIMEOUT_MS; every other answers within sectionWait.
                 Promise.all(services.map((service) => ask(req, service, service === only ? LIST_TIMEOUT_MS : sectionWait, mark))),
                 latestTests(db),
                 tasksStore(db, log),
                 proofStore(db, log),
+                latestProblems(db, log),
+                registrarStore(db, log),
             ]);
             const down = withKept ? answers.filter((a) => !a.answered && canRetry(a) && kept.has(keptKey(req, a.service))).map((a) => a.service) : [];
             const changed = down.length ? await changedSince(db, Math.min(...down.map((s) => kept.get(keptKey(req, s)).mark))) : null;
@@ -597,10 +786,34 @@ function createSetupRoutes(opts = {}) {
             const proof = proofs.get();
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key], proof[key]));
             settleDependents(rows);
-            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach });
+            // Registrar access before the provider notes: a noted approval the registrar is deciding is its problem too.
+            const access = registrarRow(rows, registrar.get(ACCESS));
+            if (access) rows.push(access);
+            applyProblems(rows, problems, now());
+            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'Setup could not be read', code: 'setup.internal' });
+        }
+    });
+
+    r.post('/problems', async (req, res) => {
+        try {
+            const body = req.body && typeof req.body === 'object' ? req.body : {};
+            const id = typeof body.id === 'string' ? body.id : '';
+            const kind = body.kind === null ? null : String(body.kind || '');
+            const note = text(body.note, 200);
+            if (!ROW_ID_RE.test(id)) return send(res, 400, { ok: false, error: 'Say which Setup row', code: 'setup.bad_request' });
+            if (kind !== null && !isProblem(kind)) return send(res, 400, { ok: false, error: `Say what the problem is: ${Object.keys(PROBLEMS).join(', ')}`, code: 'setup.bad_request' });
+            if (note.length > 160) return send(res, 400, { ok: false, error: 'Keep the note under 160 letters', code: 'setup.bad_request' });
+            if (hasIdentifier(note)) return send(res, 400, { ok: false, error: 'Leave account numbers and email addresses out of the note', code: 'setup.identifier_in_note' });
+            const at = new Date(now()).toISOString();
+            const details = kind === null ? { id, cleared: true, at } : { id, kind, note: note || null, noted_at: at };
+            await dbOf(req).prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'setup_problem', JSON.stringify(details));
+            send(res, 200, { ok: true, problem: kind === null ? null : { kind, label: PROBLEMS[kind], note: note || null, since: day(at), days: 0, stale: false } });
+        } catch (err) {
+            log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
+            send(res, 500, { ok: false, error: 'The note could not be saved', code: 'setup.internal' });
         }
     });
 
@@ -647,7 +860,52 @@ function createSetupRoutes(opts = {}) {
         }
     });
 
+    // The owner's registrar access answers, for the registrar and keys Domains holds right now (read again here: answers
+    // for keys that changed since the page was drawn are refused, never kept for the new ones).
+    r.post('/registrar', async (req, res) => {
+        try {
+            const body = req.body && typeof req.body === 'object' ? req.body : {};
+            const picked = Object.keys(ACCESS_ANSWERS).every((k) => ACCESS_ANSWERS[k].includes(body[k]));
+            if (!picked || typeof body.registrar !== 'string' || typeof body.basis !== 'string') return send(res, 400, { ok: false, error: 'Answer key, funded and eligible for the registrar shown', code: 'setup.bad_request' });
+            const db = dbOf(req);
+            const store = await registrarStore(db, log);
+            // The answers kept when this request began: Domains may be slow, and what it says then may be old by the time
+            // it lands (below).
+            const began = JSON.stringify(store.get(ACCESS) || null);
+            const a = await caller.serviceNamespaces(req, 'domains', { timeout: LIST_TIMEOUT_MS });
+            if (!a.answered) return send(res, 503, { ok: false, error: 'OpenVibe.Domains did not answer, so nothing was saved. Try again in a moment.', code: 'setup.domains_unavailable' });
+            const tests = await latestTests(db);
+            const rows = [];
+            for (const ns of a.namespaces.filter((n) => n.namespace === REGISTRARS_NS)) {
+                for (const [key, prop] of Object.entries((ns.schema && ns.schema.properties) || {})) {
+                    if (prop && typeof prop === 'object' && prop['x-owner-input'] && typeof prop['x-owner-input'] === 'object') rows.push(keyRow('domains', ns, key, prop, tests));
+                }
+            }
+            const now_ = registrarRow(settleDependents(settleAlternatives(rows)), null);
+            if (!now_ || !now_.basis || now_.registrar !== body.registrar || now_.basis !== body.basis) {
+                return send(res, 409, { ok: false, error: 'The registrar keys changed since this page was drawn. Look at the row again and answer for the keys saved now.', code: 'setup.registrar_changed' });
+            }
+            const changed = () => send(res, 409, { ok: false, error: 'The registrar keys changed since this page was drawn. Look at the row again and answer for the keys saved now.', code: 'setup.registrar_changed' });
+            await oneAtATime(async () => {
+                // Answers saved for other keys while this one waited on Domains were given for keys saved after the ones
+                // it read: a late save never replaces them with answers for keys that are no longer there.
+                const kept = store.get(ACCESS) || null;
+                if (kept && JSON.stringify(kept) !== began && kept.basis !== now_.basis) return changed();
+                const value = { registrar: now_.registrar, basis: now_.basis, key: body.key, funded: body.funded, eligible: body.eligible, at: new Date(now()).toISOString(), by: String(req.user.username || '').slice(0, 80) };
+                const snap = await store.apply({ [ACCESS]: value }, { merge: true, actor: siteConfig.actorOf(req.user), reason: `Registrar access: ${now_.registrar}` });
+                try {
+                    await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+                        .run(req.user.id, 'setup_registrar_access', JSON.stringify({ registrar: now_.registrar, key: body.key, funded: body.funded, eligible: body.eligible, revision: snap && snap.revision }));
+                } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
+                send(res, 200, { ok: true, row: registrarRow(rows, store.get(ACCESS)) });
+            });
+        } catch (err) {
+            log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
+            send(res, 500, { ok: false, error: 'The answers could not be saved', code: 'setup.internal' });
+        }
+    });
+
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, taskRow, isSecretKey, tasksStore, proofStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, NAMESPACE, PROOF_NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, registrarRow, settleAlternatives, settleDependents, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, registrarStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, REGISTRAR_SCHEMA, NAMESPACE, PROOF_NAMESPACE, REGISTRAR_NAMESPACE, GROUPS, STATES };
