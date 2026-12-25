@@ -940,7 +940,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `user_effects` | Equipped name/particle effects |
 | `follows` | User follow relationships |
 | `wallets` | OpenCoins balance per Network user |
-| `coin_transactions` | OpenCoins ledger (idempotency-key deduped) |
+| `coin_transactions` | OpenCoins ledger (deduped by app and idempotency key) |
 | `dev_projects`, `dev_project_members` | Developer projects and member roles |
 | `dev_apps`, `dev_credentials`, `dev_auth_codes` | Developer apps, hashed client secrets, app authorization codes |
 | `dev_grants`, `dev_quotas` | App capability grants; per-project quotas (enforced by the owning service) |
