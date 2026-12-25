@@ -537,8 +537,12 @@ function keyRow(service, ns, key, prop, tests) {
         by_default: byDefault,
         state, last_test: test ? { passed: test.passed, message: test.message, at: test.at } : null,
     };
-    // Which value is saved, for answers bound to it (registrar access); never sent to the page.
-    Object.defineProperty(row, 'digest', { value: set ? triedDigest(service, ns.namespace, key, value, marker) : null, enumerable: false });
+    // Which value is saved, for answers bound to it (registrar access), and whether a passed test is known to be of that
+    // value: a test recorded while its value could not be read (tried null) is of some value, maybe an older one. Never
+    // sent to the page.
+    const digest = set ? triedDigest(service, ns.namespace, key, value, marker) : null;
+    Object.defineProperty(row, 'digest', { value: digest, enumerable: false });
+    Object.defineProperty(row, 'tested', { value: !!(test && test.passed && test.tried && test.tried === digest), enumerable: false });
     return row;
 }
 
@@ -576,8 +580,9 @@ function registrarRow(rows, record) {
         for (const k of Object.keys(ACCESS_ANSWERS)) row.checks[k] = ACCESS_ANSWERS[k].includes(record[k]) ? record[k] : 'unknown';
         row.answered = { at: day(record.at), by: text(record.by, 80) || null };
     }
-    // A key that has a test and has not passed it yet is not known to work: no capacity until it has.
-    row.untested = pick.some((r) => r.testable && !(r.last_test && r.last_test.passed));
+    // A key that has a test and has not passed it yet is not known to work: no capacity until it has. Only a test of the
+    // value saved now counts (keyRow's tested), not one whose value was not known when it was tried.
+    row.untested = pick.some((r) => r.testable && !r.tested);
     row.capacity = !row.untested && row.checks.key === 'real' && row.checks.funded === 'yes' && row.checks.eligible === 'yes';
     row.set = row.capacity;
     row.state = row.capacity ? 'connected' : 'needed';
@@ -852,6 +857,10 @@ function createSetupRoutes(opts = {}) {
             const picked = Object.keys(ACCESS_ANSWERS).every((k) => ACCESS_ANSWERS[k].includes(body[k]));
             if (!picked || typeof body.registrar !== 'string' || typeof body.basis !== 'string') return send(res, 400, { ok: false, error: 'Answer key, funded and eligible for the registrar shown', code: 'setup.bad_request' });
             const db = dbOf(req);
+            const store = await registrarStore(db, log);
+            // The answers kept when this request began: Domains may be slow, and what it says then may be old by the time
+            // it lands (below).
+            const began = JSON.stringify(store.get(ACCESS) || null);
             const a = await caller.serviceNamespaces(req, 'domains', { timeout: LIST_TIMEOUT_MS });
             if (!a.answered) return send(res, 503, { ok: false, error: 'OpenVibe.Domains did not answer, so nothing was saved. Try again in a moment.', code: 'setup.domains_unavailable' });
             const tests = await latestTests(db);
@@ -865,14 +874,20 @@ function createSetupRoutes(opts = {}) {
             if (!now_ || !now_.basis || now_.registrar !== body.registrar || now_.basis !== body.basis) {
                 return send(res, 409, { ok: false, error: 'The registrar keys changed since this page was drawn. Look at the row again and answer for the keys saved now.', code: 'setup.registrar_changed' });
             }
-            const store = await registrarStore(db, log);
-            const value = { registrar: now_.registrar, basis: now_.basis, key: body.key, funded: body.funded, eligible: body.eligible, at: new Date(now()).toISOString(), by: String(req.user.username || '').slice(0, 80) };
-            const snap = await store.apply({ [ACCESS]: value }, { merge: true, actor: siteConfig.actorOf(req.user), reason: `Registrar access: ${now_.registrar}` });
-            try {
-                await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
-                    .run(req.user.id, 'setup_registrar_access', JSON.stringify({ registrar: now_.registrar, key: body.key, funded: body.funded, eligible: body.eligible, revision: snap && snap.revision }));
-            } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
-            send(res, 200, { ok: true, row: registrarRow(rows, store.get(ACCESS)) });
+            const changed = () => send(res, 409, { ok: false, error: 'The registrar keys changed since this page was drawn. Look at the row again and answer for the keys saved now.', code: 'setup.registrar_changed' });
+            await oneAtATime(async () => {
+                // Answers saved for other keys while this one waited on Domains were given for keys saved after the ones
+                // it read: a late save never replaces them with answers for keys that are no longer there.
+                const kept = store.get(ACCESS) || null;
+                if (kept && JSON.stringify(kept) !== began && kept.basis !== now_.basis) return changed();
+                const value = { registrar: now_.registrar, basis: now_.basis, key: body.key, funded: body.funded, eligible: body.eligible, at: new Date(now()).toISOString(), by: String(req.user.username || '').slice(0, 80) };
+                const snap = await store.apply({ [ACCESS]: value }, { merge: true, actor: siteConfig.actorOf(req.user), reason: `Registrar access: ${now_.registrar}` });
+                try {
+                    await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+                        .run(req.user.id, 'setup_registrar_access', JSON.stringify({ registrar: now_.registrar, key: body.key, funded: body.funded, eligible: body.eligible, revision: snap && snap.revision }));
+                } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
+                send(res, 200, { ok: true, row: registrarRow(rows, store.get(ACCESS)) });
+            });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'The answers could not be saved', code: 'setup.internal' });

@@ -32,7 +32,9 @@ const nsOf = (keys, test = true) => ({
     classification: { cloudflare_api_token: 'secret', namecheap_api_user: 'secret', namecheap_api_key: 'secret', namecheap_client_ip: 'internal' },
     schema: { properties: props(test) },
 });
-const passed = (n) => new Map(['namecheap_api_user', 'namecheap_api_key', 'namecheap_client_ip'].map((k) => [`domains|${NS}|${k}`, { passed: true, message: 'ok', at: '2026-12-24T00:00:00Z', tried: null }]));
+// A passed test of each Namecheap key, of the values nsOf(keys) saves (tried: the digest the proxy records)
+const { triedDigest } = require('../server/admin/ai-config-proxy');
+const passed = (keys = { user: 'nc-user-a', key: 'nc-key-a' }) => { const n = nsOf(keys); return new Map(['namecheap_api_user', 'namecheap_api_key', 'namecheap_client_ip'].map((k) => [`domains|${NS}|${k}`, { passed: true, message: 'ok', at: '2026-12-24T00:00:00Z', tried: triedDigest('domains', NS, k, n.values[k], null) }])); };
 const build = (n, tests, record) => {
     const rows = settleDependents(settleAlternatives(Object.entries(n.schema.properties).map(([k, p]) => keyRow('domains', n, k, p, tests))));
     const p = registrarRow(rows, record);
@@ -139,17 +141,26 @@ assert.match(S.setupStateLine(build(nsOf(null), new Map(), null).p), /^Waits on 
 // ── The route, against a fake Domains: answers bound to the keys saved now ──
 (async () => {
     const { buildWorld } = require('./security-world');
-    const dom = { seen: [], keys: { user: 'nc-user-a', key: 'nc-key-a' }, down: false };
+    const dom = { seen: [], keys: { user: 'nc-user-a', key: 'nc-key-a' }, down: false, testable: false, readDown: false, hold: null, arrived: null };
     const summary = () => ({
         service: 'domains', namespace: NS, revision: 2, sealed: true, pins: [], active: null, last_known_good: null, kek: 'k1',
-        ...nsOf(dom.keys, false),
+        ...nsOf(dom.keys, dom.testable),
         secrets: Object.fromEntries([['namecheap_api_user', dom.keys.user], ['namecheap_api_key', dom.keys.key]].map(([k, v]) => [k, { redacted: true, fingerprint: fp(v), hint: v.slice(-4), set_at: '2026-12-24T09:00:00Z', set_by: null, bound_to: null }])),
     });
-    const srv = http.createServer((req, res) => {
+    const srv = http.createServer(async (req, res) => {
         dom.seen.push(req.url);
-        const ok = req.url.split('?')[0] === '/internal/config' && !dom.down;
+        const at = req.url.split('?')[0];
+        // what Domains holds when the call arrives; a held call answers that later (a slow Domains)
+        const now = { namespaces: [summary()] };
+        const hold = dom.hold;
+        if (at === '/internal/config' && dom.arrived) { const a = dom.arrived; dom.arrived = null; a(); }
+        if (at === '/internal/config' && hold) await hold;
+        // the Test button: Domains tries the saved key and says it works; reading the one namespace fails while readDown
+        const test = req.method === 'POST' && at.startsWith(`/internal/config/${NS}/test/`) && !dom.down;
+        const one = req.method === 'GET' && at === `/internal/config/${NS}` && !dom.down && !dom.readDown;
+        const ok = (at === '/internal/config' && !dom.down) || test || one;
         res.writeHead(ok ? 200 : 503, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(ok ? { namespaces: [summary()] } : { code: 'down', error: 'down' }));
+        res.end(JSON.stringify(!ok ? { code: 'down', error: 'down' } : test ? { ok: true, message: 'Namecheap answered' } : one ? now.namespaces[0] : now));
     });
     await new Promise((r) => srv.listen(0, '127.0.0.1', r));
     const none = 'http://127.0.0.1:9';
@@ -211,6 +222,51 @@ assert.match(S.setupStateLine(build(nsOf(null), new Map(), null).p), /^Waits on 
         p = await access();
         assert.deepStrictEqual([p.old_answers, p.capacity, p.state], [true, false, 'needed']);
 
+        // A late save: its Domains read was slow and saw the keys of then; meanwhile the keys changed and the owner
+        // answered for the new ones. The late one is refused: it never replaces the answers for the keys saved now.
+        {
+            dom.keys = { user: 'nc-user-c', key: 'nc-key-c' };
+            const before = await access();
+            let release;
+            dom.hold = new Promise((r) => { release = r; });
+            const arrived = new Promise((r) => { dom.arrived = r; });
+            const late = call('POST', '/api/admin/setup/registrar', { registrar: before.registrar, basis: before.basis, key: 'sandbox', funded: 'no', eligible: 'no' });
+            await arrived;
+            dom.hold = null;
+            dom.keys = { user: 'nc-user-c', key: 'nc-key-D' };
+            const fresh = await access();
+            assert.notStrictEqual(fresh.basis, before.basis);
+            r = await call('POST', '/api/admin/setup/registrar', { registrar: fresh.registrar, basis: fresh.basis, key: 'real', funded: 'yes', eligible: 'yes' });
+            assert.deepStrictEqual([r.status, r.body.row && r.body.row.capacity], [200, true], r.text);
+            release();
+            r = await late;
+            assert.deepStrictEqual([r.status, r.body.code], [409, 'setup.registrar_changed'], 'a late save for keys no longer saved is refused');
+            p = await access();
+            assert.deepStrictEqual([p.old_answers, p.checks.key, p.capacity, p.state], [false, 'real', true, 'connected'], 'the answers for the keys saved now stay');
+        }
+
+        // A test whose value is not known (Domains' read failed as it was tried: tried null) proves nothing about the
+        // key saved now: a key replaced after it is not tested, and is no capacity until a test of it passes.
+        {
+            dom.testable = true;
+            const testAll = () => Promise.all(['namecheap_api_user', 'namecheap_api_key', 'namecheap_client_ip']
+                .map((k) => call('POST', `/api/admin/ai/config/domains/${NS}/test/${k}`, {})));
+            dom.readDown = true;
+            for (const x of await testAll()) assert.deepStrictEqual([x.status, x.body.passed], [200, true], x.text);
+            dom.readDown = false;
+            dom.keys = { user: 'nc-user-c', key: 'nc-key-never-tested' };
+            p = await access();
+            r = await answer();
+            assert.strictEqual(r.status, 200, r.text);
+            p = await access();
+            assert.deepStrictEqual([p.untested, p.capacity, p.state], [true, false, 'needed'], 'a key never tested is not capacity');
+            // tested now, Domains reading fine: the test is of the key saved now, and the answers count
+            for (const x of await testAll()) assert.deepStrictEqual([x.status, x.body.passed], [200, true], x.text);
+            p = await access();
+            assert.deepStrictEqual([p.untested, p.capacity, p.state], [false, true, 'connected']);
+            dom.testable = false;
+        }
+
         // Domains down: nothing is saved, and Setup claims no registrar at all
         dom.down = true;
         r = await answer();
@@ -224,7 +280,7 @@ assert.match(S.setupStateLine(build(nsOf(null), new Map(), null).p), /^Waits on 
         assert.ok(keptPage.rows.some((x) => x.service === 'domains' && x.kept_at), 'Domains rows are kept, dated');
         assert.strictEqual(keptPage.rows.find((x) => x.kind === 'prerequisite'), undefined, 'and claim no registrar access');
         const audit = await w.db.prepare("SELECT details FROM audit_log WHERE action = 'setup_registrar_access'").all();
-        assert.strictEqual(audit.length, 4, 'one audit row per saved answer');
+        assert.strictEqual(audit.length, 6, 'one audit row per saved answer');
         assert.ok(audit.every((a) => !/nc-user|nc-key|203\.0\.113/.test(a.details)), 'no account name, key or address is kept');
         out('admin-setup-registrar-access: all checks passed');
     } finally {
