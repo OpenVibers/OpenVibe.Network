@@ -142,5 +142,22 @@ const PLAYER = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7W';
     await src.publicContent();
     assert.deepStrictEqual(await ids('live', 'recording'), ['rec1'], 'so its second miss removes the recording');
 
+    // Main's whole list (`complete`, #1600) owns its removals and breaks every other chain of the site, but not the ones
+    // the recordings reader is counting: a believed empty Live list keeps that reader's receipt, and its next miss
+    // still removes the row.
+    answer = { '/api/streams': { streams: [] }, '/api/content/feed': rec.list(['rec1', 'rec4', 'rec5']) };
+    await src.publicContent();
+    answer = { '/api/streams': { streams: [] }, '/api/content/feed': rec.list(['rec1', 'rec4']) };
+    await src.publicContent();
+    assert.strictEqual(await misses('live', 'recording', 'rec5'), 1, 'the recordings reader counts a miss again');
+    await db.prepare('INSERT INTO feed_item_misses (item_id) VALUES (?)').run(noteId);
+    answer = { '/api/v1/feed/public': { site: 'live', site_name: 'Live', complete: true, total: 0, items: [] } };
+    await src.runOnce({ force: true });
+    assert.strictEqual(await misses('live', 'note', 'n1'), 0, "a whole site list clears the receipts it does not count");
+    assert.strictEqual(await misses('live', 'recording', 'rec5'), 1, "and keeps the recordings reader's");
+    answer = { '/api/streams': { streams: [] }, '/api/content/feed': rec.list(['rec1', 'rec4']) };
+    await src.publicContent();
+    assert.deepStrictEqual(await ids('live', 'recording'), ['rec1', 'rec4'], 'so its second miss after a whole list removes the recording');
+
     console.log('feed sources misses: Community, Games, Pics, Rundown, Live recordings and Space remove a card only after two reads miss it; a private one at once');
 })().catch((err) => { console.error(err); process.exit(1); });
