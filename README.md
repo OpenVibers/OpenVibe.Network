@@ -29,7 +29,7 @@ Identity and account service for the OpenVibe network. Manages user accounts, OA
 - **Theme Catalog** — Shared theme system with ~30 built-in themes and community submissions. Theme preferences sync across all services.
 - **Per-site theme overrides** — one theme follows a person to every site, and an override is their exception for one service ("Games in Neon Tokyo", "Live in Daylight"). `GET /api/themes/me/active?service=<id>` answers that service's theme (`override: true`, with the `service` named) or the person's global theme (`override: false`); a missing or unknown service answers exactly as before. The person owns their own list at `GET /api/themes/me/overrides`, `PUT /api/themes/me/overrides/:service` and `DELETE /api/themes/me/overrides/:service` (the theme and the custom colours are validated as `PUT /api/themes/me` does), at most 50 per person, and every change is kept in the theme history with the service recorded.
 - **Admin Panel** — email configuration, user management (role changes, bans), broadcast notifications, system health dashboard, and audit log.
-- **Setup** (`/admin#setup`, owner only) — one checklist of everything only the owner can give the network: keys, accounts, caps and a few registrations. It lists every field a service's config namespace marks `x-owner-input` (openvibe-shared 4.125.0), reached through the owner settings proxy (`server/admin/ai-config-proxy.js`, seventeen services), Needed first, then Not working, Connected and Optional, with a counted summary. A key is written once through the proxy (fresh sign-in, the service's vault, audit, alert) and never shown again; **Test** asks the service to try it and keeps the one-line answer; Network's own to-dos (legal registrations, DNSSEC at the registrar, a top-up) are its `network.setup` namespace with **Mark done** (`server/admin/setup.js`). A Needed or Not working row can carry the owner's dated **provider problem** note (a broken CAPTCHA, keys no longer issued, an IAM, billing or identity approval the provider has not made): the row turns **Provider problem**, says since when, and stops counting as a thing that needs the owner until the note is 30 days old, when it asks the owner to look again (`POST /api/admin/setup/problems`, kept as a `setup_problem` audit row, no email addresses or account numbers). The AI tab and every admin page explain their words; `/admin#glossary` lists them.
+- **Setup** (`/admin#setup`, owner only) — one checklist of everything only the owner can give the network: keys, accounts, caps and a few registrations. It lists every field a service's config namespace marks `x-owner-input` (openvibe-shared 4.125.0), reached through the owner settings proxy (`server/admin/ai-config-proxy.js`, seventeen services), Needed first, then Not working, Connected and Optional, with a counted summary. A key is written once through the proxy (fresh sign-in, the service's vault, audit, alert) and never shown again; **Test** asks the service to try it and keeps the one-line answer; Network's own to-dos (legal registrations, DNSSEC at the registrar, a top-up) are its `network.setup` namespace with **Mark done** (`server/admin/setup.js`). A Needed or Not working row (not a legal to-do marked done that still needs its proof) can carry the owner's dated **provider problem** note (a broken CAPTCHA, keys no longer issued, an IAM, billing or identity approval the provider has not made): the row turns **Provider problem**, says since when, and stops counting as a thing that needs the owner until the note is 30 days old, when it asks the owner to look again (`POST /api/admin/setup/problems`, kept as a `setup_problem` audit row, no email addresses or account numbers). The AI tab and every admin page explain their words; `/admin#glossary` lists them.
 - **Reviewer queue** (`/admin/review`) — one staff-only page for every Wiki page, Blog draft, AI brief and Trade company page waiting for a person, grouped by site with the publishing gate's noindex reason in words. Approve (indexable) or keep hidden calls the owning service's own review route and writes its own review log.
 - **Internal API** — Server-to-server endpoints for token verification, user lookup, notification push, account linking, and audit logging. Every route takes a capability-scoped service token; the deployment-wide key they used to accept was retired on 2026-09-29 (plan T2, [docs/retirement.md](docs/retirement.md)) and opens nothing.
 - **Developer projects (foundation)** — projects, members, apps (OAuth clients with `app_` subjects), hashed client secrets with rotation and revocation, capability grants within a staff-set allowance (sandbox apps also get a default sandbox allowance of public Media, Events-app and Tools-job capabilities, so a new project works without staff), recorded quotas, per-project usage from the services' hourly rollups (`GET /api/v1/projects/:project/usage`) and an append-only audit at `/api/v1/projects`. Its events can be relayed to OpenVibe.Events through an outbox when `OV_EVENTS_INTERNAL_URL` is set. Bearer user tokens only; the console over this API is OpenVibe.Services at openvibe.services (it moved there from OpenVibe.Codes on 2026-10-08). See [docs/developer-projects.md](docs/developer-projects.md).
@@ -119,7 +119,7 @@ person's username and picture (a service token, `identity.subject.resolve`).
 
 Implemented here (the service manifest's `capabilities`, audience `openvibe.network`):
 `identity.subject.resolve`, `mods.grant.manage`, `network.account.deletion.confirm`,
-`network.account.export.contribute`, `network.analytics.creator.read`, `network.blocks.read`,
+`network.account.export.contribute`, `network.ai_training.read`, `network.analytics.creator.read`, `network.blocks.read`,
 `network.coins.credit|debit|transfer`, `network.follows.read|write`, `network.presence.read`, `network.integration.github.read`,
 `network.modules.read|write`, `network.notifications.push`, `network.operator.alert`,
 `network.project.manage|read`, `network.secret.use`, `network.staff.read` and `network.status.incident`. The grants other
@@ -375,6 +375,7 @@ their per-category email choice.
 | `trade.alert.triggered` | Trade (`source: trade`) | `subject.id` (`subject.type: user`) | `TRADE_ALERT`, `service`, high |
 | `live.stream.started` | Live (`source: live`) | every follower of `payload.channel.subject`, plus everyone with `stream_live_all` on | `STREAM_LIVE`, `stream`, high; the Discord live alert after commit |
 | `today.event.scheduled` | Today (`source: today`) | every follower of `subject.id`, for a public or followers-only stream 15 min to 14 days ahead; at most 3 announced schedules per streamer a day | `STREAM_SCHEDULED`, `stream`, low (the bell, no toast); the time in the stream's own zone |
+| `today.event.updated` | Today | everyone told by the matching `today.event.scheduled` who still follows, has streams on and has no block with the streamer either way (no one new) | those notices take the new title and time in place: read state and order stay, a dismissed notice is left alone, nothing is pushed, an older or repeated `seq` changes nothing |
 | `today.event.cancelled` | Today | everyone told by the matching `today.event.scheduled` | those notices are dismissed |
 
 **Go-lives.** The followers are Network's own follow graph (see "Follow graph"): the active
@@ -387,6 +388,18 @@ announcement an hour, eight a day; `stream_live_cooldown_min`, `stream_live_dail
 `server/notifications/stream-live.js`. This consumer is the only go-live path (compatibility register C-85): Live
 publishes `live.stream.started` and makes no direct call. Follows have been Network's since 2026-09-26, and the
 cutover flag that held the consumer back is gone.
+
+**Scheduled streams.** Network keeps each Today stream's latest version (`today_event_states`: the highest `seq`,
+and a cancellation for good), so the order Events delivers in does not matter: a schedule that arrives after an
+edit announces the stream as edited (under the same window and visibility rules), and one that arrives, or is
+retried, after the cancellation announces nothing. A schedule or an edit Today wrote more than 7 days before it
+arrives (the time in its `event_id`, which every retry keeps) changes nothing either, so neither can outlast the kept
+version that would have stopped it (an old edit cannot put back a time the stream has moved on from). A follower
+with a block with the streamer either way is not told. The kept rows are in the streamer's export, go with their
+account, and are pruned 30 days after their last change once the stream is past (and at once when their owner is
+erased, should an older release have erased the account without them). Each handler locks the streamer's
+`users` row before it writes (the erasure fence), so an event delivered after the account was erased keeps no row
+and tells nobody.
 
 **Project usage.** `tools.usage.recorded` and `events.usage.recorded` (hourly rollups of a developer
 project's use, `common.usage-recorded@1`) are kept per project and day (`server/developer/usage.js`,
@@ -601,6 +614,38 @@ Contracts 0.49.0; `server/identity/blocks.js`). `user_blocks` is keyed by subjec
   (DMs, mentions) and Community (replies) keep projections from their own Events subscriptions.
 - Network's notifications: nothing is created from a person the recipient blocked (`sender_id` as a Network
   id, or `actor_subject`); moderation, system and admin notices always are.
+- Follows: a block ends the friendship and the follows between the two, both ways (each a `network.follow.deleted`
+  from `system:network`), and while it stands neither can follow the other (`409 follows.blocked`, for a product
+  following on someone's behalf too). The person's other followers keep following.
+
+---
+
+## AI training switch
+
+"Use my public posts for AI training" (Contracts 0.494.0; `server/identity/ai-training.js`) is on until the person
+turns it off (`users.ai_training_opt_out`, default false; accounts made before it are on at revision 0). The switch is
+on the account page (AI & Data); it is separate from the consent purposes, which stay off until chosen.
+
+- People: `GET|PUT /api/v1/me/ai-training` → `{ subject, use_for_training, revision }`. A save names the account the
+  page showed (`expect_subject`); turning it on again names the revision the page saw (`if_revision`), so a late "on"
+  is refused. Turning it off always goes.
+- Every change raises `users.ai_training_revision` by one and writes `network.ai_training.changed` into
+  `network_event_outbox` in the same transaction; a save that changes nothing writes nothing. An account deletion
+  writes it too, off for the account and each account folded into it, above every revision they had.
+- Services: `POST /internal/ai-training/check` with up to 500 subjects, service token with `network.ai_training.read`
+  (Blog, Chat, Community, Live, Media and MediaHub hold it). Unknown subjects answer on at revision 0, a deleted account off one revision above its last
+  change, a merged-away subject its survivor's switch; a failed read is a 503, never an answer.
+- Off: `/@name`, any Markdown copy of it and its JSON reads send `X-Robots-Tag: noai, noimageai` and
+  `Content-Signal: search=yes, ai-input=yes, ai-train=no`, and the page has `<meta name="robots" content="noai, noimageai">`.
+  The person card (`/api/v1/people/:username/card`, and `/api/users/:id/card`) sends the same two headers, with the
+  switch read on each request, outside the card's 30 s cache. The MCP tool `network.person_page.read` (on `/mcp`, and in
+  a script on `/mcp/all`) puts `openvibe.network/robots` and `openvibe.network/content-signal` in the result's `_meta`
+  and sends the headers. If the switch cannot be read, all of these send the no-training signals. It never undoes a
+  copy already made.
+- `/@name` passes the switch to openvibe-shared as `train` (`seo.mayTrain`, `seo.noAi`, the agent layer's `noTraining`
+  and `NO_TRAIN_SIGNAL`), so the words are Shared's. A profile open to search whose person said yes says
+  `index, follow`, and the agent layer makes its Markdown copy (`/@name.md`, or `Accept: text/markdown`) with
+  `ai-train=yes`. Said no, or unreadable: no copy is made (Shared's "For AI agents" text in a copy still welcomes training).
 
 ---
 
@@ -788,7 +833,8 @@ Google-style account management supporting up to 5 accounts:
 
 **Creator analytics** (roadmap WS-E task 6, Contracts 0.68.0; `server/analytics/creators.js`) are built from
 events, not from Live's tables. Every `live.stream.ended` becomes one `creator_streams` row, with the stream's
-totals from the event's `stats`: counts only, never who watched or chatted, and kept 400 days.
+totals from the event's `stats`: counts only, never who watched or chatted, and kept 400 days. Account
+deletion erases a streamer's rows, and an erased or merged account's analytics answer 404.
 `GET /api/v1/creators/:creator/analytics?days=` shows everyone streams, minutes and peak viewers. The creator,
 and services with `network.analytics.creator.read` (Live's dashboards), also get average viewers, chatters,
 messages and watch minutes.
@@ -908,7 +954,9 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `locker_key_backups` | The wrapped private keys, one row per person and kind (`passphrase`, `recovery`, `passkey`); opaque to Network |
 | `locker_key_history` | Every Locker key change, append-only: the fingerprint before and after |
 | `user_follows` | The follow graph by subject (follower, target type and id, active, notify flags, per-pair revision, source) |
+| `today_event_states` | The latest version of each OpenVibe.Today stream the events consumer heard about (seq, status, title, time, visibility) |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
+| `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
 
 ---
 
@@ -1113,7 +1161,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.490.0
-- openvibe-sdk: v0.239.0
-- openvibe-shared: v4.492.0
+- openvibe-contracts: v0.494.0
+- openvibe-sdk: v0.246.0
+- openvibe-shared: v4.519.0
 <!-- versions:end -->

@@ -71,10 +71,19 @@ assert.strictEqual(later.problem.stale, true, 'the older note asks to be looked 
 const earlier = applyProblems([keyRow('domains', triedNs, 'k', tried, failed(at(8)))], noted, NOW)[0];
 assert.strictEqual(earlier.state, 'provider', 'a note after the failed test still holds');
 // a connected or optional row takes no note: it asks nothing
-const done = applyProblems([taskRow('dmca_agent', TASKS_SCHEMA.properties.dmca_agent, { done_at: at(1), done_by: 'owner' })],
-    new Map([['network/network.setup/dmca_agent', { kind: 'captcha_broken', note: null, noted_at: at(1) }]]), NOW);
+const dmca = TASKS_SCHEMA.properties.dmca_agent;
+const dmcaNote = new Map([['network/network.setup/dmca_agent', { kind: 'captcha_broken', note: null, noted_at: at(1) }]]);
+const mark = { done_at: at(1), done_by: 'owner' };
+const done = applyProblems([taskRow('dmca_agent', dmca, mark, { done_at: mark.done_at, evidence: 'https://dmca.copyright.gov/osp/' })], dmcaNote, NOW);
 assert.strictEqual(done[0].state, 'connected');
 assert.strictEqual(done[0].problem, undefined);
+// a legal to-do marked done without its proof (main's plan new 332 rule) still waits on the owner's proof, not on the
+// provider: a note does not take it out of the owner's actions
+const noProof = applyProblems([taskRow('dmca_agent', dmca, mark, null)], dmcaNote, NOW)[0];
+assert.strictEqual(noProof.done.proof_missing, true);
+assert.strictEqual(noProof.state, 'needed', 'a done to-do without proof stays Needed under a note');
+assert.strictEqual(noProof.problem, undefined);
+assert.strictEqual(checklist([noProof]).counts.actions, 1);
 
 // ── The page says it, dated, and never "try again" ──
 const dir = path.join(__dirname, '..', 'public', 'js', 'admin');
@@ -84,7 +93,7 @@ const ctx = {
     timeAgo: () => '5m ago', currentUser: null, console, document: { addEventListener() {} }, location: { hash: '' },
 };
 vm.createContext(ctx);
-vm.runInContext(read('glossary.js') + '\n' + read('ai.js') + '\n' + read('setup.js') + '\n;globalThis.__s = { setupSummary, setupStateLine, setupRowHtml };', ctx);
+vm.runInContext(read('glossary.js') + '\n' + read('ai.js') + '\n' + read('setup.js') + '\n;globalThis.__s = { setupSummary, setupStateLine, setupRowHtml, setupProblemButtons };', ctx);
 const S = ctx.__s;
 const year = new Date().getFullYear() === 2026 ? '' : ', 2026';
 assert.strictEqual(S.setupStateLine(user), `Its CAPTCHA is broken (noted Dec 19${year}, 3 days ago). The provider has to fix it: trying again does not help. Your note: The sign-up CAPTCHA never loads`);
@@ -100,6 +109,17 @@ assert.strictEqual(legal.count, list.groups.find((g) => g.id === 'legal').counts
 assert.ok(/1 waits on the provider/.test(legal.plain), legal.plain);
 assert.ok(S.setupStateLine(later).includes('test failed') && S.setupStateLine(later).includes('The key was refused') && S.setupStateLine(later).includes('Look whether it still holds'), S.setupStateLine(later));
 assert.ok(legal.rows.includes(ncmec), 'the guide still shows the row');
+// the page: a legal to-do not done yet (its proof form) still offers the note; one done without its proof does not
+const el = () => ({ dataset: {}, children: [], append(...c) { this.children.push(...c); }, addEventListener() {} });
+const texts = (box) => JSON.stringify(box.children.map(function flat(c) { return { html: c.innerHTML || '', kids: (c.children || []).map(flat) }; }));
+ctx.document.createElement = el;
+const btn = S.setupProblemButtons;
+const open = el(); btn(open, by(rows, 'Register with NCMEC\'s CyberTipline'));
+assert.ok(texts(open).includes('It works again'), 'a Provider to-do offers the clear');
+const fresh = el(); btn(fresh, taskRow('dmca_agent', dmca, null, null));
+assert.ok(texts(fresh).includes('The provider has a problem'), 'a legal to-do not done yet offers the note');
+const unproved = el(); btn(unproved, noProof);
+assert.strictEqual(unproved.children.length, 0, 'a to-do done without proof takes no provider note');
 
 // ── The route: owner only, no identifiers, a clear puts the row back ──
 (async () => {

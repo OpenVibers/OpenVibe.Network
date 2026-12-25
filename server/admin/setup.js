@@ -5,7 +5,7 @@
  * registrations, DNSSEC at the registrar, a provider top-up).
  *
  *   GET  /api/admin/setup                 every row, grouped, Needed first, with the counted summary
- *   POST /api/admin/setup/tasks/:key      { done } marks one of Network's own to-dos done (or not done)
+ *   POST /api/admin/setup/tasks/:key      { done, evidence } marks one of Network's own to-dos done (or not done)
  *
  * Owner only on every route. Setup holds no value: a key row is a field of the owning service's config namespace
  * that carries x-owner-input (openvibe-shared 4.125.0), read through the owner settings proxy's caller
@@ -13,15 +13,25 @@
  * a key go through that proxy's routes, with its fresh sign-in rule, vault, audit and alerts. The state of a row:
  *   Needed       unset, and x-required-for names what waits on it
  *   Not working  set, and its last test (an ai_config_test audit row for the value set now) failed
- *   Connected    set, and not failing (tested and passed, or not tested yet); a to-do marked done
+ *   Connected    set, and not failing (tested and passed, or not tested yet); a to-do marked done (a legal one with its proof)
  *   Optional     unset, and nothing waits on it
  * The to-dos are Network's own namespace, network.setup (openvibe-shared/config), so marking one done is a revision
  * with its actor, history and rollback like any other setting.
+ * A legal to-do records its proof (plan new 332): who checked it, when, and a link or a note of what shows it is done
+ * (NCMEC's confirmation, the Copyright Office's agent record, the Public Suffix List's merged change). Marking one done
+ * without that proof is refused; one marked done before proof was asked for stays done, flagged proof_missing, so the
+ * page asks for it, and is counted Needed (or Optional) as before its mark: adding the proof is still the owner's to do.
+ * The proof text is kept in its own namespace, network.setup_proof, never in the audit row; network.setup keeps exactly
+ * the { done_at, done_by } the previous release validates (its schema refuses any other member, so a proof kept there
+ * would make every Mark done fail after a rollback). A proof names the done_at of the mark it was given with and counts
+ * only for that mark.
  * Dependent steps are one owner action (plan new 381): the needed keys of one sign-up (the same service, namespace,
  * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
- * working row, counted in counts.not_working only.
+ * working row, counted in counts.not_working only. One provider account asked for by two services (AI's Hetzner server
+ * key, Host's read-only Hetzner token) is one action too: the groups of alternatives prefer the provider they share or
+ * one the owner already has, and the second service's key carries after.why 'same_account' under the first.
  * A provider problem (plan new 381; setup-sweep-2026-12-08: "a provider-owned broken CAPTCHA isn't solved by asking
  * the owner to retry") is a dated note the owner keeps on a Needed or Not working row: the provider's CAPTCHA is
  * broken, it stopped issuing these, or it is deciding an access, billing or identity approval. The row is then
@@ -56,6 +66,9 @@ const GROUP_IDS = Object.keys(GROUPS);
 const KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 // A to-do that can only be done after another one: CSAM scanning is turned on with the email NCMEC gives at registration.
 const TASK_AFTER = Object.freeze({ csam_scanning: 'ncmec_registration' });
+// A to-do in this group is a legal or technical gate: done means proof is recorded, not just a click (plan new 332).
+const PROOF_GROUP = 'legal';
+const EVIDENCE_MAX = 500;
 
 // What a provider problem can be, and why it is not the owner's to retry. The wording is the page's (js/admin/setup.js).
 const PROBLEMS = Object.freeze({
@@ -122,17 +135,41 @@ const TASKS_SCHEMA = Object.freeze({
     },
 });
 
+// The proof each legal to-do was marked done with (plan new 332), apart from network.setup (see the header).
+const PROOF_NAMESPACE = 'network.setup_proof';
+const PROOF = Object.freeze({
+    type: ['object', 'null'],
+    additionalProperties: false,
+    properties: {
+        done_at: { type: 'string', maxLength: 40, title: 'For the mark of', description: 'The done_at of the done mark this proof was given with; a later mark needs its own.' },
+        evidence: { type: 'string', maxLength: EVIDENCE_MAX, title: 'Proof', description: 'How the person who checked it knows it is done: a link to the confirmation, or a short note such as the registration number.' },
+    },
+});
+const PROOF_SCHEMA = Object.freeze({
+    title: 'Proof of the owner to-dos',
+    description: 'What shows each legal or registration to-do is done: a link to the confirmation, or a short note. Kept with the done mark it was given with.',
+    type: 'object',
+    additionalProperties: false,
+    properties: Object.fromEntries(Object.entries(TASKS_SCHEMA.properties).filter(([, p]) => p['x-owner-input'].group === PROOF_GROUP)
+        .map(([k, p]) => [k, { ...PROOF, title: `Proof: ${p.title}`, description: `What shows "${p.title}" is done.` }])),
+});
+
 const byDb = new WeakMap();
-/** Network's own to-do store (openvibe-shared/config, namespace network.setup), one per database handle. */
-async function tasksStore(db, log = console) {
-    if (byDb.has(db)) return byDb.get(db);
+const proofByDb = new WeakMap();
+/** A config store of Network's own (openvibe-shared/config), one per database handle and namespace. */
+async function ownStore(cache, db, log, namespace, schema) {
+    if (cache.has(db)) return cache.get(db);
     const ready = config.createConfigStore({
-        db, service: 'network', namespace: NAMESPACE, schema: TASKS_SCHEMA,
+        db, service: 'network', namespace, schema,
         log: { info: () => {}, warn: (m) => (log.warn || log.log || (() => {})).call(log, `[Setup] ${m}`), error: (m) => (log.error || log.warn || (() => {})).call(log, `[Setup] ${m}`) },
     });
-    byDb.set(db, ready);
-    try { return await ready; } catch (err) { byDb.delete(db); throw err; }
+    cache.set(db, ready);
+    try { return await ready; } catch (err) { cache.delete(db); throw err; }
 }
+/** Network's own to-do store (namespace network.setup). */
+const tasksStore = (db, log = console) => ownStore(byDb, db, log, NAMESPACE, TASKS_SCHEMA);
+/** The proof of the legal to-dos (namespace network.setup_proof). */
+const proofStore = (db, log = console) => ownStore(proofByDb, db, log, PROOF_NAMESPACE, PROOF_SCHEMA);
 
 const isSet = (value, secret) => {
     if (secret) return !!(value && typeof value === 'object' && value.redacted === true && typeof value.fingerprint === 'string');
@@ -187,15 +224,17 @@ async function latestProblems(db) {
 }
 
 /**
- * Put each noted provider problem on its row. Only a Needed or Not working row takes one: a connected row works and an
- * optional one asks nothing. A note newer than PROBLEM_STALE_DAYS makes the row Provider; an older one stays on the row
- * (stale) and the row is what it was, so the owner looks again instead of trusting old evidence. A test newer than the
+ * Put each noted provider problem on its row. Only a Needed or Not working row takes one: a connected row works, an
+ * optional one asks nothing, and a to-do marked done without its proof asks for that proof. A note newer than
+ * PROBLEM_STALE_DAYS makes the row Provider; an older one stays on the row (stale) and the row is what it was, so the
+ * owner looks again instead of trusting old evidence. A test newer than the
  * note is newer evidence too: the key was saved or tried again since, so its failure is said, not hidden under the note.
  */
 function applyProblems(rows, problems, nowMs = Date.now()) {
     for (const r of rows) {
         const p = problems.get(r.id);
-        if (!p || (r.state !== 'needed' && r.state !== 'not_working')) continue;
+        // A to-do marked done still needing its proof waits on the owner, not on the provider (plan new 332): no note on it.
+        if (!p || (r.state !== 'needed' && r.state !== 'not_working') || (r.kind === 'task' && r.done)) continue;
         const notedMs = Date.parse(p.noted_at);
         const days = Math.max(0, Math.floor((nowMs - notedMs) / 86400000));
         const testedMs = r.last_test ? Date.parse(r.last_test.at || '') : NaN;
@@ -216,6 +255,21 @@ function isSecretKey(ns, key, prop) {
     if (cls) return cls === 'secret';
     return typeof prop['x-bind'] === 'string' || prop.writeOnly === true || /(^|[._-])(api_?key|key|token|secret|password)$/i.test(key);
 }
+
+/**
+ * The provider account a key belongs to, as a short id: AI's x-owner-row (its server and GPU hosts: "hetzner"), or a
+ * key named <provider>.<key|token|secret> (Host's "hetzner.token"). Null when the key does not say; such a row is never
+ * matched with another service's.
+ */
+const PROVIDER_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
+function providerOf(key, prop) {
+    const own = typeof prop['x-owner-row'] === 'string' ? prop['x-owner-row'].trim().toLowerCase() : '';
+    if (PROVIDER_RE.test(own)) return own;
+    const m = /^([a-z0-9][a-z0-9-]{1,39})\.(?:api_?key|api_token|key|token|secret)$/.exec(String(key));
+    return m ? m[1] : null;
+}
+/** The one provider a set of rows share, or null. */
+const sameProvider = (rs) => { const ps = [...new Set(rs.map((r) => r.provider || null))]; return ps.length === 1 ? ps[0] : null; };
 
 /**
  * Namespaces whose features are alternatives for one job: one connected option is enough, so the others are optional,
@@ -257,20 +311,36 @@ function settleAlternatives(rows) {
         if (!open.has(r.namespace)) open.set(r.namespace, []);
         open.get(r.namespace).push(r);
     }
+    // Each open group's options: a whole account (bundle) when the group has several, else its provider keys.
+    const choices = [];
     for (const group of open.values()) {
         const keys = group.filter(providerKey);
         const bundles = [...new Set(keys.map(bundleOf))];
-        let members;
-        let others;
-        if (bundles.length > 1) {
-            members = group.filter((r) => bundleOf(r) === bundles[0]);
-            others = bundles.length - 1;
-        } else {
-            if (keys.length < 2) continue;
-            members = [keys[0]];
-            others = keys.length - 1;
-        }
+        if (bundles.length < 2 && keys.length < 2) continue;
+        const options = bundles.length > 1 ? bundles.map((b) => group.filter((r) => bundleOf(r) === b)) : keys.map((k) => [k]);
+        choices.push({ group, options: options.map((members) => ({ members, provider: sameProvider(members.filter(providerKey)) })) });
+    }
+    // One provider for one workload (plan new 381; owner-audit-1208 "the same blocked workload should lead to one
+    // actionable prerequisite across provider, AI and Host setup views"): AI's servers and Host's price sources each
+    // picked their own first option (Hetzner and DigitalOcean), two sign-ups where one Hetzner account does both. An
+    // option is preferred when its provider has a key set elsewhere (the owner has that account), then when another
+    // open group offers it too; shared ones are ranked the same way in every group (their positions added, then the
+    // id), so the groups agree. With nothing shared each group keeps its own first option, as before.
+    const have = new Map();
+    for (const r of rows) if (r.kind === 'key' && r.set && r.provider && !have.has(r.provider)) have.set(r.provider, r);
+    const offered = new Map();
+    for (const c of choices) c.options.forEach((o, i) => { if (o.provider) offered.set(o.provider, (offered.get(o.provider) || []).concat(i)); });
+    const score = (o) => (!o.provider ? 0 : have.has(o.provider) ? 2 : offered.get(o.provider).length > 1 ? 1 : 0);
+    const spread = (o) => offered.get(o.provider).reduce((a, b) => a + b, 0);
+    for (const { group, options } of choices) {
+        const ranked = options.map((o, i) => ({ o, i, s: score(o) })).sort((a, b) => b.s - a.s
+            || (a.s ? spread(a.o) - spread(b.o) || a.o.provider.localeCompare(b.o.provider) : a.i - b.i));
+        const pick = ranked[0].o;
+        const members = pick.members;
+        const others = options.length - 1;
         members[0].alternatives = others;
+        const known = pick.provider && have.get(pick.provider);
+        if (known) members[0].known_account = { id: known.id, title: known.title, service_name: known.service_name };
         for (const r of group) {
             if (members.includes(r)) continue;
             r.state = 'optional';
@@ -303,12 +373,26 @@ function settleDependents(rows) {
     }
     const byId = new Map(rows.map((r) => [r.id, r]));
     for (const r of rows) {
-        const first = r.kind === 'task' && r.state === 'needed' && TASK_AFTER[r.key] ? byId.get(`network/${NAMESPACE}/${TASK_AFTER[r.key]}`) : null;
-        if (!first || first.state !== 'needed' || first.after) continue;
+        // A to-do marked done (a legal one may still need its proof) neither waits nor makes another wait: it was done.
+        const first = r.kind === 'task' && r.state === 'needed' && !r.done && TASK_AFTER[r.key] ? byId.get(`network/${NAMESPACE}/${TASK_AFTER[r.key]}`) : null;
+        if (!first || first.state !== 'needed' || first.done || first.after) continue;
         r.after = { id: first.id, title: first.title, why: 'first' };
         first.unblocks = (first.unblocks || []).concat({ id: r.id, title: r.title });
     }
     for (const [id, n] of steps) byId.get(id).steps = n;
+    // One provider account asked for by two services (AI's Hetzner server key and Host's read-only Hetzner token): one
+    // sign-up, so one action. The first in Setup's order leads and names the others (shares); each other says which
+    // row it comes with (why 'same_account'). Each key is still made and saved on its own, and a read-only token never
+    // stands for permission to rent: the rows keep their own words.
+    const byProvider = new Map();
+    for (const r of [...rows].sort(byState)) {
+        if (r.kind !== 'key' || r.state !== 'needed' || r.after || !r.provider) continue;
+        const lead = byProvider.get(r.provider);
+        if (!lead) { byProvider.set(r.provider, r); continue; }
+        if (lead.service === r.service && lead.namespace === r.namespace) continue;
+        r.after = { id: lead.id, title: lead.title, why: 'same_account', service_name: lead.service_name };
+        lead.shares = (lead.shares || []).concat({ id: r.id, title: r.title, service_name: r.service_name });
+    }
     return rows;
 }
 
@@ -338,7 +422,7 @@ function keyRow(service, ns, key, prop, tests) {
     else state = 'connected';
     return {
         id: `${service}/${ns.namespace}/${key}`, kind: 'key', service, service_name: label(service), namespace: ns.namespace, key,
-        group: groupOf(owner.group), account: text(prop['x-group'], 80) || null, title: text(prop.title, 120) || key, description: text(prop.description, 600),
+        group: groupOf(owner.group), account: text(prop['x-group'], 80) || null, provider: providerOf(key, prop), title: text(prop.title, 120) || key, description: text(prop.description, 600),
         unlocks: text(owner.unlocks, 300), get_it_at: httpsUrl(owner.get_it_at), get_it_how: text(owner.get_it_how, 300) || null,
         required_for: requiredFor, testable: owner.test === true, secret, type, unit: text(prop['x-unit'], 20) || null,
         example: secret ? null : (['string', 'number', 'boolean'].includes(typeof prop['x-example']) ? prop['x-example'] : null),
@@ -365,17 +449,38 @@ function whyDown(a) {
     return `${name} answered ${status || 'nothing'}${a.detail ? `: ${String(a.detail).slice(0, 160)}` : ''}.`;
 }
 
-/** One of Network's own to-dos. */
-function taskRow(key, prop, value) {
+/** Proof as the page shows it: a lone https address is a link, anything else a note. */
+function evidenceOf(v) {
+    const t = text(v, EVIDENCE_MAX);
+    if (!t) return null;
+    const link = /\s/.test(t) ? null : httpsUrl(t);
+    return link ? { link, note: null } : { link: null, note: t };
+}
+
+/** One of Network's own to-dos; proof is its network.setup_proof value, counted only for the mark it was given with. */
+function taskRow(key, prop, value, proof) {
     const owner = prop['x-owner-input'];
-    const done = value && typeof value === 'object' && value.done_at ? { at: day(value.done_at), by: text(value.done_by, 80) || null } : null;
+    const proofNeeded = owner.group === PROOF_GROUP;
+    const own = value && typeof value === 'object' && value.done_at && proof && typeof proof === 'object' && proof.done_at === value.done_at ? proof.evidence : null;
+    const done = value && typeof value === 'object' && value.done_at ? { at: day(value.done_at), by: text(value.done_by, 80) || null, evidence: evidenceOf(own) } : null;
+    if (done && proofNeeded && !done.evidence) done.proof_missing = true;
     const requiredFor = text(prop['x-required-for'], 200) || null;
     return {
         id: `network/${NAMESPACE}/${key}`, kind: 'task', service: 'network', service_name: 'OpenVibe.Network', namespace: NAMESPACE, key,
         group: groupOf(owner.group), title: prop.title, description: prop.description, unlocks: owner.unlocks,
-        get_it_at: httpsUrl(owner.get_it_at), get_it_how: owner.get_it_how || null, required_for: requiredFor,
-        testable: false, secret: false, set: !!done, done, state: done ? 'connected' : requiredFor ? 'needed' : 'optional', last_test: null,
+        get_it_at: httpsUrl(owner.get_it_at), get_it_how: owner.get_it_how || null, required_for: requiredFor, proof_needed: proofNeeded,
+        testable: false, secret: false, set: !!done, done, state: taskState(done, requiredFor), last_test: null,
     };
+}
+
+/**
+ * A to-do's state. A legal one marked done without its proof (plan new 332: a verified checked state, not an assumed
+ * one) is counted as it was before the mark: Needed when something waits on it, so Setup's counts and the guide still
+ * say it needs the owner. It keeps done, so nothing that follows it waits again (settleDependents).
+ */
+function taskState(done, requiredFor) {
+    if (done && !done.proof_missing) return 'connected';
+    return requiredFor ? 'needed' : 'optional';
 }
 
 const byState = (a, b) => STATE_RANK[a.state] - STATE_RANK[b.state]
@@ -419,6 +524,9 @@ function createSetupRoutes(opts = {}) {
     const log = opts.log || console;
     const now = opts.now || (() => Date.now());
     const caller = createServiceCaller(opts);
+    // A to-do's proof and its done mark are two writes: one change at a time, so two at once cannot cross them.
+    let writing = Promise.resolve();
+    const oneAtATime = (fn) => { const run = writing.then(fn, fn); writing = run.catch(() => {}); return run; };
     r.use(requireOwner);
 
     const send = (res, status, body) => { res.set('Cache-Control', 'no-store'); return res.status(status).json(body); };
@@ -428,7 +536,7 @@ function createSetupRoutes(opts = {}) {
         try {
             const db = dbOf(req);
             const services = opts.services || SERVICES;
-            const [answers, tests, store, problems] = await Promise.all([
+            const [answers, tests, store, proofs, problems] = await Promise.all([
                 Promise.all(services.map(async (service) => {
                     try { return { service, ...(await caller.serviceNamespaces(req, service, { timeout: LIST_TIMEOUT_MS })) }; } catch (err) {
                         log.warn(`[Setup] ${service}: ${err && err.message ? String(err.message).split('\n')[0].slice(0, 160) : 'failed'}`);
@@ -437,6 +545,7 @@ function createSetupRoutes(opts = {}) {
                 })),
                 latestTests(db),
                 tasksStore(db, log),
+                proofStore(db, log),
                 latestProblems(db),
             ]);
             const rows = [];
@@ -461,7 +570,8 @@ function createSetupRoutes(opts = {}) {
             }
             settleAlternatives(rows);
             const values = store.get();
-            for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key]));
+            const proof = proofs.get();
+            for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key], proof[key]));
             settleDependents(rows);
             applyProblems(rows, problems, now());
             send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS });
@@ -497,19 +607,37 @@ function createSetupRoutes(opts = {}) {
             if (!KEY_RE.test(key) || !Object.prototype.hasOwnProperty.call(TASKS_SCHEMA.properties, key)) return send(res, 404, { ok: false, error: 'No such to-do', code: 'setup.task_not_found' });
             const body = req.body && typeof req.body === 'object' ? req.body : {};
             if (typeof body.done !== 'boolean') return send(res, 400, { ok: false, error: 'Say done: true or false', code: 'setup.bad_request' });
+            if (body.evidence !== undefined && typeof body.evidence !== 'string') return send(res, 400, { ok: false, error: 'Proof is a link or a short note', code: 'setup.bad_request' });
+            const prop = TASKS_SCHEMA.properties[key];
+            const proofNeeded = prop['x-owner-input'].group === PROOF_GROUP;
+            const evidence = body.done && proofNeeded ? text(body.evidence, EVIDENCE_MAX) : '';
+            if (body.done && proofNeeded && !evidence) {
+                return send(res, 400, { ok: false, error: 'Add the proof: a link to the confirmation, or a short note of what shows it is done', code: 'setup.evidence_required' });
+            }
             const db = dbOf(req);
-            const store = await tasksStore(db, log);
+            const [store, proofs] = await Promise.all([tasksStore(db, log), proofStore(db, log)]);
             const actor = siteConfig.actorOf(req.user);
-            const title = TASKS_SCHEMA.properties[key].title;
-            if (!body.done && store.get(key) == null) return send(res, 200, { ok: true, row: taskRow(key, TASKS_SCHEMA.properties[key], null) });
-            const snap = body.done
-                ? await store.apply({ [key]: { done_at: new Date(now()).toISOString(), done_by: String(req.user.username || '').slice(0, 80) } }, { merge: true, actor, reason: `Marked done: ${title}` })
-                : await store.apply({}, { merge: true, unset: [key], actor, reason: `Marked not done: ${title}` });
-            try {
-                await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
-                    .run(req.user.id, 'setup_task', JSON.stringify({ key, done: body.done, revision: snap && snap.revision }));
-            } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
-            send(res, 200, { ok: true, row: taskRow(key, TASKS_SCHEMA.properties[key], store.get(key)) });
+            const title = prop.title;
+            await oneAtATime(async () => {
+                if (!body.done && store.get(key) == null) return send(res, 200, { ok: true, row: taskRow(key, prop, null, null) });
+                let snap;
+                if (body.done) {
+                    const doneAt = new Date(now()).toISOString();
+                    // The proof first, naming the mark it is for: if the mark then fails, the proof counts for nothing.
+                    if (evidence) await proofs.apply({ [key]: { done_at: doneAt, evidence } }, { merge: true, actor, reason: `Proof given: ${title}` });
+                    snap = await store.apply({ [key]: { done_at: doneAt, done_by: String(req.user.username || '').slice(0, 80) } }, { merge: true, actor, reason: `Marked done: ${title}` });
+                } else {
+                    snap = await store.apply({}, { merge: true, unset: [key], actor, reason: `Marked not done: ${title}` });
+                    if (proofs.get(key) != null) {
+                        try { await proofs.apply({}, { merge: true, unset: [key], actor, reason: `Marked not done: ${title}` }); } catch (err) { log.warn(`[Setup] proof not removed: ${err.message}`); }
+                    }
+                }
+                try {
+                    await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+                        .run(req.user.id, 'setup_task', JSON.stringify({ key, done: body.done, evidence: !!evidence, revision: snap && snap.revision }));
+                } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
+                send(res, 200, { ok: true, row: taskRow(key, prop, store.get(key), proofs.get(key)) });
+            });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'The to-do could not be saved', code: 'setup.internal' });
@@ -519,4 +647,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, NAMESPACE, PROOF_NAMESPACE, GROUPS, STATES };
