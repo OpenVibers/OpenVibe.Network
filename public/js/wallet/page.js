@@ -19,6 +19,12 @@
 
     const $ = (id) => document.getElementById(id);
     let DATA = null;
+    // The account DATA was read for (W.account(): the token's subject). The page shows one account's money only: when
+    // another is signed in (another tab), DATA and everything drawn from it go before that account's is read. A read that
+    // failed keeps the account it was for (the page shows its error), so another account signed in later is read too.
+    // undefined: nothing read or tried yet; NOBODY: the page stands for no account, so any account signed in is read.
+    let dataWho;
+    const NOBODY = Symbol('nobody');
     let filter = 'all';
     let transfer = { project: null, key: null, fixed: false };
 
@@ -313,11 +319,13 @@
         go.disabled = true;
         state.textContent = 'Moving…';
         try {
+            const who = W.account();
             await W.api('/api/wallet/transfers', { method: 'POST', body: { to_project_id: projectId, amount_nano_usd: nano, idempotency_key: transfer.key } });
             $('w-transfer-dialog').close();
             const name = (projects().find((p) => p.id === projectId) || {}).name || 'the project';
             await load();
-            banner(`Moved ${M.money(nano)} to ${name}.`);
+            // The move and its project are the account's that made it: not said on another account's page.
+            if (W.account() === who) banner(`Moved ${M.money(nano)} to ${name}.`);
         } catch (e) {
             state.textContent = e.status === 402 ? "There isn't enough Balance for that."
                 : e.status === 403 ? "You're not an admin of that project."
@@ -328,15 +336,37 @@
     }
 
     // ── Add money ────────────────────────────────────────────
-    function openAddMoney() {
+    /** Payments closed at Billing (or Billing not answering): its words in place of the form, the same as Add Vibes. */
+    function addClosed(words) {
+        const dialog = $('w-add-dialog');
+        for (const f of dialog.querySelectorAll('.w-field')) f.hidden = !!words;
+        $('w-add-go').hidden = !!words;
+        dialog.querySelector('.w-sheet-lede').textContent = words ? words.title
+            : "You go to the provider's own secure checkout. Your Balance is credited when the payment confirms.";
+        if (words) $('w-add-state').textContent = words.message;
+        return !!words;
+    }
+
+    // Each open of Add money counts: a payments read answered after a later open (or another account) is dropped.
+    let addOpens = 0;
+    async function openAddMoney() {
         const dialog = $('w-add-dialog');
         const state = $('w-add-state');
+        const who = W.account();
+        const mine = ++addOpens;
+        // The page's rates are as old as its load: payments are read again (and Billing's refusal kept) on each open.
+        const check = await S.payments(DATA && DATA.rates);
+        if (mine !== addOpens || W.account() !== who || !DATA) return;
+        if (addClosed(check.words)) {
+            if (!dialog.open) dialog.showModal();
+            return;
+        }
         state.textContent = balanceOpen() ? '' : "Balance isn't open yet.";
         $('w-add-amount').value = '';
         $('w-add-go').disabled = !balanceOpen();
         // Only the providers that answer with a hosted checkout are offered here; PowerChat is finished in the
         // product that started the tip, not in a wallet dialog.
-        const providers = DATA && DATA.rates && DATA.rates.providers ? DATA.rates.providers : null;
+        const providers = check.rates && check.rates.providers ? check.rates.providers : null;
         const labels = { stripe: 'A card (Stripe)', paypal: 'PayPal', nowpayments: 'Crypto (NOWPayments)' };
         const select = $('w-add-provider');
         select.replaceChildren();
@@ -381,6 +411,11 @@
             state.textContent = 'The checkout did not open. Try again, or add money from OpenVibe.Live.';
             go.disabled = false;
         } catch (e) {
+            if (e.status === 409 && e.body && e.body.code === 'billing.payments_closed') {
+                // Billing's word: kept for this dialog and the Add Vibes sheet until a fresh read says open.
+                addClosed(S.refuse(e.body.details && e.body.details.payments));
+                return;
+            }
             state.textContent = e.status === 422 ? "That amount isn't offered right now. Try another."
                 : e.status === 409 ? 'That payment provider is not open right now.'
                     : e.status === 404 || e.status === 503 ? "Adding money isn't open yet."
@@ -389,25 +424,66 @@
         }
     }
 
+    // The card's plan is one account's: `member.who` is the account it shows a plan for (null: the card shows the offer,
+    // as the page is served). Each read is for the account signed in when it went out; a later read wins over an earlier.
+    // `member.seen` is the account the last read went out for.
+    const member = { who: null, seen: undefined, offer: null, asked: 0 };
+
+    /** Put the card back to the offer the page was served with: no account's plan or renewal date on it. */
+    function memberOffer() {
+        const amount = $('w-member-amount');
+        const line = $('w-member-line');
+        const go = $('w-member-open');
+        if (!member.offer) return;
+        amount.textContent = member.offer.amount;
+        line.textContent = member.offer.line;
+        if (go) go.textContent = member.offer.go;
+        member.who = null;
+    }
+
     async function paintMember() {
         const amount = $('w-member-amount');
         const line = $('w-member-line');
         if (!amount) return;
-        try {
-            const out = await W.api('/api/wallet/membership');
-            const m = out && out.membership;
-            if (m) {
-                amount.textContent = m.plan === 'pro' ? 'Pro' : 'Plus';
-                line.textContent = `${m.status === 'cancelled' ? 'Ends' : 'Renews'} ${new Date(m.period_end).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
-                $('w-member-open').textContent = 'Manage';
+        if (!member.offer) member.offer = { amount: amount.textContent, line: line.textContent, go: ($('w-member-open') || {}).textContent };
+        const ask = ++member.asked;
+        for (let tries = 0; tries < 3; tries++) {
+            const who = W.account();
+            member.seen = who;
+            // Another account's plan is never left on the card while this one is read.
+            if (member.who !== null && member.who !== who) memberOffer();
+            let out;
+            try {
+                out = await W.api('/api/wallet/membership');
+            } catch {
+                if (ask !== member.asked) return;
+                if (W.account() !== who) continue;
+                // Nothing read: the card keeps this account's own plan, and nobody else's.
+                if (member.who !== who) memberOffer();
+                return;
             }
-        } catch { /* the card keeps its offer */ }
+            if (ask !== member.asked) return;
+            // An answer read across a change of account may be either account's: it is dropped and read again.
+            if (W.account() !== who) continue;
+            const m = out && out.membership;
+            if (!m) { memberOffer(); return; }
+            amount.textContent = m.plan === 'pro' ? 'Pro' : 'Plus';
+            line.textContent = `${m.status === 'cancelled' ? 'Ends' : 'Renews'} ${new Date(m.period_end).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+            $('w-member-open').textContent = 'Manage';
+            member.who = who;
+            return;
+        }
+        // The account kept changing while it was read: the card shows nobody's plan.
+        memberOffer();
     }
 
     function openVibes() {
         const rates = DATA && DATA.rates ? DATA.rates : null;
         const personal = DATA && DATA.balance && DATA.balance.personal;
+        const who = W.account();
         S.openVibes({
+            // The sheet reads payments again before it opens: by then this must still be the account it is for.
+            still: () => W.account() === who && dataWho === who,
             rates,
             bitsPerUsd: DATA && DATA.vibes && DATA.vibes.bits_per_usd ? DATA.vibes.bits_per_usd : (rates && rates.bits_per_usd),
             balanceNano: personal ? String(personal.available_nano_usd) : null,
@@ -425,8 +501,31 @@
         renderActivity();
     }
 
+    /**
+     * Another account is signed in than the one the page's numbers were read for: its Vibes, Balance, projects,
+     * activity, the last word in the banner and every open money sheet (they show that account's Balance and projects)
+     * go at once, so nothing of it is on screen while the one signed in now is read. True if anything was dropped.
+     */
+    function forOther() {
+        if (dataWho === undefined || dataWho === W.account()) return false;
+        clearTimeout(retryTimer);
+        DATA = null;
+        dataWho = undefined;
+        banner('');
+        render();
+        renderActions();
+        $('w-activity-empty').hidden = true;
+        for (const d of document.querySelectorAll('#w-transfer-dialog, #w-add-dialog, dialog.w-vibes-sheet')) if (d.open) d.close();
+        // A sheet still reading payments for the other account does not open either.
+        addOpens += 1;
+        S.close();
+        return true;
+    }
+
     // A read that fails for a moment (Billing restarting, a busy limit) is asked again, quietly, twice, before the page
     // says so (the owner, 12-11: "Your Vibes couldn't load" after going Back, and the page never tried again).
+    // Each read is for the account signed in when it went out: one answered after another account was signed in may be
+    // either account's, so it is dropped and the wallet is read again for the one signed in now.
     const RETRY_MS = [1500, 4000];
     let loading = null, retryTimer = 0;
     function load(attempt = 0) {
@@ -434,26 +533,42 @@
         clearTimeout(retryTimer);
         loading = (async () => {
             if (!attempt) banner('');
-            try {
-                const fresh = await W.api('/api/wallet');
-                const shaky = fresh && fresh.state && ['unavailable', 'busy'].includes(fresh.state.vibes);
-                // Keep the numbers on screen while a retry is due: a good answer is never replaced by a shaky one.
-                if (shaky && attempt < RETRY_MS.length) {
-                    if (!DATA) { DATA = fresh; render(); renderActions(); note('w-vibes-note', 'Checking your Vibes again…', 'quiet'); }
-                    retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]);
-                    return;
+            for (let tries = 0; tries < 3; tries++) {
+                forOther();
+                const who = W.account();
+                try {
+                    const fresh = await W.api('/api/wallet');
+                    if (W.account() !== who) continue;
+                    const shaky = fresh && fresh.state && ['unavailable', 'busy'].includes(fresh.state.vibes);
+                    // Keep the numbers on screen while a retry is due: a good answer is never replaced by a shaky one.
+                    if (shaky && attempt < RETRY_MS.length) {
+                        if (!DATA) { DATA = fresh; dataWho = who; render(); renderActions(); note('w-vibes-note', 'Checking your Vibes again…', 'quiet'); }
+                        retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]);
+                        return;
+                    }
+                    DATA = fresh;
+                    dataWho = who;
+                    render();
+                    renderActions();
+                } catch (e) {
+                    if (W.account() !== who) continue;
+                    // Nothing read, but the page now stands for this account (its retries, its error): another account
+                    // signed in after this is read at once (forOther), not left on this one's error.
+                    if (!DATA) dataWho = who;
+                    if (attempt < RETRY_MS.length) { retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]); return; }
+                    if (DATA) return;   // the last good numbers stay (this account's: another's went in forOther)
+                    banner("The wallet couldn't load right now.", true);
+                    $('w-balance-amount').textContent = '—';
+                    $('w-vibes-amount').textContent = '—';
+                    $('w-coins-amount').textContent = '—';
                 }
-                DATA = fresh;
-                render();
-                renderActions();
-            } catch (e) {
-                if (attempt < RETRY_MS.length) { retryTimer = setTimeout(() => load(attempt + 1), RETRY_MS[attempt]); return; }
-                if (DATA) return;   // the last good numbers stay
-                banner("The wallet couldn't load right now.", true);
-                $('w-balance-amount').textContent = '—';
-                $('w-vibes-amount').textContent = '—';
-                $('w-coins-amount').textContent = '—';
+                return;
             }
+            // The account kept changing while it was read: the page shows nobody's money, and stands for nobody, so
+            // the next storage or focus event reads the account signed in then.
+            forOther();
+            dataWho = NOBODY;
+            banner('Your account changed while the wallet was loading.', true);
         })().finally(() => { loading = null; });
         return loading;
     }
@@ -487,6 +602,15 @@
         const memberBtn = $('w-member-open');
         if (memberBtn && window.OVWalletMembership) memberBtn.addEventListener('click', () => window.OVWalletMembership.open({ onDone: () => { load(); paintMember(); }, onGetVibes: openVibes }));
         paintMember();
+        // Another tab signs in to another account (or out): the card drops the plan it shows and reads the one signed
+        // in now. A tab only learns of it from the storage event, or when the person comes back to it.
+        // The same for the page's own numbers: another account's Vibes, Balance and activity go, and this one's are read.
+        const recheck = () => {
+            if (member.seen !== W.account()) paintMember();
+            if (forOther()) load();
+        };
+        window.addEventListener('storage', recheck);
+        window.addEventListener('focus', recheck);
     }
 
     (async function start() {

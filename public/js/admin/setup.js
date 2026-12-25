@@ -85,11 +85,14 @@ function setupDay(d) {
 function setupStateLine(row) {
     if (row.after && row.state === 'needed') {
         // a dependent step (plan new 381): it is done with, or after, the row above, never as an action of its own
-        return row.after.why === 'first' ? 'Waits on "' + row.after.title + '" above: do that first.'
-            : 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
+        if (row.after.why === 'first') return 'Waits on "' + row.after.title + '" above: do that first.';
+        // the same provider account another service asks for (plan new 381): one sign-up, counted there
+        if (row.after.why === 'same_account') return 'Same account as "' + row.after.title + '" (' + row.after.service_name + '): sign up once there, then make this key too.';
+        return 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
     }
     if (row.kind === 'task') {
-        if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.';
+        if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.'
+            + (row.done.proof_missing ? ' No proof yet: add a link or a note.' : '');
         const then = row.unblocks && row.unblocks.length ? ' Then: ' + row.unblocks.map((u) => u.title).join(', ') + '.' : '';
         return (row.required_for ? 'Needed for ' + setupFor(row.required_for) + '.' : 'Nothing waits on it; do it when you can.') + then;
     }
@@ -97,7 +100,9 @@ function setupStateLine(row) {
         // one option of a group stands for all of them (12-06): any one of the others does the same job
         const or = row.alternatives ? ' Or any one of the ' + (row.alternatives === 1 ? 'other option' : row.alternatives + ' other options') + ' in this group.' : '';
         const one = row.steps > 1 ? ' One sign-up: ' + row.steps + ' keys, listed together.' : '';
-        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one;
+        const known = row.known_account ? ' You have this account already: "' + row.known_account.title + '" (' + row.known_account.service_name + ') is set.' : '';
+        const also = row.shares && row.shares.length ? ' The same account also gives: ' + row.shares.map((x) => x.title + ' (' + x.service_name + ')').join(', ') + '.' : '';
+        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one + known + also;
     }
     if (row.state === 'optional') return '';   // the Optional chip says it (12-05: "Not set. Nothing waits on it." on 120 rows)
     const parts = [];
@@ -296,11 +301,14 @@ function setupRowHtml(row) {
     // A task is Done; a key or account is Connected; a plain setting (a switch, a cap, an id) is only Set: a switch
     // that is Off is not "connected" to anything.
     const step = row.after && row.state === 'needed';
-    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : 'Same step') : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
-    const tone = step ? 'muted' : st.tone;
+    // A legal to-do marked done before proof was asked for (plan new 332) is not called plain Done.
+    const noProof = row.kind === 'task' && row.done && row.done.proof_missing;
+    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
+    const tone = step ? 'muted' : noProof ? 'warn' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
-    const unset = row.state === 'needed' || row.state === 'optional' || (row.kind === 'task' && !row.done);
+    // A to-do marked done is not unset, even a legal one counted Needed until its proof is added (plan new 332).
+    const unset = row.kind === 'task' ? !row.done : row.state === 'needed' || row.state === 'optional';
     const host = (() => { try { return new URL(row.get_it_at).host.replace(/^www\./, ''); } catch { return ''; } })();
     const getIt = row.get_it_at
         ? '<a class="setup-get" href="' + esc(row.get_it_at) + '" target="_blank" rel="noopener noreferrer">' + (row.kind === 'task' ? 'Do it at ' : 'Get it at ') + esc(host || 'the site') + ' <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>'
@@ -324,12 +332,24 @@ function setupRowHtml(row) {
         + (purpose ? '<p class="setup-purpose">' + esc(purpose) + '</p>' : '')
         + (line ? '<p class="setup-state-line is-' + tone + '">' + esc(line) + '</p>' : '')
         + (row.kept_at ? '<p class="setup-kept muted">As ' + esc(row.service_name) + ' said ' + esc(setupWhen(row.kept_at) || 'earlier') + '; it is not answering now.</p>' : '')
+        + setupProofHtml(row)
         + (unset && (getIt || how) ? '<p class="setup-where">' + getIt + how + '</p>' : '')
         + more
         + '</div>'
         + '<div class="setup-row-actions" data-setup-actions></div>'
         + '<p class="setup-result" data-setup-result role="status" hidden></p>'
         + '</li>';
+}
+
+/** A done to-do's proof: a link (https only) or the note, every value escaped. */
+function setupProofHtml(row) {
+    const ev = row.kind === 'task' && row.done && row.done.evidence;
+    if (!ev) return '';
+    if (ev.link && /^https:\/\//.test(ev.link)) {
+        const host = (() => { try { return new URL(ev.link).host.replace(/^www\./, ''); } catch { return 'the link'; } })();
+        return '<p class="setup-proof">Proof: <a href="' + esc(ev.link) + '" target="_blank" rel="noopener noreferrer">' + esc(host) + ' <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></p>';
+    }
+    return ev.note ? '<p class="setup-proof">Proof: ' + esc(ev.note) + '</p>' : '';
 }
 
 /** Rows drawn into a list somewhere else (the guided setup's key steps, js/admin/guide.js); every value escaped. */
@@ -344,7 +364,7 @@ function setupRowOf(el) {
 }
 
 /** The icon each action wears (plan §Z.1.4: every action in the admin panel wears one). */
-const SETUP_BUTTON_ICONS = { 'Let my agent do it': 'fa-wand-magic-sparkles', 'Mark done': 'fa-check', 'Mark not done': 'fa-rotate', 'Test': 'fa-flask', 'Save': 'fa-floppy-disk', 'Remove': 'fa-trash' };
+const SETUP_BUTTON_ICONS = { 'Let my agent do it': 'fa-wand-magic-sparkles', 'Mark done': 'fa-check', 'Add proof': 'fa-check', 'Mark not done': 'fa-rotate', 'Test': 'fa-flask', 'Save': 'fa-floppy-disk', 'Remove': 'fa-trash' };
 
 function setupButton(text, act, cls) {
     const b = document.createElement('button');
@@ -363,6 +383,29 @@ function setupAttachControls(li) {
     if (!row || !box) return;
     box.textContent = '';
     if (row.kind === 'task') {
+        // A legal to-do is done with its proof (plan new 332): the person who checked it says how they know.
+        if (row.proof_needed && (!row.done || row.done.proof_missing)) {
+            const form = document.createElement('form');
+            form.className = 'setup-input';
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.id = 'setup-proof-' + row.id.replace(/[^a-z0-9]/gi, '-');
+            label.htmlFor = input.id;
+            label.className = 'setup-input-label';
+            label.textContent = 'Proof: a link or a note';
+            input.type = 'text';
+            input.maxLength = 500;
+            input.required = true;
+            input.autocomplete = 'off';
+            input.placeholder = 'The confirmation link, or what shows it is done';
+            const go = setupButton(row.done ? 'Add proof' : 'Mark done', 'proof', 'btn-primary');
+            go.type = 'submit';
+            form.append(label, input, go);
+            form.addEventListener('submit', (ev) => { ev.preventDefault(); setupTask(li, row, go, true, input.value.trim()); });
+            box.append(form);
+            if (row.done) box.append(setupButton('Mark not done', 'undo'));
+            return;
+        }
         box.append(row.done ? setupButton('Mark not done', 'undo') : setupButton('Mark done', 'done', 'btn-primary'));
         return;
     }
@@ -707,10 +750,11 @@ async function setupRemove(li, row, button) {
     }
 }
 
-async function setupTask(li, row, button, done) {
+async function setupTask(li, row, button, done, evidence) {
+    if (done && row.proof_needed && !evidence) { setupShowResult(li, 'Add the proof first: a link or a short note.', 'bad'); return; }
     button.disabled = true;
     try {
-        await api('/api/admin/setup/tasks/' + encodeURIComponent(row.key), { method: 'POST', body: { done } });
+        await api('/api/admin/setup/tasks/' + encodeURIComponent(row.key), { method: 'POST', body: evidence ? { done, evidence } : { done } });
         toast(done ? row.title + ': done' : row.title + ': not done', 'success');
         await loadSetup();
     } catch (err) {
