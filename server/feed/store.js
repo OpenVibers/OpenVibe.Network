@@ -56,8 +56,8 @@ const countsJson = (v) => {
     return JSON.stringify(out);
 };
 
-/**
- * → { item, created }
+/** → { item, created } */
+/*
  * `via` (optional): the producer writing the row ('site': server/feed/site-feeds.js). A row is that producer's own only
  * while that producer alone wrote it: a new row takes it, a write by the same producer keeps it, and a write by anyone
  * else (another collector, a URL twin of another producer's row) clears it, so a producer's removals never reach a row
@@ -125,10 +125,10 @@ async function upsertItem(db, it) {
             Number.isFinite(Number(it.media_length)) && Number(it.media_length) >= 0 ? Math.round(Number(it.media_length)) : null,
             countsJson(it.counts), it.live_now === true, it.trend && typeof it.trend === 'object' ? JSON.stringify(it.trend) : null, it.label || null, iso(it.starts_at), at,
         ];
-        // What a deal costs (feed.item@1 1.1.0): the price now, the price before, and the shop. A price is its amount and
-        // currency together; the price before is only meaningful beside a price, in that price's currency. A fact the
-        // source stops stating is kept, never erased by a later read. A price before belongs to the price it was stated
-        // beside: a new price (another amount or another currency) that does not state its own drops the stored one, which
+        // What a deal costs (feed.item@1 1.1.0): the price now, the price before, and the shop.
+        // A fact the source stops stating is kept, never erased by a later read.
+        // A price is its amount and currency together; the price before is only meaningful beside a price, in that
+        // price's currency. A price before belongs to the price it was stated beside: a new price (another amount or another currency) that does not state its own drops the stored one, which
         // compared with a price no longer asked ("$25, was $23"); the same price restated without it keeps it.
         const price = statedPrice(it.price_amount, it.price_currency);
         const was = price ? statedAmount(it.was_price) : null;
@@ -439,10 +439,10 @@ async function newestUnnamed(db, service, type, from, keepIds = []) {
 
 /**
  * What a site's latest whole read answers for (feed_source_spans, read by listItems' `reach`): spans is a Map of
- * source_type → covered_since (an ISO time, or null for a type the site withdraws explicitly), or → { since, via } for a
- * span that answers only for the rows `via` alone stored (a validated whole list, confirmOwnedMissing: it removes no
- * other row, so it vouches for no other). The site's other spans are dropped, so a type it stopped listing, or a read
- * that answers for nothing (an empty Map), covers nothing.
+ * source_type → covered_since (an ISO time, or null for a type the site withdraws explicitly). The site's other spans
+ * are dropped, so a type it stopped listing, or a read that answers for nothing (an empty Map), covers nothing.
+ * A span may also be → { since, via }: it answers only for the rows `via` alone stored (a validated whole list,
+ * confirmOwnedMissing: it removes no other row, so it vouches for no other).
  */
 async function setSpans(db, service, spans = new Map()) {
     await db.prepare('DELETE FROM feed_source_spans WHERE source_service = ?').run(service);
@@ -539,11 +539,13 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
         // Community paste deleted at 90 days, a Tips goal hidden at 100 days, both back on their site's own feed). Nor a
         // covered row that read left out: its miss receipt waits for a second read to remove it (confirmMissing), and
         // until then, or while the polls after it fail, it is likely hidden on its site (a 90-day Tips goal omitted
-        // beside a listed 133-day one). A span with a `via` (a validated whole list) covers only the rows that reader
-        // alone stored: it removes no other row, so another producer's or an older unmarked row is not vouched for.
+        // beside a listed 133-day one).
+        // A span with a `via` (a validated whole list) covers only the rows that reader alone stored: it removes no
+        // other row, so another producer's or an older unmarked row is not vouched for.
         where.push(`(i.occurred_at >= ? OR (i.occurred_at >= ? AND EXISTS (SELECT 1 FROM feed_source_spans s
             WHERE s.source_service = i.source_service AND s.source_type = i.source_type
-            AND (s.covered_since IS NULL OR s.covered_since <= i.occurred_at) AND (s.via IS NULL OR s.via = i.via))
+            AND (s.via IS NULL OR s.via = i.via)
+            AND (s.covered_since IS NULL OR s.covered_since <= i.occurred_at))
             AND NOT EXISTS (SELECT 1 FROM feed_item_misses m WHERE m.item_id = i.id)))`);
         args.push(since, reach);
     } else if (since) { where.push('i.occurred_at >= ?'); args.push(since); }
@@ -675,4 +677,5 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, removeOwned, purgeTodayEvent, removeMissing, confirmMissing, confirmOwnedMissing, statedAmount, statedPrice, clearMisses, setSpans, newestUnnamed, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeMissing, confirmMissing, clearMisses, setSpans, newestUnnamed, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+Object.assign(module.exports, { removeOwned, confirmOwnedMissing, statedAmount, statedPrice });

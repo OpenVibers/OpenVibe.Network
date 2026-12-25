@@ -32,9 +32,9 @@
  *                 into a deletion, and one bad read must not remove a row). A list can be cut by the page limit
  *                 (LIMIT) and by a site's own cap per type (Design: twelve releases, in its changelog's order, not by
  *                 time), and neither cut is visible, so the proof is: a clean response (no continuation or partial
- *                 mark, no item named twice, a `total` that equals what it served, every item one this reader takes,
- *                 every `at` a real ISO time: not 2026-02-30, not before 2000, not over a year ahead), under the
- *                 limit, naming fewer of that type than the most this reader has seen a clean response name (a cap that held more then is not full
+ *                 mark, a `total` that equals what it served, every item one this reader takes, every `at` a real ISO
+ *                 time: not 2026-02-30, not before 2000, not over a year ahead), under the limit, naming fewer of that
+ *                 type than the most this reader has seen a clean response name (a cap that held more then is not full
  *                 now, so everything of the type the site still has is listed). A site can lower its cap (Design went from
  *                 43 releases to twelve), so once a clean list names a newcomer of the type and no more of it than the
  *                 clean list before (something was pushed out), that count is the cap now: the type removes nothing
@@ -48,6 +48,7 @@
  *                 stored as (a post whose address is already a row updates that row, store.upsertItem), and so does a
  *                 `restored` item. A read with `withdrawn`, or one that is not clean, removes nothing by silence and clears every
  *                 receipt. Anything less keeps every row.
+ *                 A list that names one item twice is not clean either: it served fewer things than it says.
  *     complete    `complete: true` with `total` (12-21): the list is everything the site has public. Believed only when
  *                 it is validated as the whole list: `total` is a whole number equal to the distinct items served
  *                 (no item named twice), fewer than the limit asked, nothing marked partial, no continuation (next,
@@ -87,12 +88,13 @@ const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
 const SWEEP_CONFIRM_MS = 60 * 60 * 1000;   // a first 404/410 is asked again this long after, and only then believed
 const SWEEP_HOPS = 3;
 const VIA = 'site';
-// A response that says it goes on (a cursor, a next page, a cut) is not the whole list, whatever `complete` says.
-const CONTINUED = ['next', 'next_cursor', 'cursor', 'more', 'has_more', 'partial', 'truncated'];
 const UA = 'OpenVibe (the feed; https://openvibe.network/feed)';
 const drillOn = () => /^(1|true|on|yes)$/i.test(String(process.env.NETWORK_DRILL || '').trim());
 const ID = /^[A-Za-z0-9._:~-]{1,160}$/;
 const TYPE = /^[a-z][a-z0-9_-]{0,39}$/;
+// A response that says it goes on (a cursor, a next page, a cut) is not the whole list.
+// (Whatever `complete` says.)
+const CONTINUED = ['next', 'next_cursor', 'cursor', 'more', 'has_more', 'partial', 'truncated'];
 // The time a site states, as openvibe-shared/feed-source serves it; a looser date ('Dec 10, 2026') proves no cutoff.
 const ISO_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const KINDS = new Set(['post', 'pic', 'clip', 'video', 'live', 'meme', 'deal', 'work', 'game', 'wiki', 'news', 'poll', 'update', 'stream', 'event', 'quest', 'report']);
@@ -137,13 +139,6 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
     const state = new Map();
     const listed = new Map();  // site id → Set of 'type:id' the site's newest list (items and restored) names
     let sweepFrom = 0;         // the site the next sweep starts at, so every site gets its turn
-
-    function basesOf(site) {
-        const base = String(site.linkUrl || site.url).replace(/\/+$/, '');
-        const fetchBase = String(site.fetchUrl || site.url).replace(/\/+$/, '');
-        const altBase = site.altUrl ? String(site.altUrl).replace(/\/+$/, '') : null;
-        return { base, fetchBase, altBase, bases: [...new Set([base, fetchBase, altBase].filter(Boolean))] };
-    }
 
     /**
      * Where the sweep may ask: the site's canonical public origin only (never its fetch transport, which may be a
@@ -199,21 +194,25 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             starts_at: Number.isFinite(startsMs) ? new Date(startsMs).toISOString() : null,
             price_amount: priced ? priced.amount : null, price_currency: priced ? priced.currency : null, was_price: was,
             store_name: typeof it.store === 'string' && it.store.trim() ? it.store.trim().slice(0, 60) : null,
-            occurred_at: new Date(at).toISOString(), via: VIA,
+            occurred_at: new Date(at).toISOString(),
+            via: VIA,
         };
     }
 
     async function readSite(site) {
         const st = state.get(site.id) || {};
         if (st.missingUntil && now() < st.missingUntil) return { skipped: true };
-        const { fetchBase, altBase, bases } = basesOf(site);
+        const base = String(site.linkUrl || site.url).replace(/\/+$/, '');
+        const fetchBase = String(site.fetchUrl || site.url).replace(/\/+$/, '');
+        const altBase = site.altUrl ? String(site.altUrl).replace(/\/+$/, '') : null;
+        const bases = [...new Set([base, fetchBase, altBase].filter(Boolean))];
         const endpoints = [...new Set([fetchBase, altBase].filter(Boolean))];
         // Only the feed read carries a site's own headers (Today's: Network's short-lived service token, sources.js); the
         // sweep's page checks below never do.
         const auth = site.authHeaders && typeof site.authHeaders === 'function' ? (site.authHeaders() || {}) : {};
         const request = async (b) => await fetchImpl(`${b}${PATH}?limit=${LIMIT}`, {
             redirect: 'error', signal: AbortSignal.timeout(5000),
-            headers: { Accept: 'application/json', 'User-Agent': UA, 'X-Feed-Ack': '1', ...(st.etag ? { 'If-None-Match': st.etag } : {}), ...auth },
+            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', 'X-Feed-Ack': '1', ...(st.etag ? { 'If-None-Match': st.etag } : {}), ...auth },
         });
         let r = null;
         let rEndpoint = null;
@@ -265,14 +264,15 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
         const keyOf = (it) => `${String(it.type)}:${String(it.id)}`;
         const listedItems = d.items.filter(named);
-        const sighted = [...listedItems, ...restoredList.filter(named)];
         const duplicated = new Set(listedItems.map(keyOf)).size !== listedItems.length;
         const continued = CONTINUED.some((k) => d[k] !== undefined && d[k] !== null && d[k] !== false);
         const unsure = duplicated || continued || markedPartial(d);
-        // Silence can only be read on a clean list (see the header): nothing marked as cut or continued, no item named
-        // twice, and every item one this reader takes with an ISO time. A malformed row can carry any time, so it never
-        // sets a cutoff.
-        const cut = unsure || (d.total !== undefined && d.total !== null && d.total !== d.items.length);
+        // Silence can only be read on a clean list (see the header): nothing marked as cut or continued, and every
+        // item one this reader takes with an ISO time. A malformed row can carry any time, so it never sets a cutoff.
+        // No item named twice either (`duplicated`).
+        const cut = CONTINUED.some((k) => d[k] !== undefined && d[k] !== null && d[k] !== false) || markedPartial(d)
+            || duplicated
+            || (d.total !== undefined && d.total !== null && d.total !== d.items.length);
         const clean = !explicit && !cut && d.items.every((it) => feedRow(site, bases, siteName, it) !== null && ISO_AT.test(String(it.at)) && plausibleAt(it.at, now()));
         const complete = d.complete === true && Number.isSafeInteger(d.total) && d.total === d.items.length && d.items.length < LIMIT
             && !unsure && restoredList.length === 0
@@ -280,13 +280,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         state.set(site.id, { etag: null, counts: st.counts, named: st.named });
         // What the response names, as stored: the row each item actually became (a URL twin is the older row it updated).
         const stored = new Set();
-        const upsert = async (row, listType) => {
-            const res = site.id === 'media-hub' && listType === 'video'
-                ? await store.applyVideoSiteItem(db, row, { touch: true })
-                : await store.upsertItem(db, row);
-            if (res && res.item) stored.add(`${res.item.source_type}:${res.item.source_id}`);
-            return res;
-        };
+        const note = (res) => { if (res && res.item) stored.add(`${res.item.source_type}:${res.item.source_id}`); };
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
         const videoFeed = site.id === 'media-hub';
@@ -325,8 +319,11 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                 // Work's feed is the authoritative publication clock: a legacy card first written by the retired
                 // reader may have first_seen_at where the listing's posted_at belongs, so overlapping rows move to it.
-                // The Video feed also owns publication time, including cards from the pre-ledger event clock (upsert).
-                const res = await upsert(site.id === 'work' ? { ...row, touch: true } : row, row.source_type);
+                // The Video feed also owns publication time, including cards from the pre-ledger event clock.
+                const res = videoFeed && row.source_type === 'video'
+                    ? await store.applyVideoSiteItem(db, row, { touch: true })
+                    : await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
+                note(res);
                 keep(row.source_type, res, row);
                 storedAs.set(`${row.source_type}:${row.source_id}`, res && res.item && res.item.source_type === row.source_type ? String(res.item.source_id) : row.source_id);
                 if (res && res.created) created++;
@@ -340,7 +337,10 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         const row = feedRow(site, bases, siteName, it);
                         if (!row) continue;
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
-                        const res = await upsert(site.id === 'today' ? row : { ...row, touch: true }, row.source_type);
+                        const res = videoFeed && row.source_type === 'video'
+                            ? await store.applyVideoSiteItem(db, row, { touch: true })
+                            : await store.upsertItem(db, site.id === 'today' ? row : { ...row, touch: true });
+                        note(res);
                         keep(row.source_type, res, row);
                         if (res && res.created) created++;
                     }
@@ -359,11 +359,12 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             // page shows a row older than 60 days only while a span covers it. A whole read with `withdrawn` covers
             // every row of the types it serves. A clean one without it covers, per listed type, the rows from where
             // every stored row of the type is one it named or one waiting on a miss receipt (set below); any other
-            // read covers nothing, so the site's old rows fall back to the 60 days. A validated whole list (`complete`)
-            // does not need the per-type proof: it removes by ownership below, so another collector's row inside it
+            // read covers nothing, so the site's old rows fall back to the 60 days.
+            // A validated whole list (`complete`) does not need the per-type proof: it removes by ownership below, so another collector's row inside it
             // stays, and it covers every type of the rows this reader alone stored, for those rows only.
             const spans = new Map();
             if (explicit && !markedPartial(d)) {
+                const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
                 const served = [...d.items, ...(Array.isArray(d.restored) ? d.restored : []), ...d.withdrawn].filter(named);
                 for (const it of served) spans.set(String(it.type), null);
             }
@@ -392,11 +393,15 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             } else if (!clean) {
                 await store.clearMisses(db, site.id);
             } else {
+                const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
+                const sighted = [...d.items, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
                 // A sighting clears the receipt of the row the item is stored as, too: a post listed under a new id
                 // updates its URL twin (store.upsertItem), and that row was just seen, whether or not this read can
                 // prove anything for its type (an ineligible read runs no confirmMissing to clear it).
-                const seen = new Set([...sighted.map(keyOf), ...stored]);
-                for (const [type, ids] of kept) for (const id of ids) seen.add(`${type}:${id}`);
+                const seen = new Set(sighted.map((it) => `${String(it.type)}:${String(it.id)}`));
+                for (const [type, stored] of kept) for (const id of stored) seen.add(`${type}:${id}`);
+                // And the row each item became, as stored (MediaHub's videos too).
+                for (const key of stored) seen.add(key);
                 await store.clearMisses(db, site.id, [...seen]);
                 const before = st.counts || new Map();
                 // A cap seen full: the type names a row the last clean list did not, and no more rows than it did, so
@@ -427,14 +432,14 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             }
             await store.setSpans(db, site.id, spans);
             const counts = new Map(st.counts || []);
-            const namedIds = new Map(st.named || []);
+            const named = new Map(st.named || []);
             if (clean) {
                 for (const [type, e] of byType) {
                     counts.set(type, e.full ? e.keys.size : Math.max(counts.get(type) || 0, e.keys.size));
-                    namedIds.set(type, e.stored);
+                    named.set(type, e.stored);
                 }
             }
-            return { created, removed, pending, counts, named: namedIds };
+            return { created, removed, pending, counts, named };
         });
         // What the committed list names, for the sweep, whether or not the acknowledgement below goes through.
         listed.set(site.id, stored);
@@ -444,7 +449,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             try {
                 const ar = await fetchImpl(`${rEndpoint}${PATH}/ack?ack=${encodeURIComponent(ackToken)}`, {
                     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-                    headers: { 'User-Agent': UA },
+                    headers: { 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)' },
                 });
                 acked = Boolean(ar && ar.ok);
             } catch { acked = false; }
@@ -554,4 +559,5 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
     return { run, sweep, PATH };
 }
 
-module.exports = { createSiteFeeds, PATH, SWEEP_BUDGET };
+module.exports = { createSiteFeeds, PATH };
+module.exports.SWEEP_BUDGET = SWEEP_BUDGET;
