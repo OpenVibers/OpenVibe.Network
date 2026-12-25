@@ -17,9 +17,12 @@
     let ctx = null;
     // Each open (and each close from outside) counts: a rates read answered after a later one is dropped.
     let opens = 0;
-    // The purchase in flight or not known to be done: its key goes again on the retry, so a buy whose answer was lost
-    // is replayed by Billing, never bought twice. Dropped only when Billing's answer is known (done or refused).
-    let pending = null;
+    // One key for each account until a purchase under it is known to be made: every press sends it again, so a buy whose
+    // answer was lost is replayed by Billing (or refused as key_reused for another amount), never bought twice. A
+    // refusal does not end it: Billing refuses some asks (payments closed for another amount, switched off, an amount
+    // too small) before it looks at the key, so a refusal never proves the lost buy was not made. Kept per account
+    // (the token's subject), so another account signed in meanwhile neither gets nor drops it.
+    const pending = new Map();
 
     function dollarsCents(cents) {
         const c = Math.max(0, Math.trunc(Number(cents) || 0));
@@ -193,7 +196,7 @@
         else have.textContent = '';
     }
 
-    /** Billing answered, so whether the purchase was made is known: a 2xx, or a refusal it made (not a limit, not an outage). */
+    /** Billing answered this ask with a refusal of its own (not a limit, not an outage): nothing was bought by it. */
     const known = (status) => (status >= 200 && status < 300) || (status >= 400 && status < 500 && status !== 408 && status !== 429);
 
     async function buy() {
@@ -205,15 +208,16 @@
         state.dataset.busy = '1';
         state.textContent = 'Getting…';
         buyBtn.disabled = true;
-        // The key of a purchase whose answer never came goes again, whatever the amount now: Billing replays the one
-        // it made (and refuses another amount under it), so a retry never buys twice.
+        // The account's key goes again until a purchase under it is known to be made, whatever the amount now: Billing
+        // replays the one it made (and refuses another amount under it), so a retry never buys twice.
         const who = W.account();
-        if (!pending || pending.who !== who) pending = { who, key: randomKey() };
-        const sent = pending;
+        if (!pending.has(who)) pending.set(who, randomKey());
+        const key = pending.get(who);
+        const made = () => { if (pending.get(who) === key) pending.delete(who); };
         const here = () => ctx === mine && sheet.open;
         try {
-            const out = await W.api('/api/wallet/vibes/from-balance', { method: 'POST', body: { vibes: c.vibes, idempotency_key: sent.key } });
-            if (pending === sent) pending = null;
+            const out = await W.api('/api/wallet/vibes/from-balance', { method: 'POST', body: { vibes: c.vibes, idempotency_key: key } });
+            made();
             if (here()) {
                 const credit = out && Number.isFinite(Number(out.vibes_credit)) ? Number(out.vibes_credit) : null;
                 if (credit != null) mine.balanceNano = null;
@@ -224,7 +228,6 @@
             }
             if (here()) sheet.querySelector('#w-vibes-input').value = '';
         } catch (e) {
-            if (known(e.status) && pending === sent) pending = null;
             const code = e.body && e.body.code;
             // Billing closed payments since the sheet opened: nothing was charged, and its words take the form's place,
             // here and on every later open until a fresh read says open.
@@ -236,6 +239,7 @@
             }
             // The purchase under this key was made already (its answer was lost): nothing more was bought.
             if (e.status === 409 && code === 'billing.idempotency_key_reused') {
+                made();
                 if (here()) state.textContent = 'Your last purchase went through. Your Vibes are up to date.';
                 if (typeof mine.onDone === 'function') { try { await mine.onDone(null); } catch { /* read again next visit */ } }
                 return;
