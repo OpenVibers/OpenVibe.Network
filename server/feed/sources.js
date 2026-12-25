@@ -538,11 +538,15 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 const links = p && p.links || {};
                 if (!/^pic_[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || !p.listed || !https(links.page) || !https(links.thumb)) continue;
                 seen.add(id);
+                // A gallery entry is the picture as it is now (pics.picture@1: title always, description when it has one):
+                // an emptied title or description is the change; a field the entry leaves out keeps the card's.
+                const keep = [...(p.title === undefined ? ['title'] : []), ...(p.description === undefined ? ['text'] : [])];
                 const r = await upsert({ source_service: 'pics', source_type: 'picture', source_id: id, kind: 'pic',
                     title: clean(p.title, 160) || 'Picture on OpenVibe.Pics', url: https(links.page), site: 'pics', site_name: 'Pics',
                     picture_url: https(links.thumb), actor_name: clean(p.author, 80), actor_subject: null, origin: 'user',
                     occurred_at: sqlFrom(p.published_at) || new Date(now()).toISOString(), text: clean(p.description, 280),
-                    media_ratio: Number(p.width) > 0 && Number(p.height) > 0 ? Number(p.width) / Number(p.height) : null });
+                    media_ratio: Number(p.width) > 0 && Number(p.height) > 0 ? Number(p.width) / Number(p.height) : null,
+                    ...(keep.length ? { keep } : {}) });
                 if (r.created) created++;
             }
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
@@ -765,15 +769,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
      *  and the card's own picture). A half-stated price is no price at all. */
     function dealFacts(o) {
         const feed = (o && o.feed) || {};
-        const price = (feed.price && typeof feed.price === 'object') ? feed.price : {};
-        const amount = Number(price.amount);
-        const currency = String(price.currency || '').trim().toUpperCase();
-        const stated = Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency);
-        const was = Number(feed.was);
+        const p = (feed.price && typeof feed.price === 'object' && !Array.isArray(feed.price)) ? feed.price : {};
+        // Both halves or no price; an amount of null, '', false or [] is unknown, never $0 (store.statedPrice), and the
+        // price before is only read beside a price.
+        const price = store.statedPrice(p.amount, p.currency);
         return {
-            price_amount: stated ? amount : null,
-            price_currency: stated ? currency : null,
-            was_price: Number.isFinite(was) && was >= 0 ? was : null,
+            price_amount: price ? price.amount : null,
+            price_currency: price ? price.currency : null,
+            was_price: price ? store.statedAmount(feed.was) : null,
             store_name: clean(feed.store, 60) || null,
             picture_url: https(feed.media && feed.media.thumb),
         };
@@ -888,8 +891,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             const desc = decode((/<description>([\s\S]*?)<\/description>/i.exec(body) || [])[1]);
             const url = https(link);
             if (!title || !url) continue;
+            // An item with no <description> says nothing about the words: the card keeps the ones it has.
             const r = await upsert({ source_service: 'blog', source_type: 'post', source_id: url, kind: 'update',
                 title: clean(title, 300), text: clean(desc, 280), url, site: 'blog', site_name: 'Blog',
+                ...(/<description[\s/>]/i.test(body) ? {} : { keep: ['text'] }),
                 actor_subject: null, origin: 'system', label: 'Blog',
                 occurred_at: Number.isFinite(date) ? new Date(date).toISOString() : new Date(now()).toISOString() });
             if (r.created) created++;
@@ -904,15 +909,32 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         let created = 0;
         const since = now() - 30 * DAY;
         for (const p of (Array.isArray(out.results) ? out.results : [])) {
-            if (!p || p.state !== 'published' || p.visibility !== 'public' || p.noindex) continue;
+            if (!p) continue;
+            // The page's id is the one Wiki's events name it by (the envelope subject, pg_…): its card is one row,
+            // wiki/page/<id>, whichever wrote it first, and a page the search shows as no longer published or public
+            // leaves the feed (with a wiki/post row an earlier release wrote). A noindex page is still listed (Publishing's
+            // gate: noindex_requested keeps it out of search engines, not out of feeds, and Wiki's events for it are
+            // public): this read does not add one, as before, and leaves the card its events wrote.
+            const id = clean(p.id, 100);
+            if (p.state !== 'published' || p.visibility !== 'public') {
+                if (/^[A-Za-z0-9_.:-]{1,100}$/.test(id)) {
+                    await store.removeItem(db, 'wiki', 'page', id);
+                    await store.removeItem(db, 'wiki', 'post', id);
+                }
+                continue;
+            }
+            if (p.noindex) continue;
             const at = sqlFrom(p.revision_published_at || p.published_at || p.updated_at);
             if (!at || Date.parse(at) < since) continue;
             const url = https(p.url);
             const title = clean(p.title, 300);
             if (!url || !title) continue;
-            const r = await upsert({ source_service: 'wiki', source_type: 'page', source_id: clean(p.id, 100), kind: 'wiki',
-                title, text: '', url, site: 'wiki', site_name: 'Wiki', actor_subject: null, origin: 'system', label: 'Wiki',
-                occurred_at: at, touch: true });
+            // This read never sets a card's words (it leaves them to the page's own events): the card keeps what it has.
+            // Nor can it see Wiki's listing gate: a page Wiki's events withdrew (held back, deleted after this read was
+            // fetched) stays out until Wiki lists it again (store.upsertUnlessWithdrawn).
+            const r = await store.upsertUnlessWithdrawn(db, { source_service: 'wiki', source_type: 'page', source_id: id, kind: 'wiki',
+                title, text: '', keep: ['text'], url, site: 'wiki', site_name: 'Wiki',
+                actor_subject: null, origin: 'system', label: 'Wiki', occurred_at: at, touch: true });
             if (r.created) created++;
         }
         return created;
@@ -1063,6 +1085,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     const SOURCES = [
         { name: 'community-activity', every: 2 * MINUTE, run: communityActivity },
         { name: 'site-feeds', every: 5 * MINUTE, run: async () => (await siteFeeds.run()).created },
+        // What a site stops listing without saying so: a few rows a pass asked at their own page (404/410 removes them).
+        { name: 'site-feeds-sweep', every: 5 * MINUTE, run: async () => (await siteFeeds.sweep()).removed },
         { name: 'today-events', every: 10 * MINUTE, run: todayEvents },
         { name: 'network-members', every: 60 * MINUTE, run: networkMembers },
         { name: 'quest-badges', every: 15 * MINUTE, run: questBadges },
