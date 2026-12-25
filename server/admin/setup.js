@@ -32,7 +32,7 @@ const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
 const signinNs = require('../auth/providers/config');
-const { createServiceCaller, SERVICES, label, triedDigest, normaliseSummary, secretMarkers } = require('./ai-config-proxy');
+const { createServiceCaller, SERVICES, label, triedDigest, triedWith, normaliseSummary, secretMarkers } = require('./ai-config-proxy');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
@@ -138,6 +138,10 @@ async function latestTests(db) {
         out.set(id, {
             passed: d.passed === true, message: text(d.message, 300), at: text(d.tested_at, 40) || (r.created_at ? new Date(r.created_at).toISOString() : null),
             tried: typeof d.tried === 'string' ? d.tried : null,
+            // The other keys that test also tried (a sign-in app's id and secret are checked together); a row from
+            // before 12-24 has none and is tied to its own key only, as before.
+            with: d.tried_with && typeof d.tried_with === 'object' && !Array.isArray(d.tried_with)
+                ? Object.entries(d.tried_with).filter(([k, v]) => typeof k === 'string' && typeof v === 'string') : null,
         });
     }
     return out;
@@ -263,6 +267,8 @@ function keyRow(service, ns, key, prop, tests) {
     let test = tests.get(`${service}|${ns.namespace}|${key}`) || null;
     // A test is about the value it tried: once that key holds another value, its old answer no longer counts.
     if (test && set && test.tried && test.tried !== triedDigest(service, ns.namespace, key, value, marker)) test = null;
+    // …and once any other key it tried holds another value (Google's client id row, after a new client secret).
+    if (test && set && test.with && test.with.some(([k, d]) => d !== triedDigest(service, ns.namespace, k, ns.values ? ns.values[k] : undefined, ns.secret_markers ? ns.secret_markers[k] : null))) test = null;
     if (!set) test = null;
     const requiredFor = text(prop['x-required-for'], 200) || null;
     // A switch with a default is On or Off already: it never "needs" the owner (Chat's channel switches default to On and
@@ -442,7 +448,8 @@ function createSetupRoutes(opts = {}) {
 
     /**
      * What each set, testable sign-in key holds now, as a one-way digest (triedDigest), read the way Test reads it: the
-     * namespace through the settings proxy's caller. → Map key → digest, or null when it could not be read.
+     * namespace through the settings proxy's caller, with the digests of the app's other keys the same check tried
+     * (triedWith). → Map key → { tried, with }, or null when it could not be read.
      */
     async function signinTried(req) {
         const out = await caller.callService(req, 'network', `/internal/config/${encodeURIComponent(signinNs.NAMESPACE)}`);
@@ -457,39 +464,66 @@ function createSetupRoutes(opts = {}) {
             if (!owner || owner.test !== true) continue;
             const value = summary.values[key];
             if (!isSet(value, value !== null && typeof value === 'object')) continue;
-            tried.set(key, triedDigest('network', signinNs.NAMESPACE, key, value, markers[key]));
+            tried.set(key, { tried: triedDigest('network', signinNs.NAMESPACE, key, value, markers[key]), with: triedWith('network', signinNs.NAMESPACE, key, summary, markers) });
         }
         return tried;
+    }
+
+    /** The newest audit row's id: a test row after it was written later than this moment. */
+    async function auditMark(db) {
+        const row = await db.prepare('SELECT MAX(id) AS n FROM audit_log').get();
+        const n = Number(row && row.n);
+        return Number.isFinite(n) ? n : 0;
+    }
+
+    /** Whether a test of one of these sign-in keys was kept after `mark` (Test pressed on a row while the check ran). */
+    async function testedSince(db, mark, keys) {
+        const rows = await db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' AND id > ?").all(mark);
+        for (const r of rows) {
+            let d;
+            try { d = JSON.parse(r.details); } catch { continue; }
+            if (d && d.service === 'network' && d.namespace === signinNs.NAMESPACE && keys.includes(d.key)) return true;
+        }
+        return false;
     }
 
     /**
      * Each checked app's answer as an ai_config_test row for each of its set, testable keys (Test's own row: names, the
      * one-line answer, the digest of what was tried; never a value). Nothing is written when the settings moved while
-     * the check ran (the answer may be about keys no longer stored), when what was tried could not be read, or for an
-     * app whose check broke before it answered. → { recorded: Set of app ids, why }
+     * the check ran (the answer may be about keys no longer stored), when what was tried could not be read, for an
+     * app whose check broke before it answered, or for an app a Test on its row answered for after its check began
+     * (`marks`: the audit mark taken as each app's check started; that Test's answer is the newer one and stays the
+     * row's). → { recorded: Set of app ids, why }
      */
-    async function recordSigninTests(req, db, store, revision, tried, results, testedAt) {
+    async function recordSigninTests(req, db, store, revision, tried, results, testedAt, marks) {
         const recorded = new Set();
         if (!tried) return { recorded, why: 'the stored keys could not be read' };
         if (store.revision() !== revision) return { recorded, why: 'the sign-in settings changed while it checked' };
         let failed = false;
+        let newer = false;
         for (const a of results) {
             if (a.unchecked) continue;
             const keys = [...tried.keys()].filter((k) => k.startsWith(`${a.id}.`));
             if (!keys.length) continue;
+            const mark = marks.get(a.id);
+            let since;
+            try { since = Number.isFinite(mark) ? await testedSince(db, mark, keys) : null; } catch (err) { since = null; log.warn(`[Setup] newer tests not read: ${err.message}`); }
+            if (since === null) { failed = true; continue; }
+            if (since) { newer = true; continue; }
             let all = true;
             for (const key of keys) {
+                const t = tried.get(key);
                 try {
                     await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'ai_config_test', JSON.stringify({
                         service: 'network', namespace: signinNs.NAMESPACE, key, passed: a.ok,
                         message: String(a.message || '').replace(/\s+/g, ' ').trim().slice(0, 300) || (a.ok ? 'It works.' : 'It did not work.'),
-                        tried: tried.get(key), tested_at: testedAt, via: 'setup_signin_check',
+                        tried: t.tried, ...(t.with ? { tried_with: t.with } : {}), tested_at: testedAt, via: 'setup_signin_check',
                     }));
                 } catch (err) { all = false; failed = true; log.warn(`[Setup] test row failed: ${err.message}`); }
             }
             if (all) recorded.add(a.id);
         }
-        return { recorded, why: failed ? 'a row could not be saved' : null };
+        return { recorded, why: failed ? 'a row could not be saved' : newer ? 'a Test pressed on a row while it checked answered after it, and that newer answer is kept' : null };
     }
 
     r.post('/sign-in-check', async (req, res) => {
@@ -505,9 +539,17 @@ function createSetupRoutes(opts = {}) {
                 run.promise = (async () => {
                     let tried = null;
                     try { tried = await signinTried(req); } catch (err) { log.warn(`[Setup] sign-in keys not read: ${err && err.message ? String(err.message).slice(0, 160) : 'failed'}`); }
-                    const checked = await require('../auth/providers/watch').checkAll({ db, baseUrl, fetch: fetchImpl, ...(opts.signinTest ? { test: opts.signinTest } : {}) });
+                    // Each app's check notes where the audit log stood as it began: a Test on that app's row kept
+                    // after it is newer than this check's answer, which then does not overwrite it.
+                    const marks = new Map();
+                    const testOne = opts.signinTest || require('../auth/providers/internal').testProvider;
+                    const test = async (o) => {
+                        try { marks.set(o.providerId, await auditMark(db)); } catch (err) { marks.delete(o.providerId); log.warn(`[Setup] audit mark not read: ${err.message}`); }
+                        return testOne(o);
+                    };
+                    const checked = await require('../auth/providers/watch').checkAll({ db, baseUrl, fetch: fetchImpl, test });
                     const testedAt = new Date(now()).toISOString();
-                    return { ...checked, tested_at: testedAt, ...(await recordSigninTests(req, db, store, revision, tried, checked.results, testedAt)) };
+                    return { ...checked, tested_at: testedAt, ...(await recordSigninTests(req, db, store, revision, tried, checked.results, testedAt, marks)) };
                 })().finally(() => { if (signinCheck === run) signinCheck = null; });
                 signinCheck = run;
             }

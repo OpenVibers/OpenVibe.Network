@@ -164,6 +164,35 @@ function triedDigest(service, namespace, key, value, marker) {
     return crypto.createHash('sha256').update(`ov-setup-test|${service}|${namespace}|${key}|${what}`).digest('hex').slice(0, 32);
 }
 
+/**
+ * Namespaces whose tester reads more than the tested key: Network's sign-in apps, where Test on either of an app's rows
+ * checks its client id and secret together (server/auth/providers/internal.js testProvider). Their keys are grouped by
+ * the part before the first dot (`google.client_id`, `google.client_secret`).
+ */
+const TESTED_TOGETHER = new Set(['network|network.signin']);
+
+/**
+ * The digests of the other keys a test of `key` also tried (triedDigest of each testable key of the same app, set or
+ * not), kept beside `tried` as `tried_with` so a later change to any of them makes the answer stale too. null for a
+ * namespace whose tester reads only the tested key. `summary` is a normalised namespace summary, `markers` its secrets'.
+ */
+function triedWith(service, namespace, key, summary, markers) {
+    if (!TESTED_TOGETHER.has(`${service}|${namespace}`)) return null;
+    const dot = String(key).indexOf('.');
+    const props = summary && summary.schema && summary.schema.properties;
+    if (dot <= 0 || !props || typeof props !== 'object') return null;
+    const prefix = String(key).slice(0, dot + 1);
+    const values = summary.values && typeof summary.values === 'object' ? summary.values : {};
+    const out = {};
+    for (const [k, prop] of Object.entries(props)) {
+        if (k === key || !k.startsWith(prefix)) continue;
+        const owner = prop && prop['x-owner-input'];
+        if (!owner || owner.test !== true) continue;
+        out[k] = triedDigest(service, namespace, k, values[k], (markers || {})[k]);
+    }
+    return Object.keys(out).length ? out : null;
+}
+
 /** What a namespace answer carries beside the validated summary: env names of pins and the secrets' markers. */
 function extrasOf(extra) {
     const out = {};
@@ -682,11 +711,14 @@ function createAiConfigProxy(opts = {}) {
             const namespace = namespaceOf(req, service);
             const key = keyOf(req);
             let tried = null;
+            let with_ = null;
             const current = await callService(req, service, `/internal/config/${encodeURIComponent(namespace)}`);
             if (current.status >= 200 && current.status < 300) {
                 const { summary, extra } = normaliseSummary(current.answer);
                 const value = summary && summary.values ? summary.values[key] : undefined;
-                tried = triedDigest(service, namespace, key, value, secretMarkers(extra.secrets)[key]);
+                const markers = secretMarkers(extra.secrets);
+                tried = triedDigest(service, namespace, key, value, markers[key]);
+                with_ = triedWith(service, namespace, key, summary, markers);
             }
             const out = await callService(req, service, `/internal/config/${encodeURIComponent(namespace)}/test/${encodeURIComponent(key)}`, {
                 method: 'POST', body: {}, timeout: TEST_TIMEOUT_MS,
@@ -697,7 +729,7 @@ function createAiConfigProxy(opts = {}) {
             const message = String(answer.message == null ? '' : answer.message).replace(/\s+/g, ' ').trim().slice(0, TEST_MESSAGE_MAX)
                 || (passed ? 'It works.' : 'It did not work.');
             const testedAt = new Date(now()).toISOString();
-            await recordTest(req, { service, namespace, key, passed, message, tried, tested_at: testedAt });
+            await recordTest(req, { service, namespace, key, passed, message, tried, ...(with_ ? { tried_with: with_ } : {}), tested_at: testedAt });
             send(res, 200, { ok: true, passed, message, tested_at: testedAt });
         } catch (err) { fail(res, err); }
     });
@@ -773,5 +805,5 @@ function createAiConfigProxy(opts = {}) {
 
 module.exports = { keyWords,
     createAiConfigProxy, createServiceCaller, SERVICES, LABELS, label, FRESH_S, WRITES_PER_HOUR, signInUrl, isFresh, dangerOf,
-    normaliseSummary, secretMarkers, triedDigest, sanitizeProvider, redact, ProxyError,
+    normaliseSummary, secretMarkers, triedDigest, triedWith, sanitizeProvider, redact, ProxyError,
 };

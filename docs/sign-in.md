@@ -153,12 +153,16 @@ covers it.
 **Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
 (`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. Each answer is also kept as
 that provider's last test (an `ai_config_test` row per set, testable key, as Test writes, tied to the value it tried), so
-its rows say Connected or Not working after the press. It is kept once per check, and not at all when the sign-in
-settings changed while it checked, the stored keys could not be read or the row could not be saved (the page says so).
+its rows say Connected or Not working after the press. A provider's check tries its client id and secret together, so
+each row (from Check all now or from Test) also keeps a digest of the app's other testable key (`tried_with`): saving a
+new secret makes the old answer stale on the client id row too. It is kept once per check, and not at all when the
+sign-in settings changed while it checked, the stored keys could not be read or the row could not be saved, nor for an
+app whose row a Test answered for after that app's check began (the Test's answer is newer and stays; the page says so).
 No switch, key or alert changes; the press is audited as `setup_signin_check`. A second press while a check runs shares
 its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A
 discovery document with no https token endpoint counts as not working (the keys could not be checked).
-`test/setup-signin-check.test.js` and `test/setup-signin-check-records.test.js` cover it.
+`test/setup-signin-check.test.js`, `test/setup-signin-check-records.test.js` and `test/setup-signin-check-late.test.js`
+cover it.
 
 ## Signing out
 
