@@ -268,9 +268,13 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         const k = key(rawName);
         if (typeof url !== 'string' || !https(url) || !/^https:\/\/([a-z0-9-]+\.)*openvibe\.[a-z]+\//i.test(url)) return { ok: false, error: 'an OpenVibe page, https' };
         if (url.length > LIMITS.url) return { ok: false, error: `an address of at most ${LIMITS.url} characters` };
-        const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ?").run(url, clip(summary, 200) || null, k);
-        await refresh();
-        return { ok: true, updated: r && (r.changes || r.rowCount || 0) };
+        // Transition only an open request: a second answer must not overwrite the first (409), and a
+        // missing request is missing (404) — neither reports success.
+        const r = await db.prepare("UPDATE term_requests SET status = 'done', url = ?, summary = ?, last_at = ov_now() WHERE name_key = ? AND status = 'open'").run(url, clip(summary, 200) || null, k);
+        if ((r && (r.changes || r.rowCount || 0)) > 0) { await refresh(); return { ok: true, updated: 1 }; }
+        const existing = await db.prepare('SELECT status FROM term_requests WHERE name_key = ?').get(k);
+        if (!existing) return { ok: false, missing: true, error: 'no such request' };
+        return { ok: false, conflict: true, error: 'already answered' };
     }
     // Mentions are the outcome records of in-process linking (shared ov-terms): the linking site reports
     // the term ids it linked on a page, and only known terms on pages of open OpenVibe sites enter the store.
@@ -308,7 +312,7 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     }
     /**
      * The pages that mentioned a term, newest first; never a page its publisher withdrew (even one reported while it
-     * was being withdrawn), nor a row without a publication key (recorded before 0140), which cannot be checked.
+     * was being withdrawn), nor a row without a publication key (recorded before 0142), which cannot be checked.
      */
     async function backlinks(termId, limit = 50) {
         if (!db) return [];
@@ -390,7 +394,7 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
         if (!isStaff(req.user)) return res.status(403).json({ error: 'staff only' });
         try {
             const out = await terms.done(req.body && req.body.name, req.body && req.body.url, req.body && req.body.summary);
-            res.status(out.ok ? 200 : 400).json(out);
+            res.status(out.ok ? 200 : out.missing ? 404 : out.conflict ? 409 : 400).json(out);
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
     const mentionsByDay = new Map();
