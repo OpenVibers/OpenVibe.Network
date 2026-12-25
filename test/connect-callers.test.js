@@ -20,6 +20,10 @@ const callers = require('../server/connect/callers');
     const config = { jwt: { issuer: 'https://openvibe.network' } };
     const A = 'usr_01JAB2C3D4E5F6G7H8J9K0MNA1';
     const B = 'usr_01JAB2C3D4E5F6G7H8J9K0MNB2';
+    // Two open accounts: Connect acts only for a person whose account is open (connect/auth.js openAccount).
+    for (const [name, subject] of [['callers-a', A], ['callers-b', B]]) {
+        await db.prepare("INSERT INTO users (username, password_hash, role, subject_id) VALUES (?, 'x', 'user', ?)").run(name, subject);
+    }
     // A token Network minted to act for a person carries network.connect.act (Contracts 0.446.0; issueToken).
     const token = (client, person, cap = ['network.connect.act']) => {
         const now = Math.floor(Date.now() / 1000);

@@ -140,6 +140,89 @@ function aiSetupIsChoice(step, offer) {
     return selected.provider === offer.provider && selected.model === offer.model;
 }
 
+/* 12-24 (plan new 305): "working" or "failing" beside each recommended offer, from evidence only, and what "Use the
+   recommended set" kept with its reason. An offer nobody can vouch for says "Not checked", never "working". */
+// 'step|provider|model' -> the latest test on this page of that offer: 'passed' (a real answer from it) or 'failed'. A
+// later test replaces an earlier one: a pass then a failure is a failure now, never "Working" beside "It did not work".
+let aiSetupTested = {};
+let aiSetupFill = null;      // the last "Use the recommended set": { at, filled, kept: [{ id, name, reason }] } or { at, unread }
+
+const aiSetupSame = (a, b) => !!(a && b) && a.provider === b.provider && (a.model || null) === (b.model || null);
+
+const aiSetupTestKey = (step, o) => `${step.id}|${o.provider}|${o.model || ''}`;
+
+/** The latest test of `asked` on this step. A real answer named for what answered vouches for that offer (a fallback
+ *  vouches for itself only); a stub, a fallback or a key not proven is no longer proof for the offer asked, so its
+ *  earlier pass goes; an error or a refused key marks the offer asked as failed by its last test. */
+function aiSetupNoteTest(step, asked, r, failed) {
+    if (!step || !asked || !asked.provider) return;
+    const key = aiSetupTestKey(step, asked);
+    // The key's own verdict, as the test result shows it: refused is a failure, neither accepted nor refused is no proof.
+    const said = r && aiSetupKeyFacts(r) ? r.authorization : 'accepted';
+    if (failed || said === 'refused') { aiSetupTested[key] = 'failed'; return; }
+    delete aiSetupTested[key];
+    if (said === 'accepted' && r && r.ok === true && !r.synthetic && r.provider) aiSetupTested[aiSetupTestKey(step, r)] = 'passed';
+}
+
+/** 'failing' (AI's circuit is open for it), 'test-failed' (its latest test on this page did not work, whatever passed
+ *  before), 'working' (its latest test here answered, or it is the route's pick and the route answered in the last 30
+ *  days with nothing failing), or null: not known. An older AI without these fields is null. */
+function aiSetupOfferHealth(step, offer) {
+    if (!step || !offer) return null;
+    const onRoute = Array.isArray(step.offers) && step.offers.some((o) => aiSetupSame(o, offer));
+    const listed = Array.isArray(step.failing_offers);
+    if (listed && step.failing_offers.some((f) => f && f.provider === offer.provider && (f.model == null || f.model === offer.model))) return 'failing';
+    if (step.state === 'failing' && onRoute) return 'failing';
+    const tested = aiSetupTested[aiSetupTestKey(step, offer)];
+    if (tested === 'failed') return 'test-failed';
+    if (tested === 'passed') return 'working';
+    if (listed && onRoute && step.state === 'ready' && offer.configured && aiSetupSame(step.current, offer)
+        && step.spend && Number(step.spend.calls_30d) > 0) return 'working';
+    return null;
+}
+
+function aiSetupHealthPill(step, offer) {
+    const h = aiSetupOfferHealth(step, offer);
+    if (h === 'failing') return '<span class="setup-pill bad" data-health="failing"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Failing</span>';
+    if (h === 'test-failed') return '<span class="setup-pill bad" data-health="test-failed"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Last test failed</span>';
+    if (h === 'working') return '<span class="setup-pill ok" data-health="working"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Working</span>';
+    return offer && offer.configured ? '<span class="setup-pill" data-health="unknown">Not checked</span>' : '';
+}
+
+const AI_SETUP_KEPT_WORDS = { 'no route': 'This job has no route yet' };
+
+/** The steps a "Use the recommended set" answer kept as they were, with AI's reason; null when the answer is unreadable. */
+function aiSetupFillKept(out, steps) {
+    if (!out || !Array.isArray(out.applied)) return null;
+    const byId = new Map(out.applied.filter((x) => x && typeof x.step === 'string').map((x) => [x.step, x]));
+    return (steps || []).filter((s) => { const x = byId.get(s.id); return !x || x.ok !== true; }).map((s) => {
+        const x = byId.get(s.id);
+        const reason = !x ? (s.route ? 'OpenVibe.AI did not say it filled this job' : 'This job has no route to fill; set it in its step')
+            : AI_SETUP_KEPT_WORDS[x.error] || String(x.error || 'OpenVibe.AI did not say why');
+        return { id: s.id, name: aiSetupStepName(s), reason };
+    });
+}
+
+/** Start: what the last fill did, every job with its recommended offer and health, the kept ones with their reasons. */
+function aiSetupFillHtml() {
+    if (!aiSetupFill || !aiSetupState) return '';
+    const at = new Date(aiSetupFill.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (aiSetupFill.unread) return `<section class="setup-fill" aria-label="What the recommended set did"><h3>The recommended set, at ${esc(at)}</h3>
+        <p class="setup-note bad">OpenVibe.AI did not say which jobs it filled. Open each job to check it.</p></section>`;
+    const kept = new Map(aiSetupFill.kept.map((k) => [k.id, k]));
+    const rows = aiSetupState.steps.map((s) => {
+        const k = kept.get(s.id);
+        const rec = s.recommended || {};
+        return `<li class="setup-fill-row" data-step="${esc(s.id)}"><span class="setup-done-name"><strong>${esc(aiSetupStepName(s))}</strong>
+            <span class="muted">${esc(rec.provider_name || rec.provider || '')} · ${esc(rec.label || rec.model || '')}</span></span>
+            ${aiSetupHealthPill(s, rec)}
+            <span class="setup-done-out ${k ? 'todo' : 'ok'}">${k ? `Kept: ${esc(k.reason)}` : 'Filled'}</span></li>`;
+    }).join('');
+    return `<section class="setup-fill" aria-label="What the recommended set did"><h3>The recommended set, at ${esc(at)}</h3>
+        <p class="muted">${aiSetupFill.filled} filled, ${aiSetupFill.kept.length} kept as they were.</p>
+        <ul class="setup-done-list">${rows}</ul></section>`;
+}
+
 async function loadAiSetup(force) {
     const main = document.getElementById('setup-main');
     if (!main) return;
@@ -223,6 +306,7 @@ function renderAiSetupProgress() {
 
 function selectAiSetupStep(id) {
     aiSetupStep = id;
+    if (id === AI_SETUP_MACHINES) aiSetupMachinesShown = null;   // opening it again asks a service that did not answer again
     renderAiSetup();
     const main = document.getElementById('setup-main');
     if (main && window.matchMedia && window.matchMedia('(max-width: 800px)').matches) main.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -301,7 +385,8 @@ function renderAiSetupStep() {
             <section class="setup-rec" aria-label="Recommended provider">
                 <div class="setup-rec-main">
                     <div class="setup-rec-top"><span class="setup-rec-flag"><i class="fa-solid fa-star" aria-hidden="true"></i> ${aiSetupIsChoice(step, step.recommended) ? 'Recommended' : 'Chosen'}</span>
-                        ${keyless ? '<span class="setup-pill ok">No key needed</span>' : selected.configured ? '<span class="setup-pill ok"><i class="fa-solid fa-check" aria-hidden="true"></i> Key saved</span>' : '<span class="setup-pill todo">Key needed</span>'}</div>
+                        ${keyless ? '<span class="setup-pill ok">No key needed</span>' : selected.configured ? '<span class="setup-pill ok"><i class="fa-solid fa-check" aria-hidden="true"></i> Key saved</span>' : '<span class="setup-pill todo">Key needed</span>'}
+                        ${aiSetupHealthPill(step, selected)}</div>
                     <h4>${esc(selected.provider_name)}<span class="setup-model"> · ${esc(selected.label || selected.model)}</span></h4>
                     <p class="setup-why">${esc(step.recommended.why || selected.why || '')}</p>
                     ${selected.note ? `<p class="setup-note">${esc(selected.note)}</p>` : ''}
@@ -406,15 +491,63 @@ function aiSetupTestHtml(step, out) {
     else if (a.title) answer = `<p><a href="${esc(a.url || '#')}" target="_blank" rel="noopener noreferrer">${esc(a.title)}</a> <span class="muted">· ${Number(a.count) || 0} results</span></p>`;
     else if (step.id === 'embedding') answer = `<p class="setup-vector">${Number(a.dimensions) || 0} numbers: ${(a.sample || []).map((n) => Number(n).toFixed(3)).join(', ')} …</p>`;
     else if (step.id === 'speech') answer = `<p>${Number(a.characters) || 0} characters spoken (${esc(a.mime_type || 'audio')}).</p>`;
-    return `<div class="setup-result">
-        <div class="setup-result-head"><strong>It works</strong>
+    const said = out && out.authorization;
+    const head = said && said !== 'accepted' ? (said === 'refused' ? 'It answered, but the key was refused' : 'It answered, but the key is not proven') : 'It works';
+    return `<div class="setup-result${said === 'refused' ? ' bad' : ''}">
+        <div class="setup-result-head"><strong>${head}</strong>
             <span>${esc(out.provider)}${out.model ? ' · ' + esc(out.model) : ''}</span>
             <span class="setup-cost">${aiSetupMoney(out.cost_usd)}</span>
             <span class="muted">${Number(out.latency_ms) || 0} ms</span>
             ${out.synthetic ? '<span class="setup-pill todo">stub answer</span>' : ''}
         </div>
-        <div class="setup-result-body">${answer || '<p class="muted">The test answered.</p>'}</div>
+        <div class="setup-result-body">${answer || '<p class="muted">The test answered.</p>'}${aiSetupKeyFactsHtml(out)}</div>
     </div>`;
+}
+
+/**
+ * Plan 35 (owner audit 12-08: a test passed on the server's settings file key while the key saved in Setup was
+ * refused). OpenVibe.AI's test answer, or its problem body, says which saved value it sent (tested), what the provider
+ * said to it (authorization), whether routing can use the provider now (availability) and the current and staged
+ * revisions (setup). Each is shown on its own line. An answer without them (an AI from before) shows none, and a value
+ * this page does not know reads as unknown, so the page never claims more than AI said.
+ */
+const AI_SETUP_SAID = { accepted: ['Accepted', 'ok'], refused: ['Refused', 'bad'] };
+const AI_SETUP_ROUTING = { available: ['Available', 'ok'], limited: ['Limited', 'todo'], unavailable: ['Unavailable', 'bad'] };
+function aiSetupKeyFacts(r) {
+    if (!r || typeof r !== 'object' || !['tested', 'authorization', 'availability', 'setup'].some((k) => r[k] != null)) return null;
+    const rev = (n) => (Number.isInteger(n) ? `revision ${n}` : '');
+    const rows = [];
+    const t = r.tested && typeof r.tested === 'object' ? r.tested : {};
+    rows.push(['Tested', !t.source ? (r.code === 'setup.key_changed' ? 'Unknown: the key changed while it ran' : 'Nothing: no key was sent')
+        : t.source === 'vault' ? `The key saved in Setup${rev(t.revision) ? ', ' + rev(t.revision) : ' (its revision is unknown)'}`
+            : t.source === 'env' ? 'The server settings file key, not one saved in Setup' : 'Unknown', t.source ? '' : 'todo']);
+    if (t.source) { const s = AI_SETUP_SAID[r.authorization] || ['Not proven: neither accepted nor refused', 'todo']; rows.push(['Provider said', s[0], s[1]]); }
+    if (r.availability) {
+        const a = AI_SETUP_ROUTING[r.availability.state] || ['Unknown', 'todo'];
+        rows.push(['Routing now', a[0] + (r.availability.reason ? ': ' + r.availability.reason : ''), a[1]]);
+    }
+    const cur = (r.setup && r.setup.current) || {};
+    const n = rev(cur.revision);
+    const saved = { in_use: [`In use${n ? ', ' + n : ''}`, ''], locked: [`Key locked${n ? ' (' + n + ')' : ''}: it does not open. Enter the key again.`, 'bad'], not_saved: ['No key saved', ''] }[cur.value];
+    if (r.setup) rows.push(['Saved in Setup', saved ? saved[0] : 'Could not be read; test again', saved ? saved[1] : 'todo']);
+    const staged = r.setup && r.setup.staged;
+    if (staged && Number.isInteger(staged.revision)) rows.push(['Staged', `Revision ${staged.revision}: not in use and not tested`, 'todo']);
+    return { rows, locked: cur.value === 'locked' || r.code === 'setup.key_locked', refused: r.authorization === 'refused' };
+}
+function aiSetupKeyFactsHtml(r) {
+    const f = aiSetupKeyFacts(r);
+    if (!f) return '';
+    return `<dl class="setup-keyfacts">${f.rows.map(([k, v, tone]) => `<div><dt>${esc(k)}</dt><dd${tone ? ` class="is-${tone}"` : ''}>${esc(v)}</dd></div>`).join('')}</dl>`;
+}
+/** The same in a few words, for one row of "Test every ready job". */
+function aiSetupKeyBrief(r) {
+    const f = aiSetupKeyFacts(r);
+    if (!f) return '';
+    const t = (r.tested && r.tested.source) || null;
+    if (f.locked) return ' · key locked';
+    if (!t) return r.code === 'setup.key_changed' ? ' · key changed while it ran' : ' · nothing tested';
+    const which = t === 'vault' ? (Number.isInteger(r.tested.revision) ? ` · revision ${r.tested.revision}` : ' · saved key') : ' · settings file key';
+    return which + (f.refused ? ' refused' : r.authorization === 'accepted' ? ' accepted' : ' not proven');
 }
 
 async function runAiSetupTest(stepId) {
@@ -432,6 +565,7 @@ async function runAiSetupTest(stepId) {
         const body = { provider: selected.provider };
         if (step.route) body.model = selected.model;
         const result = await api(`/api/admin/ai/setup/test/${encodeURIComponent(step.id)}`, { method: 'POST', body });
+        aiSetupNoteTest(step, selected, result, false);
         out.innerHTML = aiSetupTestHtml(step, result);
         out.hidden = false;
         if (status) status.textContent = '';
@@ -442,8 +576,14 @@ async function runAiSetupTest(stepId) {
         if (freshOut) { freshOut.innerHTML = aiSetupTestHtml(step, result); freshOut.hidden = false; }
     } catch (err) {
         if (status) status.textContent = '';
-        out.innerHTML = `<div class="setup-result bad"><div class="setup-result-head"><strong>It did not work</strong></div><div class="setup-result-body"><p>${esc(err.message || 'The test did not answer')}</p><p class="muted">Check the key, that the provider has the model, and that the route can reach it.</p></div></div>`;
-        out.hidden = false;
+        // The failure replaces any earlier pass, and the card is drawn again so its pill says so beside the answer.
+        aiSetupNoteTest(step, selected, null, true);
+        const b = (err && err.body) || {};
+        const failed = `<div class="setup-result bad"><div class="setup-result-head"><strong>${b.code === 'setup.key_locked' ? 'Key locked' : 'It did not work'}</strong></div><div class="setup-result-body"><p>${esc(err.message || 'The test did not answer')}</p>${b.code === 'setup.key_locked' ? '' : '<p class="muted">Check the key, that the provider has the model, and that the route can reach it.</p>'}${aiSetupKeyFactsHtml(b)}</div></div>`;
+        if (aiSetupState && aiSetupStep === step.id) renderAiSetup();
+        const freshOut = document.getElementById('setup-test-out') || out;
+        freshOut.innerHTML = failed;
+        freshOut.hidden = false;
     } finally {
         aiSetupBusy = false;
         document.querySelectorAll('#sec-ai-setup button').forEach((b) => { b.disabled = false; });
@@ -483,9 +623,10 @@ function renderAiSetupStart() {
                     <h3><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> One tap</h3>
                     <p class="muted">Proposes a model for every job from the keys you have saved, and a safe monthly cap for each. You read it, then save it all. Keys stay yours: paste each once, in its step.</p>
                     <button class="btn btn-primary btn-sm" onclick="selectAiSetupStep('${AI_SETUP_PLAN}')"><i data-ov-icon="wand" aria-hidden="true"></i> Set this up for me</button>
-                    <button class="btn btn-outline btn-sm" onclick="applyAiSetupRecommended()"><i class="fa-solid fa-check"></i> Use the recommended set</button>
+                    <button class="btn btn-outline btn-sm" onclick="applyAiSetupRecommended()" ${aiSetupBusy ? 'disabled' : ''}><i class="fa-solid fa-check"></i> Use the recommended set</button>
                 </div>
             </section>
+            ${aiSetupFillHtml()}
             <footer class="setup-card-foot">
                 <button class="btn btn-outline" onclick="selectAiSetupStep('${esc(first.id)}')"><i class="fa-solid fa-play"></i> Start with ${esc(aiSetupStepName(first))}</button>
                 <button class="btn btn-primary" onclick="selectAiSetupStep('${AI_SETUP_PROVIDERS}')">Providers and keys <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
@@ -537,11 +678,16 @@ async function testAllAiSetup() {
                 const body = { provider: selected.provider };
                 if (step.route) body.model = selected.model;
                 const r = await api(`/api/admin/ai/setup/test/${encodeURIComponent(step.id)}`, { method: 'POST', body });
-                passed++;
-                if (out) { out.textContent = `Answered${r.latency_ms ? ` in ${Math.round(r.latency_ms)} ms` : ''}`; out.className = 'setup-done-out ok'; }
+                // A job passes on an answer whose key was accepted, or from an AI that does not say (from before plan 35).
+                // A refused key fails, and one neither accepted nor refused is not painted as working.
+                const said = aiSetupKeyFacts(r) ? r.authorization : 'accepted';
+                aiSetupNoteTest(step, selected, r, false);
+                if (said === 'refused') failed++; else passed++;
+                if (out) { out.textContent = `Answered${r.latency_ms ? ` in ${Math.round(r.latency_ms)} ms` : ''}${aiSetupKeyBrief(r)}`; out.className = `setup-done-out${said === 'refused' ? ' bad' : said === 'accepted' ? ' ok' : ''}`; }
             } catch (err) {
+                aiSetupNoteTest(step, selected, null, true);
                 failed++;
-                if (out) { out.textContent = err.message || 'Failed'; out.className = 'setup-done-out bad'; }
+                if (out) { out.textContent = (err.message || 'Failed') + aiSetupKeyBrief(err && err.body); out.className = 'setup-done-out bad'; }
             }
         }
         toast(failed ? `${passed} answered, ${failed} failed` : `All ${passed} ready jobs answered`, failed ? 'warning' : undefined);
@@ -725,16 +871,24 @@ async function applyAiSetupPlan() {
 async function applyAiSetupRecommended() {
     if (aiSetupBusy) return;
     aiSetupBusy = true;
+    const steps = (aiSetupState && aiSetupState.steps) || [];
+    if (aiSetupStep === AI_SETUP_START) renderAiSetup();
     try {
         const out = await api('/api/admin/ai/setup/recommended', { method: 'POST', body: {} });
-        const ok = (out.applied || []).filter((x) => x.ok).length;
-        const bad = (out.applied || []).filter((x) => !x.ok);
-        toast(bad.length ? `Recommended set saved for ${ok}; ${bad.length} needs a key first` : `Recommended set saved for all ${ok} task kinds`);
+        const kept = aiSetupFillKept(out, steps);
+        aiSetupFill = kept ? { at: Date.now(), kept, filled: steps.length - kept.length } : { at: Date.now(), unread: true };
+        if (!kept) toast('OpenVibe.AI did not say which jobs it filled', 'warning');
+        else toast(kept.length ? `Recommended set filled ${aiSetupFill.filled}; ${kept.length} kept as they were (see Start)` : `Recommended set filled all ${aiSetupFill.filled} jobs`, kept.length ? 'warning' : undefined);
         aiSetupState = null;
         await loadAiSetup(true);
     } catch (err) {
-        toast(err.message || 'The recommended set was not saved', 'error');
-    } finally { aiSetupBusy = false; }
+        // A lost answer is not "nothing saved": AI may have filled some jobs before it, so the page says it cannot tell.
+        aiSetupFill = { at: Date.now(), unread: true };
+        toast(err.message || 'The recommended set may not be saved', 'error');
+    } finally {
+        aiSetupBusy = false;
+        if (aiSetupState && aiSetupStep === AI_SETUP_START) renderAiSetup();
+    }
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -843,9 +997,13 @@ async function saveAiSetupRanks() {
     if (aiSetupStep === AI_SETUP_FREE) renderAiSetup();
 }
 // ── Machines and GPUs (2026-11-16) ──
-let aiSetupMachines = null;
+let aiSetupMachines = null;        // the last complete read (every service that holds these keys answered)
+let aiSetupMachinesShown = null;   // the read on screen, complete or not, until the step is opened again
+let aiSetupMachinesAsked = 0;      // reads started
+let aiSetupMachinesDrawn = 0;      // the newest read whose answer is kept: an older one landing later changes nothing
 async function loadAiSetupMachines(force) {
     if (aiSetupMachines && !force) return aiSetupMachines;
+    const seq = ++aiSetupMachinesAsked;
     const [compute, setup] = await Promise.all([
         api('/api/admin/ai/config/run/run.compute').catch((e) => ({ error: (e && e.message) || 'OpenVibe.Run did not answer' })),
         api('/api/admin/setup').catch((e) => ({ error: (e && e.message) || 'The Setup checklist could not be read' })),
@@ -855,14 +1013,22 @@ async function loadAiSetupMachines(force) {
     for (const g of (setup && setup.groups) || []) for (const r of g.rows || []) {
         if (r.kind === 'key' && (r.namespace === 'ai.gpus' || (r.service === 'run' && /^run\.(?!compute$)/.test(String(r.namespace || ''))))) rows.push(r);
     }
-    aiSetupMachines = { compute, keys: rows, setupError: setup && setup.error };
-    return aiSetupMachines;
+    // AI and Run hold these keys. One that did not answer just now (slow, stopped; not one that has no settings) is named,
+    // never read as "no key is asked", and the step reads again the next time it opens.
+    const silent = ((setup && setup.services) || []).filter((s) => (s.service === 'ai' || s.service === 'run') && !s.answered && s.retry !== false);
+    const out = { compute, keys: rows, silent, setupError: setup && setup.error };
+    // A read that started before one already kept (the step opened again meanwhile) is dropped, complete or not.
+    if (seq < aiSetupMachinesDrawn) return aiSetupMachines || aiSetupMachinesShown;
+    aiSetupMachinesDrawn = seq;
+    aiSetupMachines = silent.length || out.setupError ? null : out;
+    aiSetupMachinesShown = out;
+    return out;
 }
 function renderAiSetupMachines() {
     const main = document.getElementById('setup-main');
     if (!main) return;
-    if (!aiSetupMachines) { main.innerHTML = '<div class="loading">Reading the machines…</div>'; loadAiSetupMachines().then(() => { if (aiSetupStep === AI_SETUP_MACHINES) renderAiSetup(); }); return; }
-    const m = aiSetupMachines;
+    const m = aiSetupMachines || aiSetupMachinesShown;
+    if (!m) { main.innerHTML = '<div class="loading">Reading the machines…</div>'; loadAiSetupMachines().then(() => { if (aiSetupStep === AI_SETUP_MACHINES) renderAiSetup(); }); return; }
     const v = (m.compute && m.compute.values) || {};
     const pools = Object.entries(v.pools || {});
     const KIND = { function: 'Functions', code: 'Code', browser: 'Browsers', linux: 'Linux', desktop: 'Desktops', gpu: 'GPUs' };
@@ -872,17 +1038,20 @@ function renderAiSetupMachines() {
             <span class="setup-machine-name"><strong>${esc(name)}</strong><span class="muted">${esc(KIND[pl.kind] || pl.kind || '')}${pl.gpu_mb ? ` · ${Math.round(Number(pl.gpu_mb) / 1024)} GB GPU` : ''}${pl.max_machines != null ? ` · up to ${esc(String(pl.max_machines))}` : ''}</span></span>
             <span class="setup-machine-from">${esc((pl.providers || []).join(', ') || 'no provider yet')}</span></div>`).join('')}</div>`
         : '<p class="setup-note">No pool yet. A pool says what kind of machine (a desktop, a browser, a GPU …), from which providers, and how many at most.</p>';
-    const STATE = { connected: ['Connected', 'ok'], needed: ['Needed', 'bad'], not_working: ['Not working', 'bad'], optional: ['Not set', 'todo'] };
+    const STATE = { connected: ['Connected', 'ok'], needed: ['Needed', 'bad'], not_working: ['Not working', 'bad'], provider: ['Provider problem', 'todo'], optional: ['Not set', 'todo'] };
     const keyRows = m.keys.length ? `<div class="setup-machines">${m.keys.map((r) => {
-        const st = STATE[r.state] || [r.state, 'muted'];
+        // a key that comes with another row's sign-up (plan new 381) is not one more thing needed
+        const st = r.problem && r.problem.unknown ? ['Not known', 'todo'] : r.state === 'needed' && r.after ? [r.after.why === 'same_account' ? 'Same account' : r.after.why === 'first' ? 'Waits' : 'Same step', 'todo'] : STATE[r.state] || [r.state, 'muted'];
         return `<div class="setup-machine"><span class="setup-machine-name"><strong>${esc(r.title)}</strong><span class="muted">${esc(r.service_name || r.service)}</span></span><span class="setup-pill ${esc(st[1])}">${esc(st[0])}</span></div>`;
-    }).join('')}</div>` : `<p class="setup-note">${m.setupError ? esc(m.setupError) : 'No rental or GPU marketplace asks for a key.'}</p>`;
+    }).join('')}</div>` : m.setupError || (m.silent && m.silent.length) ? '' : '<p class="setup-note">No rental or GPU marketplace asks for a key.</p>';
+    const silentNote = m.setupError ? `<p class="setup-note bad">${esc(m.setupError)}</p>`
+        : (m.silent || []).map((s) => `<p class="setup-note bad">${esc(s.why || `${s.name || s.service} did not answer.`)} Its keys for renting are not listed until it answers.</p>`).join('');
     main.innerHTML = `<article class="setup-card">
         <header class="setup-card-head"><div><span class="setup-kicker">Where AI and agents run</span><h3 id="setup-step-title">Machines and GPUs</h3>
             <p class="setup-what">Rented machines and GPUs, your own computers, and the desktops and browsers agents use: one network of machines for models, coding agents and desktop agents.</p></div></header>
         <section class="setup-free-sec"><h4>Rented machines and GPUs</h4>${status}${poolRows}
             <a class="btn btn-outline btn-sm" href="https://openvibe.run/api/v1/compute" target="_blank" rel="noopener">Open the pools</a></section>
-        <section class="setup-free-sec"><h4>Keys for renting</h4>${keyRows}
+        <section class="setup-free-sec"><h4>Keys for renting</h4>${silentNote}${keyRows}
             <a class="btn btn-outline btn-sm" href="/admin#setup">Add or test keys in Setup</a></section>
         <section class="setup-free-sec"><h4>Your own computers</h4>
             <p>Pair a computer with OpenVibe.Link and it runs models, coding agents and desktop agents for you, and for whoever you share it with. Each person gets their own sandbox on it.</p>
@@ -1044,7 +1213,7 @@ function aiSetupProviderRow(p) {
                 <a class="btn btn-outline btn-sm" href="${AI_SETUP_EXCHANGE}#${encodeURIComponent(p.key)}" target="_blank" rel="noopener">On OpenVibe.Exchange</a>
                 ${p.base_url ? `<code class="setup-prov-host">${esc(String(p.base_url).replace(/^https?:\/\//, '').replace(/\/.*$/, ''))}</code>` : ''}
             </div>
-            <p class="muted" id="setup-prov-out"></p>
+            <div class="muted setup-prov-out" id="setup-prov-out" role="status"></div>
         </div>` : ''}
     </li>`;
 }
@@ -1125,13 +1294,22 @@ async function switchAiSetupProvider(key, on) {
         renderAiSetupProviders();
     }
 }
+let aiSetupProviderTestSeq = 0;
+/** One tiny request with a provider. Only the newest Test's answer is shown, and only while that provider is open. */
 async function testAiSetupProvider(key) {
-    const out = document.getElementById('setup-prov-out');
-    if (out) out.textContent = 'Asking it one tiny thing…';
+    const mine = ++aiSetupProviderTestSeq;
+    const show = (html) => {
+        const out = document.getElementById('setup-prov-out');
+        if (out && mine === aiSetupProviderTestSeq && aiSetupProviderOpen === key) out.innerHTML = html;
+    };
+    show('Asking it one tiny thing…');
     try {
         const r = await api(`/api/admin/ai/setup/providers/${encodeURIComponent(key)}/test`, { method: 'POST', body: {} });
-        if (out) out.textContent = `It answered${r.model ? ' with ' + r.model : ''}${r.latency_ms ? ` in ${Math.round(r.latency_ms)} ms` : ''}${r.cost_usd != null ? `, for ${aiSetupMoney(r.cost_usd)}` : ''}.`;
-    } catch (err) { if (out) out.textContent = 'It did not answer: ' + ((err && err.message) || 'no answer'); }
+        show(esc(`It answered${r.model ? ' with ' + r.model : ''}${r.latency_ms ? ` in ${Math.round(r.latency_ms)} ms` : ''}${r.cost_usd != null ? `, for ${aiSetupMoney(r.cost_usd)}` : ''}.`) + aiSetupKeyFactsHtml(r));
+    } catch (err) {
+        const b = (err && err.body) || {};
+        show(esc(`${b.code === 'setup.key_locked' ? 'Key locked' : 'It did not answer'}: ${(err && err.message) || 'no answer'}`) + aiSetupKeyFactsHtml(b));
+    }
 }
 
 /** Every model that can do a job, searchable: the curated choices first, then the whole registry's. */
