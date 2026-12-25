@@ -7,7 +7,7 @@
 //   - an old row stored before `via` existed, or by another producer, is not vouched for: the list removes none of them,
 //     so one the site has since hidden stays out of the year's reach;
 //   - an old item the list drops waits for its second miss out of view, then leaves;
-//   - a read without the flag falls back to main's rules, and MediaHub's videos, which this branch leaves to their
+//   - a read without the flag falls back to main's rules (#1593: a shorter clean list, twice), and MediaHub's videos, which this branch leaves to their
 //     explicit receipt path, are covered by no time window.
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
@@ -64,15 +64,24 @@ const FEED = '/api/v1/feed/public';
     await feeds.run();
     assert.ok(!(await db.prepare("SELECT 1 FROM feed_items WHERE source_id = 't_old'").get()), 'the second whole read removes it');
 
-    // Without the flag, main's rule: each listed type from its oldest item, for every row of it.
-    lists['https://openvibe.tours'] = () => ({ site: 'tours', site_name: 'Tours', items: [tour('t_new', 1), tour('t_back', 150)] });
+    // Without the flag, main's rule (#1593): a plain list proves a row gone only when it names fewer of the type than a
+    // clean list did before (no cap of the site's is full), and its span starts after any row it cannot prove gone.
+    const plainList = (items) => ({ site: 'tours', site_name: 'Tours', items });
+    lists['https://openvibe.tours'] = () => plainList([tour('t_new', 1), tour('t_mid', 140), tour('t_back', 150)]);
     await feeds.run();
     const plain = await db.prepare("SELECT covered_since, via FROM feed_source_spans WHERE source_service = 'tours' AND source_type = 'tour'").get();
-    assert.ok(plain && plain.covered_since != null && plain.via == null, 'a list without the flag covers from its oldest item, every row');
+    assert.ok(plain && plain.covered_since != null && plain.via == null, 'a list without the flag covers from a time, every row');
+    assert.ok(await db.prepare("SELECT 1 FROM feed_items WHERE source_id = 'legacy_hidden'").get(), 'a plain list naming more tours than before proves nothing');
+    assert.deepStrictEqual(await scoped('tours'), ['t_new'],
+        'its span starts after the legacy row it cannot prove gone, so neither that row nor the older listed tours show past the 60 days');
+    lists['https://openvibe.tours'] = () => plainList([tour('t_new', 1), tour('t_back', 150)]);
+    await feeds.run();
+    assert.ok(await db.prepare("SELECT 1 FROM feed_items WHERE source_id = 'legacy_hidden'").get(), 'a shorter plain list removes nothing on its first read');
     assert.deepStrictEqual(await scoped('tours'), ['t_back', 't_new'],
-        'within that span main\'s window rule answers for the legacy row too: it waits for its second miss out of view');
+        'within its span main\'s rule answers for the legacy row too: it waits for its second miss out of view');
     await feeds.run();
     assert.ok(!(await db.prepare("SELECT 1 FROM feed_items WHERE source_id = 'legacy_hidden'").get()), 'and leaves on the second read');
+    assert.ok(!(await db.prepare("SELECT 1 FROM feed_items WHERE source_id = 't_mid'").get()), 'with the tour the list dropped');
     assert.deepStrictEqual(await scoped('tours'), ['t_back', 't_new'], 'the 150-day tour the list names still shows');
 
     // MediaHub's videos are not removed by the list's window on this branch, so the list covers no span of them.
