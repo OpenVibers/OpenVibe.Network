@@ -11,6 +11,9 @@ const MY_HOST = window.location.hostname === 'openvibe.my' || window.location.ho
 const API = MY_HOST ? 'https://openvibe.network' : window.location.origin;
 const API_CREDENTIALS = MY_HOST ? 'omit' : 'include';
 let currentUser = null;
+// The signed-in account the page's header shows, set by loadUser: { active, token, userId }. A card that saves account
+// choices belongs to this account, not to whichever account another tab made active before the card first loaded.
+let myPageAccount = null;
 let availableThemes = [];
 let activeThemeId = 'vibe';
 const DEFAULT_EMAIL_HINT = 'Used for password resets and any notification emails you enable below.';
@@ -145,9 +148,12 @@ function retryWaitMs(header) {
     return ms > RETRY_WAIT_MAX_MS ? null : ms + spread;
 }
 
-async function apiFetch(path, opts = {}) {
+async function apiFetch(path, options = {}) {
+    // options.token sends the request as that account instead of whichever one is active when it leaves: a save queued
+    // behind another one keeps the account that made the choice, even if another tab switches accounts meanwhile.
+    const { token: boundToken, ...opts } = options;
     const headers = { 'Content-Type':'application/json', ...opts.headers };
-    const authToken = getAuthToken();
+    const authToken = boundToken !== undefined ? boundToken : getAuthToken();
     if (authToken) headers.Authorization = 'Bearer ' + authToken;
     // Never through the HTTP cache: an account answer is private and no-store anyway, and a browser keeps a 301 it
     // once saw for good. openvibe.link sent /api/v1/me/nodes/* to openvibe.network with a 301 until 11-12; a browser
@@ -177,7 +183,7 @@ async function apiFetch(path, opts = {}) {
     try { const fresh = res.headers.get('X-OV-Token'); if (fresh && getAuthToken() === authToken) { localStorage.setItem('ov_token', fresh); document.cookie = `ov_token=${fresh};path=/;max-age=${60*60*24*90};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`; } } catch { /* */ }
     let data = {};
     try { data = await res.json(); } catch { /* non-JSON (e.g. proxy error page) */ }
-    if (!res.ok) { const err = new Error(data.detail || data.error || res.statusText || 'Request failed'); err.status = res.status; err.code = data.code || data.error; err.reauth_url = data.reauth_url; throw err; }
+    if (!res.ok) { const err = new Error(data.detail || data.error || res.statusText || 'Request failed'); err.status = res.status; err.code = data.code || data.error; err.reauth_url = data.reauth_url; err.data = data; throw err; }
     return data;
 }
 
@@ -222,7 +228,10 @@ function showSection(id, btn) {
     document.getElementById('sec-' + id).classList.add('active');
     const targetBtn = btn || [...document.querySelectorAll('.section-tabs button')].find((button) => button.getAttribute('onclick')?.includes(`'${id}'`));
     targetBtn?.classList.add('active');
-    history.replaceState(null, '', id === 'profile' ? window.location.pathname : `${window.location.pathname}#${id}`);
+    // A link to one machine (#machine-<id>, or -you / -others from pairing's line and OpenVibe Link) keeps its address:
+    // loadMachines reads it once the cards are drawn, so writing #machines here first would lose the card and its tab.
+    const keep = id === 'machines' && /^#machine-[A-Za-z0-9_-]{1,80}$/.test(window.location.hash || '') ? window.location.hash : `#${id}`;
+    history.replaceState(null, '', id === 'profile' ? window.location.pathname : `${window.location.pathname}${keep}`);
     if (id === 'history' && typeof loadHistory === 'function') loadHistory();
     if (id === 'data') loadDataSection();
     if (id === 'content' && typeof loadAdultSection === 'function') loadAdultSection();
