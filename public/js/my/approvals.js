@@ -3,7 +3,8 @@
    The owner's confirmation inbox: an agent acting for this person asks before
    a sensitive capability runs (server/developer/confirmations.js). Lists the
    pending requests from GET /api/v1/confirmations; Approve and Deny post to
-   /:id/approve and /:id/deny. Built from DOM nodes: summaries, names and
+   /:id/approve and /:id/deny. Below them, what may run without asking (loadStandingGrants), each
+   with its host, its operation and Revoke. Built from DOM nodes: summaries, names and
    resources come from agents, so nothing here is parsed as HTML.
    Classic script, global scope; relies on my/core.js (apiFetch, toast).
    ═══════════════════════════════════════════════════════════════ */
@@ -152,8 +153,10 @@ async function loadApprovals() {
     if (typeof isAnonSession === 'function' && isAnonSession()) {
         document.getElementById('approvals-list')?.replaceChildren(approvalsEl('p', { class: 'approvals-empty', text: 'Approvals are only available once you sign in with a full OpenVibe account.' }));
         approvalsState.review = '';
+        document.getElementById('grants-list')?.replaceChildren();
         return;
     }
+    loadStandingGrants();
     approvalsState.loading = true;
     const list = document.getElementById('approvals-list');
     if (list && !approvalsState.items.length) list.replaceChildren(approvalsEl('p', { class: 'approvals-empty', text: 'Loading…' }));
@@ -166,6 +169,86 @@ async function loadApprovals() {
         renderApprovals(e.message);
     } finally {
         approvalsState.loading = false;
+    }
+}
+
+// ── Allowed without asking (plan 378): the standing grants, from both places that keep them ──
+// An agent's rules (an approval for a session, until a date or always: /api/v1/confirmations/rules) and the Connect
+// recipes that need not ask (/api/v1/connect/rules). Each row names the host and the operation it covers; Revoke takes it
+// back where it lives. A source that failed to load says so with Try again: a failure never reads as "nothing allowed".
+// The reads and the revoke carry the account that loaded the list, and a reply for an older load or another account
+// is dropped, so a switch meanwhile never shows or revokes the wrong account's grants.
+const standingGrantsState = { seq: 0 };
+
+function standingGrantWhen(iso) {
+    const d = new Date(iso);
+    return Number.isFinite(d.getTime()) ? d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+}
+
+function agentStandingGrant(r, token) {
+    const host = (r.host && r.host.name) || (r.host && r.host.type === 'service' ? r.host.id : 'an app');
+    const scope = r.rule === 'always' ? 'Always' : r.rule === 'session' ? `This session, until ${standingGrantWhen(r.until_at)}` : `Until ${standingGrantWhen(r.until_at)}`;
+    return { key: `agent:${r.id}`, title: (r.agent && r.agent.name) || 'Your agent', where: `on ${host}`, operation: r.capability, scope,
+        revoke: () => apiFetch(`/api/v1/confirmations/rules/${encodeURIComponent(r.id)}`, { method: 'DELETE', token }) };
+}
+
+function connectStandingGrant(r, token) {
+    return { key: `connect:${r.app}:${r.action}`, title: r.action_title || r.action, where: `in ${r.app_name || r.app}${r.host ? ` (${r.host})` : ''}`,
+        operation: r.action, scope: 'Always, for any of your app keys',
+        revoke: () => apiFetch('/api/v1/connect/rules', { method: 'PUT', body: JSON.stringify({ app: r.app, action: r.action, on: false }), token }) };
+}
+
+function standingGrantRow(g) {
+    const row = approvalsEl('div', { class: 'approval grant', 'data-grant': g.key });
+    const btn = approvalsEl('button', { class: 'btn', type: 'button', 'aria-label': `Revoke: ${g.title} ${g.where}`, onclick: () => revokeStandingGrant(g, row, btn) }, 'Revoke');
+    row.append(approvalsEl('p', { class: 'approval-summary', text: approvalsVisible(g.title) }),
+        approvalsEl('div', { class: 'approval-meta' },
+            approvalsEl('span', { class: 'approval-host', text: approvalsVisible(g.where) }),
+            approvalsEl('span', { class: 'approval-sep', text: ' · ' }),
+            approvalsEl('code', { class: 'approval-cap', text: approvalsVisible(g.operation) }),
+            approvalsEl('span', { class: 'approval-sep', text: ' · ' }),
+            approvalsEl('span', { class: 'approval-left', text: g.scope })),
+        approvalsEl('div', { class: 'btn-row' }, btn));
+    return row;
+}
+
+async function loadStandingGrants() {
+    const list = document.getElementById('grants-list');
+    if (!list) return;
+    const seq = ++standingGrantsState.seq;
+    const token = typeof getAuthToken === 'function' ? getAuthToken() : undefined;
+    const current = () => seq === standingGrantsState.seq && (typeof getAuthToken !== 'function' || getAuthToken() === token);
+    const [agentR, connectR] = await Promise.allSettled([
+        apiFetch('/api/v1/confirmations/rules', { token }), apiFetch('/api/v1/connect/rules', { token })]);
+    if (!current()) return;
+    const rows = [];
+    const failed = [];
+    if (agentR.status === 'fulfilled' && Array.isArray(agentR.value && agentR.value.rules)) rows.push(...agentR.value.rules.map((r) => agentStandingGrant(r, token)));
+    else failed.push('your agents');
+    if (connectR.status === 'fulfilled' && Array.isArray(connectR.value && connectR.value.rules)) rows.push(...connectR.value.rules.map((r) => connectStandingGrant(r, token)));
+    else failed.push('your apps');
+    list.replaceChildren(...rows.map(standingGrantRow));
+    if (failed.length) {
+        list.append(approvalsEl('div', { class: 'approvals-empty', role: 'alert' },
+            approvalsEl('p', { text: `Could not load what ${failed.join(' and ')} may do without asking.` }),
+            approvalsEl('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => loadStandingGrants() })));
+    } else if (!rows.length) {
+        list.append(approvalsEl('p', { class: 'approvals-empty', text: 'Nothing runs without asking you. When you approve something for a session, until a date or always, it shows up here.' }));
+    }
+}
+
+async function revokeStandingGrant(g, row, btn) {
+    btn.disabled = true;
+    try {
+        await g.revoke();
+        row.remove();
+        toast('Revoked: it asks you again next time', 'success');
+        loadStandingGrants();
+    } catch (e) {
+        // 404: it was revoked elsewhere or lapsed meanwhile; reload so the list says what is true.
+        if (e.status === 404) { toast('That one was already gone', 'info'); loadStandingGrants(); return; }
+        btn.disabled = false;
+        toast(`Could not revoke: ${e.message}`, 'error');
     }
 }
 

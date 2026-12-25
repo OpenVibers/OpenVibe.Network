@@ -16,7 +16,8 @@
  *   GET    /api/v1/connect/approvals              what waits for the person
  *   POST   /api/v1/connect/approvals/:id          approve or deny
  *   GET    /api/v1/connect/export                 the apps (never the secrets)
- *   PUT    /api/v1/connect/rules                  a standing rule for one recipe
+ *   GET    /api/v1/connect/rules                  the standing rules: app, host, action
+ *   PUT    /api/v1/connect/rules                  a standing rule for one recipe (on: false revokes it)
  *
  * Every route needs the person's session. The secret never comes back: a credential is written and
  * then only ever listed as metadata.
@@ -27,6 +28,7 @@ const callers = require('./callers');
 const approvals = require('./approvals');
 const registry = require('./apps');
 const oauth = require('./oauth');
+const { FIRST_PARTY } = require('./first-party');
 
 class ApiError extends Error {
     constructor(status, code, detail) { super(detail || code); this.status = status; this.code = code; this.detail = detail || code; }
@@ -167,6 +169,20 @@ function createConnectRoutes({ db, config, requireAuth, gateway, limiter = null 
     // The export: the apps, never the secrets.
     router.get('/export', async (req, res) => {
         res.json({ apps: await vault.exportFor(db, subjectOf(req)) });
+    });
+
+    // The standing rules, each with the app and host it covers and the action by its title (the Approvals tab on /my
+    // lists them beside the agents' rules; revoking one is the PUT below with on: false). An app or action no longer in
+    // the catalogue is still listed, by its stored name, so it can be revoked.
+    router.get('/rules', async (req, res) => {
+        const rows = await db.prepare('SELECT app, action, created_at FROM connect_rules WHERE subject = ? ORDER BY created_at, app, action').all(subjectOf(req));
+        res.json({ rules: rows.map((r) => {
+            const def = registry.get(r.app);
+            const own = !def && FIRST_PARTY[r.app];
+            const act = def && (def.actions || []).find((a) => a.name === r.action || `${r.app}.${a.name}` === r.action);
+            return { app: r.app, action: r.action, app_name: def ? def.name : own ? own.name : r.app, host: def ? def.apiHost : null,
+                action_title: act ? act.title : null, risk: act ? act.risk : null, created_at: r.created_at };
+        }) });
     });
 
     // A standing rule for one recipe.

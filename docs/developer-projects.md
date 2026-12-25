@@ -226,6 +226,8 @@ admins and staff included, gets `404 confirmation.not_found`.
 | `GET /:id` | `{ confirmation, agent }` |
 | `POST /:id/approve` | `{ standing_rule?: 'once' \| 'session' \| 'until' \| 'always', until? }` → `{ confirmation, rule? }`; `session` needs the request's `session_id` (`422 confirmation.no_session`) and lasts at most 24 hours, `until` is required for `until` and at most 30 days away |
 | `POST /:id/deny` | `{}` → `{ confirmation }` |
+| `GET /rules` | `{ rules: [{ id, capability, rule, until_at, created_at, agent: { id, name }, host: { type, id, name } }] }`: the live standing rules of the caller's own agents (not revoked, not past `until_at`); the Approvals tab on `/my` lists them with Connect's (`GET /api/v1/connect/rules`) |
+| `DELETE /rules/:rule` | → `{ rule }` with `revoked_at`: the owner revokes one, and the approvals it issued that nobody spent are cancelled (`grant_revoked`), as the project route `DELETE /:project/agents/:agent/rules/:rule` does; someone else's rule is `404 rule.not_found`; one already revoked is answered as it is |
 
 A decision on anything but a pending row is `409 confirmation.not_pending`; a pending row past `expires_at` is
 `409 confirmation.expired`. Pending rows past `expires_at` read as `expired` at once and are recorded so by a sweep every
