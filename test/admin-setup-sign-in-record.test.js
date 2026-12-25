@@ -111,6 +111,23 @@ assert.strictEqual(S.setupStateLine(other), 'Needs the same sign-in at developer
 assert.ok(/One sign-in at developers\.facebook\.com for 2 apps, listed together\./.test(S.setupStateLine(lead)), 'the lead says the sign-in is for both');
 assert.ok(S.setupRowHtml(other).includes('Same sign-in'), 'the chip says Same sign-in');
 
+// ── One provider account asked for by two services (main's same_account rule) comes first ──
+// Both sign-ups name one provider account (x-owner-row): settleDependents folds the second under the first as
+// "Same account", so it is no second lead and no sign-in record is made over it.
+const owned = (n, provider) => ns(n.namespace, {}, Object.fromEntries(Object.entries(n.schema.properties).map(([k, p]) => [k, { ...p, 'x-owner-row': provider }])));
+const shared = settleDependents(settleAlternatives([...rowsOf('network', owned(network, 'meta')), ...rowsOf('connect', owned(connect, 'meta'))]));
+assert.deepStrictEqual(settleSignIns(shared), [], 'one provider account is already one action: no sign-in record on top');
+const sharedOther = shared.find((r) => r.after && r.after.why === 'same_account');
+assert.ok(sharedOther, 'the second service\'s sign-up is Same account');
+assert.strictEqual(sharedOther.sign_in, undefined, 'and keeps main\'s reading');
+assert.strictEqual(checklist(shared).counts.actions, 1, 'counted once');
+assert.ok(S.setupRowHtml(sharedOther).includes('Same account'), 'the chip still says Same account');
+assert.ok(/^Same account as "/.test(S.setupStateLine(sharedOther)), 'and the line still says Same account');
+// A lead that is both: its sign-in for two apps and the account another service shares are both said.
+const both = { ...lead, shares: [{ id: 'x', title: 'Hetzner token', service_name: 'OpenVibe.Host' }] };
+const line = S.setupStateLine(both);
+assert.ok(/One sign-in at developers\.facebook\.com for 2 apps, listed together\. The same account also gives: Hetzner token \(OpenVibe\.Host\)\./.test(line), line);
+
 const refused = () => { throw Object.assign(new Error('Confirm it\'s you'), { status: 403, body: { code: 'config.fresh_required' } }); };
 const row = { id: 'connect/connect.meta/meta.app_secret', service: 'connect', namespace: 'connect.meta', key: 'meta.app_secret', title: 'Meta app secret', state: 'needed', set: false, hint: null, set_at: null, value: null };
 const li = { querySelector: () => el() };
