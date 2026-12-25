@@ -22,9 +22,16 @@
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
  * working row, counted in counts.not_working only.
+ * Registrar access is one prerequisite row (plan new 381; owner-audit-1208: "registry/API provisioning differs between
+ * sandbox and production, and funding or identity eligibility differs from usable capability"): the owner's three
+ * answers about the registrar whose keys Domains holds (a real or a test (sandbox) key, money on the account, the
+ * registrar's yes for real domains), bound to the keys saved when he answered. It is Connected, and so real capacity,
+ * only when that registrar's keys are connected and all three say yes for the keys saved now.
+ *   POST /api/admin/setup/registrar       { registrar, basis, key, funded, eligible } keeps the answers
  *
  * test/setup.test.js
  */
+const crypto = require('crypto');
 const express = require('express');
 const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
@@ -47,6 +54,18 @@ const GROUP_IDS = Object.keys(GROUPS);
 const KEY_RE = /^[a-z][a-z0-9_]{0,63}$/;
 // A to-do that can only be done after another one: CSAM scanning is turned on with the email NCMEC gives at registration.
 const TASK_AFTER = Object.freeze({ csam_scanning: 'ncmec_registration' });
+const REGISTRARS_NS = 'domains.registrars';
+const ACCESS = 'registrar_access';
+const ACCESS_WORDS = Object.freeze({
+    key: { real: 'Real key', sandbox: 'Test (sandbox) key', unknown: 'Not answered' },
+    funded: { yes: 'Yes, or it needs none', no: 'No', unknown: 'Not answered' },
+    eligible: { yes: 'Yes', no: 'No, or still waiting', unknown: 'Not answered' },
+});
+const ACCESS_ANSWERS = Object.freeze(Object.fromEntries(Object.entries(ACCESS_WORDS).map(([k, w]) => [k, Object.keys(w)])));
+const answer = (title, description, k) => ({
+    type: 'string', enum: ACCESS_ANSWERS[k], title, description,
+    'x-enum-labels': Object.fromEntries(Object.entries(ACCESS_WORDS[k]).map(([v, label]) => [v, { label }])),
+});
 
 const DONE = Object.freeze({
     type: ['object', 'null'],
@@ -94,12 +113,34 @@ const TASKS_SCHEMA = Object.freeze({
     },
 });
 
+// The store holds the to-dos and, beside them (not a to-do), the owner's answers behind Setup's "Registrar access" row.
+// No account name or number is kept.
+const STORE_SCHEMA = Object.freeze({
+    ...TASKS_SCHEMA,
+    properties: {
+        ...TASKS_SCHEMA.properties,
+        [ACCESS]: {
+            type: ['object', 'null'], additionalProperties: false, title: 'Registrar access',
+            description: 'The owner\'s answers about the registrar account whose keys OpenVibe.Domains holds, kept with the keys they were given for.',
+            properties: {
+                registrar: { type: 'string', maxLength: 80, title: 'Registrar', description: 'The registrar the answers are about, as Setup names it (Namecheap domains).' },
+                basis: { type: 'string', pattern: '^[0-9a-f]{16}$', title: 'For the keys', description: 'A digest of the keys saved when the owner answered: new keys make the answers old.' },
+                key: answer('Key', 'A real key, or a test (sandbox) key that runs no real domain.', 'key'),
+                funded: answer('Money on the account', 'Whether the account has the money or spend the registrar asks for before its API renews or buys.', 'funded'),
+                eligible: answer('Allowed for real domains', 'Whether the registrar has said yes to this account running real domains through its API.', 'eligible'),
+                at: { type: 'string', maxLength: 40, title: 'Answered on', description: 'When the owner answered, as an ISO date and time.' },
+                by: { type: 'string', maxLength: 80, title: 'Answered by', description: 'The username of the person who answered (the owner).' },
+            },
+        },
+    },
+});
+
 const byDb = new WeakMap();
 /** Network's own to-do store (openvibe-shared/config, namespace network.setup), one per database handle. */
 async function tasksStore(db, log = console) {
     if (byDb.has(db)) return byDb.get(db);
     const ready = config.createConfigStore({
-        db, service: 'network', namespace: NAMESPACE, schema: TASKS_SCHEMA,
+        db, service: 'network', namespace: NAMESPACE, schema: STORE_SCHEMA,
         log: { info: () => {}, warn: (m) => (log.warn || log.log || (() => {})).call(log, `[Setup] ${m}`), error: (m) => (log.error || log.warn || (() => {})).call(log, `[Setup] ${m}`) },
     });
     byDb.set(db, ready);
@@ -270,7 +311,7 @@ function keyRow(service, ns, key, prop, tests) {
     else if (!set) state = requiredFor ? 'needed' : 'optional';
     else if (test && !test.passed) state = 'not_working';
     else state = 'connected';
-    return {
+    const row = {
         id: `${service}/${ns.namespace}/${key}`, kind: 'key', service, service_name: label(service), namespace: ns.namespace, key,
         group: groupOf(owner.group), account: text(prop['x-group'], 80) || null, title: text(prop.title, 120) || key, description: text(prop.description, 600),
         unlocks: text(owner.unlocks, 300), get_it_at: httpsUrl(owner.get_it_at), get_it_how: text(owner.get_it_how, 300) || null,
@@ -282,6 +323,50 @@ function keyRow(service, ns, key, prop, tests) {
         by_default: byDefault,
         state, last_test: test ? { passed: test.passed, message: test.message, at: test.at } : null,
     };
+    // Which value is saved, for answers bound to it (registrar access); never sent to the page.
+    Object.defineProperty(row, 'digest', { value: set ? triedDigest(service, ns.namespace, key, value, marker) : null, enumerable: false });
+    return row;
+}
+
+/**
+ * The registrar access row (plan new 381): one prerequisite that tells a test (sandbox) key, money on the account and the
+ * registrar's yes for real domains apart. The registrar is the first one whose keys are all saved (a connected one
+ * first). Before that it waits on the registrar row to do first; a failing key is an error it waits on, never an action.
+ * Answers count only for the registrar and the keys they were given for. No Domains rows (it did not answer): no row,
+ * and nothing is claimed.
+ */
+function registrarRow(rows, record) {
+    const keys = rows.filter((r) => r.kind === 'key' && r.service === 'domains' && r.namespace === REGISTRARS_NS && r.required_for);
+    if (!keys.length) return null;
+    const by = new Map();
+    for (const r of keys) { if (!by.has(r.required_for)) by.set(r.required_for, []); by.get(r.required_for).push(r); }
+    const full = [...by.values()].filter((g) => g.every((r) => r.set));
+    const pick = full.find((g) => g.every((r) => r.state === 'connected')) || full[0] || null;
+    const row = {
+        id: `network/${NAMESPACE}/${ACCESS}`, kind: 'prerequisite', service: 'network', service_name: 'OpenVibe.Network', namespace: NAMESPACE, key: ACCESS,
+        group: 'domains', title: 'Registrar access for real domains',
+        description: 'A test (sandbox) key, an account without money and an account the registrar has not said yes to can all pass a test and still run no real domain. Say which is true, so only a real, funded, allowed account counts.',
+        unlocks: 'Says whether the registrar key in Domains can run real domains, or is only for trying things out.',
+        get_it_at: null, get_it_how: null, required_for: 'Running real domains', testable: false, secret: false, set: false, last_test: null,
+        registrar: pick ? pick[0].required_for : null, basis: null, checks: { key: 'unknown', funded: 'unknown', eligible: 'unknown' },
+        answered: null, old_answers: false, capacity: false, state: 'needed',
+    };
+    const waitOn = pick ? pick.find((r) => r.state !== 'connected') : keys.find((r) => r.state === 'not_working') || keys.find((r) => r.state === 'needed' && !r.after);
+    if (waitOn) { row.after = { id: waitOn.id, title: waitOn.title, why: 'first' }; return row; }
+    if (!pick) return row;
+    row.basis = crypto.createHash('sha256').update(`ov-registrar-access|${row.registrar}|${pick.map((r) => r.digest).sort().join('|')}`).digest('hex').slice(0, 16);
+    const fits = record && typeof record === 'object' && record.registrar === row.registrar && record.basis === row.basis;
+    row.old_answers = !!(record && typeof record === 'object' && !fits);
+    if (fits) {
+        for (const k of Object.keys(ACCESS_ANSWERS)) row.checks[k] = ACCESS_ANSWERS[k].includes(record[k]) ? record[k] : 'unknown';
+        row.answered = { at: day(record.at), by: text(record.by, 80) || null };
+    }
+    // A key that has a test and has not passed it yet is not known to work: no capacity until it has.
+    row.untested = pick.some((r) => r.testable && !(r.last_test && r.last_test.passed));
+    row.capacity = !row.untested && row.checks.key === 'real' && row.checks.funded === 'yes' && row.checks.eligible === 'yes';
+    row.set = row.capacity;
+    row.state = row.capacity ? 'connected' : 'needed';
+    return row;
 }
 
 /**
@@ -396,6 +481,8 @@ function createSetupRoutes(opts = {}) {
             const values = store.get();
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key]));
             settleDependents(rows);
+            const access = registrarRow(rows, values[ACCESS]);
+            if (access) rows.push(access);
             send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
@@ -428,7 +515,42 @@ function createSetupRoutes(opts = {}) {
         }
     });
 
+    // The owner's registrar access answers, for the registrar and keys Domains holds right now (read again here: answers
+    // for keys that changed since the page was drawn are refused, never kept for the new ones).
+    r.post('/registrar', async (req, res) => {
+        try {
+            const body = req.body && typeof req.body === 'object' ? req.body : {};
+            const picked = Object.keys(ACCESS_ANSWERS).every((k) => ACCESS_ANSWERS[k].includes(body[k]));
+            if (!picked || typeof body.registrar !== 'string' || typeof body.basis !== 'string') return send(res, 400, { ok: false, error: 'Answer key, funded and eligible for the registrar shown', code: 'setup.bad_request' });
+            const db = dbOf(req);
+            const a = await caller.serviceNamespaces(req, 'domains', { timeout: LIST_TIMEOUT_MS });
+            if (!a.answered) return send(res, 503, { ok: false, error: 'OpenVibe.Domains did not answer, so nothing was saved. Try again in a moment.', code: 'setup.domains_unavailable' });
+            const tests = await latestTests(db);
+            const rows = [];
+            for (const ns of a.namespaces.filter((n) => n.namespace === REGISTRARS_NS)) {
+                for (const [key, prop] of Object.entries((ns.schema && ns.schema.properties) || {})) {
+                    if (prop && typeof prop === 'object' && prop['x-owner-input'] && typeof prop['x-owner-input'] === 'object') rows.push(keyRow('domains', ns, key, prop, tests));
+                }
+            }
+            const now_ = registrarRow(settleDependents(settleAlternatives(rows)), null);
+            if (!now_ || !now_.basis || now_.registrar !== body.registrar || now_.basis !== body.basis) {
+                return send(res, 409, { ok: false, error: 'The registrar keys changed since this page was drawn. Look at the row again and answer for the keys saved now.', code: 'setup.registrar_changed' });
+            }
+            const store = await tasksStore(db, log);
+            const value = { registrar: now_.registrar, basis: now_.basis, key: body.key, funded: body.funded, eligible: body.eligible, at: new Date(now()).toISOString(), by: String(req.user.username || '').slice(0, 80) };
+            const snap = await store.apply({ [ACCESS]: value }, { merge: true, actor: siteConfig.actorOf(req.user), reason: `Registrar access: ${now_.registrar}` });
+            try {
+                await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+                    .run(req.user.id, 'setup_registrar_access', JSON.stringify({ registrar: now_.registrar, key: body.key, funded: body.funded, eligible: body.eligible, revision: snap && snap.revision }));
+            } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
+            send(res, 200, { ok: true, row: registrarRow(rows, store.get(ACCESS)) });
+        } catch (err) {
+            log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
+            send(res, 500, { ok: false, error: 'The answers could not be saved', code: 'setup.internal' });
+        }
+    });
+
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, settleAlternatives, settleDependents, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, registrarRow, settleAlternatives, settleDependents, taskRow, isSecretKey, tasksStore, latestTests, TASKS_SCHEMA, STORE_SCHEMA, NAMESPACE, GROUPS, STATES };
