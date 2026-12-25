@@ -146,13 +146,16 @@ once. Each row's description carries the exact redirect URI to copy into that pr
 switched OpenVibe's app off (Google's `disabled_client`), deleted it or stopped taking its keys is caught without
 anyone pressing Test. Set `NETWORK_SIGNIN_WATCH_MINUTES` (at least 15, at most a day) to turn it on. Each run tests every
 switched-on provider with the same check as Test (nothing is granted). A provider that fails two runs in a row opens
-one operator alert for the owner (source `signin-watch`, pushed). The next pass, or switching the provider off, closes
-it. The watch only reads and tells: it never changes a switch, a key or a button. `test/signin-key-watch.test.js`
+one operator alert for the owner (source `signin-watch`, pushed). The next pass (or one of Check all now, below), or switching
+the provider off, closes it. The watch only reads and tells: it never changes a switch, a key or a button. `test/signin-key-watch.test.js`
 covers it.
 
 **Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
-(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. It only reads: no switch, key,
-row state or alert changes; the press is audited as `setup_signin_check`. A second press while a check runs shares
+(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. No switch, key or row state
+changes; the press is audited as `setup_signin_check`. A provider that works has its open watch alert closed at once
+(its line says "Its alert is closed."; the notification turns to Resolved), unless a key was saved or an app switched
+since the check began, or a watch run reported it failing after that. A failing provider never opens an alert here, and
+after such a close the watch again needs two failed runs to open one. A second press while a check runs shares
 its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A
 discovery document with no https token endpoint counts as not working (the keys could not be checked).
 `test/setup-signin-check.test.js` covers it.

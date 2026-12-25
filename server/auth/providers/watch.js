@@ -11,6 +11,7 @@
  *   fails two runs in a row   the alert opens (a pushed notification for the owner and OPERATOR_ALERT_SUBJECTS)
  *   still failing             nothing new (the alerts module reminds once a day)
  *   passes, or switched off   the alert resolves (the app's own switch or the one for all of them)
+ *   Setup's Check all now     a pass there resolves it too, at once (server/admin/setup.js); the count starts again
  *
  * One failed run is not enough (a provider that timed out once is not a broken app), except when the alert is already
  * open: then a restart does not close it. The watch only reads and tells: it never changes a switch, a key or a button.
@@ -68,8 +69,15 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
     let running = null;
 
     async function once() {
-        const open = new Map((await db.prepare("SELECT fingerprint, started_at FROM operator_alerts WHERE source = ? AND state = 'firing'").all(SOURCE))
-            .map((r) => [r.fingerprint, r.started_at]));
+        const rows = await db.prepare('SELECT fingerprint, state, started_at, resolved_at FROM operator_alerts WHERE source = ?').all(SOURCE);
+        const open = new Map(rows.filter((r) => r.state === 'firing').map((r) => [r.fingerprint, r.started_at]));
+        // An alert this watch reported that closed since, without a pass here (Setup's "Check all now" saw the app
+        // work): the count starts again, so one failed run after that is not enough to open it again.
+        for (const r of rows) {
+            const id = String(r.fingerprint).replace(/^signin:/, '');
+            const s = strikes.get(id);
+            if (r.state === 'resolved' && s && s.reported && Number(r.resolved_at) >= s.reported) strikes.delete(id);
+        }
         const firing = [];
         const { results } = await checkAll({ db, baseUrl, fetch: fetchImpl, test: testProvider });
         const tested = new Set(results.map((x) => x.id));
@@ -83,10 +91,11 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
             s.count += 1;
             strikes.set(p.id, s);
             if (s.count < 2 && !open.has(fingerprint(p.id))) continue;
+            s.reported = now();
             firing.push({
                 fingerprint: fingerprint(p.id), name: NAME, severity: 'critical', service: 'network', started_at: s.since,
                 summary: `Sign in with ${p.name} is failing. ${String(result.message || '').slice(0, 300)}`.trim(),
-                description: `Fix the app in ${p.name}'s own console, then press Test on ${p.name} in Setup, Sign-in apps. This alert closes itself when the check passes.`,
+                description: `Fix the app in ${p.name}'s own console, then press Check all now in Setup, Sign-in apps. This alert closes itself when the check passes.`,
             });
         }
         const out = await alerts.receive(db, { source: SOURCE, alerts: firing }, { notify, revise, now: now(), env });

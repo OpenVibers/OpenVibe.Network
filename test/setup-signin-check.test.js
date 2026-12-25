@@ -72,7 +72,7 @@ const { createSetupRoutes } = require('../server/admin/setup');
     assert.ok(!r.text.includes('sentinel'), 'no client id or secret in the answer');
     const audit = await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_signin_check'").all();
     assert.equal(audit.length, 1, 'the press is in the audit log');
-    assert.deepEqual(JSON.parse(audit[0].details), { checked: 2, failing: ['google'] });
+    assert.deepEqual(JSON.parse(audit[0].details), { checked: 2, failing: ['google'], closed: [] });
     const alerts = await db.prepare("SELECT COUNT(*) AS n FROM operator_alerts WHERE source = 'signin-watch'").get();
     assert.equal(Number(alerts.n), 0, 'it only reads: no alert is opened');
     assert.equal(store.get()['google.enabled'] === false, false, 'and no switch changes');

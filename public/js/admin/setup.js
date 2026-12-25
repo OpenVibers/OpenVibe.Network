@@ -211,7 +211,8 @@ function setupRender(root) {
 }
 
 // "Check all now" under Sign-in apps (plan new 31): the sign-in key watch's check, right away, one line per app that is
-// switched on (POST /api/admin/setup/sign-in-check). It only reads; the last answer stays on screen until the page reloads.
+// switched on (POST /api/admin/setup/sign-in-check). An app that works has its open watch alert closed, and its line
+// says so; nothing else changes. The last answer stays on screen until the page reloads.
 function setupSigninCheckHtml() {
     return '<div class="setup-signin-check">'
         + '<button type="button" class="btn pai-quiet" data-act="signin-check"><i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now</button>'
@@ -230,8 +231,10 @@ function setupSigninResultsHtml(r) {
     return '<p><strong>' + esc(head) + '</strong></p><ul class="setup-signin-list">'
         + apps.map((a) => '<li class="' + (a.ok ? 'is-ok' : 'is-bad') + '"><strong>' + esc(a.name) + '</strong> '
             + '<span class="setup-state ' + (a.ok ? 'is-ok' : 'is-bad') + '">' + (a.ok ? 'Works' : 'Not working') + '</span> '
-            + '<span>' + esc(a.message) + '</span></li>').join('')
-        + '</ul>';
+            + '<span>' + esc(a.message) + '</span>'
+            + (a.ok && a.alert_closed ? ' <span class="setup-signin-closed">Its alert is closed.</span>' : '') + '</li>').join('')
+        + '</ul>'
+        + (r.alerts_not_closed ? '<p>An open alert could not be closed now. The next scheduled check closes it.</p>' : '');
 }
 
 // Only the latest press may draw its answer: an earlier one that answers late (a key was saved and the rows drawn

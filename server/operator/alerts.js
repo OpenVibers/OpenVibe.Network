@@ -306,8 +306,7 @@ async function receive(db, body, { notify, revise = null, now = Date.now(), env 
         const r = readable(a);
         const browser = browserCheck(a);
         const fields = kind === 'resolved'
-            ? { title: `Resolved: ${humanize(a.name)}`.slice(0, 120), icon: '✅', is_read: 1, rich_content: opsContent(a, 'resolved', r),
-                message: `${r.message || a.summary} (resolved after ${ago(now - (prev.opened_at || now))}${prev.reopened ? `; it fired ${prev.reopened + 1} times` : ''}).`.slice(0, 500) }
+            ? resolvedFields(a, prev, now)
             : { title: (browser ? browser.title : humanize(a.name)).slice(0, 120), icon: critical ? '🚨' : '⚠️', is_read: critical ? 0 : 1, rich_content: opsContent(a, 'firing', r),
                 message: `${browser ? browser.message : (r.message || a.summary)}. Fired again ${(prev.reopened || 0) + 1} time(s) within 12 h of resolving.`.slice(0, 500) };
         for (const [uid, id] of notices(prev)) {
@@ -317,10 +316,45 @@ async function receive(db, body, { notify, revise = null, now = Date.now(), env 
     return out;
 }
 
+/** The notification of an alert that resolved, revised in place: the same words wherever it closed. */
+function resolvedFields(a, prev, now) {
+    const r = readable(a);
+    return { title: `Resolved: ${humanize(a.name)}`.slice(0, 120), icon: '✅', is_read: 1, rich_content: opsContent(a, 'resolved', r),
+        message: `${r.message || a.summary} (resolved after ${ago(now - (prev.opened_at || now))}${prev.reopened ? `; it fired ${prev.reopened + 1} times` : ''}).`.slice(0, 500) };
+}
+
+/**
+ * Close some of one source's alerts now, because the check behind them passed outside that source's own report
+ * (Setup's "Check all now" for the sign-in key watch). Only an alert that is still firing and was last reported failing
+ * no later than `seenBefore` (when the passing check began) closes: a report made since then is newer than the pass,
+ * so it stays open. `still()`, asked right before each close, says the pass still holds (false: nothing more closes).
+ * Its notifications are revised to Resolved, as receive() does. → the fingerprints closed.
+ */
+async function resolveNow(db, source, fingerprints, { revise = null, now = Date.now(), seenBefore = now, still = null } = {}) {
+    const closed = [];
+    const close = db.prepare("UPDATE operator_alerts SET state = 'resolved', resolved_at = ? WHERE source = ? AND fingerprint = ? AND state = 'firing' AND last_seen_at <= ?");
+    const read = db.prepare('SELECT * FROM operator_alerts WHERE source = ? AND fingerprint = ?');
+    for (const fp of fingerprints) {
+        if (still && !still()) break;
+        const out = await close.run(now, source, fp, seenBefore);
+        if (!out || !Number(out.changes)) continue;
+        const row = await read.get(source, fp);
+        closed.push(fp);
+        if (!row || row.severity === 'info' || typeof revise !== 'function') continue;
+        let notices = [];
+        try { notices = JSON.parse(row.notices || '[]'); } catch { notices = []; }
+        const fields = resolvedFields(row, { ...row, opened_at: Number(row.opened_at) || now, reopened: Number(row.reopened) || 0 }, now);
+        for (const [uid, id] of notices) {
+            try { await revise(uid, id, fields); } catch (e) { console.warn('[operator-alerts] revise failed:', e.message); }
+        }
+    }
+    return closed;
+}
+
 /** Firing and recently resolved alerts, newest first (the admin view and /status). */
 async function list(db, { limit = 100 } = {}) {
     ensureTables(db);
     return await db.prepare("SELECT source, fingerprint, name, severity, summary, service, state, started_at, opened_at, last_seen_at, notified_at, resolved_at FROM operator_alerts ORDER BY state = 'firing' DESC, COALESCE(resolved_at, last_seen_at) DESC LIMIT ?").all(limit);
 }
 
-module.exports = { ensureTables, receive, list, operatorUserIds, humanize, readable, browserCheck, REMIND_MS, FLAP_MS };
+module.exports = { ensureTables, receive, resolveNow, list, operatorUserIds, humanize, readable, browserCheck, REMIND_MS, FLAP_MS };
