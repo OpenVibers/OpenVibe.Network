@@ -114,6 +114,16 @@ POST /api/frame/ask/guest             { text, context?, site?, guest?, proof: { 
   guest.answer_empty`; OpenVibe.AI out (unreachable, `ai.resting`, no provider could answer) is `502
   guest.ai_unavailable`, with `Retry-After` when OpenVibe.AI gave one (502, not 503: readers take 503 for the day's
   budget and offer only the sign-in); anything else (a timeout, a malformed reply) is `502 guest.answer_failed`.
+- **A cached answer** (OpenVibe.AI's run status `cached`: no provider was called, cost 0) is an answer: it counts, and
+  the whole hold goes back to the day's spend. A cached answer with no words is `502 guest.answer_empty` and does not
+  count.
+- **Public page text** (off unless `NETWORK_GUEST_AI_PUBLIC_CONTEXT=1`): OpenVibe.AI shares an answer with every guest
+  who asks the same thing for an hour, so it never shares one built from `context`, the page line a browser sent
+  (anything a page puts in its title). On an open site's home page (the line ends `(https://<the site's host>/)`: https,
+  path `/`, no query, no port), Network sends `public_context` instead, text it writes itself from the site list (the
+  site's full name and tagline) with `site` from the same list, and the browser's words are not sent. Any other page
+  keeps `context`. Turn it on only
+  once `network.guest_answer` takes `public_context`: its input schema refuses fields it does not know.
 - Counted by day in `guest_asks` under keyed hashes; no address or id is kept in the clear. The run is attributed to
   `network:guest:<hash>` on OpenVibe.AI.
 
