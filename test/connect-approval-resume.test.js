@@ -238,6 +238,27 @@ const { startApp } = require('./helpers/connect-app');
             assert.deepStrictEqual(rows.map((r) => r.used_at), [null, null], 'neither was spent');
         });
 
+        await check('an erased account resumes nothing and asks nothing: 401, and no line is written', async () => {
+            await clear();
+            // The account is erased (its tombstone), and an approval it gave, not yet used, was left behind: a call
+            // still running when the erasure committed asks again with the same input.
+            const at = new Date().toISOString();
+            const gone = (await db.prepare(`INSERT INTO users (id, username, password_hash, role, subject_id, deleted_at)
+                VALUES (11, 'gone', 'x', 'user', ?, ?) RETURNING subject_id`).get(subjects.newUserSubjectId(), at)).subject_id;
+            const first = { id: 'cap_left' };
+            await db.prepare(`INSERT INTO connect_approvals (id, subject, caller_id, app, action, summary, input_digest, state, created_at, expires_at, decided_at)
+                VALUES ('cap_left', ?, 'cal_a', 'mail', 'mail.send', 'Send to Ann', ?, 'approved', ?, ?, ?)`)
+                .run(gone, crypto.createHash('sha256').update(JSON.stringify({ to: 'ann' })).digest('hex'), at, new Date(Date.now() + 600000).toISOString(), at);
+            for (const resume of [true, false]) {
+                await assert.rejects(ask({ subject: gone, resume }), (e) => e.status === 401 && e.code === 'connect.unauthenticated', `resume ${resume}: refused`);
+            }
+            const fresh = await db.prepare('SELECT COUNT(*) AS n FROM connect_approvals WHERE subject = ? AND id <> ?').get(gone, first.id);
+            assert.strictEqual(Number(fresh.n), 0, 'no new line for an erased account');
+            await db.prepare('DELETE FROM connect_approvals WHERE subject = ?').run(gone);
+            const again = await ask({ resume: true, input: { to: 'gone-check' } });
+            assert.strictEqual(again.resumed, false, 'an open account still asks');
+        });
+
         await check('the used_at migration comes after every migration main has, and reaches a database main already migrated', async () => {
             const fs = require('fs');
             const os = require('os');
@@ -251,9 +272,9 @@ const { startApp } = require('./helpers/connect-app');
             assert.strictEqual(own.length, 1, 'one migration adds used_at');
             const id = own[0].slice(0, 4);
             // The SDK runner stops the boot on two files with one number, or a pending file below an applied one:
-            // main had 0140 when this was merged.
+            // main had 0142 when this was merged.
             assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === id), own, 'no other migration has its number');
-            assert.ok(id > '0140', `${own[0]} comes after main's newest migration, 0140_feed_erased_accounts.sql`);
+            assert.ok(id > '0142', `${own[0]} comes after main's newest migration, 0142_connect_erased_accounts.sql`);
             const before = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-connect-approval-used-'));
             for (const f of files) if (f.slice(0, 4) < id) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
             const t = await createTestDb({ migrations: before, store: process.env.NETWORK_TEST_STORE || 'pglite', service: 'network', log: silent });

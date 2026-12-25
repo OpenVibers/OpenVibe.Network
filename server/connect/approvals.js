@@ -24,6 +24,7 @@
  */
 const crypto = require('crypto');
 const { newId } = require('./ids');
+const { NOT_ERASED } = require('./callers');
 
 const STATES = ['pending', 'approved', 'denied', 'expired'];
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
@@ -92,6 +93,9 @@ async function request(db, { subject, callerId, app, action, summary, input, ttl
     // request (person, caller, app, action, input) run one at a time, so the second finds the first.
     return db.tx(async () => {
         await db.prepare('SELECT pg_advisory_xact_lock(hashtext(?))').get(['connect.approval', subject, callerId, app, action, digest].join('|'));
+        // An erased account resumes nothing, as it asks nothing (insertAsk): a call still running when the erasure
+        // committed is refused, not handed an approval that was left behind.
+        if (!await db.prepare(`SELECT 1 AS open WHERE ${NOT_ERASED}`).get(subject)) fail(401, 'connect.unauthenticated', 'the account behind this token is closed');
         const at = nowIso();
         const earlier = await resumable(db, { subject, callerId, app, action, digest, at, ttlMs });
         if (earlier) return { ...view(earlier), resumed: true };
@@ -102,9 +106,10 @@ async function request(db, { subject, callerId, app, action, summary, input, ttl
 async function insertAsk(db, { subject, callerId, app, action, summary, digest, at, ttlMs }) {
     const id = newId('cap');
     const expires = new Date(Date.parse(at) + ttlMs).toISOString();
-    await db.prepare(`INSERT INTO connect_approvals (id, subject, caller_id, app, action, summary, input_digest, state, created_at, expires_at)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
-        .run(id, subject, callerId, app, action, String(summary || `${app}.${action}`).slice(0, 500), digest, at, expires);
+    const r = await db.prepare(`INSERT INTO connect_approvals (id, subject, caller_id, app, action, summary, input_digest, state, created_at, expires_at)
+                      SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? WHERE ${NOT_ERASED}`)
+        .run(id, subject, callerId, app, action, String(summary || `${app}.${action}`).slice(0, 500), digest, at, expires, subject);
+    if (!r.changes) fail(401, 'connect.unauthenticated', 'the account behind this token is closed');
     return { ...view(await db.prepare('SELECT * FROM connect_approvals WHERE id = ?').get(id)), resumed: false };
 }
 

@@ -172,8 +172,8 @@ function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs
         // The input of a write action is never written.
         const kept = risk === 'read' && input ? JSON.stringify(input).slice(0, 2000) : null;
         await db.prepare(`INSERT INTO connect_log (id, subject, caller_id, caller_name, app, action, risk, ok, status, error_code, input, created_at)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .run(newId('clg'), subject, callerId, String(callerName || '').slice(0, 100), app, action, risk, ok ? 1 : 0, status, errorCode, kept, at);
+                          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${callers.NOT_ERASED}`)
+            .run(newId('clg'), subject, callerId, String(callerName || '').slice(0, 100), app, action, risk, ok ? 1 : 0, status, errorCode, kept, at, subject);
     }
 
     /** The log of this person, newest first. */
