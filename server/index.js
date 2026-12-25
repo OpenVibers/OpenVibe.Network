@@ -773,6 +773,11 @@ app.use('/api/v1/staff/user-reports', rateLimit({ windowMs: 60_000, max: 60 }), 
 if (require('./identity/report-transparency').isEnabled()) {
     app.use('/api/v1/transparency/reports', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/report-transparency').router());
 }
+// Proof that a person holds a domain, for a private network on it (plan 167): a one-time value, a TXT record at
+// _openvibe.<domain>, the verified domain kept. Nothing uses it yet. Off unless NETWORK_MESH_DOMAINS is on.
+if (require('./link/mesh-domains').isEnabled()) {
+    app.use('/api/v1/mesh/domains', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-domains').router(requireAuth));
+}
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
 {
@@ -1629,6 +1634,9 @@ const server = app.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, conf
         try { const n = await consent.sweep(); if (n) console.log(`[Consent] expired ${n} choice(s)`); } catch (e) { console.warn('[Consent] expiry sweep failed:', e.message); }
     };
     timers.push(setTimeout(sweepConsent, 30 * 1000), setInterval(sweepConsent, 15 * 60 * 1000));
+    // Plan 167: verified mesh domains are looked up again once a day; a record gone for NETWORK_MESH_DOMAIN_LAPSE_DAYS days ends the
+    // proof. Runs only with NETWORK_MESH_DOMAINS on, the same switch as the routes.
+    require('./link/mesh-domains').startRecheck(db, timers);
 
     // Sign-in-on-your-phone transfers live 120 s. A sweep every minute deletes the expired rows
     // (the audit_log keeps the outcome); checks also compare expires_at, so a late sweep never matters.
