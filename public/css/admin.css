@@ -407,6 +407,11 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .setup-input input:not([type=checkbox]){width:100%;min-width:0;min-height:36px;padding:7px 9px;background:var(--bg-input);border:1px solid var(--border);border-radius:7px;color:var(--text);font-size:13px;font-family:inherit}
 .setup-input input[type=checkbox]{width:20px;height:20px}
 .setup-more-actions{display:flex;flex-wrap:wrap;gap:6px}
+/* Registrar access (plan new 381): three answers, stacked, full width; 44px menus for a finger. */
+.setup-access{display:grid;gap:8px;min-width:0}
+.setup-access label{display:grid;gap:4px;min-width:0;font-size:12px;font-weight:600;color:var(--text-secondary)}
+.setup-access select{width:100%;min-width:0;min-height:44px;padding:7px 9px;background:var(--bg-input);border:1px solid var(--border);border-radius:7px;color:var(--text);font-size:13px;font-family:inherit}
+.setup-access .btn{justify-self:start;min-height:44px}
 .setup .btn.pai-quiet{background:transparent;border:1px solid var(--border);color:var(--text-secondary)}
 .setup .btn.pai-quiet:hover{border-color:var(--accent);color:var(--text)}
 .setup .btn.pai-quiet.pai-quiet-danger{color:var(--danger-text,var(--danger));border-color:color-mix(in srgb,var(--danger) 45%,var(--border))}
