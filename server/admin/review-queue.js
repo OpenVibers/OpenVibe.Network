@@ -15,6 +15,13 @@
  * Each service exposes GET /api/v1/review-queue to a staff/editor user token (its own check), and
  * the existing review routes do the work. The token forwarded is the signed-in person's, renewed by
  * Network's requireAuth, so a role granted a moment ago counts upstream.
+ *
+ * Beyond publications (plan new 328): OpenVibe.Media's images held by the unsafe-image review are one more
+ * section, read-only. Each source keeps its reviewer role: publications need staff.editorial.manage, Media's
+ * images staff.content.moderate (Media checks it again on its own GET /api/v1/review-queue). A person sees
+ * only the sections their role opens, and the list decides nothing for Media: each image links to
+ * OpenVibe.Vision's operator review, where its decision is made and logged. Off until NETWORK_REVIEW_MEDIA=1.
+ * No alerts.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -29,11 +36,23 @@ const SITES = [
     { id: 'trade', name: 'OpenVibe.Trade', env: 'OV_TRADE_INTERNAL_URL', fallback: 'http://127.0.0.1:4860' },
 ];
 const SITE_BY_ID = new Map(SITES.map((s) => [s.id, s]));
+// Read-only: no form, no decision through Network. Media sends only pending and hidden images; anything else
+// (a quarantine is Vision's operator report, never a broad inbox) is dropped here as well.
+const MEDIA = Object.freeze({
+    id: 'media', name: 'OpenVibe.Media', env: 'OV_MEDIA_INTERNAL_URL', fallback: 'http://127.0.0.1:4100',
+    readOnly: true, capability: 'staff.content.moderate', switch: 'NETWORK_REVIEW_MEDIA',
+    empty: 'No image waits for the image check.',
+});
+const VISION_REVIEW = 'https://openvibe.vision/review';
+const MEDIA_STATES = Object.freeze({
+    pending: { url: VISION_REVIEW, what: 'OpenVibe.Vision has not checked it yet, so nobody sees it. Its operator decides there.' },
+    hidden: { url: `${VISION_REVIEW}?category=sex_acts`, what: 'OpenVibe.Vision hid it. Its operator confirms or overrules that there.' },
+});
 const KIND_LABEL = Object.freeze({
     wiki_page: 'Wiki page', blog_draft: 'Blog draft', blog_post: 'Blog post',
-    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page',
+    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page', media_image: 'Image',
 });
-const KINDS = new Set(Object.keys(KIND_LABEL));
+const KINDS = new Set(Object.keys(KIND_LABEL).filter((k) => k !== 'media_image'));   // what a publication may send
 const DECISIONS = new Set(['approved', 'rejected']);
 const FIRST = 6;                  // per site before the rest fold behind "More (N)"
 const MAX_ITEMS = 2000;           // a service that answers too much cannot exhaust the page
@@ -94,11 +113,38 @@ function itemOf(raw, site, now) {
     };
 }
 
+/** One of Media's held images: shown, never decided here; its link is Vision's operator review, not Media's URL. */
+function mediaItemOf(raw, now) {
+    if (!raw || typeof raw !== 'object' || raw.site !== MEDIA.id || raw.kind !== 'media_image') return null;
+    const state = MEDIA_STATES[raw.state] ? raw.state : null;
+    if (!state || typeof raw.id !== 'string' || !raw.id || raw.id.length > 200) return null;
+    if (typeof raw.title !== 'string' || !raw.title) return null;
+    const createdAt = new Date(raw.createdAt);
+    if (!Number.isFinite(createdAt.getTime())) return null;
+    const reasons = Array.isArray(raw.reasons) ? raw.reasons.filter((r) => r && typeof r.text === 'string').slice(0, 6).map((r) => ({ code: String(r.code || ''), text: r.text.slice(0, 300) })) : [];
+    return {
+        site: MEDIA.id, kind: 'media_image', id: raw.id, title: raw.title.slice(0, 300), revision: null, state, ref: null,
+        url: MEDIA_STATES[state].url, editUrl: null, readOnly: true,
+        createdAt: createdAt.toISOString(), age: ageText(createdAt.toISOString(), now),
+        reasons: reasons.length ? reasons : [{ code: 'review_' + state, text: 'Held by the image check.' }],
+        reviewed: null,
+    };
+}
+
+/** The true number a read-only source holds (Media lists at most 500), or null when it did not say. */
+function reportedTotal(data, shown) {
+    const c = data && data.counts && typeof data.counts === 'object' ? Object.values(data.counts) : null;
+    if (!c || !c.length || !c.every((n) => Number.isInteger(n) && n >= 0)) return null;
+    const sum = c.reduce((a, b) => a + b, 0);
+    return sum >= shown ? sum : null;
+}
+
 /** Fetch every site's queue in parallel; a down service becomes a visible section error, not a blank page. */
-async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = 5000, env = process.env } = {}) {
+async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = 5000, env = process.env, sources = SITES } = {}) {
     const errors = [];
     const items = [];
-    await Promise.all(SITES.map(async (site) => {
+    const totals = {};
+    await Promise.all(sources.map(async (site) => {
         const base = serviceBase(site, env);
         try {
             const res = await fetchImpl(`${base}/api/v1/review-queue`, {
@@ -107,14 +153,18 @@ async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), 
             });
             if (!res.ok) { errors.push({ site: site.id, name: site.name, status: res.status }); return; }
             const data = await res.json();
-            const rows = data && Array.isArray(data.items) ? data.items.slice(0, MAX_ITEMS) : [];
-            for (const row of rows) { const item = itemOf(row, site, now); if (item) items.push(item); }
+            // An answer without a list is a broken source, never "nothing is waiting".
+            if (!data || !Array.isArray(data.items)) { errors.push({ site: site.id, name: site.name, status: res.status }); return; }
+            const rows = data.items.slice(0, MAX_ITEMS);
+            let kept = 0;
+            for (const row of rows) { const item = site.readOnly ? mediaItemOf(row, now) : itemOf(row, site, now); if (item) { items.push(item); kept += 1; } }
+            if (site.readOnly) { const t = reportedTotal(data, kept); if (t != null) totals[site.id] = t; }
         } catch {
             errors.push({ site: site.id, name: site.name, status: 0 });
         }
     }));
     items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
-    return { items, errors, counts: Object.fromEntries(SITES.map((s) => [s.id, items.filter((i) => i.site === s.id).length])) };
+    return { items, errors, counts: Object.fromEntries(sources.map((s) => [s.id, totals[s.id] != null ? totals[s.id] : items.filter((i) => i.site === s.id).length])) };
 }
 
 function kindOf(kind) { return KIND_LABEL[kind] || kind; }
@@ -131,6 +181,12 @@ function actionForms(item, csrf) {
         ? 'Approving lets search engines index it once it is published. It does not publish it: it stays a draft.'
         : 'Approving lets search engines index it now. Keep hidden keeps it out of search.';
     return `<span class="rq-actions">${approve}${keep}</span><small class="rq-what">${esc(what)}</small>`;
+}
+
+/** A read-only row's trail: where the decision is made, never a form. */
+function decideElsewhere(item) {
+    const go = kit.button({ label: 'Decide in OpenVibe.Vision', href: item.url, kind: 'quiet', small: true });
+    return `<span class="rq-actions">${go}</span><small class="rq-what">${esc(MEDIA_STATES[item.state].what)}</small>`;
 }
 
 function itemRow(item, csrf) {
@@ -152,31 +208,32 @@ function itemRow(item, csrf) {
         meta,
         metaIso: item.createdAt,
         sub: [why, reviewedText].filter(Boolean).join(' · '),
-        trail: actionForms(item, csrf),
+        trail: item.readOnly ? decideElsewhere(item) : actionForms(item, csrf),
     });
 }
 
-function siteSection(site, items, csrf) {
-    const list = items.length ? kit.list(items.slice(0, FIRST).map((i) => itemRow(i, csrf))) : kit.empty({ title: 'Nothing is waiting', text: `${site.name} has no page waiting for a person's review.` });
+function siteSection(site, items, csrf, count = items.length) {
+    const list = items.length ? kit.list(items.slice(0, FIRST).map((i) => itemRow(i, csrf))) : kit.empty({ title: 'Nothing is waiting', text: site.empty || `${site.name} has no page waiting for a person's review.` });
     const rest = items.slice(FIRST);
     const more = rest.length ? kit.fold({
         id: `rq-${site.id}-more`,
         title: `More (${rest.length})`,
-        meta: `${items.length} in all`,
+        meta: `${count} in all`,
         body: kit.list(rest.map((i) => itemRow(i, csrf))),
     }) : '';
-    return kit.section({ id: `rq-${site.id}`, title: site.name, count: items.length, note: items.length ? 'Oldest first' : '', body: list + more });
+    const cut = count > items.length ? `<p class="rq-cut">${esc(`This shows the oldest ${items.length} of the ${count} waiting.`)}</p>` : '';
+    return kit.section({ id: `rq-${site.id}`, title: site.name, count, note: count ? 'Oldest first' : '', body: list + more + cut });
 }
 
-function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null }) {
-    const total = items.length;
+function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null, sources = SITES }) {
+    const total = sources.reduce((n, s) => n + (Number(counts[s.id]) || 0), 0);
     // Stacked sections, oldest waiting first; a site with nothing waiting sits at the end.
     const failed = new Set(errors.map((e) => e.site));
-    const grouped = SITES.filter((site) => !failed.has(site.id)).map((site) => ({ site, items: items.filter((i) => i.site === site.id) }))
+    const grouped = sources.filter((site) => !failed.has(site.id)).map((site) => ({ site, items: items.filter((i) => i.site === site.id) }))
         .sort((a, b) => (a.items[0] ? Date.parse(a.items[0].createdAt) : Infinity) - (b.items[0] ? Date.parse(b.items[0].createdAt) : Infinity));
     const stats = kit.stats([
         [total, 'waiting for review'],
-        ...SITES.map((s) => [counts[s.id], s.name.replace('OpenVibe.', '')]),
+        ...sources.map((s) => [counts[s.id] || 0, s.readOnly ? 'Images' : s.name.replace('OpenVibe.', '')]),
     ], { label: 'Review queue numbers' });
     const notices = [
         saved && saved.error ? kit.notice({ kind: 'error', text: saved.error }) : '',
@@ -184,13 +241,13 @@ function renderPage({ items, errors, counts, csrf, config, now = Date.now(), sav
         ...errors.map((e) => kit.notice({ kind: 'warn', text: `${e.name} did not answer${e.status ? ` (${e.status})` : ''}; its section is missing.` })),
     ].join('');
     const empty = !total && !errors.length
-        ? kit.empty({ title: 'Nothing is waiting', text: 'Every publication has a person\'s decision for its AI-written text.', icon: 'check' })
+        ? kit.empty({ title: 'Nothing is waiting', text: sources.some((s) => !s.readOnly) ? 'Every publication has a person\'s decision for its AI-written text.' : MEDIA.empty, icon: 'check' })
         : '';
     const body = `<main class="rq">
 ${kit.head({ title: 'Review queue', sub: 'Everything waiting for a person, oldest first.', back: { href: '/admin', label: 'Admin' } })}
 ${notices}
 ${stats}
-${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf)).join('\n')}
+${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, counts[site.id])).join('\n')}
 </main>`;
     return shell.page({
         name: 'network', service: 'network',
@@ -207,6 +264,7 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf))
 .rq-actions form{margin:0}
 .rq-what{display:block;margin-top:6px;max-width:320px;font-size:12px;line-height:1.4;color:var(--ovk-muted,#94a3b8);text-align:right}
 .rq .ovk-row-trail{max-width:100%}
+.rq-cut{margin:12px 0 0;color:var(--ovk-muted,#94a3b8)}
 @media (max-width:599px){
 .rq .ovk-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0;padding:0;overflow:visible;gap:8px}
 .rq .ovk-row--static{flex-direction:column;align-items:stretch;gap:6px}
@@ -247,26 +305,31 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
     const router = express.Router();
     const form = express.urlencoded({ extended: false, limit: '8kb' });
     const editorial = (req) => Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, 'staff.editorial.manage'));
+    // Media's images: its own reviewer capability, and only once the switch is on (off by default).
+    const imageModerator = (req) => env[MEDIA.switch] === '1' && Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, MEDIA.capability));
+    // Only the sections the person's own role opens; an empty list is "staff only".
+    const sourcesFor = (req) => [...(editorial(req) ? SITES : []), ...(imageModerator(req) ? [MEDIA] : [])];
     const refuse = (req, res) => {
         res.status(403).type('html').set('Cache-Control', 'no-store').send(shell.page({
             name: 'network', service: 'network', title: 'Staff only', robots: 'noindex, nofollow',
             canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
             head: '<link rel="stylesheet" href="/shared/kit.css">',
-            body: `<main class="rq"><h1>Staff only</h1><p>Only OpenVibe editorial staff review the publications.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
+            body: `<main class="rq"><h1>Staff only</h1><p>Only OpenVibe editorial staff and moderators use the review queue.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
             navLinks: [{ label: 'Admin', href: '/admin' }],
         }));
     };
-    const guard = [requireAuth, (req, res, next) => (editorial(req) ? next() : refuse(req, res))];
+    const guard = [requireAuth, (req, res, next) => (sourcesFor(req).length ? next() : refuse(req, res))];
 
     router.get('/', guard, async (req, res, next) => {
         try {
             const key = (req.app.locals && req.app.locals.privateKey) || privateKey;
             if (!key) throw new Error('the signing key is not loaded');
-            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env });
+            const sources = sourcesFor(req);
+            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env, sources });
             const saved = req.query.saved ? { ok: String(req.query.saved).slice(0, 300) } : null;
             const failed = req.query.error ? { error: String(req.query.error).slice(0, 300) } : null;
             res.set('Cache-Control', 'no-store').type('html').send(renderPage({
-                ...got, csrf: csrfToken(req.user, key, now()), config, now: now(), saved: saved || failed,
+                ...got, sources, csrf: csrfToken(req.user, key, now()), config, now: now(), saved: saved || failed,
             }));
         } catch (err) {
             next(err);
@@ -277,12 +340,13 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
     // the oldest 49 days old, and nobody was told). Gathered like the page, with the reviewer's own token; a JSON
     // answer, so someone who is not editorial staff gets a 403 to read, not the staff-only page.
     router.get('/count', requireAuth, async (req, res, next) => {
-        if (!editorial(req)) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage required' });
+        const sources = sourcesFor(req);
+        if (!sources.length) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage (or staff.content.moderate, when the Media section is on) required' });
         try {
-            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env });
+            const got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env, sources });
             const oldest = got.items.length ? Date.parse(got.items[0].createdAt) : NaN;
             res.set('Cache-Control', 'no-store').json({
-                total: got.items.length,
+                total: Object.values(got.counts).reduce((a, b) => a + b, 0),
                 counts: got.counts,
                 oldest_at: Number.isFinite(oldest) ? new Date(oldest).toISOString() : null,
                 oldest_days: Number.isFinite(oldest) ? Math.max(0, Math.floor((now() - oldest) / 86400000)) : null,
@@ -300,6 +364,9 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
                 return res.redirect(303, '/admin/review?error=' + encodeURIComponent('That form expired. Reload the queue and try again.'));
             }
             const b = req.body || {};
+            // Every decision here is a publication's, so editorial staff's alone; a moderator who opens the page for
+            // Media's images cannot approve a page, and Media's images have no decision here at all.
+            if (!editorial(req)) return res.redirect(303, '/admin/review?error=' + encodeURIComponent('Only editorial staff decide publications here. Images are decided in OpenVibe.Vision.'));
             const site = SITE_BY_ID.get(String(b.site || ''));
             const kind = String(b.kind || '');
             const id = String(b.id || '');
@@ -353,4 +420,4 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, fetchIm
     return router;
 }
 
-module.exports = { SITES, KIND_LABEL, collect, itemOf, renderPage, createReviewQueueRouter, csrfToken, csrfOk, ageText };
+module.exports = { SITES, MEDIA, KIND_LABEL, collect, itemOf, mediaItemOf, renderPage, createReviewQueueRouter, csrfToken, csrfOk, ageText };
