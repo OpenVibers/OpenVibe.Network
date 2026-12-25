@@ -34,7 +34,7 @@ const gIcon = (name) => gEl('i', `fa-solid ${name}`, [], { 'aria-hidden': 'true'
 async function guideRead() {
     const quiet = (p) => p.catch(() => null);
     const [setup, ai, machinesOut, progress] = await Promise.all([
-        quiet(api('/api/admin/setup')), quiet(api('/api/admin/ai/setup')), quiet(api('/api/v1/machines')), quiet(api('/api/admin/guide')),
+        quiet(api('/api/admin/setup?kept=1')), quiet(api('/api/admin/ai/setup')), quiet(api('/api/v1/machines')), quiet(api('/api/admin/guide')),
     ]);
     const machines = machinesOut && Array.isArray(machinesOut.machines) ? machinesOut.machines : null;
     const access = {};
@@ -81,7 +81,7 @@ function guideRows(s) {
         }
         return wrap;
     };
-    const waiting = rows.filter((r) => r.state === 'needed' || r.state === 'not_working');
+    const waiting = rows.filter((r) => r.state === 'needed' || r.state === 'not_working' || r.state === 'provider');
     const later = rows.filter((r) => r.state === 'optional');
     const set = rows.filter((r) => r.state === 'connected');
     if (waiting.length) box.append(part(waiting));

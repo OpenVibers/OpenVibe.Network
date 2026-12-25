@@ -29,7 +29,7 @@ Identity and account service for the OpenVibe network. Manages user accounts, OA
 - **Theme Catalog** — Shared theme system with ~30 built-in themes and community submissions. Theme preferences sync across all services.
 - **Per-site theme overrides** — one theme follows a person to every site, and an override is their exception for one service ("Games in Neon Tokyo", "Live in Daylight"). `GET /api/themes/me/active?service=<id>` answers that service's theme (`override: true`, with the `service` named) or the person's global theme (`override: false`); a missing or unknown service answers exactly as before. The person owns their own list at `GET /api/themes/me/overrides`, `PUT /api/themes/me/overrides/:service` and `DELETE /api/themes/me/overrides/:service` (the theme and the custom colours are validated as `PUT /api/themes/me` does), at most 50 per person, and every change is kept in the theme history with the service recorded.
 - **Admin Panel** — email configuration, user management (role changes, bans), broadcast notifications, system health dashboard, and audit log.
-- **Setup** (`/admin#setup`, owner only) — one checklist of everything only the owner can give the network: keys, accounts, caps and a few registrations. It lists every field a service's config namespace marks `x-owner-input` (openvibe-shared 4.125.0), reached through the owner settings proxy (`server/admin/ai-config-proxy.js`, seventeen services), Needed first, then Not working, Connected and Optional, with a counted summary. A key is written once through the proxy (fresh sign-in, the service's vault, audit, alert) and never shown again; **Test** asks the service to try it and keeps the one-line answer; Network's own to-dos (legal registrations, DNSSEC at the registrar, a top-up) are its `network.setup` namespace with **Mark done** (`server/admin/setup.js`). The AI tab and every admin page explain their words; `/admin#glossary` lists them.
+- **Setup** (`/admin#setup`, owner only) — one checklist of everything only the owner can give the network: keys, accounts, caps and a few registrations. It lists every field a service's config namespace marks `x-owner-input` (openvibe-shared 4.125.0), reached through the owner settings proxy (`server/admin/ai-config-proxy.js`, seventeen services), Needed first, then Not working, Connected and Optional, with a counted summary. A key is written once through the proxy (fresh sign-in, the service's vault, audit, alert) and never shown again; **Test** asks the service to try it and keeps the one-line answer; Network's own to-dos (legal registrations, DNSSEC at the registrar, a top-up) are its `network.setup` namespace with **Mark done** (`server/admin/setup.js`). A Needed or Not working row (not a legal to-do marked done that still needs its proof) can carry the owner's dated **provider problem** note (a broken CAPTCHA, keys no longer issued, an IAM, billing or identity approval the provider has not made): the row turns **Provider problem**, says since when, and stops counting as a thing that needs the owner until the note is 30 days old, when it asks the owner to look again (`POST /api/admin/setup/problems`, kept as a `setup_problem` audit row, no email addresses or account numbers). The AI tab and every admin page explain their words; `/admin#glossary` lists them.
 - **Reviewer queue** (`/admin/review`) — one staff-only page for every Wiki page, Blog draft, AI brief and Trade company page waiting for a person, grouped by site with the publishing gate's noindex reason in words. Approve (indexable) or keep hidden calls the owning service's own review route and writes its own review log.
 - **Internal API** — Server-to-server endpoints for token verification, user lookup, notification push, account linking, and audit logging. Every route takes a capability-scoped service token; the deployment-wide key they used to accept was retired on 2026-09-29 (plan T2, [docs/retirement.md](docs/retirement.md)) and opens nothing.
 - **Developer projects (foundation)** — projects, members, apps (OAuth clients with `app_` subjects), hashed client secrets with rotation and revocation, capability grants within a staff-set allowance (sandbox apps also get a default sandbox allowance of public Media, Events-app and Tools-job capabilities, so a new project works without staff), recorded quotas, per-project usage from the services' hourly rollups (`GET /api/v1/projects/:project/usage`) and an append-only audit at `/api/v1/projects`. Its events can be relayed to OpenVibe.Events through an outbox when `OV_EVENTS_INTERNAL_URL` is set. Bearer user tokens only; the console over this API is OpenVibe.Services at openvibe.services (it moved there from OpenVibe.Codes on 2026-10-08). See [docs/developer-projects.md](docs/developer-projects.md).
@@ -826,6 +826,13 @@ Google-style account management supporting up to 5 accounts:
   the latest tag, or a tag that was never published (`--dir ~/OpenVibers` for local checkouts,
   `--registry https://openvibe.network` for what is running, `--package all` for sdk and shared too).
   It exits 0 unless `--strict`; CI runs it as a warning-only step.
+- `node scripts/brand-outside-check.js discord:<invite>=OpenVibe.Network telegram:<username>=OpenVibe.Help
+  github:<login>=OpenVibe.Network` (or the same list, comma-separated, in `NETWORK_BRAND_OUTSIDE`) reads each brand
+  account's public page signed out and judges it field by field (`server/profile/brand-outside.js`): name by the
+  service's own punctuation rule, each picture slot with where it is seen, description, invite or link, verified
+  badge. Each picture is downloaded from the service's own image host (first 64 KB) and its real size is checked
+  against the slot: another shape, smaller than the upload size, or a size it cannot read is partial. Read only; nothing listed reads nothing. Exit 0 when every account is complete, 1 when one is not, 2 when
+  an entry of the list cannot be used (each is named; the rest are still read).
 - `GET /api/v1/status/slo` returns the proposed SLO categories, as does
   [docs/slo.md](docs/slo.md) / [docs/slo.json](docs/slo.json).
 
@@ -940,7 +947,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `user_effects` | Equipped name/particle effects |
 | `follows` | User follow relationships |
 | `wallets` | OpenCoins balance per Network user |
-| `coin_transactions` | OpenCoins ledger (idempotency-key deduped) |
+| `coin_transactions` | OpenCoins ledger (deduped by app and idempotency key) |
 | `dev_projects`, `dev_project_members` | Developer projects and member roles |
 | `dev_apps`, `dev_credentials`, `dev_auth_codes` | Developer apps, hashed client secrets, app authorization codes |
 | `dev_grants`, `dev_quotas` | App capability grants; per-project quotas (enforced by the owning service) |
@@ -1161,7 +1168,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.494.0
-- openvibe-sdk: v0.246.0
-- openvibe-shared: v4.519.0
+- openvibe-contracts: v0.499.0
+- openvibe-sdk: v0.248.0
+- openvibe-shared: v4.523.0
 <!-- versions:end -->

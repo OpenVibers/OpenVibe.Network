@@ -576,6 +576,8 @@ const DEFAULT_GRANTS = [
     // OpenVibe.Zone (contracts 0.173.0, ADR-031 amendment): Services lists its zones and deletes one for a project admin.
     ['services', 'zone.resource.read', 'openvibe.zone', []],
     ['services', 'zone.resource.control', 'openvibe.zone', []],
+    // OpenVibe.AI (contracts 0.499.0, plan item 212): Services lists the batches AI keeps (ai.batch, metadata only).
+    ['services', 'ai.resource.read', 'openvibe.ai', []],
     // Person-owned resources (contracts 0.176.0, ADR-048 amendment 2026-10-15): Services acts on a person's own robot,
     // room, restream definition or paste for them; each authority checks the owner it holds.
     ['services', 'bot.resource.control', 'openvibe.bot', []],
