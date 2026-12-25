@@ -250,8 +250,14 @@ async function guideApply(s, button) {
     const a = s.recommended.apply;
     const failed = [];
     try {
-        if (a.type === 'ai-recommended') await api('/api/admin/ai/setup/recommended', { method: 'POST', body: {} });
-        else if (a.type === 'ai-test') { await guideStepTest(s, a); return; }
+        if (a.type === 'ai-recommended') {
+            // The same fill as the AI setup's Start: a job AI kept as it was is said with its reason, not "Saved".
+            const out = await api('/api/admin/ai/setup/recommended', { method: 'POST', body: {} });
+            const steps = (guideData && guideData.ai && Array.isArray(guideData.ai.steps)) ? guideData.ai.steps : [];
+            const kept = typeof aiSetupFillKept === 'function' ? aiSetupFillKept(out, steps) : null;
+            if (!kept) failed.push('OpenVibe.AI did not say which jobs it filled');
+            else kept.forEach((k) => failed.push(`${k.name} kept: ${k.reason}`));
+        } else if (a.type === 'ai-test') { await guideStepTest(s, a); return; }
         else if (a.type === 'ai-caps') {
             for (const [kind, usd] of Object.entries(a.caps || {})) {
                 try { await api(`/api/admin/ai/setup/caps/${encodeURIComponent(kind)}`, { method: 'PUT', body: { cap_usd: usd } }); } catch (e) { failed.push(`${kind}: ${e.message}`); }
