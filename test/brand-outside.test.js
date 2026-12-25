@@ -20,6 +20,7 @@ function web(pages) {
         if (!(url in pages)) return { status: 404, body: kind === 'json' ? { message: 'Not Found' } : '' };
         const p = pages[url];
         if (p instanceof Error) throw p;
+        if (Buffer.isBuffer(p)) return { status: kind === 'picture' ? 206 : 200, body: p };
         return typeof p === 'object' && 'status' in p ? p : { status: 200, body: p };
     };
     return { get, calls };
@@ -30,6 +31,13 @@ const tgPage = ({ title, description, image }) => `<html><head>
 <meta property="og:description" content="${description}">
 </head><body><div class="tgme_page_title"><span dir="auto">${title}</span></div></body></html>`;
 const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
+// The first bytes of a PNG of that size: its signature and IHDR, all the size reader needs.
+function png(width, height) {
+    const b = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+    b.writeUInt32BE(13, 8); b.write('IHDR', 12, 'latin1'); b.writeUInt32BE(width, 16); b.writeUInt32BE(height, 20);
+    return b;
+}
 
 (async () => {
     // ── The list ──
@@ -85,6 +93,9 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
     ].join(','));
     const inv = (code) => `https://discord.com/api/v10/invites/${code}?with_counts=true&with_expiration=true`;
     const { get, calls } = web({
+        'https://cdn.discordapp.com/icons/42/abc.png?size=4096': png(800, 800),
+        'https://cdn4.telesco.pe/file/brand.jpg': png(320, 320),
+        'https://avatars.githubusercontent.com/u/1?v=4': png(460, 460),
         [inv('good')]: { expires_at: null, guild: { id: '42', name: 'OpenVibe.Network', icon: 'abc', banner: null, splash: null, description: BIO, features: ['COMMUNITY', 'DISCOVERABLE'] } },
         [inv('temp')]: { expires_at: '2026-12-29T00:00:00+00:00', guild: { id: '43', name: 'OpenVibe Network', icon: null, banner: null, splash: null, description: null, features: ['BANNER'] } },
         'https://t.me/OpenVibeBot': tgPage({ title: 'OpenVibe.Network', description: BIO, image: 'https://cdn4.telesco.pe/file/brand.jpg' }),
@@ -101,7 +112,8 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
 
     assert.strictEqual(good.state, 'complete', JSON.stringify(good.fields));
     const g = byField(good);
-    assert.strictEqual(g.icon.shown.url, 'https://cdn.discordapp.com/icons/42/abc.png?size=1024');
+    assert.strictEqual(g.icon.shown.url, 'https://cdn.discordapp.com/icons/42/abc.png?size=4096', 'the uploaded file, never enlarged');
+    assert.deepStrictEqual(g.icon.shown.measured, { type: 'png', width: 800, height: 800 });
     assert.match(g.icon.shown.seen, /48 px/, 'the slot says where it is seen');
     assert.strictEqual(g.banner.state, 'unavailable', 'a slot the server does not have is not counted');
     assert.match(g.invite.say, /Server Discovery/);
@@ -147,9 +159,63 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
     const odd = await outside.readBack(outside.parseList('telegram:OpenVibeBot=OpenVibe.Network,telegram:OpenVibeHelpBot=OpenVibe.Help,telegram:OtherName=X'), { get: tgOdd.get });
     assert.deepStrictEqual(odd.map((a) => a.state), ['unread', 'unread', 'unread'], JSON.stringify(odd.map((a) => a.say)));
 
-    // Only signed-out reads of public addresses on the three services.
+    // Only signed-out reads of public addresses on the three services and their own image hosts; pictures only there.
     const hosts = new Set(calls.map((c) => new URL(c.url).host));
-    assert.deepStrictEqual([...hosts].sort(), ['api.github.com', 'discord.com', 't.me']);
+    assert.deepStrictEqual([...hosts].sort(), ['api.github.com', 'avatars.githubusercontent.com', 'cdn.discordapp.com', 'cdn4.telesco.pe', 'discord.com', 't.me']);
+    assert.deepStrictEqual(calls.filter((c) => c.kind === 'picture').map((c) => c.url).sort(), [
+        'https://avatars.githubusercontent.com/u/1?v=4', 'https://avatars.githubusercontent.com/u/2?v=4',
+        'https://cdn.discordapp.com/icons/42/abc.png?size=4096', 'https://cdn4.telesco.pe/file/brand.jpg',
+    ], 'each shown picture is downloaded once; no picture is asked for an account with none');
+
+    // ── Each picture's real size against its slot ──
+    const s = (svc, slot) => outside.SERVICES[svc].slots[slot];
+    assert.strictEqual(outside.judgeSize('Discord', s('discord', 'icon'), { width: 512, height: 512 }).state, 'ok');
+    assert.strictEqual(outside.judgeSize('Discord', s('discord', 'icon'), { width: 516, height: 514 }).state, 'ok', 'a rounding pixel is not a stretch');
+    assert.match(outside.judgeSize('Discord', s('discord', 'icon'), { width: 1024, height: 512 }).say, /stretched or cut/);
+    assert.match(outside.judgeSize('Discord', s('discord', 'icon'), { width: 128, height: 128 }).say, /smaller than the slot's upload size/);
+    assert.strictEqual(outside.judgeSize('Discord', s('discord', 'banner'), { width: 640, height: 360 }).state, 'partial', 'a banner under 960 x 540');
+    assert.strictEqual(outside.judgeSize('Discord', s('discord', 'splash'), { width: 3840, height: 2160 }).state, 'ok');
+    // Telegram and GitHub serve one fixed size: that copy is checked, and the reason the upload size is not is said.
+    const tg = outside.judgeSize('Telegram', s('telegram', 'photo'), { width: 320, height: 320 });
+    assert.deepStrictEqual([tg.state, /cannot be read here/.test(tg.say)], ['ok', true]);
+    assert.strictEqual(outside.judgeSize('Telegram', s('telegram', 'photo'), { width: 160, height: 160 }).state, 'partial', 'smaller than t.me serves');
+    assert.strictEqual(outside.judgeSize('GitHub', s('github', 'avatar'), { width: 460, height: 300 }).state, 'partial', 'stretched');
+    for (const m of [null, { error: 'gone' }, { width: 0, height: 0 }]) assert.strictEqual(outside.judgeSize('GitHub', s('github', 'avatar'), m).state, 'partial', 'a size not read is not done');
+    // A picture the page shows is not done until it is measured.
+    const unmeasured = outside.verdict({ service: 'github', id: 'x', name: 'OpenVibe.Network' }, { type: 'User', name: 'OpenVibe.Network', avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4', bio: BIO, blog: 'https://openvibe.network' });
+    assert.deepStrictEqual([unmeasured.state, byField(unmeasured).avatar.state], ['partial', 'partial']);
+
+    // The whole readback: a stretched, a small, an unreadable, a failed and an off-host picture are each partial.
+    const pics = web({
+        [inv('pics')]: { expires_at: null, guild: { id: '9', name: 'OpenVibe.Network', icon: 'wide', banner: 'small', splash: 'junk', description: BIO, features: ['COMMUNITY', 'BANNER', 'INVITE_SPLASH'] } },
+        'https://cdn.discordapp.com/icons/9/wide.png?size=4096': png(1024, 512),
+        'https://cdn.discordapp.com/banners/9/small.png?size=4096': png(480, 270),
+        'https://cdn.discordapp.com/splashes/9/junk.png?size=4096': Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+        [inv('fine')]: { expires_at: null, guild: { id: '8', name: 'OpenVibe.Network', icon: 'sq', banner: 'b', splash: null, description: BIO, features: ['COMMUNITY', 'BANNER'] } },
+        'https://cdn.discordapp.com/icons/8/sq.png?size=4096': png(1024, 1024),
+        'https://cdn.discordapp.com/banners/8/b.png?size=4096': png(1920, 1080),
+        'https://t.me/OpenVibeBot': tgPage({ title: 'OpenVibe.Network', description: BIO, image: 'https://evil.example/brand.jpg' }),
+        'https://t.me/OpenVibeHelpBot': tgPage({ title: 'OpenVibe.Help', description: BIO, image: 'https://cdn5.telesco.pe/file/x.jpg' }),
+        'https://cdn5.telesco.pe/file/x.jpg': new Error('the image host did not answer in time'),
+        'https://api.github.com/users/OpenVibers': { login: 'OpenVibers', type: 'User', name: 'OpenVibe.Network', avatar_url: 'https://avatars.githubusercontent.com/u/3?v=4', bio: BIO, blog: 'https://openvibe.network' },
+    });
+    const [dPics, dFine, tOff, tSlow, gGone] = await outside.readBack(outside.parseList('discord:pics=OpenVibe.Network,discord:fine=OpenVibe.Network,'
+        + 'telegram:OpenVibeBot=OpenVibe.Network,telegram:OpenVibeHelpBot=OpenVibe.Help,github:OpenVibers=OpenVibe.Network'), { get: pics.get });
+    const dp = byField(dPics);
+    assert.strictEqual(dPics.state, 'partial');
+    assert.deepStrictEqual([dp.icon.state, dp.banner.state, dp.splash.state], ['partial', 'partial', 'partial']);
+    assert.match(dp.icon.say, /1024 x 512 px, not the shape of the slot/);
+    assert.match(dp.banner.say, /480 x 270 px, smaller than the slot's upload size \(960 x 540\)/);
+    assert.match(dp.splash.say, /could not be read \(not a picture this check can read\)/);
+    assert.strictEqual(dp.splash.shown.measured, null);
+    assert.strictEqual(dFine.state, 'complete', JSON.stringify(dFine.fields));
+    assert.strictEqual(tOff.state, 'partial');
+    assert.match(byField(tOff).photo.say, /not on Telegram's own image host/);
+    assert.ok(!pics.calls.some((c) => c.url.includes('evil.example')), 'a picture on another host is never asked');
+    assert.match(byField(tSlow).photo.say, /did not answer in time/);
+    assert.strictEqual(tSlow.state, 'partial', 'a picture that could not be downloaded is not done');
+    assert.match(byField(gGone).avatar.say, /answered 404/);
+    assert.strictEqual(gGone.state, 'partial');
 
     // fetchGet sends a plain GET with no credentials.
     const seen = [];
@@ -179,7 +245,24 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
     await assert.rejects(hopGet('http://t.me/x', 'text'), /refused/);
     const hopsBefore = hops.length;
     await assert.rejects(hopGet('https://api.github.com.evil.example/users/x', 'json'), /refused/);
+    // A picture only from the image hosts, a page only from the page hosts.
+    await assert.rejects(hopGet('https://t.me/x', 'picture'), /refused/);
+    await assert.rejects(hopGet('https://cdn.discordapp.com/icons/1/a.png', 'json'), /refused/);
+    await assert.rejects(hopGet('https://cdn4.telesco.pe.evil.example/x.jpg', 'picture'), /refused/);
     assert.strictEqual(hops.length, hopsBefore, 'a refused host is never asked');
+
+    // A picture: a Range GET, and the stream is read only as far as its first 64 KB, however long the file is.
+    let pulled = 0;
+    let picOpts;
+    const big = new ReadableStream({ pull(c) { pulled++; c.enqueue(pulled === 1 ? png(800, 800) : new Uint8Array(16 * 1024)); } });
+    const picGet = outside.fetchGet(async (url, opts) => { picOpts = opts; return new Response(big, { status: 206 }); });
+    const pic = await picGet('https://cdn.discordapp.com/icons/1/a.png?size=4096', 'picture');
+    assert.strictEqual(pic.status, 206);
+    assert.strictEqual(pic.body.length, 64 * 1024);
+    assert.deepStrictEqual([pic.body.readUInt32BE(16), pic.body.readUInt32BE(20)], [800, 800]);
+    assert.ok(pulled <= 8, `read no further than the header (${pulled} pulls)`);
+    assert.strictEqual(picOpts.headers.Range, 'bytes=0-65535');
+    assert.ok(!picOpts.headers.Authorization && !picOpts.headers.Cookie && picOpts.redirect === 'manual');
 
     // A slow upstream: one timeout covers the body too (a local server that sends the head and then stops).
     const stall = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.write('<html>'); });
@@ -203,6 +286,7 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
     fs.writeFileSync(stub, `globalThis.fetch = async (url) => {
         if (url === 'https://api.github.com/users/OpenVibers') return new Response(JSON.stringify({ login: 'OpenVibers', type: 'User',
             name: 'OpenVibe.Network', avatar_url: 'https://avatars.githubusercontent.com/u/1?v=4', bio: ${JSON.stringify(BIO)}, blog: 'https://openvibe.network' }));
+        if (url === 'https://avatars.githubusercontent.com/u/1?v=4') return new Response(Buffer.from(${JSON.stringify(png(460, 460).toString('base64'))}, 'base64'), { status: 206 });
         throw new Error('unexpected ' + url);
     };\n`);
     const ran = (list) => spawnSync(process.execPath, ['-r', stub, script, list], { env, encoding: 'utf8' });
@@ -214,5 +298,5 @@ const byField = (a) => Object.fromEntries(a.fields.map((f) => [f.field, f]));
     assert.match(dropped.stdout, /GitHub account OpenVibers: COMPLETE/, 'the usable entries are still read');
     fs.rmSync(dir, { recursive: true, force: true });
 
-    console.log('brand-outside: Discord, Telegram and GitHub brand accounts are read back field by field, with each service\'s slots and name rule');
+    console.log('brand-outside: Discord, Telegram and GitHub brand accounts are read back field by field, with each service\'s slots and name rule, and each picture\'s real size against its slot');
 })().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });
