@@ -103,7 +103,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
     //             named: Map type → the stored ids the last clean list named }
     const state = new Map();
 
-    function feedRow(site, bases, siteName, it) {
+    function feedRow(site, bases, siteName, it, snapshotAt) {
         let url = null;
         if (it && typeof it.url === 'string') {
             for (const base of bases) {
@@ -131,6 +131,10 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             picture_url: https(it.picture), counts: it.counts && typeof it.counts === 'object' ? it.counts : {},
             starts_at: Number.isFinite(startsMs) ? new Date(startsMs).toISOString() : null,
             occurred_at: new Date(at).toISOString(),
+            // The list is the site as it was when it was made (`generated_at`), not when this read got it: a copy cached for
+            // a minute is a snapshot from before a clear or a move an event has already applied, and must not undo it
+            // (store.upsertItem judges each field by its own clock). A list that does not say when it was made is now.
+            ...(snapshotAt ? { content_at: snapshotAt } : {}),
         };
     }
 
@@ -179,6 +183,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         try { d = await r.json(); } catch { return { failed: true }; }
         if (!d || d.site !== site.id || !Array.isArray(d.items)) return { failed: true };
         const siteName = String(d.site_name || site.name || site.id).slice(0, 40);
+        const snapshotAt = plausibleAt(d.generated_at, now()) ? new Date(Date.parse(d.generated_at)).toISOString() : null;
         const explicit = Array.isArray(d.withdrawn);
         const withdrawnKeys = new Set();
         if (explicit) {
@@ -226,7 +231,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 }
             }
             for (const it of d.items.slice(0, 100)) {
-                const row = feedRow(site, bases, siteName, it);
+                const row = feedRow(site, bases, siteName, it, snapshotAt);
                 if (!row) continue;
                 if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                 // Work's feed is the authoritative publication clock: a legacy card first written by the retired
@@ -245,7 +250,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             if (Array.isArray(d.restored)) {
                 for (let i = 0; i < d.restored.length; i += WITHDRAW_BATCH) {
                     for (const it of d.restored.slice(i, i + WITHDRAW_BATCH)) {
-                        const row = feedRow(site, bases, siteName, it);
+                        const row = feedRow(site, bases, siteName, it, snapshotAt);
                         if (!row) continue;
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                         const res = videoFeed && row.source_type === 'video'
