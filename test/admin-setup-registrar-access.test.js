@@ -3,7 +3,9 @@
 // between sandbox and production, and funding or identity eligibility differs from usable capability"). A test
 // (sandbox) key, an account without money and one the registrar has not allowed are told apart, and none of them is
 // ever counted as working: only a real, funded, allowed account whose keys are connected (and passed their test) is,
-// and only for the keys the owner answered about. Domains down means no claim and no save.
+// and only for the keys the owner answered about. Domains down means no claim and no save, and rows kept from an
+// earlier Domains answer claim nothing either. The answers live in network.setup_registrar, so network.setup stays what
+// the previous release validates (its schema refuses any other member).
 //   node test/admin-setup-registrar-access.test.js
 const assert = require('assert');
 const crypto = require('crypto');
@@ -12,7 +14,7 @@ const http = require('http');
 const path = require('path');
 const vm = require('vm');
 const jwt = require('jsonwebtoken');
-const { keyRow, registrarRow, settleAlternatives, settleDependents, checklist, STORE_SCHEMA, TASKS_SCHEMA } = require('../server/admin/setup');
+const { keyRow, registrarRow, settleAlternatives, settleDependents, checklist, applyProblems, REGISTRAR_SCHEMA, REGISTRAR_NAMESPACE, TASKS_SCHEMA, NAMESPACE } = require('../server/admin/setup');
 
 const out = (...a) => process.stdout.write(a.join(' ') + '\n');
 const fp = (v) => crypto.createHash('sha256').update(`fake|${v}`).digest('hex');
@@ -38,9 +40,11 @@ const build = (n, tests, record) => {
     return { rows, p, list: checklist(rows) };
 };
 
-// The answers sit in network.setup beside the to-dos, never as one of them, and read clearly.
-assert.ok(STORE_SCHEMA.properties.registrar_access && !TASKS_SCHEMA.properties.registrar_access);
-assert.deepStrictEqual(require('openvibe-shared/config').lintSchema(STORE_SCHEMA), []);
+// The answers sit in a namespace of their own, never in network.setup (not a to-do, and not a member the previous
+// release's schema refuses), and read clearly.
+assert.ok(REGISTRAR_SCHEMA.properties.registrar_access && !TASKS_SCHEMA.properties.registrar_access);
+assert.deepStrictEqual([REGISTRAR_NAMESPACE, NAMESPACE], ['network.setup_registrar', 'network.setup']);
+assert.deepStrictEqual(require('openvibe-shared/config').lintSchema(REGISTRAR_SCHEMA), []);
 
 // ── Nothing saved yet: the registrar row is the one action; access waits on it ──
 let b = build(nsOf(null), new Map(), null);
@@ -97,6 +101,22 @@ assert.deepStrictEqual([b.p.after && b.p.after.id, b.p.capacity], [`domains/${NS
 assert.deepStrictEqual([b.list.counts.actions, b.list.counts.not_working], [0, 1]);
 // Domains did not answer: no row, nothing claimed
 assert.strictEqual(registrarRow([], rec('real', 'yes', 'yes')), null);
+// Rows kept from an earlier Domains answer (?kept=1, kept_at) are old: they claim no registrar and no capacity
+{
+    const kept = settleDependents(settleAlternatives(Object.entries(nsOf(keysA).schema.properties).map(([k, p]) => Object.assign(keyRow('domains', nsOf(keysA), k, p, passed()), { kept_at: '2026-12-24T09:00:00.000Z' }))));
+    assert.strictEqual(registrarRow(kept, rec('real', 'yes', 'yes')), null, 'kept rows are not what Domains holds now');
+}
+
+// ── A provider note fits it like any Needed row: the registrar still deciding is not the owner's action ──
+b = build(nsOf(keysA), passed(), rec('real', 'yes', 'no'));
+applyProblems(b.rows, new Map([[b.p.id, { kind: 'waiting_iam', note: null, noted_at: '2026-12-24T10:00:00Z' }]]), Date.parse('2026-12-25T10:00:00Z'));
+assert.deepStrictEqual([b.p.state, b.p.capacity, b.p.problem.kind, checklist(b.rows).counts.actions], ['provider', false, 'waiting_iam', 0]);
+b = build(nsOf(keysA), passed(), rec('real', 'yes', 'yes'));
+applyProblems(b.rows, null);
+assert.deepStrictEqual([b.p.state, b.p.problem], ['connected', undefined], 'Ready takes no note');
+b = build(nsOf(keysA), passed(), rec('sandbox', 'yes', 'yes'));
+applyProblems(b.rows, null);
+assert.deepStrictEqual([b.p.problem, checklist(b.rows).counts.actions, checklist(b.rows).counts.unknown], [{ unknown: true }, 0, 1], 'notes unread: not known, never an action');
 
 // ── The page says which answer is missing and never says a test key works ──
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'admin', f), 'utf8');
@@ -165,6 +185,25 @@ assert.match(S.setupStateLine(build(nsOf(null), new Map(), null).p), /^Waits on 
         assert.deepStrictEqual(both.map((x) => [x.status, x.body.row && x.body.row.state]), [[200, 'connected'], [200, 'connected']]);
         assert.strictEqual((await access()).capacity, true);
 
+        // network.setup holds no answer: the previous release (TASKS_SCHEMA, additionalProperties: false, the whole
+        // namespace checked on every write) still marks a to-do done and undoes it after answers are saved here
+        {
+            const tasks = await w.db.prepare("SELECT values_json FROM config_snapshots WHERE namespace = 'network.setup' AND state = 'active'").get();
+            assert.ok(!tasks || !('registrar_access' in JSON.parse(tasks.values_json)), 'no answer in network.setup');
+            const kept = await w.db.prepare("SELECT values_json FROM config_snapshots WHERE namespace = 'network.setup_registrar' AND state = 'active'").get();
+            assert.deepStrictEqual(Object.keys(JSON.parse(kept.values_json)), ['registrar_access'], 'the answers are in their own namespace');
+            const quiet = { info() {}, warn() {}, error() {} };
+            const old = await require('openvibe-shared/config').createConfigStore({ db: w.db, service: 'network', namespace: 'network.setup', schema: JSON.parse(JSON.stringify(TASKS_SCHEMA)), log: quiet });
+            await old.apply({ dnssec_records: { done_at: new Date().toISOString(), done_by: o.username } }, { merge: true, actor: o.subject, reason: 'previous release' });
+            await old.apply({}, { merge: true, unset: ['dnssec_records'], actor: o.subject, reason: 'previous release' });
+            await (await require('../server/admin/setup').tasksStore(w.db)).reload();
+            r = await call('POST', '/api/admin/setup/tasks/dnssec_records', { done: true });
+            assert.strictEqual(r.status, 200, r.text);
+            r = await call('POST', '/api/admin/setup/tasks/dnssec_records', { done: false });
+            assert.strictEqual(r.status, 200, r.text);
+            assert.strictEqual((await access()).capacity, true, 'the answers still count');
+        }
+
         // the keys change while the page waits: the old page's answer is refused, and the old answers stop counting
         dom.keys = { user: 'nc-user-a', key: 'nc-key-B' };
         r = await answer();
@@ -177,6 +216,13 @@ assert.match(S.setupStateLine(build(nsOf(null), new Map(), null).p), /^Waits on 
         r = await answer();
         assert.deepStrictEqual([r.status, r.body.code], [503, 'setup.domains_unavailable']);
         assert.strictEqual(await access(), undefined);
+        // nor from the rows Domains gave last time (?kept=1): kept keys are not the keys saved now
+        dom.down = false;
+        assert.strictEqual((await access()).registrar, 'Namecheap domains');
+        dom.down = true;
+        const keptPage = (await call('GET', '/api/admin/setup?kept=1')).body;
+        assert.ok(keptPage.rows.some((x) => x.service === 'domains' && x.kept_at), 'Domains rows are kept, dated');
+        assert.strictEqual(keptPage.rows.find((x) => x.kind === 'prerequisite'), undefined, 'and claim no registrar access');
         const audit = await w.db.prepare("SELECT details FROM audit_log WHERE action = 'setup_registrar_access'").all();
         assert.strictEqual(audit.length, 4, 'one audit row per saved answer');
         assert.ok(audit.every((a) => !/nc-user|nc-key|203\.0\.113/.test(a.details)), 'no account name, key or address is kept');
