@@ -434,6 +434,9 @@ async function loadBrandProfiles() {
                     }
                 }
                 row.appendChild(pics);
+                // The file's own size beside the approved mark's, so a stretched or small picture is plain to see.
+                if (f.approved) row.appendChild(el('span', 'brand-shown', (f.stored ? 'Stored ' + f.stored.width + ' × ' + f.stored.height + ' px' : 'Stored size unknown')
+                    + ' · approved mark ' + f.approved.width + ' × ' + f.approved.height + ' px'));
             } else if (typeof f.shown === 'string' || Array.isArray(f.shown)) row.appendChild(el('span', 'brand-shown', [].concat(f.shown).join(' · ')));
             card.appendChild(row);
         }

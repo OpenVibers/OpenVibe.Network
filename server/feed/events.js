@@ -62,6 +62,41 @@ const countsOf = (payload, extra = {}) => {
     return out;
 };
 
+// What an update left out (plan W3-FEED-02, "preserve title/text on partial updates"): a payload with no title of its own
+// keeps the card's stored title instead of a stand-in ("A deal", "News: a new story"); one with no text field at all keeps
+// the stored text. A text field sent empty (or null) is a real change and clears it.
+const sent = (p, k) => Object.prototype.hasOwnProperty.call(p, k) && p[k] !== undefined;
+const keepOf = (p, titleKeys, textKeys = []) => [
+    ...(titleKeys.some((k) => clean(p[k], 300)) ? [] : ['title']),
+    ...(textKeys.some((k) => sent(p, k)) ? [] : ['text']),
+];
+// The words: the first text field the payload sends, even empty. An emptied description is the change, never a cue to
+// fall back to an older excerpt riding beside it.
+const textOf = (p, keys) => {
+    const k = keys.find((x) => sent(p, x));
+    return k === undefined || p[k] == null ? '' : p[k];
+};
+
+// A Blog post or Wiki page that is no longer listed (contracts blog.post.*, wiki.page.*): deleted or unpublished (an internal
+// tombstone, often with no URL), or published/updated with an internal envelope (no longer public, or held by the gate).
+// It only takes a card out, by the id the producer names it with (the envelope's subject), so an internal event is read
+// for it as for Live's tombstones. A Wiki page's card is wiki/page (a row an earlier release wrote as wiki/post goes too);
+// a Blog post's may still be keyed by the address its RSS read gave it.
+const PUBLICATION = /^(blog\.post|wiki\.page)\.(published|updated|unpublished|deleted)$/;
+function withdrawalOf(event) {
+    const m = PUBLICATION.exec(String(event.event_type || ''));
+    if (!m) return null;
+    if ((m[2] === 'published' || m[2] === 'updated') && event.visibility === 'public') return null;
+    const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
+    // `at`: the withdrawal is judged and remembered as of the event's time (store.withdrawItem): one older than the
+    // producer's newest public event for it changes nothing, and Wiki's search read, which cannot see the gate, does not
+    // put a held or deleted page back; Wiki's next public event for it does.
+    const at = store.iso(event.timestamp) || new Date().toISOString();
+    if (m[1] === 'wiki.page') return { items: [], remove: [{ service: 'wiki', type: 'page', id: idOf(event, p, 'page_id'), at }] };
+    const url = urlOf(p);
+    return { items: [], remove: [{ service: 'blog', type: 'post', id: idOf(event, p, 'post_id'), at, ...(url ? { url } : {}) }] };
+}
+
 const SITE = { live: 'Live', 'media-hub': 'Video', media: 'Media', games: 'Games', blog: 'Blog', wiki: 'Wiki', news: 'News', chat: 'Chat', deals: 'Deals', space: 'Space', rundown: 'Live', today: 'Today' };
 
 /** One public envelope → { items, remove } (never anything for an internal or subject event). */
@@ -78,7 +113,10 @@ function eventToItems(event) {
             ? { items: [], remove: [{ service: 'live', type: event.subject.type === 'vod' ? 'recording' : 'clip', id }] }
             : { items: [], remove: [] };
     }
-    if (!event || typeof event !== 'object' || event.visibility !== 'public') return { items: [], remove: [] };
+    if (!event || typeof event !== 'object') return { items: [], remove: [] };
+    const withdrawn = withdrawalOf(event);
+    if (withdrawn) return withdrawn;
+    if (event.visibility !== 'public') return { items: [], remove: [] };
     const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
     const at = store.iso(event.timestamp) || new Date().toISOString();
     const actor = event.actor && event.actor.type === 'user' ? userOf(event.actor) : null;
@@ -95,6 +133,9 @@ function eventToItems(event) {
         media_ratio: over.media && over.media.ratio, media_length: over.media && over.media.length,
         counts: over.counts || {}, live_now: over.live_now === true, label: over.label || null,
         starts_at: over.starts_at || null, occurred_at: over.at || at, touch: over.touch === true,
+        // The words are as of the event's own time: a later write that is older never brings them back (store.upsertItem).
+        content_at: at,
+        ...(Array.isArray(over.keep) && over.keep.length ? { keep: over.keep } : {}),
     });
 
     if (type === 'live.stream.started') {
@@ -132,7 +173,7 @@ function eventToItems(event) {
         const url = urlOf(p);
         if (!url) return { items: [], remove: [] };
         return { items: [item({ service: 'games', type: 'world', id: idOf(event, p, 'world_id'), kind: 'game',
-            title: clean(p.title, 160) || 'A new world', text: p.description, url, media: mediaOf(p) })], remove: [] };
+            title: clean(p.title, 160) || 'A new world', text: textOf(p, ['description']), url, media: mediaOf(p), keep: keepOf(p, ['title'], ['description']) })], remove: [] };
     }
     if (type === 'network.module.updated') {
         // The game-progress module (games.progress.summary): a public level becomes one game card per level.
@@ -150,7 +191,7 @@ function eventToItems(event) {
         return { items: [item({ service: 'games', type: 'level', id: `${subject || idOf(event, p, 'game')}:${Number.isSafeInteger(level) ? level : idOf(event, p, 'level')}`, kind: 'game',
             title: `Reached level ${Number.isSafeInteger(level) ? level : '?'} in ${clean(p.game_name || p.world || 'a game', 80)}`, url, at })], remove: [] };
     }
-    if (type === 'blog.post.published' || type === 'wiki.page.published' || type === 'wiki.page.updated' || type === 'news.story.published' || type === 'news.story.updated') {
+    if (type === 'blog.post.published' || type === 'blog.post.updated' || type === 'wiki.page.published' || type === 'wiki.page.updated' || type === 'news.story.published' || type === 'news.story.updated') {
         const url = urlOf(p);
         if (!url) return { items: [], remove: [] };
         const service = type.startsWith('blog') ? 'blog' : type.startsWith('wiki') ? 'wiki' : 'news';
@@ -161,12 +202,16 @@ function eventToItems(event) {
             ? (clean(p.title, 160) || (p.blog ? `New post on the ${clean(p.blog.handle || p.blog, 60)} blog` : 'New post on an OpenVibe blog'))
             : service === 'wiki' ? (clean(p.title, 160) || `Wiki: ${clean(p.space, 40)} / ${clean(p.slug, 60)}`)
                 : `News: ${clean(p.topic, 60) || clean(p.title, 120) || 'a new story'}`;
-        return { items: [item({ service, type: service === 'news' ? 'story' : 'post', id: idOf(event, p, `${service}_id`, 'page_id', 'post_id'), kind,
-            title, text: p.description || p.excerpt || p.summary, url, media: mediaOf(p), counts: countsOf(p),
-            ...(type.endsWith('.updated') ? { touch: true } : {}) })], remove: [] };
-    }
-    if (type === 'wiki.page.deleted' || type === 'wiki.page.unpublished') {
-        return { items: [], remove: [{ service: 'wiki', type: 'post', id: idOf(event, p, 'page_id') }] };
+        // The id the producer names it by (the envelope's subject: a Blog pst_…, a Wiki pg_…), the same one its withdrawal
+        // names; never a field that names the blog or space it sits in.
+        const id = service === 'news' ? idOf(event, p, 'news_id', 'page_id', 'post_id') : idOf(event, p, service === 'wiki' ? 'page_id' : 'post_id');
+        // A Blog edit (blog.post.updated: a new revision, visibility or address) refreshes the card where it stands; a Wiki
+        // or News update moves it (touch), as before.
+        // A Wiki page is wiki/page/<page id>, the row the Wiki search read writes too: one card whichever comes first.
+        return { items: [item({ service, type: service === 'news' ? 'story' : service === 'wiki' ? 'page' : 'post', id, kind,
+            title, text: textOf(p, ['description', 'excerpt', 'summary']), url, media: mediaOf(p), counts: countsOf(p),
+            keep: keepOf(p, service === 'news' ? ['topic', 'title'] : ['title'], ['description', 'excerpt', 'summary']),
+            ...(type.endsWith('.updated') && service !== 'blog' ? { touch: true } : {}) })], remove: [] };
     }
     if (type === 'news.story.unpublished' || type === 'news.story.retracted') {
         return { items: [], remove: [{ service: 'news', type: 'story', id: idOf(event, p, 'story_id') }] };
@@ -185,7 +230,8 @@ function eventToItems(event) {
         const url = urlOf(p);
         if (!url) return { items: [], remove: [] };
         return { items: [item({ service: 'deals', type: 'offer', id: idOf(event, p, 'offer_id'), kind: 'deal',
-            title: clean(p.title, 160) || 'A deal', text: p.description || p.excerpt, url, media: mediaOf(p), counts: countsOf(p),
+            title: clean(p.title, 160) || 'A deal', text: textOf(p, ['description', 'excerpt']), url, media: mediaOf(p), counts: countsOf(p),
+            keep: keepOf(p, ['title'], ['description', 'excerpt']),
             ...(type.endsWith('.updated') ? { touch: true } : {}) })], remove: [] };
     }
     if (type === 'deals.offer.expired') return { items: [], remove: [{ service: 'deals', type: 'offer', id: idOf(event, p, 'offer_id') }] };
@@ -198,7 +244,8 @@ function eventToItems(event) {
         const url = urlOf(p) || (site ? `https://${site}.${SPACE_SITES_DOMAIN}/` : null);
         if (!url) return { items: [], remove: [] };
         return { items: [item({ service: 'space', type: 'space', id: p.site_id || idOf(event, p, 'deploy_id'), kind: 'space',
-            title: clean(p.name || p.title, 160) || (site ? `${site}.${SPACE_SITES_DOMAIN}` : 'A new site'), text: p.description, url })], remove: [] };
+            title: clean(p.name || p.title, 160) || (site ? `${site}.${SPACE_SITES_DOMAIN}` : 'A new site'), text: textOf(p, ['description']), url,
+            keep: keepOf(p, ['name', 'title'], ['description']) })], remove: [] };
     }
     return { items: [], remove: [] };
 }
@@ -224,10 +271,15 @@ async function apply(db, mapped) {
             n++;
             continue;
         }
-        await store.upsertItem(db, it);
+        // A card its producer withdrew (store.withdrawItem) comes back only on a public event newer than the withdrawal.
+        const res = await store.relistItem(db, it);
+        if (res && res.skipped) continue;
         n++;
     }
-    for (const r of mapped.remove) await store.removeItem(db, r.service, r.type, r.id);
+    for (const r of mapped.remove) {
+        if (r.at) await store.withdrawItem(db, r.service, r.type, r.id, r.at, { url: r.url || null });
+        else await store.removeItem(db, r.service, r.type, r.id);
+    }
     return n;
 }
 
