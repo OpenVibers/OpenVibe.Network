@@ -11,7 +11,8 @@
 //   5. both-orders-and-wiki-identity (review of #1595): each field by its own clock, so every order of the same writes
 //      ends on the same card (a newer update that left the text out before an older one that cleared it; a site's list
 //      cached from before a clear or a move); one Wiki page is one row, whoever writes it and whatever an earlier release
-//      left behind.
+//      left behind;
+//   6. an erased account's update, partial or not, stores no card (the erasure rule of main #1791).
 const assert = require('assert');
 const { getDb } = require('../server/db/database');
 const { eventToItems, apply } = require('../server/feed/events');
@@ -297,9 +298,19 @@ const respond = (body) => ({ ok: true, status: 200, async json() { return body; 
     await legacy('post', 'pg_mig', 'Mig', 'Mig words');
     await legacy('page', 'pg_mig', 'Mig', '');
     await legacy('post', 'pg_mig2', 'Mig two', '');
-    await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0140_feed_wiki_one_row.sql'), 'utf8'));
+    await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0143_feed_wiki_one_row.sql'), 'utf8'));
     assert.deepStrictEqual([...await wikiRows('pg_mig'), ...await wikiRows('pg_mig2')].map((x) => [x.source_type, x.title, x.text]),
         [['page', 'Mig', 'Mig words'], ['page', 'Mig two', '']], 'the migration folds the rows already there');
+
+    // ── 6. An erased account (main #1791) ────────────────────────────────────────────────────────────────────────────
+    // A partial update keeps what it left out, but only for someone still here: an erased account's update stores no
+    // card, kept words or not.
+    const GONE = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V7X';
+    await db.prepare("INSERT INTO users (username, display_name, password_hash, subject_id, deleted_at) VALUES ('gone-dealer', NULL, '!deleted', ?, now())").run(GONE);
+    const gone = { subject: { type: 'user', id: GONE }, at: ago(20) };
+    await send('deals.offer.created', { offer_id: 'off_gone', title: 'Red kettle', description: 'One litre', url: 'https://openvibe.deals/o/gone' }, gone);
+    await send('deals.offer.updated', { offer_id: 'off_gone', url: 'https://openvibe.deals/o/gone' }, { ...gone, at: ago(10) });
+    assert.strictEqual(await row('deals', 'offer', 'off_gone'), undefined, 'an erased account\'s update, partial or not, stores no card');
 
     // An event that states everything says nothing to keep.
     assert.strictEqual(eventToItems(envelope('deals.offer.created', { offer_id: 'off_3', title: 'T', description: 'D', url: 'https://openvibe.deals/o/3' })).items[0].keep, undefined);

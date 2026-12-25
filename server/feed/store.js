@@ -15,8 +15,9 @@
  * broadcast" as another one: one person with two streams live at once has two items (plan §I.10).
  *
  * Privacy is a property of the row: only 'public' or 'followers' exists here. listItems() never
- * returns a followers item to anyone but its author or a follower, and never returns a test
- * account's item (users.is_test), whatever the source said.
+ * returns a followers item to anyone but its author or a follower with no active block between
+ * them (either way), and never returns a test account's item (users.is_test) or an erased
+ * account's (users.deleted_at), whatever the source said.
  */
 const LIVE_WINDOW_MS = 6 * 60 * 60 * 1000;
 const COLUMNS = 'id, source_service, source_type, source_id, kind, title, text, url, site, site_name, actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, label, starts_at, occurred_at, trend, price_amount, price_currency, was_price, store_name, stat';
@@ -61,7 +62,7 @@ const ONE_ROW_PER_URL = new Set(['post', 'story', 'page']);
 /** A title that only says something was published, never what. */
 const GENERIC_TITLE = /^(New post on (the |an )|News: a new story$)/i;
 
-// When the words were true at the source (migrations/0138_feed_content_at.sql): an event's own time, or the write's
+// When the words were true at the source (migrations/0141_feed_content_at.sql): an event's own time, or the write's
 // time for a collector's read of the source as it is now. Never later than now, so a clock ahead cannot freeze a row.
 const contentAt = (v) => {
     const t = ms(v);
@@ -71,7 +72,7 @@ const contentAt = (v) => {
 
 // One thing, one row, whichever producer writes it first (review of #1595): a Wiki page's Events topics and the Wiki search
 // read both write wiki/page/<page id>. A row an earlier release wrote as wiki/post/<page id> is folded into it on the next
-// write (migrations/0140_feed_wiki_one_row.sql folds the rows already there).
+// write (migrations/0143_feed_wiki_one_row.sql folds the rows already there).
 const LEGACY_TYPES = { 'wiki:page': ['post'] };
 
 async function foldLegacy(db, key) {
@@ -92,6 +93,17 @@ async function foldLegacy(db, key) {
     }
 }
 
+/**
+ * True when the row names an erased account: nothing about them is stored again (a Live poll that read the stream list
+ * before the erasure, Live's own rows not yet erased). FOR KEY SHARE waits for an erasure that holds the users row
+ * (it locks FOR UPDATE), and holds the erasure off until this write commits, so the erasure's delete sees the row.
+ */
+async function erasedActor(db, subject) {
+    if (!subject) return false;
+    const u = await db.prepare('SELECT deleted_at FROM users WHERE subject_id = ? FOR KEY SHARE').get(String(subject));
+    return Boolean(u && u.deleted_at);
+}
+
 async function upsertItem(db, it) {
     it = { ...it, title: readableTitle(it) };
     let at = iso(it.occurred_at) || new Date().toISOString();
@@ -99,6 +111,7 @@ async function upsertItem(db, it) {
     const todayEvent = it.source_service === 'today' && String(it.source_type) === 'event';
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
+        if (await erasedActor(db, it.actor_subject)) return { item: null, created: false, skipped: true };
         await foldLegacy(db, key);
         const had = await find.get(...key);
         // `keep` (plan W3-FEED-02): the fields an update left out. A stored title or text stays rather than becoming a
@@ -131,7 +144,7 @@ async function upsertItem(db, it) {
             it.store_name ? String(it.store_name).slice(0, 60) : null,
         ];
         // Each field by its own clock (review of #1595): the title by title_at, the text by text_at, everything else by
-        // content_at (migrations/0139_feed_field_clocks.sql). A write older than a field's clock leaves that field as it is
+        // content_at (migrations/0142_feed_field_clocks.sql). A write older than a field's clock leaves that field as it is
         // and still sets the fields it is newer for, so the order writes arrive in never decides the card: a newer update
         // that left the text out does not shut out an older one that cleared it. A field a write left out (`keep`) moves
         // neither the field nor its clock. The row is locked and read in the write itself, so of two overlapping writers
@@ -290,6 +303,7 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
     const key = [it.source_service, it.source_type, String(it.source_id)];
     const find = db.prepare(`SELECT ${COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?`);
     return await db.tx(async () => {
+        if (await erasedActor(db, it.actor_subject)) return { item: null, created: false, skipped: true };
         const had = await find.get(...key);
         if (had) return { item: had, created: false };
         const at = ms(it.occurred_at);
@@ -316,7 +330,7 @@ async function upsertLiveItem(db, it, { onAir = null } = {}) {
 }
 
 /**
- * A withdrawal that sticks (migrations/0141_feed_withdrawals.sql). Wiki's search read cannot see Wiki's listing gate, so
+ * A withdrawal that sticks (migrations/0144_feed_withdrawals.sql). Wiki's search read cannot see Wiki's listing gate, so
  * a page the gate holds back, or one deleted after a read fetched it, would come back on the next read. Every writer of
  * one such card takes the same per-card lock (the ledger row, created on first touch) before it writes, so a read and a
  * withdrawal at once end withdrawn whichever commits last.
@@ -607,8 +621,13 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
     }
     if (viewerSubject) {
         const list = followed.length ? followed.map(() => '?').join(', ') : null;
-        where.push(`(i.visibility = 'public' OR (i.visibility = 'followers' AND (i.actor_subject = ?${list ? ` OR i.actor_subject IN (${list})` : ''})))`);
-        args.push(viewerSubject, ...followed);
+        // A followers item reaches a follower only while no active block stands between them, either way: a block ends
+        // the friendship but not the follow (server/identity/blocks.js), so the follow list alone is not enough. Read
+        // here, at every read, so blocks made before this rule count too.
+        const unblocked = `NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.active = 1
+            AND ((b.blocker_subject = i.actor_subject AND b.blocked_subject = ?) OR (b.blocker_subject = ? AND b.blocked_subject = i.actor_subject)))`;
+        where.push(`(i.visibility = 'public' OR (i.visibility = 'followers' AND (i.actor_subject = ?${list ? ` OR (i.actor_subject IN (${list}) AND ${unblocked})` : ''})))`);
+        args.push(viewerSubject, ...followed, ...(list ? [viewerSubject, viewerSubject] : []));
     } else {
         where.push("i.visibility = 'public'");
     }
@@ -617,6 +636,9 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
     where.push(`(i.actor_subject IS NULL OR i.actor_subject = ? OR NOT EXISTS (
         SELECT 1 FROM users u WHERE u.subject_id = i.actor_subject AND COALESCE(u.is_test, 0) = 1))`);
     args.push(viewerSubject);
+    // An erased account's things never show, to anyone (account-data.js erase deletes them; this covers a row a
+    // collector wrote before the erasure committed, and one from before this rule).
+    where.push('(i.actor_subject IS NULL OR NOT EXISTS (SELECT 1 FROM users u WHERE u.subject_id = i.actor_subject AND u.deleted_at IS NOT NULL))');
     if (before) { where.push('(i.occurred_at < ? OR (i.occurred_at = ? AND i.id < ?))'); args.push(before[0], before[0], Number(before[1])); }
     const rows = await db.prepare(`SELECT ${COLUMNS} FROM feed_items i WHERE ${where.join(' AND ')}
         ORDER BY i.occurred_at DESC, i.id DESC LIMIT ?`).all(...args, limit + 1);
