@@ -500,6 +500,24 @@ async function confirmMissing(db, service, type, keepIds, { since = null, reads 
 }
 
 /**
+ * The newest stored row of a site's type, from `from` on, that a read neither named (`keepIds`, stored source ids) nor
+ * holds a miss receipt for: a row the read cannot prove gone, so its span must not cover it (site-feeds). → ms or null
+ */
+async function newestUnnamed(db, service, type, from, keepIds = []) {
+    const keep = new Set([...keepIds].map(String));
+    const rows = await db.prepare(`SELECT i.source_id, i.occurred_at FROM feed_items i
+        WHERE i.source_service = ? AND i.source_type = ? AND i.occurred_at >= ?
+        AND NOT EXISTS (SELECT 1 FROM feed_item_misses m WHERE m.item_id = i.id)`).all(service, type, from);
+    let newest = null;
+    for (const row of rows) {
+        if (keep.has(String(row.source_id))) continue;
+        const at = new Date(row.occurred_at).getTime();
+        if (Number.isFinite(at) && (newest == null || at > newest)) newest = at;
+    }
+    return newest;
+}
+
+/**
  * What a site's latest whole read answers for (feed_source_spans, read by listItems' `reach`): spans is a Map of
  * source_type → covered_since (an ISO time, or null for a type the site withdraws explicitly). The site's other spans
  * are dropped, so a type it stopped listing, or a read that answers for nothing (an empty Map), covers nothing.
@@ -733,4 +751,4 @@ async function burstStart(db, { kind, site, before }) {
     return other ? null : iso(first.at);
 }
 
-module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeByUrl, withdrawItem, relistItem, upsertUnlessWithdrawn, removeMissing, confirmMissing, clearMisses, setSpans, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
+module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeByUrl, withdrawItem, relistItem, upsertUnlessWithdrawn, removeMissing, confirmMissing, clearMisses, setSpans, newestUnnamed, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
