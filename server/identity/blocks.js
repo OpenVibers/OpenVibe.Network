@@ -4,8 +4,9 @@ const cache = require('openvibe-shared/cache-policy');
  * Platform blocks (roadmap WS-E task 5; Contracts 0.49.0 network.block.changed, network.blocks.read).
  *
  * A person blocks someone once, here, and every product honours it: Chat (no DM, no mention notification
- * from someone who blocked you), Community (no reply to their threads, comments or pastes) and Network's own
- * notifications (none from a person the recipient blocked; server/notifications/notification-service.js).
+ * from someone who blocked you), Community (no reply to their threads, comments or pastes), Network's own
+ * notifications (none from a person the recipient blocked; server/notifications/notification-service.js) and
+ * Network's feed (a followers item never reaches a follower with a block either way; server/feed/store.js).
  *
  * user_blocks is keyed by subjects (usr_…), one row per (blocker, blocked). An unblock keeps the row with
  * active = 0 so the pair's revision keeps growing: every change raises it by one, and consumers keep the
