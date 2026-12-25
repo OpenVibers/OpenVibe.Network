@@ -107,13 +107,21 @@ async function ingest(db, source, events) {
             `SELECT subject_id FROM users WHERE subject_id IN (${subjects.map(() => '?').join(',')})
              AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0 ORDER BY id FOR SHARE`).pluck().all(...subjects) : []);
         // Lock order matches account erasure. A late or retried event cannot recreate an erased person's history.
+        // A receipt that already exists is a duplicate even when its person was erased: the retry counts once.
         const unique = new Map();
+        for (const e of events) if (!unique.has(e.id)) unique.set(e.id, e);
+        const ids = [...unique.keys()];
+        const known = new Set(ids.length ? await tx.prepare(
+            `SELECT id FROM analytics_p1_receipts WHERE source = ? AND id IN (${ids.map(() => '?').join(',')})`
+        ).pluck().all(source, ...ids) : []);
+        const fresh = new Map();
         let dropped = 0;
-        for (const e of events) {
+        for (const e of unique.values()) {
+            if (known.has(e.id)) continue;
             if (e.account && !active.has(e.account)) { dropped++; continue; }
-            if (!unique.has(e.id)) unique.set(e.id, e);
+            fresh.set(e.id, e);
         }
-        const accepted = unique.size ? Number((await tx.prepare(INSERT).get(JSON.stringify([...unique.values()]), source)).accepted) : 0;
+        const accepted = fresh.size ? Number((await tx.prepare(INSERT).get(JSON.stringify([...fresh.values()]), source)).accepted) : 0;
         return { accepted, duplicates: events.length - accepted - dropped, dropped };
     });
 }
