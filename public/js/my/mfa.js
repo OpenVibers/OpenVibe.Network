@@ -1,9 +1,12 @@
 /* Plain account security controls; presentation belongs to the account-hub design. */
 async function loadMfaSettings() {
     const root = document.getElementById('mfa-settings');
-    if (!root || isAnonSession()) return;
+    if (!root) return;
+    // The header's account, or the card says another tab switched (security.js securityReadToken).
+    const token = securityReadToken('mfa-settings', 'Authenticator');
+    if (!token || isAnonSession()) return;
     try {
-        const state = await apiFetch('/api/auth/mfa');
+        const state = await apiFetch('/api/auth/mfa', { token });
         if (!state.available && !state.enabled) { root.hidden = true; return; }
         root.hidden = false;
         root.innerHTML = '<h3>Authenticator</h3><p role="status"></p><div data-controls></div><div data-devices></div>';

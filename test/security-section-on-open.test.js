@@ -8,6 +8,9 @@
 //      cards wait for the page's first reads, or SECURITY_FIRST_WAIT_MS when those hang.
 //   3. Another tab switched to account B or to anonymous mode while this page sat on Profile: no card is read, as B or
 //      anyone; each says so and offers Reload. A renewed token of the same account still reads.
+//   4. The same holds for every later read of a card: its Try again after a failed read, and the list's refresh after
+//      an Unblock. "Sign out other devices" renews this page's own token: the list still reads, on a page with no
+//      account list too.
 // The real loadUser, showSection, apiFetch and card loaders run against a fake fetch, DOM and clock.
 //   node test/security-section-on-open.test.js (or npm test -- security-section-on-open)
 const assert = require('assert');
@@ -54,8 +57,8 @@ const PAGE_READS = ['loadStanding', 'loadThemes', 'loadThemeSubmissions', 'loadA
     'loadConsent', 'loadLabelPrefs', 'loadNotifPrefs', 'loadQuietHours', 'loadLinked', 'loadSignInMethods', 'loadAnonInfo',
     'loadEmailStatus', 'loadRecentTools'];
 
-function page({ holdMe = false } = {}) {
-    const store = { ov_token: 'tok-A', openvibe_active_account: '11',
+function page({ holdMe = false, noAccountList = false } = {}) {
+    const store = noAccountList ? { ov_token: 'tok-A' } : { ov_token: 'tok-A', openvibe_active_account: '11',
         openvibe_accounts: JSON.stringify([{ id: 11, token: 'tok-A' }, { id: 22, token: 'tok-B' }]) };
     const els = {};
     for (const id of CARDS) els[id] = new Node('div', id);
@@ -66,6 +69,7 @@ function page({ holdMe = false } = {}) {
     const pageReads = [];
     let releaseMe = null;
     const answer = (body) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => body });
+    const fail = {};   // path → how many reads of it answer 503 before the real body
     const bodies = { '/api/auth/mfa': { available: false, enabled: false }, '/api/auth/passkeys': { available: false, keys: [] },
         '/api/auth/sessions': { sessions: [] }, '/api/auth/apps': { apps: [] }, '/api/v1/me/blocks': { blocks: [] } };
     const ctx = {
@@ -75,7 +79,8 @@ function page({ holdMe = false } = {}) {
         document: { cookie: '', body: new Node('body'), getElementById: (id) => els[id] || null, createElement: (t) => new Node(t),
             querySelectorAll: (sel) => (sel === '.section' ? sections : []) },
         history: { replaceState() {} },
-        location: { pathname: '/my', hash: '', reload() {} },
+        location: { pathname: '/my', hash: '', protocol: 'https:', reload() {} },
+        confirm: () => true, alert() {},
         navigator: { onLine: true },
         window: { location: { pathname: '/my', hash: '', replace() {} }, PublicKeyCredential: function PublicKeyCredential() {} },
         OpenVibeNavbar: { init() {}, getBellMount: () => null },
@@ -84,7 +89,10 @@ function page({ holdMe = false } = {}) {
         clearTimeout() {},
         fetch: async (url, opts) => {
             const p = String(url).replace('https://openvibe.network', '');
-            requests.push({ path: p, token: String((opts.headers || {}).Authorization || '').replace('Bearer ', '') });
+            const method = opts.method || 'GET';
+            requests.push({ path: p, method, token: String((opts.headers || {}).Authorization || '').replace('Bearer ', '') });
+            if (method !== 'GET') return answer(method === 'DELETE' && p === '/api/auth/sessions' ? { ok: true, token: 'tok-A2' } : { ok: true });
+            if (fail[p] > 0) { fail[p]--; return { ok: false, status: 503, headers: { get: () => null }, json: async () => ({ error: 'busy' }) }; }
             if (p === '/api/auth/me') {
                 const me = answer({ user: { id: 11, username: 'a' }, features: {} });
                 return holdMe ? new Promise((r) => { releaseMe = () => r(me); }) : me;
@@ -100,7 +108,8 @@ function page({ holdMe = false } = {}) {
             'fetchWithTimeout', 'retryWaitMs', 'apiFetch', 'isRetryableLoadError', 'showLoadFailed', 'showSection'].map((n) => fnSource(core, n)),
         line(security, /^const NOTIF_SWITCHED = .*$/m), line(security, /^const SECURITY_FIRST_WAIT_MS = .*$/m),
         line(security, /^let securitySectionLoad = .*$/m),
-        ...['notifAccountToken', 'loadSecuritySection', 'showSecuritySwitched', 'loadSessions', 'loadApps', 'loadBlocks'].map((n) => fnSource(security, n)),
+        ...['notifAccountToken', 'loadSecuritySection', 'securityReadToken', 'showSecuritySwitched', 'loadSessions', 'loadApps', 'loadBlocks',
+            'unblockPerson', 'revokeAllSessions'].map((n) => fnSource(security, n)),
         read('public/js/my/mfa.js'), read('public/js/my/passkeys.js'), fnSource(profile, 'loadUser'),
     ].join('\n');
     vm.createContext(ctx);
@@ -111,14 +120,17 @@ function page({ holdMe = false } = {}) {
         if (!skip.has(name) && vm.runInContext(`typeof ${name}`, ctx) === 'undefined') ctx[name] = () => {};
     }
     return {
-        ctx, els, store, requests, timers,
-        securityReads: () => requests.filter((r) => SECURITY_PATHS.includes(r.path)),
+        ctx, els, store, requests, timers, bodies, fail,
+        securityReads: () => requests.filter((r) => r.method === 'GET' && SECURITY_PATHS.includes(r.path)),
+        // apiFetch's one pause before it tries a failed read again (0.6-1.5 s without Retry-After): let it pass.
+        passRetryWaits: () => p_timers(timers).forEach((t) => t.fn()),
         releasePageReads: () => pageReads.splice(0).forEach((r) => r()),
         pendingPageReads: () => pageReads.length,
         releaseMe: () => releaseMe(),
         show: (id) => vm.runInContext(`showSection(${JSON.stringify(id)})`, ctx),
     };
 }
+const p_timers = (timers) => timers.splice(0).filter((t) => t.ms >= 600 && t.ms <= 1500);
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 const once = (p, token) => {
     const reads = p.securityReads();
@@ -209,6 +221,73 @@ cases.push(['a renewed token of the same account still reads', async () => {
     await flush();
     once(p, 'tok-A2');
     drawn(p);
+}]);
+
+const switched = (p, id) => {
+    assert.strictEqual(p.els[id].hidden, false, `${id} is shown`);
+    assert.match(p.els[id].textContent, /switched accounts in another tab/, id);
+    const reload = p.els[id].find((n) => n.className.includes('load-again'));
+    assert.ok(reload && reload.textContent === 'Reload', `${id} offers Reload`);
+};
+const SECURITY_CARD_OF = { '/api/auth/mfa': 'mfa-settings', '/api/auth/passkeys': 'passkey-settings', '/api/auth/sessions': 'sessions-list',
+    '/api/auth/apps': 'apps-list', '/api/v1/me/blocks': 'blocks-list' };
+cases.push(['Try again after another tab switched to account B: no card reads as B, each says so', async () => {
+    const p = page();
+    p.els['sec-profile'].classList.add('active');
+    await p.ctx.loadUser();
+    p.releasePageReads();
+    await flush();
+    for (const path of SECURITY_PATHS) p.fail[path] = 2;   // the read and apiFetch's own retry both answer 503
+    p.show('security');
+    await flush();
+    p.passRetryWaits();
+    await flush();
+    const first = p.securityReads();
+    assert.deepStrictEqual(first.map((r) => r.path).sort(), [...SECURITY_PATHS, ...SECURITY_PATHS].sort(), 'each card: its read and apiFetch\'s one retry');
+    assert.ok(first.every((r) => r.token === 'tok-A'), 'as A');
+    const tryAgain = {};
+    for (const [path, id] of Object.entries(SECURITY_CARD_OF)) {
+        tryAgain[path] = p.els[id].find((n) => n.className.includes('load-again') && n.textContent === 'Try again');
+        assert.ok(tryAgain[path], `${id} offers Try again: ${p.els[id].textContent}`);
+    }
+    Object.assign(p.store, { ov_token: 'tok-B', openvibe_active_account: '22' });
+    const before = p.requests.length;
+    for (const path of SECURITY_PATHS) tryAgain[path].listeners.click.forEach((fn) => fn());
+    await flush();
+    assert.deepStrictEqual(p.requests.slice(before), [], 'Try again reads nothing as B');
+    for (const id of CARDS) switched(p, id);
+}]);
+cases.push(['the blocks list\'s refresh after an Unblock does not read as account B', async () => {
+    const p = page();
+    p.els['sec-profile'].classList.add('active');
+    await p.ctx.loadUser();
+    p.releasePageReads();
+    await flush();
+    p.bodies['/api/v1/me/blocks'] = { blocks: [{ subject: 'usr_01JABCDEFGHJKMNPQRSTVWXYZ0', username: 'carol', blocked_at: '2026-12-01T00:00:00Z' }] };
+    p.show('security');
+    await flush();
+    const unblock = p.els['blocks-list'].find((n) => n.textContent === 'Unblock');
+    assert.ok(unblock, 'A\'s block of carol is listed');
+    Object.assign(p.store, { ov_token: 'tok-B', openvibe_active_account: '22' });
+    unblock.listeners.click.forEach((fn) => fn());
+    await flush();
+    assert.ok(!p.securityReads().some((r) => r.token === 'tok-B'), 'no list read as B');
+    switched(p, 'blocks-list');
+}]);
+cases.push(['"Sign out other devices" renews this page\'s token: the list reads again, with no account list too', async () => {
+    for (const noAccountList of [false, true]) {
+        const p = page({ noAccountList });
+        p.els['sec-security'].classList.add('active');
+        await p.ctx.loadUser();
+        p.releasePageReads();
+        await flush();
+        once(p, 'tok-A');
+        await p.ctx.revokeAllSessions();
+        await flush();
+        const again = p.securityReads().filter((r) => r.path === '/api/auth/sessions');
+        assert.deepStrictEqual(again.map((r) => r.token), ['tok-A', 'tok-A2'], `the list reads with the renewed token (account list: ${!noAccountList})`);
+        assert.strictEqual(p.els['sessions-list'].textContent, 'No active sessions.');
+    }
 }]);
 
 (async () => {

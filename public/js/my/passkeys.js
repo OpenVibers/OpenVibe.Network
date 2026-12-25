@@ -1,8 +1,11 @@
 async function loadPasskeySettings() {
     const root = document.getElementById('passkey-settings');
-    if (!root || isAnonSession() || !window.PublicKeyCredential) return;
+    if (!root || !window.PublicKeyCredential) return;
+    // The header's account, or the card says another tab switched (security.js securityReadToken).
+    const token = securityReadToken('passkey-settings', 'Passkeys');
+    if (!token || isAnonSession()) return;
     try {
-        const state = await apiFetch('/api/auth/passkeys');
+        const state = await apiFetch('/api/auth/passkeys', { token });
         if (!state.available && !state.keys.length) { root.hidden = true; return; }
         root.hidden = false;
         root.innerHTML = '<h3>Passkeys</h3><p role="status"></p><form><label>Current password <input name="password" type="password" autocomplete="current-password" required></label><label>Authenticator or recovery code <input name="code" autocomplete="one-time-code"></label><button type="button" data-verify class="ovk-btn ovk-btn--quiet">Verify with a passkey</button><label>Passkey name <input name="name" maxlength="80"></label><button type="submit" class="ovk-btn ovk-btn--primary">Add passkey</button></form><div data-keys></div>';

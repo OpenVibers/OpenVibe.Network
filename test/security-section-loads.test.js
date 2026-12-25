@@ -98,6 +98,7 @@ async function pagePart() {
         navigator: { onLine: true },
         window: { PublicKeyCredential: function PublicKeyCredential() {} },
         isAnonSession: () => false,
+        securityReadToken: () => 'tok',   // the header's account (security-section-on-open.test.js tests the check)
         apiFetch: async (p) => { const a = answers[p].shift(); if (a instanceof Error) throw a; return a; },
         Date, Number, console,
     };
@@ -161,6 +162,7 @@ async function recoveryNoticePart() {
     const ctx = {
         document, window, navigator: { onLine: true }, console, Date, Number, Object, JSON,
         isAnonSession: () => false,
+        securityReadToken: () => 'tok',
         apiFetch: async (p) => { assert.strictEqual(p, '/api/auth/passkeys'); const a = reads.shift(); if (a instanceof Error) throw a; return a; },
         networkPasskeys: { register: async () => ({ recovery_codes: CODES }), explain: (e) => e.message, authenticate: async () => ({}) },
     };

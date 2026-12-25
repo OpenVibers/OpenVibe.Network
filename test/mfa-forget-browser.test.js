@@ -19,10 +19,11 @@ function page() {
     const ctx = {
         document, console, Date, Number, JSON,
         isAnonSession: () => false,
+        securityReadToken: () => 'tok',   // the header's account (security-section-on-open.test.js tests the check)
         isRetryableLoadError: () => false,
         showLoadFailed: () => { throw new Error('not expected'); },
         apiFetch: (p, opts) => {
-            if (!opts) { assert.strictEqual(p, '/api/auth/mfa'); return Promise.resolve(state); }
+            if (!opts.method) { assert.strictEqual(p, '/api/auth/mfa'); return Promise.resolve(state); }
             return new Promise((resolve, reject) => posts.push({ path: p, body: JSON.parse(opts.body), answer: () => resolve({ ok: true }), fail: reject }));
         },
     };
