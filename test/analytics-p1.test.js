@@ -105,6 +105,10 @@ const token = (service, cap, audience = 'openvibe.network') => {
         ]);
         const acrossDay = await send([{ ...views[1], time: oldDay.time }]);
         assert.deepEqual(await acrossDay.json(), { accepted: 0, duplicates: 1, dropped: 0 }, 'receipt ignores retry UTC-day changes');
+        const anonReplay = await send([anonViews[0]]);
+        assert.deepEqual(await anonReplay.json(), { accepted: 0, duplicates: 1, dropped: 0 }, 'a re-sent anonymous opt-out event counts once');
+        const anonOptOut = await db.prepare('SELECT anonymous, account, visitor, session, referrer_host, utm FROM analytics_p1_events WHERE id = ?').get(anonViews[0].id);
+        assert.deepEqual(anonOptOut, { anonymous: true, account: null, visitor: null, session: null, referrer_host: null, utm: {} }, 'an opt-out is kept anonymous with no stored user id');
 
         const agg = await fetch(base + '/summary?days=2');
         assert.equal(agg.status, 200);
@@ -142,6 +146,9 @@ const token = (service, cap, audience = 'openvibe.network') => {
         const work = await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(request.body.deletion_id);
         assert.equal((await accounts.erase(db, work, { now: Date.parse(work.delete_after) })).analytics_p1_events, 1);
         assert.equal(await db.prepare('SELECT count(*) FROM analytics_p1_events WHERE account = ?').pluck().get(person.subject_id), 0);
+        const replayed = await send(input);
+        assert.deepEqual(await replayed.json(), { accepted: 0, duplicates: input.length, dropped: 0 }, 'a re-sent batch counts once even after the person is deleted');
+        assert.equal(await db.prepare('SELECT count(*) FROM analytics_p1_events WHERE account = ?').pluck().get(person.subject_id), 0, 'the retry never recreates erased history');
         assert.deepEqual(await (await send([event({ account: person.subject_id })])).json(), { accepted: 0, duplicates: 0, dropped: 1 });
         assert.deepEqual(fromLive((await (await fetch(base + '/summary?days=1')).json()).buckets[0]).non_bot,
             { requests: 15, page_views: 11, visitors: 5, anonymous_requests: 6 }, 'historical de-identified rollups have no person link');
