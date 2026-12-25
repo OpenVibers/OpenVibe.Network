@@ -15,6 +15,7 @@ const cache = require('openvibe-shared/cache-policy');
  *   - providers, sessions, OAuth tokens and codes, reset and verification tokens;
  *   - modules, follows and blocks both ways, notifications, preferences, push subscriptions, effects;
  *   - history, username history, the sign-in IP log and email log;
+ *   - their cards in the network feed (feed_items), which no read lists and no later write stores again;
  *   - project memberships; a project the person owns passes to another owner or admin, else it is archived and
  *     its apps revoked;
  *   - the person's paired node principals, revoked and announced as network.link.revoked@1.
@@ -558,6 +559,14 @@ async function eraseOnce(db, candidate, at, now) {
         await del('user_follows', `follower_subject IN ${inS} OR target_id IN ${inS}`, [...subjects, ...subjects], 'follows');
         // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
         await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
+        // Their cards in the network feed (a Live "<name> went live: …" card keeps the name in its title, and its first
+        // frame): gone with them, with the saved place of a removed Today card of theirs and the handles that named them.
+        // A collector's write after this finds the account erased and stores nothing (feed/store.js erasedActor).
+        await del('feed_today_tombstones', `source_id IN (SELECT source_id FROM feed_items WHERE source_service = 'today'
+            AND source_type = 'event' AND actor_subject IN ${inS})`, subjects, 'feed_today_tombstones');
+        await del('feed_items', `actor_subject IN ${inS}`, subjects, 'feed_items');
+        await del('feed_channel_people', `subject_id IN ${inS}`, subjects, 'feed_channel_people');
+        await del('feed_quest_people', `subject IN ${inS}`, subjects, 'feed_quest_people');
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');
