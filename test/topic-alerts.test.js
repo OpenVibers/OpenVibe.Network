@@ -22,6 +22,8 @@
 //       topics and retries are swept (from the hourly notification maintenance).
 // Merge with main's erased-account rule (#1791):
 //   (8) an erased account's item is stored by no collector, and alerts no topic follower.
+// Merge with main's consumer acknowledgement (#1633):
+//   (9) a site read whose acknowledgement fails still alerts the rows it committed, once.
 //   node test/topic-alerts.test.js
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -49,19 +51,19 @@ const { getDb } = require('../server/db/database');
     const alerts = require('../server/notifications/topic-alerts');
     const events = require('../server/feed/events');
     const { createSiteFeeds } = require('../server/feed/site-feeds');
-    // No ensureSchema call: the tables are migrations/0141-0144, applied by getDb (request-time
+    // No ensureSchema call: the tables are migrations/0144-0147, applied by getDb (request-time
     // DDL fails for the non-owner app role).
     {
         // The topic migrations keep numbers of their own: the runner keys the ledger by the four-digit id, so a number
-        // main already took (0129-0140 went to push channels, stream-live, Today states, analytics, term discovery, Today tombstones, the AI training switch, feed source spans, term request days and the two erasure sweeps) would collide.
+        // main already took (0129-0143 went to push channels, stream-live, Today states, analytics, term discovery, Today tombstones, the AI training switch, feed source spans, term request days, the erasure sweeps, per-app coin keys and experience refusals) would collide.
         const fs = require('fs');
         const path = require('path');
         const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
         const idOf = (f) => f.slice(0, f.indexOf('_'));
         const dupes = files.map(idOf).filter((id, i, all) => all.indexOf(id) !== i);
         assert.deepStrictEqual(dupes, [], 'every migration id is used once');
-        const topicFiles = ['0141_topic_follows.sql', '0142_topic_alert_sent.sql', '0143_topic_alert_items.sql', '0144_topic_alert_retention.sql'];
-        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0141-0144');
+        const topicFiles = ['0144_topic_follows.sql', '0145_topic_alert_sent.sql', '0146_topic_alert_items.sql', '0147_topic_alert_retention.sql'];
+        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0144-0147');
         const applied = (await db.prepare('SELECT id FROM ov_migrations').all()).map((r) => String(r.id));
         assert.ok(topicFiles.every((f) => applied.includes(idOf(f))), 'getDb applied every topic migration');
     }
@@ -311,6 +313,23 @@ const { getDb } = require('../server/db/database');
         '/api/content/feed': { items: [], next: null } }).publicContent();
     assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM feed_items WHERE actor_subject = ?').get(hal.subject_id)).n, 0, 'no card is stored for an erased account');
     assert.deepStrictEqual([await count(2, 'kites'), await count(3, 'kites')], [0, 0], 'and no follower is alerted about one, from any collector');
+
+    // ── (9) Main's consumer acknowledgement (#1633): a failed ack still alerts what the read committed ──
+    for (const id of [2, 3]) await alerts.followTopic(db, id, 'anchors');
+    const ackCalls = [];
+    const acking = createSiteFeeds({ db, log: quiet, now: () => NOW, notifications, sites: [{ id: 'tools', name: 'Tools', url: 'https://openvibe.tools' }],
+        fetchImpl: async (url, opts = {}) => {
+            ackCalls.push(opts.method || 'GET');
+            if ((opts.method || 'GET') !== 'GET') return new Response('{"error":"temporarily unavailable"}', { status: 503 });
+            return new Response(JSON.stringify({ site: 'tools', site_name: 'Tools', ack: 'c'.repeat(32), withdrawn: [], restored: [],
+                items: [{ id: 'anchor-guide', type: 'guide', kind: 'page', title: 'Anchors', url: 'https://openvibe.tools/anchors', at: iso(NOW - 60000), tags: ['anchors'] }] }),
+            { status: 200, headers: { 'content-type': 'application/json', etag: '"anchors1"' } });
+        } });
+    await acking.run();
+    assert.deepStrictEqual(ackCalls, ['GET', 'POST'], 'the read asked for an acknowledgement, and it failed');
+    assert.deepStrictEqual([await count(2, 'anchors'), await count(3, 'anchors')], [1, 1], 'the committed rows alert although the ack failed');
+    await acking.run();
+    assert.deepStrictEqual([await count(2, 'anchors'), await count(3, 'anchors')], [1, 1], 'the re-read after the failed ack alerts nobody twice');
 
     // ── (7) Tracking parameters, retries past freshness, undated items, the sweep ────────────
     assert.strictEqual(alerts.canonicalUrl('https://openvibe.video/watch/v9/?utm_source=feed&b=2&fbclid=x&a=1#t'), '//openvibe.video/watch/v9?a=1&b=2', 'tracking dropped, the rest ordered');

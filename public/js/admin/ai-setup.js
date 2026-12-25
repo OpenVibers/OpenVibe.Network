@@ -306,6 +306,7 @@ function renderAiSetupProgress() {
 
 function selectAiSetupStep(id) {
     aiSetupStep = id;
+    if (id === AI_SETUP_MACHINES) aiSetupMachinesShown = null;   // opening it again asks a service that did not answer again
     renderAiSetup();
     const main = document.getElementById('setup-main');
     if (main && window.matchMedia && window.matchMedia('(max-width: 800px)').matches) main.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -996,9 +997,13 @@ async function saveAiSetupRanks() {
     if (aiSetupStep === AI_SETUP_FREE) renderAiSetup();
 }
 // ── Machines and GPUs (2026-11-16) ──
-let aiSetupMachines = null;
+let aiSetupMachines = null;        // the last complete read (every service that holds these keys answered)
+let aiSetupMachinesShown = null;   // the read on screen, complete or not, until the step is opened again
+let aiSetupMachinesAsked = 0;      // reads started
+let aiSetupMachinesDrawn = 0;      // the newest read whose answer is kept: an older one landing later changes nothing
 async function loadAiSetupMachines(force) {
     if (aiSetupMachines && !force) return aiSetupMachines;
+    const seq = ++aiSetupMachinesAsked;
     const [compute, setup] = await Promise.all([
         api('/api/admin/ai/config/run/run.compute').catch((e) => ({ error: (e && e.message) || 'OpenVibe.Run did not answer' })),
         api('/api/admin/setup').catch((e) => ({ error: (e && e.message) || 'The Setup checklist could not be read' })),
@@ -1008,14 +1013,22 @@ async function loadAiSetupMachines(force) {
     for (const g of (setup && setup.groups) || []) for (const r of g.rows || []) {
         if (r.kind === 'key' && (r.namespace === 'ai.gpus' || (r.service === 'run' && /^run\.(?!compute$)/.test(String(r.namespace || ''))))) rows.push(r);
     }
-    aiSetupMachines = { compute, keys: rows, setupError: setup && setup.error };
-    return aiSetupMachines;
+    // AI and Run hold these keys. One that did not answer just now (slow, stopped; not one that has no settings) is named,
+    // never read as "no key is asked", and the step reads again the next time it opens.
+    const silent = ((setup && setup.services) || []).filter((s) => (s.service === 'ai' || s.service === 'run') && !s.answered && s.retry !== false);
+    const out = { compute, keys: rows, silent, setupError: setup && setup.error };
+    // A read that started before one already kept (the step opened again meanwhile) is dropped, complete or not.
+    if (seq < aiSetupMachinesDrawn) return aiSetupMachines || aiSetupMachinesShown;
+    aiSetupMachinesDrawn = seq;
+    aiSetupMachines = silent.length || out.setupError ? null : out;
+    aiSetupMachinesShown = out;
+    return out;
 }
 function renderAiSetupMachines() {
     const main = document.getElementById('setup-main');
     if (!main) return;
-    if (!aiSetupMachines) { main.innerHTML = '<div class="loading">Reading the machines…</div>'; loadAiSetupMachines().then(() => { if (aiSetupStep === AI_SETUP_MACHINES) renderAiSetup(); }); return; }
-    const m = aiSetupMachines;
+    const m = aiSetupMachines || aiSetupMachinesShown;
+    if (!m) { main.innerHTML = '<div class="loading">Reading the machines…</div>'; loadAiSetupMachines().then(() => { if (aiSetupStep === AI_SETUP_MACHINES) renderAiSetup(); }); return; }
     const v = (m.compute && m.compute.values) || {};
     const pools = Object.entries(v.pools || {});
     const KIND = { function: 'Functions', code: 'Code', browser: 'Browsers', linux: 'Linux', desktop: 'Desktops', gpu: 'GPUs' };
@@ -1025,18 +1038,20 @@ function renderAiSetupMachines() {
             <span class="setup-machine-name"><strong>${esc(name)}</strong><span class="muted">${esc(KIND[pl.kind] || pl.kind || '')}${pl.gpu_mb ? ` · ${Math.round(Number(pl.gpu_mb) / 1024)} GB GPU` : ''}${pl.max_machines != null ? ` · up to ${esc(String(pl.max_machines))}` : ''}</span></span>
             <span class="setup-machine-from">${esc((pl.providers || []).join(', ') || 'no provider yet')}</span></div>`).join('')}</div>`
         : '<p class="setup-note">No pool yet. A pool says what kind of machine (a desktop, a browser, a GPU …), from which providers, and how many at most.</p>';
-    const STATE = { connected: ['Connected', 'ok'], needed: ['Needed', 'bad'], not_working: ['Not working', 'bad'], optional: ['Not set', 'todo'] };
+    const STATE = { connected: ['Connected', 'ok'], needed: ['Needed', 'bad'], not_working: ['Not working', 'bad'], provider: ['Provider problem', 'todo'], optional: ['Not set', 'todo'] };
     const keyRows = m.keys.length ? `<div class="setup-machines">${m.keys.map((r) => {
         // a key that comes with another row's sign-up (plan new 381) is not one more thing needed
-        const st = r.state === 'needed' && r.after ? [r.after.why === 'same_account' ? 'Same account' : r.after.why === 'first' ? 'Waits' : 'Same step', 'todo'] : STATE[r.state] || [r.state, 'muted'];
+        const st = r.problem && r.problem.unknown ? ['Not known', 'todo'] : r.state === 'needed' && r.after ? [r.after.why === 'same_account' ? 'Same account' : r.after.why === 'first' ? 'Waits' : 'Same step', 'todo'] : STATE[r.state] || [r.state, 'muted'];
         return `<div class="setup-machine"><span class="setup-machine-name"><strong>${esc(r.title)}</strong><span class="muted">${esc(r.service_name || r.service)}</span></span><span class="setup-pill ${esc(st[1])}">${esc(st[0])}</span></div>`;
-    }).join('')}</div>` : `<p class="setup-note">${m.setupError ? esc(m.setupError) : 'No rental or GPU marketplace asks for a key.'}</p>`;
+    }).join('')}</div>` : m.setupError || (m.silent && m.silent.length) ? '' : '<p class="setup-note">No rental or GPU marketplace asks for a key.</p>';
+    const silentNote = m.setupError ? `<p class="setup-note bad">${esc(m.setupError)}</p>`
+        : (m.silent || []).map((s) => `<p class="setup-note bad">${esc(s.why || `${s.name || s.service} did not answer.`)} Its keys for renting are not listed until it answers.</p>`).join('');
     main.innerHTML = `<article class="setup-card">
         <header class="setup-card-head"><div><span class="setup-kicker">Where AI and agents run</span><h3 id="setup-step-title">Machines and GPUs</h3>
             <p class="setup-what">Rented machines and GPUs, your own computers, and the desktops and browsers agents use: one network of machines for models, coding agents and desktop agents.</p></div></header>
         <section class="setup-free-sec"><h4>Rented machines and GPUs</h4>${status}${poolRows}
             <a class="btn btn-outline btn-sm" href="https://openvibe.run/api/v1/compute" target="_blank" rel="noopener">Open the pools</a></section>
-        <section class="setup-free-sec"><h4>Keys for renting</h4>${keyRows}
+        <section class="setup-free-sec"><h4>Keys for renting</h4>${silentNote}${keyRows}
             <a class="btn btn-outline btn-sm" href="/admin#setup">Add or test keys in Setup</a></section>
         <section class="setup-free-sec"><h4>Your own computers</h4>
             <p>Pair a computer with OpenVibe.Link and it runs models, coding agents and desktop agents for you, and for whoever you share it with. Each person gets their own sandbox on it.</p>
