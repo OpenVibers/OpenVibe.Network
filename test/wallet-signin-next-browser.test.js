@@ -2,7 +2,8 @@
 // Plan card 89 (PRODUCT-04): a signed-out person who follows a Wallet link is sent to sign in with a local ?next=
 // and, once signed in, comes back to the Wallet page. Before: the Wallet sent ?return=, and /login?next=/wallet
 // said "Sign in to open your Wallet" but went to the home page after sign-in, because login.js read only ?return=.
-// A ?next= that names another host (even an owned one) is never followed; ?return= keeps its own rules.
+// login.js reads one target, requestedReturn() (?return=, else ?next=; #1603): a ?next= is held to exactly the rules
+// of ?return=, so it opens no place a ?return= could not, and the start route's safeReturn checks it again.
 const assert = require('assert');
 const os = require('os');
 const fs = require('fs');
@@ -57,31 +58,41 @@ async function loginReady(page) {
             } finally { await page.close().catch(() => {}); }
         }
 
-        // 2. Where the sign-in page sends the person back: a local ?next= only; ?return= still wins and keeps its rules.
+        // 2. Where the sign-in page sends the person back (requestedReturn(): ?return=, else ?next=). A local ?next= comes
+        //    back and rides on the provider button; ?return= wins when it has a value. Any other ?next= gets exactly
+        //    what the same ?return= gets: the same place after sign-in and the same provider link, never more.
         const cases = [
             ['?next=%2Fwallet', '/wallet', 'return=%2Fwallet'],
             ['?next=%2Fwallet%3Ftab%3Dactivity', '/wallet?tab=activity', 'return=%2Fwallet%3Ftab%3Dactivity'],
             ['?return=%2Fmy&next=%2Fwallet', '/my', 'return=%2Fmy'],
-            ['?next=https%3A%2F%2Fevil.example%2Fwallet', '/', null],
-            ['?next=https%3A%2F%2Fopenvibe.live%2Fwallet', '/', null],
-            ['?next=%2F%2Fevil.example%2Fwallet', '/', null],
-            ['?next=%2F%5Cevil.example%2Fwallet', '/', null],
-            ['?next=javascript%3Aalert(1)', '/', null],
-            ['?next=%2Fwallet%0Aevil', '/', null],
+            ['?return=&next=%2Fwallet', '/wallet', 'return=%2Fwallet'],
+            ['?next=https%3A%2F%2Fevil.example%2Fwallet', '/'],
+            ['?next=https%3A%2F%2Fopenvibe.live%2Fwallet', 'https://openvibe.live/wallet'],
+            ['?next=%2F%2Fevil.example%2Fwallet', '/'],
+            ['?next=%2F%5Cevil.example%2Fwallet', '/'],
+            ['?next=javascript%3Aalert(1)', '/'],
+            ['?next=%2Fwallet%0Aevil', '/'],
             ['', '/', null],
         ];
         const page = await h.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
+        const read = async (query) => {
+            await page.goto(`${srv.base}/login${query}`, { maxMs: 30000 });
+            await loginReady(page);
+            return JSON.parse(await page.evaluate(`JSON.stringify({
+                back: getReturnUrl(),
+                provider: new URL(providerStartUrl('google')).searchParams.get('return'),
+            })`));
+        };
         try {
             for (const [query, back, provider] of cases) {
-                await page.goto(`${srv.base}/login${query}`, { maxMs: 30000 });
-                await loginReady(page);
-                const got = JSON.parse(await page.evaluate(`JSON.stringify({
-                    back: getReturnUrl(),
-                    provider: new URL(providerStartUrl('google')).search,
-                })`));
+                const got = await read(query);
                 assert.strictEqual(got.back, back, `/login${query} returns to ${back}`);
-                if (provider) assert.ok(got.provider.includes(provider), `/login${query}: the provider button keeps ${provider} (${got.provider})`);
-                else assert.ok(!/[?&]return=/.test(got.provider), `/login${query}: the provider button carries no return (${got.provider})`);
+                if (provider === null) assert.strictEqual(got.provider, null, `/login${query}: the provider button carries no return`);
+                else if (provider) assert.strictEqual(`return=${encodeURIComponent(got.provider)}`, provider, `/login${query}: the provider button keeps ${provider}`);
+                else {
+                    const asReturn = await read(query.replace(/^\?next=/, '?return='));
+                    assert.deepStrictEqual(got, asReturn, `/login${query} is held to the rules of the same ?return=`);
+                }
             }
         } finally { await page.close().catch(() => {}); }
     } finally {
