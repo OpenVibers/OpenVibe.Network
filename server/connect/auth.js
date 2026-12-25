@@ -16,6 +16,17 @@ const { serviceAuth } = require('openvibe-contracts');
 const { verifySession } = require('../auth/session');
 const callers = require('./callers');
 
+/**
+ * The account behind a key or a service token is still open: its users row is there and is not erased, merged into
+ * another or banned (the same rule as first-party.js person()). A key outlives nothing: after erasure, a merge or a
+ * ban it opens no app of the person's. A failed lookup throws; it never counts as an open account.
+ */
+async function openAccount(db, subject) {
+    const user = await db.prepare('SELECT deleted_at, merged_into, is_banned FROM users WHERE subject_id = ?').get(String(subject || ''));
+    return !!user && !user.deleted_at && !user.merged_into && !user.is_banned;
+}
+const CLOSED = { ok: false, status: 401, code: 'connect.unauthenticated', detail: 'the account behind this token is closed' };
+
 const bearer = (req) => {
     const h = String(req.headers.authorization || '');
     return h.startsWith('Bearer ') ? h.slice(7).trim() : null;
@@ -29,6 +40,7 @@ async function resolveCaller(db, req, { config, publicKey, issuer } = {}) {
     if (token.startsWith(callers.KEY_PREFIX)) {
         const row = await callers.findByKey(db, token);
         if (!row) return { ok: false, status: 401, code: 'connect.unauthenticated', detail: 'that key is not known' };
+        if (!await openAccount(db, row.subject)) return CLOSED;
         return { ok: true, subject: row.subject, caller: row, kind: 'key' };
     }
 
@@ -51,7 +63,9 @@ async function resolveCaller(db, req, { config, publicKey, issuer } = {}) {
             if (!allowed.includes(service.toLowerCase())) {
                 return { ok: false, status: 403, code: 'connect.service_not_allowed', detail: 'this service may not act for people in Connect' };
             }
+            if (!await openAccount(db, person)) return CLOSED;
             const row = await callers.ensureServiceCaller(db, person, service, service);
+            if (!row) return CLOSED;   // erased between the check and the write: no caller row is made for it
             return { ok: true, subject: person, caller: row, kind: 'service', service };
         }
     }
@@ -62,6 +76,7 @@ async function resolveCaller(db, req, { config, publicKey, issuer } = {}) {
         if (!out.error) {
             const subject = out.user.subject_id || out.user.subject || String(out.user.id);
             const row = await callers.ensurePersonCaller(db, subject, out.user.display_name || out.user.username || 'You');
+            if (!row) return CLOSED;
             return { ok: true, subject, caller: row, kind: 'person', user: out.user };
         }
     }
@@ -69,4 +84,4 @@ async function resolveCaller(db, req, { config, publicKey, issuer } = {}) {
     return { ok: false, status: 401, code: 'connect.unauthenticated', detail: 'that token is not accepted here' };
 }
 
-module.exports = { resolveCaller, bearer };
+module.exports = { resolveCaller, bearer, openAccount };
