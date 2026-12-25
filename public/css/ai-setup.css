@@ -78,6 +78,15 @@
 .setup-cost{font-weight:800;color:var(--accent-light)}
 .setup-result-body{padding:12px}
 .setup-result-body p{margin:0;line-height:1.55}
+/* Plan 35: which saved key a test sent, the provider's answer, routing now, the saved and staged revisions. */
+.setup-keyfacts{margin:10px 0 0;display:grid;gap:4px;font-size:12.5px;line-height:1.45}
+.setup-keyfacts>div{display:grid;grid-template-columns:minmax(0,8.5em) minmax(0,1fr);gap:8px}
+.setup-keyfacts dt{color:var(--text-muted);font-weight:700}
+.setup-keyfacts dd{margin:0;color:var(--text);overflow-wrap:anywhere}
+.setup-keyfacts dd.is-ok{color:var(--success-text,var(--success))}
+.setup-keyfacts dd.is-todo{color:var(--warning-text,var(--warning))}
+.setup-keyfacts dd.is-bad{color:var(--danger-text,var(--danger))}
+.setup-prov-out{margin:8px 0 0;font-size:12.5px;overflow-wrap:anywhere}
 .setup-result-body blockquote{margin:0;padding:10px 12px;border-left:3px solid var(--accent);background:var(--bg-card);border-radius:4px;font-size:13px;line-height:1.55}
 .setup-picture{display:block;width:256px;height:256px;max-width:100%;border-radius:10px;border:1px solid var(--border);object-fit:cover;background:var(--bg-card)}
 .setup-vector{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--text-secondary);word-break:break-all}
@@ -262,3 +271,10 @@
 .setup-plan-state.ok{color:var(--success-text,var(--success,#16a34a))}
 .setup-plan-state.todo{color:var(--warning-text,var(--warning))}
 .setup-start-card .btn [data-ov-icon],.setup-card-head .btn [data-ov-icon]{width:16px;height:16px;vertical-align:-3px}
+/* What "Use the recommended set" did (12-24): each job, its recommended offer's health, filled or kept with the reason. */
+.setup-fill { margin-top: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-secondary); }
+.setup-fill h3 { margin: 0 0 4px; font-size: 15px; }
+.setup-fill-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 14em); gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.setup-fill-row .setup-done-out { overflow-wrap: anywhere; }
+.setup-fill-row .setup-done-out.todo { color: var(--warning-text, var(--warning)); }
+@media (max-width: 560px) { .setup-fill-row { grid-template-columns: minmax(0, 1fr) auto; } .setup-fill-row .setup-done-out { grid-column: 1 / -1; } }

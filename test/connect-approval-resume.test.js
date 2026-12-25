@@ -251,9 +251,9 @@ const { startApp } = require('./helpers/connect-app');
             assert.strictEqual(own.length, 1, 'one migration adds used_at');
             const id = own[0].slice(0, 4);
             // The SDK runner stops the boot on two files with one number, or a pending file below an applied one:
-            // main had 0138 when this was merged.
+            // main had 0140 when this was merged.
             assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === id), own, 'no other migration has its number');
-            assert.ok(id > '0138', `${own[0]} comes after main's newest migration, 0138_term_request_days.sql`);
+            assert.ok(id > '0140', `${own[0]} comes after main's newest migration, 0140_feed_erased_accounts.sql`);
             const before = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-connect-approval-used-'));
             for (const f of files) if (f.slice(0, 4) < id) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
             const t = await createTestDb({ migrations: before, store: process.env.NETWORK_TEST_STORE || 'pglite', service: 'network', log: silent });

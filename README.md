@@ -614,6 +614,9 @@ Contracts 0.49.0; `server/identity/blocks.js`). `user_blocks` is keyed by subjec
   (DMs, mentions) and Community (replies) keep projections from their own Events subscriptions.
 - Network's notifications: nothing is created from a person the recipient blocked (`sender_id` as a Network
   id, or `actor_subject`); moderation, system and admin notices always are.
+- Follows: a block ends the friendship and the follows between the two, both ways (each a `network.follow.deleted`
+  from `system:network`), and while it stands neither can follow the other (`409 follows.blocked`, for a product
+  following on someone's behalf too). The person's other followers keep following.
 
 ---
 
@@ -830,7 +833,8 @@ Google-style account management supporting up to 5 accounts:
 
 **Creator analytics** (roadmap WS-E task 6, Contracts 0.68.0; `server/analytics/creators.js`) are built from
 events, not from Live's tables. Every `live.stream.ended` becomes one `creator_streams` row, with the stream's
-totals from the event's `stats`: counts only, never who watched or chatted, and kept 400 days.
+totals from the event's `stats`: counts only, never who watched or chatted, and kept 400 days. Account
+deletion erases a streamer's rows, and an erased or merged account's analytics answer 404.
 `GET /api/v1/creators/:creator/analytics?days=` shows everyone streams, minutes and peak viewers. The creator,
 and services with `network.analytics.creator.read` (Live's dashboards), also get average viewers, chatters,
 messages and watch minutes.
@@ -1158,6 +1162,6 @@ MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
 - openvibe-contracts: v0.494.0
-- openvibe-sdk: v0.243.0
-- openvibe-shared: v4.514.0
+- openvibe-sdk: v0.246.0
+- openvibe-shared: v4.519.0
 <!-- versions:end -->
