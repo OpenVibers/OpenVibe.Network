@@ -48,9 +48,11 @@ const { createFrameService } = require('../server/frame/service');
     try {
         await everywhere(BLOCKED, true, 'a follower sees a followers item before any block');
 
-        // The author blocks a follower: the follow stays, the item leaves that person's answers.
+        // The author blocks a follower. A block ends the follow (follows.test.js); a pair blocked before that rule still has
+        // one, so it is put back here: even then the item leaves that person's answers.
+        const oldFollow = () => db.prepare('UPDATE user_follows SET active = 1 WHERE follower_subject = ? AND target_id = ?').run(BLOCKED, AUTHOR);
         await blocks.setBlock(db, AUTHOR, BLOCKED, true);
-        assert.ok(await db.prepare("SELECT 1 FROM user_follows WHERE follower_subject = ? AND target_id = ? AND active = 1").get(BLOCKED, AUTHOR), 'the follow itself is still there');
+        assert.strictEqual((await oldFollow()).changes, 1, 'an older follow stands beside the block');
         await everywhere(BLOCKED, false, 'a follower the author blocked does not see it');
         await everywhere(OTHER, true, 'another follower still sees it');
         for (const path of ['/api/v1/feed?', '/api/v1/feed/wall?', '/api/v1/feed/search?q=quiet&']) {
@@ -59,12 +61,13 @@ const { createFrameService } = require('../server/frame/service');
         const read = await store.listItems(db, { viewerSubject: BLOCKED, followed: await store.followedSubjects(db, BLOCKED), limit: 20 });
         assert.ok(!read.rows.some((r) => r.source_id === 'fb1'), 'listItems itself leaves it out');
 
-        // Unblocked, the follow counts again.
+        // Unblocked, that follow counts again.
         await blocks.setBlock(db, AUTHOR, BLOCKED, false);
         await everywhere(BLOCKED, true, 'after the unblock the follower sees it again');
 
         // The other way round: the follower blocks the author.
         await blocks.setBlock(db, BLOCKED, AUTHOR, true);
+        await oldFollow();
         await everywhere(BLOCKED, false, 'a follower who blocked the author does not see it');
         await everywhere(OTHER, true, 'another follower still sees it');
     } finally {
