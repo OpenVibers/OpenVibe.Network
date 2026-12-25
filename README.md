@@ -830,7 +830,8 @@ Google-style account management supporting up to 5 accounts:
 
 **Creator analytics** (roadmap WS-E task 6, Contracts 0.68.0; `server/analytics/creators.js`) are built from
 events, not from Live's tables. Every `live.stream.ended` becomes one `creator_streams` row, with the stream's
-totals from the event's `stats`: counts only, never who watched or chatted, and kept 400 days.
+totals from the event's `stats`: counts only, never who watched or chatted, and kept 400 days. Account
+deletion erases a streamer's rows, and an erased or merged account's analytics answer 404.
 `GET /api/v1/creators/:creator/analytics?days=` shows everyone streams, minutes and peak viewers. The creator,
 and services with `network.analytics.creator.read` (Live's dashboards), also get average viewers, chatters,
 messages and watch minutes.
