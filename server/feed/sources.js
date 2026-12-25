@@ -661,6 +661,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 title: `${name} went live: ${clean(s.title, 160) || 'a stream'}`, url,
                 site: 'live', site_name: 'Live', actor_name: name, actor_subject: who, origin: 'user',
                 occurred_at: started, live_now: true }, { onAir: liveIds });
+            if (!r.item) continue; // an erased account's stream: no card
             if (r.created) created++;
             // A reconnect kept the broadcast's first item: that item is the one on air now.
             liveIds.add(String(r.item.source_id));

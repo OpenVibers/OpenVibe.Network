@@ -15,6 +15,7 @@
  */
 const crypto = require('crypto');
 const { newId } = require('./ids');
+const { NOT_ERASED } = require('./callers');
 
 const STATES = ['pending', 'approved', 'denied', 'expired'];
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
@@ -68,9 +69,10 @@ async function request(db, { subject, callerId, app, action, summary, input, ttl
     const id = newId('cap');
     const at = nowIso();
     const expires = new Date(Date.parse(at) + ttlMs).toISOString();
-    await db.prepare(`INSERT INTO connect_approvals (id, subject, caller_id, app, action, summary, input_digest, state, created_at, expires_at)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
-        .run(id, subject, callerId, app, action, String(summary || `${app}.${action}`).slice(0, 500), digestOf(input), at, expires);
+    const r = await db.prepare(`INSERT INTO connect_approvals (id, subject, caller_id, app, action, summary, input_digest, state, created_at, expires_at)
+                      SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? WHERE ${NOT_ERASED}`)
+        .run(id, subject, callerId, app, action, String(summary || `${app}.${action}`).slice(0, 500), digestOf(input), at, expires, subject);
+    if (!r.changes) fail(401, 'connect.unauthenticated', 'the account behind this token is closed');
     return view(await db.prepare('SELECT * FROM connect_approvals WHERE id = ?').get(id));
 }
 
