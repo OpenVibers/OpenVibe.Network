@@ -24,6 +24,9 @@
  *                 at their original timestamp even though they are not in the current page.
  *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
  *                 so the old generic per-type time-window removal is skipped and still-public history cannot be cut.
+ *     ack         the poll asks for consumer acknowledgement (`X-Feed-Ack: 1`); a source that answers with an `ack`
+ *                 token gets POST /api/v1/feed/public/ack only after this response has committed. If the
+ *                 acknowledgement fails the ETag is not accepted, so the next poll re-reads and retries the ack.
  *     two reads   without `withdrawn`, a row the list stops naming leaves only when the next read misses it too
  *                 (SRC-01: one bad read must not remove a row). The first miss is a receipt in feed_item_misses
  *                 (store.confirmMissing), written in the read's transaction; while one waits, the ETag is not kept,
@@ -36,6 +39,7 @@
 const store = require('./store');
 
 const PATH = '/api/v1/feed/public';
+const ACK_TOKEN = /^[0-9a-f]{32}$/;
 const MISSING_WAIT_MS = 60 * 60 * 1000;
 const WITHDRAW_BATCH = 2000;
 const ID = /^[A-Za-z0-9._:~-]{1,160}$/;
@@ -121,16 +125,17 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const auth = site.authHeaders && typeof site.authHeaders === 'function' ? (site.authHeaders() || {}) : {};
         const request = async (b) => await fetchImpl(`${b}${PATH}?limit=50`, {
             redirect: 'error', signal: AbortSignal.timeout(5000),
-            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}), ...auth },
+            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', 'X-Feed-Ack': '1', ...(st.etag ? { 'If-None-Match': st.etag } : {}), ...auth },
         });
         let r = null;
+        let rEndpoint = null;
         let absent = 0;
         let failed = false;
         for (const endpoint of endpoints) {
             let res = null;
             try { res = await request(endpoint); } catch { failed = true; continue; }
             if (res.status === 404) { absent++; continue; }
-            if (res.ok || res.status === 304) { r = res; break; }
+            if (res.ok || res.status === 304) { r = res; rEndpoint = endpoint; break; }
             failed = true;
         }
         if (!r) {
@@ -257,6 +262,22 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             await store.setSpans(db, site.id, spans);
             return { created, removed, pending };
         });
+        const ackToken = typeof d.ack === 'string' && ACK_TOKEN.test(d.ack) ? d.ack : null;
+        if (ackToken) {
+            let acked = false;
+            try {
+                const ar = await fetchImpl(`${rEndpoint}${PATH}/ack?ack=${encodeURIComponent(ackToken)}`, {
+                    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+                    headers: { 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)' },
+                });
+                acked = Boolean(ar && ar.ok);
+            } catch { acked = false; }
+            if (!acked) {
+                // Keep the validator cleared: the next poll re-reads the body and retries the acknowledgement.
+                if (log && log.warn) log.warn(`[Feed sources] ${site.id} feed: acknowledgement failed; re-reading next pass`);
+                return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
+            }
+        }
         // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.
         state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null) });
         return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
