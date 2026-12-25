@@ -9,6 +9,12 @@ let guideData = null;      // { setup, ai, machines, access, progress }
 let guideModel = null;     // OVGuideRules.build(...)
 let guideAt = 'welcome';
 let guideBusy = false;
+// Plan 35 (owner audit 12-08: a test passed on the settings file key while the key saved in Setup was refused): the
+// last "Test … now" answer, kept for the step it ran on, so the card says which saved value was tested, what the
+// provider said and whether routing can use it, not only that the test answered. Cleared when everything is read again;
+// a test still waiting then is not drawn when it answers (guideTestEpoch counts the clears).
+let guideTest = null;
+let guideTestEpoch = 0;
 
 const GUIDE_STATE = {
     done: ['Done', 'ok', 'fa-circle-check'], todo: ['To do', 'todo', 'fa-circle-dot'], needs_you: ['Needs you', 'you', 'fa-hand'],
@@ -43,6 +49,8 @@ async function guideRead() {
 async function loadGuide() {
     const box = document.getElementById('guide-content');
     if (!box) return;
+    guideTest = null;
+    guideTestEpoch += 1;
     box.replaceChildren(gEl('p', 'muted', ['Reading what is set up…']));
     try { await guideRead(); } catch (e) { box.replaceChildren(gEl('p', 'guide-bad', [e.message || 'The guide could not read the live state.'])); return; }
     const want = (location.hash || '').replace(/^#/, '');
@@ -170,6 +178,7 @@ function guideDraw() {
         }
         card.append(rec);
     }
+    if (guideTest && guideTest.at === s.id) card.append(guideTestBox(guideTest));
     const acts = gEl('div', 'guide-acts');
     if (s.open) acts.append(gEl('a', 'btn btn-outline', [s.open.label, ' ', gIcon(s.open.href.startsWith('http') ? 'fa-arrow-up-right-from-square' : 'fa-arrow-right')], { href: s.open.href, ...(s.open.href.startsWith('http') ? { target: '_blank', rel: 'noopener' } : {}) }));
     card.append(acts);
@@ -203,6 +212,36 @@ function guideDraw() {
     box.replaceChildren(head, gEl('div', 'guide-body', [fold, card]));
 }
 
+/**
+ * "Test … now": one tiny request through the job's route. OpenVibe.AI's answer, or its problem body when the test
+ * fails, is read by ai-setup.js's aiSetupKeyFacts (the same lines as the AI setup page): which saved value was sent and
+ * its revision, what the provider said to it, routing now, the saved and the staged revision. A refused or unproven
+ * key is never told as "It works"; an AI from before (no such fields) only says it answered.
+ */
+async function guideStepTest(s, a) {
+    let r; let failed = false; let message = '';
+    const epoch = guideTestEpoch;
+    try { r = await api(`/api/admin/ai/setup/test/${encodeURIComponent(a.step)}`, { method: 'POST', body: {} }); } catch (e) {
+        failed = true; r = (e && e.body) || {}; message = (e && e.message) || 'The test did not answer.';
+    }
+    const facts = typeof aiSetupKeyFacts === 'function' ? aiSetupKeyFacts(r) : null;
+    const said = facts ? r.authorization : null;
+    const locked = !!(facts && facts.locked) || r.code === 'setup.key_locked';
+    const [head, tone] = failed ? [locked ? 'Key locked' : 'It did not work', 'bad']
+        : said === 'accepted' ? ['It works', 'ok'] : said === 'refused' ? ['It answered, but the key was refused', 'bad']
+            : facts ? ['It answered, but the key is not proven', 'todo'] : ['It answered', 'todo'];
+    const via = !failed && r.provider ? `${r.provider}${r.model ? ' · ' + r.model : ''}${r.latency_ms ? ` · ${Math.round(r.latency_ms)} ms` : ''}` : '';
+    // "Read everything again" while this waited cleared the answers: the late one is not put back on the card.
+    if (epoch === guideTestEpoch) guideTest = { at: s.id, head, tone, message: failed ? message : via, rows: facts ? facts.rows : [] };
+    if (typeof toast === 'function') toast(head, tone === 'ok' ? 'success' : tone === 'bad' ? 'error' : 'warning');
+}
+
+/** The test's answer on its step's card: a heading, then one line each for what AI said. */
+function guideTestBox(t) {
+    const dl = gEl('dl', 'guide-test-facts', t.rows.map(([k, v, tone]) => gEl('div', '', [gEl('dt', '', [k]), gEl('dd', tone ? `is-${tone}` : '', [v])])));
+    return gEl('div', `guide-test is-${t.tone}`, [gEl('p', 'guide-test-h', [t.head]), t.message ? gEl('p', 'guide-test-m', [t.message]) : null, t.rows.length ? dl : null], { role: 'status' });
+}
+
 /** "Use recommended": one step's setting, through the routes the rest of the panel uses; then everything is read again. */
 async function guideApply(s, button) {
     if (guideBusy) return;
@@ -212,7 +251,7 @@ async function guideApply(s, button) {
     const failed = [];
     try {
         if (a.type === 'ai-recommended') await api('/api/admin/ai/setup/recommended', { method: 'POST', body: {} });
-        else if (a.type === 'ai-test') await api(`/api/admin/ai/setup/test/${encodeURIComponent(a.step)}`, { method: 'POST', body: {} });
+        else if (a.type === 'ai-test') { await guideStepTest(s, a); return; }
         else if (a.type === 'ai-caps') {
             for (const [kind, usd] of Object.entries(a.caps || {})) {
                 try { await api(`/api/admin/ai/setup/caps/${encodeURIComponent(kind)}`, { method: 'PUT', body: { cap_usd: usd } }); } catch (e) { failed.push(`${kind}: ${e.message}`); }
