@@ -27,23 +27,41 @@
  *     ack         the poll asks for consumer acknowledgement (`X-Feed-Ack: 1`); a source that answers with an `ack`
  *                 token gets POST /api/v1/feed/public/ack only after this response has committed. If the
  *                 acknowledgement fails the ETag is not accepted, so the next poll re-reads and retries the ack.
- *     two reads   without `withdrawn`, a row the list stops naming leaves only when the next read misses it too
- *                 (SRC-01: one bad read must not remove a row). The first miss is a receipt in feed_item_misses
- *                 (store.confirmMissing), written in the read's transaction; while one waits, the ETag is not kept,
- *                 so the second read is a whole new answer, never a 304 of the first. A row named in `items` or
- *                 `restored` loses its receipt. A read with `withdrawn`, one marked partial (`partial: true`,
- *                 `complete: false`, `truncated: true`, a `sources` part not 'ok') or one dating an item impossibly
- *                 (unparsable, not ISO, a day its month lacks, before 2000, over a year ahead) removes nothing by
- *                 silence and clears every receipt.
+ *     silence     without `withdrawn`, a row the list stops naming leaves only when the response proves the list was
+ *                 not cut for its type AND two reads in a row miss it (SRC-01: a bounded list must not turn silence
+ *                 into a deletion, and one bad read must not remove a row). A list can be cut by the page limit
+ *                 (LIMIT) and by a site's own cap per type (Design: twelve releases, in its changelog's order, not by
+ *                 time), and neither cut is visible, so the proof is: a clean response (no continuation or partial
+ *                 mark, a `total` that equals what it served, every item one this reader takes, every `at` a real ISO
+ *                 time: not 2026-02-30, not before 2000, not over a year ahead), under the limit, naming fewer of that
+ *                 type than the most this reader has seen a clean response name (a cap that held more then is not full
+ *                 now, so everything of the type the site still has is listed). A site can lower its cap (Design went from
+ *                 43 releases to twelve), so once a clean list names a newcomer of the type and no more of it than the
+ *                 clean list before (something was pushed out), that count is the cap now: the type removes nothing
+ *                 on that read, and later reads compare against it. A reader that has not seen such a list
+ *                 yet (a restart) proves nothing and removes nothing. Then, per type, only rows strictly newer than
+ *                 its oldest listed row can leave; rows at that time may sit past a cut and stay. The first miss is a
+ *                 receipt in feed_item_misses (store.confirmMissing), written in the read's transaction; while one
+ *                 waits, the ETag is not kept, so the second read is a whole new answer, never a 304 of the first. A
+ *                 row named in `items` or `restored` on a clean read loses its receipt, and so does the row such an item
+ *                 is stored as (a URL twin), whatever the read proves for its type. A listed item keeps the row it is
+ *                 stored as (a post whose address is already a row updates that row, store.upsertItem), and so does a
+ *                 `restored` item. A read with `withdrawn`, or one that is not clean, removes nothing by silence and clears every
+ *                 receipt. Anything less keeps every row.
  */
 const store = require('./store');
 
 const PATH = '/api/v1/feed/public';
+const LIMIT = 50;
 const ACK_TOKEN = /^[0-9a-f]{32}$/;
 const MISSING_WAIT_MS = 60 * 60 * 1000;
 const WITHDRAW_BATCH = 2000;
 const ID = /^[A-Za-z0-9._:~-]{1,160}$/;
 const TYPE = /^[a-z][a-z0-9_-]{0,39}$/;
+// A response that says it goes on (a cursor, a next page, a cut) is not the whole list.
+const CONTINUED = ['next', 'next_cursor', 'cursor', 'more', 'has_more', 'partial', 'truncated'];
+// The time a site states, as openvibe-shared/feed-source serves it; a looser date ('Dec 10, 2026') proves no cutoff.
+const ISO_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const KINDS = new Set(['post', 'pic', 'clip', 'video', 'live', 'meme', 'deal', 'work', 'game', 'wiki', 'news', 'poll', 'update', 'stream', 'event', 'quest', 'report']);
 
 function onSite(url, base) {
@@ -81,7 +99,9 @@ function plausibleAt(v, nowMs) {
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
 function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6 } = {}) {
-    const state = new Map();   // site id → { etag, missingUntil }
+    // site id → { etag, missingUntil, counts: Map type → most items one clean list named (or the cap last seen full),
+    //             named: Map type → the stored ids the last clean list named }
+    const state = new Map();
 
     function feedRow(site, bases, siteName, it) {
         let url = null;
@@ -123,7 +143,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const bases = [...new Set([base, fetchBase, altBase].filter(Boolean))];
         const endpoints = [...new Set([fetchBase, altBase].filter(Boolean))];
         const auth = site.authHeaders && typeof site.authHeaders === 'function' ? (site.authHeaders() || {}) : {};
-        const request = async (b) => await fetchImpl(`${b}${PATH}?limit=50`, {
+        const request = async (b) => await fetchImpl(`${b}${PATH}?limit=${LIMIT}`, {
             redirect: 'error', signal: AbortSignal.timeout(5000),
             headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', 'X-Feed-Ack': '1', ...(st.etag ? { 'If-None-Match': st.etag } : {}), ...auth },
         });
@@ -167,13 +187,27 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 withdrawnKeys.add(`${String(w.type)}:${String(w.id)}`);
             }
         }
-        state.set(site.id, { etag: null });
+        // Silence can only be read on a clean list (see the header): nothing marked as cut or continued, and every
+        // item one this reader takes with an ISO time. A malformed row can carry any time, so it never sets a cutoff.
+        const cut = CONTINUED.some((k) => d[k] !== undefined && d[k] !== null && d[k] !== false) || markedPartial(d)
+            || (d.total !== undefined && d.total !== null && d.total !== d.items.length);
+        const clean = !explicit && !cut && d.items.every((it) => feedRow(site, bases, siteName, it) !== null && ISO_AT.test(String(it.at)) && plausibleAt(it.at, now()));
+        state.set(site.id, { etag: null, counts: st.counts, named: st.named });
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
         const videoFeed = site.id === 'media-hub';
         const applied = await db.tx(async () => {
             let removed = 0;
             let created = 0;
+            // What each type's items are stored as: the listed id, and the row an item actually updated (a URL twin).
+            const kept = new Map();
+            const keep = (type, res, row) => {
+                if (!kept.has(type)) kept.set(type, new Set());
+                kept.get(type).add(row.source_id);
+                if (res && res.item && res.item.source_type === type) kept.get(type).add(String(res.item.source_id));
+            };
+            // What each listed item is stored as (its URL twin, or itself), by its type and listed id.
+            const storedAs = new Map();
             let pending = 0;
             // Explicit withdrawals run first, in bounded batches, until every entry is handled. A key named here
             // never gets ingested below: withdrawal wins over items and restored.
@@ -201,6 +235,8 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 const res = videoFeed && row.source_type === 'video'
                     ? await store.applyVideoSiteItem(db, row, { touch: true })
                     : await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
+                keep(row.source_type, res, row);
+                storedAs.set(`${row.source_type}:${row.source_id}`, res && res.item && res.item.source_type === row.source_type ? String(res.item.source_id) : row.source_id);
                 if (res && res.created) created++;
             }
             // Republished rows outside the page window arrive as full items in `restored`. A Today row already
@@ -215,52 +251,86 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         const res = videoFeed && row.source_type === 'video'
                             ? await store.applyVideoSiteItem(db, row, { touch: true })
                             : await store.upsertItem(db, site.id === 'today' ? row : { ...row, touch: true });
+                        keep(row.source_type, res, row);
                         if (res && res.created) created++;
                     }
                 }
             }
-            // What the site no longer lists, inside the time its list covers, leaves the feed (12-11: Design's first
-            // list had 43 releases, its next one twelve): per type, only rows newer than the list's oldest item; older
-            // ones are history. A source with explicit withdrawals owns its removals, so the cutoff never touches its
-            // still-public history. Silence is only believed twice: a first miss leaves a receipt, the next one removes.
-            // Every row the read names, in `items` or `restored`, is a sighting and loses its receipt. A read that owns
-            // its removals (`withdrawn`), says it is partial, or dates an item impossibly infers nothing and breaks
-            // every chain of misses: only two whole, believable reads in a row remove a row (SRC-01).
-            const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
-            const listed = d.items.filter(named);
-            const sighted = [...listed, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
-            const believable = !explicit && !markedPartial(d) && listed.every((it) => plausibleAt(it.at, now()));
-            // How far back this read answers for the site's rows (feed_source_spans): a site's own feed page shows an
-            // older row only while it is covered (the review of #1684). A whole read with `withdrawn` covers every row
-            // of the types it serves; a believable one without, each listed type from its oldest item (the removals
-            // below reach no further); any other read covers nothing, so the site's old rows fall back to the 60 days.
+            // What the site no longer lists leaves only on proof and on the second read (SRC-01, see the header). Per
+            // type: the items it names now (distinct keys) and their oldest time. A type the list names fewer of than
+            // the most a clean list ever did is not at any cap of the site's, and a clean list under the limit was not
+            // cut by the page, so every row of that type the site still has is named: an unnamed row strictly newer
+            // than the type's oldest listed row is gone, once a second read says so. A row at that time may sit past a
+            // cut (date-only times, bulk imports) and stays; older rows are history. A type named as often as before
+            // (or more) may be at a cap that dropped a still-public row (Design: a new release pushes out the
+            // thirteenth, whatever its date): silence there proves nothing, and its receipts wait as they are.
+            const byType = new Map();
+            // How far back this read answers for the site's rows (feed_source_spans, main's #1684): a site's own feed
+            // page shows a row older than 60 days only while a span covers it. A whole read with `withdrawn` covers
+            // every row of the types it serves. A clean one without it covers, per listed type, the rows from where
+            // every stored row of the type is one it named or one waiting on a miss receipt (set below); any other
+            // read covers nothing, so the site's old rows fall back to the 60 days.
             const spans = new Map();
             if (explicit && !markedPartial(d)) {
-                for (const it of [...sighted, ...d.withdrawn.filter(named)]) spans.set(String(it.type), null);
+                const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
+                const served = [...d.items, ...(Array.isArray(d.restored) ? d.restored : []), ...d.withdrawn].filter(named);
+                for (const it of served) spans.set(String(it.type), null);
             }
-            if (!believable) {
+            if (!clean) {
                 await store.clearMisses(db, site.id);
             } else {
-                await store.clearMisses(db, site.id, sighted.map((it) => `${String(it.type)}:${String(it.id)}`));
-                const byType = new Map();
-                for (const it of listed) {
-                    const e = byType.get(it.type) || { ids: [], oldest: Infinity };
-                    e.ids.push(String(it.id)); e.oldest = Math.min(e.oldest, Date.parse(it.at));
+                const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
+                const sighted = [...d.items, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
+                // A sighting clears the receipt of the row the item is stored as, too: a post listed under a new id
+                // updates its URL twin (store.upsertItem), and that row was just seen, whether or not this read can
+                // prove anything for its type (an ineligible read runs no confirmMissing to clear it).
+                const seen = new Set(sighted.map((it) => `${String(it.type)}:${String(it.id)}`));
+                for (const [type, stored] of kept) for (const id of stored) seen.add(`${type}:${id}`);
+                await store.clearMisses(db, site.id, [...seen]);
+                for (const it of d.items) {
+                    const e = byType.get(it.type) || { keys: new Set(), stored: new Set(), oldest: Infinity };
+                    e.keys.add(String(it.id));
+                    const key = `${String(it.type)}:${String(it.id)}`;
+                    e.stored.add(storedAs.has(key) ? storedAs.get(key) : String(it.id));
+                    const at = Date.parse(it.at);
+                    if (at < e.oldest) e.oldest = at;
                     byType.set(it.type, e);
                 }
-                for (const it of sighted) {
-                    const e = byType.get(it.type);
-                    if (e) e.ids.push(String(it.id));
-                }
+                const before = st.counts || new Map();
+                // A cap seen full: the type names a row the last clean list did not, and no more rows than it did, so
+                // one was pushed out to make room. Its count is the site's cap now (a site may lower it), and this
+                // read proves nothing for the type.
+                const prior = st.named || new Map();
                 for (const [type, e] of byType) {
-                    spans.set(type, new Date(e.oldest).toISOString());
-                    const gone = await store.confirmMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString(), reads: 2 });
-                    removed += gone.removed;
-                    pending += gone.pending;
+                    const last = prior.get(type);
+                    e.full = !!last && e.stored.size <= last.size && [...e.stored].some((id) => !last.has(id));
+                }
+                if (d.items.length < LIMIT) {
+                    for (const [type, e] of byType) {
+                        if (e.full || !before.has(type) || e.keys.size >= before.get(type)) continue;
+                        const gone = await store.confirmMissing(db, site.id, type, [...(kept.get(type) || [])], { since: new Date(e.oldest).toISOString(), reads: 2 });
+                        removed += gone.removed;
+                        pending += gone.pending;
+                    }
+                }
+                // A type's span starts at its oldest listed row, unless a stored row from then on is neither named nor
+                // waiting on a receipt: a row this read cannot prove gone (a tie at the oldest time, a type whose cap
+                // may be full) may be one the site hid, so the span starts just after the newest such row.
+                for (const [type, e] of byType) {
+                    const unproven = await store.newestUnnamed(db, site.id, type, new Date(e.oldest).toISOString(), [...(kept.get(type) || [])]);
+                    spans.set(type, new Date(unproven == null ? e.oldest : unproven + 1).toISOString());
                 }
             }
             await store.setSpans(db, site.id, spans);
-            return { created, removed, pending };
+            const counts = new Map(st.counts || []);
+            const named = new Map(st.named || []);
+            if (clean) {
+                for (const [type, e] of byType) {
+                    counts.set(type, e.full ? e.keys.size : Math.max(counts.get(type) || 0, e.keys.size));
+                    named.set(type, e.stored);
+                }
+            }
+            return { created, removed, pending, counts, named };
         });
         const ackToken = typeof d.ack === 'string' && ACK_TOKEN.test(d.ack) ? d.ack : null;
         if (ackToken) {
@@ -273,13 +343,15 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 acked = Boolean(ar && ar.ok);
             } catch { acked = false; }
             if (!acked) {
-                // Keep the validator cleared: the next poll re-reads the body and retries the acknowledgement.
+                // Keep the validator cleared: the next poll re-reads the body and retries the acknowledgement. The read
+                // has committed, so what it proved about the list (the per-type counts) is kept.
+                state.set(site.id, { etag: null, counts: applied.counts, named: applied.named });
                 if (log && log.warn) log.warn(`[Feed sources] ${site.id} feed: acknowledgement failed; re-reading next pass`);
                 return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
             }
         }
         // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.
-        state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null) });
+        state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null), counts: applied.counts, named: applied.named });
         return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
     }
 
