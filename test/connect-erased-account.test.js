@@ -3,7 +3,7 @@
 // they made answers 401, and the sealed app logins, callers and keys, grants, approvals, standing rules, call log and
 // daily counters hold no row for them; another person's are untouched. A call that was already under way writes no row
 // back, a service acting for them is refused, a key of a banned or merged account answers 401 too, and an account
-// erased before this rule is refused at once and cleaned by migrations/0141_connect_erased_accounts.sql.
+// erased before this rule is refused at once and cleaned by migrations/0142_connect_erased_accounts.sql.
 //   node test/connect-erased-account.test.js
 const assert = require('assert');
 const crypto = require('crypto');
@@ -172,7 +172,7 @@ const TABLES = ['connect_credentials', 'connect_callers', 'connect_approvals', '
             for (const [t, n] of Object.entries(await rowsOf(subject))) assert.ok(n > 0, `the earlier erasure kept ${t}`);
             const early = { subject, key: made.key };
             assert.strictEqual((await mcp(early.key, 'tools/list')).status, 401);
-            await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0141_connect_erased_accounts.sql'), 'utf8'));
+            await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0142_connect_erased_accounts.sql'), 'utf8'));
             assert.deepStrictEqual(await rowsOf(early.subject), none);
             for (const [t, n] of Object.entries(await rowsOf(bob.subject))) assert.ok(n > 0, `bob keeps ${t} after the migration`);
         });
