@@ -134,6 +134,12 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     // A store's picture (Deals) on an address every site's img-src allows: Network's (server/feed/pictures.js).
     const pictures = createPictures({ privateKey, baseUrl: config.baseUrl || issuer || 'https://openvibe.network', now });
     let started = false;
+    const daysAgo = (n) => new Date(now() - n * 86400000).toISOString();
+    // A scoped read (a site's own Feed page, a chip, Following, a search): 60 days of every row, and back a year the rows
+    // their site's latest whole read still answers for (store.listItems `reach`, feed_source_spans). An older row no read
+    // reaches can be a thing its site has since hidden or deleted (the review of #1684: Community's collector removes
+    // only within 30 days, a site's list without `withdrawn` only back to its oldest item), so it stays out.
+    const scopedWindow = () => ({ since: daysAgo(60), reach: daysAgo(365) });
     const handleCouponOffers = couponOfferPage({ db });
     async function finishCouponRun(card, { hour }, q) {
         let count = card.group ? card.group.count : 1;
@@ -197,9 +203,13 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         // The general feed (no kind, site, search or Following) reads people's things apart from the runs sources post with
         // no person (store.RUN_KINDS), and adds the newest one or two of those below.
         const general = !kind && !site && !kinds.length && !sites.length && !q && !following;
+        // Every page reads 60 days. A scoped one (a site's own Feed page, a chip, Following, words) reaches back a year too,
+        // as search does, for the rows their site's latest read still answers for (scopedWindow): a quiet site's things
+        // are older than 60 days (12-22: Tips' two goals from August and Inventory's 50 items from October were stored,
+        // yet ?site=tips and ?site=inventory answered nothing at all).
         const base = {
             kind, site, kinds, sites, q, followed, following, before, viewerSubject: viewer && viewer.subject,
-            limit: Math.min(400, want * 6 + 40), since: new Date(now() - 60 * 86400000).toISOString(), runsApart: general,
+            limit: Math.min(400, want * 6 + 40), ...(general ? { since: daysAgo(60) } : scopedWindow()), runsApart: general,
         };
         const skip = before ? burstsOf(before.done || []) : [];
         let read = await store.listItems(db, { ...base, skipBursts: skip });
@@ -445,7 +455,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (following && !viewer) return problem(res, 401, 'feed.sign_in_required', 'Sign in to see the people you follow');
             if (closed) return res.json({ items: [], next_cursor: null });
             const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
-            const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
+            const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, ...scopedWindow() });
             const actors = await actorsFor(db, read.rows);
             const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
             const kept = spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want);
