@@ -158,6 +158,7 @@ const REVIEWED = {
     'server/auth/providers/openid2.js fetch': [2, 'Steam\'s fixed OpenID endpoint and GetPlayerSummaries'],
     'server/auth/providers/routes.js fetch': [2, 'the owner\'s verify read: the fixed authorize or OpenID endpoint'],
     'server/developer/event-relay.js sdk client': [4, 'OV_EVENTS_INTERNAL_URL (operator config)'],
+    'server/admin/crawlers.js sdk client': [1, 'the staff Crawlers page (12-23): openvibe-sdk/report at Report\'s operator-configured public base (config.feed.reportUrl, OV_REPORT_URL, default https://openvibe.report), the SDK\'s fixed /api/v1/traffic and /api/v1/traffic/bots/<name> paths with the name cut to 80 characters and percent-encoded, a 1/7/30 day window, no token or cookie sent, 5 s timeout, one retry; no request value names a host'],
     'server/discord/discord-service.js fetch': [2, 'discord.js channels.fetch: Discord API only'],
     'server/discord/discord-service.js discord.js': [1, 'discord.js login: Discord gateway only'],
     // The generic .login matcher also catches the SDK's non-Discord handler.
@@ -187,6 +188,7 @@ const REVIEWED = {
     'server/actions/index.js fetch': [7, 'The Action Center: OpenVibe.Actor, OpenVibe.Codes and OpenVibe.AI only (OV_ACTOR_INTERNAL_URL, OV_CODES_INTERNAL_URL, OV_AI_INTERNAL_URL, loopback); the paths are fixed (the decide route, the cancel route, the retry route of Actor or AI, Actor\'s public GET /api/v1/skills catalogue, and Actor\'s POST /api/v1/runs for a catalogue skill whose id must match the skill id pattern), the subject is the signed-in person\'s own usr_ id, and an item id must match [A-Za-z0-9_-]{1,80}'],
     'server/profile/card.js fetch': [2, 'Operator-configured Quest and Live bases only, fixed paths with encoded canonical identities, no redirects, two second timeout'],
     'server/profile/public.js fetch': [5, 'Inventory, Quest and Play use configured service bases and checked subject IDs. Live and Space use public JSON by validated subject; Community pastes use an encoded username. Place reads use configured service bases, fixed paths, no redirects, 2 s timeouts and no caller token or host'],
+    'server/profile/brand-picture.js fetch': [1, 'the admin brand readback (staff only, off until NETWORK_BRAND_PROFILES lists handles): a listed brand account\'s own stored picture, only when shownAvatar says it is on the fixed host openvibe.media (https); a GET of the first 64 KB with a Range header, the stream read no further, 6 s timeout; no request value names a host'],
     'server/profile/avatar.js fetch': [5, 'Live (push) and Media (ingest, release) internal URLs from config, and OpenVibe.AI\'s internal URL for the photo\'s look (12-12, /tune: the photo goes as a data URL, nothing is fetched from it); a picture is never fetched here — Media\'s ingest fetches it (asserted below)'],
     'server/push/push-service.js web-push': [1, 'a person\'s push endpoint: endpointAllowed() at subscribe and send, connections through safeLookup (asserted below)'],
     'server/registry/deploy-drift.js fetch': [2, 'fixed hosts: api.github.com (compare) and github.com (git ls-refs); the repository matches REPO_RE (OpenVibers/ only)'],
@@ -198,6 +200,7 @@ const REVIEWED = {
     'server/registry/machines.js fetch': [1, 'the machines hub calls Bot: the internal URL from operator config (OV_BOT_INTERNAL_URL, loopback by default), the paths are fixed, the machine id is a checked dev_ id (percent-encoded) and the person is named in a header, never in the URL'],
     'server/presence/index.js fetch': [2, "Live and Chat internal URLs from operator config (loopback defaults): Live's public /api/streams (fixed path, 2 s timeout, held 30 s) and Chat's POST /internal/chat/dm/peers (fixed path, 1.5 s, the subject list in the body); never a request value names a host"],
     'server/updates/routes.js fetch': [1, 'OV_BLOG_INTERNAL_URL (operator config)'],
+    'server/profile/brand-outside.js fetch': [1, 'the brand readback (plan new 373, an operator\'s script only, no route): signed-out GETs to the fixed https hosts discord.com, t.me and api.github.com with fixed paths and an id checked by each service\'s pattern and percent-encoded, and of each shown picture only on its service\'s own image host (cdn.discordapp.com, cdnN.telesco.pe or cdnN.cdn-telegram.org, avatars.githubusercontent.com; a Range GET of its first 64 KB, read no further); any other host is refused before the request, a redirect is followed by hand only to the same https host (three hops at most), no cookie or token is sent, one 10 s timeout and a 1 MB body cap'],
 };
 
 /** JS source with comments blanked (strings, template literals and regex literals kept). */

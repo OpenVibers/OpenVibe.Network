@@ -1242,6 +1242,10 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     router.post('/agents/:id/memory', dockJson, dockRelay('actor', 'POST', (req) => agentPath(req, '/memory')));
     router.patch('/agents/:id/memory/:mem', dockJson, dockRelay('actor', 'PATCH', (req) => MEMORY_ID.test(String(req.params.mem || '')) ? agentPath(req, `/memory/${req.params.mem}`) : null));
     router.delete('/agents/:id/memory/:mem', dockRelay('actor', 'DELETE', (req) => MEMORY_ID.test(String(req.params.mem || '')) ? agentPath(req, `/memory/${req.params.mem}`) : null));
+    // The sheet's Access (plan 57): take back one step the person said this agent may always take. Actor checks it
+    // is the person's own agent and a rule still in force (else 404); the next identical step asks again.
+    const ALLOW_ID = /^alw_[0-9A-HJKMNP-TV-Z]{26}$/;
+    router.delete('/agents/:id/access/:allow', dockRelay('actor', 'DELETE', (req) => ALLOW_ID.test(String(req.params.allow || '')) ? agentPath(req, `/access/${req.params.allow}`) : null));
     // OpenVibe.Codes' person tasks API (the Dock's Code tab): the latest tasks running first, one start, one stop.
     // ?limit= is the list's cap (the Dock asks with 8); the stop's id is a tsk_ id, anything else is not a task.
     const TASK_ID = /^tsk_[0-9A-HJKMNP-TV-Z]{26}$/;
