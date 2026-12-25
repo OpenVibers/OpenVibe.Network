@@ -107,13 +107,21 @@ async function ingest(db, source, events) {
             `SELECT subject_id FROM users WHERE subject_id IN (${subjects.map(() => '?').join(',')})
              AND deleted_at IS NULL AND merged_into IS NULL AND coalesce(is_anon, 0) = 0 ORDER BY id FOR SHARE`).pluck().all(...subjects) : []);
         // Lock order matches account erasure. A late or retried event cannot recreate an erased person's history.
+        // A receipt that already exists is a duplicate even when its person was erased: the retry counts once.
         const unique = new Map();
+        for (const e of events) if (!unique.has(e.id)) unique.set(e.id, e);
+        const ids = [...unique.keys()];
+        const known = new Set(ids.length ? await tx.prepare(
+            `SELECT id FROM analytics_p1_receipts WHERE source = ? AND id IN (${ids.map(() => '?').join(',')})`
+        ).pluck().all(source, ...ids) : []);
+        const fresh = new Map();
         let dropped = 0;
-        for (const e of events) {
+        for (const e of unique.values()) {
+            if (known.has(e.id)) continue;
             if (e.account && !active.has(e.account)) { dropped++; continue; }
-            if (!unique.has(e.id)) unique.set(e.id, e);
+            fresh.set(e.id, e);
         }
-        const accepted = unique.size ? Number((await tx.prepare(INSERT).get(JSON.stringify([...unique.values()]), source)).accepted) : 0;
+        const accepted = fresh.size ? Number((await tx.prepare(INSERT).get(JSON.stringify([...fresh.values()]), source)).accepted) : 0;
         return { accepted, duplicates: events.length - accepted - dropped, dropped };
     });
 }
@@ -197,13 +205,15 @@ async function summary(db, sites, { days = 7, grain = 'day', now = Date.now() } 
     return { as_of: new Date(now).toISOString(), granularity: grain, timezone: 'UTC', suppress_below: 5, buckets };
 }
 
-async function exportFor(db, userId, limit) {
+// Subjects are the person's own and every account folded into it, directly or nested: the same set erasure deletes.
+async function exportFor(db, subjects, limit) {
+    if (!subjects.length) return { rows: [], truncated: false };
     const rows = await db.prepare(`
         SELECT "time", site, route, method, status, duration_ms, bytes, kind, client_class, device_class,
                referrer_host, utm, country
-        FROM analytics_p1_events WHERE account IN (SELECT subject_id FROM users WHERE id = ? OR merged_into = ?)
+        FROM analytics_p1_events WHERE account = ANY(?::text[])
         ORDER BY "time" DESC, day DESC, source, id LIMIT ?
-    `).all(userId, userId, limit + 1);
+    `).all(subjects, limit + 1);
     return { rows: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
