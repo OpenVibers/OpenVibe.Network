@@ -726,6 +726,12 @@ function mcDuration(ms) {
     const s = Math.round(ms / 1000);
     return s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 }
+/** One job: how it went, then (on the box of all machines) where, its class, when, how long, and a failure's exit code. */
+function mcJobRow(j, where) {
+    const word = MC_JOB_WORDS[j.state] || j.state;
+    const bits = [where, j.class, j.created_at ? mcAgo(j.created_at) : '', mcDuration(j.wall_ms), j.state === 'failed' && j.exit_code != null ? `exit ${j.exit_code}` : ''].filter(Boolean);
+    return mcEl('li', `mc-job is-${j.state}`, [mcEl('b', '', [word]), mcEl('small', '', [bits.join(' · ')])]);
+}
 function mcJobsBlock(m) {
     const block = mcEl('div', 'mc-jobs');
     const list = mcEl('ul', 'mc-jobs-list');
@@ -736,11 +742,7 @@ function mcJobsBlock(m) {
             const out = await apiFetch(`/api/v1/machines/${encodeURIComponent(m.id)}/jobs`);
             const jobs = (out && out.jobs) || [];
             const others = Number(out && out.others) || 0;
-            list.replaceChildren(...jobs.map((j) => {
-                const word = MC_JOB_WORDS[j.state] || j.state;
-                const bits = [j.class, j.created_at ? mcAgo(j.created_at) : '', mcDuration(j.wall_ms), j.state === 'failed' && j.exit_code != null ? `exit ${j.exit_code}` : ''].filter(Boolean);
-                return mcEl('li', `mc-job is-${j.state}`, [mcEl('b', '', [word]), mcEl('small', '', [bits.join(' · ')])]);
-            }));
+            list.replaceChildren(...jobs.map((j) => mcJobRow(j)));
             const days = Number(out && out.days) || 30;
             const words = [];
             if (!jobs.length) words.push(`No jobs of yours ran here in the last ${days} days.`);
@@ -753,6 +755,45 @@ function mcJobsBlock(m) {
         }
     }
     return { block, load };
+}
+
+/* Jobs on all your machines (plan 286, the Link strip's Jobs): every machine's Jobs tab in one list, newest first, each
+   job with the machine it ran on. openvibe.link/jobs lands on the hub as ?jobs=1, read here before the page writes its
+   section into the address (boot.js runs after this script). A machine whose jobs could not be read is named, never
+   counted as one with no jobs. Each read is numbered: an older read's late answer draws nothing over a newer one. */
+const mcJobsWanted = typeof location !== 'undefined' && /(?:^|[?&])jobs=1(?:&|$)/.test(String(location.search || ''));
+let mcJobsRead = 0;
+let mcJobsShown = false;
+async function loadMachineJobs() {
+    const box = document.getElementById('mc-jobs-all');
+    if (!box) return;
+    const run = ++mcJobsRead;
+    const again = mcEl('button', 'btn btn-outline btn-small', ['Refresh'], { type: 'button' });
+    again.addEventListener('click', () => { loadMachineJobs(); });
+    const head = mcEl('div', 'mc-jobs-top', [mcEl('h3', 'ma-h', [mcEl('span', 'icon', [mcIcon('fa-list-check')]), ' Jobs on all your machines']), again]);
+    let out;
+    try { out = (await apiFetch('/api/v1/machines/jobs')) || {}; } catch (e) {
+        if (run !== mcJobsRead) return;
+        box.replaceChildren(head, mcEl('p', 'mc-confirm is-bad', [e.status === 401 ? 'Sign in again to see your jobs.' : 'Your jobs could not be read just now. Try Refresh.']));
+        box.hidden = false;
+        return;
+    }
+    if (run !== mcJobsRead) return;
+    const name = (m) => m.name || 'A machine';
+    const names = new Map((out.machines || []).map((m) => [m.id, name(m)]));
+    const jobs = Array.isArray(out.jobs) ? out.jobs : [];
+    const unread = Array.isArray(out.unread) ? out.unread : [];
+    const days = Number(out.days) || 30;
+    const others = (out.machines || []).reduce((n, m) => n + (Number(m.others) || 0), 0);
+    const notes = [];
+    if (!jobs.length && !unread.length) notes.push(mcEl('p', 'mc-confirm', [`No jobs of yours ran on your machines in the last ${days} days.`]));
+    if (unread.length) notes.push(mcEl('p', 'mc-confirm is-bad', [`The jobs on ${unread.map(name).join(', ')} could not be read just now. Try Refresh.`]));
+    if (others) notes.push(mcEl('p', 'mc-confirm', [`${others} ${others === 1 ? 'job' : 'jobs'} for other people ran on your machines in the last ${days} days.`]));
+    if (Number(out.more) > 0) notes.push(mcEl('p', 'mc-confirm', [`${out.more} more ${out.more === 1 ? 'machine is' : 'machines are'} not in this list: open its card for its jobs.`]));
+    const list = mcEl('ul', 'mc-jobs-list', jobs.map((j) => mcJobRow(j, names.get(j.machine_id) || 'A machine')));
+    box.replaceChildren(head, mcEl('p', 'muted ma-note', [`Your own jobs of the last ${days} days, newest first. Each machine's card has its own too.`]), ...(jobs.length ? [list] : []), ...notes);
+    box.hidden = false;
+    if (mcJobsWanted && !mcJobsShown) { mcJobsShown = true; if (box.scrollIntoView) box.scrollIntoView({ block: 'start' }); }
 }
 
 /** The desks running on this machine: watched/taken over, stopped, or put on the owner's Live channel. */
@@ -1205,6 +1246,8 @@ async function loadMachines() {
         machines.sort((a, b) => (b.online === true) - (a.online === true));
         if (count) count.textContent = `${machines.length} paired · ${machines.filter((m) => m.online).length} online now`;
         if (!machines.length) {
+            const jobsBox = document.getElementById('mc-jobs-all');
+            if (jobsBox) { mcJobsRead++; jobsBox.replaceChildren(); jobsBox.hidden = true; }
             list.replaceChildren(mcEl('div', 'mc-empty', [mcIcon('fa-laptop'), mcEl('p', '', [mcEl('b', '', ['No machines yet.']), ' Pair a computer: you get one command to run on it, and it shows up here.'])]));
             return;
         }
@@ -1218,9 +1261,12 @@ async function loadMachines() {
         // #machine-<id>-you or -others (pairing's line, here or in OpenVibe Link): that card, on that tab.
         if (!mcEl._wentTo && mcGoToTab(location.hash)) mcEl._wentTo = true;
         if (wanted && !mcEl._wentTo) { mcEl._wentTo = true; wanted.scrollIntoView({ block: 'start' }); wanted.classList.add('is-linked'); }
+        loadMachineJobs().catch(() => {});
         if (typeof loadMachineAccess === 'function') loadMachineAccess().catch(() => {});
     } catch (e) {
         if (count) count.textContent = '';
+        const jobsBox = document.getElementById('mc-jobs-all');
+        if (jobsBox) { mcJobsRead++; jobsBox.replaceChildren(); jobsBox.hidden = true; }
         list.replaceChildren(mcEl('p', 'muted', [e.status === 401 ? 'Sign in to see your machines.' : 'Your machines could not be read just now.']));
     }
 }

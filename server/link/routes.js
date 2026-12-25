@@ -79,6 +79,7 @@ function llmsTxt() {
         '',
         `- [Install Link](${SITE}/install): the latest release's installer, as a script to run`,
         `- [Your machines](${SITE}/machines): the signed-in Link machine hub (pair, capabilities, online state)`,
+        `- [Your jobs](${SITE}/jobs): the signed-in list of the jobs on all your machines and how each went`,
         `- [Automations](${SITE}/automations): what runs for you (copilot steps, agents on a schedule, robot routines) and where each is managed`,
         '',
         '```sh',
@@ -186,7 +187,7 @@ function createLinkRoutes({ releaseId, releaseApi = release, db = null, config =
         const path = url.pathname;
 
         // Link's middleware routes have no Express route template; label the machines hub and its aliases for analytics.
-        if (path === '/machines' || path.startsWith('/machines/') || path === '/pair' || path === '/panel' || path === '/add-computer') {
+        if (path === '/machines' || path.startsWith('/machines/') || path === '/pair' || path === '/jobs' || path === '/panel' || path === '/add-computer') {
             req.ovAnalyticsRoute = '/machines';
         }
 
@@ -237,6 +238,11 @@ function createLinkRoutes({ releaseId, releaseApi = release, db = null, config =
         // the host's 301 onto openvibe.network, a 404 (Codex's Link hub walk, plan 8.2, 12-09).
         if (path === '/send') {
             return res.set('Cache-Control', 'no-store').redirect(302, `${SITE}/#send`);
+        }
+        // Jobs on all your machines (plan 286, the strip's Jobs) is a box of the hub: ?jobs=1 survives the sign-in round trip
+        // (a #hash does not), and the hub's page goes to the box once it is drawn.
+        if (path === '/jobs') {
+            return res.set('Cache-Control', 'no-store').redirect(302, `${SITE}/machines?jobs=1`);
         }
         if (path === '/panel') {
             return res.set('Cache-Control', 'no-store').redirect(302, `${SITE}/machines`);

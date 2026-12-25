@@ -807,6 +807,10 @@ html[data-ov-motion=off] .me-act:hover{transform: none}
 .mc-job small { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
 .mc-job.is-failed b { color: var(--danger-text, var(--danger, #ef4444)); }
 .mc-job.is-running b { color: var(--accent, #3b82f6); }
+/* Jobs on all your machines (my/machines.js, plan 286): the heading and Refresh on one line, wrapping on a phone. */
+.mc-jobs-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+#mc-jobs-all .mc-confirm.is-bad { color: var(--danger-text, var(--danger)); }
+@media (pointer:coarse){ .mc-jobs-top .btn { min-height: 44px; } }
 .mc-share-row, .mc-desk-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-card); }
 .mc-share-row small, .mc-desk-row small { display: block; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .mc-desk-live { flex-basis: 100%; }

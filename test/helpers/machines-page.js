@@ -1,6 +1,6 @@
 'use strict';
 // Your machines (public/js/my/machines.js, and access.js when asked) on a tiny DOM, with the hub's answers given by the
-// test: page({ answers, access, timers, src }). `answers(method, path, body)` may answer a value, an Error or a promise.
+// test: page({ answers, access, timers, src, jobs, search }): `jobs` adds the Jobs on all your machines box, `search` is the address's query. `answers(method, path, body)` may answer a value, an Error or a promise.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -36,9 +36,10 @@ class Node {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
 }
 
-function page({ answers, access = false, realTimers = false, src = SRC, accessSrc = ACCESS }) {
+function page({ answers, access = false, realTimers = false, src = SRC, accessSrc = ACCESS, jobs = false, search = '' }) {
     const ids = { 'mc-list': new Node('div'), 'mc-status': new Node('p'), 'mc-pair': new Node('div'), 'mc-pair-btn': new Node('button'), settings: new Node('h2') };
     ids['mc-pair'].hidden = true;
+    if (jobs) { ids['mc-jobs-all'] = new Node('div'); ids['mc-jobs-all'].hidden = true; }
     const calls = [];
     const heard = {};
     const hear = { addEventListener: (t, fn) => { (heard[t] = heard[t] || []).push(fn); } };
@@ -46,7 +47,7 @@ function page({ answers, access = false, realTimers = false, src = SRC, accessSr
     const sandbox = {
         window: hear,
         document: { ...hear, hidden: false, getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), querySelectorAll: (sel) => (sel === '[data-machine]' ? ids['mc-list'].all((n) => n.getAttribute('data-machine')) : []) },
-        console, Date, Number, String, Set, Math, JSON, Promise, URLSearchParams, location: { search: '' },
+        console, Date, Number, String, Set, Math, JSON, Promise, URLSearchParams, location: { search },
         navigator: { clipboard: { writeText: async () => {} } },
         setInterval: (fn) => { timers.push(fn); return timers.length; }, clearInterval: () => { timers = []; },
         setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
