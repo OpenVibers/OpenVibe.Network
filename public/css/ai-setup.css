@@ -271,3 +271,10 @@
 .setup-plan-state.ok{color:var(--success-text,var(--success,#16a34a))}
 .setup-plan-state.todo{color:var(--warning-text,var(--warning))}
 .setup-start-card .btn [data-ov-icon],.setup-card-head .btn [data-ov-icon]{width:16px;height:16px;vertical-align:-3px}
+/* What "Use the recommended set" did (12-24): each job, its recommended offer's health, filled or kept with the reason. */
+.setup-fill { margin-top: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-secondary); }
+.setup-fill h3 { margin: 0 0 4px; font-size: 15px; }
+.setup-fill-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 14em); gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.setup-fill-row .setup-done-out { overflow-wrap: anywhere; }
+.setup-fill-row .setup-done-out.todo { color: var(--warning-text, var(--warning)); }
+@media (max-width: 560px) { .setup-fill-row { grid-template-columns: minmax(0, 1fr) auto; } .setup-fill-row .setup-done-out { grid-column: 1 / -1; } }

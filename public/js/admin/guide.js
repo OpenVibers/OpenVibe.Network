@@ -34,7 +34,7 @@ const gIcon = (name) => gEl('i', `fa-solid ${name}`, [], { 'aria-hidden': 'true'
 async function guideRead() {
     const quiet = (p) => p.catch(() => null);
     const [setup, ai, machinesOut, progress] = await Promise.all([
-        quiet(api('/api/admin/setup')), quiet(api('/api/admin/ai/setup')), quiet(api('/api/v1/machines')), quiet(api('/api/admin/guide')),
+        quiet(api('/api/admin/setup?kept=1')), quiet(api('/api/admin/ai/setup')), quiet(api('/api/v1/machines')), quiet(api('/api/admin/guide')),
     ]);
     const machines = machinesOut && Array.isArray(machinesOut.machines) ? machinesOut.machines : null;
     const access = {};
@@ -81,7 +81,7 @@ function guideRows(s) {
         }
         return wrap;
     };
-    const waiting = rows.filter((r) => r.state === 'needed' || r.state === 'not_working');
+    const waiting = rows.filter((r) => r.state === 'needed' || r.state === 'not_working' || r.state === 'provider');
     const later = rows.filter((r) => r.state === 'optional');
     const set = rows.filter((r) => r.state === 'connected');
     if (waiting.length) box.append(part(waiting));
@@ -250,8 +250,14 @@ async function guideApply(s, button) {
     const a = s.recommended.apply;
     const failed = [];
     try {
-        if (a.type === 'ai-recommended') await api('/api/admin/ai/setup/recommended', { method: 'POST', body: {} });
-        else if (a.type === 'ai-test') { await guideStepTest(s, a); return; }
+        if (a.type === 'ai-recommended') {
+            // The same fill as the AI setup's Start: a job AI kept as it was is said with its reason, not "Saved".
+            const out = await api('/api/admin/ai/setup/recommended', { method: 'POST', body: {} });
+            const steps = (guideData && guideData.ai && Array.isArray(guideData.ai.steps)) ? guideData.ai.steps : [];
+            const kept = typeof aiSetupFillKept === 'function' ? aiSetupFillKept(out, steps) : null;
+            if (!kept) failed.push('OpenVibe.AI did not say which jobs it filled');
+            else kept.forEach((k) => failed.push(`${k.name} kept: ${k.reason}`));
+        } else if (a.type === 'ai-test') { await guideStepTest(s, a); return; }
         else if (a.type === 'ai-caps') {
             for (const [kind, usd] of Object.entries(a.caps || {})) {
                 try { await api(`/api/admin/ai/setup/caps/${encodeURIComponent(kind)}`, { method: 'PUT', body: { cap_usd: usd } }); } catch (e) { failed.push(`${kind}: ${e.message}`); }
