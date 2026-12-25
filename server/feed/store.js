@@ -13,7 +13,8 @@
  * broadcast" as another one: one person with two streams live at once has two items (plan §I.10).
  *
  * Privacy is a property of the row: only 'public' or 'followers' exists here. listItems() never
- * returns a followers item to anyone but its author or a follower, and never returns a test
+ * returns a followers item to anyone but its author or a follower with no active block between
+ * them (either way), and never returns a test
  * account's item (users.is_test), whatever the source said.
  */
 const LIVE_WINDOW_MS = 6 * 60 * 60 * 1000;
@@ -435,8 +436,13 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
     }
     if (viewerSubject) {
         const list = followed.length ? followed.map(() => '?').join(', ') : null;
-        where.push(`(i.visibility = 'public' OR (i.visibility = 'followers' AND (i.actor_subject = ?${list ? ` OR i.actor_subject IN (${list})` : ''})))`);
-        args.push(viewerSubject, ...followed);
+        // A followers item reaches a follower only while no active block stands between them, either way: a block ends
+        // the friendship but not the follow (server/identity/blocks.js), so the follow list alone is not enough. Read
+        // here, at every read, so blocks made before this rule count too.
+        const unblocked = `NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.active = 1
+            AND ((b.blocker_subject = i.actor_subject AND b.blocked_subject = ?) OR (b.blocker_subject = ? AND b.blocked_subject = i.actor_subject)))`;
+        where.push(`(i.visibility = 'public' OR (i.visibility = 'followers' AND (i.actor_subject = ?${list ? ` OR (i.actor_subject IN (${list}) AND ${unblocked})` : ''})))`);
+        args.push(viewerSubject, ...followed, ...(list ? [viewerSubject, viewerSubject] : []));
     } else {
         where.push("i.visibility = 'public'");
     }
