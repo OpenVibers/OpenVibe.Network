@@ -584,6 +584,45 @@ async function removeHistoryItem(ev, id) {
     try { await apiFetch('/api/history/' + id, { method: 'DELETE' }); if (el) { el.style.transition = 'opacity .2s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 200); } } catch (e) { toast(e.message, 'error'); }
 }
 
+// The Security section's cards read the first time the section is shown, once (plan new 32), not with the page's
+// fifteen other first reads: all of them at once from a phone and a desktop on one address failed some cards. Opened
+// as the page loads (/security, #security), the cards wait for those reads, at most SECURITY_FIRST_WAIT_MS.
+// Before they read, the active account must still be the header's (myPageAccount): another tab switching to B while
+// this page sat on Profile must not list B's sessions, apps and blocks, with B's Revoke buttons, under A's name.
+const SECURITY_FIRST_WAIT_MS = 3000;
+let securitySectionLoad = null;
+function loadSecuritySection() {
+    // Signed out, an anonymous page, or this account not known yet: loadUser starts it once it is (if the section is
+    // open then). A page of a full account whose tab went anonymous since is a switch, said below.
+    if (securitySectionLoad || typeof myPageAccount === 'undefined' || !myPageAccount) return securitySectionLoad;
+    securitySectionLoad = (async () => {
+        if (myPageReads) await Promise.race([myPageReads, new Promise((r) => setTimeout(r, SECURITY_FIRST_WAIT_MS))]);
+        const cards = [['mfa-settings', 'Authenticator', loadMfaSettings], ['passkey-settings', 'Passkeys', loadPasskeySettings],
+            ['sessions-list', '', loadSessions], ['apps-list', '', loadApps], ['blocks-list', '', loadBlocks]];
+        if (!notifAccountToken()) { cards.forEach(([id, title]) => showSecuritySwitched(id, title)); return; }
+        await Promise.allSettled(cards.map(([, , load]) => load()));
+    })();
+    return securitySectionLoad;
+}
+function showSecuritySwitched(id, title) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    const p = document.createElement('p');
+    p.className = 'load-failed';
+    p.setAttribute('role', 'status');
+    p.textContent = NOTIF_SWITCHED;
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'btn btn-outline load-again';
+    again.textContent = 'Reload';
+    again.addEventListener('click', () => location.reload());
+    p.append(' ', again);
+    const head = title ? document.createElement('h3') : null;
+    if (head) head.textContent = title;
+    box.hidden = false;
+    box.replaceChildren(...(head ? [head, p] : [p]));
+}
+
 // Sessions
 async function loadSessions() {
     if (isAnonSession()) {

@@ -14,6 +14,9 @@ let currentUser = null;
 // The signed-in account the page's header shows, set by loadUser: { active, token, userId }. A card that saves account
 // choices belongs to this account, not to whichever account another tab made active before the card first loaded.
 let myPageAccount = null;
+// The page's first reads (themes, notification settings, linked accounts and the rest), settled or not: set by loadUser.
+// Security's cards wait for them when that section is the one the page opens on (security.js loadSecuritySection).
+let myPageReads = null;
 let availableThemes = [];
 let activeThemeId = 'vibe';
 const DEFAULT_EMAIL_HINT = 'Used for password resets and any notification emails you enable below.';
@@ -238,6 +241,7 @@ function showSection(id, btn) {
     if (id === 'approvals' && typeof loadApprovals === 'function') loadApprovals();
     if (id === 'machines' && typeof loadMachines === 'function') loadMachines();
     if (id === 'apps' && typeof loadConnectApps === 'function') loadConnectApps();
+    if (id === 'security' && typeof loadSecuritySection === 'function') loadSecuritySection();
 }
 
 // A later #section (a link on this page, the menu's links) opens that section and scrolls to it.

@@ -144,23 +144,23 @@ async function loadUser() {
             renderProfile(data.user);
             renderAccountId(data.user);
             startUsernameEditor(data.user);
-            loadStanding();
-            loadThemes(); loadThemeSubmissions();
-            loadAccounts();
-            renderExport(); renderDeletion();
-            loadConsent();
-            loadLabelPrefs();
-            loadNotifPrefs(); loadQuietHours();
-            loadLinked();
-            loadSignInMethods();
-            loadSessions();
-            loadMfaSettings();
-            loadPasskeySettings();
-            loadApps();
-            loadBlocks();
-            loadAnonInfo();
-            loadEmailStatus();
-            loadRecentTools();
+            myPageReads = Promise.allSettled([
+                loadStanding(),
+                loadThemes(), loadThemeSubmissions(),
+                loadAccounts(),
+                renderExport(), renderDeletion(),
+                loadConsent(),
+                loadLabelPrefs(),
+                loadNotifPrefs(), loadQuietHours(),
+                loadLinked(),
+                loadSignInMethods(),
+                loadAnonInfo(),
+                loadEmailStatus(),
+                loadRecentTools(),
+            ]);
+            // Security's cards read when that section is shown (security.js loadSecuritySection), not with all of the
+            // above. Opened already (the address named it, or a tap before this account answered): start it now.
+            if (document.getElementById('sec-security')?.classList?.contains('active')) loadSecuritySection();
 
             // Init navbar
             OpenVibeNavbar.init({ service: 'network', notificationsRealtime: true, token: authToken, user: currentUser, menu: OV_WALLET_MENU, links: OV_PAGE_LINKS, ...OV_NAV_AUTH });
