@@ -182,6 +182,13 @@ const writes = () => calls.filter((u) => u.includes('/secrets/'));
     assert.strictEqual(S.SETUP_QUEUE.size, 1, 'a row that could not be checked still waits');
     assert.ok(toasts.some(([m]) => /its service did not answer: Meta app secret/.test(m)));
 
+    // The row comes back as the rows its service gave last time (kept_at: main's rule for a service not answering now):
+    // an old answer is not the row now, so even one that looks unchanged is not saved; it still waits.
+    await confirmWith({ rows: [{ ...row, kept_at: '2026-12-25T00:00:00.000Z' }], services: [{ service: 'connect', answered: false, retry: true, kept_at: '2026-12-25T00:00:00.000Z' }] });
+    assert.deepStrictEqual(writes(), [], 'a kept row is never taken as the check');
+    assert.strictEqual(S.SETUP_QUEUE.size, 1, 'the change still waits');
+    assert.ok(toasts.some(([m]) => /its service did not answer: Meta app secret/.test(m)));
+
     // The row is gone (its service answered without it): dropped.
     await confirmWith({ rows: [], services: [{ service: 'connect', answered: true }] });
     assert.deepStrictEqual(writes(), []);

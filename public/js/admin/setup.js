@@ -660,8 +660,9 @@ async function setupSaveQueuedOnce() {
         return;
     }
     const downIn = (data) => new Set((data.services || []).filter((s) => !s.answered).map((s) => s.service));
+    // A row its service gave last time (kept_at, main's ?kept=1 rule) is an old answer, not the row now: it cannot be checked.
+    const cannotCheck = (row, q, data) => (row ? !!row.kept_at : downIn(data).has(q.row.service));
     const current = new Map(now.rows.map((r) => [r.id, r]));
-    const down = downIn(now);
     const saved = [], failed = [], waiting = [], stale = [], unchecked = [], unread = [];
     // a dropped entry is deleted only while it is still the one checked: a newer one the owner made meanwhile stands
     const drop = (id, q) => { if (SETUP_QUEUE.get(id) === q) SETUP_QUEUE.delete(id); };
@@ -670,7 +671,7 @@ async function setupSaveQueuedOnce() {
     const items = [];
     for (const [id, q] of SETUP_QUEUE.entries()) {
         const row = current.get(id);
-        if (!row && down.has(q.row.service)) { unchecked.push(q.row.title); continue; }
+        if (cannotCheck(row, q, now)) { unchecked.push(q.row.title); continue; }
         if (!row || setupSeen(row) !== q.seen || !fresh(q)) { drop(id, q); stale.push(q.row.title); continue; }
         items.push([id, q, setupValueSeen(row)]);
     }
@@ -685,7 +686,7 @@ async function setupSaveQueuedOnce() {
             if (SETUP_QUEUE.get(id) !== q) continue;
             if (!again) { unread.push(q.row.title); continue; }
             const row = again.rows.find((r) => r.id === id);
-            if (!row && downIn(again).has(q.row.service)) { unchecked.push(q.row.title); continue; }
+            if (cannotCheck(row, q, again)) { unchecked.push(q.row.title); continue; }
             if (!row || setupValueSeen(row) !== value || !fresh(q)) { drop(id, q); stale.push(q.row.title); continue; }
         }
         wrote = true;
