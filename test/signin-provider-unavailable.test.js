@@ -348,7 +348,7 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
             assert.match(newer1.message, /switched off \(disabled_client\)/);
             first.release();
             const late = await older1;
-            assert.deepStrictEqual([late.passed, late.unknown], [false, true], `the older answer, finishing last, is unknown: ${late.message}`);
+            assert.deepStrictEqual([late.passed, late.unknown, late.outcome], [false, true, 'unverified'], `the older answer, finishing last, is unknown: ${late.message}`);
             assert.strictEqual(await reasonOf(), 'disabled_client', 'the newer answer stands for the page');
             assert.ok(!(await listed()).includes('google'));
             let row = await setupRow();
@@ -391,7 +391,7 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
                 googleToken = OFF;
                 unsaved = await setupTest();
             } finally { db.prepare = prepare; }
-            assert.deepStrictEqual([unsaved.passed, unsaved.unknown], [false, true], unsaved.message);
+            assert.deepStrictEqual([unsaved.passed, unsaved.unknown, unsaved.outcome], [false, true, 'unverified'], unsaved.message);
             row = await setupRow();
             assert.deepStrictEqual([row.state, row.last_test.passed], ['connected', true], `an unsaved answer is not a confirmed failure: ${row.state} ${row.last_test && row.last_test.message}`);
             assert.ok((await listed()).includes('google'), 'nor does it hide Google');
@@ -400,7 +400,7 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
             googleToken = OFF;
             duringToken = () => store.apply({ 'google.client_id': 'google-client-3' }, { merge: true, ...actor });
             const overlap = await setupTest();
-            assert.deepStrictEqual([overlap.passed, overlap.unknown], [false, true], overlap.message);
+            assert.deepStrictEqual([overlap.passed, overlap.unknown, overlap.outcome, overlap.current], [false, true, 'unverified', false], overlap.message);
             assert.ok((await listed()).includes('google'), 'an answer about the old client id hides nothing');
 
             // A revision: Google is confirmed off for these settings; the owner then saves another client id. That answer
@@ -515,7 +515,6 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
         // presses Test: that pass is the latest answer, and Google is back, not "a newer Test is already recorded".
         {
             const health = require('../server/auth/providers/health');
-            const { latestTests } = require('../server/admin/setup');
             googleToken = OFF;
             t = await test({ ticket: health.ticket() });
             assert.strictEqual(await reasonOf(), 'disabled_client');
@@ -536,18 +535,8 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
             assert.strictEqual(await reasonOf(), 'disabled_client');
             t = await test({ ticket: health.ticket(later + 1) });
             assert.strictEqual(await reasonOf(), null);
-
-            // Setup's twin (setup.js latestTests): its last answer is ordered by the same tickets.
-            const owner = (await db.prepare('SELECT id FROM users ORDER BY id LIMIT 1').get()).id;
-            const row = (key, passed, ticket) => db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
-                .run(owner, 'ai_config_test', JSON.stringify({ service: 'probe', namespace: 'probe.clock', key, passed, message: passed ? 'It works.' : 'It did not work.', ticket, tested_at: new Date().toISOString() }));
-            await row('ahead', false, Date.now() + 60 * 60 * 1000);   // written while the clock ran an hour ahead
-            await row('near', false, health.ticket() + 1000);         // started a second after the next one: it stands
-            await row('ahead', true, health.ticket());
-            await row('near', true, health.ticket());
-            const shown = await latestTests(db);
-            assert.strictEqual(shown.get('probe|probe.clock|ahead').passed, true, 'Setup shows the pass, not an answer from an hour ahead');
-            assert.strictEqual(shown.get('probe|probe.clock|near').passed, false, 'inside the margin the Test that started later still stands');
+            // Setup orders its own rows by when each Test began (main's plan 332, setup.js latestTests); the ticket orders
+            // the provider's health record above.
         }
 
         // ── Setup's row knows a passing Test is of the settings saved now (main's registrar rule, #1787) ──
@@ -558,7 +547,7 @@ assert.ok(worst.ratio >= 4.5, `"Sign in with Google is not working right now" re
             const { triedDigest, testedDigest } = require('../server/admin/ai-config-proxy');
             const prop = { type: 'string', 'x-owner-input': { test: true } };
             const rowOf = (service, ns, key, tried) => keyRow(service, ns, key, prop,
-                new Map([[`${service}|${ns.namespace}|${key}`, { passed: true, message: 'It works.', at: '2026-12-25T00:00:00Z', tried }]]));
+                new Map([[`${service}|${ns.namespace}|${key}`, [{ passed: true, outcome: 'passed', message: 'It works.', at: '2026-12-25T00:00:00Z', started: '2026-12-25T00:00:00Z', tried }]]]));
             const signin = { namespace: 'network.signin', values: { 'google.client_id': 'cid-1', 'google.client_secret_hint': 'h-1' } };
             const triedNow = testedDigest('network', 'network.signin', 'google.client_id', signin.values);
             let r = rowOf('network', signin, 'google.client_id', triedNow);

@@ -139,7 +139,7 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
 - Every start, sign-in, link, unlink and refusal is an audit row (`signin_*`), with no token, code or secret in it.
 - **A switched-off app is unavailable.** When the owner's Setup **Test** finds that the provider itself turned the
   OpenVibe app off or deleted it (Google's `disabled_client` / `deleted_client`), it says so in plain words and records it
-  in `signin_provider_health` (migration 0123) with a one-way digest of the provider's settings it read. Until a later
+  in `signin_provider_health` (migration 0149) with a one-way digest of the provider's settings it read. Until a later
   Test passes, or the owner saves other settings for that provider (the answer is then about keys no longer in use),
   `/login` and `GET /api/auth/connect` leave that provider out, a start from an old button comes back to
   `/login?error=provider_unavailable` (an app's sign-in keeps its query), and a link start answers `503

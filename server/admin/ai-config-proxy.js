@@ -61,6 +61,22 @@ const LABELS = {
 };
 const TEST_TIMEOUT_MS = 20000;   // the service gives its tester 15 s; this leaves it time to answer
 const TEST_MESSAGE_MAX = 300;
+// openvibe-shared's config.adminRoutes answers ok:false with this line when its tester ran out of time (testTimeoutMs):
+// the provider never answered, so it says nothing about the key either way (plan 332: unverified, not a refusal).
+const TEST_UNFINISHED_RE = /^The test did not finish in \d+ seconds?\.$/;
+/**
+ * What a test's answer says about the key: 'passed' (ok true), 'failed' (ok false: the provider refused it) or
+ * 'unverified' (the tester ran out of time, or the answer said neither). setup.js reads a test row from the release
+ * before outcomes were kept with the same rule (its passed flag as ok), so a timeout it recorded is unverified too.
+ */
+function testOutcome(ok, message) {
+    if (ok === true) return 'passed';
+    return ok === false && !TEST_UNFINISHED_RE.test(String(message == null ? '' : message).replace(/\s+/g, ' ').trim()) ? 'failed' : 'unverified';
+}
+// The `tried` of a test the key changed under: proof of nothing. Not null: the release before plan 332 counts a row
+// with no digest for whatever value is set (it only skips a digest that differs), so a rollback would show a key put in
+// during the test as Connected (or Not working) by a test that never tried it. No value's digest is this word.
+const TRIED_UNKNOWN = 'unknown';
 const FRESH_S = 10 * 60;
 const WRITES_PER_HOUR = 60;
 // A key test changes nothing but asks a provider: its own allowance, not the settings-change one (12-06: one run of all
@@ -718,45 +734,58 @@ function createAiConfigProxy(opts = {}) {
      * and answers { ok, message } in one line. The outcome is kept as an audit row with a digest of what was tried
      * (testedDigest), so a later change to that key makes it stale. No fresh sign-in:
      * a test changes nothing and shows nothing of the value. It counts against the hourly write allowance.
-     * Each Test has a place in line (`ticket`, when it started): Setup shows the answer of the Test that started last,
-     * not the one that happened to finish last. An answer that confirms nothing (`unknown`: Network's sign-in Test whose
-     * answer could not be recorded, or whose settings changed while it ran) is kept as such and never shown as the
-     * key's last test, so it neither fails nor passes the row.
+     *
+     * Plan 332: a result only counts as evidence for the value it ran against. The namespace is read before and after
+     * the test; the digest (and the namespace revision) are kept only when both reads agree, so a key rotated while it
+     * was being tested gets no result from it (`current: false`). The outcome is `passed` (ok: true), `failed` (the
+     * provider refused it: ok: false) or `unverified` (the tester ran out of time, or the answer said neither), which
+     * never makes a key Not working nor Connected. started_at orders results by when they began, so a slow, older test
+     * that finishes last does not replace a newer one (server/admin/setup.js latestTests).
+     * Network's own sign-in Test (owner-config.js) gets a place in line (`ticket`, req.ovTest) for the provider's health
+     * record, and says when its answer confirmed nothing (late behind a newer Test, or not saved): that answer is
+     * `unverified` (and `unknown: true`), so it neither fails nor passes the row. A sign-in provider's Test reads all of
+     * that provider's fields together, so what it tried is their digest (testedDigest).
      */
     r.post('/:service/:namespace/test/:key', async (req, res) => {
         try {
             const service = serviceOf(req);
             const namespace = namespaceOf(req, service);
             const key = keyOf(req);
-            const ticket = require('../auth/providers/health').ticket(now());
-            const readTried = async () => {
-                const current = await callService(req, service, `/internal/config/${encodeURIComponent(namespace)}`);
-                if (current.status < 200 || current.status >= 300) return null;
+            const evidence = (current) => {
+                if (!current || current.status < 200 || current.status >= 300) return null;
                 const { summary, extra } = normaliseSummary(current.answer);
-                return testedDigest(service, namespace, key, summary && summary.values, secretMarkers(extra.secrets));
+                if (!summary || typeof summary !== 'object') return null;
+                return {
+                    tried: testedDigest(service, namespace, key, summary.values, secretMarkers(extra.secrets)),
+                    revision: Number.isInteger(summary.revision) ? summary.revision : null,
+                };
             };
-            const tried = await readTried();
+            const nsPath = `/internal/config/${encodeURIComponent(namespace)}`;
+            const before = evidence(await callService(req, service, nsPath));
+            const startedAt = new Date(now()).toISOString();
             // Network's own tester reads the ticket and says whether its answer confirmed anything (owner-config.js).
-            const meta = { ticket, unknown: false };
+            const meta = { ticket: require('../auth/providers/health').ticket(now()), unknown: false };
             req.ovTest = meta;
-            const out = await callService(req, service, `/internal/config/${encodeURIComponent(namespace)}/test/${encodeURIComponent(key)}`, {
+            const out = await callService(req, service, `${nsPath}/test/${encodeURIComponent(key)}`, {
                 method: 'POST', body: {}, timeout: TEST_TIMEOUT_MS,
             });
             if (out.status < 200 || out.status >= 300) return upstreamFailed(res, service, out);
+            let after = null;
+            try { after = evidence(await callService(req, service, nsPath)); } catch { after = null; }
+            const current = !!(before && after && before.tried === after.tried && before.revision === after.revision);
             const answer = out.answer && typeof out.answer === 'object' ? out.answer : {};
-            const passed = answer.ok === true;
-            let message = String(answer.message == null ? '' : answer.message).replace(/\s+/g, ' ').trim().slice(0, TEST_MESSAGE_MAX)
-                || (passed ? 'It works.' : 'It did not work.');
-            let unknown = meta.unknown === true;
-            // Network's settings are read in process, so its Test also checks that what it tried is still what is saved:
-            // an answer about settings saved over while it ran (Setup open twice) confirms nothing about the ones in use.
-            if (!unknown && service === 'network' && tried !== null && tried !== await readTried()) {
-                unknown = true;
-                message = 'Unknown: the settings changed while this Test ran, so its answer is about values no longer in use. Press Test again.';
-            }
+            const message = String(answer.message == null ? '' : answer.message).replace(/\s+/g, ' ').trim().slice(0, TEST_MESSAGE_MAX);
+            const unknown = meta.unknown === true;
+            const outcome = unknown ? 'unverified' : testOutcome(answer.ok, message);
+            const passed = outcome === 'passed';
+            const line = message || (passed ? 'It works.' : outcome === 'failed' ? 'It did not work.' : 'The test could not tell whether it works.');
             const testedAt = new Date(now()).toISOString();
-            await recordTest(req, { service, namespace, key, passed: passed && !unknown, ...(unknown ? { unknown: true } : {}), message, tried, ticket, tested_at: testedAt });
-            send(res, 200, { ok: true, passed: passed && !unknown, ...(unknown ? { unknown: true } : {}), message, tested_at: testedAt });
+            await recordTest(req, {
+                service, namespace, key, passed, outcome, ...(unknown ? { unknown: true } : {}), message: line,
+                tried: current ? before.tried : TRIED_UNKNOWN, revision: current ? before.revision : null,
+                started_at: startedAt, tested_at: testedAt,
+            });
+            send(res, 200, { ok: true, passed, outcome, ...(unknown ? { unknown: true } : {}), current, message: line, started_at: startedAt, tested_at: testedAt });
         } catch (err) { fail(res, err); }
     });
 
@@ -831,5 +860,5 @@ function createAiConfigProxy(opts = {}) {
 
 module.exports = { keyWords,
     createAiConfigProxy, createServiceCaller, SERVICES, LABELS, label, FRESH_S, WRITES_PER_HOUR, signInUrl, isFresh, dangerOf,
-    normaliseSummary, secretMarkers, triedDigest, testedDigest, testScope, sanitizeProvider, redact, ProxyError, changesTo,
+    normaliseSummary, secretMarkers, triedDigest, testedDigest, testScope, testOutcome, TRIED_UNKNOWN, sanitizeProvider, redact, ProxyError, changesTo,
 };
