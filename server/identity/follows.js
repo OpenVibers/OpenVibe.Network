@@ -22,7 +22,8 @@ const cache = require('openvibe-shared/cache-policy');
  *   PUT    /api/v1/me/follows/:type/:target              follow (201 new, 200 unchanged); body { notify_email?, notify_push? }
  *   DELETE /api/v1/me/follows/:type/:target              unfollow (200, idempotent)
  *
- * :target is a usr_ subject or a current username. Nobody follows themselves; guests do not follow.
+ * :target is a usr_ subject or a current username. Nobody follows themselves; guests do not follow. A block
+ * either way ends the pair's follows (server/identity/blocks.js) and refuses a new one (409 follows.blocked).
  * Lists are never public (counts are).
  */
 const express = require('express');
@@ -86,6 +87,13 @@ async function setFollow(db, follower, type, target, active, { notifyEmail, noti
     if (!TYPES.includes(type)) throw new FollowError(404, 'follows.unknown_type', `target type must be one of ${TYPES.join(', ')}`);
     if (follower === target) throw new FollowError(400, 'follows.self', 'you cannot follow yourself');
     return await db.tx(async () => {
+        // A block either way means no follow: asked for by the person, by a product on their behalf, or a flag
+        // change on a follow older than the block. The pair's rows are locked first, as setBlock does, so a
+        // block and a follow at the same moment cannot both win.
+        if (active) {
+            await lockPair(db, follower, target);
+            if (await blockedEitherWay(db, follower, target)) throw new FollowError(409, 'follows.blocked', 'you cannot follow this channel');
+        }
         const prev = await db.prepare('SELECT * FROM user_follows WHERE follower_subject = ? AND target_type = ? AND target_id = ?').get(follower, type, target);
         const email = notifyEmail === undefined ? (prev ? !!prev.notify_email : true) : !!notifyEmail;
         const push = notifyPush === undefined ? (prev ? !!prev.notify_push : true) : !!notifyPush;
@@ -117,6 +125,27 @@ async function setFollow(db, follower, type, target, active, { notifyEmail, noti
 }
 
 function kick(db) { const o = eventRelay.outboxFor(db); if (o) o.kick(); }
+
+/** Lock both people's users rows (in id order) for the rest of the transaction; setBlock takes the same lock. */
+async function lockPair(db, a, b) {
+    await db.prepare('SELECT id FROM users WHERE subject_id = ANY(?) ORDER BY id FOR UPDATE').all([String(a), String(b)]);
+}
+
+async function blockedEitherWay(db, a, b) {
+    return !!await db.prepare(`SELECT 1 FROM user_blocks WHERE active = 1
+        AND ((blocker_subject = ? AND blocked_subject = ?) OR (blocker_subject = ? AND blocked_subject = ?))`).get(String(a), String(b), String(b), String(a));
+}
+
+/**
+ * A block ends the follows between the two people, both directions and every target type, each announced as
+ * a delete by system:network. Call inside the transaction that sets the block. → the number ended
+ */
+async function endFollowsBetween(db, a, b) {
+    const rows = await db.prepare(`SELECT follower_subject, target_type, target_id FROM user_follows WHERE active = 1
+        AND ((follower_subject = ? AND target_id = ?) OR (follower_subject = ? AND target_id = ?))`).all(String(a), String(b), String(b), String(a));
+    for (const r of rows) await setFollow(db, r.follower_subject, r.target_type, r.target_id, false, { actor: { type: 'system', id: 'network' } });
+    return rows.length;
+}
 
 async function count(db, type, target) {
     return (await db.prepare('SELECT COUNT(*) AS n FROM user_follows WHERE target_type = ? AND target_id = ? AND active = 1').get(type, target)).n;
@@ -297,4 +326,4 @@ function routers({ requireAuth, followsGuard }) {
 }
 
 
-module.exports = { setNotifier, TYPES, FollowError, ensureSchema, setFollow, status, list, count, findTarget, buildEnvelope, onSubjectRemoved, routers, kick };
+module.exports = { setNotifier, TYPES, FollowError, ensureSchema, setFollow, endFollowsBetween, lockPair, status, list, count, findTarget, buildEnvelope, onSubjectRemoved, routers, kick };
