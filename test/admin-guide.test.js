@@ -104,6 +104,16 @@ const ROOT = path.join(__dirname, '..');
     assert.strictEqual(g.steps.find((s) => s.id === 'finish').items.find((i) => i.step === 'keys-email').text, 'Email · 1 to test');
     const tested = rules.build({ setup: { services: [], groups: [{ id: 'email', label: 'Email', rows: [staged.groups[0].rows[0]] }] }, progress: { seen: ['welcome'] } });
     assert.deepStrictEqual([tested.steps.find((s) => s.id === 'keys-email').state, tested.steps.find((s) => s.id === 'keys-email').plain], ['done', 'All connected.'], 'connected only is done');
+    // Beside main's same-account rows (plan new 381): a group with a key to test and a key that comes with another
+    // service's sign-up says both, and neither is lost to the other.
+    const both = rules.build({ setup: { services: [], groups: [{ id: 'data-sources', label: 'Data sources', rows: [
+        { id: 'host/host.data_sources/scaleway.token', state: 'untested', title: 'Scaleway token', service_name: 'OpenVibe.Host', testable: true, set: true },
+        { id: 'host/host.data_sources/hetzner.token', state: 'needed', title: 'Hetzner token', service_name: 'OpenVibe.Host',
+            after: { id: 'ai/ai.servers/hetzner.key', title: 'Hetzner Cloud API key', why: 'same_account', service_name: 'OpenVibe.AI' } },
+    ] }] }, progress: { seen: ['welcome'], skipped: [] } }).steps.find((s) => s.id === 'keys-data-sources');
+    assert.strictEqual(both.state, 'todo');
+    assert.strictEqual(both.untested, 1);
+    assert.strictEqual(both.plain, '1 saved key is not tested yet: press Test on it below. 1 uses an account another step asks for too: Hetzner token comes with Hetzner Cloud API key (OpenVibe.AI).');
 
     // The page: guide.js draws the untested rows open (not folded under Set), each through setup.js with its Test.
     const el = (tag) => ({ tag, className: '', kids: [], attrs: {}, open: false, setAttribute(k, v) { this.attrs[k] = v; }, append(...c) { this.kids.push(...c); }, querySelectorAll: () => [] });

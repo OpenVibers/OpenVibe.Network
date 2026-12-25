@@ -74,9 +74,9 @@ await follows.setFollow(db, ANN, 'channel', DAN, true);
 assert.ok((await follows.status(db, 'channel', DAN, ANN)).following);
 assert.strictEqual((await followsOf(4)).length, 0);
 
-// A follower the followed person blocked: no notification.
+// Somebody the followed person blocked cannot follow: no follow and no notification.
 await db.prepare('INSERT INTO user_blocks (blocker_subject, blocked_subject) VALUES (?, ?)').run(ANN, CAT);
-await follows.setFollow(db, CAT, 'channel', ANN, true);
+await assert.rejects(follows.setFollow(db, CAT, 'channel', ANN, true), { code: 'follows.blocked' });
 assert.strictEqual((await followsOf(1)).length, 0, 'blocked follower');
 await follows.setFollow(db, BOB, 'channel', ANN, true);
 assert.strictEqual((await followsOf(1)).length, 1, 'anyone else still notifies');
