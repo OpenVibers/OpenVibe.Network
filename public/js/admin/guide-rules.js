@@ -216,7 +216,13 @@
             // failed is an error, not one more thing to give: it is said apart, as Setup's "N not working".
             const acts = rows.filter((r) => r.state === 'needed' && !r.after).length;
             const broken = rows.filter((r) => r.state === 'not_working').length;
-            const waits = acts ? `${acts} thing${acts === 1 ? '' : 's'} here wait${acts === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : '';
+            // A legal to-do marked done without proof still waits on the owner (plan new 332): it is one of acts, said apart.
+            const proofs = rows.filter((r) => r.state === 'needed' && !r.after && r.done && r.done.proof_missing).length;
+            const fresh = acts - proofs;
+            const waits = [
+                fresh ? `${fresh} thing${fresh === 1 ? '' : 's'} here wait${fresh === 1 ? 's' : ''} on you. Paste each one below; “Where to get it” opens the page where it is made.` : '',
+                proofs ? `${proofs} marked done ${proofs === 1 ? 'needs its' : 'need their'} proof: add a link or a short note that shows it.` : '',
+            ].filter(Boolean).join(' ');
             const fails = broken ? `${broken} ${broken === 1 ? 'is' : 'are'} set but not working: the last test failed, and the row says why. Fix it there and test again.` : '';
             // A saved key whose test has not passed yet (plan 332) is neither an action nor done: said apart, with its Test.
             const toTest = untested.length ? `${untested.length} saved key${untested.length === 1 ? ' is' : 's are'} not tested yet: press Test on ${untested.length === 1 ? 'it' : 'each'} below.` : '';

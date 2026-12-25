@@ -24,6 +24,7 @@
  *     own: { list() → [tool], call({ name, arguments }) → MCP result }   Connect's own tools for this caller
  */
 const cm = require('openvibe-sdk/code-mode');
+const aiTraining = require('../identity/ai-training');
 
 const SEARCH = {
     name: 'search',
@@ -180,7 +181,7 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         await firstParty.log(who, prefix, short, risk, !(result && result.isError), result && result.isError ? 422 : 200);
         return result;
     }
-    async function callOne(name, input, own, who = null) {
+    async function callOne(name, input, own, who = null, seen = null) {
         const server = remote.find((x) => name.startsWith(`${x.prefix}.`));
         const def = server ? (await remoteTools(server)).find((t) => t.name === name) : null;
         const remoteName = def ? def.remoteName : (server ? name.slice(server.prefix.length + 1) : name);
@@ -207,6 +208,8 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
         } else {
             result = await own.call({ name, arguments: input || {} });
         }
+        // A result about a person who said no to AI training (network.person_page.read): the script's answer says it too.
+        if (seen && aiTraining.metaSaysNoTrain(result)) seen.noTrain = true;
         if (result && result.isError) return { ok: false, error: textOf(result).slice(0, 500) || 'the tool failed' };
         return { ok: true, value: valueOf(result) };
     }
@@ -227,8 +230,10 @@ function createCodeMode({ servers = [], fetchImpl = globalThis.fetch, now = Date
                 const code = String(args.code || '');
                 if (!code.trim()) return answer('Send the script ({ code }).', true);
                 const defs = await catalog(own, who);
-                const out = await cm.runCode(code, { tools: defs.map((d) => d.name), call: async (kind, toolName, payload) => (kind === 'tool' ? callOne(toolName, payload, own, who) : { ok: false, error: 'no functions here' }) });
-                return answer({ ok: out.ok, ...(out.ok ? { value: out.value } : { error: out.error }), logs: (out.logs || []).slice(0, 40), calls: out.calls, ms: out.ms }, !out.ok);
+                const seen = { noTrain: false };
+                const out = await cm.runCode(code, { tools: defs.map((d) => d.name), call: async (kind, toolName, payload) => (kind === 'tool' ? callOne(toolName, payload, own, who, seen) : { ok: false, error: 'no functions here' }) });
+                const result = answer({ ok: out.ok, ...(out.ok ? { value: out.value } : { error: out.error }), logs: (out.logs || []).slice(0, 40), calls: out.calls, ms: out.ms }, !out.ok);
+                return seen.noTrain ? { ...result, _meta: { ...aiTraining.NO_TRAIN_META } } : result;
             }
             return answer(`There is no tool ${name} here: use search, then execute.`, true);
         },
