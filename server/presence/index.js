@@ -228,7 +228,8 @@ async function update(db, subject, body, { nowMs = Date.now(), streaming = false
  * Who may see a person's status: the people that person follows, or is mutual friends with. The rule reads
  * from the person seen, never from the viewer: following someone, or opening a DM with them, does not let you
  * see them, so a stranger cannot follow or message their way into anyone's status. A person who blocked the
- * viewer is never shown to them, whatever else connects them: a block does not end a follow.
+ * viewer is never shown to them, whatever else connects them: a block ends the pair's follows and friendship
+ * (identity/blocks.js), and a row left beside a block still shows nothing.
  */
 async function allowedFor(db, viewer, candidates) {
     const allowed = new Set();

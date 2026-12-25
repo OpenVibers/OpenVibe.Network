@@ -166,12 +166,18 @@ const serviceToken = (cap = 'network.presence.read') => {
     assert.deepStrictEqual((await get(4, [CAT])).body.presence, [], 'unfriending ends it');
 
     // ── A block hides you from the person you blocked, whatever else connects you ──
-    // A block ends a friendship but not a follow: each path checks the block itself.
+    // A block ends the follows and the friendship (identity/blocks.js), and each path here checks the block itself.
     const blocks = require('../server/identity/blocks');
+    const followsMod = require('../server/identity/follows');
+    const followActive = async (from, to) => !!(await db.prepare(`SELECT active FROM user_follows WHERE follower_subject = ? AND target_type = 'channel' AND target_id = ?`).get(from, to) || {}).active;
     await blocks.setBlock(db, BOB, ANN, true);
+    assert.strictEqual(await followActive(BOB, ANN), false, 'the block ended Bob\'s follow of Ann');
     assert.deepStrictEqual((await get(1, [BOB])).body.presence, [], 'Bob follows Ann, then blocks her: she no longer sees him');
     r = await call('GET', `/internal/presence?for=${ANN}&subjects=${BOB}`, { headers: { authorization: `Bearer ${serviceToken()}` } });
     assert.deepStrictEqual(r.body.presence, [], 'nor does Chat on her behalf');
+    await db.prepare(`UPDATE user_follows SET active = 1 WHERE follower_subject = ? AND target_type = 'channel' AND target_id = ?`).run(BOB, ANN);
+    assert.deepStrictEqual((await get(1, [BOB])).body.presence, [], 'a follow row left beside a block shows nothing');
+    await db.prepare(`UPDATE user_follows SET active = 0 WHERE follower_subject = ? AND target_type = 'channel' AND target_id = ?`).run(BOB, ANN);
     await follow(CAT, ANN);
     assert.strictEqual(bySubject((await get(1, [CAT])).body)[CAT].state, 'online', 'Cat follows Ann: Ann sees her');
     await blocks.setBlock(db, CAT, ANN, true);
@@ -186,7 +192,11 @@ const serviceToken = (cap = 'network.presence.read') => {
     await blocks.setBlock(db, BOB, ANN, false);
     await blocks.setBlock(db, CAT, ANN, false);
     seen = bySubject((await get(1, [ANN, BOB, CAT])).body);
-    assert.deepStrictEqual(Object.keys(seen).sort(), [ANN, BOB, CAT].sort(), 'unblocking restores the follows');
+    assert.deepStrictEqual(Object.keys(seen), [ANN], 'unblocking does not bring the ended follows back');
+    await followsMod.setFollow(db, BOB, 'channel', ANN, true, { emit: false });
+    await followsMod.setFollow(db, CAT, 'channel', ANN, true, { emit: false });
+    seen = bySubject((await get(1, [ANN, BOB, CAT])).body);
+    assert.deepStrictEqual(Object.keys(seen).sort(), [ANN, BOB, CAT].sort(), 'once they follow Ann again, she sees them');
 
     // ── Away after 10 minutes without input, offline after 3 minutes without a heartbeat ──
     NOW = T0 + 10 * MIN + 1000;
