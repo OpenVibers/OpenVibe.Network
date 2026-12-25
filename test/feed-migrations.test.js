@@ -23,7 +23,9 @@ const nameOf = (f) => f.slice(f.indexOf('_') + 1, -'.sql'.length);
     assert.deepStrictEqual(ours.map(nameOf), OURS, 'the four feed migrations are there, in this order');
     const numbers = files.map((f) => f.slice(0, f.indexOf('_')));
     assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number');
-    const released = files.filter((f) => !ours.includes(f));
+    // A migration numbered after the four (a later change's, e.g. 0148_feed_site_sweep) is not part of that release either.
+    const released = files.filter((f) => !ours.includes(f) && num(f) < Math.min(...ours.map(num)));
+    const later = files.filter((f) => !ours.includes(f) && !released.includes(f)).map(nameOf);
     const releasedMax = Math.max(...released.map(num));
     assert.ok(ours.every((f) => num(f) > releasedMax), `the feed migrations come after every released one (last: ${releasedMax})`);
 
@@ -41,7 +43,7 @@ const nameOf = (f) => f.slice(f.indexOf('_') + 1, -'.sql'.length);
         assert.strictEqual(Number(latest.id), releasedMax, 'the simulated ledger is the release without them');
         const first = await asOwner((db) => db.migrate({ dir: MIGRATIONS, log: quiet }));
         assert.deepStrictEqual(first.held, []);
-        assert.deepStrictEqual(first.applied.map((m) => m.name), OURS, 'the four apply on top of the released ledger, in order');
+        assert.deepStrictEqual(first.applied.map((m) => m.name), [...OURS, ...later], 'the four apply on top of the released ledger, in order');
         const column = async (c) => !!await t.db.prepare("SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'feed_items' AND column_name = ?").get(c);
         for (const c of ['content_at', 'title_at', 'text_at']) assert.ok(await column(c), `feed_items gains ${c}`);
         assert.ok(await t.db.prepare("SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'feed_withdrawals'").get(), 'feed_withdrawals exists');
