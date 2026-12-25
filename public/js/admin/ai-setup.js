@@ -142,25 +142,38 @@ function aiSetupIsChoice(step, offer) {
 
 /* 12-24 (plan new 305): "working" or "failing" beside each recommended offer, from evidence only, and what "Use the
    recommended set" kept with its reason. An offer nobody can vouch for says "Not checked", never "working". */
-let aiSetupPassed = {};      // 'step|provider|model' -> true: a real (not stub) test on this page that this offer answered
+// 'step|provider|model' -> the latest test on this page of that offer: 'passed' (a real answer from it) or 'failed'. A
+// later test replaces an earlier one: a pass then a failure is a failure now, never "Working" beside "It did not work".
+let aiSetupTested = {};
 let aiSetupFill = null;      // the last "Use the recommended set": { at, filled, kept: [{ id, name, reason }] } or { at, unread }
 
 const aiSetupSame = (a, b) => !!(a && b) && a.provider === b.provider && (a.model || null) === (b.model || null);
 
-/** A test answer that counts as proof: ok, real, and named for what answered (a fallback vouches for itself only). */
-function aiSetupNotePassed(step, r) {
-    if (step && r && r.ok === true && !r.synthetic && r.provider) aiSetupPassed[`${step.id}|${r.provider}|${r.model || ''}`] = true;
+const aiSetupTestKey = (step, o) => `${step.id}|${o.provider}|${o.model || ''}`;
+
+/** The latest test of `asked` on this step. A real answer named for what answered vouches for that offer (a fallback
+ *  vouches for itself only); a stub or a fallback is no longer proof for the offer asked, so its earlier pass goes;
+ *  an error marks the offer asked as failed by its last test. */
+function aiSetupNoteTest(step, asked, r, failed) {
+    if (!step || !asked || !asked.provider) return;
+    const key = aiSetupTestKey(step, asked);
+    if (failed) { aiSetupTested[key] = 'failed'; return; }
+    delete aiSetupTested[key];
+    if (r && r.ok === true && !r.synthetic && r.provider) aiSetupTested[aiSetupTestKey(step, r)] = 'passed';
 }
 
-/** 'failing' (AI's circuit is open for it), 'working' (it answered a test here, or it is the route's pick and the route
- *  answered in the last 30 days with nothing failing), or null: not known. An older AI without these fields is null. */
+/** 'failing' (AI's circuit is open for it), 'test-failed' (its latest test on this page did not work, whatever passed
+ *  before), 'working' (its latest test here answered, or it is the route's pick and the route answered in the last 30
+ *  days with nothing failing), or null: not known. An older AI without these fields is null. */
 function aiSetupOfferHealth(step, offer) {
     if (!step || !offer) return null;
     const onRoute = Array.isArray(step.offers) && step.offers.some((o) => aiSetupSame(o, offer));
     const listed = Array.isArray(step.failing_offers);
     if (listed && step.failing_offers.some((f) => f && f.provider === offer.provider && (f.model == null || f.model === offer.model))) return 'failing';
     if (step.state === 'failing' && onRoute) return 'failing';
-    if (aiSetupPassed[`${step.id}|${offer.provider}|${offer.model || ''}`]) return 'working';
+    const tested = aiSetupTested[aiSetupTestKey(step, offer)];
+    if (tested === 'failed') return 'test-failed';
+    if (tested === 'passed') return 'working';
     if (listed && onRoute && step.state === 'ready' && offer.configured && aiSetupSame(step.current, offer)
         && step.spend && Number(step.spend.calls_30d) > 0) return 'working';
     return null;
@@ -169,6 +182,7 @@ function aiSetupOfferHealth(step, offer) {
 function aiSetupHealthPill(step, offer) {
     const h = aiSetupOfferHealth(step, offer);
     if (h === 'failing') return '<span class="setup-pill bad" data-health="failing"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Failing</span>';
+    if (h === 'test-failed') return '<span class="setup-pill bad" data-health="test-failed"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Last test failed</span>';
     if (h === 'working') return '<span class="setup-pill ok" data-health="working"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Working</span>';
     return offer && offer.configured ? '<span class="setup-pill" data-health="unknown">Not checked</span>' : '';
 }
@@ -500,7 +514,7 @@ async function runAiSetupTest(stepId) {
         const body = { provider: selected.provider };
         if (step.route) body.model = selected.model;
         const result = await api(`/api/admin/ai/setup/test/${encodeURIComponent(step.id)}`, { method: 'POST', body });
-        aiSetupNotePassed(step, result);
+        aiSetupNoteTest(step, selected, result, false);
         out.innerHTML = aiSetupTestHtml(step, result);
         out.hidden = false;
         if (status) status.textContent = '';
@@ -511,8 +525,13 @@ async function runAiSetupTest(stepId) {
         if (freshOut) { freshOut.innerHTML = aiSetupTestHtml(step, result); freshOut.hidden = false; }
     } catch (err) {
         if (status) status.textContent = '';
-        out.innerHTML = `<div class="setup-result bad"><div class="setup-result-head"><strong>It did not work</strong></div><div class="setup-result-body"><p>${esc(err.message || 'The test did not answer')}</p><p class="muted">Check the key, that the provider has the model, and that the route can reach it.</p></div></div>`;
-        out.hidden = false;
+        // The failure replaces any earlier pass, and the card is drawn again so its pill says so beside the answer.
+        aiSetupNoteTest(step, selected, null, true);
+        const failed = `<div class="setup-result bad"><div class="setup-result-head"><strong>It did not work</strong></div><div class="setup-result-body"><p>${esc(err.message || 'The test did not answer')}</p><p class="muted">Check the key, that the provider has the model, and that the route can reach it.</p></div></div>`;
+        if (aiSetupState && aiSetupStep === step.id) renderAiSetup();
+        const freshOut = document.getElementById('setup-test-out') || out;
+        freshOut.innerHTML = failed;
+        freshOut.hidden = false;
     } finally {
         aiSetupBusy = false;
         document.querySelectorAll('#sec-ai-setup button').forEach((b) => { b.disabled = false; });
@@ -607,10 +626,11 @@ async function testAllAiSetup() {
                 const body = { provider: selected.provider };
                 if (step.route) body.model = selected.model;
                 const r = await api(`/api/admin/ai/setup/test/${encodeURIComponent(step.id)}`, { method: 'POST', body });
-                aiSetupNotePassed(step, r);
+                aiSetupNoteTest(step, selected, r, false);
                 passed++;
                 if (out) { out.textContent = `Answered${r.latency_ms ? ` in ${Math.round(r.latency_ms)} ms` : ''}`; out.className = 'setup-done-out ok'; }
             } catch (err) {
+                aiSetupNoteTest(step, selected, null, true);
                 failed++;
                 if (out) { out.textContent = err.message || 'Failed'; out.className = 'setup-done-out bad'; }
             }

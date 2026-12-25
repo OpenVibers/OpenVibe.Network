@@ -45,7 +45,7 @@ let STATE = () => ({
 });
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'admin', 'ai-setup.js'), 'utf8')
-    + '\n;globalThis.__s = { set: (s) => { aiSetupState = s; }, state: () => aiSetupState, step: () => aiSetupStep, renderAiSetup, selectAiSetupStep, aiSetupOfferHealth, applyAiSetupRecommended, runAiSetupTest, aiSetupFillKept };', ctx);
+    + '\n;globalThis.__s = { set: (s) => { aiSetupState = s; }, state: () => aiSetupState, step: () => aiSetupStep, renderAiSetup, selectAiSetupStep, aiSetupOfferHealth, applyAiSetupRecommended, runAiSetupTest, testAllAiSetup, aiSetupFillKept };', ctx);
 const S = ctx.__s;
 const step = (id) => S.state().steps.find((s) => s.id === id);
 S.set(STATE());
@@ -85,6 +85,39 @@ S.set(STATE());
     await S.runAiSetupTest('quiet');
     assert.strictEqual(S.aiSetupOfferHealth(quiet, deepseek), null, 'a fallback that answered vouches only for itself');
     assert.strictEqual(S.aiSetupOfferHealth(quiet, gemini), 'working');
+
+    // pass-then-failure-replaces-health: a test that answered, then one that failed, is a failure now. The card is
+    // drawn again so "It did not work" never sits beside "Working", even on a step the route's 30 days would vouch for.
+    S.set(STATE());
+    answer = async () => ({ ok: true, provider: 'deepseek', model: 'deepseek-flash' });
+    S.selectAiSetupStep('chat');
+    await S.runAiSetupTest('chat');
+    assert.strictEqual(S.aiSetupOfferHealth(step('chat'), deepseek), 'working');
+    assert.match(els['setup-main'].innerHTML, /data-health="working"/);
+    answer = async () => { throw Object.assign(new Error('deepseek answered 401'), { status: 502 }); };
+    await S.runAiSetupTest('chat');
+    assert.strictEqual(S.aiSetupOfferHealth(step('chat'), deepseek), 'test-failed', 'the latest test failed: not working');
+    assert.doesNotMatch(els['setup-main'].innerHTML, /data-health="working"/, 'no Working beside the failure');
+    assert.match(els['setup-main'].innerHTML, /data-health="test-failed"[^<]*<i[^>]*><\/i> Last test failed/);
+    assert.match(els['setup-test-out'].innerHTML, /It did not work[\s\S]*deepseek answered 401/);
+    // A stub after a pass is no evidence for the offer: its earlier pass goes, the route's own evidence remains.
+    S.set({ ...STATE(), steps: [...STATE().steps, quiet] });
+    answer = async () => ({ ok: true, provider: 'deepseek', model: 'deepseek-flash' });
+    S.selectAiSetupStep('quiet');
+    await S.runAiSetupTest('quiet');
+    assert.strictEqual(S.aiSetupOfferHealth(quiet, deepseek), 'working');
+    answer = async () => ({ ok: true, provider: 'deepseek', model: 'deepseek-flash', synthetic: true });
+    S.set({ ...STATE(), steps: [...STATE().steps, quiet] });
+    await S.runAiSetupTest('quiet');
+    assert.strictEqual(S.aiSetupOfferHealth(quiet, deepseek), null, 'a stub after a pass leaves it not checked');
+    // Testing every ready job: a failure there replaces the pass too.
+    S.set(STATE());
+    answer = async () => { throw new Error('the route timed out'); };
+    await S.testAllAiSetup();
+    assert.strictEqual(S.aiSetupOfferHealth(step('chat'), deepseek), 'test-failed');
+    answer = async () => ({ ok: true, provider: 'deepseek', model: 'deepseek-flash' });
+    await S.testAllAiSetup();
+    assert.strictEqual(S.aiSetupOfferHealth(step('chat'), deepseek), 'working', 'a later answer replaces the failure');
 
     // 3. "Use the recommended set": the jobs it kept, with AI's reasons; two taps send one request.
     S.set(STATE());
