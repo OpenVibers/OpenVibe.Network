@@ -20,6 +20,8 @@
 //   (7) tracking parameters do not split an address, a failed pass is retried past the item's
 //       freshness within its own window, an undated item never alerts, and the claims, done
 //       topics and retries are swept (from the hourly notification maintenance).
+// Merge with main's erased-account rule (#1791):
+//   (8) an erased account's item is stored by no collector, and alerts no topic follower.
 //   node test/topic-alerts.test.js
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -47,19 +49,19 @@ const { getDb } = require('../server/db/database');
     const alerts = require('../server/notifications/topic-alerts');
     const events = require('../server/feed/events');
     const { createSiteFeeds } = require('../server/feed/site-feeds');
-    // No ensureSchema call: the tables are migrations/0136-0139, applied by getDb (request-time
+    // No ensureSchema call: the tables are migrations/0141-0144, applied by getDb (request-time
     // DDL fails for the non-owner app role).
     {
         // The topic migrations keep numbers of their own: the runner keys the ledger by the four-digit id, so a number
-        // main already took (0129-0135 went to push channels, stream-live, Today states, analytics, term discovery and Today tombstones) would collide.
+        // main already took (0129-0140 went to push channels, stream-live, Today states, analytics, term discovery, Today tombstones, the AI training switch, feed source spans, term request days and the two erasure sweeps) would collide.
         const fs = require('fs');
         const path = require('path');
         const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
         const idOf = (f) => f.slice(0, f.indexOf('_'));
         const dupes = files.map(idOf).filter((id, i, all) => all.indexOf(id) !== i);
         assert.deepStrictEqual(dupes, [], 'every migration id is used once');
-        const topicFiles = ['0136_topic_follows.sql', '0137_topic_alert_sent.sql', '0138_topic_alert_items.sql', '0139_topic_alert_retention.sql'];
-        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0136-0139');
+        const topicFiles = ['0141_topic_follows.sql', '0142_topic_alert_sent.sql', '0143_topic_alert_items.sql', '0144_topic_alert_retention.sql'];
+        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0141-0144');
         const applied = (await db.prepare('SELECT id FROM ov_migrations').all()).map((r) => String(r.id));
         assert.ok(topicFiles.every((f) => applied.includes(idOf(f))), 'getDb applied every topic migration');
     }
@@ -293,6 +295,22 @@ const { getDb } = require('../server/db/database');
         channel: { username: 'cat', url: 'https://openvibe.live/@cat', subject: { type: 'user', id: CAT } } }, { actor: { type: 'user', id: CAT }, subject: { type: 'stream', id: '601' } }));
     await live.publicContent();
     assert.strictEqual(await count(2, 'cooking'), 2, 'the stream from the events pull and a re-read are the same items');
+
+    // ── (8) An erased account's things alert nobody (main's #1791: the store keeps no card for them) ──
+    // An account erased earlier: its users row is a tombstone (no username, deleted_at set), as erase() leaves it.
+    const hal = { subject_id: 'usr_01JAB2C3D4E5F6G7H8J9K0MNPH' };
+    await db.prepare("INSERT INTO users (username, display_name, password_hash, subject_id, deleted_at) VALUES ('deleted-hal', NULL, '!deleted', ?, ?)").run(hal.subject_id, iso(NOW - 86400000));
+    for (const id of [2, 3]) await alerts.followTopic(db, id, 'kites');
+    await applyEvent(envelope('blog.post.published', { canonical_url: 'https://openvibe.blog/hal/pst_hal', publication_state: 'published',
+        indexability: { decision: 'index', reasons: [] }, visibility: 'public', tags: ['kites'] },
+    { actor: { type: 'user', id: hal.subject_id }, subject: { type: 'post', id: 'pst_hal', revision: 1 } }));
+    await siteReader({ id: 'tools', name: 'Tools', url: 'https://openvibe.tools' }, [
+        { id: 'kite-guide', type: 'guide', kind: 'page', title: 'Kites', url: 'https://openvibe.tools/kites', at: iso(NOW - 60000), tags: ['kites'], actor: { subject: hal.subject_id, name: 'Hal' } },
+    ]).run();
+    await hand({ '/api/streams': { streams: [{ id: 701, username: 'hal', display_name: 'Hal', creator_subject_id: hal.subject_id, title: 'Kites', started_at: iso(NOW - 60000), tags: ['kites'] }] },
+        '/api/content/feed': { items: [], next: null } }).publicContent();
+    assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM feed_items WHERE actor_subject = ?').get(hal.subject_id)).n, 0, 'no card is stored for an erased account');
+    assert.deepStrictEqual([await count(2, 'kites'), await count(3, 'kites')], [0, 0], 'and no follower is alerted about one, from any collector');
 
     // ── (7) Tracking parameters, retries past freshness, undated items, the sweep ────────────
     assert.strictEqual(alerts.canonicalUrl('https://openvibe.video/watch/v9/?utm_source=feed&b=2&fbclid=x&a=1#t'), '//openvibe.video/watch/v9?a=1&b=2', 'tracking dropped, the rest ordered');

@@ -635,6 +635,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 site: 'live', site_name: 'Live', actor_name: name, actor_subject: who, origin: 'user',
                 occurred_at: started, live_now: true };
             const r = await alerted({ ...stream, topics: topicAlerts.topicsOf(s) }, await store.upsertLiveItem(db, stream, { onAir: liveIds }));
+            if (!r.item) continue; // an erased account's stream: no card, and no topic alert
             if (r.created) created++;
             // A reconnect kept the broadcast's first item: that item is the one on air now.
             liveIds.add(String(r.item.source_id));

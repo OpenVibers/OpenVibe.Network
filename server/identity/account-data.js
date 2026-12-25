@@ -15,6 +15,8 @@ const cache = require('openvibe-shared/cache-policy');
  *   - providers, sessions, OAuth tokens and codes, reset and verification tokens;
  *   - modules, follows and blocks both ways, notifications, preferences, push subscriptions, effects;
  *   - history, username history, the sign-in IP log and email log;
+ *   - their cards in the network feed (feed_items), which no read lists and no later write stores again;
+ *   - creator analytics (creator_streams: the person's stream titles, times and counts);
  *   - project memberships; a project the person owns passes to another owner or admin, else it is archived and
  *     its apps revoked;
  *   - the person's paired node principals, revoked and announced as network.link.revoked@1.
@@ -214,7 +216,8 @@ async function networkPart(db, userId) {
     const truncated = [];
     const add = (name, content, cut) => { files.push({ name, content }); if (cut) truncated.push(name); };
     const keep = ['id', 'username', 'email', 'display_name', 'avatar_url', 'bio', 'role', 'profile_color', 'created_at', 'updated_at', 'last_seen',
-        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'card_visibility', 'subject_id'];
+        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'card_visibility', 'subject_id',
+        'ai_training_opt_out', 'ai_training_revision'];
     const account = {};
     for (const k of keep) if (k in u) account[k] = u[k];
     add('account.json', account);
@@ -546,6 +549,7 @@ async function eraseOnce(db, candidate, at, now) {
         if (await tableExists(db, 'notifications')) await db.prepare(`UPDATE notifications SET sender_id = NULL, sender_name = 'Deleted account', sender_avatar = NULL WHERE sender_id IN ${inU}`).run(...userIds);
         if (await tableExists(db, 'analytics_events')) await db.prepare(`UPDATE analytics_events SET user_id = NULL WHERE user_id IN ${inU}`).run(...userIds);
         await del('analytics_p1_events', `account IN ${inS}`, subjects);
+        await del('creator_streams', `creator_subject IN ${inS}`, subjects, 'creator_streams');
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
         await del('person_presence', `subject_id IN ${inS}`, subjects, 'presence');
         // Linked accounts and their per-site grants (plan-restream B1): credentials are gone with the person and
@@ -576,6 +580,14 @@ async function eraseOnce(db, candidate, at, now) {
         await del('feed_item_authors', `actor_subject IN ${inS}`, subjects, 'feed_item_authors');
         // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
         await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
+        // Their cards in the network feed (a Live "<name> went live: …" card keeps the name in its title, and its first
+        // frame): gone with them, with the saved place of a removed Today card of theirs and the handles that named them.
+        // A collector's write after this finds the account erased and stores nothing (feed/store.js erasedActor).
+        await del('feed_today_tombstones', `source_id IN (SELECT source_id FROM feed_items WHERE source_service = 'today'
+            AND source_type = 'event' AND actor_subject IN ${inS})`, subjects, 'feed_today_tombstones');
+        await del('feed_items', `actor_subject IN ${inS}`, subjects, 'feed_items');
+        await del('feed_channel_people', `subject_id IN ${inS}`, subjects, 'feed_channel_people');
+        await del('feed_quest_people', `subject IN ${inS}`, subjects, 'feed_quest_people');
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');
@@ -637,6 +649,14 @@ async function eraseOnce(db, candidate, at, now) {
             const keys = Object.keys(set).filter((k) => cols.includes(k));
             await db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => set[k]), id);
             count('accounts', 1);
+        }
+        // "Use my public posts for AI training" (network.ai_training.changed@1): a deletion is off for the account, at a
+        // revision above every revision its ids had, queued here with the deletion so a site that only knew "on" stops
+        // while it is still erasing. The tombstone keeps that revision; the check answers one above it.
+        if (cols.includes('ai_training_revision')) {
+            const revision = Math.max(0, ...locked.map((u) => Number(u.ai_training_revision) || 0)) + 1;
+            await db.prepare('UPDATE users SET ai_training_opt_out = true, ai_training_revision = ? WHERE id = ?').run(revision, user.id);
+            for (const s of subjects) await eventRelay.writerFor(db).enqueue(require('./ai-training').buildEnvelope({ subject: s, revision, use: false, at }));
         }
         await revocation.revokeTokens(db, user.id, { reason: 'account_deleted', actor: { type: 'user', id: subject }, strict: true });
         const expected = await expectedServices(db, CONFIRM);

@@ -392,6 +392,8 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .setup-state-line.is-muted{color:var(--text-muted)}
 .setup-where{font-size:12px;line-height:1.5;margin-top:5px;color:var(--text-secondary)}
 .setup-where a{color:var(--accent-light);font-weight:600}
+.setup-proof{font-size:12px;line-height:1.5;margin-top:5px;color:var(--text-secondary);overflow-wrap:anywhere}
+.setup-proof a{color:var(--accent-light);font-weight:600}
 .setup-from{font-size: 12px;color:var(--text-muted);margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;align-items:center}
 .setup-from code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size: 12px;color:var(--text-muted);background:var(--bg-tertiary);padding:1px 6px;border-radius:5px;overflow-wrap:anywhere}
 .setup-row-actions{display:grid;gap:8px;min-width:0}
@@ -442,6 +444,7 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
     .ov-what,.setup-foot a{display:inline-flex;align-items:center;min-height:44px}
     .setup-where{display:grid;gap:0}
     .setup-where a{display:flex;align-items:center;gap:6px;min-height:44px;width:fit-content}
+    .setup-proof a{display:inline-flex;align-items:center;gap:6px;min-height:44px}
     .setup-input{grid-template-columns:minmax(0,1fr)}
     .setup-input .btn{justify-content:center}
     .setup-more-actions .btn{flex:1 1 auto;justify-content:center}

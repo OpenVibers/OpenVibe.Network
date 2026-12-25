@@ -258,7 +258,10 @@ async function apply(db, mapped, { notifications = null, log = console, now = Da
  * The author is only a verified subject: the envelope's user actor or a site's own list, never payload flavour.
  */
 async function alertRecorded(db, notifications, it, row, { log = console, now = Date.now() } = {}) {
-    const src = row && row.source_service ? row : it;
+    // Nothing stored, nothing alerted: the store keeps no card for an erased account (#1791) or a withdrawn video, and
+    // its followers are not told about what the feed will never show.
+    if (!row || !row.source_service) return { alerted: 0, reason: 'not-stored' };
+    const src = row;
     const subjects = [it.actor_subject, row && row.actor_subject].filter(Boolean);
     try {
         // The stored row's source is the identity a shared address keys by (a reconnect folded into its broadcast is that
