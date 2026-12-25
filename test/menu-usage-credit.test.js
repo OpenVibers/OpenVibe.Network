@@ -82,6 +82,38 @@ const H = 3600_000;
         assert.deepStrictEqual(bo, [{ agent: 'codex', name: 'Codex', windows: [{ name: 'week', left_pct: 50, resets_at: at(10 * H) }], credits: [] }]);
         assert.deepStrictEqual(seen, ['Bearer ada-token', 'Bearer bo-token']);
         console.log('  ✓ another person gets only their own reading');
+
+        // Agents with only a credit never take a plan agent's place: the Shared menu out today draws windows only, so
+        // the plan agents it gets are the six it got before credits came, and a credit-only agent fills what is left.
+        const creditOnly = (n) => ({ agent: `c${n}`, name: `C${n}`, windows: [], credit_expiry: [{ name: 'promo', balance: 2, currency: 'USD', expires_at: at(5 * H) }] });
+        const planned = (n) => ({ agent: `w${n}`, name: `W${n}`, windows: [{ name: 'week', used_pct: 10, resets_at: at(9 * H) }] });
+        answers['Bearer many-token'] = { agents: [creditOnly(1), creditOnly(2), creditOnly(3), planned(1), planned(2), planned(3), planned(4)] };
+        answers['Bearer full-token'] = { agents: [creditOnly(1), planned(1), planned(2), planned(3), planned(4), planned(5), planned(6), planned(7)] };
+        user = 3;
+        assert.deepStrictEqual((await get('Bearer many-token')).map((a) => a.agent), ['c1', 'c2', 'w1', 'w2', 'w3', 'w4'],
+            'all four plan agents, and credit-only agents only in the places left');
+        user = 4;
+        assert.deepStrictEqual((await get('Bearer full-token')).map((a) => a.agent), ['w1', 'w2', 'w3', 'w4', 'w5', 'w6'],
+            'six plan agents leave no place for a credit');
+        console.log('  ✓ a credit-only agent never pushes a plan agent out of the six');
+
+        // The kept answer still holds what comes next: when the soonest credit expires within the minute, the third
+        // takes its place; a balance that is nothing to the cent, or too large to say, is no reading.
+        answers['Bearer three-token'] = { agents: [{ agent: 'codex', name: 'Codex', windows: [], credit_expiry: [
+            { name: 'first', balance: 1, currency: 'USD', expires_at: at(clock - T0 + 30_000) },
+            { name: 'second', balance: 1, currency: 'USD', expires_at: at(clock - T0 + H) },
+            { name: 'third', balance: 1, currency: 'USD', expires_at: at(clock - T0 + 2 * H) },
+            { name: 'crumb', balance: 0.004, currency: 'USD', expires_at: at(clock - T0 + 10 * 60_000) },
+            { name: 'huge', balance: 1e307, currency: 'USD', expires_at: at(clock - T0 + 20 * 60_000) },
+        ] }] };
+        user = 5;
+        assert.deepStrictEqual((await get('Bearer three-token'))[0].credits.map((c) => [c.name, c.balance]), [['first', 1], ['second', 1]]);
+        const asked = seen.length;
+        clock += 31_000;
+        assert.deepStrictEqual((await get('Bearer three-token'))[0].credits.map((c) => [c.name, c.balance]), [['second', 1], ['third', 1]],
+            'the third credit comes up from the kept answer; a crumb or a balance too large to say never shows');
+        assert.strictEqual(seen.length, asked, 'from the kept answer');
+        console.log('  ✓ the kept answer brings the next credit up; a balance of nothing or past saying is no reading');
     } finally {
         server.close(); codes.close();
     }

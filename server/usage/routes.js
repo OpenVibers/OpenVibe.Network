@@ -13,26 +13,29 @@
  * list) is not a window: what is left of it is lost at `expires_at` and nothing comes back, so it never carries a
  * reset and never sits among the windows. Only one with a known balance above zero that expires within the next
  * 14 days is passed on, soonest first; one already past its expiry is left out on every answer, also from the minute
- * it is kept. An item among the windows that reads as a credit (a credit kind, or an expiry with no reset) is dropped.
+ * it is kept. An item among the windows that reads as a credit (a dated expiry with a credit kind or no reset;
+ * server/usage/credit.js) is dropped. The agents with plan windows are the six the menu showed before credits came; one
+ * with only credits takes a place left over.
  * Codes not answering within two seconds, or answering anything but a list, is an empty list: the menu leaves the box
  * out, it never shows an error.
  * Each person's answer is kept for a minute, so opening menus on several sites asks Codes once.
  */
 const express = require('express');
 const config = require('../config');
+const { isCredit } = require('./credit');
 
 const TIMEOUT_MS = 2000;
 const KEEP_MS = 60_000;
 const KEEP_MAX = 5000;
 const MORE = 'https://openvibe.codes/settings/spare';
 const SOON_MS = 14 * 86400_000;
-const CREDIT_KIND = /credit|grant|promo|bonus|trial/i;
-
-/** A credit that came among the windows is no window: its expiry is not a reset. */
-const creditLike = (w) => CREDIT_KIND.test(String(w.kind || w.type || '')) || (w.expires_at != null && w.resets_at == null);
+const AGENTS_MAX = 6;
+const CREDITS_KEPT = 10;
 
 /** A balance that was read: a number, or a number as text (no null, empty, true or Infinity). */
 const known = (v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v));
+/** A balance to the cent, or null when it is unknown or does not fit (a huge one would turn into Infinity). */
+const cents = (v) => { if (!known(v)) return null; const n = Math.round(Number(v) * 100) / 100; return Number.isFinite(n) ? n : null; };
 
 /** When the credit expires, as an ISO time, or null for no readable time. */
 function expiryOf(at) {
@@ -40,35 +43,56 @@ function expiryOf(at) {
     return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
-/** The credits still worth seeing at `at`: not yet expired and expiring within SOON_MS, soonest first. */
-function soon(credits, at) {
-    return credits.filter((c) => { const ms = Date.parse(c.expires_at) - at; return ms > 0 && ms <= SOON_MS; })
-        .sort((x, y) => Date.parse(x.expires_at) - Date.parse(y.expires_at)).slice(0, 2);
+/** The credits still worth seeing at `at`: not yet expired and expiring within `within`, soonest first. */
+function soon(credits, at, within = SOON_MS) {
+    return credits.filter((c) => { const ms = Date.parse(c.expires_at) - at; return ms > 0 && ms <= within; })
+        .sort((x, y) => Date.parse(x.expires_at) - Date.parse(y.expires_at));
 }
 
-/** What is left of agents kept a while, read again at `at`: credits that expired meanwhile drop out. */
+/**
+ * The agents to show at `at`, from what was read (and kept for a minute): each one's credits that have not expired
+ * meanwhile, two at most. The agents with plan windows are the same six the menu showed before credits came (a Shared
+ * build that draws only windows must not lose one to an agent with a credit); one with only credits takes a place
+ * left over, in Codes' order.
+ */
 function live(agents, at) {
-    return agents.map((a) => ({ ...a, credits: soon(a.credits, at) })).filter((a) => a.windows.length || a.credits.length);
+    const all = agents.map((a) => ({ ...a, credits: soon(a.credits, at).slice(0, 2) }));
+    const planned = new Set(all.filter((a) => a.windows.length).slice(0, AGENTS_MAX));
+    let room = AGENTS_MAX - planned.size;
+    return all.filter((a) => planned.has(a) || (!a.windows.length && a.credits.length && room-- > 0));
 }
 
-function shape(body, at = Date.now()) {
+/**
+ * Codes' answer, read once: every agent's known windows and its credits with a known balance above zero, soonest
+ * first. Enough is kept for `live` to choose from all minute (credits that could come within the 14 days by then);
+ * no key or account passes.
+ */
+function read(body, at = Date.now()) {
     const agents = Array.isArray(body && body.agents) ? body.agents : [];
-    return live(agents.filter((a) => a && typeof a === 'object').map((a) => ({
+    const all = agents.filter((a) => a && typeof a === 'object').map((a) => ({
         agent: String(a.agent || '').slice(0, 60),
         name: String(a.name || a.agent || '').slice(0, 60),
         windows: (Array.isArray(a.windows) ? a.windows : [])
-            .filter((w) => w && Number.isFinite(Number(w.used_pct)) && w.used_pct !== null && !creditLike(w))
+            .filter((w) => w && Number.isFinite(Number(w.used_pct)) && w.used_pct !== null && !isCredit(w))
             .slice(0, 3)
             .map((w) => ({ name: String(w.name || '').slice(0, 40), left_pct: Math.max(0, Math.min(100, 100 - Math.round(Number(w.used_pct)))), resets_at: typeof w.resets_at === 'string' ? w.resets_at.slice(0, 40) : null })),
-        credits: (Array.isArray(a.credit_expiry) ? a.credit_expiry : [])
-            .filter((c) => c && typeof c === 'object' && expiryOf(c.expires_at) && known(c.balance) && Number(c.balance) > 0)
+        credits: soon((Array.isArray(a.credit_expiry) ? a.credit_expiry : [])
+            .filter((c) => c && typeof c === 'object' && expiryOf(c.expires_at) && cents(c.balance) > 0)
             .map((c) => ({
                 name: String(c.name || 'credit').slice(0, 40),
-                balance: Math.round(Number(c.balance) * 100) / 100,
+                balance: cents(c.balance),
                 currency: typeof c.currency === 'string' && /^[A-Za-z]{3,8}$/.test(c.currency) ? c.currency.toUpperCase() : null,
                 expires_at: expiryOf(c.expires_at),
-            })),
-    })).filter((a) => a.name), at).slice(0, 6);
+            })), at, SOON_MS + KEEP_MS).slice(0, CREDITS_KEPT),
+    })).filter((a) => a.name);
+    const planned = all.filter((a) => a.windows.length).slice(0, AGENTS_MAX);
+    const credited = all.filter((a) => !a.windows.length && a.credits.length).slice(0, AGENTS_MAX);
+    return all.filter((a) => planned.includes(a) || credited.includes(a));
+}
+
+/** What the menu gets from Codes' answer at `at`. */
+function shape(body, at = Date.now()) {
+    return live(read(body, at), at);
 }
 
 module.exports = function createUsageRoutes(requireAuth, opts = {}) {
@@ -87,11 +111,11 @@ module.exports = function createUsageRoutes(requireAuth, opts = {}) {
         let agents = [];
         try {
             const r = await fetchImpl(`${codesUrl}/api/v1/me/spare`, { headers: { Authorization: auth, Accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
-            if (r.ok) agents = shape(await r.json(), now());
+            if (r.ok) agents = read(await r.json(), now());
         } catch { agents = []; }
         if (kept.size >= KEEP_MAX) kept.delete(kept.keys().next().value);
         kept.set(key, { at: now(), agents });
-        return agents;
+        return live(agents, now());
     }
 
     router.get('/', requireAuth, async (req, res) => {
