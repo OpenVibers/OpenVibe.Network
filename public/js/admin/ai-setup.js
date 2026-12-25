@@ -999,8 +999,11 @@ async function saveAiSetupRanks() {
 // ── Machines and GPUs (2026-11-16) ──
 let aiSetupMachines = null;        // the last complete read (every service that holds these keys answered)
 let aiSetupMachinesShown = null;   // the read on screen, complete or not, until the step is opened again
+let aiSetupMachinesAsked = 0;      // reads started
+let aiSetupMachinesDrawn = 0;      // the newest read whose answer is kept: an older one landing later changes nothing
 async function loadAiSetupMachines(force) {
     if (aiSetupMachines && !force) return aiSetupMachines;
+    const seq = ++aiSetupMachinesAsked;
     const [compute, setup] = await Promise.all([
         api('/api/admin/ai/config/run/run.compute').catch((e) => ({ error: (e && e.message) || 'OpenVibe.Run did not answer' })),
         api('/api/admin/setup').catch((e) => ({ error: (e && e.message) || 'The Setup checklist could not be read' })),
@@ -1014,14 +1017,18 @@ async function loadAiSetupMachines(force) {
     // never read as "no key is asked", and the step reads again the next time it opens.
     const silent = ((setup && setup.services) || []).filter((s) => (s.service === 'ai' || s.service === 'run') && !s.answered && s.retry !== false);
     const out = { compute, keys: rows, silent, setupError: setup && setup.error };
+    // A read that started before one already kept (the step opened again meanwhile) is dropped, complete or not.
+    if (seq < aiSetupMachinesDrawn) return aiSetupMachines || aiSetupMachinesShown;
+    aiSetupMachinesDrawn = seq;
     aiSetupMachines = silent.length || out.setupError ? null : out;
+    aiSetupMachinesShown = out;
     return out;
 }
 function renderAiSetupMachines() {
     const main = document.getElementById('setup-main');
     if (!main) return;
     const m = aiSetupMachines || aiSetupMachinesShown;
-    if (!m) { main.innerHTML = '<div class="loading">Reading the machines…</div>'; loadAiSetupMachines().then((got) => { aiSetupMachinesShown = got; if (aiSetupStep === AI_SETUP_MACHINES) renderAiSetup(); }); return; }
+    if (!m) { main.innerHTML = '<div class="loading">Reading the machines…</div>'; loadAiSetupMachines().then(() => { if (aiSetupStep === AI_SETUP_MACHINES) renderAiSetup(); }); return; }
     const v = (m.compute && m.compute.values) || {};
     const pools = Object.entries(v.pools || {});
     const KIND = { function: 'Functions', code: 'Code', browser: 'Browsers', linux: 'Linux', desktop: 'Desktops', gpu: 'GPUs' };

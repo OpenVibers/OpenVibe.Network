@@ -96,6 +96,60 @@ const aiRows = (b) => b.rows.filter((r) => r.service === 'ai');
         assert.match(keysPart(), /No rental or GPU marketplace asks for a key/);
     }
 
+    // ── 1b. machines-late-incomplete: the step is opened again while a read that AI did not answer is still on its way;
+    //        the newer, complete read lands first, the older one later, and the newer stays on screen ──
+    {
+        const els = { 'setup-main': { innerHTML: '' }, 'setup-steps': { innerHTML: '' }, 'setup-progress': { innerHTML: '' } };
+        const pending = [];
+        const ctx = {
+            esc, toast() {}, console, window: {},
+            api: (u) => u.startsWith('/api/admin/setup')
+                ? new Promise((resolve) => pending.push(resolve))
+                : Promise.resolve({ values: { enabled: false, pools: {} } }),
+            document: { getElementById: (id) => els[id] || null, querySelectorAll: () => [] },
+        };
+        vm.createContext(ctx);
+        vm.runInContext(read('ai-setup.js') + '\n;aiSetupState = { steps: [], summary: { total: 0, ready: 0 }, defaults: [] };'
+            + '\n;globalThis.__s = { selectAiSetupStep };', ctx);
+        const keysPart = () => /Keys for renting<\/h4>([\s\S]*?)<a /.exec(els['setup-main'].innerHTML)[1];
+        const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); };
+        const incomplete = { ok: true, groups: [], rows: [], services: [
+            { service: 'ai', name: 'OpenVibe.AI', answered: false, slow: true, retry: true, why: 'OpenVibe.AI did not answer within 1.5 seconds.' },
+            { service: 'run', name: 'OpenVibe.Run', answered: true },
+        ] };
+        const complete = { ok: true, rows: [], services: [{ service: 'ai', name: 'OpenVibe.AI', answered: true }, { service: 'run', name: 'OpenVibe.Run', answered: true }],
+            groups: [{ id: 'gpus', rows: [{ kind: 'key', namespace: 'ai.gpus', service: 'ai', service_name: 'OpenVibe.AI', title: 'Vast.ai API key', state: 'needed' }] }] };
+
+        ctx.__s.selectAiSetupStep('machines');          // read 1 starts
+        ctx.__s.selectAiSetupStep('machines');          // opened again: read 2 starts
+        assert.strictEqual(pending.length, 2, 'each opening reads Setup');
+        pending[1](complete);
+        await settle();
+        assert.match(keysPart(), /Vast\.ai API key/, 'the newer, complete read is drawn');
+        pending[0](incomplete);
+        await settle();
+        assert.match(keysPart(), /Vast\.ai API key/, 'the older read landing later does not replace it');
+        assert.doesNotMatch(keysPart(), /did not answer/, 'no stale "did not answer" over a fresh complete read');
+        // and it is kept: opening the step again shows it without a new read
+        ctx.__s.selectAiSetupStep('machines');
+        await settle();
+        assert.strictEqual(pending.length, 2, 'the complete read is kept, not lost to the older incomplete one');
+        assert.match(keysPart(), /Vast\.ai API key/);
+
+        // in order (older lands first), both draw and the newer stays
+        vm.runInContext('aiSetupMachines = null;', ctx);
+        pending.length = 0;
+        ctx.__s.selectAiSetupStep('machines');
+        ctx.__s.selectAiSetupStep('machines');
+        pending[0](incomplete);
+        await settle();
+        assert.match(keysPart(), /OpenVibe\.AI did not answer within 1\.5 seconds\./, 'the first answer is drawn while the second is on its way');
+        pending[1](complete);
+        await settle();
+        assert.match(keysPart(), /Vast\.ai API key/);
+        assert.doesNotMatch(keysPart(), /did not answer/);
+    }
+
     // ── 2. The Setup page: an answer is dropped only for a newer one already drawn ──
     {
         const answers = [];
