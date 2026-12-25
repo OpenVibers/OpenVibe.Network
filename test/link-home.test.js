@@ -85,8 +85,8 @@ const SHAPED = {
 
     // ── The page: OpenVibe Link, and every fact the Link page had ──
     const html = page.render({ release: first, releaseId: 'rel_test' });
-    // The Link tool strip (plan 8.4, 12-09): five tools, each a real page or card, none marked on the home page.
-    assert.strictEqual((html.match(/class="lk-strip-a/g) || []).length, 5, 'five tools in the strip');
+    // The Link tool strip (plan 8.4, 12-09; Automations, plan 286): six tools, each a real page or card, none marked on the home page.
+    assert.strictEqual((html.match(/class="lk-strip-a/g) || []).length, 6, 'six tools in the strip');
     assert.ok(!/lk-strip-a is-on/.test(html), 'the home page is none of them');
     assert.ok(html.indexOf('class="lk-strip"') < html.indexOf('class="np-head"'), 'the strip leads the page');
     assert.ok(html.includes('id="send"') && html.includes('Send to my machine'), 'the Link page has the send form');

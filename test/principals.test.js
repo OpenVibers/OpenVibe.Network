@@ -76,7 +76,7 @@ const server = http.createServer(app);
     const claims = serviceAuth.verifyServiceToken(t.body.access_token, { publicKey: keys.publicKey, issuer: ISSUER, audience: 'openvibe.network' });
     assert.ok(claims.ok, claims.reason);
     assert.strictEqual(claims.claims.sub, 'svc:live');
-    assert.deepStrictEqual(claims.claims.cap, ['identity.subject.resolve', 'network.account.deletion.confirm', 'network.account.export.contribute', 'network.ai_activity.read', 'network.analytics.creator.read', 'network.avatar.write', 'network.coins.credit', 'network.coins.debit', 'network.coins.read', 'network.connections.use', 'network.consent.read', 'network.follows.read', 'network.follows.write', 'network.modules.read', 'network.modules.write', 'network.notifications.push', 'network.registry.read']);
+    assert.deepStrictEqual(claims.claims.cap, ['identity.subject.resolve', 'network.account.deletion.confirm', 'network.account.export.contribute', 'network.ai_activity.read', 'network.ai_training.read', 'network.analytics.creator.read', 'network.avatar.write', 'network.coins.credit', 'network.coins.debit', 'network.coins.read', 'network.connections.use', 'network.consent.read', 'network.follows.read', 'network.follows.write', 'network.modules.read', 'network.modules.write', 'network.notifications.push', 'network.registry.read']);
     assert.ok(validate('identity.service-token-claims@1', claims.claims).valid);
     assert.ok(claims.claims.exp - claims.claims.iat <= 300, 'short-lived');
     const full = t.body.access_token;
@@ -339,7 +339,7 @@ const server = http.createServer(app);
     assert.deepStrictEqual(binders, ['openre']);
     t = await token({ client_id: 'media', client_secret: 'media-secret', audience: 'openvibe.network' });
     assert.strictEqual(t.status, 200, JSON.stringify(t.body));
-    assert.strictEqual(t.body.scope, 'identity.subject.resolve network.account.deletion.confirm network.account.export.contribute network.ai_activity.read network.project.member.read', 'Media resolves object owners to subjects, takes part in account export and deletion (ADR-033), checks AI activity naming consent and reads a person\'s project role before a control request (contracts 0.169.0), nothing else here');
+    assert.strictEqual(t.body.scope, 'identity.subject.resolve network.account.deletion.confirm network.account.export.contribute network.ai_activity.read network.ai_training.read network.project.member.read', 'Media resolves object owners to subjects, takes part in account export and deletion (ADR-033), checks AI activity naming consent and reads a person\'s project role before a control request (contracts 0.169.0), nothing else here');
     const mediaResolve = t.body.access_token;
     t = await token({ client_id: 'live', client_secret: 'live-secret', audience: 'openvibe.media' });
     assert.strictEqual(t.status, 200, JSON.stringify(t.body));
@@ -404,7 +404,7 @@ const server = http.createServer(app);
     await db.prepare("UPDATE oauth_clients SET client_secret = 'community-secret' WHERE client_id = 'community'").run();
     const com = await token({ client_id: 'community', client_secret: 'community-secret', audience: 'openvibe.network' });
     assert.strictEqual(com.status, 200, JSON.stringify(com.body));
-    assert.deepStrictEqual(com.body.scope.split(' '), ['identity.subject.resolve', 'network.account.deletion.confirm', 'network.account.export.contribute', 'network.blocks.read', 'network.modules.read', 'network.modules.write', 'network.notifications.push'], 'resolve, account export and deletion, platform blocks, its community.profile module, and share notices (the sharing pilot, 2026-11-06)');
+    assert.deepStrictEqual(com.body.scope.split(' '), ['identity.subject.resolve', 'network.account.deletion.confirm', 'network.account.export.contribute', 'network.ai_training.read', 'network.blocks.read', 'network.modules.read', 'network.modules.write', 'network.notifications.push'], 'resolve, account export and deletion, platform blocks, its community.profile module, and share notices (the sharing pilot, 2026-11-06)');
     await db.prepare("UPDATE oauth_clients SET client_secret = 'space-secret' WHERE client_id = 'space'").run();
     // The forum returned to Community (contracts 0.118.0) and its grants went; since the static hosting engine moved to
     // Space (T20 step 2, contracts 0.149.0) Space publishes its hosting events; since spaces (2026-10-16) it answers account
