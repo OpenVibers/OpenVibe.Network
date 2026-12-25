@@ -127,6 +127,19 @@ const { createAiConfigProxy } = require('../server/admin/ai-config-proxy');
     assert.equal(body.not_recorded, undefined);
     assert.deepEqual(await googleRows(), [['google.client_id', 'connected', true], ['google.client_secret', 'connected', true]]);
 
+    // ── 3. Where the audit log stood cannot be read as a check begins (Setup's shared auditMark answers null): nothing
+    //    is saved for that app, and the press still answers; an unread mark is never "nothing newer" ──
+    googleFixed = false;
+    const testsBefore = Number((await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'ai_config_test'").get()).n);
+    const prepare = db.prepare;
+    db.prepare = function (sql) { if (/MAX\(id\)/.test(sql)) throw new Error('audit down'); return prepare.call(this, sql); };
+    try { body = await press(); } finally { db.prepare = prepare; }
+    assert.equal(body.apps.find((a) => a.id === 'google').ok, false);
+    assert.equal(body.apps.find((a) => a.id === 'google').recorded, false, 'no mark: Google\'s answer is not saved');
+    assert.match(body.not_recorded || '', /could not be saved/);
+    assert.equal(Number((await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'ai_config_test'").get()).n), testsBefore, 'no test row written');
+    assert.deepEqual(await googleRows(), [['google.client_id', 'connected', true], ['google.client_secret', 'connected', true]], 'the rows keep their last test');
+
     // A row from before this release (no companion digests) still reads exactly as before: tied to its own key only.
     await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(1, 'ai_config_test', JSON.stringify({
         service: 'network', namespace: 'network.signin', key: 'google.client_secret', passed: false, message: 'old release',
