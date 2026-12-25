@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { keyRow, settleAlternatives, settleDependents, settleSignIns, checklist } = require('../server/admin/setup');
+const { triedDigest } = require('../server/admin/ai-config-proxy');
 
 const FB = 'https://developers.facebook.com/apps/';
 const field = (title, feature, account, at) => ({
@@ -35,7 +36,9 @@ const google = ns('live.youtube', {}, {
 const failing = ns('chat.facebook', { 'fb.app_id': '1234567890' }, {
     'fb.app_id': field('Chat Facebook app ID', 'Facebook chat', 'Facebook chat', FB),
 });
-const tests = new Map([['chat|chat.facebook|fb.app_id', { passed: false, message: 'Facebook answered 500', at: '2026-12-22T00:00:00Z', tried: null }]]);
+// A test counts only for the value it tried, with its outcome (plan 332): the fixture carries the digest of the value set now.
+const tests = new Map([['chat|chat.facebook|fb.app_id', [{ passed: false, outcome: 'failed', message: 'Facebook answered 500', at: '2026-12-22T00:00:00Z',
+    tried: triedDigest('chat', 'chat.facebook', 'fb.app_id', '1234567890', null) }]]]);
 
 const rows = settleDependents(settleAlternatives([
     ...rowsOf('network', network), ...rowsOf('connect', connect), ...rowsOf('live', google), ...rowsOf('chat', failing, tests),
@@ -81,6 +84,23 @@ assert.ok(at(other.id) > at(lead.id), 'the dependent sign-up is drawn under the 
 const alone = settleDependents(settleAlternatives(rowsOf('network', network)));
 assert.deepStrictEqual(settleSignIns(alone), []);
 assert.ok(alone.every((r) => r.sign_in === undefined));
+
+// ── A saved key not tested yet is never folded into the sign-in either (main's plan 332 rule) ──
+// Its service can test it and no test has passed: it is Not tested, counted in counts.untested only, never an action.
+const savedField = { ...field('Saved Facebook app ID', 'Facebook pages', 'Facebook pages', FB) };
+savedField['x-owner-input'] = { ...savedField['x-owner-input'], test: true };
+const saved = ns('connect.pages', { 'pages.app_id': '9876543210' }, { 'pages.app_id': savedField });
+const mixed = settleDependents(settleAlternatives([...rowsOf('network', network), ...rowsOf('connect', connect), ...rowsOf('connect', saved)]));
+const mixedRecords = settleSignIns(mixed);
+const savedRow = mixed.find((r) => r.title === 'Saved Facebook app ID');
+assert.strictEqual(savedRow.state, 'untested', 'saved, not tested yet');
+assert.strictEqual(savedRow.sign_in, undefined, 'a saved key is not the owner\'s sign-in');
+assert.strictEqual(savedRow.after, undefined);
+assert.strictEqual(mixedRecords.length, 1);
+assert.ok(!mixedRecords[0].rows.includes(savedRow.id), 'the record points only at Needed rows');
+const mixedList = checklist(mixed);
+assert.strictEqual(mixedList.counts.untested, 1);
+assert.strictEqual(mixedList.counts.actions, 1, 'the one sign-in is the only action; the Not tested key is none');
 
 // ── The page ──
 const dir = path.join(__dirname, '..', 'public', 'js', 'admin');
