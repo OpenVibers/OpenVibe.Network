@@ -117,7 +117,8 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
    side at all, so it never claims on or off. The thumb rests in the middle over a dashed track; profile.js sets it. */
 .form-field .ovk-switch[data-state="unknown"]{background:transparent;box-shadow:inset 0 0 0 1.5px color-mix(in srgb,CanvasText 35%,transparent);outline:1.5px dashed color-mix(in srgb,CanvasText 35%,transparent);outline-offset:-1.5px;cursor:default;animation:none}
 .form-field .ovk-switch[data-state="unknown"]::after{transform:translateX(10px);opacity:.55}
-#levels-setting-status .load-again{min-height:44px;margin-left:8px}
+#levels-setting-status .load-again,#ai-training-status .load-again{min-height:44px;margin-left:8px}
+#ai-training-status{margin:4px 0 0;font-size:12px;color:var(--text-secondary)}
 .form-field textarea{resize:vertical;min-height:60px}
 .form-field .hint{font-size:12px;color:var(--text-muted);margin-top:3px}
 .theme-submit{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:12px;align-items:start;margin-top:16px}
@@ -142,6 +143,7 @@ body{min-height:100%;color:var(--text);font-family:'Inter',-apple-system,BlinkMa
 /* .form-field label (uppercase field names) must not restyle a checkbox's sentence, nor stretch its box full width */
 .data-check,.form-field label.data-check{display:flex;gap:8px;align-items:flex-start;font-size:13px;font-weight:400;color:var(--text-secondary);line-height:1.5;text-transform:none;letter-spacing:normal;margin-bottom:0}
 .data-check input,.form-field .data-check input{flex:none;width:auto;min-height:0;margin-top:3px;accent-color:var(--accent)}
+@media (pointer:coarse){#ai-activity-card .data-check{min-height:44px;padding:6px 0}}
 .data-status{align-self:center;font-size:12px;color:var(--text-secondary)}
 .module-row{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--border)}
 .module-row:first-child{border-top:0}
@@ -433,6 +435,10 @@ button.td-stat:hover span { color: var(--accent-light); }
    the button (design review, 2026-11-01). */
 .mc-pair[hidden] { display: none; }
 .mc-pair h4 { font-size: 15px; }
+/* What pairing means (change list 13): one plain line, its switches linked; on a phone the links wrap with the words. */
+.mc-pair-means { margin: 0; font-size: 14px; line-height: 1.7; color: var(--text-secondary); overflow-wrap: anywhere; }
+.mc-pair-means a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; padding-block: 8px; }
+.mc-pair-means a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .mc-code { font: 800 clamp(28px, 6vw, 40px)/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .14em; color: var(--text); }
 .mc-cmd { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); overflow-x: auto; font-size: 12.5px; }
 .mc-pair-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
@@ -453,8 +459,9 @@ button.td-stat:hover span { color: var(--accent-light); }
 .mc-meta { grid-column: 2; font-size: 12.5px; color: var(--text-muted); }
 .mc-meta:empty { display: none; }
 .mc-rename { font: inherit; font-size: 15px; font-weight: 700; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--accent); background: var(--bg-input); color: var(--text); max-width: 100%; }
-.mc-running { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
-.mc-running li { padding: 3px 10px; border-radius: 999px; font-size: 12px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent-light); }
+.mc-running { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; }
+.mc-running:empty { display: none; }
+.mc-running li { max-width: 100%; overflow-wrap: anywhere; padding: 3px 10px; border-radius: 999px; font-size: 12px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); font-weight: 650; }
 .mc-roles { border: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 8px; }
 .mc-roles legend { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px; }
 .mc-role { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 10px; align-items: center; min-height: 52px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg-card); cursor: pointer; }
@@ -464,6 +471,17 @@ button.td-stat:hover span { color: var(--accent-light); }
 .mc-role > input { grid-column: 3; grid-row: 1; justify-self: end; }
 .mc-role > .mc-role-ic { grid-column: 1; grid-row: 1; }
 .mc-role > .mc-role-t { grid-column: 2; grid-row: 1; }
+/* How a switch's save goes, under the switch: it takes no room, so nothing moves when it shows (12-22). */
+.mc-role { position: relative; }
+.mc-save { position: absolute; right: 12px; bottom: 8px; min-width: 46px; text-align: center; font-size: 12px; line-height: 1; color: var(--text-secondary); opacity: 0; transition: opacity .18s; pointer-events: none; }
+.mc-role:is([data-save="saving"], [data-save="again"], [data-save="saved"], [data-save="unsure"]) > .mc-save { opacity: 1; }
+.mc-role[data-save="saved"] > .mc-save { color: var(--success-text, var(--success, #22c55e)); }
+.mc-role[data-save="failed"] { border-color: color-mix(in srgb, var(--danger-text, #ef4444) 60%, var(--border)); }
+/* Not sure it saved, or only partly on (the AI models' two parts): the switch shows on, so the one tap it takes is Off. */
+.mc-role:is([data-save="unsure"], [data-mixed]) { border-color: color-mix(in srgb, var(--warning-text, #f59e0b) 60%, var(--border)); }
+.mc-role[data-save="unsure"] > .mc-save { color: var(--warning-text, #f59e0b); }
+.mc-role:is([data-save="unsure"], [data-mixed]) .mc-why { color: var(--warning-text, #f59e0b); }
+.mc-role-t .mc-why { color: var(--danger-text, #ef4444); }
 .mc-role-ic { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent-light); }
 .mc-role-t { display: grid; gap: 1px; min-width: 0; }
 .mc-role-t b { font-size: 13.5px; }
@@ -820,10 +838,28 @@ body.my-needs-visible #ovdk-pill { display:none !important; }
 .mc-action-menu { margin-top: 12px; }
 .mc-action-menu summary { display:inline-flex; align-items:center; min-height:40px; padding:0 13px; border:1px solid var(--border); border-radius:10px; cursor:pointer; font-size:13px; font-weight:700; }
 .mc-action-menu .mc-acts { margin-top:8px; }
-.mc-role-chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+/* One line, sideways when it is long: it follows every switch, and must never move the switches under your finger (12-22). */
+.mc-role-chips { display:flex; gap:6px; margin:8px 0; min-width:0; overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
+.mc-role-chips::-webkit-scrollbar { display:none; }
+.mc-role-chip { flex:none; }
 .mc-role-chip { display:inline-flex; align-items:center; min-height:28px; padding:2px 10px; border:1px solid var(--border); border-radius:999px; background:var(--bg-secondary); color:var(--text-secondary); font-size: 12px; font-weight:650; }
 .mc-role-chip.is-empty { opacity:.7; }
 .me-acts { margin-bottom: 20px; }
+/* Agents (plan 61): the phone's way into the Action Center, one row under the quick actions. Each count has its own
+   word and dot, so running, waiting, scheduled, done and failed never read as one number. */
+.me-agents { display: flex; align-items: center; gap: 12px; min-height: 56px; margin: -10px 0 20px; padding: 10px 14px; border-radius: 16px; background: var(--bg-card); border: 1px solid var(--border); color: var(--text); text-decoration: none; }
+.me-agents[hidden] { display: none !important; }
+.me-agents:hover, .me-agents:focus-visible { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.me-agents-ic { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; font-size: 16px; color: var(--accent-light); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.me-agents-t { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.me-agents-t > b { font-size: 15px; font-weight: 800; }
+.me-agents-t > small { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; color: var(--text-secondary); }
+.me-agents-c { --c: var(--text-muted); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.me-agents-c::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
+.me-agents-c b { font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+.me-agents-c[data-b="running"]::before { background: transparent; box-shadow: inset 0 0 0 2px var(--accent); } .me-agents-c[data-b="waiting"] { --c: var(--accent); }
+.me-agents-c[data-b="done"] { --c: var(--success); } .me-agents-c[data-b="failed"] { --c: var(--live-red); }
+.me-agents-go { flex: none; font-size: 13px; color: var(--text-muted); }
 .mc-count { margin:0 0 8px; color:var(--text-muted); font-size:12px; }
 #sec-machines { scroll-margin-top: 90px; }
 body.my-machines-open { padding-bottom: max(112px, calc(100vh - 90px)); }
@@ -831,7 +867,7 @@ body.my-machines-open { padding-bottom: max(112px, calc(100vh - 90px)); }
 /* openvibe.link/machines: server/link/routes.js serves this page with body.link-hub, and it is the Machines hub alone.
    The account home, the email card and the settings tabs stay on openvibe.network/my; nothing scrolls, and the
    section's heading is the page's h1. An anonymous session still sees its own notice in place of the machines. */
-.link-hub :is(#page-header, #needs-you, #receipts, #me-acts, #today, #setup-fold, #account-emails-card, #settings, .section-tabs) { display: none !important; }
+.link-hub :is(#page-header, #needs-you, #receipts, #me-acts, #me-agents, #today, #setup-fold, #account-emails-card, #settings, .section-tabs) { display: none !important; }
 .link-hub .settings { display: block; }
 .link-hub .settings > .section:not(#sec-machines, #sec-anon.active) { display: none; }
 .link-hub #sec-machines { display: block; }
@@ -910,6 +946,7 @@ body.link-hub.my-machines-open { padding-bottom: 0; }
 .mc-tab:hover { color: var(--text-primary); }
 .mc-tab[aria-selected="true"] { color: var(--text-primary); background: var(--bg-card, var(--bg-secondary)); box-shadow: 0 1px 0 color-mix(in srgb, var(--text-primary) 8%, transparent), 0 4px 14px rgba(0, 0, 0, .22); }
 .mc-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mc-tab-n[hidden] { display: none; }
 .mc-tab-n { min-width: 20px; height: 20px; padding: 0 6px; box-sizing: border-box; border-radius: 999px; display: inline-grid; place-items: center; font-size: 12px;
   background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent-light, var(--accent)); }
 .mc-pane { display: grid; gap: 12px; min-width: 0; animation: mc-fade .2s ease both; }
@@ -998,7 +1035,16 @@ html[data-ov-motion="off"] .av-tune, html[data-ov-motion="off"] .av-tune-pick { 
 #username-held summary{cursor:pointer;line-height:1.5;padding:12px 0;color:var(--text)}
 #username-held ul{padding-left:18px;line-height:1.6}
 
+/* Your standing (public/js/my/standing.js): the level line, why, what raises it; wraps at any width. */
+#standing-body p{margin-top:8px;color:var(--text)}
+#standing-body p.muted,#standing-card > p.muted{color:var(--text-muted)}
+#standing-card > p.muted{margin-top:10px;font-size:12px}
+.st-why{margin:6px 0 0;padding-left:18px;font-size:13px;line-height:1.6;color:var(--text-secondary);overflow-wrap:anywhere}
+
 /* A Security card whose read failed (my/core.js showLoadFailed): the reason, then Try again on its own line when it
    wraps. Theme tokens only; a 44 px target everywhere, since the Security section is mostly opened on phones. */
 .load-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .load-failed .load-again { min-height: 44px; }
+
+/* An Active Sessions row (my/security.js loadSessions): a long device name wraps instead of pushing Revoke off a phone. */
+.session-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }

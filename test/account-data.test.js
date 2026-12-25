@@ -111,10 +111,18 @@ const server = http.createServer(app);
         // Presence (plan X9) is part of the person's export and is erased with the account.
         await db.prepare(`INSERT INTO person_presence (subject_id, state, status_text, emoji, last_active_at, last_heartbeat_at, updated_at)
             VALUES (?, 'dnd', 'Writing', '✍️', ov_now_iso(), ov_now_iso(), ov_now_iso())`).run(dana.subject_id);
+        // The latest version Network kept of a Today stream of theirs (events consumer): exported, erased with them.
+        await db.prepare(`INSERT INTO today_event_states (today_event_id, owner_subject, seq, status, title, starts_at, visibility)
+            VALUES ('tev_01JDANASTREAM0001', ?, 2, 'scheduled', 'Dana builds', '2026-12-30T20:00:00.000Z', 'followers')`).run(dana.subject_id);
         // Linked accounts (plan-restream B1): metadata exported, credential never, and erased with the person.
         await db.prepare(`INSERT INTO connections (subject_id, platform, account_id, label, avatar, secret_enc, scopes, state)
             VALUES (?, 'robotstreamer', 'rs-dana', 'Dana robot', NULL, 'k1.iv.tag.ciphertext-secret', '["chat"]', 'linked')`).run(dana.subject_id);
         await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'robotstreamer', 'connections.use')").run(dana.subject_id);
+        // Live go-live notification bookkeeping (stream_live_announcements / stream_live_ends / stream_live_locks):
+        // account-linked keys, display name and end time are part of the person's export and erasure.
+        await db.prepare("INSERT INTO stream_live_announcements (streamer_key, stream_id, broadcast_id) VALUES (?, '501', '501')").run(String(dana.id));
+        await db.prepare("INSERT INTO stream_live_ends (stream_id, streamer_key, name, ended_at, duration_seconds) VALUES ('5900', ?, 'Dana Display', '2026-12-20T10:00:00.000Z', 42)").run(String(dana.id));
+        await db.prepare("INSERT INTO stream_live_locks (streamer_key) VALUES (?)").run(String(dana.id));
 
         // ── Export ──
         const seeded = await accountData.expectedServices(db, 'network.account.export.contribute');
@@ -185,9 +193,14 @@ const server = http.createServer(app);
         assert.deepStrictEqual(JSON.parse(files['network/follows.json']).followers_count, 1, 'followers as a count, never their names');
         assert.deepStrictEqual(JSON.parse(files['network/presence.json'])[0].state, 'dnd', 'presence is in the export');
         assert.strictEqual(JSON.parse(files['network/presence.json'])[0].status_text, 'Writing');
+        assert.deepStrictEqual(JSON.parse(files['network/today_streams.json']).map((t) => [t.today_event_id, t.title]), [['tev_01JDANASTREAM0001', 'Dana builds']], 'kept Today versions are in the export');
         const exportedConns = JSON.parse(files['network/connections.json']);
         assert.ok(Array.isArray(exportedConns) && exportedConns.some((c) => c.platform === 'robotstreamer' && c.account_id === 'rs-dana' && c.label === 'Dana robot'), 'connection metadata is exported');
         assert.ok(Array.isArray(JSON.parse(files['network/connection_grants.json'])) && JSON.parse(files['network/connection_grants.json']).some((g) => g.site === 'live' && g.platform === 'robotstreamer'), 'connection grants are exported');
+        const liveBookkeeping = JSON.parse(files['network/stream-live.json']);
+        assert.ok(liveBookkeeping.announcements.some((a) => a.stream_id === '501' && a.broadcast_id === '501'), 'live announcement window is exported');
+        assert.ok(liveBookkeeping.ends.some((e) => e.stream_id === '5900' && e.name === 'Dana Display' && e.duration_seconds === 42), 'live end proof is exported');
+        assert.ok(liveBookkeeping.locks.some((l) => String(l.streamer_key) === String(dana.id)), 'live streamer lock key is exported');
         assert.ok(!all.includes('ciphertext-secret') && !all.includes('secret_enc'), 'no connection credential is exported');
         assert.equal(JSON.parse(files['network/username_legacy_display.json'])[0].legacy_value, 'Danas former label');
         assert.ok(!all.includes('Eves private label'), 'the account export cannot contain another account’s previous label');
@@ -260,6 +273,8 @@ const server = http.createServer(app);
         await db.prepare(`INSERT INTO connections (subject_id, platform, account_id, label, secret_enc, scopes, state)
             VALUES (?, 'kick', 'kick-older', 'Nested alias Kick', 'k1.older.alias.secret', '[]', 'linked')`).run(older.subject_id);
         await db.prepare("INSERT INTO connection_grants (subject_id, site, platform, capability) VALUES (?, 'live', 'kick', 'connections.use')").run(older.subject_id);
+        await db.prepare("INSERT INTO stream_live_ends (stream_id, streamer_key, name, ended_at, duration_seconds) VALUES ('5901', ?, 'Alias Display', '2026-12-20T11:00:00.000Z', 7)").run(String(old.id));
+        await db.prepare("INSERT INTO stream_live_locks (streamer_key) VALUES (?)").run(String(old.id));
         assert.strictEqual((await require('../server/identity/account-aliases').effectiveUser(db, await db.prepare('SELECT * FROM users WHERE id = ?').get(old.id))).id, dana.id, 'legacy alias sign-in resolves to the surviving account');
         assert.strictEqual((await accountData.sweep(db, { dir: exportDir, now: due - 60000 })).deleted, 0, 'nothing before the date');
         assert.strictEqual((await db.prepare('SELECT username FROM users WHERE id = ?').get(dana.id)).username, 'dana');
@@ -306,8 +321,12 @@ const server = http.createServer(app);
         }
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM user_modules WHERE subject_id = ?').get(dana.subject_id)).n, 0);
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM person_presence WHERE subject_id = ?').get(dana.subject_id)).n, 0, 'presence erased');
+        assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM today_event_states WHERE owner_subject = ?').get(dana.subject_id)).n, 0, 'kept Today versions erased');
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM connections WHERE subject_id IN (?, ?, ?)').get(dana.subject_id, old.subject_id, older.subject_id)).n, 0, 'connections erased for the person, direct and nested folded aliases');
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM connection_grants WHERE subject_id IN (?, ?, ?)').get(dana.subject_id, old.subject_id, older.subject_id)).n, 0, 'connection grants erased for the person, direct and nested folded aliases');
+        for (const t of ['stream_live_announcements', 'stream_live_ends', 'stream_live_locks']) {
+            assert.strictEqual((await db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE streamer_key IN (?, ?, ?)`).get(String(dana.id), String(old.id), String(older.id))).n, 0, `${t} erased for the person and folded aliases`);
+        }
         assert.strictEqual((await db.prepare('SELECT COUNT(*) AS n FROM user_follows WHERE follower_subject = ? OR target_id = ?').get(dana.subject_id, dana.subject_id)).n, 0, 'follows both ways');
         assert.strictEqual(wallet.getBalance ? await wallet.getBalance(db, dana.id) : (await db.prepare('SELECT balance FROM wallets WHERE user_id = ?').get(dana.id)).balance, 0);
         assert.strictEqual((await db.prepare("SELECT COUNT(*) AS n FROM coin_transactions WHERE user_id = ? AND reason = 'account_deleted'").get(dana.id)).n, 1, 'one closing entry; the ledger stays');
@@ -327,6 +346,27 @@ const server = http.createServer(app);
         assert.ok((await events('network.user.token_valid_after')).some((e) => e.payload.reason === 'account_deleted'));
         assert.strictEqual((await accountData.sweep(db, { dir: exportDir, now: due + 5000 })).deleted, 0, 'once');
         assert.strictEqual((await events('network.link.revoked')).length, 1, 'a second sweep emits nothing new');
+        // A delayed End for a stream of the erased account must not recreate its lock/proof/announcement rows.
+        {
+            const { createEventsConsumer } = require('../server/notifications/events-consumer');
+            const { NotificationService } = require('../server/notifications/notification-service');
+            const consumer = await createEventsConsumer({ db, notifications: new NotificationService(db), secrets: 's'.repeat(40) });
+            const afterEraseEnd = {
+                event_id: ids.newId('event'), event_type: 'live.stream.ended', version: 1, source: 'live',
+                actor: { type: 'user', id: dana.subject_id }, subject: { type: 'stream', id: '5902', revision: 2 },
+                visibility: 'public', priority: 'important', occurred_at: new Date().toISOString(),
+                payload: {
+                    stream_id: 5902, channel: { username: 'dana', display_name: 'Dana', subject: { type: 'user', id: dana.subject_id } },
+                    title: 'Late End', started_at: new Date(Date.now() - 5000).toISOString(), ended_at: new Date().toISOString(), duration_seconds: 5,
+                },
+            };
+            const applied = await consumer.apply(afterEraseEnd);
+            assert.strictEqual(applied.duplicate, false);
+            assert.strictEqual(String(applied.detail && applied.detail.notices), 'ignored:channel', 'a deleted account is ignored on End');
+            for (const t of ['stream_live_announcements', 'stream_live_ends', 'stream_live_locks']) {
+                assert.strictEqual((await db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE streamer_key = ?`).get(String(dana.id))).n, 0, `${t} not recreated by a delayed End after erasure`);
+            }
+        }
 
         // Services confirm; staff see what is outstanding.
         const confirm = { subject: dana.subject_id, completed_at: new Date().toISOString(), erased: { messages: 3 }, retained: { moderation_actions: 1 } };

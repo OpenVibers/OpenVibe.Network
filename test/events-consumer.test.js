@@ -14,7 +14,7 @@ const { ids } = require('openvibe-contracts');
 const { signDeliveryHeaders } = require('openvibe-sdk/events');
 const { getDb } = require('../server/db/database');
 const { NotificationService } = require('../server/notifications/notification-service');
-const { createEventsConsumer, TOPICS } = require('../server/notifications/events-consumer');
+const { createEventsConsumer, TOPICS, TODAY_SCHEDULE_MAX_AGE_MS, TODAY_STATE_KEEP_MS, eventIdTime } = require('../server/notifications/events-consumer');
 const streamLive = require('../server/notifications/stream-live');
 const { topicsFrom } = require('../scripts/subscribe-events');
 
@@ -68,7 +68,7 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
 
 (async () => {
     // The subscriptions this consumer is meant for, and nothing else.
-    assert.deepStrictEqual(TOPICS, ['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.cancelled', 'views.milestone',
+    assert.deepStrictEqual(TOPICS, ['deals.watch.matched', 'coupons.watch.matched', 'trade.alert.triggered', 'live.stream.started', 'live.stream.ended', 'today.event.scheduled', 'today.event.updated', 'today.event.cancelled', 'views.milestone',
         'share.granted', 'share.revoked', 'share.transfer.requested', 'share.transfer.accepted', 'share.transfer.declined', 'share.access.requested',
         'chat.moderation.action', 'live.moderation.action', 'community.moderation.action', 'space.moderation.action', 'tips.interaction.moderated', 'billing.staff.action',
         ...['media', 'tools', 'games', 'wiki', 'blog', 'news', 'reviews', 'deals', 'coupons', 'trade', 'services'].map((svc) => `${svc}.moderation.action`),
@@ -217,21 +217,37 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
     await follow(HANK, CAROL, 0);
     await follow(DAVE, HANK);
     const discordCalls = [];
+    const liveRows = new Map();
+    const endedRows = new Map();
     let clock = Date.now();
     consumer = await createEventsConsumer({
         db, notifications, secrets: SECRET, now: () => clock,
+        liveUrl: 'http://live.test',
+        liveFetch: async (url) => {
+            const m = /\/api\/streams\/(\d+)$/.exec(String(url));
+            if (m) {
+                const row = endedRows.get(Number(m[1]));
+                return row
+                    ? { ok: true, status: 200, json: async () => ({ stream: { ...row } }) }
+                    : { ok: false, status: 404, json: async () => ({}) };
+            }
+            return { ok: true, status: 200, json: async () => ({ streams: [...liveRows.values()] }) };
+        },
         discord: () => ({ sendLiveAlert: async (streamer, stream) => { discordCalls.push([streamer, stream]); return { sent: true }; } }),
     });
-    const liveEvent = (over = {}, payload = {}) => ({
-        event_id: ids.newId('event'), event_type: 'live.stream.started', version: 1, source: 'live',
-        actor: { type: 'user', id: CAROL }, subject: { type: 'stream', id: '501', revision: 1 }, visibility: 'public', priority: 'important',
-        occurred_at: new Date(clock).toISOString(),
-        payload: {
-            stream_id: 501, channel: { username: 'carol', display_name: 'Carol <3', url: 'https://openvibe.live/carol', subject: { type: 'user', id: CAROL } },
-            title: 'Building a <b>robot</b>', category: null, protocol: 'rtmp', is_nsfw: false, started_at: new Date(clock).toISOString(), ...payload,
-        },
-        ...over,
-    });
+    const liveEvent = (over = {}, payload = {}) => {
+        const p = { stream_id: 501, ...payload };
+        return {
+            event_id: ids.newId('event'), event_type: 'live.stream.started', version: 1, source: 'live',
+            actor: { type: 'user', id: CAROL }, subject: { type: 'stream', id: String(p.stream_id), revision: 1 }, visibility: 'public', priority: 'important',
+            occurred_at: new Date(clock).toISOString(),
+            payload: {
+                stream_id: 501, channel: { username: 'carol', display_name: 'Carol <3', url: 'https://openvibe.live/carol', subject: { type: 'user', id: CAROL } },
+                title: 'Building a <b>robot</b>', category: null, protocol: 'rtmp', is_nsfw: false, started_at: new Date(clock).toISOString(), ...p,
+            },
+            ...over,
+        };
+    };
     const goLives = async (uid) => await db.prepare("SELECT * FROM notifications WHERE user_id = ? AND type = 'STREAM_LIVE' ORDER BY seq").all(uid);
 
 
@@ -371,12 +387,357 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
         assert.deepStrictEqual([fourth.body.outcome, fourth.body.detail], ['skipped:daily_limit', { announced_today: 3 }]);
         assert.strictEqual((await sched(21)).length, 3);
 
+        // Updated (plan 09 ID-05): two followers, one has read the notice. Two edits in a row rewrite the notices they
+        // already have in place: one row each, read stays read, unread stays unread, nothing created or pushed. A
+        // repeat, a late older seq and an edit of a stream nobody was told about change nothing.
+        {
+            const id = e1.payload.event_id;
+            const mine = async (uid) => (await sched(uid)).filter((x) => JSON.parse(x.rich_content).context.today_event_id === id);
+            assert.strictEqual(JSON.parse((await mine(21))[0].rich_content).context.seq, 0, 'the scheduled notice keeps its seq');
+            await db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').run((await mine(21))[0].id);
+            const unread = async (uid) => Number((await db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND is_read = 0').get(uid)).n);
+            const state = async () => ({ all21: (await rows(21)).length, all22: (await rows(22)).length, unread21: await unread(21), unread22: await unread(22) });
+            const before = await state();
+            let sends = 0;
+            const { create, createBulk } = notifications;
+            notifications.create = async (...a) => { sends++; return create.apply(notifications, a); };
+            notifications.createBulk = async (...a) => { sends++; return createBulk.apply(notifications, a); };
+            const at = (days) => new Date(clock + days * 86400000).toISOString();
+            const edit = (seq, title, days) => todayEvent('today.event.updated', { event_id: id, title, starts_at: at(days), seq });
+            const u1 = edit(1, 'Robot build part 2 (moved)', 3);
+            r = await post(u1, { now: clock });
+            assert.deepStrictEqual([r.body.outcome, r.body.detail], ['updated', { notices: 2, updated: 2 }], JSON.stringify(r.body));
+            const u2 = edit(2, 'Robot build part 3', 4);
+            assert.strictEqual((await post(u2, { now: clock })).body.outcome, 'updated');
+            assert.strictEqual((await post(u2, { now: clock })).body.duplicate, true, 'a redelivery is the inbox\'s');
+            const late = await post(edit(1, 'Robot build part 2 (moved)', 3), { now: clock });
+            assert.deepStrictEqual([late.body.outcome, late.body.detail], ['stale', { notices: 2, updated: 0 }], 'an older seq arriving late');
+            const [d21] = await mine(21), [d22] = await mine(22);
+            for (const d of [d21, d22]) {
+                assert.match(d.message, /^Robot build part 3 · /);
+                assert.strictEqual(d.message.split(' · ')[1], JSON.parse(d.rich_content).chips[0]);
+                assert.deepStrictEqual([JSON.parse(d.rich_content).context.seq, JSON.parse(d.rich_content).context.starts_at], [2, at(4)]);
+                assert.strictEqual(d.title, 'carol scheduled a stream');
+            }
+            assert.deepStrictEqual([Number(d21.is_read), Number(d22.is_read)], [1, 0], 'read state is the person\'s, never the edit\'s');
+            assert.deepStrictEqual(await state(), before, 'no second row, no invented unread');
+            const quiet = await post(todayEvent('today.event.updated', { seq: 1 }), { now: clock });
+            assert.deepStrictEqual([quiet.body.outcome, quiet.body.detail], ['no-notices', { notices: 0, updated: 0 }], 'an edit is not an announcement');
+            assert.strictEqual((await post(todayEvent('today.event.updated', { event_id: id, seq: 0 }), { now: clock })).body.outcome, 'ignored:payload');
+            assert.strictEqual((await post(todayEvent('today.event.updated', { event_id: id, seq: 9 }, { source: 'live' }), { now: clock })).body.outcome, 'ignored:source');
+
+            // Only people who may still have the notice are edited, at the moment of writing (review of 52305e70, point 2).
+            // Erin stopped following and Dave blocked Carol: nobody's notice changes.
+            const msg = async (uid) => (await db.prepare('SELECT message, is_read, is_dismissed, created_at FROM notifications WHERE user_id = ? AND type = \'STREAM_SCHEDULED\' AND rich_content::jsonb -> \'context\' ->> \'today_event_id\' = ?').get(uid, id));
+            await db.prepare("UPDATE user_follows SET active = 0 WHERE follower_subject = ? AND target_id = ?").run(ERIN, CAROL);
+            await db.prepare('INSERT INTO user_blocks (blocker_subject, blocked_subject, active) VALUES (?, ?, 1)').run(DAVE, CAROL);
+            r = await post(edit(3, 'Robot build part 4', 5), { now: clock });
+            assert.deepStrictEqual([r.body.outcome, r.body.detail], ['unchanged', { notices: 2, updated: 0 }], 'an unfollower and a blocker keep what they had');
+            assert.match((await msg(21)).message, /^Robot build part 3 · /);
+            assert.match((await msg(22)).message, /^Robot build part 3 · /);
+            // Erin follows again; Dave's block is lifted but Carol blocked him: only Erin's notice moves.
+            await db.prepare("UPDATE user_follows SET active = 1 WHERE follower_subject = ? AND target_id = ?").run(ERIN, CAROL);
+            await db.prepare('UPDATE user_blocks SET active = 0 WHERE blocker_subject = ? AND blocked_subject = ?').run(DAVE, CAROL);
+            await db.prepare('INSERT INTO user_blocks (blocker_subject, blocked_subject, active) VALUES (?, ?, 1)').run(CAROL, DAVE);
+            r = await post(edit(4, 'Robot build part 5', 5), { now: clock });
+            assert.deepStrictEqual([r.body.outcome, r.body.detail], ['updated', { notices: 2, updated: 1 }]);
+            assert.deepStrictEqual([(await msg(21)).message.split(' · ')[0], (await msg(22)).message.split(' · ')[0]], ['Robot build part 3', 'Robot build part 5']);
+            // No block either way; Dave turned streams off: still only Erin.
+            await db.prepare('UPDATE user_blocks SET active = 0 WHERE blocker_subject = ? AND blocked_subject = ?').run(CAROL, DAVE);
+            await notifications.setPreference(21, 'stream', { enabled: false });
+            r = await post(edit(5, 'Robot build part 6', 5), { now: clock });
+            assert.deepStrictEqual([r.body.outcome, r.body.detail], ['updated', { notices: 2, updated: 1 }]);
+            assert.match((await msg(21)).message, /^Robot build part 3 · /, 'streams turned off: the edit does not reach them');
+            await notifications.setPreference(21, 'stream', { enabled: true });
+
+            // Erin dismisses her notice while the edit is being applied (after any read the consumer makes, before its
+            // write): the dismissed row is not rewritten, not revived; Dave's is, with read state and order kept.
+            const erinRow = (await mine(22))[0];
+            const before21 = await msg(21);
+            let armed = true;
+            const hooked = new Proxy(db, {
+                get(t, k) {
+                    if (k !== 'prepare') { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; }
+                    return (sql, ...rest) => {
+                        const st = t.prepare(sql, ...rest);
+                        if (!/STREAM_SCHEDULED/.test(sql) || /^\s*UPDATE/i.test(sql)) return st;
+                        return new Proxy(st, {
+                            get(s, m) {
+                                const f = s[m];
+                                if ((m === 'all' || m === 'get') && typeof f === 'function') {
+                                    return async (...a) => {
+                                        const out = await f.apply(s, a);
+                                        if (armed) { armed = false; await db.prepare('UPDATE notifications SET is_dismissed = 1 WHERE id = ?').run(erinRow.id); }
+                                        return out;
+                                    };
+                                }
+                                return typeof f === 'function' ? f.bind(s) : f;
+                            },
+                        });
+                    };
+                },
+            });
+            const main = consumer;
+            consumer = await createEventsConsumer({ db: hooked, notifications, secrets: SECRET, now: () => clock });
+            r = await post(edit(6, 'Robot build part 7', 6), { now: clock });
+            consumer = main;
+            assert.strictEqual(armed, false, 'the dismissal happened during the edit');
+            assert.strictEqual(r.body.outcome, 'updated', JSON.stringify(r.body));
+            const erinAfter = await db.prepare('SELECT message, rich_content, is_dismissed FROM notifications WHERE id = ?').get(erinRow.id);
+            assert.deepStrictEqual([erinAfter.message, erinAfter.rich_content, Number(erinAfter.is_dismissed)], [erinRow.message, erinRow.rich_content, 1], 'a dismissed notice is left as it was');
+            const after21 = await msg(21);
+            assert.match(after21.message, /^Robot build part 7 · /);
+            assert.deepStrictEqual([after21.is_read, after21.is_dismissed, String(after21.created_at)], [before21.is_read, before21.is_dismissed, String(before21.created_at)], 'unread and order stay');
+            assert.strictEqual((await post(todayEvent('today.event.updated', { event_id: id, seq: 9, status: 'live' }), { now: clock })).body.outcome, 'ignored:status');
+            assert.deepStrictEqual(await state(), before, 'no second row, no invented unread');
+            await db.prepare('UPDATE notifications SET is_dismissed = 0 WHERE id = ?').run(erinRow.id);
+            assert.strictEqual(sends, 0, 'nothing created, nothing pushed');
+            notifications.create = create; notifications.createBulk = createBulk;
+        }
+
         // Cancelled: the stream's notices leave every bell; the others stay.
         const c = await post(todayEvent('today.event.cancelled', { event_id: e1.payload.event_id, status: 'cancelled' }), { now: clock });
         assert.deepStrictEqual([c.body.outcome, c.body.detail], ['cleared', { notices: 2 }]);
         assert.ok(!(await sched(21)).some((x) => JSON.parse(x.rich_content).context.today_event_id === e1.payload.event_id));
         assert.strictEqual((await sched(21)).length, 2);
         assert.strictEqual((await post(todayEvent('today.event.cancelled', { event_id: e1.payload.event_id }, { source: 'tips' }), { now: clock })).body.outcome, 'ignored:source');
+
+        // Out of order (review of 52305e70, point 1): Events may deliver a stream's schedule after its edit or its
+        // cancellation, or retry a schedule that failed. Network keeps the latest version, so a late schedule announces
+        // the stream as it is now and a cancelled one stays cancelled. Hank streams; Dave follows him.
+        {
+            const asHank = { actor: { type: 'user', id: HANK }, subject: { type: 'user', id: HANK } };
+            const hankEvent = (type, payload = {}) => todayEvent(type, { channel: 'hank', ...payload }, asHank);
+            const ofStream = async (tid) => (await db.prepare("SELECT * FROM notifications WHERE type = 'STREAM_SCHEDULED' AND rich_content::jsonb -> 'context' ->> 'today_event_id' = ?").all(tid));
+            const at = (days) => new Date(clock + days * 86400000).toISOString();
+
+            // Edits seq 2 then seq 1 arrive before the schedule: the schedule announces seq 2's title and time.
+            const s1 = hankEvent('today.event.scheduled', { title: 'Old title', starts_at: at(2) });
+            const tid1 = s1.payload.event_id;
+            assert.strictEqual((await post(hankEvent('today.event.updated', { event_id: tid1, title: 'New title', starts_at: at(3), seq: 2 }), { now: clock })).body.outcome, 'no-notices');
+            assert.strictEqual((await post(hankEvent('today.event.updated', { event_id: tid1, title: 'Middle title', starts_at: at(4), seq: 1 }), { now: clock })).body.outcome, 'stale');
+            r = await post(s1, { now: clock });
+            assert.deepStrictEqual([r.body.outcome, r.body.detail], ['notified', { followers: 1, unresolved: 0, targets: 1, notified: 1 }], JSON.stringify(r.body));
+            const [n1] = await ofStream(tid1);
+            assert.strictEqual(n1.user_id, 21);
+            assert.match(n1.message, /^New title · /, 'the latest version, not the delayed one');
+            assert.deepStrictEqual([JSON.parse(n1.rich_content).context.starts_at, JSON.parse(n1.rich_content).context.seq], [at(3), 2]);
+            assert.strictEqual(n1.message.split(' · ')[1], JSON.parse(n1.rich_content).chips[0]);
+
+            // An edit that made the stream something a schedule may not announce (too soon now) wins over the delayed schedule.
+            const s2 = hankEvent('today.event.scheduled', { starts_at: at(2) });
+            await post(hankEvent('today.event.updated', { event_id: s2.payload.event_id, starts_at: new Date(clock + 5 * 60000).toISOString(), seq: 1 }), { now: clock });
+            assert.strictEqual((await post(s2, { now: clock })).body.outcome, 'ignored:too_soon');
+            assert.strictEqual((await ofStream(s2.payload.event_id)).length, 0);
+
+            // Cancelled before the schedule arrived: nobody is told, and a late edit does not bring it back.
+            const s3 = hankEvent('today.event.scheduled');
+            const tid3 = s3.payload.event_id;
+            assert.deepStrictEqual((await post(hankEvent('today.event.cancelled', { event_id: tid3, status: 'cancelled', seq: 2 }), { now: clock })).body.outcome, 'cleared');
+            assert.strictEqual((await post(hankEvent('today.event.updated', { event_id: tid3, title: 'Back?', seq: 5 }), { now: clock })).body.outcome, 'ignored:cancelled');
+            assert.strictEqual((await post(s3, { now: clock })).body.outcome, 'ignored:cancelled');
+            assert.strictEqual((await ofStream(tid3)).length, 0);
+
+            // A schedule whose first delivery failed, then the cancellation, then the schedule's retry: still nobody.
+            const s4 = hankEvent('today.event.scheduled');
+            const tid4 = s4.payload.event_id;
+            const { createBulk } = notifications;
+            notifications.createBulk = async () => { throw new Error('database went away'); };
+            const quietLog = console.error; console.error = () => {};
+            const failed = await post(s4, { now: clock });
+            console.error = quietLog;
+            notifications.createBulk = createBulk;
+            assert.strictEqual(failed.status, 500, 'not acknowledged: Events retries');
+            assert.strictEqual((await post(hankEvent('today.event.cancelled', { event_id: tid4, status: 'cancelled', seq: 1 }), { now: clock })).body.outcome, 'cleared');
+            const retry = await post(s4, { now: clock });
+            assert.deepStrictEqual([retry.status, retry.body.duplicate, retry.body.outcome], [200, false, 'ignored:cancelled']);
+            assert.strictEqual((await post(s4, { now: clock })).body.duplicate, true);
+            assert.strictEqual((await ofStream(tid4)).length, 0);
+
+            // A follower the streamer blocked is not told about a schedule either.
+            await db.prepare('INSERT INTO user_blocks (blocker_subject, blocked_subject, active) VALUES (?, ?, 1)').run(HANK, DAVE);
+            const s5 = hankEvent('today.event.scheduled');
+            r = await post(s5, { now: clock });
+            assert.deepStrictEqual([r.body.outcome, r.body.detail], ['no-recipients', { followers: 1, unresolved: 0, targets: 0, notified: 0 }]);
+            await db.prepare('UPDATE user_blocks SET active = 0 WHERE blocker_subject = ? AND blocked_subject = ?').run(HANK, DAVE);
+
+            // One kept version per stream, owned by Hank: the highest seq, and a cancellation for good.
+            const kept = await db.prepare('SELECT today_event_id, seq, status, title FROM today_event_states WHERE owner_subject = ? ORDER BY today_event_id').all(HANK);
+            assert.deepStrictEqual(kept.map((k) => [k.today_event_id, Number(k.seq), k.status]), [[tid1, 2, 'scheduled'], [s2.payload.event_id, 1, 'scheduled'], [tid3, 2, 'cancelled'], [tid4, 1, 'cancelled']]);
+            assert.strictEqual(kept[0].title, 'New title');
+
+            // A schedule held up longer than its kept versions live (review of c8876697). Today's outbox retries without
+            // end and every retry carries the same event_id, whose ULID holds the time Today wrote it; the envelope's
+            // timestamp is only the send attempt. Day 0: a stream for day 40 (its delivery held up), moved to day 2, then
+            // cancelled; the schedule's retry reaches Network on day 31, when day 40 is inside the 14-day window.
+            const T0 = clock;
+            const DAY = 86400000;
+            const atT = (days) => new Date(T0 + days * DAY).toISOString();
+            const writtenAt = (ms, type, payload) => {
+                const e = hankEvent(type, payload);
+                return { ...e, event_id: ids.newId('event', ms), occurred_at: new Date(ms).toISOString() };
+            };
+            const keptRow = async (tid) => await db.prepare('SELECT status, seq FROM today_event_states WHERE today_event_id = ?').get(tid);
+            const s6 = writtenAt(T0, 'today.event.scheduled', { title: 'Day 40 stream', starts_at: atT(40) });
+            const tid6 = s6.payload.event_id;
+            assert.strictEqual((await post(writtenAt(T0 + 1000, 'today.event.updated', { event_id: tid6, title: 'Day 2 stream', starts_at: atT(2), seq: 1 }), { now: clock })).body.outcome, 'no-notices');
+            assert.strictEqual((await post(writtenAt(T0 + 2000, 'today.event.cancelled', { event_id: tid6, title: 'Day 2 stream', starts_at: atT(2), status: 'cancelled', seq: 2 }), { now: clock })).body.outcome, 'cleared');
+            // The same, but only moved: a schedule for day 35, moved to day 3.
+            const s8 = writtenAt(T0, 'today.event.scheduled', { title: 'Day 35 stream', starts_at: atT(35) });
+            assert.strictEqual((await post(writtenAt(T0 + 1000, 'today.event.updated', { event_id: s8.payload.event_id, title: 'Day 3 stream', starts_at: atT(3), seq: 1 }), { now: clock })).body.outcome, 'no-notices');
+
+            // Before expiry: on day 6 a cancelled stream's schedule (for day 10, so in the window) is still stopped by
+            // the kept cancellation.
+            const s7 = writtenAt(T0, 'today.event.scheduled', { title: 'Day 10 stream', starts_at: atT(10) });
+            assert.strictEqual((await post(writtenAt(T0 + 1000, 'today.event.cancelled', { event_id: s7.payload.event_id, starts_at: atT(10), status: 'cancelled', seq: 1 }), { now: clock })).body.outcome, 'cleared');
+            clock = T0 + 6 * DAY;
+            assert.strictEqual((await post({ ...s7, occurred_at: new Date(clock).toISOString() }, { now: clock })).body.outcome, 'ignored:cancelled');
+            // The kept versions outlive the window a schedule is taken in: a prune on day 29 leaves them.
+            clock = T0 + 29 * DAY;
+            await post(writtenAt(clock, 'today.event.cancelled', { event_id: tev(), status: 'cancelled', seq: 1 }), { now: clock });
+            assert.deepStrictEqual([(await keptRow(tid6))?.status, (await keptRow(s8.payload.event_id))?.status], ['cancelled', 'scheduled']);
+
+            // Day 31: the prune takes them (expiry), and the old schedules announce nothing, through every retry.
+            clock = T0 + 31 * DAY;
+            await post(writtenAt(clock, 'today.event.cancelled', { event_id: tev(), status: 'cancelled', seq: 1 }), { now: clock });
+            assert.deepStrictEqual([await keptRow(tid6), await keptRow(s8.payload.event_id)], [undefined, undefined], 'pruned 30 days after their last change');
+            const retried = { ...s6, occurred_at: new Date(clock).toISOString() };
+            r = await post(retried, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.duplicate, r.body.outcome], [200, false, 'ignored:expired'], JSON.stringify(r.body));
+            assert.strictEqual((await post(retried, { now: clock })).body.duplicate, true, 'a further retry is the inbox\'s');
+            assert.strictEqual((await post({ ...s8, occurred_at: new Date(clock).toISOString() }, { now: clock })).body.outcome, 'ignored:expired');
+            assert.deepStrictEqual([(await ofStream(tid6)).length, (await ofStream(s8.payload.event_id)).length], [0, 0], 'the moved and cancelled streams are announced to nobody');
+
+            // The window itself: a schedule Today wrote just inside 7 days ago is announced; one just outside is not.
+            const young = writtenAt(clock - TODAY_SCHEDULE_MAX_AGE_MS + 60000, 'today.event.scheduled', { title: 'Six days late', starts_at: atT(33) });
+            assert.strictEqual((await post(young, { now: clock })).body.outcome, 'notified');
+            assert.strictEqual((await ofStream(young.payload.event_id)).length, 1);
+            const old = writtenAt(clock - TODAY_SCHEDULE_MAX_AGE_MS - 60000, 'today.event.scheduled', { title: 'Seven days late', starts_at: atT(33) });
+            assert.strictEqual((await post(old, { now: clock })).body.outcome, 'ignored:expired');
+            assert.strictEqual((await ofStream(old.payload.event_id)).length, 0);
+            assert.ok(TODAY_STATE_KEEP_MS > TODAY_SCHEDULE_MAX_AGE_MS, 'kept versions outlive the schedule window');
+            assert.strictEqual(eventIdTime(ids.newId('event', T0)), T0);
+
+            // An edit held up past its kept version's expiry (review of 4635e86d, point 1). Day 40: a stream for day 43 is
+            // announced to Dave; its first edit (seq 1, a new title and time) is held up; the stream goes live (seq 2),
+            // which the kept version records. Day 71 the prune takes that version; on day 72 the old edit's retry must not
+            // put the live stream back to scheduled, rewrite Dave's notice, or bring a kept version back.
+            const B = T0 + 40 * DAY;
+            clock = B;
+            const s9 = writtenAt(B, 'today.event.scheduled', { title: 'Day 43 stream', starts_at: atT(43) });
+            const tid9 = s9.payload.event_id;
+            assert.strictEqual((await post(s9, { now: clock })).body.outcome, 'notified');
+            const heldEdit = writtenAt(B + 1000, 'today.event.updated', { event_id: tid9, title: 'Moved stream', starts_at: atT(44), seq: 1 });
+            r = await post(writtenAt(B + 2000, 'today.event.updated', { event_id: tid9, title: 'Day 43 stream', starts_at: atT(43), status: 'live', seq: 2 }), { now: clock });
+            assert.strictEqual(r.body.outcome, 'ignored:status');
+            assert.deepStrictEqual([(await keptRow(tid9)).status, Number((await keptRow(tid9)).seq)], ['live', 2]);
+            const [n9] = await ofStream(tid9);
+            assert.match(n9.message, /^Day 43 stream · /);
+            clock = B + 31 * DAY;
+            await post(writtenAt(clock, 'today.event.cancelled', { event_id: tev(), status: 'cancelled', seq: 1 }), { now: clock });
+            assert.strictEqual(await keptRow(tid9), undefined, 'the live version is pruned 30 days after its last change');
+            clock = B + 32 * DAY;
+            const retriedEdit = { ...heldEdit, occurred_at: new Date(clock).toISOString() };
+            r = await post(retriedEdit, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.duplicate, r.body.outcome], [200, false, 'ignored:expired'], JSON.stringify(r.body));
+            assert.strictEqual((await post(retriedEdit, { now: clock })).body.duplicate, true, 'a further retry is the inbox\'s');
+            assert.strictEqual(await keptRow(tid9), undefined, 'no kept version comes back as scheduled');
+            const [m9] = await ofStream(tid9);
+            assert.deepStrictEqual([m9.message, m9.rich_content, Number(m9.is_read), Number(m9.is_dismissed)], [n9.message, n9.rich_content, Number(n9.is_read), Number(n9.is_dismissed)], 'the notice keeps what it had');
+            // The edit window itself: an edit Today wrote just inside 7 days ago is applied; one just outside is not.
+            const s10 = writtenAt(clock, 'today.event.scheduled', { title: 'Day 75 stream', starts_at: atT(75) });
+            assert.strictEqual((await post(s10, { now: clock })).body.outcome, 'notified');
+            r = await post(writtenAt(clock - TODAY_SCHEDULE_MAX_AGE_MS + 60000, 'today.event.updated', { event_id: s10.payload.event_id, title: 'Inside the window', starts_at: atT(76), seq: 1 }), { now: clock });
+            assert.deepStrictEqual([r.body.outcome, r.body.detail], ['updated', { notices: 1, updated: 1 }], JSON.stringify(r.body));
+            r = await post(writtenAt(clock - TODAY_SCHEDULE_MAX_AGE_MS - 60000, 'today.event.updated', { event_id: s10.payload.event_id, title: 'Outside the window', starts_at: atT(77), seq: 2 }), { now: clock });
+            assert.strictEqual(r.body.outcome, 'ignored:expired');
+            assert.match((await ofStream(s10.payload.event_id))[0].message, /^Inside the window · /);
+            assert.strictEqual(Number((await keptRow(s10.payload.event_id)).seq), 1);
+            clock = T0;
+        }
+
+        // Erasure holds across delayed events (review of 4635e86d, point 2). Ivy streams and Dave follows her. Her edit,
+        // cancellation and a second schedule are held up while her account is erased; when they arrive they keep no
+        // version of her streams and tell nobody anything. Every Today handler takes the erasure fence (her users row,
+        // FOR SHARE) before it writes, the lock erasure takes FOR UPDATE before it deletes.
+        {
+            const accounts = require('../server/identity/account-data');
+            const IVY = ids.newId('user');
+            await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, display_name) VALUES (26, 'ivy', 'x', ?, 'Ivy')").run(IVY);
+            await follow(DAVE, IVY);
+            const asIvy = { actor: { type: 'user', id: IVY }, subject: { type: 'user', id: IVY } };
+            const ivyEvent = (type, payload = {}) => todayEvent(type, { channel: 'ivy', ...payload }, asIvy);
+            const ofStream = async (tid) => (await db.prepare("SELECT * FROM notifications WHERE type = 'STREAM_SCHEDULED' AND rich_content::jsonb -> 'context' ->> 'today_event_id' = ?").all(tid));
+            const keptOfIvy = async () => Number((await db.prepare('SELECT COUNT(*) AS n FROM today_event_states WHERE owner_subject = ?').get(IVY)).n);
+            const at = (days) => new Date(clock + days * 86400000).toISOString();
+            const s1 = ivyEvent('today.event.scheduled', { title: 'Ivy paints', starts_at: at(2) });
+            const tid = s1.payload.event_id;
+            assert.strictEqual((await post(s1, { now: clock })).body.outcome, 'notified');
+
+            // Before erasure: the fence (a FOR SHARE read of her users row) runs before the kept version is written.
+            const order = [];
+            const traced = new Proxy(db, {
+                get(t, k) {
+                    if (k !== 'prepare') { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; }
+                    return (sql, ...rest) => {
+                        const st = t.prepare(sql, ...rest);
+                        return new Proxy(st, {
+                            get(x, m) {
+                                const f = x[m];
+                                if (['run', 'get', 'all'].includes(m) && typeof f === 'function') return (...a) => { order.push(String(sql)); return f.apply(x, a); };
+                                return typeof f === 'function' ? f.bind(x) : f;
+                            },
+                        });
+                    };
+                },
+            });
+            const main = consumer;
+            consumer = await createEventsConsumer({ db: traced, notifications, secrets: SECRET, now: () => clock });
+            r = await post(ivyEvent('today.event.updated', { event_id: tid, title: 'Ivy paints again', starts_at: at(3), seq: 1 }), { now: clock });
+            consumer = main;
+            assert.strictEqual(r.body.outcome, 'updated', JSON.stringify(r.body));
+            const fenceAt = order.findIndex((q) => /FROM users WHERE subject_id = \? FOR SHARE/.test(q));
+            const keepAt = order.findIndex((q) => /INSERT INTO today_event_states/.test(q));
+            const editAt = order.findIndex((q) => /UPDATE notifications n SET message/.test(q));
+            assert.ok(fenceAt >= 0 && fenceAt < keepAt && fenceAt < editAt, `the owner fence comes first: ${fenceAt} ${keepAt} ${editAt}`);
+            assert.strictEqual(await keptOfIvy(), 1);
+
+            // Held up while Ivy's account is erased.
+            const heldEdit = ivyEvent('today.event.updated', { event_id: tid, title: 'Ivy paints, moved', starts_at: at(4), seq: 2 });
+            const heldCancel = ivyEvent('today.event.cancelled', { event_id: tid, status: 'cancelled', seq: 3 });
+            const heldSchedule = ivyEvent('today.event.scheduled', { title: 'Ivy sculpts', starts_at: at(5) });
+            const ivy = await db.prepare('SELECT * FROM users WHERE id = 26').get();
+            const asked = await accounts.scheduleDeletion(db, ivy, { auth_time: Math.floor(Date.now() / 1000) }, 'ivy');
+            const work = await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(asked.body.deletion_id);
+            assert.ok(await accounts.erase(db, work, { now: Date.parse(work.delete_after) }), 'erased');
+            assert.strictEqual(await keptOfIvy(), 0, 'erasure takes her kept versions');
+            const [left] = await ofStream(tid);
+            assert.deepStrictEqual([left.sender_id, left.sender_name], [null, 'Deleted account']);
+
+            // They arrive now: nothing of hers comes back, nobody is told, the notice Dave has is not rewritten.
+            r = await post(heldEdit, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.outcome], [200, 'ignored:channel'], JSON.stringify(r.body));
+            assert.strictEqual(await keptOfIvy(), 0, 'a delayed edit keeps no version of an erased streamer\'s stream');
+            r = await post(heldCancel, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.outcome], [200, 'cleared'], JSON.stringify(r.body));
+            assert.strictEqual(await keptOfIvy(), 0, 'nor does a delayed cancellation');
+            r = await post(heldSchedule, { now: clock });
+            assert.deepStrictEqual([r.status, r.body.outcome], [200, 'ignored:channel'], JSON.stringify(r.body));
+            assert.strictEqual((await ofStream(heldSchedule.payload.event_id)).length, 0);
+            const after = await ofStream(tid);
+            assert.deepStrictEqual(after.map((x) => [x.message.split(' · ')[0], x.sender_id, x.sender_name, Number(x.is_dismissed)]), [['Ivy paints again', null, 'Deleted account', 1]], 'not rewritten; only cleared');
+            assert.strictEqual(Number((await db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE sender_name = 'Ivy' OR message LIKE 'Ivy sculpts%'").get()).n), 0, 'her name is on nothing new');
+
+            // The previous release erases without knowing today_event_states (a rollback after this one kept her
+            // stream): its row stays under her tombstone, for a stream far ahead. The next kept version of anyone's
+            // stream prunes it; a live streamer's row stays.
+            await db.prepare(`INSERT INTO today_event_states (today_event_id, owner_subject, seq, status, title, channel, starts_at, visibility, updated_at)
+                VALUES ('tev_01JIVYROLLBACK000001', ?, 1, 'scheduled', 'Ivy paints, far ahead', 'ivy', ?, 'public', ?)`).run(IVY, at(300), new Date(clock).toISOString());
+            const other = todayEvent('today.event.cancelled', { status: 'cancelled', seq: 1 });
+            assert.strictEqual((await post(other, { now: clock })).body.outcome, 'cleared');
+            assert.strictEqual(await keptOfIvy(), 0, 'a kept row an older release left for an erased streamer is pruned');
+            assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS n FROM today_event_states WHERE today_event_id = ?').get(other.payload.event_id)).n), 1, 'the live streamer\'s version is kept');
+        }
     }
 
     // live.stream.ended (the owner's register #331, 2026-11-20): the stream's go-live notices say "was live" and open
@@ -421,6 +782,213 @@ const rows = async (userId) => await db.prepare('SELECT * FROM notifications WHE
         assert.strictEqual(r.body.detail.notices, 2);
         const h2 = (await goLives(21)).find((x) => JSON.parse(x.rich_content).context.stream_id === 502);
         assert.deepStrictEqual([h2.title, JSON.parse(h2.rich_content).chips], ['hank was live', undefined]);
+    }
+
+    // live.stream.started for the resumed part of a broadcast inside the announcement window (continuity): the
+    // ended stream's replay notices are refreshed back to live in place for the new stream row, with no new rows,
+    // no repeat Discord alert, read state kept, and the announcement window now points at the resumed stream.
+    {
+        const beforeLens = {};
+        for (const uid of [21, 22, 24]) beforeLens[uid] = (await goLives(uid)).length;
+        const discordBefore = discordCalls.length;
+        liveRows.set(503, { id: 503, broadcast_id: 501, title: 'Back again', protocol: 'rtmp' });
+        const resumed = liveEvent(
+            { subject: { type: 'stream', id: '503', revision: 1 } },
+            { stream_id: 503, title: 'Back again' },
+        );
+        r = await post(resumed, { now: clock });
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        assert.deepStrictEqual([r.body.outcome, r.body.detail], ['refreshed', { stream_id: 503, notices: 3 }]);
+        for (const uid of [21, 22, 24]) {
+            const rows = await goLives(uid);
+            assert.strictEqual(rows.length, beforeLens[uid], `user ${uid}: no new notification row`);
+            const n = rows.find((x) => JSON.parse(x.rich_content).context.stream_id === 503);
+            assert.ok(n, `user ${uid}: notice points at the resumed stream`);
+            assert.strictEqual(n.title, 'Carol 3 is live!');
+            assert.strictEqual(n.message, 'Back again');
+            assert.strictEqual(n.url, 'https://openvibe.live/@carol');
+            const rich = JSON.parse(n.rich_content);
+            assert.deepStrictEqual([rich.chips, rich.context.replay, rich.context.ended_at, rich.context.duration_seconds],
+                [undefined, undefined, undefined, undefined], 'ended state and length chip are cleared');
+            assert.deepStrictEqual([rich.context.stream_id, rich.context.title, rich.context.protocol, rich.context.event_id],
+                [503, 'Back again', 'rtmp', resumed.event_id]);
+            assert.ok(!rows.some((x) => JSON.parse(x.rich_content).context.stream_id === 501), `user ${uid}: no stale replay notice for the ended part`);
+        }
+        assert.strictEqual(Number((await goLives(22))[0].is_read), 1, 'read stays read');
+        assert.strictEqual(discordCalls.length, discordBefore, 'no repeat Discord alert');
+        const ann = await db.prepare("SELECT stream_id FROM stream_live_announcements WHERE streamer_key = '20' ORDER BY sent_at DESC, id DESC LIMIT 1").get();
+        assert.strictEqual(ann.stream_id, '503', 'the announcement window now names the resumed stream row');
+    }
+
+    // Continuation is verified against Live's public channel broadcast chain; unverified starts, delayed older
+    // starts, private/unlisted titles and out-of-order first starts never relabel or alert; the daily cap blocks only
+    // new alerts, while a verified resume at the cap still refreshes the replay notice.
+    {
+        const endedEventFor = (streamId, { title = 'Building a robot', duration = 30, at = clock } = {}) => ({
+            event_id: ids.newId('event'), event_type: 'live.stream.ended', version: 1, source: 'live',
+            actor: { type: 'user', id: CAROL }, subject: { type: 'stream', id: String(streamId), revision: 2 }, visibility: 'public', priority: 'normal',
+            occurred_at: new Date(at).toISOString(),
+            payload: {
+                stream_id: streamId, channel: { username: 'carol', display_name: 'Carol <3', subject: { type: 'user', id: CAROL } }, title,
+                started_at: new Date(at - duration * 1000).toISOString(), ended_at: new Date(at).toISOString(), duration_seconds: duration, stats: { peak_viewers: 1 },
+            },
+        });
+        const latestNotices = async (uid) => await goLives(uid);
+        const discordAt = discordCalls.length;
+
+        // Resumed Start arrives before its predecessor's End: Live's public channel row proves stream 505 belongs to
+        // broadcast 501 and is live; the notice follows it and the delayed predecessor End (503) changes nothing.
+        liveRows.set(505, { id: 505, broadcast_id: 501, title: 'Part two', protocol: 'rtmp' });
+        const part2 = liveEvent({ subject: { type: 'stream', id: '505', revision: 1 } }, { stream_id: 505, title: 'Part two' });
+        let rr = await post(part2, { now: clock });
+        assert.strictEqual(rr.body.outcome, 'refreshed', JSON.stringify(rr.body));
+        assert.deepStrictEqual(rr.body.detail, { stream_id: 505, notices: 3 });
+        rr = await post(endedEventFor(503), { now: clock });
+        assert.strictEqual(rr.status, 200, JSON.stringify(rr.body));
+        for (const uid of [21, 22, 24]) {
+            const n = (await latestNotices(uid)).find((x) => JSON.parse(x.rich_content).context.stream_id === 505);
+            assert.ok(n && /is live!$/.test(n.title) && JSON.parse(n.rich_content).context.replay === undefined, `user ${uid}: resumed notice stays live after predecessor End`);
+        }
+
+        // A new show after an explicit End has no matching broadcast chain: keep the old replay.
+        rr = await post(endedEventFor(505, { duration: 42 }), { now: clock });
+        assert.strictEqual(rr.status, 200, JSON.stringify(rr.body));
+        const replay505 = (await latestNotices(21)).find((x) => JSON.parse(x.rich_content).context.stream_id === 505);
+        assert.ok(replay505 && JSON.parse(replay505.rich_content).context.replay === true, '505 ended to replay');
+        liveRows.set(506, { id: 506, broadcast_id: 506, title: 'Brand new show', protocol: 'rtmp' });
+        const newShow = liveEvent({ subject: { type: 'stream', id: '506', revision: 1 } }, { stream_id: 506, title: 'Brand new show' });
+        rr = await post(newShow, { now: clock });
+        assert.strictEqual(rr.body.outcome, 'skipped:cooldown', 'a new show after End is not a continuation');
+        for (const uid of [21, 22, 24]) {
+            const rows = await latestNotices(uid);
+            const stale = rows.find((x) => JSON.parse(x.rich_content).context.stream_id === 505);
+            assert.ok(stale && JSON.parse(stale.rich_content).context.replay === true, 'the old replay is not replaced by a new show');
+            assert.ok(!rows.some((x) => JSON.parse(x.rich_content).context.stream_id === 506), 'no notice for the unannounced new show');
+        }
+
+        // A private/unlisted stream (absent from Live's public channel state) with a fresh title cannot relabel the
+        // replay notice.
+        const privateTitle = liveEvent({ subject: { type: 'stream', id: '510', revision: 1 } }, { stream_id: 510, title: 'Private agent secret' });
+        rr = await post(privateTitle, { now: clock });
+        assert.strictEqual(rr.body.outcome, 'skipped:cooldown');
+        for (const uid of [21, 22, 24]) {
+            const rows = await latestNotices(uid);
+            assert.ok(rows.every((x) => !x.title.includes('Private agent secret') && !x.message.includes('Private agent secret')), `user ${uid}: private title never copied`);
+            const stale = rows.find((x) => JSON.parse(x.rich_content).context.stream_id === 505);
+            assert.ok(stale && JSON.parse(stale.rich_content).context.replay === true, 'old replay preserved');
+        }
+
+        // Out-of-order End of a verified resumed stream before its Start: Live's live feed excludes the ended row,
+        // so the durable public single-stream proof (GET /api/streams/:id -> { stream }) verifies its chain and the
+        // existing notice becomes the ended replay for stream 507 and is never revived live.
+        await db.prepare("UPDATE notifications SET is_read = 1 WHERE user_id = 22 AND type = 'STREAM_LIVE'").run();
+        rr = await post(endedEventFor(507, { duration: 9 }), { now: clock });
+        assert.strictEqual(rr.body.detail.notices, 0, 'no notice yet for the out-of-order ended stream');
+        endedRows.set(507, { id: 507, broadcast_id: 501, title: 'Part three', protocol: 'rtmp', username: 'carol', is_live: false, ended_at: new Date(clock).toISOString() });
+        assert.ok(!liveRows.has(507), 'the ended part is absent from the live feed, like real Live');
+        const part3 = liveEvent({ subject: { type: 'stream', id: '507', revision: 1 } }, { stream_id: 507, title: 'Part three' });
+        rr = await post(part3, { now: clock });
+        assert.strictEqual(rr.body.outcome, 'refreshed', JSON.stringify(rr.body));
+        assert.deepStrictEqual(rr.body.detail, { stream_id: 507, notices: 3 });
+        for (const uid of [21, 22, 24]) {
+            const n = (await latestNotices(uid)).find((x) => JSON.parse(x.rich_content).context.stream_id === 507);
+            assert.ok(n, `user ${uid}: notice names the ended resumed stream`);
+            assert.strictEqual(n.title, 'Carol 3 was live');
+            assert.strictEqual(n.url, 'https://openvibe.live/replay/507');
+            const rich = JSON.parse(n.rich_content);
+            assert.deepStrictEqual([rich.context.replay, rich.context.duration_seconds, rich.chips], [true, 9, ['under a minute']]);
+        }
+        assert.strictEqual(Number((await latestNotices(22))[0].is_read), 1, 'read state stays read');
+
+        // A delayed older Start never rewinds the latest notice.
+        liveRows.set(503, { id: 503, broadcast_id: 501, title: 'Back again', protocol: 'rtmp' });
+        rr = await post(liveEvent({ subject: { type: 'stream', id: '503', revision: 1 } }, { stream_id: 503, title: 'Back again' }), { now: clock });
+        assert.strictEqual(rr.body.outcome, 'skipped:older');
+        for (const uid of [21, 22, 24]) {
+            const rows = await latestNotices(uid);
+            assert.ok(rows.some((x) => JSON.parse(x.rich_content).context.stream_id === 507), `user ${uid}: latest notice kept`);
+            assert.ok(!rows.some((x) => JSON.parse(x.rich_content).context.stream_id === 503), `user ${uid}: no rewind to older stream`);
+        }
+
+        // At the daily cap, a new show is skipped but a verified genuine resume still refreshes replay to live (no new alert).
+        await db.prepare("INSERT INTO site_settings (key, value, type) VALUES ('stream_live_daily_cap', '1', 'number') ON CONFLICT(key) DO UPDATE SET value = '1'").run();
+        const capNew = liveEvent({ subject: { type: 'stream', id: '509', revision: 1 } }, { stream_id: 509, title: 'Cap show' });
+        rr = await post(capNew, { now: clock });
+        assert.strictEqual(rr.body.outcome, 'skipped:daily-cap', JSON.stringify(rr.body));
+        const beforeResumeCounts = {};
+        for (const uid of [21, 22, 24]) beforeResumeCounts[uid] = (await latestNotices(uid)).length;
+        liveRows.set(508, { id: 508, broadcast_id: 501, title: 'Back after cap', protocol: 'rtmp' });
+        const capResume = liveEvent({ subject: { type: 'stream', id: '508', revision: 1 } }, { stream_id: 508, title: 'Back after cap' });
+        rr = await post(capResume, { now: clock });
+        assert.strictEqual(rr.body.outcome, 'refreshed', 'a genuine resume at the daily cap refreshes without a new alert');
+        assert.deepStrictEqual(rr.body.detail, { stream_id: 508, notices: 3 });
+        for (const uid of [21, 22, 24]) {
+            const rows = await latestNotices(uid);
+            assert.strictEqual(rows.length, beforeResumeCounts[uid], `user ${uid}: resume at cap creates no new row`);
+            const n = rows.find((x) => JSON.parse(x.rich_content).context.stream_id === 508);
+            assert.ok(n && /is live!$/.test(n.title), `user ${uid}: replay refreshed to live at cap`);
+            const rich = JSON.parse(n.rich_content);
+            assert.deepStrictEqual([rich.context.replay, rich.chips, rich.context.ended_at], [undefined, undefined, undefined], 'ended state cleared');
+        }
+        await db.prepare("DELETE FROM site_settings WHERE key = 'stream_live_daily_cap'").run();
+
+        // A first Start arriving after its own End sends no go-live notification and no Discord alert.
+        const rowCountsBefore = {};
+        for (const uid of [21, 23, 24]) rowCountsBefore[uid] = (await goLives(uid)).length;
+        rr = await post(endedEventFor(511), { now: clock });
+        assert.strictEqual(rr.status, 200, JSON.stringify(rr.body));
+        rr = await post(liveEvent({ subject: { type: 'stream', id: '511', revision: 1 } }, { stream_id: 511, title: 'Already over' }), { now: clock });
+        assert.strictEqual(rr.body.outcome, 'skipped:ended', JSON.stringify(rr.body));
+        for (const uid of [21, 23, 24]) assert.strictEqual((await goLives(uid)).length, rowCountsBefore[uid], `user ${uid}: no false go-live notice after its End`);
+        assert.strictEqual(discordCalls.length, discordAt, 'no Discord alert for already-ended or refreshed streams');
+
+        // Resumed title/protocol come exclusively from the verified Live row; a blank public value never falls
+        // back to the event payload or the old notice context.
+        liveRows.set(512, { id: 512, broadcast_id: 501, title: '   ', protocol: '', username: 'carol', is_live: true });
+        const blankResume = liveEvent({ subject: { type: 'stream', id: '512', revision: 1 } }, { stream_id: 512, title: 'Private title must not leak', protocol: 'hls' });
+        rr = await post(blankResume, { now: clock });
+        assert.strictEqual(rr.body.outcome, 'refreshed', JSON.stringify(rr.body));
+        for (const uid of [21, 22, 24]) {
+            const n = (await latestNotices(uid)).find((x) => JSON.parse(x.rich_content).context.stream_id === 512);
+            assert.ok(n, `user ${uid}: blank verified resume notice`);
+            assert.strictEqual(n.message, 'Started streaming');
+            assert.ok(!n.title.includes('Private') && !n.message.includes('Private') && !n.rich_content.includes('Private'), 'event title never leaks');
+            const rich = JSON.parse(n.rich_content);
+            assert.strictEqual(rich.context.title, 'Started streaming');
+            assert.strictEqual(rich.context.protocol, null, 'blank verified protocol clears the old notice protocol');
+        }
+
+    }
+
+    // If Network first announces a middle part, it records the durable broadcast root from Live's public proof,
+    // so the next verified continuation (same root) still refreshes notices instead of being skipped as unrelated.
+    {
+        await db.prepare("DELETE FROM stream_live_announcements WHERE streamer_key = '20'").run();
+        await db.prepare("DELETE FROM notifications WHERE type = 'STREAM_LIVE' AND sender_id = 20").run();
+        liveRows.set(520, { id: 520, broadcast_id: 501, title: 'Middle start', protocol: 'rtmp', username: 'carol', is_live: true });
+        let rr = await post(liveEvent({ subject: { type: 'stream', id: '520', revision: 1 } }, { stream_id: 520, title: 'Middle start' }), { now: clock });
+        assert.strictEqual(rr.body.outcome, 'notified', JSON.stringify(rr.body));
+        const first = await db.prepare("SELECT stream_id, broadcast_id FROM stream_live_announcements WHERE streamer_key = '20' ORDER BY sent_at DESC, id DESC LIMIT 1").get();
+        assert.deepStrictEqual([first.stream_id, first.broadcast_id], ['520', '501'], 'the first announcement stores the durable broadcast root');
+        liveRows.set(521, { id: 521, broadcast_id: 501, title: 'Root continuation', protocol: 'rtmp', username: 'carol', is_live: true });
+        rr = await post(liveEvent({ subject: { type: 'stream', id: '521', revision: 1 } }, { stream_id: 521, title: 'Root continuation' }), { now: clock });
+        assert.strictEqual(rr.body.outcome, 'refreshed', JSON.stringify(rr.body));
+        assert.deepStrictEqual(rr.body.detail, { stream_id: 521, notices: 3 });
+        for (const uid of [21, 22, 24]) {
+            const n = (await db.prepare("SELECT * FROM notifications WHERE user_id = ? AND type = 'STREAM_LIVE' ORDER BY seq DESC LIMIT 1").get(uid));
+            assert.strictEqual(JSON.parse(n.rich_content).context.stream_id, 521);
+            assert.ok(/is live!$/.test(n.title));
+        }
+        const ann = await db.prepare("SELECT stream_id, broadcast_id FROM stream_live_announcements WHERE streamer_key = '20' ORDER BY sent_at DESC, id DESC LIMIT 1").get();
+        assert.deepStrictEqual([ann.stream_id, ann.broadcast_id], ['521', '501']);
+    }
+
+    // Old out-of-order proof rows are pruned when a new End is recorded; recent proofs remain.
+    {
+        await db.prepare("INSERT INTO stream_live_ends (stream_id, streamer_key, created_at) VALUES ('old-proof', '20', datetime('now','-8 days'))").run();
+        await streamLive.noteStreamEnded(db, { streamId: 999, streamerKey: 20, name: 'Proof', endedAt: new Date(clock).toISOString(), durationSeconds: 12 });
+        assert.ok(!(await db.prepare("SELECT 1 FROM stream_live_ends WHERE stream_id = 'old-proof'").get()), 'proofs outside the 7-day delivery window are pruned');
+        assert.ok(await db.prepare("SELECT 1 FROM stream_live_ends WHERE stream_id = '999'").get(), 'the recent proof is kept');
     }
 
     srv.close();

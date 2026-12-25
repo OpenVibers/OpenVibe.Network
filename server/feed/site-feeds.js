@@ -15,12 +15,18 @@
  *     each item   a row of feed_items: source_service the site, source_type and source_id the item's, the site's name,
  *                 public; a list that names another site, or a row that is not a thing of the site, is not taken
  *     withdrawn   optional [{ type, id }]: explicit withdrawals for rows the site no longer lists (last/oldest item,
- *                 empty feed, unlisted/hidden/cancelled work). Processed in bounded batches until every entry is
- *                 handled before the ETag is accepted; withdrawal wins over any same-key item/restored entry.
+ *                 empty feed, unlisted/hidden/cancelled work). A withdrawal is always reversible: any other field
+ *                 (e.g. a `permanent` flag) is ignored, so a public feed response can never erase a saved Today
+ *                 position; only Today's authenticated feed_status read (sources.js) purges one. Processed in
+ *                 bounded batches until every entry is handled before the ETag is accepted; withdrawal wins over
+ *                 any same-key item/restored entry.
  *     restored    optional [item]: full items for republished rows that are outside the site's page limit; ingested
  *                 at their original timestamp even though they are not in the current page.
  *     explicit    a response with a `withdrawn` array owns its removals (all served rows are tracked by the source),
  *                 so the old generic per-type time-window removal is skipped and still-public history cannot be cut.
+ *     ack         the poll asks for consumer acknowledgement (`X-Feed-Ack: 1`); a source that answers with an `ack`
+ *                 token gets POST /api/v1/feed/public/ack only after this response has committed. If the
+ *                 acknowledgement fails the ETag is not accepted, so the next poll re-reads and retries the ack.
  *     two reads   without `withdrawn`, a row the list stops naming leaves only when the next read misses it too
  *                 (SRC-01: one bad read must not remove a row). The first miss is a receipt in feed_item_misses
  *                 (store.confirmMissing), written in the read's transaction; while one waits, the ETag is not kept,
@@ -33,6 +39,7 @@
 const store = require('./store');
 
 const PATH = '/api/v1/feed/public';
+const ACK_TOKEN = /^[0-9a-f]{32}$/;
 const MISSING_WAIT_MS = 60 * 60 * 1000;
 const WITHDRAW_BATCH = 2000;
 const ID = /^[A-Za-z0-9._:~-]{1,160}$/;
@@ -115,24 +122,28 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const altBase = site.altUrl ? String(site.altUrl).replace(/\/+$/, '') : null;
         const bases = [...new Set([base, fetchBase, altBase].filter(Boolean))];
         const endpoints = [...new Set([fetchBase, altBase].filter(Boolean))];
+        const auth = site.authHeaders && typeof site.authHeaders === 'function' ? (site.authHeaders() || {}) : {};
         const request = async (b) => await fetchImpl(`${b}${PATH}?limit=50`, {
             redirect: 'error', signal: AbortSignal.timeout(5000),
-            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', ...(st.etag ? { 'If-None-Match': st.etag } : {}) },
+            headers: { Accept: 'application/json', 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)', 'X-Feed-Ack': '1', ...(st.etag ? { 'If-None-Match': st.etag } : {}), ...auth },
         });
         let r = null;
+        let rEndpoint = null;
         let absent = 0;
         let failed = false;
         for (const endpoint of endpoints) {
             let res = null;
             try { res = await request(endpoint); } catch { failed = true; continue; }
             if (res.status === 404) { absent++; continue; }
-            if (res.ok || res.status === 304) { r = res; break; }
+            if (res.ok || res.status === 304) { r = res; rEndpoint = endpoint; break; }
             failed = true;
         }
         if (!r) {
             // Back off only when every configured endpoint answered 404. A 404 from one endpoint plus a connection
             // failure (or another error) from the other is transient, so the next poll must retry immediately.
             if (!failed && endpoints.length > 0 && absent === endpoints.length) {
+                // No list any more: nothing answers for the site's old rows (feed_source_spans).
+                await store.setSpans(db, site.id);
                 state.set(site.id, { missingUntil: now() + MISSING_WAIT_MS });
                 return { missing: true };
             }
@@ -192,8 +203,9 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     : await store.upsertItem(db, site.id === 'work' ? { ...row, touch: true } : row);
                 if (res && res.created) created++;
             }
-            // Republished rows outside the page window arrive as full items in `restored`; keep their original
-            // timestamp (touch ensures an existing row is moved to the source's original publication time too).
+            // Republished rows outside the page window arrive as full items in `restored`. A Today row already
+            // restored by the legacy reader (or replayed here) keeps its original position; other sites keep their
+            // existing touch behavior so a restored row takes the source's stated publication time.
             if (Array.isArray(d.restored)) {
                 for (let i = 0; i < d.restored.length; i += WITHDRAW_BATCH) {
                     for (const it of d.restored.slice(i, i + WITHDRAW_BATCH)) {
@@ -202,7 +214,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         if (withdrawnKeys.has(`${row.source_type}:${row.source_id}`)) continue;
                         const res = videoFeed && row.source_type === 'video'
                             ? await store.applyVideoSiteItem(db, row, { touch: true })
-                            : await store.upsertItem(db, { ...row, touch: true });
+                            : await store.upsertItem(db, site.id === 'today' ? row : { ...row, touch: true });
                         if (res && res.created) created++;
                     }
                 }
@@ -218,6 +230,14 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             const listed = d.items.filter(named);
             const sighted = [...listed, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
             const believable = !explicit && !markedPartial(d) && listed.every((it) => plausibleAt(it.at, now()));
+            // How far back this read answers for the site's rows (feed_source_spans): a site's own feed page shows an
+            // older row only while it is covered (the review of #1684). A whole read with `withdrawn` covers every row
+            // of the types it serves; a believable one without, each listed type from its oldest item (the removals
+            // below reach no further); any other read covers nothing, so the site's old rows fall back to the 60 days.
+            const spans = new Map();
+            if (explicit && !markedPartial(d)) {
+                for (const it of [...sighted, ...d.withdrawn.filter(named)]) spans.set(String(it.type), null);
+            }
             if (!believable) {
                 await store.clearMisses(db, site.id);
             } else {
@@ -233,13 +253,31 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                     if (e) e.ids.push(String(it.id));
                 }
                 for (const [type, e] of byType) {
+                    spans.set(type, new Date(e.oldest).toISOString());
                     const gone = await store.confirmMissing(db, site.id, type, e.ids, { since: new Date(e.oldest - 1).toISOString(), reads: 2 });
                     removed += gone.removed;
                     pending += gone.pending;
                 }
             }
+            await store.setSpans(db, site.id, spans);
             return { created, removed, pending };
         });
+        const ackToken = typeof d.ack === 'string' && ACK_TOKEN.test(d.ack) ? d.ack : null;
+        if (ackToken) {
+            let acked = false;
+            try {
+                const ar = await fetchImpl(`${rEndpoint}${PATH}/ack?ack=${encodeURIComponent(ackToken)}`, {
+                    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+                    headers: { 'User-Agent': 'OpenVibe (the feed; https://openvibe.network/feed)' },
+                });
+                acked = Boolean(ar && ar.ok);
+            } catch { acked = false; }
+            if (!acked) {
+                // Keep the validator cleared: the next poll re-reads the body and retries the acknowledgement.
+                if (log && log.warn) log.warn(`[Feed sources] ${site.id} feed: acknowledgement failed; re-reading next pass`);
+                return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
+            }
+        }
         // A miss waiting for its second read keeps no validator: the next poll asks for the whole list again.
         state.set(site.id, { etag: applied.pending ? null : (r.headers.get('etag') || null) });
         return { changed: true, created: applied.created, removed: applied.removed, pending: applied.pending };
