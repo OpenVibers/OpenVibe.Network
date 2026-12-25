@@ -119,6 +119,7 @@ function setupStateBase(row) {
         if (row.after.why === 'same_account') return 'Same account as "' + row.after.title + '" (' + row.after.service_name + '): sign up once there, then make this key too.';
         return 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
     }
+    if (row.kind === 'prerequisite') return setupAccessLine(row);
     if (row.kind === 'task') {
         if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.'
             + (row.done.proof_missing ? ' No proof yet: add a link or a note.' : '');
@@ -144,6 +145,42 @@ function setupStateBase(row) {
     else if (row.last_test && row.last_test.passed) parts.push('test passed ' + setupWhen(row.last_test.at));
     else if (row.testable) parts.push('not tested yet');
     return parts.join(' · ');
+}
+
+// Registrar access (plan new 381): the three answers, and the one thing to do next. A test (sandbox) key is never capacity.
+const SETUP_ACCESS = [
+    ['key', 'Key', { real: 'Real key', sandbox: 'Test (sandbox) key', unknown: 'Not answered' }],
+    ['funded', 'Money on the account', { yes: 'Yes, or it needs none', no: 'No', unknown: 'Not answered' }],
+    ['eligible', 'Allowed for real domains', { yes: 'Yes', no: 'No, or still waiting', unknown: 'Not answered' }],
+];
+function setupAccessLine(row) {
+    const c = row.checks || {};
+    const name = String(row.registrar || 'The registrar').replace(/ domains$/, '');
+    const said = SETUP_ACCESS.map(([k, label, words]) => label + ': ' + (words[c[k]] || words.unknown).toLowerCase()).join(' · ');
+    if (row.capacity) return name + ' can run real domains. ' + said + (row.answered && row.answered.at ? ' (answered ' + setupDay(row.answered.at) + ')' : '') + '.';
+    const next = row.untested ? 'Test the ' + name + ' key above first: until it passes it is not known to work.'
+        : c.key === 'sandbox' ? 'A test key runs no real domain: make a real key at ' + name + ' and save it above.'
+        : c.key !== 'real' ? 'Say if the ' + name + ' key is a real one or a test (sandbox) key.'
+        : c.funded === 'no' ? 'Add the money ' + name + ' asks for before its API renews or buys.'
+        : c.funded !== 'yes' ? 'Say if the ' + name + ' account has the money it needs.'
+        : c.eligible === 'no' ? 'Ask ' + name + ' to allow API access for real domains on this account.'
+        : 'Say if ' + name + ' allows this account to run real domains.';
+    return (row.old_answers ? 'Your earlier answers were for other keys. ' : '') + next + ' Not counted as working until all three are yes. ' + said + '.';
+}
+
+async function setupAccessSave(li, row, form, button) {
+    const body = { registrar: row.registrar, basis: row.basis };
+    for (const [k] of SETUP_ACCESS) body[k] = form.elements[k].value;
+    button.disabled = true;
+    try {
+        await api('/api/admin/setup/registrar', { method: 'POST', body });
+        toast('Registrar access saved', 'success');
+        await loadSetup();
+    } catch (err) {
+        setupShowResult(li, (err && err.message) || 'It was not saved.', 'bad');
+        button.disabled = false;
+        if (err && err.body && err.body.code === 'setup.registrar_changed') await loadSetup();
+    }
 }
 
 async function loadSetup() {
@@ -336,7 +373,7 @@ function setupRowHtml(row) {
     const noProof = row.kind === 'task' && row.done && row.done.proof_missing;
     // its provider note could not be read: not called Needed, since it may wait on the provider
     const unknown = !!(row.problem && row.problem.unknown);
-    const stateLabel = unknown ? 'Not known' : step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
+    const stateLabel = unknown ? 'Not known' : step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.kind === 'prerequisite' ? 'Ready' : row.secret ? st.label : 'Set';
     const tone = unknown ? 'warn' : step ? 'muted' : noProof ? 'warn' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
@@ -349,7 +386,7 @@ function setupRowHtml(row) {
     const how = row.get_it_how ? '<span class="setup-how">' + esc(row.get_it_how) + '</span>' : '';
     const purpose = row.unlocks || row.description || '';
     const about = row.unlocks && row.description && row.description !== row.unlocks ? row.description : '';
-    const ids = row.kind === 'task' ? 'Kept by OpenVibe.Network'
+    const ids = row.kind === 'task' || row.kind === 'prerequisite' ? 'Kept by OpenVibe.Network'
         : esc(row.service_name) + ' <code>' + esc(row.namespace) + '</code> <code>' + esc(row.key) + '</code>';
     const line = setupStateLine(row);
     const more = (about || (!unset && (getIt || how)) || ids)
@@ -441,6 +478,27 @@ function setupAttachControls(li) {
             return;
         }
         box.append(row.done ? setupButton('Mark not done', 'undo') : setupButton('Mark done', 'done', 'btn-primary'));
+        setupProblemButtons(box, row);
+        return;
+    }
+    if (row.kind === 'prerequisite') {
+        if (!row.basis) return;   // nothing to answer yet: it waits on the registrar row above
+        const form = document.createElement('form');
+        form.className = 'setup-access';
+        for (const [k, label, words] of SETUP_ACCESS) {
+            const l = document.createElement('label');
+            const sel = document.createElement('select');
+            sel.name = k;
+            for (const [v, w] of Object.entries(words)) sel.append(new Option(w, v, false, (row.checks || {})[k] === v));
+            l.append(label, sel);
+            form.append(l);
+        }
+        const save = setupButton('Save', 'save', 'btn-primary');
+        save.type = 'submit';
+        form.append(save);
+        form.addEventListener('submit', (ev) => { ev.preventDefault(); setupAccessSave(li, row, form, save); });
+        box.append(form);
+        // the registrar still deciding its yes is the provider's to answer (plan new 381): it can be noted like any row
         setupProblemButtons(box, row);
         return;
     }

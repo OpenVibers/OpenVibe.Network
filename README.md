@@ -37,7 +37,7 @@ Identity and account service for the OpenVibe network. Manages user accounts, OA
 - **Public profiles** — `/@<username>`: one page per person with their picture, bio, when they joined, what they wear and the items they own in [OpenVibe.Inventory](https://inventory.openvibe.network) (plan T21). The same data is at `GET /api/v1/profiles/:username`, open to every origin. An old username answers 301 to the current one. A person can hide their profile from Edit Profile (`users.profile_public`); a hidden one shows only the name and picture and is not indexed. Items are read with the Network's own service token and kept 60 s per person (`server/profile/public.js`).
 - **OpenCoins Wallet** — Network-wide currency. User balance/history at `/api/coins/*`; atomic credit/debit/transfer for services at `/internal/coins/*` with idempotency-key dedupe.
 - **User modules** — versioned per-person preferences and summaries in namespaces owned by services (openvibe-contracts `manifests/namespaces`); see [User modules](#user-modules).
-- **Online status** — each person has a presence of online, away, do not disturb or invisible, with an optional status line and one emoji, carried across every site. `POST /api/v1/me/presence/heartbeat` keeps it fresh (the shared navbar sends it every 60 s while the page is visible), `PUT /api/v1/me/presence` sets the chosen state, and `GET /api/v1/presence?subjects=…` answers only for people the caller follows or has a DM with (and themselves), never for a stranger and never for an invisible person; last seen is never returned. `network.presence@1` and `network.presence.changed@1`, contracts 0.318.0, `server/presence/`. Chat reads it through `GET /internal/presence` (`network.presence.read`) and asks back for the DM half of the rule (`chat.dm.peers.read`). Live streaming makes `live: true`. Every row is in the person's export and erased with the account (ADR-033).
+- **Online status** — each person has a presence of online, away, do not disturb or invisible, with an optional status line and one emoji, carried across every site. `POST /api/v1/me/presence/heartbeat` keeps it fresh (the shared navbar sends it every 60 s while the page is visible), `PUT /api/v1/me/presence` sets the chosen state, and `GET /api/v1/presence?subjects=…` answers only for people who follow the caller or are their mutual friends (and themselves), never for someone the caller only follows or only shares a DM conversation with (anyone can open one with anyone), never for a stranger, never for someone who blocked the caller and never for an invisible person; last seen is never returned. `network.presence@1` and `network.presence.changed@1`, contracts 0.318.0, `server/presence/`. Chat reads it through `GET /internal/presence` (`network.presence.read`). Live streaming makes `live: true`. Every row is in the person's export and erased with the account (ADR-033).
 - **The Dock's state** — the little floating surface every OpenVibe site draws (your agent, your chats, your activity) follows the person across every domain, because `localStorage` is per site and the state lives here instead. `GET /api/v1/me/dock` and `PUT /api/v1/me/dock` (`network.dock-state@1`, `network.dock-result@1`, contracts 0.251.0; `server/dock/`). See [docs/dock.md](docs/dock.md).
 
 ## Your account ID
@@ -685,9 +685,13 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
   `404 { error: user_not_found }` when the earner is erased, banned or a guest, and no coins move. A folded
   account's earn belongs to the account it was folded into: the coins, the `network.balance.changed` notice and the
   experience all go to that one locked owner.
+  The Levels limits (a daily or total experience cap, the largest single award) cap only the experience: an earn
+  over one still pays its coins, once, and counts no experience. The refusal is kept (`experience_refusals`, the
+  ledger key and the limit only), so the backfill never counts that experience later.
 - **Backfill** (`scripts/backfill-levels.js`, a dry run unless `--apply`): it resolves each owner again under the
   fence. A row whose owner was erased or banned meanwhile is counted as `skipped`, a row whose owner was folded
-  meanwhile goes to the new owner, and the rest of the ledger still runs.
+  meanwhile goes to the new owner, and the rest of the ledger still runs. A live earn whose experience a limit
+  refused is counted as `refused`, never awarded.
 - **Leaderboard switch** (`PUT /api/v1/me/levels`): only for the signed-in, live account. The session guard
   refuses a banned account (`403 Account banned`) and a deleted or merged one (`401`), and a banned person is not on
   the board anyway. A ban that lands after the guard gets `403 levels.account_banned`, and an erasure or fold gets
@@ -826,6 +830,13 @@ Google-style account management supporting up to 5 accounts:
   the latest tag, or a tag that was never published (`--dir ~/OpenVibers` for local checkouts,
   `--registry https://openvibe.network` for what is running, `--package all` for sdk and shared too).
   It exits 0 unless `--strict`; CI runs it as a warning-only step.
+- `node scripts/brand-outside-check.js discord:<invite>=OpenVibe.Network telegram:<username>=OpenVibe.Help
+  github:<login>=OpenVibe.Network` (or the same list, comma-separated, in `NETWORK_BRAND_OUTSIDE`) reads each brand
+  account's public page signed out and judges it field by field (`server/profile/brand-outside.js`): name by the
+  service's own punctuation rule, each picture slot with where it is seen, description, invite or link, verified
+  badge. Each picture is downloaded from the service's own image host (first 64 KB) and its real size is checked
+  against the slot: another shape, smaller than the upload size, or a size it cannot read is partial. Read only; nothing listed reads nothing. Exit 0 when every account is complete, 1 when one is not, 2 when
+  an entry of the list cannot be used (each is named; the rest are still read).
 - `GET /api/v1/status/slo` returns the proposed SLO categories, as does
   [docs/slo.md](docs/slo.md) / [docs/slo.json](docs/slo.json).
 
@@ -1161,7 +1172,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.494.0
-- openvibe-sdk: v0.246.0
-- openvibe-shared: v4.520.0
+- openvibe-contracts: v0.501.0
+- openvibe-sdk: v0.248.0
+- openvibe-shared: v4.523.0
 <!-- versions:end -->
