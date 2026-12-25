@@ -121,6 +121,31 @@ assert.ok(texts(fresh).includes('The provider has a problem'), 'a legal to-do no
 const unproved = el(); btn(unproved, noProof);
 assert.strictEqual(unproved.children.length, 0, 'a to-do done without proof takes no provider note');
 
+// ── note-read-failed-is-unknown: notes that could not be read are evidence missing, not "no note" ──
+const unread = applyProblems(settleDependents(settleAlternatives([
+    ...Object.entries(ns.schema.properties).map(([k, p]) => keyRow('domains', ns, k, p, new Map())),
+    ...Object.entries(TASKS_SCHEMA.properties).map(([k, p]) => taskRow(k, p, null)),
+])), null, NOW);
+const unreadNcmec = unread.find((r) => r.id === ncmec);
+assert.deepStrictEqual(unreadNcmec.problem, { unknown: true }, 'a row that could carry a note says its note is not known');
+assert.strictEqual(unreadNcmec.state, 'needed', 'and is not called Provider either: nothing says so');
+const unreadList = checklist(unread);
+assert.strictEqual(unreadList.counts.actions, 0, 'no row is said to need the owner while its note is unknown');
+assert.strictEqual(unreadList.counts.unknown, unread.filter((r) => r.state === 'needed' || r.state === 'not_working').length);
+assert.strictEqual(unreadList.groups.find((g) => g.id === 'legal').counts.unknown, unread.filter((r) => r.group === 'legal' && r.problem).length);
+assert.strictEqual(checklist([noProof]).counts.unknown, 0);
+assert.ok(/^Its provider note could not be read just now/.test(S.setupStateLine(unreadNcmec)), S.setupStateLine(unreadNcmec));
+const unreadHtml = S.setupRowHtml(unreadNcmec);
+assert.ok(unreadHtml.includes('>Not known<') && !unreadHtml.includes('>Needed<'), 'the chip does not say Needed');
+assert.ok(/not known \(provider notes could not be read\)/.test(S.setupSummary(unreadList.counts)), S.setupSummary(unreadList.counts));
+assert.strictEqual(S.setupSummary(unreadList.counts).split(' · ')[0], '0 things need you', 'no steps are said to wait on the owner');
+const noButtons = el(); btn(noButtons, unreadNcmec);
+assert.strictEqual(noButtons.children.length, 0, 'neither "none noted" nor a note to change is offered');
+const unreadLegal = G.build({ setup: unreadList, ai: null, machines: null, access: {}, progress: {} }).steps.find((s) => s.id === 'keys-legal');
+assert.strictEqual(unreadLegal.count, 0, 'the guide counts the same');
+assert.notStrictEqual(unreadLegal.state, 'needs_you');
+assert.ok(/could not be checked for a provider note/.test(unreadLegal.plain), unreadLegal.plain);
+
 // ── The route: owner only, no identifiers, a clear puts the row back ──
 (async () => {
     const down = 'http://127.0.0.1:9';
@@ -163,6 +188,23 @@ assert.strictEqual(unproved.children.length, 0, 'a to-do done without proof take
         assert.strictEqual(r.body.counts.actions, asked - 1, 'NCMEC and scanning no longer ask the owner');
         assert.strictEqual(r.body.counts.provider, 1);
         assert.strictEqual(r.body.problem_kinds.waiting_identity, PROBLEMS.waiting_identity);
+        assert.strictEqual(r.body.problems_read, true);
+
+        // note-read-failed-is-unknown, mounted: the note's read fails while every other read succeeds
+        const prepare = w.db.prepare;
+        w.db.prepare = function (sql, ...rest) {
+            if (/action = 'setup_problem'/.test(String(sql)) && /^\s*SELECT/i.test(String(sql))) throw new Error('audit_log read failed');
+            return prepare.call(this, sql, ...rest);
+        };
+        try { r = await call('GET', '/api/admin/setup'); } finally { w.db.prepare = prepare; }
+        assert.strictEqual(r.status, 200, 'the rest of Setup still reads');
+        assert.strictEqual(r.body.problems_read, false);
+        assert.deepStrictEqual(rowOf(r.body, ncmec).problem, { unknown: true }, 'the note is not known, not absent');
+        assert.notStrictEqual(rowOf(r.body, ncmec).state, 'provider');
+        assert.ok(r.body.counts.actions < asked, 'the owner prompt is not restored for it');
+        assert.ok(r.body.counts.unknown >= 1);
+        r = await call('GET', '/api/admin/setup');
+        assert.strictEqual(rowOf(r.body, ncmec).state, 'provider', 'once the read works again, the note holds');
 
         r = await call('POST', '/api/admin/setup/problems', { id: ncmec, kind: null });
         assert.strictEqual(r.status, 200);

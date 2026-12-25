@@ -41,11 +41,13 @@ function setupActions(c) { return typeof c.actions === 'number' ? c.actions : c.
 function setupSummary(c) {
     const n = setupActions(c);
     const parts = [
-        (n === 1 ? '1 thing needs you' : n + ' things need you') + (n < c.needed ? ' (' + c.needed + ' steps)' : ''),
+        (n === 1 ? '1 thing needs you' : n + ' things need you') + (n < c.needed && !c.unknown ? ' (' + c.needed + ' steps)' : ''),
         c.not_working + ' not working',
         c.connected + ' connected',
     ];
     if (c.provider) parts.splice(1, 0, c.provider + ' waiting on the provider');
+    // the provider notes could not be read: these rows may wait on the provider, so they are not said to need you
+    if (c.unknown) parts.splice(1, 0, c.unknown + ' not known (provider notes could not be read)');
     if (c.optional) parts.push(c.optional + ' optional');
     return parts.join(' · ');
 }
@@ -86,6 +88,10 @@ function setupProblemLine(row) {
 
 /** The state line in words: what waits, what failed, what is set, and a provider problem noted on it. */
 function setupStateLine(row) {
+    if (row.problem && row.problem.unknown) {
+        const rest = setupStateBase(row);
+        return 'Its provider note could not be read just now, so it may wait on the provider, not on you. Reload Setup before you act on it.' + (rest ? ' ' + rest : '');
+    }
     if (row.problem && row.state === 'provider') return setupProblemLine(row);
     const base = setupStateBase(row);
     return row.problem && row.problem.stale ? (base ? base + ' ' : '') + setupProblemLine(row) : base;
@@ -212,6 +218,7 @@ function setupRender(root) {
         if (acts) counts.push('<span class="setup-count is-bad">' + setupPlural(acts, 'needs you', 'need you') + '</span>');
         if (g.counts.not_working) counts.push('<span class="setup-count is-warn">' + g.counts.not_working + ' not working</span>');
         if (g.counts.provider) counts.push('<span class="setup-count is-muted">' + g.counts.provider + ' waiting on the provider</span>');
+        if (g.counts.unknown) counts.push('<span class="setup-count is-muted">' + g.counts.unknown + ' not known</span>');
         return '<section class="setup-group" id="setup-group-' + esc(g.id) + '" aria-labelledby="setup-group-h-' + esc(g.id) + '">'
             + '<h3 id="setup-group-h-' + esc(g.id) + '">' + esc(g.label) + ' ' + counts.join(' ') + '</h3>'
             + '<ol class="setup-rows">' + g.rows.map(setupRowHtml).join('') + '</ol></section>';
@@ -245,8 +252,10 @@ function setupRowHtml(row) {
     const step = row.after && row.state === 'needed';
     // A legal to-do marked done before proof was asked for (plan new 332) is not called plain Done.
     const noProof = row.kind === 'task' && row.done && row.done.proof_missing;
-    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
-    const tone = step ? 'muted' : noProof ? 'warn' : st.tone;
+    // its provider note could not be read: not called Needed, since it may wait on the provider
+    const unknown = !!(row.problem && row.problem.unknown);
+    const stateLabel = unknown ? 'Not known' : step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
+    const tone = unknown ? 'warn' : step ? 'muted' : noProof ? 'warn' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
     // A to-do marked done is not unset, even a legal one counted Needed until its proof is added (plan new 332).
@@ -417,6 +426,8 @@ function setupAttachControls(li) {
 function setupProblemButtons(box, row) {
     // A to-do marked done waits on the owner's proof, never on the provider (plan new 332): it takes no note.
     if (!['needed', 'not_working', 'provider'].includes(row.state) || (row.after && row.state === 'needed') || (row.kind === 'task' && row.done)) return;
+    // its note could not be read: neither "none noted" nor one to change or clear is known, so the page offers neither
+    if (row.problem && row.problem.unknown) return;
     const p = document.createElement('div');
     p.className = 'setup-more-actions';
     if (row.problem) p.append(setupButton('It works again', 'problem-clear'), setupButton('Change the note', 'problem'));

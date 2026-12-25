@@ -39,6 +39,8 @@
  * until the note is 30 days old: then the row is what it was again, with "look whether it still holds", since old
  * evidence is not current. A note is kept as a setup_problem audit row (newest wins, a clear is a row too), has no
  * account identifiers (an email or a long number is refused), and nothing here retries, signs in or buys anything.
+ * When the notes cannot be read, that is not "no note": each row that could carry one says its note is not known
+ * (problem.unknown, counts.unknown, problems_read false) and is not counted as one more thing that needs the owner.
  *
  *   POST /api/admin/setup/problems        { id, kind, note? } notes one (kind null clears it)
  *
@@ -205,13 +207,19 @@ async function latestTests(db) {
     return out;
 }
 
-/** The newest provider problem note of each row (a setup_problem audit row); a cleared one is left out. */
-async function latestProblems(db) {
+/**
+ * The newest provider problem note of each row (a setup_problem audit row); a cleared one is left out. null when the
+ * notes could not be read: that is evidence missing, not evidence that there is no note (applyProblems).
+ */
+async function latestProblems(db, log = console) {
     const out = new Map();
-    let rows = [];
+    let rows;
     try {
         rows = await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_problem' ORDER BY id DESC LIMIT ?").all(PROBLEMS_READ);
-    } catch { rows = []; }
+    } catch (err) {
+        (log.warn || log.log || (() => {})).call(log, `[Setup] provider notes not read: ${err && err.message ? String(err.message).split('\n')[0].slice(0, 160) : 'failed'}`);
+        return null;
+    }
     const seen = new Set();
     for (const r of rows) {
         let d;
@@ -229,12 +237,16 @@ async function latestProblems(db) {
  * PROBLEM_STALE_DAYS makes the row Provider; an older one stays on the row (stale) and the row is what it was, so the
  * owner looks again instead of trusting old evidence. A test newer than the
  * note is newer evidence too: the key was saved or tried again since, so its failure is said, not hidden under the note.
+ * problems null (the notes could not be read): every row that could carry a note gets problem { unknown: true } and
+ * keeps its state; whether it waits on the owner or on the provider is not known, so it is not counted as an action.
  */
 function applyProblems(rows, problems, nowMs = Date.now()) {
     for (const r of rows) {
-        const p = problems.get(r.id);
         // A to-do marked done still needing its proof waits on the owner, not on the provider (plan new 332): no note on it.
-        if (!p || (r.state !== 'needed' && r.state !== 'not_working') || (r.kind === 'task' && r.done)) continue;
+        if ((r.state !== 'needed' && r.state !== 'not_working') || (r.kind === 'task' && r.done)) continue;
+        if (!problems) { r.problem = { unknown: true }; continue; }
+        const p = problems.get(r.id);
+        if (!p) continue;
         const notedMs = Date.parse(p.noted_at);
         const days = Math.max(0, Math.floor((nowMs - notedMs) / 86400000));
         const testedMs = r.last_test ? Date.parse(r.last_test.at || '') : NaN;
@@ -500,17 +512,20 @@ function checklist(rows) {
     const place = (r) => { sorted.push(r); for (const f of ranked) if (follows(f) && f.after.id === r.id) place(f); };
     for (const r of ranked) if (!follows(r)) place(r);
     // actions: what really waits on the owner's input: Needed rows, a dependent step counted once with its lead. A Not
-    // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it).
-    const acts = (r) => r.state === 'needed' && !follows(r);
-    const counts = { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, total: rows.length, actions: 0 };
-    for (const r of rows) { counts[r.state] += 1; if (acts(r)) counts.actions += 1; }
+    // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it). A row
+    // whose provider note could not be read is not known to wait on the owner: counted in unknown, never as an action.
+    const unknown = (r) => !!(r.problem && r.problem.unknown);
+    const acts = (r) => r.state === 'needed' && !follows(r) && !unknown(r);
+    const counts = { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, total: rows.length, actions: 0, unknown: 0 };
+    for (const r of rows) { counts[r.state] += 1; if (acts(r)) counts.actions += 1; if (unknown(r)) counts.unknown += 1; }
     const groups = new Map();
     for (const r of sorted) {
-        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, actions: 0 } });
+        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, actions: 0, unknown: 0 } });
         const g = groups.get(r.group);
         g.rows.push(r);
         g.counts[r.state] += 1;
         if (acts(r)) g.counts.actions += 1;
+        if (unknown(r)) g.counts.unknown += 1;
     }
     const rank = (g) => Math.min(...g.rows.map((r) => STATE_RANK[r.state]));
     const order = (id) => (GROUP_IDS.indexOf(id) + 1) || 99;
@@ -546,7 +561,7 @@ function createSetupRoutes(opts = {}) {
                 latestTests(db),
                 tasksStore(db, log),
                 proofStore(db, log),
-                latestProblems(db),
+                latestProblems(db, log),
             ]);
             const rows = [];
             const reach = [];
@@ -574,7 +589,7 @@ function createSetupRoutes(opts = {}) {
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key], proof[key]));
             settleDependents(rows);
             applyProblems(rows, problems, now());
-            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS });
+            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'Setup could not be read', code: 'setup.internal' });

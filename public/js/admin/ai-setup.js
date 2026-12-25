@@ -1028,7 +1028,7 @@ function renderAiSetupMachines() {
     const STATE = { connected: ['Connected', 'ok'], needed: ['Needed', 'bad'], not_working: ['Not working', 'bad'], provider: ['Provider problem', 'todo'], optional: ['Not set', 'todo'] };
     const keyRows = m.keys.length ? `<div class="setup-machines">${m.keys.map((r) => {
         // a key that comes with another row's sign-up (plan new 381) is not one more thing needed
-        const st = r.state === 'needed' && r.after ? [r.after.why === 'same_account' ? 'Same account' : r.after.why === 'first' ? 'Waits' : 'Same step', 'todo'] : STATE[r.state] || [r.state, 'muted'];
+        const st = r.problem && r.problem.unknown ? ['Not known', 'todo'] : r.state === 'needed' && r.after ? [r.after.why === 'same_account' ? 'Same account' : r.after.why === 'first' ? 'Waits' : 'Same step', 'todo'] : STATE[r.state] || [r.state, 'muted'];
         return `<div class="setup-machine"><span class="setup-machine-name"><strong>${esc(r.title)}</strong><span class="muted">${esc(r.service_name || r.service)}</span></span><span class="setup-pill ${esc(st[1])}">${esc(st[0])}</span></div>`;
     }).join('')}</div>` : `<p class="setup-note">${m.setupError ? esc(m.setupError) : 'No rental or GPU marketplace asks for a key.'}</p>`;
     main.innerHTML = `<article class="setup-card">
