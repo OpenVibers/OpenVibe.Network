@@ -14,7 +14,7 @@
  * (server/admin/ai-config-proxy.js) with Network's token and the owner in X-OV-Subject. Saving, removing and testing
  * a key go through that proxy's routes, with its fresh sign-in rule, vault, audit and alerts. The state of a row:
  *   Needed       unset, and x-required-for names what waits on it
- *   Not working  set, and its last test (an ai_config_test audit row for the value set now) failed
+ *   Not working  set, and its last test (an ai_config_test audit row for the value set now, from Test or Check all now) failed
  *   Connected    set, and not failing (tested and passed, or not tested yet); a to-do marked done
  *   Optional     unset, and nothing waits on it
  * The to-dos are Network's own namespace, network.setup (openvibe-shared/config), so marking one done is a revision
@@ -31,7 +31,8 @@ const express = require('express');
 const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
-const { createServiceCaller, SERVICES, label, triedDigest } = require('./ai-config-proxy');
+const signinNs = require('../auth/providers/config');
+const { createServiceCaller, SERVICES, label, triedDigest, normaliseSummary, secretMarkers } = require('./ai-config-proxy');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
@@ -431,22 +432,83 @@ function createSetupRoutes(opts = {}) {
     });
 
     // "Check all now" (plan new 31): the very check the sign-in key watch runs on its schedule, Setup's Test on every
-    // sign-in app that is set up and switched on, now, with each app's answer. It only reads: no switch, key, row state
-    // or alert changes. A second press while one runs gets the same answer, but only while the sign-in settings are the
-    // ones that check started from: a key saved or an app switched since then (the store's revision moved) starts a
-    // check of its own, so the answer is never about keys that are no longer stored.
+    // sign-in app that is set up and switched on, now, with each app's answer. No switch, key or alert changes. A second
+    // press while one runs gets the same answer, but only while the sign-in settings are the ones that check started
+    // from: a key saved or an app switched since then (the store's revision moved) starts a check of its own, so the
+    // answer is never about keys that are no longer stored.
+    // Each app's answer is also that app's last test, as if Test had been pressed on its key rows (recordSigninTests),
+    // so its Setup row says Connected or Not working after the press. Once per check, however many presses share it.
     let signinCheck = null;   // { revision, promise }
+
+    /**
+     * What each set, testable sign-in key holds now, as a one-way digest (triedDigest), read the way Test reads it: the
+     * namespace through the settings proxy's caller. → Map key → digest, or null when it could not be read.
+     */
+    async function signinTried(req) {
+        const out = await caller.callService(req, 'network', `/internal/config/${encodeURIComponent(signinNs.NAMESPACE)}`);
+        if (out.status < 200 || out.status >= 300) return null;
+        const { summary, extra } = normaliseSummary(out.answer);
+        const props = summary && summary.schema && summary.schema.properties;
+        if (!props || typeof props !== 'object' || !summary.values || typeof summary.values !== 'object') return null;
+        const markers = secretMarkers(extra.secrets);
+        const tried = new Map();
+        for (const [key, prop] of Object.entries(props)) {
+            const owner = prop && prop['x-owner-input'];
+            if (!owner || owner.test !== true) continue;
+            const value = summary.values[key];
+            if (!isSet(value, value !== null && typeof value === 'object')) continue;
+            tried.set(key, triedDigest('network', signinNs.NAMESPACE, key, value, markers[key]));
+        }
+        return tried;
+    }
+
+    /**
+     * Each checked app's answer as an ai_config_test row for each of its set, testable keys (Test's own row: names, the
+     * one-line answer, the digest of what was tried; never a value). Nothing is written when the settings moved while
+     * the check ran (the answer may be about keys no longer stored), when what was tried could not be read, or for an
+     * app whose check broke before it answered. → { recorded: Set of app ids, why }
+     */
+    async function recordSigninTests(req, db, store, revision, tried, results, testedAt) {
+        const recorded = new Set();
+        if (!tried) return { recorded, why: 'the stored keys could not be read' };
+        if (store.revision() !== revision) return { recorded, why: 'the sign-in settings changed while it checked' };
+        let failed = false;
+        for (const a of results) {
+            if (a.unchecked) continue;
+            const keys = [...tried.keys()].filter((k) => k.startsWith(`${a.id}.`));
+            if (!keys.length) continue;
+            let all = true;
+            for (const key of keys) {
+                try {
+                    await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'ai_config_test', JSON.stringify({
+                        service: 'network', namespace: signinNs.NAMESPACE, key, passed: a.ok,
+                        message: String(a.message || '').replace(/\s+/g, ' ').trim().slice(0, 300) || (a.ok ? 'It works.' : 'It did not work.'),
+                        tried: tried.get(key), tested_at: testedAt, via: 'setup_signin_check',
+                    }));
+                } catch (err) { all = false; failed = true; log.warn(`[Setup] test row failed: ${err.message}`); }
+            }
+            if (all) recorded.add(a.id);
+        }
+        return { recorded, why: failed ? 'a row could not be saved' : null };
+    }
+
     r.post('/sign-in-check', async (req, res) => {
         try {
             const db = dbOf(req);
             const locals = req.app.locals || {};
             const baseUrl = opts.baseUrl || String((locals.config || {}).baseUrl || 'https://openvibe.network');
             const fetchImpl = opts.signinFetch || (locals.signIn && locals.signIn.fetch) || null;
-            const revision = (await require('../auth/providers/config').forDb(db, baseUrl)).revision();
+            const store = await signinNs.forDb(db, baseUrl);
+            const revision = store.revision();
             if (!signinCheck || signinCheck.revision !== revision) {
                 const run = { revision, promise: null };
-                run.promise = require('../auth/providers/watch').checkAll({ db, baseUrl, fetch: fetchImpl, ...(opts.signinTest ? { test: opts.signinTest } : {}) })
-                    .finally(() => { if (signinCheck === run) signinCheck = null; });
+                run.promise = (async () => {
+                    let tried = null;
+                    try { tried = await signinTried(req); } catch (err) { log.warn(`[Setup] sign-in keys not read: ${err && err.message ? String(err.message).slice(0, 160) : 'failed'}`); }
+                    const checked = await require('../auth/providers/watch').checkAll({ db, baseUrl, fetch: fetchImpl, ...(opts.signinTest ? { test: opts.signinTest } : {}) });
+                    const testedAt = new Date(now()).toISOString();
+                    return { ...checked, tested_at: testedAt, ...(await recordSigninTests(req, db, store, revision, tried, checked.results, testedAt)) };
+                })().finally(() => { if (signinCheck === run) signinCheck = null; });
                 signinCheck = run;
             }
             const out = await signinCheck.promise;
@@ -454,7 +516,9 @@ function createSetupRoutes(opts = {}) {
                 await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
                     .run(req.user.id, 'setup_signin_check', JSON.stringify({ checked: out.results.length, failing: out.results.filter((x) => !x.ok).map((x) => x.id) }));
             } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
-            send(res, 200, { ok: true, checked_at: new Date(now()).toISOString(), master_on: out.master_on, apps: out.results });
+            const apps = out.results.map(({ unchecked, ...a }) => ({ ...a, recorded: out.recorded.has(a.id) }));
+            const missed = apps.filter((a) => !a.recorded).length;
+            send(res, 200, { ok: true, checked_at: out.tested_at, master_on: out.master_on, apps, ...(missed && out.why ? { not_recorded: out.why } : {}) });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'The sign-in apps could not be checked', code: 'setup.internal' });

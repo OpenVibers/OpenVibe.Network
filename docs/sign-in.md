@@ -151,11 +151,14 @@ it. The watch only reads and tells: it never changes a switch, a key or a button
 covers it.
 
 **Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
-(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. It only reads: no switch, key,
-row state or alert changes; the press is audited as `setup_signin_check`. A second press while a check runs shares
+(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. Each answer is also kept as
+that provider's last test (an `ai_config_test` row per set, testable key, as Test writes, tied to the value it tried), so
+its rows say Connected or Not working after the press. It is kept once per check, and not at all when the sign-in
+settings changed while it checked, the stored keys could not be read or the row could not be saved (the page says so).
+No switch, key or alert changes; the press is audited as `setup_signin_check`. A second press while a check runs shares
 its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A
 discovery document with no https token endpoint counts as not working (the keys could not be checked).
-`test/setup-signin-check.test.js` covers it.
+`test/setup-signin-check.test.js` and `test/setup-signin-check-records.test.js` cover it.
 
 ## Signing out
 

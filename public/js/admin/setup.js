@@ -211,7 +211,8 @@ function setupRender(root) {
 }
 
 // "Check all now" under Sign-in apps (plan new 31): the sign-in key watch's check, right away, one line per app that is
-// switched on (POST /api/admin/setup/sign-in-check). It only reads; the last answer stays on screen until the page reloads.
+// switched on (POST /api/admin/setup/sign-in-check). The server keeps each answer as that app's last test, so the rows
+// are read again after it and their Connected or Not working follows. The last answer stays on screen until the page reloads.
 function setupSigninCheckHtml() {
     return '<div class="setup-signin-check">'
         + '<button type="button" class="btn pai-quiet" data-act="signin-check"><i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now</button>'
@@ -231,7 +232,8 @@ function setupSigninResultsHtml(r) {
         + apps.map((a) => '<li class="' + (a.ok ? 'is-ok' : 'is-bad') + '"><strong>' + esc(a.name) + '</strong> '
             + '<span class="setup-state ' + (a.ok ? 'is-ok' : 'is-bad') + '">' + (a.ok ? 'Works' : 'Not working') + '</span> '
             + '<span>' + esc(a.message) + '</span></li>').join('')
-        + '</ul>';
+        + '</ul>'
+        + (r.not_recorded ? '<p>The rows below still show the last test before this one: ' + esc(r.not_recorded) + '. Press Check all now again.</p>' : '');
 }
 
 // Only the latest press may draw its answer: an earlier one that answers late (a key was saved and the rows drawn
@@ -251,6 +253,7 @@ async function setupSigninCheck(button) {
         SETUP.signinCheck = r;
         box = boxNow();
         if (box) { box.className = 'setup-result is-muted'; box.innerHTML = setupSigninResultsHtml(r); box.hidden = false; }
+        if (Array.isArray(r.apps) && r.apps.some((a) => a.recorded)) loadSetup();
     } catch (err) {
         if (seq !== setupSigninSeq) return;
         box = boxNow();
