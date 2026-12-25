@@ -68,8 +68,10 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
     const strikes = new Map();   // provider id → { count, since }
     let running = null;
 
+    const alertRows = () => db.prepare('SELECT fingerprint, state, started_at, resolved_at FROM operator_alerts WHERE source = ?').all(SOURCE);
+
     async function once() {
-        const rows = await db.prepare('SELECT fingerprint, state, started_at, resolved_at FROM operator_alerts WHERE source = ?').all(SOURCE);
+        const rows = await alertRows();
         const open = new Map(rows.filter((r) => r.state === 'firing').map((r) => [r.fingerprint, r.started_at]));
         // An alert this watch reported that closed since, without a pass here (Setup's "Check all now" saw the app
         // work): the count starts again, so one failed run after that is not enough to open it again.
@@ -80,13 +82,18 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
         }
         const firing = [];
         const { results } = await checkAll({ db, baseUrl, fetch: fetchImpl, test: testProvider });
+        // Read again once the tests have answered: an alert that closed while they ran (Setup's "Check all now" saw the
+        // app work) is newer than this run's answers, which may be about a key no longer stored. Its count starts again
+        // and this run's failure is not counted, so a late answer never opens it again.
+        const after = new Map((await alertRows()).map((r) => [r.fingerprint, r.state]));
+        const closedMeanwhile = new Set([...open.keys()].filter((fp) => after.get(fp) !== 'firing'));
         const tested = new Set(results.map((x) => x.id));
         for (const id of [...strikes.keys()]) if (!tested.has(id)) strikes.delete(id);
         const checked = [];
         for (const result of results) {
             const p = presets.BY_ID.get(result.id);
             checked.push({ id: p.id, ok: result.ok });
-            if (result.ok) { strikes.delete(p.id); continue; }
+            if (result.ok || closedMeanwhile.has(fingerprint(p.id))) { strikes.delete(p.id); continue; }
             const s = strikes.get(p.id) || { count: 0, since: open.get(fingerprint(p.id)) || new Date(now()).toISOString() };
             s.count += 1;
             strikes.set(p.id, s);

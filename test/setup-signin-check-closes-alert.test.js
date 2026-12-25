@@ -194,6 +194,40 @@ const { createSetupRoutes } = require('../server/admin/setup');
     const answers = await Promise.all(both);
     assert.equal(tokenRequests(), 1, 'one check');
     assert.deepEqual(answers.map((a) => a.apps[0].alert_closed), [true, true], 'both presses say it closed');
+
+    // ── A watch run already under way when the press closes the alert: its late failure, about the key it read before
+    // the owner saved the fixed one, does not open the alert again (after a close the watch needs two failed runs) ──
+    await setSecret('google-secret-broken');
+    await openAlert(otherWatch);
+    let slowGate = hold();
+    let slowAsked = 0;
+    const slowGoogle = async (u, init) => {
+        if (String(u) === 'https://oauth2.googleapis.com/token' && slowGate) { slowAsked += 1; await slowGate.wait; }
+        return google(u, init);
+    };
+    const slowWatch = watchLib.createWatch({ db, baseUrl: BASE, fetch: slowGoogle, notify, revise, env, now: () => clock });
+    clock += 60 * 1000;
+    const late = slowWatch.run();
+    await until(() => slowAsked === 1, 'the watch asks Google with the broken key');
+    await setSecret('google-secret-fixed');
+    clock += 60 * 1000;
+    body = await press();
+    assert.equal(body.apps[0].alert_closed, true, 'the press closed it');
+    const revisedBefore = revised.length;
+    const sentBefore = sent.length;
+    slowGate.open(); slowGate = null;
+    clock += 1000;
+    w = await late;
+    assert.deepEqual(w.firing, [], 'the late failure reports nothing');
+    assert.equal((await alertRow()).state, 'resolved', 'the alert stays closed');
+    assert.equal(revised.length, revisedBefore, 'the notification is not turned back to an alert');
+    assert.equal(sent.length, sentBefore, 'nothing is sent');
+    // Two failed runs after the close still open it, as the watch's rule says.
+    await setSecret('google-secret-broken');
+    clock += 60 * 60 * 1000;
+    assert.deepEqual((await slowWatch.run()).firing, [], 'one failed run after the close opens nothing');
+    clock += 60 * 60 * 1000;
+    assert.deepEqual((await slowWatch.run()).firing, ['signin:google'], 'the second one opens it');
     srv.close();
 
     // ── The page: a closed alert is said on the app's line; a close that failed is said under the list ──
