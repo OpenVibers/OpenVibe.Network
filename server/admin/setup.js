@@ -17,7 +17,11 @@
  * a key go through that proxy's routes, with its fresh sign-in rule, vault, audit and alerts. The state of a row:
  *   Needed       unset, and x-required-for names what waits on it
  *   Not working  set, and its last test (an ai_config_test audit row for the value set now, from Test or Check all now) failed
- *   Connected    set, and not failing (tested and passed, or not tested yet); a to-do marked done (a legal one with its proof)
+ *   Not tested   set, and the service can test it, but no test has passed for the value set now: saved is not
+ *                proof it works (plan 332), so it is not counted as connected until its first test passes. Only a
+ *                test that ran against the value set now counts (its digest matches); one that could not tell
+ *                (unverified) decides nothing, and a slow older test never replaces a newer one
+ *   Connected    set, and not failing (tested and passed, or a value the service cannot test); a to-do marked done (a legal one with its proof)
  *   Optional     unset, and nothing waits on it
  * The to-dos are Network's own namespace, network.setup (openvibe-shared/config), so marking one done is a revision
  * with its actor, history and rollback like any other setting.
@@ -36,6 +40,7 @@
  * working row, counted in counts.not_working only. One provider account asked for by two services (AI's Hetzner server
  * key, Host's read-only Hetzner token) is one action too: the groups of alternatives prefer the provider they share or
  * one the owner already has, and the second service's key carries after.why 'same_account' under the first.
+ * A saved key not tested yet is never an action either: a Not tested row, counted in counts.untested only (plan 332).
  * A provider problem (plan new 381; setup-sweep-2026-12-08: "a provider-owned broken CAPTCHA isn't solved by asking
  * the owner to retry") is a dated note the owner keeps on a Needed or Not working row: the provider's CAPTCHA is
  * broken, it stopped issuing these, or it is deciding an access, billing or identity approval. The row is then
@@ -72,14 +77,14 @@ const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
 const signinNs = require('../auth/providers/config');
-const { createServiceCaller, SERVICES, label, triedDigest, triedWith, normaliseSummary, secretMarkers, changesTo } = require('./ai-config-proxy');
+const { createServiceCaller, SERVICES, label, triedDigest, triedWith, testOutcome, TRIED_UNKNOWN, normaliseSummary, secretMarkers, changesTo } = require('./ai-config-proxy');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
 // How long the checklist waits for each service before it answers without it (it says which, and each can be tried again).
 const SECTION_WAIT_MS = 1500;
 const TESTS_READ = 1000;
-const STATES = ['needed', 'provider', 'not_working', 'connected', 'optional'];
+const STATES = ['needed', 'provider', 'not_working', 'untested', 'connected', 'optional'];
 const STATE_RANK = Object.fromEntries(STATES.map((s, i) => [s, i]));
 // The groups and their order come with openvibe-shared (config.OWNER_INPUT_GROUPS, 4.125.0). The same list is here
 // for a Network still pinned to an older release; a row with a group neither knows lands in "Other".
@@ -251,29 +256,84 @@ const text = (v, max = 500) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').t
 const httpsUrl = (v) => { try { const u = new URL(String(v)); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 const day = (iso) => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : null; };
 
-/** The latest test of each key (an ai_config_test audit row), newest first wins. */
+const OUTCOMES = new Set(['passed', 'failed', 'unverified']);
+const when = (iso) => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? t : -Infinity; };
+
+/**
+ * The tests of each key (ai_config_test audit rows), newest first by when each test began (plan 332): a slow test that
+ * finishes after a newer one does not replace it. keyRow keeps only those that tried the value set now.
+ * Every test row is read, a page of TESTS_READ at a time: with only the newest 1000, a key tested once and passed lost
+ * its proof after 1000 tests of other keys and went back to Not tested. Per key and value tried, only what can still
+ * decide or be shown is kept: its newest test and its newest passed or failed one; a row with no digest proves nothing.
+ */
 async function latestTests(db) {
+    const keep = new Map();   // "service|namespace|key" → Map(tried → { top, decided })
+    const newer = (a, b) => when(a.started) > when(b.started);   // read newest id first: a tie keeps the later-written
+    let before = null;
+    for (;;) {
+        // A read that fails is an error, never "no tests": read as none, every key tested so far said "not tested yet:
+        // press Test" and a failing one lost its Not working (and a failed later page dropped the older proofs only).
+        const rows = before == null
+            ? await db.prepare("SELECT id, details, created_at FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT ?").all(TESTS_READ)
+            : await db.prepare("SELECT id, details, created_at FROM audit_log WHERE action = 'ai_config_test' AND id < ? ORDER BY id DESC LIMIT ?").all(before, TESTS_READ);
+        for (const r of rows) {
+            let d;
+            try { d = JSON.parse(r.details); } catch { continue; }
+            if (!d || typeof d !== 'object' || typeof d.tried !== 'string' || d.tried === TRIED_UNKNOWN) continue;
+            const id = `${d.service}|${d.namespace}|${d.key}`;
+            const at = text(d.tested_at, 40) || (r.created_at ? new Date(r.created_at).toISOString() : null);
+            const t = {
+                passed: d.passed === true,
+                // A row from before outcomes were kept: its passed flag was the service's ok, and a timeout it recorded
+                // (ok false, "The test did not finish in 15 seconds.") is unverified as the proxy now says, not a refusal.
+                outcome: OUTCOMES.has(d.outcome) ? d.outcome : testOutcome(d.passed === true, d.message),
+                message: text(d.message, 300), at, started: text(d.started_at, 40) || at,
+                tried: d.tried,
+                // The other keys that test also tried (a sign-in app's id and secret are checked together); a row from
+                // before 12-24 has none and is tied to its own key only, as before.
+                with: d.tried_with && typeof d.tried_with === 'object' && !Array.isArray(d.tried_with)
+                    ? Object.entries(d.tried_with).filter(([k, v]) => typeof k === 'string' && typeof v === 'string') : null,
+            };
+            if (!keep.has(id)) keep.set(id, new Map());
+            const byValue = keep.get(id);
+            // Kept apart by every value the test tried: a test of this key beside another secret is another value.
+            const tried = t.with ? `${t.tried}|${JSON.stringify(t.with)}` : t.tried;
+            const k = byValue.get(tried) || { top: null, decided: null };
+            if (!k.top || newer(t, k.top)) k.top = t;
+            if (t.outcome !== 'unverified' && (!k.decided || newer(t, k.decided))) k.decided = t;
+            byValue.set(tried, k);
+        }
+        if (rows.length < TESTS_READ) break;
+        const last = rows[rows.length - 1].id;
+        if (last == null || (before != null && Number(last) >= Number(before))) break;
+        before = last;
+    }
     const out = new Map();
-    let rows = [];
-    try {
-        rows = await db.prepare("SELECT details, created_at FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT ?").all(TESTS_READ);
-    } catch { rows = []; }
-    for (const r of rows) {
-        let d;
-        try { d = JSON.parse(r.details); } catch { continue; }
-        if (!d || typeof d !== 'object') continue;
-        const id = `${d.service}|${d.namespace}|${d.key}`;
-        if (out.has(id)) continue;
-        out.set(id, {
-            passed: d.passed === true, message: text(d.message, 300), at: text(d.tested_at, 40) || (r.created_at ? new Date(r.created_at).toISOString() : null),
-            tried: typeof d.tried === 'string' ? d.tried : null,
-            // The other keys that test also tried (a sign-in app's id and secret are checked together); a row from
-            // before 12-24 has none and is tied to its own key only, as before.
-            with: d.tried_with && typeof d.tried_with === 'object' && !Array.isArray(d.tried_with)
-                ? Object.entries(d.tried_with).filter(([k, v]) => typeof k === 'string' && typeof v === 'string') : null,
-        });
+    for (const [id, byValue] of keep) {
+        const list = [];
+        for (const k of byValue.values()) { list.push(k.top); if (k.decided && k.decided !== k.top) list.push(k.decided); }
+        list.sort((a, b) => when(b.started) - when(a.started) || 0);
+        out.set(id, list);
     }
     return out;
+}
+
+/**
+ * The result that decides a key's state (plan 332): the newest test that ran against the value set now (its digest
+ * matches; a test with no digest proves nothing) and that said passed or failed. A newer unverified one (the tester ran
+ * out of time) is shown but decides nothing, so it never hides the last real answer.
+ */
+function testOf(tests, service, ns, key, value, marker) {
+    const found = tests.get(`${service}|${ns.namespace}|${key}`);
+    const list = Array.isArray(found) ? found : found ? [found] : [];
+    const digest = triedDigest(service, ns.namespace, key, value, marker);
+    // …and once any other key it tried holds another value (Google's client id row, after a new client secret).
+    const withNow = (t) => !t.with || t.with.every(([k, d]) => d === triedDigest(service, ns.namespace, k,
+        ns.values ? ns.values[k] : undefined, ns.secret_markers ? ns.secret_markers[k] : null));
+    const mine = list.filter((t) => t && typeof t.tried === 'string' && t.tried === digest && withNow(t));
+    const decided = mine.find((t) => t.outcome === 'passed' || t.outcome === 'failed') || null;
+    const unsure = mine[0] && mine[0].outcome === 'unverified' ? mine[0] : null;
+    return { decided, unsure };
 }
 
 /**
@@ -364,7 +424,7 @@ function settleAlternatives(rows) {
     const started = new Set();   // "ns|feature" with a key set
     // ns with an option chosen: a feature with a key set, connected or not. A set key whose test failed is the owner's
     // chosen option with a provider error, not a reason to ask for every other option (plan new 381 review: one failing
-    // sign-in app made the other five "needed").
+    // sign-in app made the other five "needed"). A saved key not tested yet (plan 332) is a chosen option too.
     const covered = new Set();
     for (const r of rows) {
         if (r.kind !== 'key' || !ALTERNATIVES.has(r.namespace) || !r.required_for) continue;
@@ -519,12 +579,8 @@ function keyRow(service, ns, key, prop, tests) {
     const set = isSet(value, secret);
     const types = [].concat(prop.type || 'string');
     const type = types.find((t) => t !== 'null') || 'string';
-    let test = tests.get(`${service}|${ns.namespace}|${key}`) || null;
     // A test is about the value it tried: once that key holds another value, its old answer no longer counts.
-    if (test && set && test.tried && test.tried !== triedDigest(service, ns.namespace, key, value, marker)) test = null;
-    // …and once any other key it tried holds another value (Google's client id row, after a new client secret).
-    if (test && set && test.with && test.with.some(([k, d]) => d !== triedDigest(service, ns.namespace, k, ns.values ? ns.values[k] : undefined, ns.secret_markers ? ns.secret_markers[k] : null))) test = null;
-    if (!set) test = null;
+    const { decided: test, unsure } = set ? testOf(tests, service, ns, key, value, marker) : { decided: null, unsure: null };
     const requiredFor = text(prop['x-required-for'], 200) || null;
     // A switch with a default is On or Off already: it never "needs" the owner (Chat's channel switches default to On and
     // were listed as waiting, 11-14).
@@ -532,7 +588,8 @@ function keyRow(service, ns, key, prop, tests) {
     let state;
     if (byDefault) state = 'connected';
     else if (!set) state = requiredFor ? 'needed' : 'optional';
-    else if (test && !test.passed) state = 'not_working';
+    else if (test && test.outcome === 'failed') state = 'not_working';
+    else if (owner.test === true && !test) state = 'untested';
     else state = 'connected';
     const row = {
         id: `${service}/${ns.namespace}/${key}`, kind: 'key', service, service_name: label(service), namespace: ns.namespace, key,
@@ -544,14 +601,16 @@ function keyRow(service, ns, key, prop, tests) {
         set, hint: marker && marker.hint ? marker.hint : null, set_at: day(marker && marker.set_at),
         value: byDefault ? prop.default : !secret && set && ['string', 'number', 'boolean'].includes(typeof value) ? value : null,
         by_default: byDefault,
-        state, last_test: test ? { passed: test.passed, message: test.message, at: test.at } : null,
+        state,
+        last_test: test ? { passed: test.outcome === 'passed', message: test.message, at: test.at }
+            : unsure ? { passed: false, unverified: true, message: unsure.message, at: unsure.at } : null,
     };
     // Which value is saved, for answers bound to it (registrar access), and whether a passed test is known to be of that
     // value: a test recorded while its value could not be read (tried null) is of some value, maybe an older one. Never
     // sent to the page.
     const digest = set ? triedDigest(service, ns.namespace, key, value, marker) : null;
     Object.defineProperty(row, 'digest', { value: digest, enumerable: false });
-    Object.defineProperty(row, 'tested', { value: !!(test && test.passed && test.tried && test.tried === digest), enumerable: false });
+    Object.defineProperty(row, 'tested', { value: !!(test && test.outcome === 'passed' && test.tried && test.tried === digest), enumerable: false });
     return row;
 }
 
@@ -569,7 +628,11 @@ function registrarRow(rows, record) {
     const by = new Map();
     for (const r of keys) { if (!by.has(r.required_for)) by.set(r.required_for, []); by.get(r.required_for).push(r); }
     const full = [...by.values()].filter((g) => g.every((r) => r.set));
-    const pick = full.find((g) => g.every((r) => r.state === 'connected')) || full[0] || null;
+    // A saved key not tested yet (plan 332's Not tested) is saved and not failing: the row picks its registrar and takes
+    // the answers, and row.untested below keeps it from capacity ("Test the key above first"), as for a connected key
+    // with no test of the value saved now.
+    const usable = (r) => r.state === 'connected' || r.state === 'untested';
+    const pick = full.find((g) => g.every(usable)) || full[0] || null;
     const row = {
         id: `network/${REGISTRAR_NAMESPACE}/${ACCESS}`, kind: 'prerequisite', service: 'network', service_name: 'OpenVibe.Network', namespace: REGISTRAR_NAMESPACE, key: ACCESS,
         group: 'domains', title: 'Registrar access for real domains',
@@ -579,7 +642,7 @@ function registrarRow(rows, record) {
         registrar: pick ? pick[0].required_for : null, basis: null, checks: { key: 'unknown', funded: 'unknown', eligible: 'unknown' },
         answered: null, old_answers: false, capacity: false, state: 'needed',
     };
-    const waitOn = pick ? pick.find((r) => r.state !== 'connected') : keys.find((r) => r.state === 'not_working') || keys.find((r) => r.state === 'needed' && !r.after);
+    const waitOn = pick ? pick.find((r) => !usable(r)) : keys.find((r) => r.state === 'not_working') || keys.find((r) => r.state === 'needed' && !r.after);
     if (waitOn) { row.after = { id: waitOn.id, title: waitOn.title, why: 'first' }; return row; }
     if (!pick) return row;
     row.basis = crypto.createHash('sha256').update(`ov-registrar-access|${row.registrar}|${pick.map((r) => r.digest).sort().join('|')}`).digest('hex').slice(0, 16);
@@ -653,8 +716,8 @@ const byState = (a, b) => STATE_RANK[a.state] - STATE_RANK[b.state]
     || a.service_name.localeCompare(b.service_name) || a.title.localeCompare(b.title);
 
 /**
- * The checklist: rows sorted Needed, Not working, Connected, Optional; groups ordered by their most urgent row
- * (so the page opens on what needs the owner), then by the design's order. The counts add up to the rows.
+ * The checklist: rows sorted Needed, Provider, Not working, Not tested, Connected, Optional; groups ordered by their
+ * most urgent row (so the page opens on what needs the owner), then by the design's order. The counts add up to the rows.
  */
 function checklist(rows) {
     // A row that follows another sits right under it (a dependent step is drawn with the action it belongs to).
@@ -667,13 +730,14 @@ function checklist(rows) {
     // actions: what really waits on the owner's input: Needed rows, a dependent step counted once with its lead. A Not
     // working row is an error, counted apart in not_working (the page and the guide say "N not working" beside it). A row
     // whose provider note could not be read is not known to wait on the owner: counted in unknown, never as an action.
+    // A saved key not tested yet is counted apart in untested (plan 332), never as an action and never as connected.
     const unknown = (r) => !!(r.problem && r.problem.unknown);
     const acts = (r) => r.state === 'needed' && !follows(r) && !unknown(r);
-    const counts = { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, total: rows.length, actions: 0, unknown: 0 };
+    const counts = { needed: 0, provider: 0, not_working: 0, untested: 0, connected: 0, optional: 0, total: rows.length, actions: 0, unknown: 0 };
     for (const r of rows) { counts[r.state] += 1; if (acts(r)) counts.actions += 1; if (unknown(r)) counts.unknown += 1; }
     const groups = new Map();
     for (const r of sorted) {
-        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, provider: 0, not_working: 0, connected: 0, optional: 0, actions: 0, unknown: 0 } });
+        if (!groups.has(r.group)) groups.set(r.group, { id: r.group, label: groupLabel(r.group), rows: [], counts: { needed: 0, provider: 0, not_working: 0, untested: 0, connected: 0, optional: 0, actions: 0, unknown: 0 } });
         const g = groups.get(r.group);
         g.rows.push(r);
         g.counts[r.state] += 1;
@@ -909,7 +973,7 @@ function createSetupRoutes(opts = {}) {
      * (`marks`: the audit mark taken as each app's check started; that Test's answer is the newer one and stays the
      * row's). → { recorded: Set of app ids, why }
      */
-    async function recordSigninTests(req, db, store, revision, tried, results, testedAt, marks) {
+    async function recordSigninTests(req, db, store, revision, tried, results, testedAt, marks, starts = new Map()) {
         const recorded = new Set();
         if (!tried) return { recorded, why: 'the stored keys could not be read' };
         if (store.revision() !== revision) return { recorded, why: 'the sign-in settings changed while it checked' };
@@ -924,14 +988,21 @@ function createSetupRoutes(opts = {}) {
             try { since = Number.isFinite(mark) ? await testedSince(db, mark, keys) : null; } catch (err) { since = null; log.warn(`[Setup] newer tests not read: ${err.message}`); }
             if (since === null) { failed = true; continue; }
             if (since) { newer = true; continue; }
+            // Test's own rule for what the answer says (plan 332): passed, failed (the provider refused it) or unverified
+            // (it ran out of time or said neither), which never makes a row Not working or Connected. started_at is
+            // when this app's check began, so a Test begun after it is the newer answer however the two finish.
+            const message = String(a.message || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+            const outcome = testOutcome(a.ok, message);
+            const line = message || (outcome === 'passed' ? 'It works.' : outcome === 'failed' ? 'It did not work.' : 'The test could not tell whether it works.');
+            const startedAt = starts.get(a.id) || testedAt;
             let all = true;
             for (const key of keys) {
                 const t = tried.get(key);
                 try {
                     await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(req.user.id, 'ai_config_test', JSON.stringify({
-                        service: 'network', namespace: signinNs.NAMESPACE, key, passed: a.ok,
-                        message: String(a.message || '').replace(/\s+/g, ' ').trim().slice(0, 300) || (a.ok ? 'It works.' : 'It did not work.'),
-                        tried: t.tried, ...(t.with ? { tried_with: t.with } : {}), tested_at: testedAt, via: 'setup_signin_check',
+                        service: 'network', namespace: signinNs.NAMESPACE, key, passed: outcome === 'passed', outcome, message: line,
+                        tried: t.tried, ...(t.with ? { tried_with: t.with } : {}), revision,
+                        started_at: startedAt, tested_at: testedAt, via: 'setup_signin_check',
                     }));
                 } catch (err) { all = false; failed = true; log.warn(`[Setup] test row failed: ${err.message}`); }
             }
@@ -956,17 +1027,19 @@ function createSetupRoutes(opts = {}) {
                     // Each app's check notes where the audit log stood as it began: a Test on that app's row kept
                     // after it is newer than this check's answer, which then does not overwrite it.
                     const marks = new Map();
+                    const starts = new Map();   // app id → when its check began (the rows' started_at)
                     const testOne = opts.signinTest || require('../auth/providers/internal').testProvider;
                     const test = async (o) => {
                         // auditMark (above, shared with GET) answers null when the audit cannot be read: then no
                         // mark is noted, and nothing is saved for that app (recordSigninTests).
                         const mark = await auditMark(db);
                         if (mark === null) { marks.delete(o.providerId); log.warn('[Setup] audit mark not read'); } else marks.set(o.providerId, mark);
+                        starts.set(o.providerId, new Date(now()).toISOString());
                         return testOne(o);
                     };
                     const checked = await require('../auth/providers/watch').checkAll({ db, baseUrl, fetch: fetchImpl, test });
                     const testedAt = new Date(now()).toISOString();
-                    return { ...checked, tested_at: testedAt, ...(await recordSigninTests(req, db, store, revision, tried, checked.results, testedAt, marks)) };
+                    return { ...checked, tested_at: testedAt, ...(await recordSigninTests(req, db, store, revision, tried, checked.results, testedAt, marks, starts)) };
                 })().finally(() => { if (signinCheck === run) signinCheck = null; });
                 signinCheck = run;
             }
@@ -1032,4 +1105,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, registrarRow, settleAlternatives, settleDependents, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, registrarStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, REGISTRAR_SCHEMA, NAMESPACE, PROOF_NAMESPACE, REGISTRAR_NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, testOf, registrarRow, settleAlternatives, settleDependents, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, registrarStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, REGISTRAR_SCHEMA, NAMESPACE, PROOF_NAMESPACE, REGISTRAR_NAMESPACE, GROUPS, STATES };

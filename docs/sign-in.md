@@ -152,8 +152,9 @@ covers it.
 
 **Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
 (`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. Each answer is also kept as
-that provider's last test (an `ai_config_test` row per set, testable key, as Test writes, tied to the value it tried), so
-its rows say Connected or Not working after the press. A provider's check tries its client id and secret together, so
+that provider's last test (an `ai_config_test` row per set, testable key, in Test's shape: tied to the value it tried,
+with Test's outcome rule, `passed`, `failed` or `unverified`, and `started_at` when that app's check began), so its rows
+go from Not tested to Connected or Not working after the press. A provider's check tries its client id and secret together, so
 each row (from Check all now or from Test) also keeps a digest of the app's other testable key (`tried_with`): saving a
 new secret makes the old answer stale on the client id row too. It is kept once per check, and not at all when the
 sign-in settings changed while it checked, the stored keys could not be read or the row could not be saved, nor for an

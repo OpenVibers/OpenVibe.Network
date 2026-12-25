@@ -34,7 +34,7 @@ const nsOf = (keys, test = true) => ({
 });
 // A passed test of each Namecheap key, of the values nsOf(keys) saves (tried: the digest the proxy records)
 const { triedDigest } = require('../server/admin/ai-config-proxy');
-const passed = (keys = { user: 'nc-user-a', key: 'nc-key-a' }) => { const n = nsOf(keys); return new Map(['namecheap_api_user', 'namecheap_api_key', 'namecheap_client_ip'].map((k) => [`domains|${NS}|${k}`, { passed: true, message: 'ok', at: '2026-12-24T00:00:00Z', tried: triedDigest('domains', NS, k, n.values[k], null) }])); };
+const passed = (keys = { user: 'nc-user-a', key: 'nc-key-a' }) => { const n = nsOf(keys); return new Map(['namecheap_api_user', 'namecheap_api_key', 'namecheap_client_ip'].map((k) => [`domains|${NS}|${k}`, { passed: true, outcome: 'passed', message: 'ok', at: '2026-12-24T00:00:00Z', tried: triedDigest('domains', NS, k, n.values[k], null) }])); };
 const build = (n, tests, record) => {
     const rows = settleDependents(settleAlternatives(Object.entries(n.schema.properties).map(([k, p]) => keyRow('domains', n, k, p, tests))));
     const p = registrarRow(rows, record);
@@ -86,6 +86,10 @@ assert.strictEqual(b.list.counts.actions, 0);
 // a real key never tested: not known to work, not capacity
 b = build(nsOf(keysA), new Map(), rec('real', 'yes', 'yes'));
 assert.deepStrictEqual([b.p.untested, b.p.capacity, b.p.state], [true, false, 'needed']);
+// plan 332: those keys are Not tested, yet the access row still takes the answers (no wait on them) and asks for the test
+assert.deepStrictEqual(b.rows.filter((r) => r.kind === 'key' && r.required_for === 'Namecheap domains').map((r) => r.state), ['untested', 'untested', 'untested']);
+assert.deepStrictEqual([b.p.after, b.p.basis, b.p.registrar], [undefined, basisA, 'Namecheap domains'], 'saved untested keys pick the registrar, not a wait');
+assert.deepStrictEqual([b.list.counts.untested, b.list.counts.actions], [3, 1]);
 
 // ── Answers for other keys or another registrar no longer count (changed after, or an older record) ──
 b = build(nsOf({ user: 'nc-user-a', key: 'nc-key-B' }), passed(), rec('real', 'yes', 'yes'));
@@ -97,7 +101,8 @@ assert.deepStrictEqual([b.p.checks, b.p.capacity], [{ key: 'unknown', funded: 'u
 
 // ── A failing key is an error it waits on, never an owner action ──
 const failing = passed();
-failing.set(`domains|${NS}|namecheap_api_key`, { passed: false, message: 'Namecheap: API access not enabled', at: '2026-12-24T00:00:00Z', tried: null });
+// a failure counts only for the value it tried (plan 332): this one is of the key saved now
+failing.set(`domains|${NS}|namecheap_api_key`, { passed: false, outcome: 'failed', message: 'Namecheap: API access not enabled', at: '2026-12-24T00:00:00Z', tried: triedDigest('domains', NS, 'namecheap_api_key', nsOf(keysA).values.namecheap_api_key, null) });
 b = build(nsOf(keysA), failing, rec('real', 'yes', 'yes'));
 assert.deepStrictEqual([b.p.after && b.p.after.id, b.p.capacity], [`domains/${NS}/namecheap_api_key`, false]);
 assert.deepStrictEqual([b.list.counts.actions, b.list.counts.not_working], [0, 1]);

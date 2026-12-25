@@ -1,6 +1,6 @@
 'use strict';
 // Setup's "Check all now" keeps each app's answer as that app's last test (plan new 31): after the press, Google's key
-// rows say Not working (a disabled app) or Connected (fixed), exactly as if Test had been pressed on them. Once per
+// rows go from Not tested to Not working (a disabled app) or Connected (fixed), exactly as if Test had been pressed on them. Once per
 // check, however many presses share it; tied to the value it tried; nothing kept when the settings moved while it
 // checked, when the stored keys could not be read, when a row could not be saved, or when the check itself broke.
 // Recorded provider answers only: no network.
@@ -77,8 +77,8 @@ const { createSetupRoutes } = require('../server/admin/setup');
         }
     };
 
-    // ── Before any press: set, not tested yet, so Connected ──
-    assert.deepEqual(await googleRows(), [['google.client_id', 'connected', null, null], ['google.client_secret', 'connected', null, null]]);
+    // ── Before any press: set, not tested yet, so Not tested (main's #1619: saved is not proof it works) ──
+    assert.deepEqual(await googleRows(), [['google.client_id', 'untested', null, null], ['google.client_secret', 'untested', null, null]]);
 
     // ── Google's app is disabled: one press, and both of Google's key rows say Not working with Google's answer ──
     let body = await press();
@@ -92,17 +92,26 @@ const { createSetupRoutes } = require('../server/admin/setup');
     const kept = await db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test'").all();
     assert.ok(kept.every((r) => !r.details.includes('sentinel')), 'the test rows hold no id or secret');
     assert.ok(kept.every((r) => /^[0-9a-f]{32}$/.test(JSON.parse(r.details).tried)), 'each says what it tried, as a digest');
+    // Test's own row shape since #1619: the outcome by Test's rule, when the app's check began, and the revision tried.
+    for (const r of kept) {
+        const d = JSON.parse(r.details);
+        assert.deepEqual([d.passed, d.outcome, d.revision], [false, 'failed', store.revision()], 'a refusal is a failed outcome, of the revision it tried');
+        assert.ok(Date.parse(d.started_at) <= Date.parse(d.tested_at), 'started_at is when the app\'s check began');
+    }
 
     // ── The test belongs to the value it tried: a new secret is not judged by the old one's failure ──
     await hush(() => store.setSecret('google.client_secret', 'google-secret-fixed', { actor, reason: 'test' }));
     const after = await googleRows();
-    assert.deepEqual(after.find((r) => r[0] === 'google.client_secret'), ['google.client_secret', 'connected', null, null]);
+    assert.deepEqual(after.find((r) => r[0] === 'google.client_secret'), ['google.client_secret', 'untested', null, null]);
+    assert.deepEqual(after.find((r) => r[0] === 'google.client_id'), ['google.client_id', 'untested', null, null], 'the failure was about the old secret too');
 
     // ── Fixed: the press makes both rows Connected with a passed test ──
     body = await press();
     assert.deepEqual(body.apps.find((a) => a.id === 'google').recorded, true);
     const accepted = 'Google accepted the client id and secret (a test code was refused, as it should be).';
     assert.deepEqual(await googleRows(), [['google.client_id', 'connected', true, accepted], ['google.client_secret', 'connected', true, accepted]]);
+    const pass = JSON.parse((await db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT 1").get()).details);
+    assert.deepEqual([pass.passed, pass.outcome], [true, 'passed']);
 
     // ── Two presses at once share one check, and it is kept once ──
     let n = await testRows();
@@ -161,7 +170,8 @@ const { createSetupRoutes } = require('../server/admin/setup');
     const broke = body.apps.find((a) => a.id === 'google');
     assert.deepEqual([broke.ok, broke.recorded, 'unchecked' in broke], [false, false, false]);
     assert.equal(await testRows(), n, 'nothing kept by the three cases above');
-    assert.deepEqual((await googleRows()).map((r) => r[1]), ['connected', 'connected'], 'the rows keep their last real test');
+    // The secret set now is the first one again: its last real test is the first press's refusal, of this very value.
+    assert.deepEqual(await googleRows(), [['google.client_id', 'not_working', false, refused], ['google.client_secret', 'not_working', false, refused]], 'the rows keep their last real test');
     srv.close();
 
     // ── The page: rows are read again after a press that kept something, and it says when nothing was kept ──
