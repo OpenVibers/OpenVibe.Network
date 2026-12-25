@@ -5,6 +5,8 @@
  * registrations, DNSSEC at the registrar, a provider top-up).
  *
  *   GET  /api/admin/setup                 every row, grouped, Needed first, with the counted summary
+ *   GET  /api/admin/setup?service=<id>    the same, with that one service given its full time (its "Try again")
+ *   GET  /api/admin/setup?kept=1          also the rows a service that does not answer now gave last time (kept_at)
  *   POST /api/admin/setup/tasks/:key      { done, evidence } marks one of Network's own to-dos done (or not done)
  * The GET also carries email_limits: Network's daily email limits and which one applies (../notifications/email-limits.js).
  *
@@ -30,19 +32,29 @@
  * account and feature) and a to-do that can only follow another carry `after` and sit under the row that leads them;
  * counts.actions is how many things really wait on the owner's input: Needed rows, a dependent step counted once with
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
- * working row, counted in counts.not_working only.
+ * working row, counted in counts.not_working only. One provider account asked for by two services (AI's Hetzner server
+ * key, Host's read-only Hetzner token) is one action too: the groups of alternatives prefer the provider they share or
+ * one the owner already has, and the second service's key carries after.why 'same_account' under the first.
  *
- * test/setup.test.js
+ * Service by service (setup-v2-plan.md:53): each service has SECTION_WAIT_MS to answer, so a slow one never holds the
+ * page; it is named (services[].slow, retry) and ?service= tries it alone with the full time. A service that does not
+ * answer keeps the rows it gave last time, with kept_at, unless a change to it was saved through the proxy since; only a
+ * reader that asks for them (?kept=1) and says they are old gets them, so a page of the release before, or any reader that
+ * does not know kept_at, never shows them as if the service had just said so.
+ *
+ * test/setup.test.js, test/setup-sections.test.js
  */
 const express = require('express');
 const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
-const { createServiceCaller, SERVICES, label, triedDigest } = require('./ai-config-proxy');
+const { createServiceCaller, SERVICES, label, triedDigest, changesTo } = require('./ai-config-proxy');
 const emailLimits = require('../notifications/email-limits');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
+// How long the checklist waits for each service before it answers without it (it says which, and each can be tried again).
+const SECTION_WAIT_MS = 1500;
 const TESTS_READ = 1000;
 const STATES = ['needed', 'not_working', 'connected', 'optional'];
 const STATE_RANK = Object.fromEntries(STATES.map((s, i) => [s, i]));
@@ -189,6 +201,21 @@ function isSecretKey(ns, key, prop) {
 }
 
 /**
+ * The provider account a key belongs to, as a short id: AI's x-owner-row (its server and GPU hosts: "hetzner"), or a
+ * key named <provider>.<key|token|secret> (Host's "hetzner.token"). Null when the key does not say; such a row is never
+ * matched with another service's.
+ */
+const PROVIDER_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
+function providerOf(key, prop) {
+    const own = typeof prop['x-owner-row'] === 'string' ? prop['x-owner-row'].trim().toLowerCase() : '';
+    if (PROVIDER_RE.test(own)) return own;
+    const m = /^([a-z0-9][a-z0-9-]{1,39})\.(?:api_?key|api_token|key|token|secret)$/.exec(String(key));
+    return m ? m[1] : null;
+}
+/** The one provider a set of rows share, or null. */
+const sameProvider = (rs) => { const ps = [...new Set(rs.map((r) => r.provider || null))]; return ps.length === 1 ? ps[0] : null; };
+
+/**
  * Namespaces whose features are alternatives for one job: one connected option is enough, so the others are optional,
  * not "needed" (12-05, the owner on the Setup list: "so much is not enabled … all confusing": with Amazon SES sending,
  * Brevo, Mailgun, Postmark, SendGrid and SMTP were all "needed"; with Stripe and PayPal connected, so were Coinbase,
@@ -228,20 +255,36 @@ function settleAlternatives(rows) {
         if (!open.has(r.namespace)) open.set(r.namespace, []);
         open.get(r.namespace).push(r);
     }
+    // Each open group's options: a whole account (bundle) when the group has several, else its provider keys.
+    const choices = [];
     for (const group of open.values()) {
         const keys = group.filter(providerKey);
         const bundles = [...new Set(keys.map(bundleOf))];
-        let members;
-        let others;
-        if (bundles.length > 1) {
-            members = group.filter((r) => bundleOf(r) === bundles[0]);
-            others = bundles.length - 1;
-        } else {
-            if (keys.length < 2) continue;
-            members = [keys[0]];
-            others = keys.length - 1;
-        }
+        if (bundles.length < 2 && keys.length < 2) continue;
+        const options = bundles.length > 1 ? bundles.map((b) => group.filter((r) => bundleOf(r) === b)) : keys.map((k) => [k]);
+        choices.push({ group, options: options.map((members) => ({ members, provider: sameProvider(members.filter(providerKey)) })) });
+    }
+    // One provider for one workload (plan new 381; owner-audit-1208 "the same blocked workload should lead to one
+    // actionable prerequisite across provider, AI and Host setup views"): AI's servers and Host's price sources each
+    // picked their own first option (Hetzner and DigitalOcean), two sign-ups where one Hetzner account does both. An
+    // option is preferred when its provider has a key set elsewhere (the owner has that account), then when another
+    // open group offers it too; shared ones are ranked the same way in every group (their positions added, then the
+    // id), so the groups agree. With nothing shared each group keeps its own first option, as before.
+    const have = new Map();
+    for (const r of rows) if (r.kind === 'key' && r.set && r.provider && !have.has(r.provider)) have.set(r.provider, r);
+    const offered = new Map();
+    for (const c of choices) c.options.forEach((o, i) => { if (o.provider) offered.set(o.provider, (offered.get(o.provider) || []).concat(i)); });
+    const score = (o) => (!o.provider ? 0 : have.has(o.provider) ? 2 : offered.get(o.provider).length > 1 ? 1 : 0);
+    const spread = (o) => offered.get(o.provider).reduce((a, b) => a + b, 0);
+    for (const { group, options } of choices) {
+        const ranked = options.map((o, i) => ({ o, i, s: score(o) })).sort((a, b) => b.s - a.s
+            || (a.s ? spread(a.o) - spread(b.o) || a.o.provider.localeCompare(b.o.provider) : a.i - b.i));
+        const pick = ranked[0].o;
+        const members = pick.members;
+        const others = options.length - 1;
         members[0].alternatives = others;
+        const known = pick.provider && have.get(pick.provider);
+        if (known) members[0].known_account = { id: known.id, title: known.title, service_name: known.service_name };
         for (const r of group) {
             if (members.includes(r)) continue;
             r.state = 'optional';
@@ -281,8 +324,52 @@ function settleDependents(rows) {
         first.unblocks = (first.unblocks || []).concat({ id: r.id, title: r.title });
     }
     for (const [id, n] of steps) byId.get(id).steps = n;
+    // One provider account asked for by two services (AI's Hetzner server key and Host's read-only Hetzner token): one
+    // sign-up, so one action. The first in Setup's order leads and names the others (shares); each other says which
+    // row it comes with (why 'same_account'). Each key is still made and saved on its own, and a read-only token never
+    // stands for permission to rent: the rows keep their own words.
+    const byProvider = new Map();
+    for (const r of [...rows].sort(byState)) {
+        if (r.kind !== 'key' || r.state !== 'needed' || r.after || !r.provider) continue;
+        const lead = byProvider.get(r.provider);
+        if (!lead) { byProvider.set(r.provider, r); continue; }
+        if (lead.service === r.service && lead.namespace === r.namespace) continue;
+        r.after = { id: lead.id, title: lead.title, why: 'same_account', service_name: lead.service_name };
+        lead.shares = (lead.shares || []).concat({ id: r.id, title: r.title, service_name: r.service_name });
+    }
     return rows;
 }
+
+/** The newest audit row's id, or null when it cannot be read (then nothing asked now is kept). */
+async function auditMark(db) {
+    try {
+        const row = await db.prepare('SELECT MAX(id) AS id FROM audit_log').get();
+        return Number((row && row.id) || 0);
+    } catch { return null; }
+}
+
+/**
+ * The newest change saved through the owner settings proxy after audit row `after`, per service (an ai_config_change
+ * row, server/admin/ai-config-proxy.js; '*' for a row that names none): a kept answer older than such a change is not
+ * shown. Null when it cannot be read or there are too many to tell: an unread audit never counts as "nothing changed".
+ */
+async function changedSince(db, after) {
+    try {
+        const rows = await db.prepare("SELECT id, details FROM audit_log WHERE action = 'ai_config_change' AND id > ? ORDER BY id DESC LIMIT ?").all(after, TESTS_READ);
+        if (rows.length >= TESTS_READ) return null;
+        const out = new Map();
+        for (const r of rows) {
+            let d;
+            try { d = JSON.parse(r.details); } catch { d = null; }
+            const s = d && typeof d.service === 'string' ? d.service : '*';
+            out.set(s, Math.max(out.get(s) || 0, Number(r.id) || Infinity));
+        }
+        return out;
+    } catch { return null; }
+}
+
+/** Whether trying a service again can help: it did not answer, was slow or failed, not "it has no settings". */
+const canRetry = (a) => !!a.slow || !Number(a.status) || Number(a.status) >= 500;
 
 /** One key row from a field with x-owner-input. */
 function keyRow(service, ns, key, prop, tests) {
@@ -310,7 +397,7 @@ function keyRow(service, ns, key, prop, tests) {
     else state = 'connected';
     return {
         id: `${service}/${ns.namespace}/${key}`, kind: 'key', service, service_name: label(service), namespace: ns.namespace, key,
-        group: groupOf(owner.group), account: text(prop['x-group'], 80) || null, title: text(prop.title, 120) || key, description: text(prop.description, 600),
+        group: groupOf(owner.group), account: text(prop['x-group'], 80) || null, provider: providerOf(key, prop), title: text(prop.title, 120) || key, description: text(prop.description, 600),
         unlocks: text(owner.unlocks, 300), get_it_at: httpsUrl(owner.get_it_at), get_it_how: text(owner.get_it_how, 300) || null,
         required_for: requiredFor, testable: owner.test === true, secret, type, unit: text(prop['x-unit'], 20) || null,
         example: secret ? null : (['string', 'number', 'boolean'].includes(typeof prop['x-example']) ? prop['x-example'] : null),
@@ -334,6 +421,7 @@ function whyDown(a) {
     if (status === 404) return `${name} is running but has no owner settings yet (404): there is nothing to set up there.`;
     if (status === 503 && a.code === 'config.service_unavailable') return `Network has no address for ${name}.`;
     if (status === 502) return `${name} is not running or did not answer in time.`;
+    if (a.slow) return `${name} did not answer within ${SECTION_WAIT_MS / 1000} seconds. The rest of Setup works; try it again.`;
     return `${name} answered ${status || 'nothing'}${a.detail ? `: ${String(a.detail).slice(0, 160)}` : ''}.`;
 }
 
@@ -411,7 +499,7 @@ function createSetupRoutes(opts = {}) {
     const r = express.Router();
     const log = opts.log || console;
     const now = opts.now || (() => Date.now());
-    const caller = createServiceCaller(opts);
+    const caller = opts.caller || createServiceCaller(opts);
     // A to-do's proof and its done mark are two writes: one change at a time, so two at once cannot cross them.
     let writing = Promise.resolve();
     const oneAtATime = (fn) => { const run = writing.then(fn, fn); writing = run.catch(() => {}); return run; };
@@ -419,40 +507,82 @@ function createSetupRoutes(opts = {}) {
 
     const send = (res, status, body) => { res.set('Cache-Control', 'no-store'); return res.status(status).json(body); };
     const dbOf = (req) => opts.db || req.app.locals.db;
+    const sectionWait = opts.sectionWaitMs || SECTION_WAIT_MS;
+    // The last answer of each service, per owner, in this process's memory only: names, plain values and the redacted
+    // markers the proxy gives (never a key). `mark` is the newest audit row when it was asked; `seq` lets a late answer
+    // never replace a newer one.
+    const kept = new Map();
+    const keptKey = (req, service) => `${req.user && req.user.id}|${service}`;
+    let seq = 0;
+
+    /** One service's namespaces, or { answered: false, slow: true } once `wait` has passed (the call still lands). */
+    function ask(req, service, wait, mark) {
+        const mine = ++seq;
+        const key = keptKey(req, service);
+        const gen = changesTo(service);
+        const call = (async () => {
+            try { return { service, ...(await caller.serviceNamespaces(req, service, { timeout: LIST_TIMEOUT_MS })) }; } catch (err) {
+                log.warn(`[Setup] ${service}: ${err && err.message ? String(err.message).split('\n')[0].slice(0, 160) : 'failed'}`);
+                return { service, answered: false, detail: `${label(service)} did not answer` };
+            }
+        })().then((a) => {
+            const k = kept.get(key);
+            if (a.answered && mark !== null && (!k || k.seq < mine)) kept.set(key, { seq: mine, at: now(), mark, gen, namespaces: a.namespaces });
+            return a;
+        });
+        if (wait >= LIST_TIMEOUT_MS) return call;
+        let timer;
+        const slow = new Promise((resolve) => { timer = setTimeout(() => resolve({ service, answered: false, slow: true, status: 504, code: 'setup.slow' }), wait); });
+        return Promise.race([call, slow]).finally(() => clearTimeout(timer));
+    }
 
     r.get('/', async (req, res) => {
         try {
             const db = dbOf(req);
             const services = opts.services || SERVICES;
+            const only = req.query.service === undefined ? null : String(req.query.service);
+            if (only !== null && !services.includes(only)) return send(res, 404, { ok: false, error: 'No such service', code: 'setup.service_not_found' });
+            const withKept = req.query.kept === '1';
+            const mark = await auditMark(db);
             const [answers, tests, store, proofs] = await Promise.all([
-                Promise.all(services.map(async (service) => {
-                    try { return { service, ...(await caller.serviceNamespaces(req, service, { timeout: LIST_TIMEOUT_MS })) }; } catch (err) {
-                        log.warn(`[Setup] ${service}: ${err && err.message ? String(err.message).split('\n')[0].slice(0, 160) : 'failed'}`);
-                        return { service, answered: false, detail: `${label(service)} did not answer` };
-                    }
-                })),
+                // Service by service (setup-v2-plan.md:53): one slow service no longer holds the page. The one being
+                // tried again (?service=) gets the whole LIST_TIMEOUT_MS; every other answers within sectionWait.
+                Promise.all(services.map((service) => ask(req, service, service === only ? LIST_TIMEOUT_MS : sectionWait, mark))),
                 latestTests(db),
                 tasksStore(db, log),
                 proofStore(db, log),
             ]);
+            const down = withKept ? answers.filter((a) => !a.answered && canRetry(a) && kept.has(keptKey(req, a.service))).map((a) => a.service) : [];
+            const changed = down.length ? await changedSince(db, Math.min(...down.map((s) => kept.get(keptKey(req, s)).mark))) : null;
+            const unchanged = (service, k) => !!changed && (changed.get(service) || 0) <= k.mark && (changed.get('*') || 0) <= k.mark
+                && changesTo(service) === k.gen;
             const rows = [];
             const reach = [];
             for (const a of answers) {
                 let count = 0;
-                for (const ns of a.answered ? a.namespaces : []) {
+                // A service that does not answer now (not one that says it has no settings) keeps the rows it gave last
+                // time, dated, unless a change to it was saved since (or that cannot be told): its section stays usable
+                // while it is tried again.
+                const k = a.answered || !canRetry(a) || !withKept ? null : kept.get(keptKey(req, a.service));
+                const old = k && unchanged(a.service, k) ? k : null;
+                const keptAt = old ? new Date(old.at).toISOString() : null;
+                for (const ns of a.answered ? a.namespaces : old ? old.namespaces : []) {
                     const props = ns.schema && ns.schema.properties && typeof ns.schema.properties === 'object' ? ns.schema.properties : {};
                     for (const [key, prop] of Object.entries(props)) {
                         if (!prop || typeof prop !== 'object' || !prop['x-owner-input'] || typeof prop['x-owner-input'] !== 'object') continue;
-                        rows.push(keyRow(a.service, ns, key, prop, tests));
+                        const row = keyRow(a.service, ns, key, prop, tests);
+                        if (keptAt) row.kept_at = keptAt;
+                        rows.push(row);
                         count += 1;
                     }
                 }
+                const published = a.answered ? a.namespaces.length : old ? old.namespaces.length : 0;
                 reach.push({
                     service: a.service, name: label(a.service), answered: !!a.answered,
-                    ...(a.answered ? {} : { status: Number(a.status) || null, code: a.code || null, why: whyDown(a) }),
-                    namespaces: a.answered ? a.namespaces.length : 0, rows: count,
+                    ...(a.answered ? {} : { status: Number(a.status) || null, code: a.code || null, why: whyDown(a), retry: canRetry(a), ...(a.slow ? { slow: true } : {}), ...(keptAt ? { kept_at: keptAt } : {}) }),
+                    namespaces: published, rows: count,
                     // In plain words, as the AI tab says it: a service that has no settings to show yet.
-                    note: !a.answered || !a.namespaces.length ? `${label(a.service)} has not published settings yet.` : (count ? null : `${label(a.service)} asks nothing of you yet.`),
+                    note: a.slow && !published ? `${label(a.service)} did not answer in time.` : !published ? `${label(a.service)} has not published settings yet.` : (count ? null : `${label(a.service)} asks nothing of you yet.`),
                 });
             }
             settleAlternatives(rows);

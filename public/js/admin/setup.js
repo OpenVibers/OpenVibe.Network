@@ -8,7 +8,21 @@
    Classic script, global scope: it relies on admin/core.js (api, esc, toast, timeAgo, currentUser), glossary.js
    (glossaryLink) and ai.js (paiConfirm, paiUsd, paiParseUsd). No ES modules.
    ═══════════════════════════════════════════════════════════════ */
-const SETUP = { data: null, loading: false };
+const SETUP = { data: null, loading: false, seq: 0, drawn: 0 };
+// The checklist with the rows a service that does not answer now gave last time (kept_at): this page says they are old.
+const SETUP_URL = '/api/admin/setup?kept=1';
+
+/**
+ * Take read number `mine` (from ++SETUP.seq when it was asked) unless a newer read is already on the page: an older
+ * answer that lands later is dropped, but one that is still the newest drawn is not lost because a newer read failed or
+ * is still on its way (two "Try again" at once, a reload after a save then a failed "Try again").
+ */
+function setupTake(mine, data) {
+    if (mine < SETUP.drawn) return false;
+    SETUP.drawn = mine;
+    SETUP.data = data;
+    return true;
+}
 const SETUP_STATE = {
     needed: { label: 'Needed', tone: 'bad' },
     not_working: { label: 'Not working', tone: 'warn' },
@@ -71,8 +85,10 @@ function setupDay(d) {
 function setupStateLine(row) {
     if (row.after && row.state === 'needed') {
         // a dependent step (plan new 381): it is done with, or after, the row above, never as an action of its own
-        return row.after.why === 'first' ? 'Waits on "' + row.after.title + '" above: do that first.'
-            : 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
+        if (row.after.why === 'first') return 'Waits on "' + row.after.title + '" above: do that first.';
+        // the same provider account another service asks for (plan new 381): one sign-up, counted there
+        if (row.after.why === 'same_account') return 'Same account as "' + row.after.title + '" (' + row.after.service_name + '): sign up once there, then make this key too.';
+        return 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
     }
     if (row.kind === 'task') {
         if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.'
@@ -84,7 +100,9 @@ function setupStateLine(row) {
         // one option of a group stands for all of them (12-06): any one of the others does the same job
         const or = row.alternatives ? ' Or any one of the ' + (row.alternatives === 1 ? 'other option' : row.alternatives + ' other options') + ' in this group.' : '';
         const one = row.steps > 1 ? ' One sign-up: ' + row.steps + ' keys, listed together.' : '';
-        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one;
+        const known = row.known_account ? ' You have this account already: "' + row.known_account.title + '" (' + row.known_account.service_name + ') is set.' : '';
+        const also = row.shares && row.shares.length ? ' The same account also gives: ' + row.shares.map((x) => x.title + ' (' + x.service_name + ')').join(', ') + '.' : '';
+        return 'Needed for ' + setupFor(row.required_for) + '.' + or + one + known + also;
     }
     if (row.state === 'optional') return '';   // the Optional chip says it (12-05: "Not set. Nothing waits on it." on 120 rows)
     const parts = [];
@@ -105,16 +123,81 @@ async function loadSetup() {
     if (!currentUser || !currentUser.is_owner) { root.innerHTML = ''; return; }
     if (SETUP.loading) return;
     SETUP.loading = true;
+    const mine = ++SETUP.seq;
     if (!SETUP.data) root.innerHTML = '<div class="loading">Asking every service what it needs from you…</div>';
     try {
-        SETUP.data = await api('/api/admin/setup');
+        const data = await api(SETUP_URL);
+        if (!setupTake(mine, data)) return;   // a newer read (a "Try again") already drew the page
         setupRender(root);
         // The guided setup draws these rows too: it reads again when one changes (js/admin/guide.js).
         document.dispatchEvent(new CustomEvent('ov-setup-changed'));
     } catch (err) {
-        root.innerHTML = setupHead('') + '<p class="pai-error">Setup could not be read: ' + esc(err.message || 'the request failed') + '</p>';
+        // the rows already on screen stay usable; only a first read with nothing to show says it failed in their place
+        if (mine < SETUP.drawn) return;
+        if (SETUP.data) toast('Setup could not be read again: ' + (err.message || 'the request failed'), 'error');
+        else root.innerHTML = setupHead('') + '<p class="pai-error">Setup could not be read: ' + esc(err.message || 'the request failed') + '</p>';
     } finally {
         SETUP.loading = false;
+    }
+}
+
+/**
+ * Try one service again (setup-v2-plan.md:53): it alone gets its full time, the rest of the page stays as it is meanwhile,
+ * and a slower answer that comes after a newer read is dropped.
+ */
+async function setupRetry(button, service) {
+    const s = ((SETUP.data && SETUP.data.services) || []).find((x) => x.service === service);
+    const name = s ? s.name : service;
+    button.disabled = true;
+    button.textContent = 'Trying…';
+    const mine = ++SETUP.seq;
+    try {
+        const data = await api(SETUP_URL + '&service=' + encodeURIComponent(service));
+        if (!setupTake(mine, data)) return;
+        setupRender(document.getElementById('setup-content'));
+        document.dispatchEvent(new CustomEvent('ov-setup-changed'));
+        const now = (data.services || []).find((x) => x.service === service);
+        const named = (now && now.name) || name;
+        toast(now && now.answered ? named + ' answered' : named + ' still does not answer', now && now.answered ? 'success' : 'error');
+    } catch (err) {
+        if (mine < SETUP.drawn || !button.isConnected) return;
+        button.disabled = false;
+        button.textContent = 'Try again';
+        toast(name + ' could not be asked: ' + (err.message || 'the request failed'), 'error');
+    }
+}
+
+/** The services that did not answer just now, each with its own "Try again"; empty when every one answered. */
+function setupDownHtml(services) {
+    const down = (services || []).filter((s) => !s.answered && s.retry);
+    if (!down.length) return '';
+    return '<section class="setup-down" aria-label="Services not answering"><p><strong>Not answering now</strong> · the rest of Setup works.</p><ul>'
+        + down.map((s) => '<li><span>' + esc(s.why || s.name + ' did not answer.')
+            + (s.kept_at ? ' Its rows below are from ' + esc(setupWhen(s.kept_at) || 'earlier') + '.' : '') + '</span> '
+            + '<button type="button" class="btn pai-quiet" data-act="retry" data-service="' + esc(s.service) + '"><i class="fa-solid fa-rotate" aria-hidden="true"></i> Try again</button></li>').join('')
+        + '</ul></section>';
+}
+
+/**
+ * What the owner typed and has not saved yet, by row, so drawing the page again (a "Try again", another row saved)
+ * never wipes it. Values move from the old input node to the new one: never through HTML, never stored.
+ */
+function setupTyped(root) {
+    const out = new Map();
+    for (const input of root.querySelectorAll('[data-setup-row] [data-setup-input]')) {
+        const li = input.closest('[data-setup-row]');
+        const dirty = input.type === 'checkbox' ? input.checked !== input.defaultChecked : input.value !== input.defaultValue;
+        if (li && dirty) out.set(li.dataset.id, { value: input.value, checked: input.checked, focus: document.activeElement === input });
+    }
+    return out;
+}
+
+function setupRestoreTyped(root, typed) {
+    for (const [id, t] of typed) {
+        const input = root.querySelector('[data-setup-row][data-id="' + CSS.escape(id) + '"] [data-setup-input]');
+        if (!input) continue;
+        if (input.type === 'checkbox') input.checked = t.checked; else input.value = t.value;
+        if (t.focus) input.focus();
     }
 }
 
@@ -191,16 +274,19 @@ function setupRender(root) {
     const empty = d.empty_groups && d.empty_groups.length
         ? '<p class="setup-empty muted">Nothing listed yet for ' + esc(d.empty_groups.map((g) => g.label).join(', ')) + ': the services that hold these have not published their settings yet.</p>'
         : '';
-    const quiet = (d.services || []).filter((s) => s.note);
+    const quiet = (d.services || []).filter((s) => s.note && !(!s.answered && s.retry));
     const reach = quiet.length
         ? '<details class="pai-more setup-services"><summary>Services that ask nothing yet (' + quiet.length + ')</summary><ul>' + quiet.map((s) => '<li>' + esc(s.note) + '</li>').join('') + '</ul></details>'
         : '';
+    const typed = setupTyped(root);
     root.innerHTML = setupHead(summary)
+        + setupDownHtml(d.services)
         + (d.rows.length ? groups : '<p class="muted">No service asks anything of you yet. When one publishes its settings, its keys appear here.</p>')
         + setupLimitsHtml(d.email_limits)
         + empty + reach
         + '<p class="setup-foot muted">Network\'s own email and Discord keys are on the <a href="/admin/settings">Settings</a> tab; the AI providers\' keys are also on the <a href="/admin/ai">AI</a> tab.</p>';
     for (const li of root.querySelectorAll('[data-setup-row]')) setupAttachControls(li);
+    setupRestoreTyped(root, typed);
     setupBalances(root);
     root.onclick = setupClick;
     setupQueueShow(false);
@@ -251,7 +337,7 @@ function setupRowHtml(row) {
     const step = row.after && row.state === 'needed';
     // A legal to-do marked done before proof was asked for (plan new 332) is not called plain Done.
     const noProof = row.kind === 'task' && row.done && row.done.proof_missing;
-    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
+    const stateLabel = step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
     const tone = step ? 'muted' : noProof ? 'warn' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
@@ -279,6 +365,7 @@ function setupRowHtml(row) {
         + (row.danger ? ' <span class="pai-chip-danger">Money</span>' : '') + '</div>'
         + (purpose ? '<p class="setup-purpose">' + esc(purpose) + '</p>' : '')
         + (line ? '<p class="setup-state-line is-' + tone + '">' + esc(line) + '</p>' : '')
+        + (row.kept_at ? '<p class="setup-kept muted">As ' + esc(row.service_name) + ' said ' + esc(setupWhen(row.kept_at) || 'earlier') + '; it is not answering now.</p>' : '')
         + setupProofHtml(row)
         + (unset && (getIt || how) ? '<p class="setup-where">' + getIt + how + '</p>' : '')
         + more
@@ -479,7 +566,8 @@ function setupAgentNotice(li, row, grant) {
         if (out && (out.state === 'spent' || out.state === 'saving')) {
             end((out.state === 'spent' ? 'Your agent had already saved the key. It stays in Setup: remove it there if you do not want it.'
                 : 'Your agent is saving the key right now. Look at Setup in a moment: remove it there if you do not want it.') + taskWords, 'muted');
-            try { SETUP.data = await api('/api/admin/setup'); setupRender(document.getElementById('setup-content')); } catch { /* the next load shows it */ }
+            const mine = ++SETUP.seq;
+            try { if (setupTake(mine, await api(SETUP_URL))) setupRender(document.getElementById('setup-content')); } catch { /* the next load shows it */ }
             return;
         }
         if (out && out.state === 'save_failed') {
@@ -497,9 +585,10 @@ function setupAgentNotice(li, row, grant) {
     timer = setInterval(async () => {
         if (!li.isConnected || Date.now() > until) { clearInterval(timer); return; }
         try {
-            const data = await api('/api/admin/setup');
+            const mine = ++SETUP.seq;
+            const data = await api(SETUP_URL);
             const now = (data.rows || []).find((r) => r.id === row.id);
-            if (now && now.set && now.state === 'connected') { SETUP.data = data; end('Saved by your agent.', 'ok'); setupRender(document.getElementById('setup-content')); }
+            if (now && now.set && now.state === 'connected') { const take = setupTake(mine, data); end('Saved by your agent.', 'ok'); if (take) setupRender(document.getElementById('setup-content')); }
         } catch { /* try again */ }
     }, 10000);
 }
@@ -647,6 +736,7 @@ async function setupSave(li, row, input, button) {
 async function setupClick(ev) {
     const button = ev.target.closest('button[data-act]');
     if (!button || button.type === 'submit') return;
+    if (button.dataset.act === 'retry') return setupRetry(button, button.dataset.service);
     const { li, row } = setupRowOf(button);
     if (!row) return;
     const act = button.dataset.act;
