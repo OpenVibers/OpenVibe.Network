@@ -130,7 +130,8 @@ async function create(db, input, opts) { return (await createOrResume(db, input,
  * `create`, and with settings.confirmationResume (NETWORK_CONFIRMATION_RESUME=1, off by default) a request already
  * asked comes back as the row it has instead of a second ask: same agent, owner, project, capability, audience,
  * request_digest and session_id, pending, approved and unused, or denied, before its own expires_at and created within
- * this request's ttl (so a shorter policy wins and no window grows). It is looked up after authority is re-checked,
+ * this request's ttl (so a shorter policy wins and no window grows); an approval whose standing rule is revoked is
+ * never resumed (consume refuses it), so the ask is a new one. It is looked up after authority is re-checked,
  * under the agent's row lock, so two asks at once make one row. → { confirmation, resumed }
  */
 async function createOrResume(db, { agentId, capability, audience, summary, details, resources, requestDigest, sessionId, ttlS }, { ctx, settings } = {}) {
@@ -158,7 +159,8 @@ async function createOrResume(db, { agentId, capability, audience, summary, deta
         const now = nowIso();
         const prior = resume ? await db.prepare(`SELECT * FROM dev_confirmations WHERE agent_id = ? AND owner_subject = ? AND project_id = ? AND capability = ?
                     AND audience = ? AND request_digest = ? AND session_id IS NOT DISTINCT FROM ? AND expires_at > ? AND created_at > ?
-                    AND (state IN ('pending', 'denied') OR (state = 'approved' AND used_at IS NULL)) ORDER BY created_at DESC, id DESC LIMIT 1`)
+                    AND (state IN ('pending', 'denied') OR (state = 'approved' AND used_at IS NULL
+                        AND (rule_id IS NULL OR EXISTS (SELECT 1 FROM dev_standing_rules s WHERE s.id = dev_confirmations.rule_id AND s.revoked_at IS NULL)))) ORDER BY created_at DESC, id DESC LIMIT 1`)
             .get(agent.id, agent.owner_subject, agent.project_id, capability, audience, String(requestDigest), sessionId == null ? null : String(sessionId),
                 now, new Date(Date.parse(now) - ttl * 1000).toISOString()) : null;
         if (prior) {

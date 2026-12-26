@@ -18,6 +18,7 @@ const jwt = require('jsonwebtoken');
 const { getDb } = require('../server/db/database');
 const subjects = require('../server/identity/subjects');
 const confirmations = require('../server/developer/confirmations');
+const policy = require('../server/developer/policy');
 const connectApprovals = require('../server/connect/approvals');
 const { createConnectRoutes } = require('../server/connect/routes');
 
@@ -141,6 +142,19 @@ const tick = () => new Promise((r) => setImmediate(r));
         await db.prepare("UPDATE dev_standing_rules SET revoked_at = ?, revoked_by = 'old release' WHERE id = ?").run(new Date().toISOString(), leaky.id);
         await assert.rejects(spend(left1), (e) => e.status === 409 && e.code === 'confirmation.cancelled', 'an approval of a revoked rule is not spent');
         assert.strictEqual((await db.prepare('SELECT used_at FROM dev_confirmations WHERE id = ?').get(left1.id)).used_at, null);
+        // With NETWORK_CONFIRMATION_RESUME on, the same request asked again is not handed that dead approval back: it is a
+        // new ask the owner sees (the revoked rule approves nothing), not an "approved" consume then refuses. The owner's
+        // own approvals of the same request (no rule_id) stay spendable and its pending asks live, and either would resume,
+        // so they are spent and cancelled first: what is left to resume is only what the revoked rule approved.
+        for (const c of [first, second, third, fourth]) await spend(c);
+        for (const c of await db.prepare("SELECT id FROM dev_confirmations WHERE agent_id = ? AND state = 'pending'").all(agent)) {
+            await confirmations.cancel(db, { id: c.id, audience: 'openvibe.media' });
+        }
+        const asked = await confirmations.createOrResume(db, { agentId: agent, capability: 'media.object.delete', audience: 'openvibe.media', summary: 'Delete a photo',
+            resources: [], requestDigest: D }, { settings: { ...policy.settings(app.locals.config), confirmationResume: true } });
+        assert.deepStrictEqual([asked.resumed, asked.confirmation.state], [false, 'pending'], 'an approval of a revoked rule is not resumed');
+        assert.ok(![left1.id, left2.id].includes(asked.confirmation.id));
+        await confirmations.cancel(db, { id: asked.confirmation.id, audience: 'openvibe.media' });
         ok(await call('owner', 'DELETE', `/api/v1/confirmations/rules/${leaky.id}`));
         assert.deepStrictEqual(Object.values(await db.prepare('SELECT state, cancel_reason FROM dev_confirmations WHERE id = ?').get(left2.id)), ['cancelled', 'grant_revoked'],
             'a revoke of a rule revoked before cancels what it left approved');
