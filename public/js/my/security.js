@@ -151,6 +151,7 @@ async function loadNotifPrefs() {
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
+        fillDigestZone(data.preferences, token);
     } catch (err) {
         console.error('Failed to load notif prefs:', err);
         // A failed read says so and offers Try again: column names over no rows looked like a page with no settings.
@@ -161,6 +162,27 @@ async function loadNotifPrefs() {
         grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
         showLoadFailed(grid.querySelector('.notif-load'), 'your notification settings', err, () => loadNotifPrefs());
     }
+}
+
+// A daily or weekly digest chosen before its zone was kept (or on a device that sent none) comes at 08:00 UTC. Send
+// this device's zone once per page, as the page's account; the server fills only digests that still have none, so a
+// repeat changes nothing. An answer without ok is no save: the next load tries again.
+let _digestZoneSent = false;
+function fillDigestZone(prefs, token) {
+    if (_digestZoneSent || !token || !(prefs || []).some((p) => (p.digest === 'daily' || p.digest === 'weekly') && !p.digest_tz)) return;
+    let tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* no zone: the server keeps UTC */ }
+    if (!tz) return;
+    _digestZoneSent = true;
+    apiFetch('/api/notifications/preferences/digest-zone', { method: 'POST', token, body: JSON.stringify({ tz }) })
+        .then(savedOk)
+        .catch(() => { _digestZoneSent = false; });   // not saved: the next load tries again
+}
+
+// The zone sent with a digest choice (daily and weekly come around 08:00 on this clock, even with no quiet hours saved).
+function digestZone(choice) {
+    if (choice === 'off') return '';
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }   // the server keeps UTC
 }
 
 // A digest choice that fails is read back: the menu shows what the server holds, and says when that is not the choice.
@@ -178,7 +200,10 @@ function setDigest(sel) {
     const newest = () => seq === entry.seq;
     entry.chain = entry.chain.then(async () => {
         try {
-            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify({ category: cat, digest: chosen }) }));
+            const body = { category: cat, digest: chosen };
+            const tz = digestZone(chosen);
+            if (tz) body.tz = tz;
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify(body) }));
             sel.dataset.was = chosen;
         } catch (err) {
             let held = null;
@@ -603,6 +628,42 @@ async function removeHistoryItem(ev, id) {
     ev.preventDefault(); ev.stopPropagation();
     const el = document.querySelector(`.hist-item[data-id="${id}"]`);
     try { await apiFetch('/api/history/' + id, { method: 'DELETE' }); if (el) { el.style.transition = 'opacity .2s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 200); } } catch (e) { toast(e.message, 'error'); }
+}
+
+// The Security section's cards, in page order and two reads at a time (plan new 32). All five used to start at once
+// with the rest of the page, so a phone and a desktop on one address went over the request limit.
+// A card waiting its turn reads with whichever account is active when it starts, so each one first checks that this is
+// still the header's account (myPageAccount): with A's header on screen, another tab switching to B (or to anonymous
+// mode) while the first cards loaded made the later ones list B's sessions, apps and blocks, with B's Revoke buttons.
+// The same account with a renewed token is still the same account.
+function securityCardsOwnerActive(owner) {
+    const active = localStorage.getItem('openvibe_active_account');
+    if (!owner || isAnonSession() || String(active ?? '') !== String(owner.active ?? '')) return false;
+    return active != null || getAuthToken() === owner.token;   // no account list: only the very same token
+}
+function showSecurityCardSwitched(id) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    const p = document.createElement('p');
+    p.className = 'load-failed';
+    p.setAttribute('role', 'status');
+    p.textContent = 'You switched accounts in another tab. Reload this page to see this account’s settings.';
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'btn btn-outline load-again';
+    again.textContent = 'Reload';
+    again.addEventListener('click', () => location.reload());
+    p.append(' ', again);
+    box.hidden = false;
+    box.replaceChildren(p);
+}
+function loadSecurityCards() {
+    const owner = (typeof myPageAccount !== 'undefined' && myPageAccount)
+        || { active: localStorage.getItem('openvibe_active_account'), token: getAuthToken() };
+    const cards = [[loadMfaSettings, 'mfa-settings'], [loadPasskeySettings, 'passkey-settings'],
+        [loadSessions, 'sessions-list'], [loadApps, 'apps-list'], [loadBlocks, 'blocks-list']];
+    return loadInTurn(cards.map(([load, id]) => () => (securityCardsOwnerActive(owner) ? load() : showSecurityCardSwitched(id))),
+        SECURITY_READS_AT_ONCE);
 }
 
 // Sessions

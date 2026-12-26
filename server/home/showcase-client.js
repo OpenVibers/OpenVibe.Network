@@ -33,7 +33,9 @@
         row.style.transform = `translateX(${Math.round(off)}px)`;
     }
     function show(i, { user = false } = {}) {
+        const previous = at;
         at = (i + slides.length) % slides.length;
+        const moveFocus = previous !== at && slides[previous].contains(document.activeElement);
         slides.forEach((s, k) => {
             const on = k === at;
             s.classList.toggle('is-on', on);
@@ -50,6 +52,8 @@
         const word = slides[at].dataset.word;
         words.forEach((a, w) => a.classList.toggle('is-lit', w === word));
         centre();
+        // An arrow key on the old slide's link should not drop focus to the document as it becomes inert.
+        if (moveFocus) slides[at].querySelector('.shw-go').focus({ preventScroll: true });
         if (user) { resumeAt = Date.now() + 12000; }
         schedule();
     }

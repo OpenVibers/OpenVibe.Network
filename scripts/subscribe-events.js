@@ -29,13 +29,16 @@ const crypto = require('crypto');
 const { serviceAuth, assertValid } = require('openvibe-contracts');
 const config = require('../server/config');
 const { TOPICS, secretsFrom } = require('../server/notifications/events-consumer');
+const { TOPIC: AI_ACTIVITY_TOPIC } = require('../server/ai-activity-consumer');
 
 const args = process.argv.slice(2);
 const opt = (name, d) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : d; };
-const topicsFrom = (argv) => {
+// ai.activity is subscribed only while its ingestion is on (NETWORK_AI_ACTIVITY, config.aiActivity): off by default.
+const topicsFrom = (argv, { aiActivity = config.aiActivity.enabled } = {}) => {
+    const allowed = aiActivity === true ? TOPICS : TOPICS.filter((t) => t !== AI_ACTIVITY_TOPIC);
     const picked = argv.flatMap((a, i) => (a === '--topic' && argv[i + 1] ? [argv[i + 1]] : []));
-    for (const t of picked) if (!TOPICS.includes(t)) throw new Error(`--topic ${t} is not one of ${TOPICS.join(', ')}`);
-    return picked.length ? picked : [...TOPICS];
+    for (const t of picked) if (!allowed.includes(t)) throw new Error(`--topic ${t} is not one of ${allowed.join(', ')}`);
+    return picked.length ? picked : [...allowed];
 };
 
 function selfToken(privateKey, issuer) {
