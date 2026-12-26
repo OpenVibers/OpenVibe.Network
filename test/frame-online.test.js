@@ -38,6 +38,9 @@ await db.prepare(`INSERT INTO users (id, username, display_name, password_hash, 
     (5, 'ovprobe_frame', 'Probe', 'x', ?, 'user', ?)`)
     .run(ANN, ago(NOW - 2 * 86_400_000), BOB, ago(NOW - 3 * 86_400_000), CAT, ago(NOW - 4 * 86_400_000), DAN, ago(NOW - 40 * 86_400_000), PROBE, ago(NOW - 86_400_000));
 await db.prepare('UPDATE users SET is_test = 1 WHERE id = 5').run();
+// Everyone here opted in to the public list (users.online_listed; off by default, test/frame-online-opt-in.test.js), so
+// what keeps Bob, Cat and the probe out below is their own status choice or being a test account.
+await db.prepare('UPDATE users SET online_listed = 1').run();
 // Ann shows her status; Bob turned it off; Cat is invisible. Dan has never beaten (no presence row).
 const ins = db.prepare(`INSERT INTO person_presence (subject_id, state, show_status, last_active_at, last_heartbeat_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`);
 await ins.run(ANN, 'auto', 1, ago(NOW), ago(NOW), ago(NOW));
