@@ -39,20 +39,17 @@ const MIGRATIONS = path.join(__dirname, '..', 'migrations');
         const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'));
         const sweepFile = files.find((f) => /_feed_site_sweep\.sql$/.test(f));
         assert.ok(sweepFile, 'the site-sweep migration exists');
-        // What main has applied: every migration numbered before this change's own. One numbered after it (a later
-        // change's, e.g. 0149_topic_follows) is not applied there either, and runs after it (test/feed-migrations.test.js).
-        const num = (f) => Number(f.slice(0, f.indexOf('_')));
-        const earlier = files.filter((f) => num(f) < num(sweepFile));
-        const later = files.filter((f) => num(f) > num(sweepFile)).sort((x, y) => num(x) - num(y)).map((f) => f.replace(/\.sql$/, ''));
+        // What main had applied then: every migration numbered before this one. Later ones are their own changes' to prove.
         const mainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-network-main-migrations-'));
-        for (const f of earlier) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(mainDir, f));
+        for (const f of files) if (f < sweepFile) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(mainDir, f));
         const prev = process.env.OV_TEST_SNAPSHOT;
         process.env.OV_TEST_SNAPSHOT = '0';
         const t = await createTestDb({ migrations: mainDir, store: 'pglite', service: 'network', log: quiet });
         if (prev === undefined) delete process.env.OV_TEST_SNAPSHOT; else process.env.OV_TEST_SNAPSHOT = prev;
         try {
-            const r = await t.db.migrate({ dir: MIGRATIONS, log: quiet });
-            assert.deepStrictEqual(r.applied.map((m) => `${m.id}_${m.name}`), [sweepFile.replace(/\.sql$/, ''), ...later], 'the site-sweep migration is the first new one (then the later ones)');
+            fs.copyFileSync(path.join(MIGRATIONS, sweepFile), path.join(mainDir, sweepFile));
+            const r = await t.db.migrate({ dir: mainDir, log: quiet });
+            assert.deepStrictEqual(r.applied.map((m) => `${m.id}_${m.name}`), [sweepFile.replace(/\.sql$/, '')], 'only the site-sweep migration is new');
             const cols = (await t.db.prepare(`SELECT column_name FROM information_schema.columns
                 WHERE table_schema = current_schema() AND table_name = 'feed_items' AND column_name IN ('via', 'checked_at') ORDER BY column_name`).all()).map((c) => c.column_name);
             assert.deepStrictEqual(cols, ['checked_at', 'via'], 'a database at main gets via and checked_at');
