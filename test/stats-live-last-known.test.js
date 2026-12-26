@@ -66,5 +66,33 @@ const NOW = Date.parse('2026-12-26T12:00:00Z');
     hero = { chatMessages: null, weeklyActive: null };
     assert.deepStrictEqual(fields(await read()), [19, 3, null], 'the failed read did not erase or renew observation times');
     assert.deepStrictEqual(fields(await statsOf().collect(7)), [null, null, null], 'a new instance starts empty, nothing persisted');
-    console.log('stats-live-last-known: field-local memory, null/zero/dash, independent 24-hour expiry and fresh instance passed');
+
+    // ordinary-cached-read-after-expiry: the 5-minute window cache must not outlive a field's 24-hour deadline.
+    const T0 = NOW + 2 * DAY;
+    clock = T0;
+    hero = { chatMessages: 41, weeklyActive: null, liveNow: null };
+    const cached = statsOf();
+    assert.strictEqual((await cached.collect(7, { refresh: true })).live.messages, 41, 'observed at T0');
+    clock = T0 + DAY - MIN;
+    hero = { chatMessages: null, weeklyActive: null, liveNow: null };
+    assert.strictEqual((await cached.collect(7, { refresh: true })).live.messages, 41, 'a null refresh at T0+23h59m still holds 41');
+    hero = { chatMessages: 99, weeklyActive: null, liveNow: null };   // a recompute would show 99; the cached window must answer
+    assert.strictEqual((await cached.collect(7)).live.messages, 41, 'an ordinary read inside the window answers the cache');
+    clock = T0 + DAY + MIN;
+    const late = await cached.collect(7);
+    assert.strictEqual(late.live.messages, null, 'an ordinary cached read after the deadline is unknown, not 41');
+    assert.match(render(late, 7), /<b>—<\/b><span>Messages<\/span>/);
+    // the stale path (window older than 5 minutes answers its last numbers while recomputing) is held to the same deadline
+    const stale = statsOf();
+    clock = T0;
+    hero = { chatMessages: 41, weeklyActive: 5, liveNow: null };
+    await stale.collect(30);
+    clock = T0 + DAY - MIN;
+    hero = { chatMessages: null, weeklyActive: 5, liveNow: null };
+    await stale.collect(30, { refresh: true });
+    clock = T0 + DAY + 4 * MIN;
+    hero = null;                                                       // the recompute behind it finds Live gone
+    const behind = await stale.collect(30);
+    assert.deepStrictEqual([behind.live.messages, behind.live.chatted_7d], [null, 5], 'stale answer: expired field dashes, the fresh one stays');
+    console.log('stats-live-last-known: field-local memory, null/zero/dash, independent 24-hour expiry, cached-read expiry and fresh instance passed');
 })().catch(err => { console.error(err); process.exit(1); });
