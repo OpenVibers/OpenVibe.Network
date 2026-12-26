@@ -3,7 +3,7 @@
 // show_ai_activity and show_me_as_lender in user_preferences.site_prefs.ai_activity, both off by default.
 // A producer/renderer rechecks them through POST /internal/consent/ai-activity/check behind the dedicated
 // network.ai_activity.read service guard (not the legacy content/likeness network.consent.read grant); unknown,
-// malformed, deleted and merged subjects answer false without revealing whether an account exists; only exact
+// malformed, deleted, merged and banned subjects answer false without revealing whether an account exists; only exact
 // boolean true counts as on.
 //   node --import ./test/helpers/pg-preload.mjs test/ai-activity-consent.test.js
 const assert = require('assert');
@@ -44,6 +44,8 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
     const badShape = await mk('aiconsent_badshape');
     const deleted = await mk('aiconsent_deleted', null, { deleted_at: '2026-12-20T00:00:00.000Z' });
     const merged = await mk('aiconsent_merged', null, { merged_into: plain.id });
+    const banned = await mk('aiconsent_banned');
+    await db.prepare('UPDATE users SET is_banned = 1 WHERE id = ?').run(banned.id);
     await setPrefs(showOnly.id, { feed_previews: 'off', ai_activity: { show_ai_activity: true } });
     await setPrefs(lenderOnly.id, { ai_activity: { show_me_as_lender: true } });
     await setPrefs(both.id, { ai_activity: { show_ai_activity: true, show_me_as_lender: true } });
@@ -52,6 +54,7 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
     await setPrefs(badShape.id, { ai_activity: ['show_ai_activity'] });
     await setPrefs(deleted.id, { ai_activity: { show_ai_activity: true, show_me_as_lender: true } });
     await setPrefs(merged.id, { ai_activity: { show_ai_activity: true, show_me_as_lender: true } });
+    await setPrefs(banned.id, { ai_activity: { show_ai_activity: true, show_me_as_lender: true } });
     const unknown = `usr_${ids.ulid()}`;
     const off = { show_ai_activity: false, show_me_as_lender: false };
 
@@ -66,7 +69,7 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
     assert.throws(() => normalizeSubjects(Array.from({ length: MAX_SUBJECTS + 1 }, () => `usr_${ids.ulid()}`)), (e) => e.status === 422 && e.code === 'consent.too_many_subjects');
 
     // ── Direct helper: defaults, both switches, malformed storage and gone accounts. ──
-    const direct = await check(db, { subjects: [plain.subject_id, showOnly.subject_id, lenderOnly.subject_id, both.subject_id, badValues.subject_id, badJson.subject_id, badShape.subject_id, deleted.subject_id, merged.subject_id, unknown] }, { now: () => nowMs });
+    const direct = await check(db, { subjects: [plain.subject_id, showOnly.subject_id, lenderOnly.subject_id, both.subject_id, badValues.subject_id, badJson.subject_id, badShape.subject_id, deleted.subject_id, merged.subject_id, banned.subject_id, unknown] }, { now: () => nowMs });
     assert.strictEqual(direct.checked_at, '2026-12-20T12:34:56.000Z');
     assert.deepStrictEqual(direct.subjects[plain.subject_id], off, 'never chosen: both off');
     assert.deepStrictEqual(direct.subjects[showOnly.subject_id], { show_ai_activity: true, show_me_as_lender: false }, 'show_ai_activity is separate from lending');
@@ -77,6 +80,7 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
     assert.deepStrictEqual(direct.subjects[badShape.subject_id], off, 'wrong stored shape is off');
     assert.deepStrictEqual(direct.subjects[deleted.subject_id], off, 'deleted account is off');
     assert.deepStrictEqual(direct.subjects[merged.subject_id], off, 'merged-away account is off');
+    assert.deepStrictEqual(direct.subjects[banned.subject_id], off, 'banned account is off even with both switches on');
     assert.deepStrictEqual(direct.subjects[unknown], off, 'unknown subject answers false, never an error');
 
     // ── Malformed subjects stay out of the database and keep a safe default for every key. ──
@@ -171,6 +175,18 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
         assert.strictEqual(r.status, 200, JSON.stringify(r.body));
         assert.deepStrictEqual(r.body.subjects[both.subject_id], off, 'mounted route reflects a fresh on→off update without caching');
 
+        // A banned person is never named, whatever they chose; lifting the ban answers their kept choices again.
+        r = await call({ subjects: [banned.subject_id, showOnly.subject_id] }, live);
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        assert.deepStrictEqual(r.body.subjects[banned.subject_id], off, 'mounted route answers a banned account off');
+        assert.deepStrictEqual(r.body.subjects[showOnly.subject_id], { show_ai_activity: true, show_me_as_lender: false });
+        await db.prepare('UPDATE users SET is_banned = 0 WHERE id = ?').run(banned.id);
+        r = await call({ subjects: [banned.subject_id] }, live);
+        assert.deepStrictEqual(r.body.subjects[banned.subject_id], { show_ai_activity: true, show_me_as_lender: true }, 'unbanned: stored choices answer again');
+        await db.prepare('UPDATE users SET is_banned = 1 WHERE id = ?').run(banned.id);
+        r = await call({ subjects: [banned.subject_id] }, live);
+        assert.deepStrictEqual(r.body.subjects[banned.subject_id], off, 'banned again: the next fresh check is off at once');
+
         for (const bad of [{}, { subjects: [] }, { subjects: 'nope' }, { subjects: [123] }, { subjects: [''] }]) {
             r = await call(bad, live);
             assert.strictEqual(r.status, 422, `invalid body refused: ${JSON.stringify(bad)}`);
@@ -216,6 +232,6 @@ const { check, choicesFromSitePrefs, normalizeSubjects, MAX_SUBJECTS } = require
     } finally {
         server.close();
     }
-    console.log('ai-activity-consent: current show_ai_activity/lender choices checked by service token; defaults off, malformed/deleted/merged/unknown false');
+    console.log('ai-activity-consent: current show_ai_activity/lender choices checked by service token; defaults off, malformed/deleted/merged/banned/unknown false');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

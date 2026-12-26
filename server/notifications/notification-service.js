@@ -50,7 +50,7 @@ function badRequest(message) {
 // A category's channel switches and what a first write stores for the ones the request does not name.
 // email and push take null too: no explicit choice (email follows shouldEmail()'s defaults, push is on).
 const PREF_CHANNELS = [['enabled', false], ['sound', false], ['toasts', false], ['email', true], ['push', true]];
-const PREF_DEFAULTS = { enabled: 1, sound: 1, toasts: 1, email: null, digest: null, push: null };
+const PREF_DEFAULTS = { enabled: 1, sound: 1, toasts: 1, email: null, digest: null, push: null, digest_tz: null };
 
 /**
  * One channel switch from a request: true/false (also 1/0 and their strings) or, where allowed, null. Anything
@@ -663,17 +663,58 @@ class NotificationService {
             if (updates[col] !== undefined) set[col] = channelValue(col, updates[col], nullable);
         }
         if (updates.digest !== undefined) {
-            if (updates.digest === null || updates.digest === 'off') set.digest = null;
+            if (updates.digest === null || updates.digest === 'off') { set.digest = null; set.digest_tz = null; }
             else if (DIGEST_PERIODS.has(updates.digest)) set.digest = updates.digest;
             else throw badRequest("digest must be 'off', 'hourly', 'daily' or 'weekly'");
+            // The zone a daily or weekly digest reads 08:00 in unless quiet hours are on: sent with the choice (the
+            // page sends the device's zone). An "off" forgets it; a choice without one keeps the zone saved.
+            if (set.digest && updates.tz !== undefined) {
+                if (updates.tz !== null && !validTimeZone(updates.tz)) throw badRequest("tz must be an IANA time zone");
+                set.digest_tz = updates.tz;
+            }
         }
         const cols = Object.keys(set);   // names from PREF_CHANNELS/digest only, never from the request
         const row = { ...PREF_DEFAULTS, ...set };
-        await this.db.prepare(`
-            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_id, category) DO ${cols.length ? `UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}` : 'NOTHING'}
-        `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push);
+        // A digest chosen without a zone (a /my tab loaded before 0152, a device whose Intl gives none) keeps the
+        // row's own zone, else takes the person's: the one their other digests already read 08:00 in. Without this a
+        // new category's digest came at 08:00 UTC (midnight in Los Angeles) beside one that comes at 08:00 there.
+        const inherit = !!set.digest && set.digest_tz === undefined;
+        const assigns = cols.map((c) => `${c} = excluded.${c}`);
+        if (inherit) assigns.push('digest_tz = COALESCE(notification_preferences.digest_tz, excluded.digest_tz)');
+        const upsert = () => this.db.prepare(`
+            INSERT INTO notification_preferences (user_id, category, enabled, sound, toasts, email, digest, push, digest_tz)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${inherit
+                ? `(SELECT z.digest_tz FROM notification_preferences z
+                     WHERE z.user_id = ? AND z.digest IS NOT NULL AND z.digest_tz IS NOT NULL ORDER BY z.category LIMIT 1)`
+                : '?'})
+            ON CONFLICT(user_id, category) DO ${assigns.length ? `UPDATE SET ${assigns.join(', ')}` : 'NOTHING'}
+        `).run(userId, category, row.enabled, row.sound, row.toasts, row.email, row.digest, row.push, inherit ? userId : row.digest_tz);
+        if (typeof set.digest_tz !== 'string') { await upsert(); return; }
+        // The zone is the person's, not the category's: the latest one sent becomes the zone of every category they
+        // digest, so the digest's hour does not depend on which category holds the oldest notice. Only that column.
+        await this.db.tx(async () => {
+            await upsert();
+            await this.db.prepare('UPDATE notification_preferences SET digest_tz = ? WHERE user_id = ? AND category <> ? AND digest IS NOT NULL')
+                .run(set.digest_tz, userId, category);
+        });
+    }
+
+    /**
+     * Give a zone to the daily and weekly digests chosen before 0152 (or on a device that sent none), so their 08:00
+     * stops being UTC. Fill only: one statement that writes a row only while it is still daily or weekly and still
+     * has no zone, so a late or repeated call, a digest turned off meanwhile, or a zone chosen meanwhile is left as it
+     * is. A row takes the person's own zone when another digest already has one (one person, one zone), else `tz`.
+     * Returns how many rows it filled.
+     */
+    async fillDigestZone(userId, tz) {
+        if (typeof tz !== 'string' || !validTimeZone(tz)) throw badRequest('tz must be an IANA time zone');
+        const result = await this.db.prepare(`
+            UPDATE notification_preferences SET digest_tz = COALESCE(
+                (SELECT z.digest_tz FROM notification_preferences z
+                  WHERE z.user_id = ? AND z.digest IS NOT NULL AND z.digest_tz IS NOT NULL ORDER BY z.category LIMIT 1), ?)
+             WHERE user_id = ? AND digest IN ('daily', 'weekly') AND digest_tz IS NULL
+        `).run(userId, tz, userId);
+        return result.changes || 0;
     }
 
     async resetPreference(userId, category) {

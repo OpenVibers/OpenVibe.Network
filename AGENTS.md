@@ -117,7 +117,10 @@ contracts (Contracts) or the Frame (Shared).
 ## API and Pages
 
 Pages: `/` (landing), `/login`, `/my` (account), `/@<username>` (public profile), `/wallet`, `/pay`, `/admin`
-(+ `#setup`, `#glossary`), `/admin/review`, `/status`, `/connect`, and the shared Frame/legal pages.
+(+ `#setup`, `#glossary`), `/admin/review`, `/status`, `/connect`, `/feed` (a page load opens `/` with the menu's
+Feed, `#ov-menu=feed`; any other caller is sent to the JSON `/api/v1/feed`), `/layouts` (the layouts gallery) and
+`/layouts/s/<token>` (one shared layout, read-only; [server/layouts/page.js](server/layouts/page.js)), and the shared
+Frame/legal pages.
 API: `/api/auth/*`, `/oauth/*`, `/.well-known/*`, `/api/v1/{subjects,profiles,registry,projects,machines,presence,
 coins,themes,modules,blocks,follows,notifications,dock,agent-keys,...}`, `/internal/*` (capability tokens),
 `/contracts/*.json`, `/shared/*`, `/api/health`, `/api/ready`, `/release.json`, `/metrics`.
@@ -150,7 +153,8 @@ coins,themes,modules,blocks,follows,notifications,dock,agent-keys,...}`, `/inter
 - **Account export/deletion (ADR-033):** every row type is in the export, and deletion sweeps every namespace,
   including Locker keys, presence, Dock, modules, blocks, follows, analytics and outbox receipts; a redelivery changes
   nothing. Account deletion needs re-authentication.
-- **Coins:** the wallet ledger is idempotent by key; OpenCoins are loyalty points, never money or Vibes. Never debit
+- **Coins:** the wallet ledger is idempotent by app and key (a key reused for another person, amount or direction is
+  409 `idempotency_mismatch`); OpenCoins are loyalty points, never money or Vibes. Never debit
   without an idempotency key.
 - **Analytics privacy:** a raw event may be kept ≤30 days; a visitor is a day-salted hash only; no IP/user-agent in a
   rollup.

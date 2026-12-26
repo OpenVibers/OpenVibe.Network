@@ -21,6 +21,7 @@ class Node {
     addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
     fire(t, ev = {}) { (this.listeners[t] || []).forEach((fn) => fn(ev)); }
     focus() {} select() {} play() { return Promise.resolve(); }
+    click() { if (!this.disabled) this.fire('click', { preventDefault() {} }); }
     get classList() { const n = this; return { toggle: (c, on) => { n.className = on ? `${n.className} ${c}` : n.className.replace(c, ''); }, contains: (c) => n.className.split(' ').includes(c) }; }
     get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
     set textContent(v) { this._text = String(v); this.children = []; }

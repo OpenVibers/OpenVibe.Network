@@ -43,7 +43,7 @@ const { createHistoryRoutes } = require('../server/history/routes');
         // 12-22, so an account read in between looks unread: one still opted in (43), or turned off since (44). ──
         await db.prepare("UPDATE users SET history_agents_read_at = '2026-12-01 10:00:00', history_agents_reads = 3 WHERE id = 41").run();
         await db.prepare("INSERT INTO users (id, username, password_hash, history_agents_allowed) VALUES (43, 'readunmarked', 'x', 1), (44, 'offsince', 'x', 0)").run();
-        const migration = fs.readFileSync(path.join(__dirname, '..', 'migrations', '0140_history_agents_forget.sql'), 'utf8');
+        const migration = fs.readFileSync(path.join(__dirname, '..', 'migrations', '0157_history_agents_forget.sql'), 'utf8');
         const backfill = migration.split(';').map((x) => x.replace(/^\s*--.*$/gm, '').trim()).filter((x) => /^UPDATE/i.test(x));
         assert.strictEqual(backfill.length, 1, 'the migration carries the backfill');
         await db.prepare(backfill[0]).run();
