@@ -33,7 +33,9 @@
         row.style.transform = `translateX(${Math.round(off)}px)`;
     }
     function show(i, { user = false } = {}) {
+        const previous = at;
         at = (i + slides.length) % slides.length;
+        const moveFocus = previous !== at && slides[previous].contains(document.activeElement);
         slides.forEach((s, k) => {
             const on = k === at;
             s.classList.toggle('is-on', on);
@@ -50,6 +52,8 @@
         const word = slides[at].dataset.word;
         words.forEach((a, w) => a.classList.toggle('is-lit', w === word));
         centre();
+        // An arrow key on the old slide's link should not drop focus to the document as it becomes inert.
+        if (moveFocus) slides[at].querySelector('.shw-go').focus({ preventScroll: true });
         if (user) { resumeAt = Date.now() + 12000; }
         schedule();
     }
@@ -72,10 +76,14 @@
         pause.setAttribute('aria-pressed', String(userPaused));
         pause.setAttribute('aria-label', userPaused ? 'Play the showcase' : 'Pause the showcase');
         resumeAt = 0;
+        // An explicit Play beats the focus left on this button and the mouse over the card; the next hover or focus holds.
+        if (!userPaused) { held = false; hover = false; }
         schedule();
     });
     root.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') { hover = true; schedule(); } });
     root.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { hover = false; schedule(); } });
+    // After Play the pointer is still inside, so no pointerenter comes: moving onto the stage or the tiles holds again.
+    root.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse' && !hover && !ctl.contains(e.target)) { hover = true; schedule(); } });
     root.addEventListener('focusin', () => { held = true; schedule(); });
     root.addEventListener('focusout', () => { if (!root.contains(document.activeElement)) { held = false; schedule(); } });
     root.addEventListener('keydown', (e) => {

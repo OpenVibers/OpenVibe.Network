@@ -35,13 +35,18 @@ async function handlersFor(app, req) {
         // Setup's Test on a provider's row: one cheap read of that provider's own sign-in service, then a token request with
         // a code that cannot exist, which proves the id and secret (server/auth/providers/internal.js). Nothing is granted
         // and no value is echoed back.
-        test: async ({ namespace, key: testKey }) => {
+        test: async ({ namespace, key: testKey, req: q }) => {
             if (namespace !== configNs.NAMESPACE) return null;
             const providerId = String(testKey).split('.')[0];
             if (!presets.BY_ID.has(providerId)) return null;
             // The sign-in router's own fetch (app.locals.signIn), so Test reads providers exactly as sign-in does.
             const signIn = app.locals.signIn;
-            return await require('./internal').testProvider({ db, baseUrl: base, providerId, ...(signIn && signIn.fetch ? { fetch: signIn.fetch } : {}) });
+            // Setup's proxy hands its Test a place in line and reads back whether the answer confirmed anything
+            // (ai-config-proxy.js, req.ovTest): the shared handler passes on only { ok, message }.
+            const meta = q && q.ovTest && typeof q.ovTest === 'object' ? q.ovTest : null;
+            const out = await require('./internal').testProvider({ db, baseUrl: base, providerId, ...(meta && meta.ticket ? { ticket: meta.ticket } : {}), ...(signIn && signIn.fetch ? { fetch: signIn.fetch } : {}) });
+            if (meta && out && out.unknown === true) meta.unknown = true;
+            return out;
         },
         log: { info: (m) => console.log(`[SignIn] ${m}`), warn: (m) => console.warn(`[SignIn] ${m}`), error: (m) => console.error(`[SignIn] ${m}`) },
     });

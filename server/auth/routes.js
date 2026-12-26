@@ -89,6 +89,9 @@ function signToken(user, privateKey, config, { renew = null, authTime, stepUp = 
             // Standing (12-11, server/identity/standing.js): 0 Limited … 4 Trusted; every site scales its limits by it
             // (openvibe-sdk/standing).
             stn: require('../identity/standing').levelForToken(user),
+            // When the evidence for stn was read: a level kept for what cannot be read lasts a week from it, not from
+            // each renewal (server/identity/standing.js).
+            stn_at: require('../identity/standing').evidenceAtForToken(user),
             auth_time: signInTime,
             // Only a completed factor ceremony can assert step-up. Renewals retain the old time.
             mfa_time: stepUp ? signInTime : renew?.mfa_time,
@@ -373,15 +376,18 @@ router.post('/refresh', async (req, res) => {
         if (tokenIat < validAfter) return res.status(401).json({ error: 'Token revoked' });
     }
 
-    // Issue fresh token (a renewal: the sign-in time stays)
-    const newToken = signToken(user, req.app.locals.privateKey, config, { renew: decoded });
+    // Issue fresh token (a renewal: the sign-in time stays), carrying the standing read now; the account is checked
+    // again after that look waited (a ban or a sign-out everywhere meanwhile gets no fresh token)
+    const again = await require('./session').readyToRenew(db, user, decoded);
+    if (again.error) return res.status(again.status).json({ error: again.error });
+    const newToken = signToken(again.user, req.app.locals.privateKey, config, { renew: decoded });
 
     // Update session cookies — host-only on openvibe.network (NO Domain attribute)
     require('./session').setSessionCookies(res, newToken);
 
     res.json({
         token: newToken,
-        user: sanitizeUser(user),
+        user: sanitizeUser(again.user),
         expires_in: 86400,
     });
 });
@@ -471,11 +477,21 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
     res.set('Cache-Control', 'private, no-store').json(out);
 });
 
+// What you may pin as your featured video (plan 196): your own public videos and clips, and your pin now.
+router.get('/profile/featured', requireAuth, async (req, res) => {
+    const featured = require('../profile/featured');
+    res.set('Cache-Control', 'private, no-store');
+    if (!featured.readBase(getConfig(req))) return res.json({ on: false, current: null, choices: [] });
+    const db = await getDb(req);
+    const row = await db.prepare('SELECT public_page_featured FROM users WHERE id = ?').get(req.user.id);
+    res.json({ on: true, current: (row && row.public_page_featured) || null, choices: await featured.choices(db, req.user.subject_id) });
+});
+
 // ── Update Profile ───────────────────────────────────────────
 router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name === undefined
     ? next() : usernameRoutes.guard(req, res, next), async (req, res) => {
     const db = await getDb(req);
-    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places } = req.body;
+    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places, public_page_featured } = req.body;
     const updates = [];
     const params = [];
 
@@ -524,11 +540,23 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         const places = Object.fromEntries(['live', 'media', 'space', 'community'].map((key) => [key, public_page_places[key] !== false]));
         updates.push('public_page_places = ?'); params.push(JSON.stringify(places));
     }
+    // The featured video (plan 196, profile/featured.js): '' or null unpins; anything else must be one of your own
+    // public videos or clips, and only while the operator has the MediaHub read on.
+    if (public_page_featured !== undefined) {
+        if (public_page_featured === null || public_page_featured === '') { updates.push('public_page_featured = NULL'); }
+        else {
+            const featured = require('../profile/featured');
+            if (!featured.readBase(getConfig(req))) return res.status(400).json({ error: 'Featured videos are not on yet' });
+            const url = featured.cleanUrl(public_page_featured);
+            if (!url || !await featured.owns(db, req.user.subject_id, url)) return res.status(400).json({ error: 'Choose one of your own public videos or clips' });
+            updates.push('public_page_featured = ?'); params.push(url);
+        }
+    }
 
     if (updates.length === 0 && display_name === undefined) return res.status(400).json({ error: 'No fields to update' });
 
-    const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || profile_public !== undefined;
-    const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places FROM users WHERE id = ?').get(req.user.id) : null;
+    const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || public_page_featured !== undefined || profile_public !== undefined;
+    const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places, public_page_featured FROM users WHERE id = ?').get(req.user.id) : null;
 
     updates.push('updated_at = ov_now()');
     params.push(req.user.id);
@@ -559,6 +587,7 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         const changed = String(beforePage.public_page_bio || '') !== String(user.public_page_bio || '')
             || JSON.stringify(json(beforePage.public_page_links) || []) !== JSON.stringify(json(user.public_page_links) || [])
             || JSON.stringify(json(beforePage.public_page_places) || {}) !== JSON.stringify(json(user.public_page_places) || {})
+            || String(beforePage.public_page_featured || '') !== String(user.public_page_featured || '')
             || Number(beforePage.profile_public) !== Number(user.profile_public);
         let links = json(user.public_page_links);
         if (!Array.isArray(links)) links = [];
@@ -861,6 +890,9 @@ function sessionDeviceName(value) {
 router.post('/sessions', requireAuth, async (req, res) => {
     const db = await getDb(req);
     const config = getConfig(req);
+    // The standing the new token carries, read now; the account is checked again after that look waited.
+    const again = await require('./session').readyToRenew(db, req.user, req.tokenClaims);
+    if (again.error) return res.status(again.status).json({ error: again.error });
 
     const sessionToken = uuidv4();
     // Plain text of at most 100 characters, like the User-Agent fallback: never an object, never a page of markup.
@@ -873,8 +905,8 @@ router.post('/sessions', requireAuth, async (req, res) => {
         VALUES (?, ?, ?, ?, ?, ?)
     `).run(req.user.id, sessionToken, deviceName, ip, req.headers['user-agent'] || '', expiresAt);
 
-    // Issue a JWT for this session (the sign-in time stays)
-    const token = signToken(req.user, req.app.locals.privateKey, config, { renew: req.tokenClaims || {} });
+    // Issue a JWT for this session (the sign-in time stays), carrying the standing read now
+    const token = signToken(again.user, req.app.locals.privateKey, config, { renew: req.tokenClaims || {} });
 
     res.json({ ok: true, session_token: sessionToken, token });
 });
@@ -898,9 +930,11 @@ router.delete('/sessions', requireAuth, async (req, res) => {
     const active = (await db.prepare('SELECT COUNT(*) AS n FROM user_sessions WHERE user_id = ? AND is_active = 1').get(req.user.id)).n;
     await revocation.revokeTokens(db, req.user.id, { reason: 'signed_out_everywhere', ctx: req.ov });
     revocation.kick(db);
-    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     res.set('Cache-Control', 'no-store');
-    res.json({ ok: true, revoked: active, token: signToken(user, req.app.locals.privateKey, getConfig(req), { renew: req.tokenClaims || {} }) });
+    // The standing the fresh token carries, then the account read again (the revocation above is this request's own).
+    const again = await require('./session').readyToRenew(db, req.user, req.tokenClaims, { revocation: false });
+    if (again.error) return res.status(again.status).json({ error: again.error });
+    res.json({ ok: true, revoked: active, token: signToken(again.user, req.app.locals.privateKey, getConfig(req), { renew: req.tokenClaims || {} }) });
 });
 
 // ── Signed-in apps (public OAuth clients) ────────────────────
@@ -1009,6 +1043,10 @@ router.get('/users/:id/card', async (req, res) => {
         WHERE user_id = ? AND is_active = 1
     `).all(userId);
 
+    // "Use my public posts for AI training" off: this card says no training too, as /api/v1/people/:username/card and
+    // /@name do; a switch that cannot be read counts as off (server/identity/ai-training.js).
+    const aiTraining = require('../identity/ai-training');
+    if (await aiTraining.offFor(db, userId)) aiTraining.noTrainingHeaders(res);
     res.json({
         ok: true,
         user: {
