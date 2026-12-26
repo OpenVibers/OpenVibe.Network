@@ -51,12 +51,18 @@ const under = (host, zone) => host === zone || host.endsWith(`.${zone}`);
 function normalizeDomain(raw) {
     const host = String(raw == null ? '' : raw).trim().toLowerCase().replace(/\.$/, '');
     const refuse = (detail) => { throw new MeshDomainError(400, 'mesh_domains.domain', detail); };
-    const ending = host.split('.').pop();
-    if (SPECIAL_ENDINGS.includes(ending)) refuse(`.${ending} names only a private network; use a domain you registered`);
-    if (EXAMPLE_DOMAINS.some((d) => under(host, d))) refuse('example domains belong to no one');
-    if ([...OWNED_ZONES, ...USER_CONTENT_ZONES, ...MANIFEST_HOSTS].some((z) => under(host, z))) refuse(`${host} is OpenVibe's own domain, not yours`);
+    const rules = (h) => {
+        const ending = h.split('.').pop();
+        if (SPECIAL_ENDINGS.includes(ending)) refuse(`.${ending} names only a private network; use a domain you registered`);
+        if (EXAMPLE_DOMAINS.some((d) => under(h, d))) refuse('example domains belong to no one');
+        if ([...OWNED_ZONES, ...USER_CONTENT_ZONES, ...MANIFEST_HOSTS].some((z) => under(h, z))) refuse(`${h} is OpenVibe's own domain, not yours`);
+    };
+    rules(host);
     const v = validateHost(host);
     if (!v.ok) refuse(v.error);
+    // Again on the host that is kept: validateHost drops one more trailing dot, so "box.lan.." passed the rules above
+    // as "box.lan." and was stored as box.lan.
+    rules(v.host);
     if (v.host.length + RECORD_PREFIX.length > 253) refuse('the domain is too long to hold the _openvibe record');
     return v.host;
 }
