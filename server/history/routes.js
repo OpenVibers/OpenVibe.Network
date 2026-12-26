@@ -69,6 +69,16 @@ function agentsLastRead(u) {
     return { at: isoUtc(u.history_agents_read_at), items: Number(u.history_agents_read_items) || 0, reads: Number(u.history_agents_reads) || 0 };
 }
 
+// The forget signal (plan 372). Stopping agent access, pausing the history or removing any of it raises a per-account
+// count by one, in the same statement or transaction as the change. Every agent read carries the count it was made
+// under; an agent drops whatever it kept from reads with a lower count, and everything when `all` is true (agents
+// off or history paused). A read that crosses a raise sends no rows (409 forgotten).
+const FORGET_COLS = 'history_agents_forget_seq, history_agents_forget_at';
+const RAISE_FORGET = 'history_agents_forget_seq = history_agents_forget_seq + 1, history_agents_forget_at = ov_now()';
+function forgetOut(u, all) {
+    return { seq: Number(u?.history_agents_forget_seq) || 0, at: u?.history_agents_forget_at ? isoUtc(u.history_agents_forget_at) : null, all: !!all };
+}
+
 /** The last AI analysis: when and how many titles it looked at; null if none yet. */
 function aiLastRead(u) {
     if (!u?.history_ai_read_at) return null;
@@ -143,10 +153,10 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
         const total = (await db.prepare(`SELECT COUNT(*) AS c FROM user_history WHERE ${countWhere}`).get(...countParams))?.c || 0;
         const paused = !!(await db.prepare('SELECT history_paused FROM users WHERE id = ?').get(req.user.id))?.history_paused;
         res.set('Cache-Control', 'no-store');
-        const prefs = await db.prepare('SELECT history_agents_allowed, history_keep_private, history_keep_mature, history_agents_read_at, history_agents_read_items, history_agents_reads, history_ai_allowed, history_ai_read_at, history_ai_read_items FROM users WHERE id = ?').get(req.user.id);
+        const prefs = await db.prepare(`SELECT history_agents_allowed, history_keep_private, history_keep_mature, history_agents_read_at, history_agents_read_items, history_agents_reads, ${FORGET_COLS}, history_ai_allowed, history_ai_read_at, history_ai_read_items FROM users WHERE id = ?`).get(req.user.id);
         const services = (await db.prepare('SELECT service, COUNT(*) AS c FROM user_history WHERE user_id = ? GROUP BY service ORDER BY c DESC').all(req.user.id))
             .map(r => ({ service: r.service, label: SERVICE_LABELS[r.service] || r.service, count: r.c }));
-        res.json({ items: rows.map(rowOut), total, paused, keep_history: !paused, agents_allowed: !!prefs?.history_agents_allowed, keep_private: !!prefs?.history_keep_private, keep_mature: !!prefs?.history_keep_mature, agents_last_read: agentsLastRead(prefs), ai_analysis: aiEnabled, ai_allowed: !!prefs?.history_ai_allowed, ai_last_read: aiLastRead(prefs), next_cursor, services });
+        res.json({ items: rows.map(rowOut), total, paused, keep_history: !paused, agents_allowed: !!prefs?.history_agents_allowed, keep_private: !!prefs?.history_keep_private, keep_mature: !!prefs?.history_keep_mature, agents_last_read: agentsLastRead(prefs), agents_forgot_at: forgetOut(prefs).at, ai_analysis: aiEnabled, ai_allowed: !!prefs?.history_ai_allowed, ai_last_read: aiLastRead(prefs), next_cursor, services });
     });
 
     router.post('/', async (req, res) => {
@@ -192,30 +202,43 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
         const keepPrivate = req.body?.keep_private === undefined ? null : (req.body.keep_private ? 1 : 0);
         const keepMature = req.body?.keep_mature === undefined ? null : (req.body.keep_mature ? 1 : 0);
         const aiAllowed = req.body?.ai_allowed === undefined ? null : (req.body.ai_allowed === true ? 1 : 0);
-        await db.prepare('UPDATE users SET history_paused = COALESCE(?, history_paused), history_agents_allowed = COALESCE(?, history_agents_allowed), history_keep_private = COALESCE(?, history_keep_private), history_keep_mature = COALESCE(?, history_keep_mature), history_ai_allowed = COALESCE(?, history_ai_allowed) WHERE id = ?').run(paused, agents, keepPrivate, keepMature, aiAllowed, req.user.id);
-        const settings = await db.prepare('SELECT history_paused, history_agents_allowed, history_keep_private, history_keep_mature, history_ai_allowed FROM users WHERE id = ?').get(req.user.id);
-        res.json({ ok: true, paused: !!settings?.history_paused, keep_history: !settings?.history_paused, agents_allowed: !!settings?.history_agents_allowed, keep_private: !!settings?.history_keep_private, keep_mature: !!settings?.history_keep_mature, ai_allowed: !!settings?.history_ai_allowed });
+        // Agents going from on to off, or the history from kept to paused, raises the forget count in the same
+        // statement (the right-hand columns are the values before it): pressing it twice raises it once.
+        const stops = '(history_agents_allowed <> 0 AND COALESCE(?, history_agents_allowed) = 0) OR (COALESCE(history_paused, 0) = 0 AND COALESCE(?, history_paused) <> 0)';
+        await db.prepare(`UPDATE users SET history_paused = COALESCE(?, history_paused), history_agents_allowed = COALESCE(?, history_agents_allowed), history_keep_private = COALESCE(?, history_keep_private), history_keep_mature = COALESCE(?, history_keep_mature), history_ai_allowed = COALESCE(?, history_ai_allowed),
+            history_agents_forget_seq = history_agents_forget_seq + (CASE WHEN ${stops} THEN 1 ELSE 0 END), history_agents_forget_at = (CASE WHEN ${stops} THEN ov_now() ELSE history_agents_forget_at END) WHERE id = ?`)
+            .run(paused, agents, keepPrivate, keepMature, aiAllowed, agents, paused, agents, paused, req.user.id);
+        const settings = await db.prepare(`SELECT history_paused, history_agents_allowed, history_keep_private, history_keep_mature, history_ai_allowed, ${FORGET_COLS} FROM users WHERE id = ?`).get(req.user.id);
+        res.json({ ok: true, paused: !!settings?.history_paused, keep_history: !settings?.history_paused, agents_allowed: !!settings?.history_agents_allowed, keep_private: !!settings?.history_keep_private, keep_mature: !!settings?.history_keep_mature, ai_allowed: !!settings?.history_ai_allowed, agents_forgot_at: forgetOut(settings).at });
+    });
+
+    // Every removal the person makes raises the forget count in the same transaction, so no read sees the rows gone
+    // under the old count; a removal of nothing raises nothing.
+    const removeAndForget = (userId, sql, ...params) => db.tx(async (t) => {
+        const r = await t.prepare(sql).run(...params);
+        if (r.changes) await t.prepare(`UPDATE users SET ${RAISE_FORGET} WHERE id = ?`).run(userId);
+        return r;
     });
 
     router.delete('/', async (req, res) => {
-        const r = await db.prepare('DELETE FROM user_history WHERE user_id = ?').run(req.user.id);
+        const r = await removeAndForget(req.user.id, 'DELETE FROM user_history WHERE user_id = ?', req.user.id);
         res.json({ ok: true, deleted: r.changes });
     });
 
     router.delete('/day/:day', async (req, res) => {
         const d = String(req.params.day).slice(0, 10);
-        const r = await db.prepare('DELETE FROM user_history WHERE user_id = ? AND updated_at >= ? AND updated_at < ?').run(req.user.id, `${d} 00:00:00`, `${d} 23:59:59`);
+        const r = await removeAndForget(req.user.id, 'DELETE FROM user_history WHERE user_id = ? AND updated_at >= ? AND updated_at < ?', req.user.id, `${d} 00:00:00`, `${d} 23:59:59`);
         res.json({ ok: true, deleted: r.changes });
     });
     // One kind only (the menu's "Clear" under Recent searches: DELETE /api/history/type/search).
     router.delete('/type/:type', async (req, res) => {
         const type = String(req.params.type).slice(0, 32);
         if (!TYPES.has(type)) return res.status(400).json({ error: 'Unknown kind' });
-        const r = await db.prepare('DELETE FROM user_history WHERE user_id = ? AND type = ?').run(req.user.id, type);
+        const r = await removeAndForget(req.user.id, 'DELETE FROM user_history WHERE user_id = ? AND type = ?', req.user.id, type);
         res.json({ ok: true, deleted: r.changes });
     });
     router.delete('/site/:site', async (req, res) => {
-        const r = await db.prepare('DELETE FROM user_history WHERE user_id = ? AND service = ?').run(req.user.id, String(req.params.site).slice(0, 32));
+        const r = await removeAndForget(req.user.id, 'DELETE FROM user_history WHERE user_id = ? AND service = ?', req.user.id, String(req.params.site).slice(0, 32));
         res.json({ ok: true, deleted: r.changes });
     });
     // The agent read (plan 372): only with the person's opt-in, never while they paused their history, only the
@@ -224,22 +247,33 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
     // record each carry the opt-in and the pause, so a pause or a revocation that lands while the read is running
     // sends no rows and leaves no mark.
     const AGENT_CONSENT = 'history_agents_allowed <> 0 AND COALESCE(history_paused, 0) = 0';
-    const agentRefusal = async (userId) => {
-        const s = await db.prepare('SELECT history_agents_allowed, history_paused FROM users WHERE id = ?').get(userId);
-        if (!s?.history_agents_allowed) return 'not_allowed';
-        return s.history_paused ? 'paused' : null;
+    // The opt-in, the pause and the forget count as they are now: a missing account is refused like one that never
+    // opted in, and a refusal always tells the agent to drop everything it kept.
+    const agentState = async (userId) => {
+        const s = await db.prepare(`SELECT history_agents_allowed, history_paused, ${FORGET_COLS} FROM users WHERE id = ?`).get(userId);
+        const refused = !s?.history_agents_allowed ? 'not_allowed' : (s.history_paused ? 'paused' : null);
+        return { refused, forget: forgetOut(s, !!refused) };
     };
     router.get('/agents/recent', async (req, res) => {
         res.set('Cache-Control', 'no-store');
-        const refused = await agentRefusal(req.user.id);
-        if (refused) return res.status(403).json({ error: refused });
+        const before = await agentState(req.user.id);
+        if (before.refused) return res.status(403).json({ error: before.refused, forget: before.forget });
         const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
         const rows = await db.prepare(`SELECT h.* FROM user_history h WHERE h.user_id = ? AND h.updated_at >= (now() - interval '1 year')::text
-            AND EXISTS (SELECT 1 FROM users WHERE users.id = h.user_id AND ${AGENT_CONSENT})
-            ORDER BY h.updated_at DESC, h.id DESC LIMIT ?`).all(req.user.id, limit);
-        const recorded = await db.prepare(`UPDATE users SET history_agents_read_at = ov_now(), history_agents_read_items = ?, history_agents_reads = history_agents_reads + 1 WHERE id = ? AND ${AGENT_CONSENT}`).run(rows.length, req.user.id);
-        if (!recorded?.changes) return res.status(403).json({ error: (await agentRefusal(req.user.id)) || 'not_allowed' });
-        res.json({ items: rows.map(rowOut) });
+            AND EXISTS (SELECT 1 FROM users WHERE users.id = h.user_id AND ${AGENT_CONSENT} AND history_agents_forget_seq = ?)
+            ORDER BY h.updated_at DESC, h.id DESC LIMIT ?`).all(req.user.id, before.forget.seq, limit);
+        const recorded = await db.prepare(`UPDATE users SET history_agents_read_at = ov_now(), history_agents_read_items = ?, history_agents_reads = history_agents_reads + 1 WHERE id = ? AND ${AGENT_CONSENT} AND history_agents_forget_seq = ?`).run(rows.length, req.user.id, before.forget.seq);
+        if (!recorded?.changes) {
+            const now = await agentState(req.user.id);
+            if (now.refused) return res.status(403).json({ error: now.refused, forget: now.forget });
+            return res.status(409).json({ error: 'forgotten', forget: now.forget });
+        }
+        res.json({ items: rows.map(rowOut), forget: before.forget });
+    });
+    // The signal by itself, for an agent that kept something: not a read, so it is not recorded and needs no opt-in.
+    router.get('/agents/forget', async (req, res) => {
+        const now = await agentState(req.user.id);
+        res.set('Cache-Control', 'no-store').json({ allowed: !now.refused, reason: now.refused, forget: now.forget });
     });
     router.get('/find', async (req, res) => {
         const query = String(req.query.q || '').trim().slice(0, 120);
@@ -270,10 +304,14 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
     // One state per database, shared by every router on it: /api/history and /api/v1/history are two mounts of this
     // file, and a guard of their own each let one person run two analyses at once.
     const { busy: aiBusy, pending: aiPending } = aiStateFor(db);
-    const aiRefusal = async (userId) => {
-        const s = await db.prepare('SELECT history_ai_allowed, history_paused FROM users WHERE id = ?').get(userId);
-        if (!s?.history_ai_allowed) return 'not_allowed';
-        return s.history_paused ? 'paused' : null;
+    const aiRefusal = async (userId) => (await aiState(userId)).refused;
+    // The choice, the pause and the forget count as they are now. A removal raises the count (removeAndForget), and the
+    // rows read and the mark before the send both require the count the call started with: a title the person removed
+    // meanwhile never leaves, as an agent read that crosses a removal sends no rows.
+    const aiState = async (userId) => {
+        const s = await db.prepare('SELECT history_ai_allowed, history_paused, history_agents_forget_seq FROM users WHERE id = ?').get(userId);
+        const refused = !s?.history_ai_allowed ? 'not_allowed' : (s.history_paused ? 'paused' : null);
+        return { refused, seq: Number(s?.history_agents_forget_seq) || 0 };
     };
     router.post('/analysis', async (req, res) => {
         res.set('Cache-Control', 'private, no-store');
@@ -283,8 +321,8 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
         if (aiBusy.has(uid)) return res.status(429).json({ error: 'busy' });
         aiBusy.add(uid);
         try {
-            const refused = await aiRefusal(uid);
-            if (refused) return res.status(403).json({ error: refused });
+            const before = await aiState(uid);
+            if (before.refused) return res.status(403).json({ error: before.refused });
             // The person's own session only: an app's token on their behalf (an OAuth client other than the account
             // site's) is not handed an AI token that spends for them (identity/emails.js ownerOnly, the same rule).
             const claims = req.tokenClaims;
@@ -297,12 +335,13 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
             // neither, so they stay home too.
             const rows = await db.prepare(`SELECT h.type, h.title FROM user_history h WHERE h.user_id = ? AND h.type <> 'search' AND h.sensitive = 0
                 AND h.updated_at >= (now() - (? * interval '1 day'))::text
-                AND EXISTS (SELECT 1 FROM users WHERE users.id = h.user_id AND ${AI_CONSENT})
-                ORDER BY h.updated_at DESC, h.id DESC LIMIT 50`).all(uid, days);
+                AND EXISTS (SELECT 1 FROM users WHERE users.id = h.user_id AND ${AI_CONSENT} AND history_agents_forget_seq = ?)
+                ORDER BY h.updated_at DESC, h.id DESC LIMIT 50`).all(uid, days, before.seq);
             const items = rows.map((r) => ({ kind: r.type, title: oneLine(r.title, 200) })).filter((x) => x.title);
             if (!items.length) {
-                const again = await aiRefusal(uid);
-                return again ? res.status(403).json({ error: again }) : res.json({ period, items: [], text: null });
+                const again = await aiState(uid);
+                if (again.refused) return res.status(403).json({ error: again.refused });
+                return again.seq !== before.seq ? res.status(409).json({ error: 'forgotten' }) : res.json({ period, items: [], text: null });
             }
             const run = {
                 workflow: 'ai.chat',
@@ -330,8 +369,12 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
             // The mark is written with the consent in force right before the titles leave: a send always leaves one,
             // also when AI then times out or fails, and a choice withdrawn after the read sends nothing.
             const recorded = await db.prepare(`UPDATE users SET history_ai_read_at = ov_now(), history_ai_read_items = ? WHERE id = ? AND ${AI_CONSENT}
-                AND COALESCE(is_banned, 0) = 0 AND deleted_at IS NULL AND merged_into IS NULL`).run(items.length, uid);
-            if (!recorded?.changes) return res.status(403).json({ error: (await aiRefusal(uid)) || 'not_allowed' });
+                AND COALESCE(is_banned, 0) = 0 AND deleted_at IS NULL AND merged_into IS NULL AND history_agents_forget_seq = ?`).run(items.length, uid, before.seq);
+            if (!recorded?.changes) {
+                const now = await aiState(uid);
+                if (now.refused) return res.status(403).json({ error: now.refused });
+                return res.status(409).json({ error: 'forgotten' });
+            }
             if (aiPending.size > 5000) aiPending.clear();
             aiPending.set(uid, { key, hash, at: aiNow() });
             const stop = new AbortController();
@@ -364,7 +407,7 @@ async function createHistoryRoutes(db, requireAuth, { ai = {} } = {}) {
     });
 
     router.delete('/:id', async (req, res) => {
-        const r = await db.prepare('DELETE FROM user_history WHERE id = ? AND user_id = ?').run(parseInt(req.params.id, 10) || 0, req.user.id);
+        const r = await removeAndForget(req.user.id, 'DELETE FROM user_history WHERE id = ? AND user_id = ?', parseInt(req.params.id, 10) || 0, req.user.id);
         if (!r.changes) return res.status(404).json({ error: 'Not found' });
         res.json({ ok: true });
     });

@@ -6,8 +6,11 @@
 // user_id here is ALWAYS the Network (SSO) user id.
 //
 // Idempotency: every mutation carries an idempotency_key stored on
-// its coin_transactions row (UNIQUE). Replaying a key returns the
-// original result without re-applying the mutation. Balances only
+// its coin_transactions row, unique per app (UNIQUE(COALESCE(app_id, ''),
+// idempotency_key), migration 0141). Replaying a key for the same app,
+// person, amount and direction returns the original result without
+// re-applying the mutation; the same key with any of those different is
+// 409 idempotency_mismatch, with no balance. Balances only
 // ever change through coin_transactions rows, so the balance right
 // after transaction N equals SUM(delta) of the user's rows with
 // id <= N — which is how replays reconstruct the original result.
@@ -76,9 +79,54 @@ async function balanceAfterTx(db, tx) {
     return row.bal;
 }
 
-async function findByIdempotencyKey(db, key) {
+/** The app a ledger row belongs to: a missing or empty app_id is the app '' (the index coalesces it the same way). */
+function appOf(appId) {
+    return appId == null || appId === '' ? '' : String(appId);
+}
+
+async function findByIdempotencyKey(db, appId, key) {
     if (!key) return null;
-    return await db.prepare('SELECT * FROM coin_transactions WHERE idempotency_key = ?').get(key);
+    return await db.prepare("SELECT * FROM coin_transactions WHERE COALESCE(app_id, '') = ? AND idempotency_key = ?").get(appOf(appId), key);
+}
+
+/**
+ * Two requests with one key at once both find no row; the second's insert then waits on the first's and fails on the
+ * per-app key index. Run it once more, from the start, so it is answered from the row that won (deduped, or 409
+ * idempotency_mismatch) instead of a 500. Inside a caller's transaction the failed statement has spoiled that
+ * transaction, so the error goes to the caller.
+ */
+async function onceMoreIfRaced(db, run) {
+    try { return await run(); } catch (e) {
+        const lost = e && e.code === '23505' && String(e.constraint || e.message || '').includes('coin_transactions_app_key');
+        if (!lost || db.inTransaction?.()) throw e;
+        return await run();
+    }
+}
+
+/** The accounts a person's id leads to through folds (merged_into), the id itself first: where a Quest earn for
+ * them may have landed (levels/coins.js lockEarner credits the account they were folded into). */
+async function foldPath(db, userId) {
+    const path = [];
+    for (let id = Number(userId); Number.isSafeInteger(id) && id > 0 && !path.includes(id) && path.length < 32;) {
+        path.push(id);
+        const row = await db.prepare('SELECT merged_into FROM users WHERE id = ?').get(id);
+        if (!row || row.merged_into == null) break;
+        id = Number(row.merged_into);
+    }
+    return path;
+}
+
+/**
+ * A stored row answers a request only when it is the same movement: the same app, the same signed amount and the
+ * requested person (for a Quest earn, the account the person was folded into). Anything else reusing the key is
+ * 409 idempotency_mismatch and shows no balance: not the other row's, not the requested person's.
+ */
+async function assertSameMovement(db, row, { user_id, app_id, delta }) {
+    let same = appOf(row.app_id) === appOf(app_id) && Number(row.delta) === delta;
+    if (same && Number(row.user_id) !== user_id) {
+        same = delta > 0 && require('../levels/coins').earned(row) && (await foldPath(db, user_id)).includes(Number(row.user_id));
+    }
+    if (!same) throw new WalletError(409, { error: 'idempotency_mismatch', message: 'this idempotency_key was already used for a different movement' });
 }
 
 /**
@@ -99,7 +147,7 @@ async function applyDelta(db, { user_id, app_id, delta, reason, ref, idempotency
     await db.prepare(`
         INSERT INTO coin_transactions (user_id, app_id, delta, reason, ref, idempotency_key)
         VALUES (?, ?, ?, ?, ?, ?)
-    `).run(user_id, app_id || null, delta, reason || null, ref || null, idempotency_key || null);
+    `).run(user_id, appOf(app_id) || null, delta, reason || null, ref || null, idempotency_key || null);
     return await getBalance(db, user_id);
 }
 
@@ -118,9 +166,10 @@ async function creditOrDebit(db, sign, { user_id, app_id, amount, reason, ref, i
 
     // A Quest earn locks its owner first (server/levels/store.js fence). If a fold moves that owner meanwhile, the
     // fence rolls this transaction back and ownerTx runs it again, so no second owner is locked on top of the first.
-    return await require('../levels/store').ownerTx(db, async () => {
-        const existing = await findByIdempotencyKey(db, idempotency_key);
+    return await onceMoreIfRaced(db, () => require('../levels/store').ownerTx(db, async () => {
+        const existing = await findByIdempotencyKey(db, app_id, idempotency_key);
         if (existing) {
+            await assertSameMovement(db, existing, { user_id: uid, app_id, delta: sign * amount });
             return { balance: await balanceAfterTx(db, existing), deduped: true };
         }
         // A Quest earn the Levels fence refuses (an erased, banned or guest account) is the contract's 404, not a 500.
@@ -139,7 +188,7 @@ async function creditOrDebit(db, sign, { user_id, app_id, amount, reason, ref, i
         if (sign > 0) await require('../levels/coins').onCredit(db, { user_id: owner, app_id, delta: amount, reason, idempotency_key });
         await announceBalanceChange(db, { user_id: owner, delta: sign * amount, balance, reason, app_id, ref });
         return { balance, deduped: false };
-    });
+    }));
 }
 
 async function credit(db, opts) {
@@ -171,12 +220,16 @@ async function transfer(db, { from_user_id, to_user_id, app_id, amount, reason, 
 
     const inKey = `${idempotency_key}:in`;
     const run = db.txFn(async () => {
-        const existingOut = await findByIdempotencyKey(db, idempotency_key);
-        if (existingOut) {
-            const existingIn = await findByIdempotencyKey(db, inKey);
+        const existingOut = await findByIdempotencyKey(db, app_id, idempotency_key);
+        const existingIn = await findByIdempotencyKey(db, app_id, inKey);
+        if (existingOut || existingIn) {
+            // A transfer is its two rows: a retry answers only when both are there and both are this movement.
+            if (!existingOut || !existingIn) throw new WalletError(409, { error: 'idempotency_mismatch', message: 'this idempotency_key was already used for a different movement' });
+            await assertSameMovement(db, existingOut, { user_id: fromId, app_id, delta: -amount });
+            await assertSameMovement(db, existingIn, { user_id: toId, app_id, delta: amount });
             return {
                 from_balance: await balanceAfterTx(db, existingOut),
-                to_balance: existingIn ? await balanceAfterTx(db, existingIn) : await getBalance(db, toId),
+                to_balance: await balanceAfterTx(db, existingIn),
                 deduped: true,
             };
         }
@@ -190,7 +243,7 @@ async function transfer(db, { from_user_id, to_user_id, app_id, amount, reason, 
         await announceBalanceChange(db, { user_id: toId, delta: amount, balance: to_balance, reason, app_id, ref });
         return { from_balance, to_balance, deduped: false };
     });
-    return run();
+    return await onceMoreIfRaced(db, run);
 }
 
 module.exports = {

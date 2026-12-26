@@ -224,6 +224,15 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(calls.length, n1, 'the titles never left after the turn-off');
         assert.strictEqual((await mark()).history_ai_read_at, '2000-01-01 00:00:00');
         await call('PUT', '/api/v1/history/settings', 'a', { ai_allowed: true });
+        // A visit the person removes between the rows read and the send (main's forget count, #1691): its title never
+        // leaves, nothing is sent and there is no mark; the answer says the history changed (409 forgotten).
+        await db.prepare("INSERT INTO user_history (user_id, service, type, title, url, sensitive) VALUES (1, 'tools', 'tool', 'removed while asking', 'https://removed.openvibe.tools/', 0)").run();
+        const removedId = (await db.prepare("SELECT id FROM user_history WHERE user_id = 1 AND title = 'removed while asking'").get()).id;
+        afterRead = async () => { assert.strictEqual((await call('DELETE', `/api/v1/history/${removedId}`, 'a')).status, 200); };
+        r = await call('POST', '/racy/analysis', 'a', { period: 'week' });
+        assert.strictEqual(r.status, 409); assert.strictEqual(r.body.error, 'forgotten');
+        assert.strictEqual(calls.length, n1, 'a title removed after the read never left');
+        assert.strictEqual((await mark()).history_ai_read_at, '2000-01-01 00:00:00');
         // An account banned between the read and the send gets no AI token: nothing sent, no mark.
         afterRead = () => db.prepare('UPDATE users SET is_banned = 1 WHERE id = 1').run();
         r = await call('POST', '/racy/analysis', 'a', { period: 'week' });

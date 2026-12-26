@@ -55,6 +55,14 @@ module.exports = {
         enabled: /^(1|true|on|yes)$/i.test(String(process.env.NETWORK_QR_SIGNIN || '')),
     },
 
+    // AI activity rollups (plan-ai-activity-1217; server/ai-activity-rollups.js, server/ai-activity-consumer.js): the
+    // ai.activity ingestion and the public rollup reader. Off unless NETWORK_AI_ACTIVITY is explicitly on, and it stays
+    // off until Events enforces the anonymous internal envelope (Events#523) and every producer verifies public
+    // eligibility and withdrawal. Off: no subscription by default, deliveries record nothing, the reader returns nothing.
+    aiActivity: {
+        enabled: /^(1|true|on|yes)$/i.test(String(process.env.NETWORK_AI_ACTIVITY || '')),
+    },
+
     // Project secrets (ADR-056, server/developer/secrets.js): 32 random bytes, base64 or hex. Unset = the feature is off
     // (503 secrets.unavailable); values are only ever stored encrypted under keys derived from it.
     secrets: {
@@ -84,6 +92,12 @@ module.exports = {
         // Off unless NETWORK_DEV_API_KEYS=1: the key lifecycle, the key exchange and the budget routes
         // answer 503 api_keys.disabled while it is off.
         apiKeys: process.env.NETWORK_DEV_API_KEYS === '1',
+    },
+
+    // A person's featured video on their public page (plan 196, server/profile/featured.js): the base of MediaHub's
+    // public video read (e.g. https://openvibe.video). Unset = off: no pin offered or accepted, none shown.
+    profile: {
+        featuredVideoUrl: process.env.OV_PROFILE_FEATURED_VIDEO_URL || '',
     },
 
     // One feed for all of OpenVibe (server/feed/): the public APIs the collectors read when a source has
