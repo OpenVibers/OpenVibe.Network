@@ -555,7 +555,10 @@ const connectLimiter = require('./connect/limits').createLimiter({
     perMinute: Number(process.env.CONNECT_CALLS_PER_MINUTE) || undefined,
     dailyCap: Number(process.env.CONNECT_DAILY_CAP) || undefined,
 });
-const connectGateway = require('./connect/gateway').createGateway({ db, config, limiter: connectLimiter });
+// A resumed request with the same input digest gets its earlier, still fresh decision back (./connect/approvals.js).
+// Off unless CONNECT_APPROVAL_RESUME=1.
+const connectApprovalResume = process.env.CONNECT_APPROVAL_RESUME === '1';
+const connectGateway = require('./connect/gateway').createGateway({ db, config, limiter: connectLimiter, approvalResume: connectApprovalResume });
 app.locals.connectGateway = connectGateway;
 app.use('/api/v1/connect', require('./connect/routes').createConnectRoutes({ db, config, requireAuth, gateway: connectGateway }));
 // The public person-page tool of /mcp and /mcp/all, with that person's AI training switch (./connect/mcp.js).
@@ -580,6 +583,7 @@ app.post('/mcp/all', rateLimit({ windowMs: 60_000, max: 300 }), require('./conne
         // OpenVibe Design and Vision as the person, for a caller with a grant in them (./connect/first-party.js).
         firstParty: require('./connect/first-party').createFirstParty({
             db, privateKey, issuer: config.jwt.issuer, approvals: require('./connect/approvals'), writeLog: connectGateway.writeLog, log: console,
+            approvalResume: connectApprovalResume,
         }),
     }),
     db, config, gateway: connectGateway, publicKey, issuer: config.jwt.issuer,
