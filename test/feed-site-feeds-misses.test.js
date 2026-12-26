@@ -81,23 +81,32 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     assert.deepStrictEqual(await ids(), ['note_a', 'note_b', 'note_c', 'note_old'], 'a rolled-back read removes nothing');
     assert.strictEqual(await misses('note_b'), 1, 'and counts no miss');
 
-    // The receipt is in the database: a new reader (a restart) asks without a validator and its miss is the second.
+    // The receipt is in the database, but a new reader (a restart) has seen no clean list to compare this one with, so
+    // its read proves nothing: it removes nothing and leaves the receipt as it was (SRC-01: a shortened page proves
+    // nothing by itself). It also asks without a validator, as the receipt is still waiting.
+    const X = item('note_x', '2026-12-22T08:00:00.000Z');
+    body = { items: [item('note_d', '2026-12-22T11:30:00.000Z'), A, C, X] }; tag = '"n7"';
     feeds = createSiteFeeds({ db, fetchImpl, now: () => t, log: null, sites });
     await poll();
     assert.deepStrictEqual(inm, [null], 'the retry after a restart is unconditional');
-    assert.deepStrictEqual(await ids(), ['note_a', 'note_c', 'note_d', 'note_old'], 'the second miss in a row removes note_b; history stays');
+    assert.deepStrictEqual(await ids(), ['note_a', 'note_b', 'note_c', 'note_d', 'note_old', 'note_x'], 'a restarted reader that has nothing to compare removes nothing');
+    assert.strictEqual(await misses('note_b'), 1, 'and keeps the receipt');
+    // Now the list is shorter than the one just seen: the second miss in a row removes note_b; history stays.
+    body = { items: [item('note_d', '2026-12-22T11:30:00.000Z'), A, C] }; tag = '"n8a"';
+    await poll();
+    assert.deepStrictEqual(await ids(), ['note_a', 'note_c', 'note_d', 'note_old', 'note_x'], 'the second miss in a row removes note_b; history stays');
     assert.strictEqual(await misses('note_b'), 0, 'the removed row takes its receipt with it');
     const other = await db.prepare("SELECT title FROM feed_items WHERE source_service = 'other' AND source_id = 'note_b'").get();
     assert.ok(other && other.title === 'Not this site', 'another site\'s row with the same id is never touched');
 
     // Nothing waits now: the validator is kept and the next poll gets a 304.
     await poll();
-    assert.deepStrictEqual(inm, ['"n7"'], 'with no receipt waiting, the next poll is conditional');
+    assert.deepStrictEqual(inm, ['"n8a"'], 'with no receipt waiting, the next poll is conditional');
 
     // The empty list on the generic path names no type, so it removes nothing (explicit `withdrawn` handles that).
     body = { items: [] }; tag = '"n8"';
     await poll();
-    assert.deepStrictEqual(await ids(), ['note_a', 'note_c', 'note_d', 'note_old'], 'an empty list without withdrawals removes nothing');
+    assert.deepStrictEqual(await ids(), ['note_a', 'note_c', 'note_d', 'note_old', 'note_x'], 'an empty list without withdrawals removes nothing');
     // coverage-sighting-matrix (review of #1628): only two whole, believable reads in a row that miss a row remove it.
     // A page marked partial or one dating an item impossibly infers no removal; a sighting in `items` (also on a read
     // with `withdrawn`) or in `restored` clears the receipt, so miss → sighting → miss removes nothing.

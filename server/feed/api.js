@@ -24,6 +24,7 @@ const { createEffects } = require('./effects');
 const { createEventsPull } = require('./events');
 const session = require('../auth/session');
 const { couponOfferPage, couponRunUrl, couponOfferMatches } = require('./coupon-offers');
+const { ACTIVE: LEVELS_ACTIVE } = require('../levels/store');
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const KINDS = ['post', 'pic', 'clip', 'video', 'live', 'stream', 'rundown', 'quest', 'member', 'chat', 'event', 'wiki', 'update', 'work', 'deal', 'news', 'report', 'poll', 'game', 'meme', 'paste', 'episode', 'space', 'avatar', 'banner', 'follow', 'site'];
@@ -106,27 +107,29 @@ async function viewerOf(req, { db, publicKey, config }) {
  * The people the rows name, in one query: their name, their picture, their username (handle) and their
  * level (feed.item@1 1.1.0). The level is the one the leaderboard shows — person_levels.level, one for
  * a person who has no row yet — and null for a person who hides it from the leaderboard (the same rule
- * server/profile/card.js follows).
+ * server/profile/card.js follows) or whose account the board leaves out (store ACTIVE).
  */
 async function actorsFor(db, rows) {
     const subjects = [...new Set(rows.map((r) => r.actor_subject).filter((s) => /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(s || ''))))];
     if (!subjects.length) return new Map();
     const users = await db.prepare(`SELECT u.subject_id, u.display_name, u.username, u.avatar_url,
-            COALESCE(l.level, 1) AS level, l.leaderboard
+            COALESCE(l.level, 1) AS level, l.leaderboard, (${LEVELS_ACTIVE}) AS live
         FROM users u LEFT JOIN person_levels l ON l.user_id = u.id
         WHERE u.subject_id IN (${subjects.map(() => '?').join(', ')})`).all(...subjects);
     return new Map(users.map((u) => [u.subject_id, {
         name: u.display_name || u.username,
         avatar: u.avatar_url || null,
         handle: String(u.username || '').match(/^[A-Za-z0-9_.-]{1,40}$/) ? String(u.username) : null,
-        // A person who hides their level from the leaderboard sends null; the level is never guessed.
-        level: u.leaderboard === false ? null : Math.min(1000, Math.max(1, Number(u.level) || 1)),
+        // A person who hides their level from the leaderboard sends null; the level is never guessed. So does an
+        // account the board and levels/batch leave out (erased, folded, banned or a guest): an erased tombstone has no
+        // Levels row left, and must not read as a live person at level 1.
+        level: u.leaderboard === false || !u.live ? null : Math.min(1000, Math.max(1, Number(u.level) || 1)),
     }]));
 }
 
 function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true } = {}) {
     const mediaSelfToken = typeof selfToken === 'function' ? selfToken : (privateKey && issuer ? require('../identity/self-token').createSelfTokens({ privateKey, issuer }) : null);
-    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence });
+    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, selfToken: mediaSelfToken });
     const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now });
     // The name effect a person wears (actor.fx): asked of OpenVibe.Inventory by the feed's own server,
     // so no site needs Inventory in its connect-src. Inventory down leaves the cards without one.
@@ -134,6 +137,12 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     // A store's picture (Deals) on an address every site's img-src allows: Network's (server/feed/pictures.js).
     const pictures = createPictures({ privateKey, baseUrl: config.baseUrl || issuer || 'https://openvibe.network', now });
     let started = false;
+    const daysAgo = (n) => new Date(now() - n * 86400000).toISOString();
+    // A scoped read (a site's own Feed page, a chip, Following, a search): 60 days of every row, and back a year the rows
+    // their site's latest whole read still answers for (store.listItems `reach`, feed_source_spans). An older row no read
+    // reaches can be a thing its site has since hidden or deleted (the review of #1684: Community's collector removes
+    // only within 30 days, a site's list without `withdrawn` only back to its oldest item), so it stays out.
+    const scopedWindow = () => ({ since: daysAgo(60), reach: daysAgo(365) });
     const handleCouponOffers = couponOfferPage({ db });
     async function finishCouponRun(card, { hour }, q) {
         let count = card.group ? card.group.count : 1;
@@ -197,9 +206,13 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         // The general feed (no kind, site, search or Following) reads people's things apart from the runs sources post with
         // no person (store.RUN_KINDS), and adds the newest one or two of those below.
         const general = !kind && !site && !kinds.length && !sites.length && !q && !following;
+        // Every page reads 60 days. A scoped one (a site's own Feed page, a chip, Following, words) reaches back a year too,
+        // as search does, for the rows their site's latest read still answers for (scopedWindow): a quiet site's things
+        // are older than 60 days (12-22: Tips' two goals from August and Inventory's 50 items from October were stored,
+        // yet ?site=tips and ?site=inventory answered nothing at all).
         const base = {
             kind, site, kinds, sites, q, followed, following, before, viewerSubject: viewer && viewer.subject,
-            limit: Math.min(400, want * 6 + 40), since: new Date(now() - 60 * 86400000).toISOString(), runsApart: general,
+            limit: Math.min(400, want * 6 + 40), ...(general ? { since: daysAgo(60) } : scopedWindow()), runsApart: general,
         };
         const skip = before ? burstsOf(before.done || []) : [];
         let read = await store.listItems(db, { ...base, skipBursts: skip });
@@ -445,7 +458,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (following && !viewer) return problem(res, 401, 'feed.sign_in_required', 'Sign in to see the people you follow');
             if (closed) return res.json({ items: [], next_cursor: null });
             const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
-            const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, since: new Date(now() - 365 * 86400000).toISOString() });
+            const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, ...scopedWindow() });
             const actors = await actorsFor(db, read.rows);
             const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
             const kept = spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want);

@@ -58,7 +58,7 @@ const { newUserSubjectId } = require('../server/identity/subjects');
         const built = await Promise.all([accounts.maybeBuild(db, id, { dir, notify }), accounts.maybeBuild(db, id, { dir, notify })]);
         assert.deepEqual(built.filter(Boolean).length, 1, `one build commits: ${built}`);
         assert.equal(told.length, 1, 'the person is told once');
-        assert.match(archive(id).readme, /^reviews: 1 file\(s\)$/m);
+        assert.match(archive(id).readme, /^reviews: COMPLETE, 1 file\(s\)$/m);
     }
 
     // ── A build that read the export before the other committed and its parts after: it must not overwrite. ──
@@ -74,7 +74,7 @@ const { newUserSubjectId } = require('../server/identity/subjects');
         assert.equal(a, true, 'the first build commits');
         assert.equal(b, false, 'the late build does not');
         const { files, readme } = archive(id);
-        assert.match(readme, /^reviews: 1 file\(s\)$/m, `the archive still holds the part:\n${readme}`);
+        assert.match(readme, /^reviews: COMPLETE, 1 file\(s\)$/m, `the archive still holds the part:\n${readme}`);
         assert.equal(JSON.parse(files['reviews/reviews.json'].toString())[0].text, 'kept');
         const row = await db.prepare('SELECT status, services FROM account_exports WHERE id = ?').get(id);
         assert.equal(row.status, 'ready');
