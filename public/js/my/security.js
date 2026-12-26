@@ -647,7 +647,7 @@ async function historyAnalysis() {
         }
         out.hidden = false;
     } catch (e) {
-        const words = { not_allowed: 'Turn on "Let AI look at my recent visits" first.', paused: 'Your history is paused, so AI can\'t look at it.', busy: 'Still working on the last one.', forgotten: 'Your history changed while this ran, so nothing was sent. Try again.' };
+        const words = { not_allowed: 'Turn on "Let AI look at my recent visits" first.', paused: 'Your history is paused, so AI can\'t look at it.', busy: 'Still working on the last one.', forgotten: 'Your history changed while this ran, so nothing was sent. Try again.', changed: 'Your history changed while AI answered, so the answer was dropped.' };
         toast(words[e.message] || e.message, 'error');
     } finally { btn.disabled = false; }
 }

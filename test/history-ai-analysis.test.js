@@ -70,9 +70,11 @@ const { createHistoryRoutes } = require('../server/history/routes');
     app.use('/api/history', await createHistoryRoutes(db, requireAuth, { ai: aiOpts }));
     app.use('/api/v1/history', await createHistoryRoutes(db, requireAuth, { ai: aiOpts }));
     // A database whose rows read for the analysis is followed by the person withdrawing (between the read and the send).
-    let afterRead = null;
+    // `beforeMark` runs right before the mark written ahead of the send (after the session check).
+    let afterRead = null, beforeMark = null;
     const racyDb = { prepare: (sql) => {
         const st = db.prepare(sql);
+        if (/SET history_ai_read_at = ov_now\(\)/.test(sql)) return { run: async (...a) => { if (beforeMark) { const f = beforeMark; beforeMark = null; await f(); } return st.run(...a); } };
         if (!/h\.type <> 'search'/.test(sql)) return st;
         return { all: async (...a) => { const rows = await st.all(...a); if (afterRead) { const f = afterRead; afterRead = null; await f(); } return rows; } };
     } };
@@ -89,6 +91,12 @@ const { createHistoryRoutes } = require('../server/history/routes');
         await call('POST', '/api/v1/history', 'a', { type: 'stream', title: 'goosely\nlive', url: 'https://openvibe.live/@goosely' });
         await call('POST', '/api/v1/history', 'a', { type: 'search', title: 'my private search', url: 'https://search.openvibe.network/?q=x' });
         await call('POST', '/api/v1/history', 'b', { type: 'tool', title: 'someone else', url: 'https://other.openvibe.tools/' });
+        // Titles that are addresses: an untitled visit (stored with its URL as the title), the Frame's fallback (the raw
+        // location, which still has the token the stored URL lost) and a page naming itself by host and path.
+        await call('POST', '/api/v1/history', 'a', { type: 'tool', url: 'https://untitled.openvibe.tools/p?q=topsecret' });
+        await call('POST', '/api/v1/history', 'a', { type: 'document', title: 'https://docs.openvibe.network/d/7?share=leak42&token=t0k', url: 'https://docs.openvibe.network/d/7?share=leak42&token=t0k' });
+        await call('POST', '/api/v1/history', 'a', { type: 'post', title: 'blog.openvibe.blog/drafts?id=leak43', url: 'https://blog.openvibe.blog/drafts?id=leak43' });
+        assert.ok((await db.prepare("SELECT 1 FROM user_history WHERE user_id = 1 AND title = url AND url LIKE '%topsecret%'").get()), 'an untitled visit keeps its URL as its title on the timeline');
         // Private and mature pages the person chose to keep stay on the timeline, and never go to AI; nor does a row
         // recorded before rows said which they were (not known to be neither).
         await call('PUT', '/api/v1/history/settings', 'a', { keep_private: true, keep_mature: true });
@@ -135,6 +143,19 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(r.status, 403); assert.strictEqual(r.body.error, 'session_required');
         assert.strictEqual(calls.length, 0, 'an app\'s token is never turned into an AI token');
         assert.strictEqual((await mark()).history_ai_read_at, null);
+        // Nor does an app's token change the choice, either way; the person's own session does.
+        const aiChoice = async () => Number((await db.prepare('SELECT history_ai_allowed FROM users WHERE id = 1').get()).history_ai_allowed);
+        r = await call('PUT', '/api/v1/history/settings', 'app', { ai_allowed: false });
+        assert.strictEqual(r.status, 403); assert.strictEqual(r.body.error, 'session_required');
+        assert.strictEqual(await aiChoice(), 1, 'an app cannot turn the AI choice off');
+        await call('PUT', '/api/v1/history/settings', 'a', { ai_allowed: false });
+        r = await call('PUT', '/api/history/settings', 'app', { ai_allowed: true, keep_history: true });
+        assert.strictEqual(r.status, 403);
+        assert.strictEqual(await aiChoice(), 0, 'an app cannot turn the AI choice on');
+        r = await call('PUT', '/api/v1/history/settings', 'app', { keep_history: true });
+        assert.strictEqual(r.status, 200, 'other history settings are not this guard\'s');
+        r = await call('PUT', '/api/v1/history/settings', 'a', { ai_allowed: true });
+        assert.strictEqual(r.status, 200); assert.strictEqual(await aiChoice(), 1);
 
         // Allowed: only kinds and titles go, on a token for the person that OpenVibe.AI takes, with AI's cache off.
         r = await call('POST', '/api/v1/history/analysis', 'a', { period: 'week' });
@@ -158,7 +179,11 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.deepStrictEqual(sent.body.options, { cache: false }, 'AI keeps no cached copy');
         assert.match(String(sent.body.idempotency_key), /^history-ai-[0-9a-f]{32}$/, 'a replay key, so a retry cannot start a second run');
         const wire = JSON.stringify(sent.body);
-        for (const bad of ['openvibe', 'secret', 'meta-stays-home', 'my private search', 'someone else', 'http', 'diagnosis', 'mature clip', 'before the flag']) assert.ok(!wire.includes(bad), `"${bad}" never leaves Network`);
+        for (const bad of ['openvibe', 'secret', 'meta-stays-home', 'my private search', 'someone else', 'http', 'diagnosis', 'mature clip', 'before the flag', 'topsecret', 'untitled', 'leak42', 't0k', 'leak43', 'drafts']) assert.ok(!wire.includes(bad), `"${bad}" never leaves Network`);
+        const { titleIsAddress } = require('../server/history/routes');
+        for (const t of ['https://x.openvibe.tools/?q=1', 'HTTP://Example.com', 'openvibe.live', 'see json.openvibe.tools now', 'example.com/path?x=1', 'www.example.org', 'localhost:4000/x', '10.0.0.7', 'ftp://h/f']) assert.ok(titleIsAddress(t), `"${t}" is an address`);
+        for (const t of ['JSON Formatter', 'Node.js tips', 'goosely live', 'v1.2.3 release notes', 'Chess', 'Q&A: what is 3.5?']) assert.ok(!titleIsAddress(t), `"${t}" is words`);
+        assert.ok(titleIsAddress('Some Title', 'some title'), 'a title equal to the visit\'s URL is the URL');
         assert.ok(wire.includes('- stream: goosely live') && wire.includes('- tool: JSON Formatter'), 'kinds and titles do');
         let m = await mark();
         assert.ok(m.history_ai_read_at); assert.strictEqual(Number(m.history_ai_read_items), 2);
@@ -184,8 +209,27 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(r.status, 403); assert.strictEqual(r.body.error, 'not_allowed');
         assert.ok(!r.body.text);
 
-        // AI failing is a plain error; the titles were sent, so the mark is written.
         await call('PUT', '/api/v1/history/settings', 'a', { ai_allowed: true });
+        // A removal, a ban, a merge or a sign-out everywhere that lands while AI answers drops the answer too.
+        await db.prepare("INSERT INTO user_history (user_id, service, type, title, url, sensitive) VALUES (1, 'tools', 'tool', 'kept private', 'https://p.openvibe.tools/', 1)").run();
+        const privId = (await db.prepare("SELECT id FROM user_history WHERE user_id = 1 AND title = 'kept private'").get()).id;
+        during = async () => { assert.strictEqual((await call('DELETE', `/api/v1/history/${privId}`, 'a')).status, 200); };
+        r = await call('POST', '/api/v1/history/analysis', 'a', { period: 'week' });
+        assert.strictEqual(r.status, 409, JSON.stringify(r.body)); assert.strictEqual(r.body.error, 'changed');
+        assert.ok(!r.body.text && !r.body.items, 'a removal while AI answered drops the answer');
+        for (const [label, change, undo, status] of [
+            ['ban', 'UPDATE users SET is_banned = 1 WHERE id = 1', 'UPDATE users SET is_banned = 0 WHERE id = 1', 403],
+            ['merge', 'UPDATE users SET merged_into = 2 WHERE id = 1', 'UPDATE users SET merged_into = NULL WHERE id = 1', 401],
+            ['sign-out everywhere', "UPDATE users SET token_valid_after = '2999-01-01 00:00:00' WHERE id = 1", 'UPDATE users SET token_valid_after = NULL WHERE id = 1', 401],
+        ]) {
+            during = () => db.prepare(change).run();
+            r = await call('POST', '/api/v1/history/analysis', 'a', { period: 'week' });
+            await db.prepare(undo).run();
+            assert.strictEqual(r.status, status, `${label} while AI answered: ${r.status} ${JSON.stringify(r.body)}`);
+            assert.ok(!r.body.text && !r.body.items, `${label} while AI answered drops the answer`);
+        }
+
+        // AI failing is a plain error; the titles were sent, so the mark is written.
         await db.prepare("UPDATE users SET history_ai_read_at = '2000-01-01 00:00:00' WHERE id = 1").run();
         reply = { status: 429, body: { error: 'quota.exceeded' } };
         r = await call('POST', '/api/v1/history/analysis', 'a', { period: 'day' });
@@ -247,6 +291,15 @@ const { createHistoryRoutes } = require('../server/history/routes');
         assert.strictEqual(calls.length, n1, 'an ended session sends nothing');
         assert.strictEqual((await mark()).history_ai_read_at, '2000-01-01 00:00:00');
         await db.prepare('UPDATE users SET token_valid_after = NULL WHERE id = 1').run();
+        // ... and one that lands after that check, right before the mark (while the subject and the AI token were made):
+        // the mark requires the cutoff the check accepted, so nothing is sent and no one pays.
+        beforeMark = () => db.prepare("UPDATE users SET token_valid_after = '2999-01-01 00:00:00' WHERE id = 1").run();
+        r = await call('POST', '/racy/analysis', 'a', { period: 'week' });
+        assert.strictEqual(beforeMark, null, 'the revocation landed after the session check');
+        assert.strictEqual(r.status, 401, JSON.stringify(r.body));
+        assert.strictEqual(calls.length, n1, 'a revocation after the session check sends nothing');
+        assert.strictEqual((await mark()).history_ai_read_at, '2000-01-01 00:00:00');
+        await db.prepare('UPDATE users SET token_valid_after = NULL WHERE id = 1').run();
 
         // AI too slow: 504, but the titles left, so the mark says when and how many. The retry replays that same AI run
         // (its idempotency key) instead of paying for a second one; after a final answer the next ask is a new run.
@@ -260,13 +313,17 @@ const { createHistoryRoutes } = require('../server/history/routes');
         const slowKey = calls[n1].body.idempotency_key;
         assert.ok(slowKey, 'the timed-out send carried a replay key');
         reply = { status: 202, body: { run: { status: 'running' } } };   // still running when the wait ends
-        r = await call('POST', '/api/history/analysis', 'a', { period: 'week' });
+        // The retry lands on a router with no memory of the send (/racy is its own database handle, as after a restart):
+        // the key is kept with the account, so it still replays the run instead of paying for a second one.
+        r = await call('POST', '/racy/analysis', 'a', { period: 'week' });
         assert.strictEqual(r.status, 502);
-        assert.strictEqual(calls[n1 + 1].body.idempotency_key, slowKey, 'the retry replays the run, on either mount');
+        assert.strictEqual(calls[n1 + 1].body.idempotency_key, slowKey, 'the retry replays the run after a restart');
+        assert.strictEqual((await db.prepare('SELECT history_ai_pending_key FROM users WHERE id = 1').get()).history_ai_pending_key, slowKey, 'kept until a final answer');
         reply = { status: 200, body: { run: { status: 'succeeded', output: { text: 'Late but here.' } }, replayed: true } };
         r = await call('POST', '/api/v1/history/analysis', 'a', { period: 'week' });
         assert.strictEqual(r.status, 200); assert.strictEqual(r.body.text, 'Late but here.');
-        assert.strictEqual(calls[n1 + 2].body.idempotency_key, slowKey);
+        assert.strictEqual(calls[n1 + 2].body.idempotency_key, slowKey, 'on either mount');
+        assert.strictEqual((await db.prepare('SELECT history_ai_pending_key FROM users WHERE id = 1').get()).history_ai_pending_key, null, 'a final answer ends the replay');
         r = await call('POST', '/api/v1/history/analysis', 'a', { period: 'week' });
         assert.notStrictEqual(calls[n1 + 3].body.idempotency_key, slowKey, 'a new ask after an answer is a new run');
         // A different set of titles is never sent under the old key.
