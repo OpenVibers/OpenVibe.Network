@@ -294,6 +294,10 @@ sudo apt install certbot python3-certbot-dns-cloudflare
 
 7. Use `POST /api/admin/deploy/certs/renew` to renew existing certs.
 
+8. After any nginx reload, check `/var/log/nginx/error.log` for `[emerg]` (a refused reload still reports success), then
+   run `node scripts/verify-api-limit.js` to prove the running proxy's `/api/` limit: CORS preflights are not counted and
+   a refusal is a CORS-readable 429 with Retry-After. It exits 0 on a pass, 1 on a fail and 2 when the limit was not reached.
+
 ### Notes
 
 - The deploy module does not replace a full deployment toolchain; it is a built-in helper for cert issuance and Nginx preview.
