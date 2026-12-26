@@ -172,6 +172,23 @@ it. An unknown answer (see above) is neither: no strike, and an open alert stays
 a switch or a key; its Test is recorded like Setup's, so a confirmed "off" hides the button and a pass brings it back.
 `test/signin-key-watch.test.js` covers it.
 
+**Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
+(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. Each answer is also kept as
+that provider's last test (an `ai_config_test` row per set, testable key, in Test's shape: tied to the value it tried,
+with Test's outcome rule, `passed`, `failed` or `unverified`, and `started_at` when that app's check began), so its rows
+go from Not tested to Connected or Not working after the press. A provider's check tries its client id and secret together, so
+each row's digest covers every field of that provider, as Test's does (`testedDigest`): saving a new secret makes the old
+answer stale on the client id row too. An unknown answer (see above) is kept as Test keeps it, `unverified` with
+`unknown: true`, and the box says Unknown, not Not working. It is kept once per check, and not at all when the
+sign-in settings changed while it checked, the stored keys could not be read or the row could not be saved, nor for an
+app whose row a Test answered for after that app's check began (the Test's answer is newer and stays; the page says so).
+Each app's check is that app's Test, so it is recorded in `signin_provider_health` the same way (a confirmed "off" hides
+the button, a pass brings it back). No switch, key or alert changes; the press is audited as `setup_signin_check`. A second press while a check runs shares
+its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A
+discovery document with no https token endpoint counts as not working (the keys could not be checked).
+`test/setup-signin-check.test.js`, `test/setup-signin-check-records.test.js` and `test/setup-signin-check-late.test.js`
+cover it.
+
 ## Signing out
 
 A site's **Sign out** ends that site's session and keeps the browser from signing back in quietly (`ov_sso_hint=guest`).
