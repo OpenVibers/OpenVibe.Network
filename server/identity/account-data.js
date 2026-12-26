@@ -15,6 +15,8 @@ const cache = require('openvibe-shared/cache-policy');
  *   - providers, sessions, OAuth tokens and codes, reset and verification tokens;
  *   - modules, follows and blocks both ways, notifications, preferences, push subscriptions, effects;
  *   - history, username history, the sign-in IP log and email log;
+ *   - their cards in the network feed (feed_items), which no read lists and no later write stores again;
+ *   - creator analytics (creator_streams: the person's stream titles, times and counts);
  *   - project memberships; a project the person owns passes to another owner or admin, else it is archived and
  *     its apps revoked;
  *   - the person's paired node principals, revoked and announced as network.link.revoked@1.
@@ -231,6 +233,9 @@ async function networkPart(db, userId) {
         add('connections.json', connections.rows, connections.truncated);
         const grants = await rowsOf(db, 'connection_grants', `subject_id IN ${inS}`, subjects);
         add('connection_grants.json', grants.rows, grants.truncated);
+        // Domains proven for a private network (plan 167): the domain and its state; the TXT value is left out.
+        const meshDomains = await rowsOf(db, 'mesh_domains', `subject IN ${inS}`, subjects);
+        add('mesh_domains.json', meshDomains.rows, meshDomains.truncated);
     }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
@@ -282,9 +287,10 @@ async function networkPart(db, userId) {
             ...r, doc: typeof r.doc === 'string' ? (() => { try { return JSON.parse(r.doc); } catch { return r.doc; } })() : r.doc, active: !!r.active,
         })) : []);
     await byUser('history.json', 'user_history');
-    // P1 raw requests collected under this account; omit cross-request pseudonyms from the personal ZIP.
+    // P1 raw requests collected under this account or one folded into it (nested folds too, as erasure deletes them);
+    // omit cross-request pseudonyms from the personal ZIP.
     if (await tableExists(db, 'analytics_p1_events')) {
-        const raw = await require('../analytics/p1-store').exportFor(db, u.id, ROW_LIMIT);
+        const raw = await require('../analytics/p1-store').exportFor(db, subjects, ROW_LIMIT);
         add('analytics-requests.json', raw.rows, raw.truncated);
     }
     // The Dock's state (the Dock plan 2026-10-30, K-D1): the little floating surface every OpenVibe site draws.
@@ -534,12 +540,22 @@ async function eraseOnce(db, candidate, at, now) {
         if (await tableExists(db, 'notifications')) await db.prepare(`UPDATE notifications SET sender_id = NULL, sender_name = 'Deleted account', sender_avatar = NULL WHERE sender_id IN ${inU}`).run(...userIds);
         if (await tableExists(db, 'analytics_events')) await db.prepare(`UPDATE analytics_events SET user_id = NULL WHERE user_id IN ${inU}`).run(...userIds);
         await del('analytics_p1_events', `account IN ${inS}`, subjects);
+        await del('creator_streams', `creator_subject IN ${inS}`, subjects, 'creator_streams');
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
         await del('person_presence', `subject_id IN ${inS}`, subjects, 'presence');
         // Linked accounts and their per-site grants (plan-restream B1): credentials are gone with the person and
         // every folded account, never left active for a tombstoned subject.
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
+        // Domains proven for a private network (plan 167): the proof goes with the person.
+        await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
+        // Connect (server/connect/): the sealed app logins and keys, every caller (its keys and grants: connect_grants
+        // cascades), the approvals, standing rules, call log and daily counters of the person and every folded account.
+        // A key of theirs answers 401 after this (connect/auth.js openAccount), and a call already under way writes no
+        // row back (callers.NOT_ERASED).
+        if (await tableExists(db, 'connect_credentials')) for (const s of subjects) count('connect_credentials', (await require('../connect/vault').eraseFor(db, s)).erased);
+        await del('connect_callers', `subject IN ${inS}`, subjects, 'connect_callers');
+        for (const t of ['connect_approvals', 'connect_rules', 'connect_log', 'connect_usage_daily']) await del(t, `subject IN ${inS}`, subjects);
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
@@ -558,6 +574,14 @@ async function eraseOnce(db, candidate, at, now) {
         await del('user_follows', `follower_subject IN ${inS} OR target_id IN ${inS}`, [...subjects, ...subjects], 'follows');
         // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
         await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
+        // Their cards in the network feed (a Live "<name> went live: …" card keeps the name in its title, and its first
+        // frame): gone with them, with the saved place of a removed Today card of theirs and the handles that named them.
+        // A collector's write after this finds the account erased and stores nothing (feed/store.js erasedActor).
+        await del('feed_today_tombstones', `source_id IN (SELECT source_id FROM feed_items WHERE source_service = 'today'
+            AND source_type = 'event' AND actor_subject IN ${inS})`, subjects, 'feed_today_tombstones');
+        await del('feed_items', `actor_subject IN ${inS}`, subjects, 'feed_items');
+        await del('feed_channel_people', `subject_id IN ${inS}`, subjects, 'feed_channel_people');
+        await del('feed_quest_people', `subject IN ${inS}`, subjects, 'feed_quest_people');
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');

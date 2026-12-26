@@ -33,17 +33,28 @@ router.post('/unsubscribe', async (req, res) => {
     res.json({ success: true });
 });
 
-/** GET /api/push/status — check subscription + live notification preferences */
+/**
+ * GET /api/push/status — check subscription + live notification preferences.
+ * Both choices are awaited: the reads are async, and an unawaited one was a Promise, so "stream" always read as off
+ * and "stream_live_all" never as on. No saved row is the default (stream on, every go-live off); a read that fails,
+ * or no notification service, answers 503 rather than passing the defaults off as the person's choice.
+ */
 router.get('/status', async (req, res) => {
-    const db = req.app.locals.db;
-    const subs = await db.prepare('SELECT id, endpoint, created_at FROM push_subscriptions WHERE user_id = ?').all(req.user.id);
     const notifService = req.app.locals.notificationService;
-    const streamPref = notifService
-        ? notifService._getPrefByCategory.get(req.user.id, 'stream') || { enabled: 1, sound: 1, toasts: 1 }
-        : { enabled: 1, sound: 1, toasts: 1 };
-    const allLivePref = notifService
-        ? notifService._getPrefByCategory.get(req.user.id, 'stream_live_all') || { enabled: 0 }
-        : { enabled: 0 };
+    if (!notifService) return res.status(503).json({ error: 'Notification service unavailable' });
+    let subs, streamPref, allLivePref;
+    try {
+        const db = req.app.locals.db;
+        [subs, streamPref, allLivePref] = await Promise.all([
+            db.prepare('SELECT id, endpoint, created_at FROM push_subscriptions WHERE user_id = ?').all(req.user.id),
+            notifService._getPrefByCategory.get(req.user.id, 'stream'),
+            notifService._getPrefByCategory.get(req.user.id, 'stream_live_all'),
+        ]);
+    } catch {
+        return res.status(503).json({ error: 'Push status unavailable' });
+    }
+    streamPref = streamPref || { enabled: 1 };
+    allLivePref = allLivePref || { enabled: 0 };
 
     res.json({
         ok: true,

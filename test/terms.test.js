@@ -25,12 +25,14 @@ const db = { prepare(sql) {
                 const [url, summary, k] = a;
                 const r = rows.get(k);
                 if (!r) return { changes: 0 };
+                if (/AND status = 'open'/.test(q) && r.status !== 'open') return { changes: 0 };
                 Object.assign(r, { status: 'done', url, summary });
                 return { changes: 1 };
             }
             return { changes: 0 };
         },
         get: async (...a) => {
+            if (/SELECT status FROM term_requests/.test(q)) { const r = rows.get(a[0]); return r ? { status: r.status } : undefined; }
             if (/^INSERT INTO term_request_days/.test(q)) {
                 const [who, day, max] = a;
                 const n = days.get(`${who}|${day}`) || 0;
@@ -109,6 +111,11 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     rows.delete('visit example.shop');
     assert.strictEqual((await terms.done('Tailscale Funnel', 'https://example.com/x')).ok, false, 'only an OpenVibe page answers a request');
     assert.strictEqual((await terms.done('Tailscale Funnel', 'https://openvibe.wiki/glossary/tailscale-funnel', 'Publish a local service to the internet')).ok, true);
+    const secondAnswer = await terms.done('Tailscale Funnel', 'https://openvibe.wiki/other', 'overwrite attempt');
+    assert.deepStrictEqual([secondAnswer.ok, secondAnswer.conflict], [false, true], 'a second answer conflicts instead of overwriting');
+    assert.strictEqual(rows.get('tailscale funnel').url, 'https://openvibe.wiki/glossary/tailscale-funnel', 'the first answer stands');
+    const missing = await terms.done('No Such Concept', 'https://openvibe.wiki/x');
+    assert.deepStrictEqual([missing.ok, missing.missing], [false, true], 'answering a missing request reports missing, not success');
     g = terms.get();
     const tf = g.terms.find((t) => t.label === 'Tailscale Funnel');
     assert.ok(tf && tf.url === 'https://openvibe.wiki/glossary/tailscale-funnel' && tf.kind === 'concept' && tf.id === 'concept:tailscale-funnel');
@@ -230,8 +237,8 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     } finally { second.close(); }
     // upgrade-from-current-main-schema: the day's counts table reaches a database production already migrated. The
     // openvibe-sdk/db runner refuses a pending file numbered below an applied one, and two files with one number, and the
-    // boot stops; so the table is a forward migration after every other one in the folder (main's newest; 0136 when this
-    // was last merged), its number unique.
+    // boot stops; so the table's number is its own, and it reaches a database that has every migration before it. Later
+    // migrations come after it as usual.
     {
         const fs = require('fs');
         const os = require('os');
@@ -244,12 +251,11 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         const own = files.filter((f) => /_term_request_days\.sql$/.test(f));
         assert.strictEqual(own.length, 1, 'one migration makes the table');
         const id = own[0].slice(0, 4);
-        const newest = files.filter((f) => f !== own[0]).map((f) => f.slice(0, 4)).sort().pop();
-        assert.ok(id > newest, `${own[0]} comes after main's newest migration, ${newest}`);
+        const newest = files.map((f) => f.slice(0, 4)).filter((n) => n < id).sort().pop();
         assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === id), own, 'and no other migration has its number');
-        // Main's schema: every other migration, without this one.
+        // The schema just before it: every earlier migration.
         const before = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-terms-upgrade-'));
-        for (const f of files) if (f !== own[0] && f.slice(0, 4) <= newest) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+        for (const f of files) if (f.slice(0, 4) <= newest) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
         const t = await createTestDb({ migrations: before, store: process.env.NETWORK_TEST_STORE || 'pglite', service: 'network', log: quiet });
         const asOwner = async (fn) => {
             if (!t.directUrl) return fn(t.db);

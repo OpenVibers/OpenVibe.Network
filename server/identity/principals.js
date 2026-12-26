@@ -126,7 +126,8 @@ const DEFAULT_GRANTS = [
     ['chat', 'network.modules.read', SELF_AUDIENCE, CHAT_NAMESPACES],
     ['chat', 'network.modules.write', SELF_AUDIENCE, CHAT_NAMESPACES],
     // Presence (plan 2026-10-22 track X item 9): Chat draws the dot in its DMs and member lists. The API enforces
-    // the follows-or-DM rule for the person it is asked about; Chat never sees a stranger's row.
+    // the rule for the person it is asked about (only people the seen person follows or is friends with);
+    // Chat never sees a stranger's row.
     ['chat', 'network.presence.read', SELF_AUDIENCE, []],
     // Chat's chat-app bots (plan A4) resolve a Telegram/Discord/Slack account to its linked OpenVibe
     // subject, and register/confirm/unlink the one-time links. Only svc:chat may reach those routes;
@@ -576,6 +577,8 @@ const DEFAULT_GRANTS = [
     // OpenVibe.Zone (contracts 0.173.0, ADR-031 amendment): Services lists its zones and deletes one for a project admin.
     ['services', 'zone.resource.read', 'openvibe.zone', []],
     ['services', 'zone.resource.control', 'openvibe.zone', []],
+    // OpenVibe.AI (contracts 0.499.0, plan item 212): Services lists the batches AI keeps (ai.batch, metadata only).
+    ['services', 'ai.resource.read', 'openvibe.ai', []],
     // Person-owned resources (contracts 0.176.0, ADR-048 amendment 2026-10-15): Services acts on a person's own robot,
     // room, restream definition or paste for them; each authority checks the owner it holds.
     ['services', 'bot.resource.control', 'openvibe.bot', []],
