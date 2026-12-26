@@ -218,6 +218,7 @@ if (form) {
             accepted: `${name} accepted it; it is saving it now`,
             saved: `Saved on ${name}`,
             declined: `${name} declined it`,
+            withdrawn: `You withdrew it; ${name} will not receive it`,
             expired: `Link removed it after 24 hours; ${name} did not accept it`,
         };
         return `${words[item.state] || words.pending} · ${size < 1048576 ? Math.max(1, Math.round(size / 1024)) + ' KB' : (size / 1048576).toFixed(1) + ' MB'}`;
