@@ -21,6 +21,16 @@
  * admin role that guards /api/admin/themes; a person sees and decides only the sections their role
  * opens, so this list never lets one product's reviewer approve another's. The theme decision is the
  * theme source's own (themes/routes.js reviewTheme: its reason rule and reviewed_by record). No alerts.
+ *
+ * App access requests are one more: a developer app's capability waiting in dev_grants. Today only the
+ * project's owner or admin approves one (developer/store.js decideGrant; staff do not), so the section
+ * lists only the requests of projects where the signed-in person holds that role, and each decision is
+ * decideGrant's own: its role check, allowance rule and dev_audit row. No alerts.
+ *
+ * OpenVibe.Media's images held by the unsafe-image review are one more section, read-only: staff holding
+ * staff.content.moderate see them (Media checks it again on its own GET /api/v1/review-queue). The list decides
+ * nothing for Media: each image links to OpenVibe.Vision's operator review, where its decision is made and logged.
+ * Off until NETWORK_REVIEW_MEDIA=1. No alerts.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -28,6 +38,8 @@ const contracts = require('openvibe-contracts');
 const kit = require('openvibe-shared/kit');
 const shell = require('openvibe-shared/shell');
 const themeSource = require('../themes/routes');
+const devStore = require('../developer/store');
+const devPolicy = require('../developer/policy');
 
 const SITES = [
     { id: 'wiki', name: 'OpenVibe.Wiki', env: 'OV_WIKI_INTERNAL_URL', fallback: 'http://127.0.0.1:4800' },
@@ -38,11 +50,29 @@ const SITES = [
 const SITE_BY_ID = new Map(SITES.map((s) => [s.id, s]));
 // Network's own review category: read from its database, decided by its own function, admins only.
 const THEMES = Object.freeze({ id: 'themes', name: 'Community themes', empty: 'No theme waits for review.' });
+// Network's developer apps: decided by the project's owner or admin, through decideGrant.
+const GRANTS = Object.freeze({ id: 'grants', name: 'App access requests', empty: 'No app in your projects waits for access.' });
+const GRANT_ROWS = 500;           // a person's own projects; the oldest first
+// Read-only: no form, no decision through Network. Media sends only pending and hidden images; anything else
+// (a quarantine is Vision's operator report, never a broad inbox) is dropped here as well.
+const MEDIA = Object.freeze({
+    id: 'media', name: 'OpenVibe.Media', env: 'OV_MEDIA_INTERNAL_URL', fallback: 'http://127.0.0.1:4100', service: 'media',
+    // A staff-map role (contracts.staff), not a service capability: the key is not `capability` so the contracts
+    // check (which reads `capability: '…'` as a route guard of Network's own) does not mistake it for one.
+    readOnly: true, staffCapability: 'staff.content.moderate', switch: 'NETWORK_REVIEW_MEDIA',
+    empty: 'No image waits for the image check.',
+});
+const VISION_REVIEW = 'https://openvibe.vision/review';
+const MEDIA_STATES = Object.freeze({
+    pending: { url: VISION_REVIEW, what: 'OpenVibe.Vision has not checked it yet, so nobody sees it. Its operator decides there.' },
+    hidden: { url: `${VISION_REVIEW}?category=sex_acts`, what: 'OpenVibe.Vision hid it. Its operator confirms or overrules that there.' },
+});
 const KIND_LABEL = Object.freeze({
     wiki_page: 'Wiki page', blog_draft: 'Blog draft', blog_post: 'Blog post',
-    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page', community_theme: 'Theme',
+    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page', community_theme: 'Theme', app_grant: 'App access',
+    media_image: 'Image',
 });
-const KINDS = new Set(Object.keys(KIND_LABEL).filter((k) => k !== 'community_theme'));   // what a publication may send
+const KINDS = new Set(Object.keys(KIND_LABEL).filter((k) => k !== 'community_theme' && k !== 'app_grant' && k !== 'media_image'));   // what a publication may send
 const DECISIONS = new Set(['approved', 'rejected']);
 const FIRST = 6;                  // per site before the rest fold behind "More (N)"
 const MAX_ITEMS = 2000;           // a service that answers too much cannot exhaust the page
@@ -69,8 +99,11 @@ const safeUrl = (u) => {
     return '#';
 };
 
-function serviceBase(site, env = process.env) {
-    return String(env[site.env] || site.fallback).replace(/\/+$/, '');
+/** Where a source is reached. A service Network already resolves (its URL registry, an admin's override included,
+ *  into config.services) is asked where every other Network call to it goes, read now; else the env, else loopback. */
+function serviceBase(site, env = process.env, config = null) {
+    const resolved = site.service && config && config.services && config.services[site.service] ? config.services[site.service].internalUrl : null;
+    return String(resolved || env[site.env] || site.fallback).replace(/\/+$/, '');
 }
 
 /** One item from a service, defensively shaped: a bad row is skipped, never rendered as trusted. */
@@ -103,12 +136,39 @@ function itemOf(raw, site, now) {
     };
 }
 
+/** One of Media's held images: shown, never decided here; its link is Vision's operator review, not Media's URL. */
+function mediaItemOf(raw, now) {
+    if (!raw || typeof raw !== 'object' || raw.site !== MEDIA.id || raw.kind !== 'media_image') return null;
+    const state = MEDIA_STATES[raw.state] ? raw.state : null;
+    if (!state || typeof raw.id !== 'string' || !raw.id || raw.id.length > 200) return null;
+    if (typeof raw.title !== 'string' || !raw.title) return null;
+    const createdAt = new Date(raw.createdAt);
+    if (!Number.isFinite(createdAt.getTime())) return null;
+    const reasons = Array.isArray(raw.reasons) ? raw.reasons.filter((r) => r && typeof r.text === 'string').slice(0, 6).map((r) => ({ code: String(r.code || ''), text: r.text.slice(0, 300) })) : [];
+    return {
+        site: MEDIA.id, kind: 'media_image', id: raw.id, title: raw.title.slice(0, 300), revision: null, state, ref: null,
+        url: MEDIA_STATES[state].url, editUrl: null, readOnly: true,
+        createdAt: createdAt.toISOString(), age: ageText(createdAt.toISOString(), now),
+        reasons: reasons.length ? reasons : [{ code: 'review_' + state, text: 'Held by the image check.' }],
+        reviewed: null,
+    };
+}
+
+/** The true number a read-only source holds (Media lists at most 500), or null when it did not say. */
+function reportedTotal(data, shown) {
+    const c = data && data.counts && typeof data.counts === 'object' ? Object.values(data.counts) : null;
+    if (!c || !c.length || !c.every((n) => Number.isInteger(n) && n >= 0)) return null;
+    const sum = c.reduce((a, b) => a + b, 0);
+    return sum >= shown ? sum : null;
+}
+
 /** Fetch every site's queue in parallel; a down service becomes a visible section error, not a blank page. */
-async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = 5000, env = process.env } = {}) {
+async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), timeoutMs = 5000, env = process.env, sources = SITES, config = null } = {}) {
     const errors = [];
     const items = [];
-    await Promise.all(SITES.map(async (site) => {
-        const base = serviceBase(site, env);
+    const totals = {};
+    await Promise.all(sources.map(async (site) => {
+        const base = serviceBase(site, env, config);
         try {
             const res = await fetchImpl(`${base}/api/v1/review-queue`, {
                 headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
@@ -116,14 +176,18 @@ async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), 
             });
             if (!res.ok) { errors.push({ site: site.id, name: site.name, status: res.status }); return; }
             const data = await res.json();
-            const rows = data && Array.isArray(data.items) ? data.items.slice(0, MAX_ITEMS) : [];
-            for (const row of rows) { const item = itemOf(row, site, now); if (item) items.push(item); }
+            // An answer without a list is a broken source, never "nothing is waiting".
+            if (!data || !Array.isArray(data.items)) { errors.push({ site: site.id, name: site.name, status: res.status }); return; }
+            const rows = data.items.slice(0, MAX_ITEMS);
+            let kept = 0;
+            for (const row of rows) { const item = site.readOnly ? mediaItemOf(row, now) : itemOf(row, site, now); if (item) { items.push(item); kept += 1; } }
+            if (site.readOnly) { const t = reportedTotal(data, kept); if (t != null) totals[site.id] = t; }
         } catch {
             errors.push({ site: site.id, name: site.name, status: 0 });
         }
     }));
     items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
-    return { items, errors, counts: Object.fromEntries(SITES.map((s) => [s.id, items.filter((i) => i.site === s.id).length])) };
+    return { items, errors, counts: Object.fromEntries(sources.map((s) => [s.id, totals[s.id] != null ? totals[s.id] : items.filter((i) => i.site === s.id).length])) };
 }
 
 /**
@@ -150,6 +214,46 @@ async function collectThemes({ db, now = Date.now(), after = null }) {
     }
 }
 
+/**
+ * The access requests of every active project where `subject` is owner or admin, as inbox items, oldest first (at most
+ * GRANT_ROWS of them), with the true number waiting: one developer may ask for every capability on every app.
+ */
+async function collectGrants({ db, subject, settings, now = Date.now() }) {
+    try {
+        const from = `FROM dev_grants g JOIN dev_apps a ON a.id = g.app_id JOIN dev_projects p ON p.id = a.project_id
+                JOIN dev_project_members m ON m.project_id = p.id AND m.subject_id = ? AND m.role IN ('owner', 'admin')
+                WHERE g.status = 'requested' AND a.revoked_at IS NULL AND p.archived_at IS NULL`;
+        const rows = await db.prepare(`SELECT g.app_id, g.capability, g.requested_by, g.requested_at, a.name AS app_name, a.environment,
+                    p.id AS project_id, p.name AS project_name, p.allowance,
+                    (SELECT u.username FROM users u WHERE g.requested_by = 'user:' || u.subject_id LIMIT 1) AS asked_by
+                ${from}
+                ORDER BY g.requested_at, g.app_id, g.capability LIMIT ?`).all(subject, GRANT_ROWS);
+        const total = rows.length < GRANT_ROWS ? rows.length : Number((await db.prepare(`SELECT COUNT(*) AS n ${from}`).get(subject)).n);
+        const items = rows.map((r) => {
+            const at = new Date(r.requested_at);
+            if (!Number.isFinite(at.getTime())) return null;
+            const cap = contracts.capabilities.get(r.capability);
+            // decideGrant's own allowance rule, said before the button: outside it, only Deny can work.
+            const inside = devPolicy.allowanceFor({ allowance: r.allowance }, { environment: r.environment }, settings).has(r.capability);
+            return {
+                site: GRANTS.id, kind: 'app_grant', id: r.capability, title: `${r.app_name} asks for ${r.capability}`.slice(0, 300),
+                revision: null, state: inside ? 'inside' : 'outside', ref: `${r.project_id}/${r.app_id}`, url: null, editUrl: null,
+                createdAt: at.toISOString(), age: ageText(at.toISOString(), now),
+                reasons: [
+                    { code: 'grant_requested', text: `${r.project_name} · ${r.environment} app · asked by ${r.asked_by || 'a member'}` },
+                    ...(cap && cap.description ? [{ code: 'capability', text: cap.description }] : []),
+                    inside ? { code: 'inside_allowance', text: 'Inside the project\'s allowance.' }
+                        : { code: 'beyond_allowance', text: 'Outside the project\'s allowance: staff must add it before it can be approved.' },
+                ],
+                reviewed: null,
+            };
+        }).filter(Boolean);
+        return { items, errors: [], total: Math.max(total, items.length) };
+    } catch {
+        return { items: [], errors: [{ site: GRANTS.id, name: GRANTS.name, status: 0 }], total: 0 };
+    }
+}
+
 function kindOf(kind) { return KIND_LABEL[kind] || kind; }
 
 function themeForms(item, csrf) {
@@ -163,8 +267,21 @@ function themeForms(item, csrf) {
     return `<span class="rq-actions">${approve}${reject}</span><small class="rq-what">${esc('Approving puts it in the public theme list. Rejecting keeps it private to its author, with your reason.')}</small>`;
 }
 
+function grantForms(item, csrf) {
+    const [project, app] = String(item.ref || '').split('/');
+    const base = { csrf, site: item.site, kind: item.kind, id: item.id, project: project || '', app: app || '' };
+    const approve = item.state === 'inside'
+        ? kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'approved' }, label: 'Approve access', icon: 'check', kind: 'primary', small: true }) : '';
+    const deny = kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'rejected' }, label: 'Deny', icon: 'ban', kind: 'quiet', small: true });
+    const what = item.state === 'inside'
+        ? 'Approving lets the app ask for this in its next token. Deny keeps it out.'
+        : 'Deny closes the request. It cannot be approved until staff add it to the project\'s allowance.';
+    return `<span class="rq-actions">${approve}${deny}</span><small class="rq-what">${esc(what)}</small>`;
+}
+
 function actionForms(item, csrf) {
     if (item.kind === 'community_theme') return themeForms(item, csrf);
+    if (item.kind === 'app_grant') return grantForms(item, csrf);
     const base = { csrf, site: item.site, kind: item.kind, id: item.id, revision: item.revision == null ? '' : String(item.revision), ref: item.ref || '', state: item.state || '' };
     // What Approve does, beside it (UI note #310, Codex 12-09: a draft offered "Approve (indexable)" with no word on
     // whether it publishes). Approving records a person's review: search engines may index the item; a draft stays a
@@ -178,9 +295,15 @@ function actionForms(item, csrf) {
     return `<span class="rq-actions">${approve}${keep}</span><small class="rq-what">${esc(what)}</small>`;
 }
 
+/** A read-only row's trail: where the decision is made, never a form. */
+function decideElsewhere(item) {
+    const go = kit.button({ label: 'Decide in OpenVibe.Vision', href: item.url, kind: 'quiet', small: true });
+    return `<span class="rq-actions">${go}</span><small class="rq-what">${esc(MEDIA_STATES[item.state].what)}</small>`;
+}
+
 function itemRow(item, csrf) {
     const href = item.editUrl || item.url;
-    const title = `<a href="${esc(safeUrl(href))}">${esc(item.title)}</a>`;
+    const title = href ? `<a href="${esc(safeUrl(href))}">${esc(item.title)}</a>` : esc(item.title);
     const why = item.reasons.map((r) => r.text).join(' · ');
     // Which kind of review the item already had: a person's, or the AI editor's (with its date).
     const who = item.reviewed ? (item.reviewed.kind === 'ai_editor' ? 'the AI editor' : 'a person') : null;
@@ -197,7 +320,7 @@ function itemRow(item, csrf) {
         meta,
         metaIso: item.createdAt,
         sub: [why, reviewedText].filter(Boolean).join(' · '),
-        trail: actionForms(item, csrf),
+        trail: item.readOnly ? decideElsewhere(item) : actionForms(item, csrf),
     });
 }
 
@@ -214,7 +337,11 @@ function pageLinks(site, items, paging) {
 
 function siteSection(site, items, csrf, paging = null) {
     const count = paging ? paging.count : items.length;
-    const list = items.length ? kit.list(items.slice(0, FIRST).map((i) => itemRow(i, csrf))) : kit.empty({ title: 'Nothing is waiting', text: site.empty || `${site.name} has no page waiting for a person's review.` });
+    // A read-only source says some wait but sent none this page can show: never "nothing is waiting".
+    const unshown = site.readOnly && !items.length && count > 0
+        ? kit.empty({ title: `${count} waiting, none shown`, text: `${site.name} says ${count} wait, but sent none this page can show. Reload to ask again.` })
+        : null;
+    const list = items.length ? kit.list(items.slice(0, FIRST).map((i) => itemRow(i, csrf))) : unshown || kit.empty({ title: 'Nothing is waiting', text: site.empty || `${site.name} has no page waiting for a person's review.` });
     const rest = items.slice(FIRST);
     const more = rest.length ? kit.fold({
         id: `rq-${site.id}-more`,
@@ -222,17 +349,19 @@ function siteSection(site, items, csrf, paging = null) {
         meta: `${count} in all`,
         body: kit.list(rest.map((i) => itemRow(i, csrf))),
     }) : '';
-    return kit.section({ id: `rq-${site.id}`, title: site.name, count, note: count ? 'Oldest first' : '', body: list + more + pageLinks(site, items, paging) });
+    // A read-only source lists only its oldest rows (Media at most 500) and has no next page here.
+    const cut = site.readOnly && items.length && count > items.length ? `<p class="rq-pages">${esc(`This shows the oldest ${items.length} of the ${count} waiting.`)}</p>` : '';
+    return kit.section({ id: `rq-${site.id}`, title: site.name, count, note: count ? 'Oldest first' : '', body: list + more + (site.readOnly ? cut : pageLinks(site, items, paging)) });
 }
 
-function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null, sources = SITES, total = items.length, paging = {} }) {
+function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null, sources = SITES, total = items.length, paging = {}, back = { href: '/admin', label: 'Admin' } }) {
     // Stacked sections, oldest waiting first; a site with nothing waiting sits at the end.
     const failed = new Set(errors.map((e) => e.site));
     const grouped = sources.filter((site) => !failed.has(site.id)).map((site) => ({ site, items: items.filter((i) => i.site === site.id) }))
         .sort((a, b) => (a.items[0] ? Date.parse(a.items[0].createdAt) : Infinity) - (b.items[0] ? Date.parse(b.items[0].createdAt) : Infinity));
     const stats = kit.stats([
         [total, 'waiting for review'],
-        ...sources.map((s) => [counts[s.id] || 0, s === THEMES ? 'Themes' : s.name.replace('OpenVibe.', '')]),
+        ...sources.map((s) => [counts[s.id] || 0, s === THEMES ? 'Themes' : s === GRANTS ? 'App access' : s === MEDIA ? 'Images' : s.name.replace('OpenVibe.', '')]),
     ], { label: 'Review queue numbers' });
     const notices = [
         saved && saved.error ? kit.notice({ kind: 'error', text: saved.error }) : '',
@@ -240,10 +369,10 @@ function renderPage({ items, errors, counts, csrf, config, now = Date.now(), sav
         ...errors.map((e) => kit.notice({ kind: 'warn', text: `${e.name} did not answer${e.status ? ` (${e.status})` : ''}; its section is missing.` })),
     ].join('');
     const empty = !total && !errors.length
-        ? kit.empty({ title: 'Nothing is waiting', text: sources.includes(THEMES) && sources.length === 1 ? 'Every community theme has a decision.' : 'Every publication has a person\'s decision for its AI-written text.', icon: 'check' })
+        ? kit.empty({ title: 'Nothing is waiting', text: sources.length === 1 && sources[0] === MEDIA ? MEDIA.empty : sources.length === 1 && sources[0] === GRANTS ? 'Every app access request in your projects has a decision.' : sources.includes(THEMES) && sources.length === 1 ? 'Every community theme has a decision.' : 'Every publication has a person\'s decision for its AI-written text.', icon: 'check' })
         : '';
     const body = `<main class="rq">
-${kit.head({ title: 'Review queue', sub: 'Everything waiting for a person, oldest first.', back: { href: '/admin', label: 'Admin' } })}
+${kit.head({ title: 'Review queue', sub: 'Everything waiting for a person, oldest first.', back })}
 ${notices}
 ${stats}
 ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, paging[site.id] || null)).join('\n')}
@@ -273,7 +402,7 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, 
 .rq .ovk-row-main{width:100%}
 .rq .ovk-row-trail{width:100%}
 .rq .ovk-row-top{flex-wrap:wrap}
-.rq .ovk-row-top strong{flex:1 1 100%;white-space:normal;overflow:visible;text-overflow:clip}
+.rq .ovk-row-top strong{flex:1 1 100%;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 .rq .ovk-row-top strong a{display:block;overflow-wrap:anywhere}
 .rq .ovk-row-sub>span:first-child{white-space:normal;overflow:visible}
 .rq-actions{justify-content:flex-start}
@@ -283,7 +412,7 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, 
 }
 </style>`,
         body,
-        navLinks: [{ label: 'Admin', href: '/admin' }],
+        navLinks: [{ label: back.label, href: back.href }],
         navbar: { service: 'network' },
         footer: { service: 'network', variant: 'compact' },
     });
@@ -311,7 +440,31 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     const editorial = (req) => Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, 'staff.editorial.manage'));
     // The same check as requireAdmin on /api/admin/themes: the theme source's reviewer role, not editorial staff's.
     const themeReviewer = (req) => Boolean(req.user && req.user.role === 'admin');
-    const anyReviewer = (req) => editorial(req) || themeReviewer(req);
+    const dbOf = (req) => (req.app.locals && req.app.locals.db) || db;
+    const devSettings = (req) => devPolicy.settings((req.app.locals && req.app.locals.config) || config);
+    // The role that approves an app's access today: owner or admin of an active project (decideGrant's need: 'admin').
+    // → the person as a developer actor, or null. Being site staff adds nothing here, as in decideGrant.
+    // A lookup that failed (the database dropped the query) is neither "no role" nor a thrown request: req.rqGrantFailed
+    // is set, and the page, the count and the form each say it could not check.
+    const grantActor = async (req) => {
+        if (req.rqGrantActor !== undefined) return req.rqGrantActor;
+        req.rqGrantActor = null;
+        req.rqGrantFailed = false;
+        if (!req.user || !dbOf(req)) return null;          // no developer database mounted: no projects to review
+        try {
+            const d = await dbOf(req);
+            let actor = null;
+            try { actor = await devStore.actorOf(d, req.user); } catch (err) { if (!(err instanceof devStore.DevError)) throw err; }
+            if (actor && await d.prepare(`SELECT 1 FROM dev_project_members m JOIN dev_projects p ON p.id = m.project_id
+                    WHERE m.subject_id = ? AND m.role IN ('owner', 'admin') AND p.archived_at IS NULL LIMIT 1`).get(actor.subject)) req.rqGrantActor = actor;
+        } catch {
+            req.rqGrantFailed = true;
+        }
+        return req.rqGrantActor;
+    };
+    // Media's images: its own reviewer capability, and only once the switch is on (off by default).
+    const imageModerator = (req) => env[MEDIA.switch] === '1' && Boolean(req.user && req.tokenClaims && contracts.staff.can(req.tokenClaims, MEDIA.staffCapability));
+    const anyReviewer = async (req) => editorial(req) || themeReviewer(req) || imageModerator(req) || Boolean(await grantActor(req));
     // Only the sections the person's own role opens: publications for editorial staff, themes for admins.
     // `themesAfter`: the theme page to show (the page's ?themes_after=); the totals always count every pending row.
     const gather = async (req, themesAfter = null) => {
@@ -319,14 +472,31 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
         const paging = {};
         let got = { items: [], errors: [], counts: {} };
         if (editorial(req)) { got = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env }); sources.push(...SITES); }
+        if (imageModerator(req)) {
+            // Media is asked with the person's own token at the address the rest of Network uses (config, read now).
+            const m = await collect({ token: req.token, fetchImpl, now: now(), timeoutMs, env, sources: [MEDIA], config });
+            got.items.push(...m.items); got.errors.push(...m.errors); got.counts[MEDIA.id] = m.counts[MEDIA.id]; sources.push(MEDIA);
+            paging[MEDIA.id] = { count: m.counts[MEDIA.id], next: null, after: null };
+            got.items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
+        }
         if (themeReviewer(req)) {
             const t = await collectThemes({ db: (req.app.locals && req.app.locals.db) || db, now: now(), after: themesAfter });
             got.items.push(...t.items); got.errors.push(...t.errors); got.counts[THEMES.id] = t.total; sources.push(THEMES);
             paging[THEMES.id] = { count: t.total, next: t.next, after: t.after };
             got.items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
         }
-        // The true number waiting: every publication item and every pending theme, not only this page's rows.
-        const total = got.items.filter((i) => i.site !== THEMES.id).length + (got.counts[THEMES.id] || 0);
+        const actor = await grantActor(req);
+        if (req.rqGrantFailed) got.errors.push({ site: GRANTS.id, name: GRANTS.name, status: 0 });
+        if (actor) {
+            const g = await collectGrants({ db: await dbOf(req), subject: actor.subject, settings: devSettings(req), now: now() });
+            got.items.push(...g.items); got.errors.push(...g.errors); got.counts[GRANTS.id] = g.total; sources.push(GRANTS);
+            paging[GRANTS.id] = { count: g.total, next: null, after: null };
+            got.items.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.site < b.site ? -1 : a.site > b.site ? 1 : 0));
+        }
+        // The true number waiting: every publication item, every pending theme, every access request and every image
+        // Media holds, not only the rows shown.
+        const total = got.items.filter((i) => i.site !== THEMES.id && i.site !== GRANTS.id && i.site !== MEDIA.id).length
+            + (got.counts[THEMES.id] || 0) + (got.counts[GRANTS.id] || 0) + (got.counts[MEDIA.id] || 0);
         return { ...got, sources, paging, total };
     };
     const refuse = (req, res) => {
@@ -334,11 +504,21 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             name: 'network', service: 'network', title: 'Staff only', robots: 'noindex, nofollow',
             canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
             head: '<link rel="stylesheet" href="/shared/kit.css">',
-            body: `<main class="rq"><h1>Staff only</h1><p>Only OpenVibe editorial staff and admins use the review queue.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
+            body: `<main class="rq"><h1>Staff only</h1><p>Only OpenVibe editorial staff, moderators, admins and project owners use the review queue.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
             navLinks: [{ label: 'Admin', href: '/admin' }],
         }));
     };
-    const guard = [requireAuth, (req, res, next) => (anyReviewer(req) ? next() : refuse(req, res))];
+    // Nobody to judge: the projects could not be checked, and no other role opens the queue.
+    const unchecked = (req, res) => {
+        res.status(503).type('html').set('Cache-Control', 'no-store').set('Retry-After', '30').send(shell.page({
+            name: 'network', service: 'network', title: 'Review queue', robots: 'noindex, nofollow',
+            canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
+            head: '<link rel="stylesheet" href="/shared/kit.css">',
+            body: `<main class="rq"><h1>Review queue</h1><p>Your projects could not be checked just now. Nothing changed. Reload in a moment.</p><p><a href="/my">Account</a></p></main>`,
+            navLinks: [{ label: 'Account', href: '/my' }],
+        }));
+    };
+    const guard = [requireAuth, (req, res, next) => anyReviewer(req).then((ok) => (ok ? next() : req.rqGrantFailed ? unchecked(req, res) : refuse(req, res)), next)];
 
     router.get('/', guard, async (req, res, next) => {
         try {
@@ -350,6 +530,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             const failed = req.query.error ? { error: String(req.query.error).slice(0, 300) } : null;
             res.set('Cache-Control', 'no-store').type('html').send(renderPage({
                 ...got, csrf: csrfToken(req.user, key, now()), config, now: now(), saved: saved || failed,
+                back: editorial(req) || themeReviewer(req) ? { href: '/admin', label: 'Admin' } : { href: '/my', label: 'Account' },
             }));
         } catch (err) {
             next(err);
@@ -360,8 +541,11 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     // the oldest 49 days old, and nobody was told). Gathered like the page, with the reviewer's own token; a JSON
     // answer, so someone who is not editorial staff gets a 403 to read, not the staff-only page.
     router.get('/count', requireAuth, async (req, res, next) => {
-        if (!anyReviewer(req)) return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage or admin required' });
         try {
+            if (!await anyReviewer(req)) {
+                if (req.rqGrantFailed) return res.status(503).set('Cache-Control', 'no-store').set('Retry-After', '30').json({ error: 'unavailable', detail: 'your projects could not be checked; try again' });
+                return res.status(403).set('Cache-Control', 'no-store').json({ error: 'forbidden', detail: 'staff.editorial.manage or admin (or staff.content.moderate, when the Media section is on) required' });
+            }
             const got = await gather(req);
             const oldest = got.items.length ? Date.parse(got.items[0].createdAt) : NaN;
             res.set('Cache-Control', 'no-store').json({
@@ -393,6 +577,33 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
                 if (status !== 200) return back('error', String((out && out.error) || 'The theme was not saved.').slice(0, 300));
                 return back('saved', `${decision === 'approved' ? 'Approved' : 'Rejected'}: ${String(out.theme && out.theme.name || 'theme').slice(0, 100)}.`);
             }
+            if (String(b.site || '') === GRANTS.id) {
+                // decideGrant decides: the project's owner or admin, inside the allowance, with its own dev_audit row.
+                const actor = await grantActor(req);
+                if (!actor && req.rqGrantFailed) return back('error', 'Your projects could not be checked just now; nothing changed. Try again.');
+                if (!actor) return back('error', 'Only a project\'s owner or admin decides its app access.');
+                const decision = String(b.decision || '');
+                const project = String(b.project || ''), appId = String(b.app || ''), capability = String(b.id || '');
+                if (String(b.kind || '') !== 'app_grant' || !project || !appId || !capability || !DECISIONS.has(decision)) return back('error', 'That item could not be read. Reload the queue and try again.');
+                // The first decision stands: a stale form never turns a denied or revoked request into an approval. decideGrant
+                // checks that after its role check (a stranger to the project is told only "no such project") and in its update
+                // (of two forms sent at once, one decides).
+                const d = await dbOf(req);
+                try {
+                    await devStore.decideGrant(d, actor, project, appId, capability, decision === 'approved' ? 'approved' : 'denied', { ctx: req.ov || {}, settings: devSettings(req), pendingOnly: true });
+                } catch (err) {
+                    if (err instanceof devStore.DevError && (err.code === 'grant.not_pending' || err.code === 'grant.changed')) {
+                        // Past the role check: this person may see the request's status.
+                        const cur = await d.prepare('SELECT status FROM dev_grants WHERE app_id = ? AND capability = ?').get(appId, capability);
+                        return back('error', `This request was already ${cur ? cur.status : 'decided'}; nothing changed.`);
+                    }
+                    if (err instanceof devStore.DevError) return back('error', String(err.detail || err.code).slice(0, 300));
+                    throw err;
+                }
+                return back('saved', `${decision === 'approved' ? 'Approved' : 'Denied'}: ${capability.slice(0, 100)}.`);
+            }
+            // Media's images have no decision here at all: Vision's operator review makes it.
+            if (String(b.site || '') === MEDIA.id) return back('error', 'Images are decided in OpenVibe.Vision, not here; nothing changed.');
             // Publications are editorial staff's to decide, whatever else the person may review.
             if (!editorial(req)) return back('error', 'Only editorial staff review the publications.');
             const site = SITE_BY_ID.get(String(b.site || ''));
@@ -448,4 +659,4 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
     return router;
 }
 
-module.exports = { SITES, THEMES, KIND_LABEL, collect, collectThemes, itemOf, renderPage, createReviewQueueRouter, csrfToken, csrfOk, ageText };
+module.exports = { SITES, THEMES, GRANTS, MEDIA, KIND_LABEL, collect, collectThemes, collectGrants, itemOf, mediaItemOf, renderPage, createReviewQueueRouter, csrfToken, csrfOk, ageText };

@@ -31,7 +31,7 @@ async function sendVerification(req, user, { force = false } = {}) {
     // Per-user: 1 per 3 minutes, N per day (site_settings email_verify_user_daily_cap, default 6).
     const recent = (await db.prepare("SELECT COUNT(*) AS c FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-3 minutes')").get(user.id))?.c || 0;
     if (recent > 0) return { ok: false, reason: 'rate-limited' };
-    const dayCap = parseInt(await db.getSetting('email_verify_user_daily_cap'), 10) || 6;
+    const dayCap = await require('../notifications/email-limits').appliedLimit(db, 'email_verify_user_daily_cap');
     const today = (await db.prepare("SELECT COUNT(*) AS c FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-1 day')").get(user.id))?.c || 0;
     if (today >= dayCap) return { ok: false, reason: 'cap' };
     // Same address hammered from many accounts (abuse) — 5/day per address.
