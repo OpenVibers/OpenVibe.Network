@@ -151,8 +151,7 @@ function router({ requireAuth, signToken, sanitizeUser }) {
             await db.prepare('INSERT INTO user_mfa (user_id, generation) VALUES (?, ?) ON CONFLICT (user_id) DO NOTHING').run(u.id, random());
             let codes = [];
             if (!(await db.prepare('SELECT code_hash FROM mfa_recovery_codes WHERE user_id = ?').get(u.id))) {
-                codes = Array.from({ length: 10 }, () => crypto.randomBytes(10).toString('hex').toUpperCase());
-                for (const code of codes) await db.prepare('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)').run(u.id, await bcrypt.hash(code, 10));
+                codes = await mfa.issueRecoveryCodes(db, u.id);
             }
             await invalidate(db, u.id);
             return { ok: true, recovery_codes: codes };
