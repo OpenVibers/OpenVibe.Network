@@ -1011,6 +1011,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return 1;
     }
 
+    /** A source's count, or null when it does not say one. Number(null) is 0: a number Report withheld was "Page views, 30 days: 0". */
+    const countOf = (v) => (v == null || v === '' || !Number.isSafeInteger(Number(v)) || Number(v) < 0 ? null : Number(v));
+
     async function reportCard() {
         const at = now();
         let stats = null;
@@ -1022,14 +1025,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             // The time is not in the words: each reader's own clock says it (feed.item@1 1.2.0 stat.at, openvibe-shared
             // 4.248.0). The side numbers are today's: people (signed in and guests), signed in, page views, new
             // accounts, streaming now. Each is there only when its source answered.
-            const todayOf = (daily) => { const d = (Array.isArray(daily) ? daily : []).find((x) => x && x.day === day); return d && Number.isSafeInteger(Number(d.n)) ? Number(d.n) : null; };
+            const todayOf = (daily) => { const d = (Array.isArray(daily) ? daily : []).find((x) => x && x.day === day); return d ? countOf(d.n) : null; };
             const people = Number(peak.members_day || 0) + Number(peak.guests_day || 0);
             const facts = [
                 people > 0 ? { label: 'people today', n: people } : null,
                 Number(peak.members_day) > 0 ? { label: 'signed in today', n: Number(peak.members_day) } : null,
                 stats ? (todayOf(stats.pageviews_daily) != null ? { label: 'page views today', n: todayOf(stats.pageviews_daily) } : null) : null,
                 stats && stats.accounts ? (todayOf(stats.accounts.daily) != null ? { label: 'new accounts today', n: todayOf(stats.accounts.daily) } : null) : null,
-                stats && stats.live && Number.isSafeInteger(Number(stats.live.live_now)) ? { label: 'live now', n: Number(stats.live.live_now) } : null,
+                stats && stats.live && countOf(stats.live.live_now) != null ? { label: 'live now', n: countOf(stats.live.live_now) } : null,
             ].filter(Boolean);
             const key = `peak:${day}`;
             const r = await upsert({ source_service: 'report', source_type: 'peak', source_id: key, kind: 'report',
@@ -1077,19 +1080,19 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             }
         }
         const totals = stats && stats.totals;
-        if (totals && Number.isSafeInteger(Number(totals.pageviews))) {
-            const pct = Number(totals.change_pct);
-            const views = Number(totals.pageviews);
+        const views = totals ? countOf(totals.pageviews) : null;
+        if (views > 0) {
+            const pct = totals.change_pct == null ? NaN : Number(totals.change_pct);
             const r = await upsert({ source_service: 'report', source_type: 'views', source_id: `views:${day}`, kind: 'report',
                 title: `Page views, 30 days: ${views.toLocaleString('en-US')}`,
-                text: [`${Number(totals.sites_open) || 0} sites open`, `${Number(totals.accounts) || 0} accounts`, Number.isFinite(pct) ? `${pct >= 0 ? '+' : ''}${pct}% on the 30 days before` : ''].filter(Boolean).join(' · '),
+                text: [countOf(totals.sites_open) ? `${countOf(totals.sites_open)} sites open` : '', countOf(totals.accounts) ? `${countOf(totals.accounts)} accounts` : '', Number.isFinite(pct) ? `${pct >= 0 ? '+' : ''}${pct}% on the 30 days before` : ''].filter(Boolean).join(' · '),
                 url: `${urls.report}/`, site: 'report', site_name: 'Report', actor_subject: null, origin: 'system', label: 'Report',
                 counts: { people: views }, trend: Number.isFinite(pct) ? { direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat', pct: Math.abs(pct) } : undefined,
                 occurred_at: new Date(at).toISOString(), touch: true });
             if (r.created) created++;
             // Per site (11-14, the owner: "per site breakdowns … each site tell us how many views it has … what's
             // trending"): the six busiest sites' views on the card, and a Trending card for the ones growing fastest.
-            const sites = (Array.isArray(stats.sites) ? stats.sites : []).filter((x) => x && x.short && Number.isSafeInteger(Number(x.pageviews)) && Number(x.pageviews) > 0);
+            const sites = (Array.isArray(stats.sites) ? stats.sites : []).filter((x) => x && x.short && countOf(x.pageviews) > 0);
             const busiest = sites.slice().sort((a, b) => Number(b.pageviews) - Number(a.pageviews)).slice(0, 6);
             if (busiest.length) {
                 await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'views' AND source_id = ?")
