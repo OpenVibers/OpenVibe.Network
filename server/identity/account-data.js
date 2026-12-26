@@ -248,6 +248,9 @@ async function networkPart(db, userId) {
         // Domains proven for a private network (plan 167): the domain and its state; the TXT value is left out.
         const meshDomains = await rowsOf(db, 'mesh_domains', `subject IN ${inS}`, subjects);
         add('mesh_domains.json', meshDomains.rows, meshDomains.truncated);
+        // The names proposed for their machines under those domains (stored only, never published).
+        const meshNames = await rowsOf(db, 'mesh_names', `subject IN ${inS}`, subjects);
+        add('mesh_names.json', meshNames.rows, meshNames.truncated);
     }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
@@ -596,6 +599,9 @@ async function eraseOnce(db, candidate, at, now) {
         // Notifications this person sent others stay, without their name or picture.
         if (await tableExists(db, 'notifications')) await db.prepare(`UPDATE notifications SET sender_id = NULL, sender_name = 'Deleted account', sender_avatar = NULL WHERE sender_id IN ${inU}`).run(...userIds);
         if (await tableExists(db, 'analytics_events')) await db.prepare(`UPDATE analytics_events SET user_id = NULL WHERE user_id IN ${inU}`).run(...userIds);
+        // A guest this person joined (POST /api/auth/anon/:token/link) stays a guest, no longer tied to the deleted account,
+        // so the same person signing up again can link it.
+        count('guest_links', (await db.prepare(`UPDATE anon_users SET linked_user_id = NULL, linked_at = NULL WHERE linked_user_id IN ${inU}`).run(...userIds)).changes);
         await del('analytics_p1_events', `account IN ${inS}`, subjects);
         await del('creator_streams', `creator_subject IN ${inS}`, subjects, 'creator_streams');
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
@@ -605,6 +611,7 @@ async function eraseOnce(db, candidate, at, now) {
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
         // Domains proven for a private network (plan 167): the proof goes with the person.
+        await del('mesh_names', `subject IN ${inS}`, subjects, 'mesh_names');
         await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
         // Connect (server/connect/): the sealed app logins and keys, every caller (its keys and grants: connect_grants
         // cascades), the approvals, standing rules, call log and daily counters of the person and every folded account.

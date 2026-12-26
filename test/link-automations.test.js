@@ -52,7 +52,7 @@ const automations = require('../server/link/automations');
         assert.ok(r.body.includes('does not list your automations'), 'it says plainly that it lists nobody\u2019s automations');
 
         // ── The strip: six tools, Automations marked as this page ──
-        assert.strictEqual((r.body.match(/class="lk-strip-a/g) || []).length, 6, 'six tools in the strip');
+        assert.strictEqual((r.body.match(/class="lk-strip-a/g) || []).length, 7, 'seven tools in the strip (Jobs too, plan 286)');
         const on = r.body.match(/<a class="lk-strip-a is-on" href="([^"]+)"[^>]*aria-current="page"/g) || [];
         assert.strictEqual(on.length, 1, 'exactly one tool is marked');
         assert.ok(on[0].includes('href="/automations"'), 'and it is Automations');

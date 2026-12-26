@@ -35,8 +35,8 @@ const createUsageRoutes = require('../server/usage/routes');
         assert.strictEqual(first.status, 200);
         assert.strictEqual(first.cache, 'private, no-store');
         assert.deepStrictEqual(first.body.agents, [
-            { agent: 'claude-code', name: 'Claude Code', windows: [{ name: 'Week', left_pct: 84, resets_at: '2026-12-01T00:00:00Z' }] },
-            { agent: 'cmd', name: 'Command Code', windows: [{ name: 'Week', left_pct: 0, resets_at: null }] },
+            { agent: 'claude-code', name: 'Claude Code', windows: [{ name: 'Week', left_pct: 84, resets_at: '2026-12-01T00:00:00Z' }], credits: [] },
+            { agent: 'cmd', name: 'Command Code', windows: [{ name: 'Week', left_pct: 0, resets_at: null }], credits: [] },
         ], 'only known windows, left as a share, no tasks or settings');
         assert.strictEqual(first.body.more, 'https://openvibe.codes/settings/spare');
         assert.deepStrictEqual(seen, [{ url: '/api/v1/me/spare', auth: 'Bearer person-token' }], 'Codes is asked with the person\'s own token');
