@@ -193,6 +193,11 @@ const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
 const formBody = express.urlencoded({ extended: true });
 const isConnectionsRequest = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path);
+// The hosted agent generator owns its 64 KiB JSON parser and error shape too. It marks its own requests through its
+// real mount and route (claimBody), so the exclusion covers every path Express routes to it (any casing, a trailing
+// slash), not a pattern that could drift from that.
+const agentGenerate = require('./agent-generate');
+app.use(agentGenerate.MOUNT, agentGenerate.claimBody());
 app.use((req, res, next) => {
     // QUERY bodies belong to the search facade, which reads plain text or JSON itself as raw UTF-8. Leaving them
     // to the generic parsers replaces a text/plain body with {} before the facade can read it.
@@ -200,10 +205,11 @@ app.use((req, res, next) => {
     // Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.
     // Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).
     if (isConnectionsRequest(req)) return next();
+    if (agentGenerate.ownsBody(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use((req, res, next) => (req.method === 'QUERY' || isConnectionsRequest(req) ? next() : formBody(req, res, next)));
+app.use((req, res, next) => (req.method === 'QUERY' || isConnectionsRequest(req) || agentGenerate.ownsBody(req) ? next() : formBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.
@@ -904,6 +910,9 @@ require('openvibe-shared/agent-layer').mount(app, {
     descriptor: require('./agent-descriptor'),
     render: require('./agent-pages').createAgentPages({ openStats, release }).renderPublicPage,
 });
+// Hosted agent generators (plan-agent-web item 17): POST a descriptor to /api/v1/agent/generate and get the
+// well-known files for that site back — rate-limited like the other public API surfaces.
+app.use(agentGenerate.MOUNT, rateLimit({ windowMs: 60_000, max: 120 }), agentGenerate.router());
 app.use(openStats.router);
 // The signed-out front door's list (public, aggregate, five-minute cache) and the signed-in person's own Try next
 // (private, no-store, computed from their own history plus Report's aggregate pairs). Neither names another person.
