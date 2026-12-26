@@ -44,10 +44,12 @@ function fakeFetch(routes) {
     assert.deepStrictEqual([row.kind, row.actor_subject, row.counts.likes], ['post', A, 3]);
     assert.strictEqual((await rows()).find((r) => r.source_id === 'shot').kind, 'pic');
     // A paste Community deleted leaves the feed (12-13: two deleted "QA 1213" pastes opened "Paste not found"); the
-    // thread it still lists stays; an empty read removes nothing.
+    // thread it still lists stays; an empty read removes nothing. Its silence is believed twice (plan card 31, SRC-01).
     src = make({ '/api/v1/activity': { items: [
         { id: '2', type: 'thread', title: 'A public thread', text: 'hello', url: 'https://openvibe.community/forum/status/t', actor: A, at: new Date(NOW - 60_000).toISOString(), counts: { likes: 3, comments: 1 } },
     ] } });
+    await src.communityActivity();
+    assert.ok((await rows()).some((r) => r.source_id === 'shot'), 'one read that misses the paste keeps it');
     await src.communityActivity();
     assert.ok(!(await rows()).some((r) => r.source_id === 'shot'), 'the deleted paste is gone from the feed');
     assert.ok((await rows()).some((r) => r.source_id === '2'), 'the thread Community still lists stays');
@@ -224,9 +226,26 @@ function fakeFetch(routes) {
     assert.deepStrictEqual(whereStat.facts[0], { label: 'on Live', n: 1 }, 'a site and how many are on it');
     assert.deepStrictEqual(peakCard.stat.facts[0], { label: 'people today', n: 1240 });
 
+    // 12-26 (the owner: "broke … fix the page views"): Report left its totals empty, and the card said "Page views, 30 days:
+    // 0 · +0% on the 30 days before". A number Report does not say is left out: no zero, no change, and the card keeps the last one.
+    const viewsRow = async () => (await rows()).find((r) => r.source_type === 'views');
+    assert.strictEqual((await viewsRow()).title, 'Page views, 30 days: 363,633');
+    assert.strictEqual((await viewsRow()).text, '56 sites open · 506 accounts · +44% on the 30 days before');
+    const where = { snapshot: () => ({ members: new Map([[A, { at: NOW, site: 'live' }]]), guests: 3 }), today: () => ({ day: DAY, members: 40, guests: 1200 }) };
+    src = make({ '/api/v1/stats': { totals: { pageviews: null, change_pct: null, sites_open: 56, accounts: 506 }, pageviews_daily: [{ day: DAY, n: null }], accounts: { daily: [{ day: DAY, n: 9 }] }, live: { live_now: null }, sites: [{ id: 'live', short: 'Live', pageviews: null }] } }, where);
+    await src.reportCard();
+    assert.strictEqual((await viewsRow()).title, 'Page views, 30 days: 363,633', 'an unknown total never replaces a known one with a zero');
+    const quietPeak = (await rows()).find((r) => r.source_type === 'peak').stat;
+    assert.deepStrictEqual((typeof quietPeak === 'string' ? JSON.parse(quietPeak) : quietPeak).facts.map((f) => f.label), ['people today', 'signed in today', 'new accounts today'], 'no "page views today: 0"');
+    src = make({ '/api/v1/stats': { totals: { pageviews: 312250, change_pct: null, sites_open: 59, accounts: null } } }, where);
+    await src.reportCard();
+    assert.strictEqual((await viewsRow()).title, 'Page views, 30 days: 312,250');
+    assert.strictEqual((await viewsRow()).text, '59 sites open', 'an unknown change or account count is not a zero either');
+
     // 11-20: a recording deleted on Live leaves the feed. Live's list ran past the 20 pages a run reads, so the removal,
     // which waited for its end, never ran (RePlayer009's deleted recording stayed, its preview a 404). A run removes what
-    // is missing from the stretch it read; an hourly run reads it all and removes older ones too.
+    // is missing from the stretch it read; an hourly run reads it all and removes older ones too. Each on the second read
+    // of its stretch that misses it (plan card 31, SRC-01).
     let liveList = Array.from({ length: 25 }, (_, i) => ({ kind: 'vod', id: `g${i + 1}`, href: `https://openvibe.video/watch?v=g${i + 1}`, title: `Stream ${i + 1}`,
         created_at: new Date(NOW - (i + 1) * 3600000).toISOString(), channel: { username: 'alex' } }));
     let asks = 0;
@@ -248,20 +267,28 @@ function fakeFetch(routes) {
     await pages.publicContent();
     let left = await recordings();
     assert.strictEqual(asks, 2, 'two pages');
-    assert.ok(!left.includes('g2'), 'a recording deleted from the stretch a run read leaves at once');
+    assert.ok(left.includes('g2'), 'one run that misses a recording keeps it');
+    clock = NOW + 8 * 60000;
+    await pages.publicContent();
+    left = await recordings();
+    assert.ok(!left.includes('g2'), 'a recording deleted from the stretch a run read leaves on the next run');
     assert.ok(left.includes('g5') && left.includes('g24'), 'ones further down wait for a deeper run');
     // Every 30 minutes, 20 pages.
     asks = 0; clock = NOW + 31 * 60000;
     await pages.publicContent();
     left = await recordings();
     assert.strictEqual(asks, 20);
-    assert.ok(!left.includes('g5') && left.includes('g24'), 'the 30-minute run reaches the middle');
-    // Hourly, the whole list.
+    assert.ok(left.includes('g5') && left.includes('g24'), 'the 30-minute run reaches the middle: a first miss');
+    // Hourly, the whole list: the middle one's second miss, the old one's first.
     asks = 0; clock = NOW + 61 * 60000;
     await pages.publicContent();
     left = await recordings();
     assert.ok(asks >= 22, `the whole list (${asks})`);
-    assert.ok(!left.includes('g24'), 'the hourly run reads it all and removes the old one');
+    assert.ok(!left.includes('g5') && left.includes('g24'), 'the next deep run removes the middle one');
+    clock = NOW + 122 * 60000;
+    await pages.publicContent();
+    left = await recordings();
+    assert.ok(!left.includes('g24'), 'the next hourly run reads it all and removes the old one');
     assert.strictEqual(left.filter((x) => /^g\d+$/.test(x)).length, 22);
 
     console.log('feed sources: community, today, quest, play, meme, pics, live, rundown, watch, space, work, deals, news and report map to feed.item@1');

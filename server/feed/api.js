@@ -24,6 +24,7 @@ const { createEffects } = require('./effects');
 const { createEventsPull } = require('./events');
 const session = require('../auth/session');
 const { couponOfferPage, couponRunUrl, couponOfferMatches } = require('./coupon-offers');
+const { ACTIVE: LEVELS_ACTIVE } = require('../levels/store');
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const KINDS = ['post', 'pic', 'clip', 'video', 'live', 'stream', 'rundown', 'quest', 'member', 'chat', 'event', 'wiki', 'update', 'work', 'deal', 'news', 'report', 'poll', 'game', 'meme', 'paste', 'episode', 'space', 'avatar', 'banner', 'follow', 'site'];
@@ -106,21 +107,23 @@ async function viewerOf(req, { db, publicKey, config }) {
  * The people the rows name, in one query: their name, their picture, their username (handle) and their
  * level (feed.item@1 1.1.0). The level is the one the leaderboard shows — person_levels.level, one for
  * a person who has no row yet — and null for a person who hides it from the leaderboard (the same rule
- * server/profile/card.js follows).
+ * server/profile/card.js follows) or whose account the board leaves out (store ACTIVE).
  */
 async function actorsFor(db, rows) {
     const subjects = [...new Set(rows.map((r) => r.actor_subject).filter((s) => /^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(s || ''))))];
     if (!subjects.length) return new Map();
     const users = await db.prepare(`SELECT u.subject_id, u.display_name, u.username, u.avatar_url,
-            COALESCE(l.level, 1) AS level, l.leaderboard
+            COALESCE(l.level, 1) AS level, l.leaderboard, (${LEVELS_ACTIVE}) AS live
         FROM users u LEFT JOIN person_levels l ON l.user_id = u.id
         WHERE u.subject_id IN (${subjects.map(() => '?').join(', ')})`).all(...subjects);
     return new Map(users.map((u) => [u.subject_id, {
         name: u.display_name || u.username,
         avatar: u.avatar_url || null,
         handle: String(u.username || '').match(/^[A-Za-z0-9_.-]{1,40}$/) ? String(u.username) : null,
-        // A person who hides their level from the leaderboard sends null; the level is never guessed.
-        level: u.leaderboard === false ? null : Math.min(1000, Math.max(1, Number(u.level) || 1)),
+        // A person who hides their level from the leaderboard sends null; the level is never guessed. So does an
+        // account the board and levels/batch leave out (erased, folded, banned or a guest): an erased tombstone has no
+        // Levels row left, and must not read as a live person at level 1.
+        level: u.leaderboard === false || !u.live ? null : Math.min(1000, Math.max(1, Number(u.level) || 1)),
     }]));
 }
 

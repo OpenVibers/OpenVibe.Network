@@ -9,15 +9,17 @@ const express = require('express');
 const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real tables are migrations/0108_term_requests.sql and
-// 0156_term_clicks.sql; test/term-clicks-migration.test.js runs the real click SQL on PGlite).
+// 0162_term_clicks.sql; test/term-clicks-migration.test.js runs the real click SQL on PGlite).
 const rows = new Map();
 const clickRows = new Map(); // term_clicks_daily stand-in: `${term_id}|${day}` -> clicks
+const mentionRows = new Map();
 const days = new Map();   // term_request_days (migrations/0138_term_request_days.sql)
 const db = { prepare(sql) {
     const q = sql.trim();
     return {
         get: async (...a) => {
             if (/SELECT status FROM term_requests/.test(q)) { const r = rows.get(a[0]); return r ? { status: r.status } : undefined; }
+            if (/^SELECT revision FROM term_mentions/.test(q)) return mentionRows.get(`${a[0]}|${a[1]}`);
             if (/^INSERT INTO term_clicks_daily/.test(q)) {
                 const [termId, day] = a;
                 const k = `${termId}|${day}`;
@@ -42,9 +44,20 @@ const db = { prepare(sql) {
                 days.set(`${who}|${day}`, n + 1);
                 return { count: n + 1 };
             }
-            return null;
+            return undefined;   // no publication head: discovery never saw these pages (withdrawals: term-mentions-migration.test.js)
         },
         run: async (...a) => {
+            if (/^INSERT INTO term_mentions/.test(q)) {   // ON CONFLICT DO NOTHING
+                const [termId, url, key, site, title, revision] = a;
+                if (mentionRows.has(`${termId}|${url}`)) return { changes: 0 };
+                mentionRows.set(`${termId}|${url}`, { term_id: termId, url, publication_key: key, site, title, revision, seen_at: '2026-12-19 00:00:00' });
+                return { changes: 1 };
+            }
+            if (/^UPDATE term_mentions SET/.test(q)) {
+                const [key, site, title, revision, termId, url] = a;
+                Object.assign(mentionRows.get(`${termId}|${url}`), { publication_key: key, site, title, revision });
+                return { changes: 1 };
+            }
             if (/^INSERT INTO term_requests/.test(q)) {
                 const [k, name, ctx] = a;
                 const r = rows.get(k);
@@ -62,12 +75,13 @@ const db = { prepare(sql) {
             return { changes: 0 };
         },
         all: async (...a) => {
+            if (/FROM term_mentions/.test(q)) return [...mentionRows.values()].filter((r) => r.term_id === a[0]).reverse().slice(0, a[1]);
             if (/status = 'done'/.test(q)) return [...rows.values()].filter((r) => r.status === 'done');
             if (/status = 'open'/.test(q)) return [...rows.values()].filter((r) => r.status === 'open').sort((x, y) => y.count - x.count).slice(0, a[0]);
             return [];
         },
     };
-} };
+}, tx: (fn) => fn() };
 const sites = [
     { id: 'live', name: 'Live', host: 'openvibe.live', tagline: 'Go live from your browser', status: 'open' },
     { id: 'soonish', name: 'Soonish', host: 'openvibe.soonish', status: 'soon' },
@@ -140,10 +154,34 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     assert.ok(tf && tf.url === 'https://openvibe.wiki/glossary/tailscale-funnel' && tf.kind === 'concept' && tf.id === 'concept:tailscale-funnel');
     assert.notStrictEqual(g.version, v1, 'the version moves when the registry does');
 
+    // Mentions: only known terms on pages of open OpenVibe sites are recorded, and they read back as backlinks.
+    assert.deepStrictEqual(await terms.recordMentions([
+        { term_id: 'connect', url: 'https://openvibe.live/post-1', site: 'blog', title: 'Post one', revision: '1' },
+        { term_id: 'nope', url: 'https://openvibe.live/post-1', revision: '1' },
+        { term_id: 'connect', url: 'https://example.com/x', revision: '1' },
+        { term_id: 'connect', url: 'http://openvibe.live/insecure', revision: '1' },
+        { term_id: 'connect', url: 'https://openvibe.soonish/x', revision: '1' },
+    ]), { ok: true, recorded: 1, withdrawn: 0, stale: 0 }, 'only known terms on pages of open OpenVibe sites are recorded');
+    // Review of 97368052, point 2: a report is bound to the publication revision it was rendered from. Without one it
+    // cannot be checked and is dropped; an older one never overwrites the row a newer revision wrote.
+    assert.deepStrictEqual(await terms.recordMentions([{ term_id: 'connect', url: 'https://openvibe.live/post-1', title: 'No revision' }]),
+        { ok: true, recorded: 0, withdrawn: 0, stale: 0 }, 'a report without a revision is not recorded');
+    assert.deepStrictEqual(await terms.recordMentions([{ term_id: 'connect', url: 'https://openvibe.live/post-1', title: 'Post one, edited', revision: '3' }]),
+        { ok: true, recorded: 1, withdrawn: 0, stale: 0 });
+    assert.deepStrictEqual(await terms.recordMentions([{ term_id: 'connect', url: 'https://openvibe.live/post-1', title: 'Post one', revision: '2' }]),
+        { ok: true, recorded: 0, withdrawn: 0, stale: 1 }, 'a delayed older report is stale');
+    assert.strictEqual((await terms.backlinks('connect'))[0].title, 'Post one, edited', 'the newer revision\'s title stays');
+    await terms.recordMentions([{ term_id: 'connect', url: 'https://openvibe.live/post-1', title: 'Post one', revision: '3' }]);
+    const links0 = await terms.backlinks('connect');
+    assert.strictEqual(links0.length, 1);
+    assert.strictEqual(links0[0].title, 'Post one');
+    assert.strictEqual(links0[0].site, 'live', 'the site is the one the page belongs to, not what the report claims');
+
     // The routes: public read with an ETag, signed-in requests, staff answers.
     const app = express();
     const requireAuth = (req, res, next) => {
         if (req.headers.authorization === 'Bearer ok') { req.user = { subject_id: 'usr_1', role: 'user' }; return next(); }
+        if (req.headers.authorization === 'Bearer staff') { req.user = { subject_id: 'usr_staff', role: 'admin' }; return next(); }
         return res.status(401).end();
     };
     app.use('/api/v1/terms', T.router({ terms, requireAuth }));
@@ -181,6 +219,42 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual((await r.json()).requested, 'Cloudflare Tunnel');
         assert.strictEqual((await post('/requests/done', { name: 'Cloudflare Tunnel', url: 'https://openvibe.wiki/x' }, 'Bearer ok')).status, 403, 'only staff answer');
         assert.deepStrictEqual((await fetch(`${base}/requests`).then((x) => x.json())).requests.map((x) => x.name), ['Cloudflare Tunnel']);
+        assert.strictEqual((await post('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@a', revision: '1' }] })).status, 401, 'recording mentions needs sign-in');
+        assert.strictEqual((await post('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@a', site: 'live', title: 'Alex is live', revision: '1' }] }, 'Bearer ok')).status, 403, 'a plain signed-in user cannot publish mentions: staff/service only');
+        assert.ok(!(await terms.backlinks('connect')).some((b) => b.url === 'https://openvibe.live/@a'), 'the refused user write recorded nothing');
+        r = await post('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@a', site: 'live', title: 'Alex is live', revision: '1' }] }, 'Bearer staff');
+        assert.strictEqual(r.status, 200);
+        assert.strictEqual((await r.json()).recorded, 1);
+        const one = await fetch(`${base}/connect`).then((x) => x.json());
+        assert.ok(one.backlinks.some((b) => b.url === 'https://openvibe.live/@a'), 'the term page carries its backlinks');
+        // Per-caller daily bound: a trusted writer past its quota gets 429, not more rows.
+        {
+            const app2 = express();
+            app2.use('/api/v1/terms', T.router({ terms, requireAuth, mentionsPerDay: 2 }));
+            const server2 = http.createServer(app2).listen(0);
+            const base2 = `http://127.0.0.1:${server2.address().port}/api/v1/terms`;
+            const post2 = (path, body, auth) => fetch(`${base2}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) }, body: JSON.stringify(body) });
+            try {
+                for (const n of ['b1', 'b2']) {
+                    const rr = await post2('/mentions', { mentions: [{ term_id: 'connect', url: `https://openvibe.live/@${n}`, revision: '1' }] }, 'Bearer staff');
+                    assert.strictEqual(rr.status, 200);
+                }
+                assert.strictEqual((await post2('/mentions', { mentions: [{ term_id: 'connect', url: 'https://openvibe.live/@b3', revision: '1' }] }, 'Bearer staff')).status, 429, 'past the per-caller daily bound: refused');
+                assert.ok(!(await terms.backlinks('connect')).some((b) => b.url === 'https://openvibe.live/@b3'), 'the over-quota write recorded nothing');
+                const app3 = express();
+                app3.use('/api/v1/terms', T.router({ terms, requireAuth, mentionsPerDay: 3 }));
+                const server3 = http.createServer(app3).listen(0);
+                const base3 = `http://127.0.0.1:${server3.address().port}/api/v1/terms`;
+                try {
+                    const post3 = (urls) => fetch(`${base3}/mentions`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer staff' }, body: JSON.stringify({ mentions: urls.map((u) => ({ term_id: 'connect', url: u, revision: '1' })) }) });
+                    const batch = await Promise.all(Array.from({ length: 6 }, (_, i) => post3([`https://openvibe.live/@c${i}a`, `https://openvibe.live/@c${i}b`])));
+                    const accepted = batch.filter((r) => r.status === 200);
+                    assert.strictEqual(accepted.length, 2, 'concurrent batches never exceed the daily quota');
+                    assert.strictEqual(batch.filter((r) => r.status === 429).length, 4);
+                    assert.ok((await terms.backlinks('connect', 200)).filter((b) => b.url.includes('@c')).length <= 3, 'at most the quota reaches the store');
+                } finally { server3.close(); }
+            } finally { server2.close(); }
+        }
     } finally { server.close(); }
     // Click limits (plan 330): the term is looked up before anything is counted, and the counters are the SDK's
     // bounded per-address, per-term ones in UTC-day windows, so filling them never resets or locks out anyone else.
@@ -303,16 +377,32 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         const edge = await Promise.all([click3('rss'), click3('rss')]);
         assert.deepStrictEqual(edge.map((x) => x.status).sort(), [200, 429], 'one of two clicks at once is the 30th');
 
-        // A failed detail read is not zero clicks, and is not kept for five minutes.
+        // A failed detail read is not zero clicks, and is not cached.
         failDetail = true;
         const broken = await fetch(`${base3}/connect`);
         assert.strictEqual(broken.status, 200, 'the term itself is still served');
-        assert.strictEqual((await broken.json()).clicks, null, 'unknown, not { today: 0, last_30d: 0 }');
+        const brokenBody = await broken.json();
+        assert.strictEqual(brokenBody.clicks, null, 'unknown, not { today: 0, last_30d: 0 }');
+        assert.ok(Array.isArray(brokenBody.backlinks) && !brokenBody.backlinks_unavailable, 'a failed click read leaves the backlinks served');
         assert.strictEqual(broken.headers.get('cache-control'), 'no-store', 'and not cached');
         failDetail = false;
         const healthy = await fetch(`${base3}/connect`);
-        assert.strictEqual(healthy.headers.get('cache-control'), 'public, max-age=300');
-        assert.ok((await healthy.json()).clicks.today >= 3, 'the next read has the real count');
+        assert.strictEqual(healthy.headers.get('cache-control'), 'no-cache', 'main\'s rule for the term page (it carries backlinks)');
+        const healthyBody = await healthy.json();
+        assert.ok(healthyBody.clicks.today >= 3, 'the next read has the real count');
+        assert.ok(healthyBody.backlinks.some((b) => b.url === 'https://openvibe.live/@a'), 'the term page carries its clicks and its backlinks');
+        // The backlinks read failing (main's backlinks_unavailable) keeps the clicks and is not cached either.
+        const noLinks = express();
+        noLinks.use('/api/v1/terms', T.router({ terms: { ...flaky, backlinks: async () => { throw new Error('down'); } }, requireAuth }));
+        const server4 = http.createServer(noLinks).listen(0);
+        try {
+            const r4 = await fetch(`http://127.0.0.1:${server4.address().port}/api/v1/terms/connect`);
+            assert.strictEqual(r4.headers.get('cache-control'), 'no-store');
+            const b4 = await r4.json();
+            assert.strictEqual(b4.backlinks_unavailable, true);
+            assert.deepStrictEqual(b4.backlinks, []);
+            assert.ok(b4.clicks && b4.clicks.today >= 3, 'the clicks are still read');
+        } finally { server4.close(); }
     } finally { server3.close(); }
 
     // The refund is for the day the slot was taken: a click that straddles midnight changes nothing on the new day.

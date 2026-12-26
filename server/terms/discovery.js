@@ -26,7 +26,11 @@
  * `deleted: true` (revision optional; an older one than the accepted head is stale) withdraws the page: its sightings
  * are removed, an automatic request no longer seen on two public pages takes back its ask (an open request nobody else
  * asked for leaves GET /api/v1/terms/requests), and a late call for that revision or an older one is refused until the
- * publisher sends a newer public revision. Writes lock the head, then the publication row, then sightings in name order.
+ * publisher sends a newer public revision. Its backlinks (term_mentions) go too, and its withdrawn head refuses a late
+ * mention report for it, so a page discovery never saw gets a withdrawn head as well. A newer public revision removes
+ * the backlinks reported from older ones, and a mention report older than the public head is refused, so a delayed
+ * report from a withdrawn revision cannot bring back a title the publisher has since changed. Writes lock the head,
+ * then the publication row, then sightings in name order.
  * A revision's digit runs lose their leading zeros ('07' is '7'), so a respelled retry is the same revision. Every AI
  * submission is reserved under the head lock only while the attempt owns its row and its revision is the public head;
  * each poll and recovery re-checks that, and an attempt a newer one took over never cancels their shared keyed run.
@@ -412,6 +416,27 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
         return retracted;
     }
 
+    /** The page's backlinks (term_mentions, served on GET /api/v1/terms/:id) go with it; under the head lock. */
+    async function withdrawMentions(publicationKey) {
+        await db.prepare('DELETE FROM term_mentions WHERE publication_key = ?').run(publicationKey);
+    }
+
+    /**
+     * The page's public revision is now rev: a backlink reported from an older revision (or with none) carries a title
+     * the publisher may have changed since, so it goes; the linking site reports the page again from rev. Under the
+     * head lock, which recordMentions takes first too, except on a page with no head yet: there a reporter may be
+     * rewriting a row while this runs. So the rows are locked before their revision is compared, and each delete
+     * holds only while the row still has the revision compared: a report from rev or newer that committed in between
+     * is never deleted.
+     */
+    async function supersedeMentions(publicationKey, rev) {
+        const rows = await db.prepare('SELECT term_id, url, revision FROM term_mentions WHERE publication_key = ? ORDER BY term_id, url FOR UPDATE').all(publicationKey);
+        for (const r of rows) {
+            if (r.revision != null && compareRevisions(r.revision, rev) >= 0) continue;
+            await db.prepare('DELETE FROM term_mentions WHERE term_id = ? AND url = ? AND revision IS NOT DISTINCT FROM ?').run(r.term_id, r.url, r.revision);
+        }
+    }
+
     /**
      * The publisher unpublished, hid or deleted the page: mark its head withdrawn (at the given revision, or the
      * accepted one) and withdraw its sightings in one transaction. In-flight attempts then record nothing.
@@ -421,10 +446,12 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
         await db.tx(async () => {
             let head = await db.prepare('SELECT revision FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
             if (!head) {
-                if (!rev) return;
+                // A page discovery never saw may still carry backlinks (term_mentions): its withdrawn head is the
+                // tombstone that refuses a late mention report. Without a revision it is withdrawn at '', which every
+                // real revision is newer than, so the publisher's next public revision still publishes it again.
                 const created = await db.prepare(`INSERT INTO term_discovery_heads (publication_key, revision, content_hash, url, status)
-                    VALUES (?, ?, '', ?, 'withdrawn') ON CONFLICT (publication_key) DO NOTHING`).run(page.key, rev, page.url);
-                if (created && (created.changes || created.rowCount) > 0) return;
+                    VALUES (?, ?, '', ?, 'withdrawn') ON CONFLICT (publication_key) DO NOTHING`).run(page.key, rev || '', page.url);
+                if (created && (created.changes || created.rowCount) > 0) { await withdrawMentions(page.key); return; }
                 head = await db.prepare('SELECT revision FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
                 if (!head) return;
             }
@@ -432,6 +459,7 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
             out.revision = rev || head.revision;
             await db.prepare("UPDATE term_discovery_heads SET revision = ?, status = 'withdrawn', updated_at = ov_now() WHERE publication_key = ?").run(out.revision, page.key);
             out.retracted = await withdrawSightings(page.key);
+            await withdrawMentions(page.key);
         });
         if (out.stale) throw fail(409, 'terms.stale_revision', 'a newer publication revision has already been accepted');
         return { ok: true, withdrawn: true, site: page.site, url: page.url, revision: out.revision || null, retracted: out.retracted, concepts: [], promoted: [] };
@@ -494,6 +522,8 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
                     VALUES (?, ?, ?, ?) ON CONFLICT (publication_key) DO NOTHING`).run(page.key, rev, contentHash, page.url);
                 if (created && (created.changes || created.rowCount) > 0) {
                     head = { publication_key: page.key, revision: rev, content_hash: contentHash, url: page.url, status: 'public' };
+                    // Backlinks may predate discovery's first sight of the page; none older than rev stays.
+                    await supersedeMentions(page.key, rev);
                 } else {
                     head = await db.prepare('SELECT publication_key, revision, content_hash, url, status FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(page.key);
                 }
@@ -510,8 +540,10 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
                     if (seen) { claim.stale = true; return; }
                     await db.prepare("UPDATE term_discovery_heads SET revision = ?, content_hash = ?, url = ?, status = 'public', updated_at = ov_now() WHERE publication_key = ?")
                         .run(rev, contentHash, page.url, page.key);
-                    // The old revision is no longer public: withdraw its page sightings before dispatching the new one.
+                    // The old revision is no longer public: withdraw its page sightings before dispatching the new one,
+                    // and the backlinks reported from it (or from older ones).
                     await withdrawSightings(page.key);
+                    await supersedeMentions(page.key, rev);
                 }
             }
             const insert = await db.prepare(`INSERT INTO term_discovery_publications

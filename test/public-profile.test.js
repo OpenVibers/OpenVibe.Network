@@ -98,7 +98,8 @@ const INSTANCES = [
         return json(404, { code: 'inventory.unknown_subject' });
     });
     await new Promise((r) => inv.listen(0, '127.0.0.1', r));
-    let clock = Date.now();
+    // A fixed clock in the next year: a Lately card's date says its year (it is not this year's).
+    let clock = Date.parse('2027-01-05T12:00:00Z');
     const selfToken = (aud, caps) => `tok:${aud}:${caps.join(',')}`;
     const fakeService = `http://127.0.0.1:${inv.address().port}`;
     // 12-12 ("interconnect … everything better"): what Ana did lately on every site, from Network's own feed.
@@ -145,7 +146,8 @@ const INSTANCES = [
             const at = r.text.indexOf('<h2 id="pf-recent">Lately on OpenVibe</h2>');
             assert.ok(at > 0, 'Lately on OpenVibe');
             const section = r.text.slice(at, r.text.indexOf('</section>', at));
-            const titles = [...section.matchAll(/<strong>([^<]*)<\/strong><span>([^<]*)<\/span>/g)].map((m) => `${m[1]} | ${m[2]}`);
+            // A counted card's line is its words and then its view count (profile-view-counts.test.js).
+            const titles = [...section.matchAll(/<strong>([^<]*)<\/strong><span(?: class="pf-meta"><span class="pf-meta-t")?>([^<]*)<\/span>(?:<span class="pf-meta-w">&#160;·&#160;([^<]*)<\/span>)?/g)].map((m) => `${m[1]} | ${[m[2], m[3]].filter(Boolean).join(' · ')}`);
             assert.deepStrictEqual(titles, ['Trail boots at &lt;half&gt; price | Deal · Deals · Dec 11, 2026', 'My first build log | Post · Community · Dec 10, 2026'],
                 'newest first, any site, once per address; never followers-only, never a new profile picture, never someone else\'s');
             assert.ok(section.includes('src="https://openvibe.network/api/v1/feed/picture?u=https%3A%2F%2Fm.media-amazon.com%2Fimages%2FI%2Fboots.jpg&amp;s=sig"'), 'a shop\'s picture through the feed\'s own address');

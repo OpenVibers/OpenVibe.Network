@@ -1,11 +1,11 @@
 'use strict';
-// The term click counts (migrations/0156_term_clicks.sql) on a real database (review of b7e1ebdf, points 1 and 4).
+// The term click counts (migrations/0162_term_clicks.sql) on a real database (review of b7e1ebdf, points 1 and 4).
 //   1. The file was numbered 0112, below 0119-0129 that production already applied, and the openvibe-sdk/db runner
 //      refuses a pending file numbered below an applied one ("0112 is older than applied migration 0129"), so the
-//      boot after deploy would fail and roll back; main later took 0138 to 0155 (its 0141 is coin_keys_per_app, which
-//      collided with this file's old 0141, and its 0155 is link_send_withdraw), so the file is 0156. This
-//      migrates a database with what main had when this was last merged (every file up to PRODUCTION_LAST, 0155), then
-//      adds the click migration: it must apply on top, once. Later migrations are left out of both steps, so one
+//      boot after deploy would fail and roll back; main later took 0138 to 0161 (its 0141 is coin_keys_per_app, which
+//      collided with this file's old 0141, and its 0156 is ai_activity_rollups, which collided with this file's old
+//      0156), so the file is 0162. This migrates a database with every file numbered below this one, then adds the
+//      click migration: it must apply on top, once. Files numbered above it are left out of both steps, so one
 //      landing after this does not break the test.
 //   2. The fake database in test/terms.test.js matches SQL by pattern, so the real statements never ran. Here
 //      terms.click() and terms.clicks() run on PGlite: the upsert adds to one row per term per day, and the 30-day
@@ -21,15 +21,17 @@ const T = require('../server/terms');
 
 const MIGRATIONS = path.join(__dirname, '..', 'migrations');
 const quiet = { log() {}, warn() {}, error() {} };
-const PRODUCTION_LAST = '0155';   // main's newest migration when this was last merged (0155_link_send_withdraw.sql)
 
 (async () => {
     const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4,}_.*\.sql$/.test(f)).sort();
     const mine = files.filter((f) => /^\d{4,}_term_clicks\.sql$/.test(f));
     assert.strictEqual(mine.length, 1, 'one term clicks migration');
     assert.strictEqual(new Set(files.map((f) => f.split('_')[0])).size, files.length, 'every migration number is unique');
-    const applied = files.filter((f) => f !== mine[0] && f.split('_')[0] <= PRODUCTION_LAST);
-    assert.ok(applied.some((f) => f.startsWith(`${PRODUCTION_LAST}_`)), `${PRODUCTION_LAST} is still in migrations/`);
+    const number = mine[0].split('_')[0];
+    // Only the files numbered below this one: production's ledger before it. A later migration stays out.
+    const applied = files.filter((f) => f.split('_')[0] < number);
+    assert.ok(applied.includes('0161_term_mentions_publication.sql'), 'this file is numbered after main\'s 0161');
+    assert.ok(!files.some((f) => f !== mine[0] && f.split('_')[0] === number), 'no other migration uses this number');
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-term-clicks-'));
     const before = path.join(tmp, 'before');
@@ -48,7 +50,7 @@ const PRODUCTION_LAST = '0155';   // main's newest migration when this was last 
     try {
         const first = await asOwner((db) => db.migrate({ dir: after, log: quiet }));
         assert.deepStrictEqual(first.applied.map((m) => [m.id, m.name, m.phase]), [[mine[0].split('_')[0], 'term_clicks', 'expand']],
-            `the click table applies on a database that already ran ${PRODUCTION_LAST}`);
+            'the click table applies on a database that already ran every migration below it');
         assert.deepStrictEqual(first.held, []);
         assert.deepStrictEqual((await asOwner((db) => db.migrate({ dir: after, log: quiet }))).applied, [], 'already applied');
 

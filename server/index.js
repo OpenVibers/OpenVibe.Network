@@ -193,6 +193,11 @@ const jsonBody = express.json({ limit: '1mb' });
 const linkSendJson = express.json({ limit: '40mb' });
 const formBody = express.urlencoded({ extended: true });
 const isConnectionsRequest = (req) => /^\/api\/v1\/connections(?:\/|$)/i.test(req.path);
+// The hosted agent generator owns its 64 KiB JSON parser and error shape too. It marks its own requests through its
+// real mount and route (claimBody), so the exclusion covers every path Express routes to it (any casing, a trailing
+// slash), not a pattern that could drift from that.
+const agentGenerate = require('./agent-generate');
+app.use(agentGenerate.MOUNT, agentGenerate.claimBody());
 app.use((req, res, next) => {
     // QUERY bodies belong to the search facade, which reads plain text or JSON itself as raw UTF-8. Leaving them
     // to the generic parsers replaces a text/plain body with {} before the facade can read it.
@@ -200,10 +205,11 @@ app.use((req, res, next) => {
     // Connections mounts its own 32 KiB JSON parser and error shape; the global parser would bypass both.
     // Express routes case-insensitively, so the parser exclusion must too (an uppercase path is the same route).
     if (isConnectionsRequest(req)) return next();
+    if (agentGenerate.ownsBody(req)) return next();
     if (req.method === 'POST' && /^\/api\/v1\/(?:node\/self\/send|me\/nodes\/send)$/.test(req.path)) return linkSendJson(req, res, next);
     return req.method === 'POST' && /^\/internal\/account-exports\/[^/]+\/parts$/.test(req.path) ? next() : jsonBody(req, res, next);
 });
-app.use((req, res, next) => (req.method === 'QUERY' || isConnectionsRequest(req) ? next() : formBody(req, res, next)));
+app.use((req, res, next) => (req.method === 'QUERY' || isConnectionsRequest(req) || agentGenerate.ownsBody(req) ? next() : formBody(req, res, next)));
 
 // ── CORS ─────────────────────────────────────────────────────
 // Origins are derived dynamically from the URL registry at request time.
@@ -509,6 +515,7 @@ eventsConsumer = await require('./notifications/events-consumer').createEventsCo
     db, notifications: notificationService, secrets: config.eventsWebhookSecrets,
     discord: () => app.locals.discordService || null, moderationAudit, projectUsage,
     sharing: { apply: (event) => require('./sharing/events').applyShareEvent(sharing, event) },
+    aiActivityEnabled: config.aiActivity.enabled,
 });
 console.log(`[Events consumer] ${eventsConsumer.enabled ? 'on' : 'off (NETWORK_EVENTS_SECRET unset)'}: POST /internal/events`);
 
@@ -783,6 +790,10 @@ if (require('./identity/report-transparency').isEnabled()) {
 // _openvibe.<domain>, the verified domain kept. Nothing uses it yet. Off unless NETWORK_MESH_DOMAINS is on.
 if (require('./link/mesh-domains').isEnabled()) {
     app.use('/api/v1/mesh/domains', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-domains').router(requireAuth));
+    // A name for a paired machine under a verified domain (<machine>.<domain>), stored as a proposal only: nothing
+    // is published. Bot, asked as the person, says the machine is theirs.
+    app.use('/api/v1/mesh/names', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-names').router(requireAuth,
+        { bot: require('./registry/machines').createBotClient({ baseUrl: config.services.bot.internalUrl, privateKey, issuer: config.jwt.issuer }) }));
 }
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
@@ -903,6 +914,9 @@ require('openvibe-shared/agent-layer').mount(app, {
     descriptor: require('./agent-descriptor'),
     render: require('./agent-pages').createAgentPages({ openStats, release }).renderPublicPage,
 });
+// Hosted agent generators (plan-agent-web item 17): POST a descriptor to /api/v1/agent/generate and get the
+// well-known files for that site back — rate-limited like the other public API surfaces.
+app.use(agentGenerate.MOUNT, rateLimit({ windowMs: 60_000, max: 120 }), agentGenerate.router());
 app.use(openStats.router);
 // The signed-out front door's list (public, aggregate, five-minute cache) and the signed-in person's own Try next
 // (private, no-store, computed from their own history plus Report's aggregate pairs). Neither names another person.

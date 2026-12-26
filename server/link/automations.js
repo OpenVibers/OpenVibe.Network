@@ -7,6 +7,8 @@
  * A page that promises tomorrow lies today: only what ships is here.
  */
 const glyphs = require('openvibe-shared/glyphs');
+// The look before first paint, as on Link's home page (server/link/page.js).
+const lookBoot = () => require('openvibe-shared/look-boot').tag();
 const pageLinks = require('../frame/page-links');
 const { SITE, DOCS } = require('./page');
 
@@ -71,6 +73,7 @@ function render({ releaseId } = {}) {
 <html lang="en">
 <head>
 <meta charset="utf-8">
+${lookBoot()}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(desc)}">
