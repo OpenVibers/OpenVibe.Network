@@ -100,12 +100,15 @@ const DEAL_FACTS = new WeakMap();
 
 /** The price of an offer, as the group item states it: both halves, or nothing. */
 function dealFacts(row) {
-    const amount = Number(row.price_amount);
+    // A column left empty is unknown: Number(null) is 0, and a card must never say an unknown price or price before is 0.
+    const num = (v) => (v == null || v === '' ? NaN : Number(v));
+    const amount = num(row.price_amount);
     const currency = String(row.price_currency || '').trim().toUpperCase();
     const price = Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency) ? { amount, currency } : null;
-    const was = Number(row.was_price);
+    // The price before is in the price's currency; without a price it compares with nothing.
+    const was = price ? num(row.was_price) : NaN;
     const store = clean(row.store_name, 60) || null;
-    if (!price && !Number.isFinite(was) && !store) return null;
+    if (!price && !store) return null;
     return { price, was: Number.isFinite(was) && was >= 0 ? was : null, store };
 }
 
