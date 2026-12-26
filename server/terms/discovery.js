@@ -424,13 +424,16 @@ function createDiscovery({ db, terms, sites, extract = null, aiUrl, privateKey, 
     /**
      * The page's public revision is now rev: a backlink reported from an older revision (or with none) carries a title
      * the publisher may have changed since, so it goes; the linking site reports the page again from rev. Under the
-     * head lock, which recordMentions takes first too.
+     * head lock, which recordMentions takes first too, except on a page with no head yet: there a reporter may be
+     * rewriting a row while this runs. So the rows are locked before their revision is compared, and each delete
+     * holds only while the row still has the revision compared: a report from rev or newer that committed in between
+     * is never deleted.
      */
     async function supersedeMentions(publicationKey, rev) {
-        const rows = await db.prepare('SELECT term_id, url, revision FROM term_mentions WHERE publication_key = ?').all(publicationKey);
+        const rows = await db.prepare('SELECT term_id, url, revision FROM term_mentions WHERE publication_key = ? ORDER BY term_id, url FOR UPDATE').all(publicationKey);
         for (const r of rows) {
             if (r.revision != null && compareRevisions(r.revision, rev) >= 0) continue;
-            await db.prepare('DELETE FROM term_mentions WHERE term_id = ? AND url = ?').run(r.term_id, r.url);
+            await db.prepare('DELETE FROM term_mentions WHERE term_id = ? AND url = ? AND revision IS NOT DISTINCT FROM ?').run(r.term_id, r.url, r.revision);
         }
     }
 

@@ -300,31 +300,39 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
         }
         const out = { ok: true, recorded: 0, withdrawn: 0, stale: 0 };
         if (!clean.length || !db) return out;
-        const { compareRevisions } = discoveryModule();
         // One transaction, so a failure part way records nothing (the route refunds the whole reservation). Lock
         // order matches discovery's withdrawal: the publication head first, then the page's mention rows; heads in
         // key order so two batches never wait on each other.
         clean.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
         await db.tx(async () => {
             out.recorded = 0; out.withdrawn = 0; out.stale = 0;
-            for (const m of clean) {
-                const head = await db.prepare('SELECT status, revision FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(m.key);
-                if (head && head.status === 'withdrawn') { out.withdrawn++; continue; }
-                if (head && compareRevisions(m.revision, head.revision) < 0) { out.stale++; continue; }
-                // Insert, or lock the existing row and overwrite it only from the same or a newer revision: two
-                // reports of one page racing cannot leave the older one standing.
-                const created = await db.prepare(`INSERT INTO term_mentions (term_id, url, publication_key, site, title, revision) VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (term_id, url) DO NOTHING`).run(m.termId, m.url, m.key, m.site, m.title, m.revision);
-                if (!(created && (created.changes || created.rowCount) > 0)) {
-                    const row = await db.prepare('SELECT revision FROM term_mentions WHERE term_id = ? AND url = ? FOR UPDATE').get(m.termId, m.url);
-                    if (row && row.revision != null && compareRevisions(m.revision, row.revision) < 0) { out.stale++; continue; }
-                    await db.prepare(`UPDATE term_mentions SET publication_key = ?, site = ?, title = ?, revision = ?, seen_at = ov_now()
-                        WHERE term_id = ? AND url = ?`).run(m.key, m.site, m.title, m.revision, m.termId, m.url);
-                }
-                out.recorded++;
-            }
+            for (const m of clean) out[await recordOne(m)]++;
         });
         return out;
+    }
+    // One report: 'recorded', 'withdrawn' or 'stale'. Insert, or lock the existing row and overwrite it only from the
+    // same or a newer revision: two reports of one page racing cannot leave the older one standing. On a page with no
+    // head yet, discovery's first sight of it may delete the row between our insert's conflict and our lock (a row
+    // from an older revision); then the head it created is read again and the report is written anew, so a report
+    // counted as recorded is always a stored row.
+    async function recordOne(m) {
+        const { compareRevisions } = discoveryModule();
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const head = await db.prepare('SELECT status, revision FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(m.key);
+            if (head && head.status === 'withdrawn') return 'withdrawn';
+            if (head && compareRevisions(m.revision, head.revision) < 0) return 'stale';
+            const created = await db.prepare(`INSERT INTO term_mentions (term_id, url, publication_key, site, title, revision) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (term_id, url) DO NOTHING`).run(m.termId, m.url, m.key, m.site, m.title, m.revision);
+            if (created && (created.changes || created.rowCount) > 0) return 'recorded';
+            const row = await db.prepare('SELECT revision FROM term_mentions WHERE term_id = ? AND url = ? FOR UPDATE').get(m.termId, m.url);
+            if (!row) continue;
+            if (row.revision != null && compareRevisions(m.revision, row.revision) < 0) return 'stale';
+            await db.prepare(`UPDATE term_mentions SET publication_key = ?, site = ?, title = ?, revision = ?, seen_at = ov_now()
+                WHERE term_id = ? AND url = ?`).run(m.key, m.site, m.title, m.revision, m.termId, m.url);
+            return 'recorded';
+        }
+        // The row kept vanishing under us: fail the batch (rolled back and refunded) rather than claim a backlink.
+        throw new Error('term mention row changed while recording');
     }
     /**
      * The pages that mentioned a term, newest first; never a page its publisher withdrew (even one reported while it

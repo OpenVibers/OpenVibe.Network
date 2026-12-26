@@ -19,6 +19,11 @@
 // delayed report of the withdrawn revision, since the writer checked only the head's status. Now every report names its
 // publication revision: one older than the public head, or than the stored row, is refused as stale, a newer public
 // revision removes the backlinks of older ones, and the read never serves a row older than the head.
+//
+// Review of ced69356, point 3: on a page with no discovery head, discovery's first head deleted a backlink by term and
+// URL only, so a reporter's revision 2 write that committed after discovery read the revision 1 row was deleted too.
+// Now discovery locks the rows before comparing and deletes only the revision it compared, and a reporter whose row
+// was deleted under it reads the new head again and writes the report anew instead of counting a missing row.
 //   node test/term-mentions-migration.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -79,11 +84,19 @@ const MAIN_LAST = '0154';       // main's last migration when this change was wr
             { id: 'wiki', service: 'wiki', name: 'Wiki', host: 'openvibe.wiki', status: 'open' },
             { id: 'blog', service: 'blog', name: 'Blog', host: 'openvibe.blog', status: 'open' },
         ];
-        // A stand-in database over the real one that can fail the n-th mention insert of a batch.
-        let failInsertAt = 0, inserts = 0;
+        // A stand-in database over the real one that can fail the n-th mention insert of a batch, and can run a
+        // concurrent writer's committed change just before the reporter locks an existing mention row.
+        let failInsertAt = 0, inserts = 0, beforeRowLock = null;
         const db = Object.assign(Object.create(t.db), {
             prepare(sql) {
                 const st = t.db.prepare(sql);
+                if (/^SELECT revision FROM term_mentions/.test(sql)) {
+                    return Object.assign(Object.create(st), { get: async (...a) => {
+                        const hook = beforeRowLock; beforeRowLock = null;
+                        if (hook) await hook();
+                        return st.get(...a);
+                    } });
+                }
                 if (!/INSERT INTO term_mentions/.test(sql)) return st;
                 return Object.assign(Object.create(st), { run: async (...a) => {
                     inserts++;
@@ -96,6 +109,23 @@ const MAIN_LAST = '0154';       // main's last migration when this change was wr
         const terms = T.createTerms({ db, sites, log: quiet });
         await terms.refresh();
         const discovery = createDiscovery({ db: t.db, terms, sites, extract: async () => [] });
+        // Discovery over a stand-in that runs a concurrent reporter's committed write right after discovery read a
+        // page's mention rows and before it deletes the superseded ones (what PostgreSQL's delete then sees).
+        let afterMentionRead = null;
+        const discoveryDb = Object.assign(Object.create(t.db), {
+            prepare(sql) {
+                const st = t.db.prepare(sql);
+                if (!/^SELECT term_id, url, revision FROM term_mentions/.test(sql)) return st;
+                return Object.assign(Object.create(st), { all: async (...a) => {
+                    const rows = await st.all(...a);
+                    const hook = afterMentionRead; afterMentionRead = null;
+                    if (hook) await hook();
+                    return rows;
+                } });
+            },
+            tx: (fn, opts) => t.db.tx(fn, opts),
+        });
+        const racingDiscovery = createDiscovery({ db: discoveryDb, terms, sites, extract: async () => [] });
         const urls = async (id = 'connect') => (await terms.backlinks(id, 200)).map((l) => l.url);
 
         // Born before: the keyless row cannot be checked against a withdrawal, so it is not served until reported again.
@@ -191,6 +221,42 @@ const MAIN_LAST = '0154';       // main's last migration when this change was wr
         const { key: unseenKey } = require('../server/terms/discovery').locatePage(unseen, sites);
         await t.db.prepare("INSERT INTO term_mentions (term_id, url, publication_key, site, title, revision) VALUES ('connect', ?, ?, 'wiki', 'Older', '5')").run(unseen, unseenKey);
         assert.strictEqual(await titleOf(unseen), undefined, 'the read leaves out a row older than the public head');
+
+        // Review of ced69356, point 3: a page with a revision 1 backlink and no discovery head. A reporter updates the
+        // row to revision 2 while discovery creates the first head at revision 2 from the revision 1 row it read; the
+        // delete must not take the reporter's committed revision 2 row with it.
+        const firstSight = 'https://openvibe.wiki/First-sight';
+        await terms.recordMentions([{ term_id: 'connect', url: firstSight, title: 'Revision one', revision: '1' }]);
+        afterMentionRead = () => t.db.prepare("UPDATE term_mentions SET title = 'Revision two', revision = '2' WHERE term_id = 'connect' AND url = ?").run(firstSight);
+        await racingDiscovery.discover({ service: 'wiki', url: firstSight, revision: '2', title: 'First sight', text: 'Words', published: true, visibility: 'public' });
+        assert.strictEqual(afterMentionRead, null, 'the concurrent report ran between the read and the delete');
+        assert.strictEqual(await titleOf(firstSight), 'Revision two', 'the reporter\'s committed revision 2 backlink survives discovery\'s first head');
+        // A revision 1 row that is still revision 1 at the delete goes, as before.
+        const firstOld = 'https://openvibe.wiki/First-sight-old';
+        await terms.recordMentions([{ term_id: 'connect', url: firstOld, title: 'Revision one', revision: '1' }]);
+        await racingDiscovery.discover({ service: 'wiki', url: firstOld, revision: '2', title: 'First sight', text: 'Words', published: true, visibility: 'public' });
+        assert.strictEqual(await t.db.prepare('SELECT 1 AS x FROM term_mentions WHERE url = ?').get(firstOld), undefined, 'the superseded row is still deleted');
+
+        // The other order: the reporter's insert meets the revision 1 row, then discovery's first head at revision 2
+        // deletes that row before the reporter locks it. The report is written anew, not counted on a missing row.
+        const gone = 'https://openvibe.wiki/Gone-under';
+        const { key: goneKey } = require('../server/terms/discovery').locatePage(gone, sites);
+        const discoveryFirstSight = async (u, k) => {
+            await t.db.prepare("INSERT INTO term_discovery_heads (publication_key, revision, content_hash, url) VALUES (?, '2', 'h', ?)").run(k, u);
+            await t.db.prepare("DELETE FROM term_mentions WHERE term_id = 'connect' AND url = ? AND revision = '1'").run(u);
+        };
+        await terms.recordMentions([{ term_id: 'connect', url: gone, title: 'Revision one', revision: '1' }]);
+        beforeRowLock = () => discoveryFirstSight(gone, goneKey);
+        assert.deepStrictEqual(await terms.recordMentions([{ term_id: 'connect', url: gone, title: 'Revision two', revision: '2' }]), { ok: true, recorded: 1, withdrawn: 0, stale: 0 });
+        assert.strictEqual(beforeRowLock, null, 'discovery ran between the reporter\'s insert and its lock');
+        assert.strictEqual(await titleOf(gone), 'Revision two', 'a report counted as recorded is a served backlink');
+        // And a revision 1 report caught the same way is refused against the head discovery just created.
+        const goneOld = 'https://openvibe.wiki/Gone-under-old';
+        const { key: goneOldKey } = require('../server/terms/discovery').locatePage(goneOld, sites);
+        await terms.recordMentions([{ term_id: 'connect', url: goneOld, title: 'Revision one', revision: '1' }]);
+        beforeRowLock = () => discoveryFirstSight(goneOld, goneOldKey);
+        assert.deepStrictEqual(await terms.recordMentions([{ term_id: 'connect', url: goneOld, title: 'Revision one', revision: '1' }]), { ok: true, recorded: 0, withdrawn: 0, stale: 1 });
+        assert.strictEqual(await t.db.prepare('SELECT 1 AS x FROM term_mentions WHERE url = ?').get(goneOld), undefined);
 
         // One batch, one transaction: a failure part way publishes nothing.
         inserts = 0; failInsertAt = 2;
