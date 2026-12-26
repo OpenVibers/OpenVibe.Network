@@ -17,6 +17,7 @@ const { SITES, ICON_ALIAS } = require('./frame/sites');
 const pageLinks = require('./frame/page-links');
 
 const esc = seo.esc;
+const shareCard = require('openvibe-shared/social').url('network', 'https://openvibe.network/shared');
 const TTL_MS = 5 * 60_000;
 const exact = (n) => Math.round(Number(n)).toLocaleString('en-US');
 
@@ -130,7 +131,7 @@ ${chart(day)}
 <meta name="description" content="${esc(desc)}">
 <meta name="robots" content="index, follow">
 <link rel="canonical" href="https://openvibe.network/ai">
-<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}"><meta property="og:type" content="website">
+<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}"><meta property="og:type" content="website"><meta property="og:url" content="https://openvibe.network/ai"><meta property="og:image" content="${esc(shareCard)}"><meta property="og:image:alt" content="OpenVibe.Network: one account for every OpenVibe site"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="${esc(shareCard)}">
 ${require('./boost').meta(releaseId)}
 ${require('openvibe-shared/app-icon').headTags({ site: 'network', iconBase: '/assets' })}
 <meta name="color-scheme" content="dark light">
@@ -154,7 +155,7 @@ ${require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links
 <h1>AI at work</h1>
 ${body}
 <aside class="aiw-note"><h2>What is counted</h2>
-<p>Finished work AI did for the sites themselves. What you ask AI for yourself, in a chat or a tool, isn’t in these numbers, and nobody’s name, prompt or answer is. “A few” means one to four. <a href="https://openvibe.ai/api/v1/work-day">The same counts as JSON</a> · <a href="/stats">Every site’s numbers</a> · <a href="/privacy">Privacy</a></p></aside>
+<p>Finished work AI did for the sites themselves. What you ask AI for yourself, in a chat or a tool, isn’t in these numbers, and nobody’s name, prompt or answer is. “A few” means one to four. <a href="/stats">Every site’s numbers</a> · <a href="/privacy">Privacy</a></p></aside>
 </main>
 ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' })}
 <script src="/shared/navbar.js" defer></script>
@@ -186,8 +187,7 @@ function createDay({ aiUrl, fetchImpl = globalThis.fetch, now = Date.now, ttlMs 
     };
 }
 
-function mount(app, { aiUrl = 'http://127.0.0.1:4700', releaseId = '', fetchImpl, now, log, applyLook = require('./look-boot').apply } = {}) {
-    const day = createDay({ aiUrl, fetchImpl, now, log });
+function mount(app, { aiUrl = 'http://127.0.0.1:4700', releaseId = '', fetchImpl, now, log, day = createDay({ aiUrl, fetchImpl, now, log }), applyLook = require('./look-boot').apply } = {}) {
     app.get('/ai', async (_req, res, next) => {
         try {
             const d = await day();

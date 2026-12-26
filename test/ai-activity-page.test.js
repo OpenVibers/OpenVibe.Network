@@ -32,6 +32,11 @@ async function main() {
     assert.match(html, /name="robots" content="index, follow"/);
     assert.ok(!/No public counts|not loaded yet/.test(html));
 
+    // openvibe.ai is somebody else's site: every address on the page is one of ours, or a path of this one.
+    const hosts = [...html.slice(html.indexOf('<main'), html.indexOf('</main>')).matchAll(/(?:href|src)="https?:\/\/([^/"]+)/g)].map((m) => m[1]);
+    const ours = new Set(require('../server/frame/sites').SITES.map((s) => s.host));
+    assert.deepEqual(hosts.filter((h) => !ours.has(h)), []);
+
     // Every card leads to a site over https and has words for each of its workflows.
     for (const a of AREAS) assert.ok(/^https:\/\//.test(a.href) && Object.values(a.work).every((w) => w.length > 3), a.name);
     // Words from an answer are never markup.
