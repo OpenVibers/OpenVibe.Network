@@ -1366,7 +1366,8 @@ app.get(['/', '/index.html'], (req, res) => {
 });
 // The hub of the whole network (SEO-9): every open site, from the same registry the home reads, so the two cannot
 // disagree. Built at boot from the site list, so a deploy is the only thing that changes it.
-require('./ai-activity-page').mount(app);
+// What AI did in the last day, from OpenVibe.AI's own counts.
+require('./ai-activity-page').mount(app, { aiUrl: config.services.ai.internalUrl, releaseId: release.release });
 app.get('/sites', (_req, res) => {
     res.set('Content-Type', 'text/html; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }));
     res.send(require('./sites/page').render({ releaseId: release.release }));

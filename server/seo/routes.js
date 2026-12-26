@@ -17,6 +17,7 @@ const PAGES = [
     { path: '/', changefreq: 'daily', priority: 1.0 },
     { path: '/updates', changefreq: 'daily', priority: 0.8 },
     { path: '/stats', changefreq: 'daily', priority: 0.7 },
+    { path: '/ai', changefreq: 'daily', priority: 0.6 },
     { path: '/sites', changefreq: 'weekly', priority: 0.8 },
     { path: '/agents', changefreq: 'weekly', priority: 0.9 },
     // The term registry as an indexable page (plan-link-graph-1218 piece 7; the page itself is #1525).
