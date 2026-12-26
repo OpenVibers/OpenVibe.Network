@@ -12,18 +12,22 @@
  *   codes    GET <codes>/api/v1/actions?subject=   (codes.actions.read)   coding tasks;
  *   ai       GET <ai>/api/v1/actions?subject=      (ai.actions.read)      AI runs on their behalf;
  *   domains  GET <domains>/api/v1/actions?subject= (domains.actions.read) DNS change proposals, approved or declined here.
+ * Each remote source is a typed declaration (server/actions/sources.js): its service, the capability and the GET route,
+ * checked against openvibe-contracts; OV_ACTIONS_SOURCES adds more without a change here.
  * Network signs its own short tokens for each (server/identity/self-token.js). Each source has ACTIONS_TIMEOUT_MS; a
  * slow, failing or not-yet-deployed one is left out and named in `sources` (partial: true), never failing the answer.
  * Every item is validated against common.action-item@1; one that is not valid is dropped, never shown half-formed.
+ * No call here follows a redirect: the person's subject goes only to the configured base, and only that service's
+ * answer is shown or taken as a decision (a redirect is the source unavailable, or the action failing).
  * The merged answer is kept CACHE_MS per person, and dropped when they act.
  */
 const express = require('express');
 const { validate, http } = require('openvibe-contracts');
 const confirmations = require('../developer/confirmations');
 const store = require('../developer/store');
+const actionSources = require('./sources');
 
 const BUCKETS = ['running', 'waiting', 'scheduled', 'done', 'failed'];
-const REMOTE = ['actor', 'codes', 'ai', 'domains'];
 // Who can approve or decline from the Action Center, and how: the capability Network signs for, and the route.
 const DECIDE = {
     actor: { cap: 'actor.approval.decide', path: (id) => `/api/v1/approvals/${encodeURIComponent(id)}/decide`, name: 'OpenVibe.Actor', what: 'approval' },
@@ -81,24 +85,30 @@ function confirmationItem(c, agent) {
     };
 }
 
-function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...a) => fetch(...a), now = () => Date.now(), timeoutMs = ACTIONS_TIMEOUT_MS, log = console, confirmationsImpl = confirmations } = {}) {
+function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...a) => fetch(...a), now = () => Date.now(), timeoutMs = ACTIONS_TIMEOUT_MS, log = console, confirmationsImpl = confirmations,
+    sources = actionSources.BUILT_IN.map((service) => actionSources.defineSource({ service })), refused = [] } = {}) {
     const cache = new Map();
     let warned = 0;
+    // A refused declaration is named as unavailable where the answer's schema has a name for it, and always makes the
+    // answer partial: a source that was meant to be read and is not is never "nothing to show".
+    const refusedNames = refused.map((r) => r.service).filter((name) => actionSources.sourceNames().includes(name));
 
-    async function remote(service, subject) {
+    async function remote({ service, audience, cap, path }, subject) {
         const base = urls[service];
-        const token = base ? selfToken(`openvibe.${service}`, [`${service}.actions.read`]) : null;
+        const token = base ? selfToken(audience, [cap]) : null;
         if (!base || !token) return { status: 'not_connected', items: [] };
         try {
-            const res = await fetchImpl(`${String(base).replace(/\/+$/, '')}/api/v1/actions?subject=${encodeURIComponent(subject)}`, {
-                headers: { accept: 'application/json', authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs),
+            const res = await fetchImpl(`${String(base).replace(/\/+$/, '')}${path}?subject=${encodeURIComponent(subject)}`, {
+                headers: { accept: 'application/json', authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
             });
             // A service that has not deployed the route yet answers 404: not connected, not an outage.
             if (res.status === 404) return { status: 'not_connected', items: [] };
             if (!res.ok) return { status: 'unavailable', items: [] };
             const body = await res.json().catch(() => null);
-            const items = body && Array.isArray(body.items) ? body.items : [];
-            return { status: 'ok', items: items.filter((it) => it && it.service === service) };
+            // A 200 that is not common.action-list-result@1's { items: [] } (a proxy's page, {}, an array) is a source that
+            // did not answer, never "nothing to show".
+            if (!body || typeof body !== 'object' || !Array.isArray(body.items)) return { status: 'unavailable', items: [] };
+            return { status: 'ok', items: body.items.filter((it) => it && it.service === service) };
         } catch (err) {
             return { status: err && (err.name === 'TimeoutError' || err.name === 'AbortError') ? 'timeout' : 'unavailable', items: [] };
         }
@@ -118,11 +128,11 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
     async function forPerson(actor) {
         const hit = cache.get(actor.subject);
         if (hit && now() - hit.at < CACHE_MS) return hit.doc;
-        const results = await Promise.all([local(actor), ...REMOTE.map((s) => remote(s, actor.subject))]);
-        const sources = {};
+        const results = await Promise.all([local(actor), ...sources.map((s) => remote(s, actor.subject))]);
+        const answered = {};
         const buckets = Object.fromEntries(BUCKETS.map((b) => [b, []]));
-        ['network', ...REMOTE].forEach((svc, i) => {
-            sources[svc] = results[i].status;
+        ['network', ...sources.map((s) => s.service)].forEach((svc, i) => {
+            answered[svc] = results[i].status;
             for (const it of results[i].items) {
                 const { run_error, skill, subject, model, maker, duration_ms, step, ...legacy } = it;
                 if (!validate('common.action-item@1', legacy).valid) {
@@ -136,9 +146,10 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
             buckets[b].sort((x, y) => (b === 'scheduled' ? String(x.next_run_at || '').localeCompare(String(y.next_run_at || '')) : String(y.updated_at).localeCompare(String(x.updated_at))));
             buckets[b] = buckets[b].slice(0, PER_BUCKET);
         }
+        for (const name of refusedNames) answered[name] = 'unavailable';
         const doc = {
-            buckets, counts: Object.fromEntries(BUCKETS.map((b) => [b, buckets[b].length])), sources,
-            partial: Object.values(sources).some((s) => s === 'timeout' || s === 'unavailable'), generated_at: new Date(now()).toISOString(),
+            buckets, counts: Object.fromEntries(BUCKETS.map((b) => [b, buckets[b].length])), sources: answered,
+            partial: refused.length > 0 || Object.values(answered).some((s) => s === 'timeout' || s === 'unavailable'), generated_at: new Date(now()).toISOString(),
         };
         cache.set(actor.subject, { at: now(), doc });
         if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
@@ -162,7 +173,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         if (!token) throw Object.assign(new Error(`${d.name} is not connected`), { status: 503, code: 'actions.not_connected' });
         const res = await fetchImpl(`${String(urls[service]).replace(/\/+$/, '')}${d.path(id)}`, {
             method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json', authorization: `Bearer ${token}`, 'x-ov-subject': actor.subject },
-            body: JSON.stringify({ decision: action }), signal: AbortSignal.timeout(timeoutMs * 2),
+            body: JSON.stringify({ decision: action }), redirect: 'error', signal: AbortSignal.timeout(timeoutMs * 2),
         });
         const body = await res.json().catch(() => ({}));
         if (res.status === 404) throw Object.assign(new Error(`no such ${d.what}`), { status: 404, code: 'actions.not_found' });
@@ -182,7 +193,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         if (!token) throw Object.assign(new Error(c.name + ' is not connected'), { status: 503, code: 'actions.not_connected' });
         const res = await fetchImpl(String(urls[service]).replace(/\/+$/, '') + c.path(id), {
             method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json', authorization: 'Bearer ' + token, 'x-ov-subject': actor.subject },
-            body: JSON.stringify({}), signal: AbortSignal.timeout(timeoutMs * 2),
+            body: JSON.stringify({}), redirect: 'error', signal: AbortSignal.timeout(timeoutMs * 2),
         });
         const body = await res.json().catch(() => ({}));
         if (res.status === 404) throw Object.assign(new Error('no such ' + c.what), { status: 404, code: 'actions.not_found' });
@@ -204,7 +215,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         if (!token) throw Object.assign(new Error(route.name + ' is not connected'), { status: 503, code: 'actions.not_connected' });
         const res = await fetchImpl(String(urls[service]).replace(/\/+$/, '') + route.path(id), {
             method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json', authorization: 'Bearer ' + token, 'x-ov-subject': actor.subject },
-            body: '{}', signal: AbortSignal.timeout(timeoutMs * 4),
+            body: '{}', redirect: 'error', signal: AbortSignal.timeout(timeoutMs * 4),
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw Object.assign(new Error(body.detail || 'This run could not restart.'), { status: res.status, code: body.code || 'actions.retry_failed' });
@@ -222,7 +233,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         if (skillsKept && now() - skillsAt < 5 * 60_000) return skillsKept;
         if (!urls.actor) return { listings: [] };
         try {
-            const res = await fetchImpl(`${String(urls.actor).replace(/\/+$/, '')}/api/v1/skills`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+            const res = await fetchImpl(`${String(urls.actor).replace(/\/+$/, '')}/api/v1/skills`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
             const body = res.ok ? await res.json().catch(() => ({})) : {};
             const listings = (Array.isArray(body.listings) ? body.listings : [])
                 .filter((x) => x && x.skill && ID_RE.test(String(x.id || '')) && x.scan && x.scan.state === 'passed' && x.curator && x.curator.state === 'active')
@@ -240,7 +251,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         if (!token) throw Object.assign(new Error('Actor is not connected'), { status: 503, code: 'actions.not_connected' });
         const res = await fetchImpl(`${String(urls.actor).replace(/\/+$/, '')}/api/v1/runs`, {
             method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json', authorization: `Bearer ${token}`, 'x-ov-subject': actor.subject },
-            body: JSON.stringify({ skill: id, input: body.input || {}, choice: body.choice || { mode: 'balanced' } }), signal: AbortSignal.timeout(timeoutMs * 4),
+            body: JSON.stringify({ skill: id, input: body.input || {}, choice: body.choice || { mode: 'balanced' } }), redirect: 'error', signal: AbortSignal.timeout(timeoutMs * 4),
         });
         const result = await res.json().catch(() => ({}));
         if (!res.ok) throw Object.assign(new Error(result.detail || 'This skill could not start.'), { status: res.status, code: result.code || 'actions.skill_failed' });
