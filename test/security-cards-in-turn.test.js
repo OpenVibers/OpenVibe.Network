@@ -1,7 +1,7 @@
 'use strict';
 // The account hub loads its Security cards two at a time, not all at once (plan new 32). Five reads started together
 // with the rest of the page, and a phone and a desktop behind one address went over the request limit.
-//   1. loadUser starts the Security cards through loadSecurityCards, not one by one.
+//   1. loadUser does not start the Security cards; the section starts them, once, through loadSecurityCards.
 //   2. At most SECURITY_READS_AT_ONCE (2) Security reads are open at any moment, and every card still loads.
 //   3. A card whose read fails, or a loader that throws, does not stop the cards after it.
 //   4. Another tab switching accounts (or to anonymous mode) while the cards wait their turn: no card reads as the other
@@ -44,7 +44,7 @@ function page(answer, onRead) {
     assert.ok(consts, 'the Security cards have a limit on reads at once');
     const src = ['let myPageAccount = null;', consts[0], fnSource(core, 'getStoredAccounts'), fnSource(core, 'getActiveAccount'),
         fnSource(core, 'isAnonSession'), fnSource(core, '_getCookieToken'), fnSource(core, 'getAuthToken'), fnSource(core, 'isRetryableLoadError'), fnSource(core, 'showLoadFailed'), fnSource(core, 'loadInTurn'),
-        fnSource(security, 'securityCardsOwnerActive'), fnSource(security, 'showSecurityCardSwitched'), fnSource(security, 'loadSecurityCards'), fnSource(security, 'loadSessions'), fnSource(security, 'loadApps'),
+        fnSource(security, 'notifAccountToken'), fnSource(security, 'securityReadToken'), fnSource(security, 'showSecuritySwitched'), fnSource(security, 'loadSecurityCards'), fnSource(security, 'loadSessions'), fnSource(security, 'loadApps'),
         fnSource(security, 'loadBlocks'), read('public/js/my/mfa.js'), read('public/js/my/passkeys.js')].join('\n');
     const els = Object.fromEntries(['sessions-list', 'apps-list', 'blocks-list', 'mfa-settings', 'passkey-settings'].map((id) => [id, new Node('div')]));
     const log = { open: 0, most: 0, started: [], tokens: [], errors: [], reloads: 0 };
@@ -87,12 +87,17 @@ const EMPTY = {
 };
 
 async function main() {
-    // 1. loadUser hands the Security cards to the queue instead of starting each one itself.
+    // 1. loadUser starts no Security card itself (the section does, test/security-section-on-open.test.js), and the
+    //    section hands its cards to the queue instead of starting each one itself.
     const profile = read('public/js/my/profile.js');
     const loadUser = fnSource(profile, 'loadUser');
-    assert.ok(loadUser.includes('loadSecurityCards();'), 'loadUser starts the Security cards through the queue');
-    for (const fn of ['loadSessions', 'loadMfaSettings', 'loadPasskeySettings', 'loadApps', 'loadBlocks']) {
+    for (const fn of ['loadSecurityCards', 'loadSessions', 'loadMfaSettings', 'loadPasskeySettings', 'loadApps', 'loadBlocks']) {
         assert.ok(!new RegExp(`\\b${fn}\\(\\)`).test(loadUser), `loadUser does not start ${fn} on its own`);
+    }
+    const section = fnSource(read('public/js/my/security.js'), 'loadSecuritySection');
+    assert.ok(section.includes('loadSecurityCards()'), 'the Security section starts its cards through the queue');
+    for (const fn of ['loadSessions', 'loadMfaSettings', 'loadPasskeySettings', 'loadApps', 'loadBlocks']) {
+        assert.ok(!new RegExp(`\\b${fn}\\(\\)`).test(section), `the section does not start ${fn} outside the queue`);
     }
 
     // 2. Two at a time, in page order, and every card shows its real (empty) answer.

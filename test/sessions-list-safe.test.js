@@ -33,7 +33,7 @@ async function pagePart() {
     let release;
     const ctx = {
         document, window, navigator: { onLine: true }, console, Date, Number, Promise,
-        isAnonSession: () => false, alert: () => {},
+        isAnonSession: () => false, alert: () => {}, securityReadToken: () => 'tok',
         apiFetch: async (p, opts = {}) => {
             calls.push([opts.method || 'GET', p]);
             if (opts.method === 'DELETE') { await new Promise((r) => { release = r; }); return { ok: true, revoked: true }; }

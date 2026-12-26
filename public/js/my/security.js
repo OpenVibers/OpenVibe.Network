@@ -630,18 +630,40 @@ async function removeHistoryItem(ev, id) {
     try { await apiFetch('/api/history/' + id, { method: 'DELETE' }); if (el) { el.style.transition = 'opacity .2s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 200); } } catch (e) { toast(e.message, 'error'); }
 }
 
-// The Security section's cards, in page order and two reads at a time (plan new 32). All five used to start at once
-// with the rest of the page, so a phone and a desktop on one address went over the request limit.
-// A card waiting its turn reads with whichever account is active when it starts, so each one first checks that this is
-// still the header's account (myPageAccount): with A's header on screen, another tab switching to B (or to anonymous
-// mode) while the first cards loaded made the later ones list B's sessions, apps and blocks, with B's Revoke buttons.
-// The same account with a renewed token is still the same account.
-function securityCardsOwnerActive(owner) {
-    const active = localStorage.getItem('openvibe_active_account');
-    if (!owner || isAnonSession() || String(active ?? '') !== String(owner.active ?? '')) return false;
-    return active != null || getAuthToken() === owner.token;   // no account list: only the very same token
+// The Security section's cards read the first time the section is shown, once (plan new 32), not with the page's
+// fifteen other first reads: all of them at once from a phone and a desktop on one address failed some cards. Opened
+// as the page loads (/security, #security), the cards wait for those reads, at most SECURITY_FIRST_WAIT_MS.
+// Before they read, the active account must still be the header's (myPageAccount): another tab switching to B while
+// this page sat on Profile must not list B's sessions, apps and blocks, with B's Revoke buttons, under A's name.
+const SECURITY_FIRST_WAIT_MS = 3000;
+let securitySectionLoad = null;
+function loadSecuritySection() {
+    // Signed out, an anonymous page, or this account not known yet: loadUser starts it once it is (if the section is
+    // open then). A page of a full account whose tab went anonymous since is a switch, said below.
+    if (securitySectionLoad || typeof myPageAccount === 'undefined' || !myPageAccount) return securitySectionLoad;
+    securitySectionLoad = (async () => {
+        if (myPageReads) await Promise.race([myPageReads, new Promise((r) => setTimeout(r, SECURITY_FIRST_WAIT_MS))]);
+        await loadSecurityCards();
+    })();
+    return securitySectionLoad;
 }
-function showSecurityCardSwitched(id) {
+// The Security section's cards, in page order and two reads at a time (SECURITY_READS_AT_ONCE): five at once still went
+// over the request limit from a phone and a desktop on one address. A card waiting its turn would read with whichever
+// account is active when it starts, so each loader checks the account itself (securityReadToken) right before its read:
+// this first read, a card's Try again and the refresh after a Revoke, Block or Unblock all read as the header's account
+// or not at all. The same account with a renewed token is still the same account.
+function loadSecurityCards() {
+    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions, loadApps, loadBlocks], SECURITY_READS_AT_ONCE);
+}
+// The token a Security card reads with: the header's account's (notifAccountToken), taken as the read leaves. Another
+// tab switched to B (or to anonymous mode): null, and the card says so and offers Reload instead of drawing B's
+// sessions, apps or blocks, with B's Revoke and Unblock buttons, under A's name.
+function securityReadToken(id, title) {
+    const token = notifAccountToken();
+    if (!token) showSecuritySwitched(id, title);
+    return token;
+}
+function showSecuritySwitched(id, title) {
     const box = document.getElementById(id);
     if (!box) return;
     const p = document.createElement('p');
@@ -654,26 +676,22 @@ function showSecurityCardSwitched(id) {
     again.textContent = 'Reload';
     again.addEventListener('click', () => location.reload());
     p.append(' ', again);
+    const head = title ? document.createElement('h3') : null;
+    if (head) head.textContent = title;
     box.hidden = false;
-    box.replaceChildren(p);
-}
-function loadSecurityCards() {
-    const owner = (typeof myPageAccount !== 'undefined' && myPageAccount)
-        || { active: localStorage.getItem('openvibe_active_account'), token: getAuthToken() };
-    const cards = [[loadMfaSettings, 'mfa-settings'], [loadPasskeySettings, 'passkey-settings'],
-        [loadSessions, 'sessions-list'], [loadApps, 'apps-list'], [loadBlocks, 'blocks-list']];
-    return loadInTurn(cards.map(([load, id]) => () => (securityCardsOwnerActive(owner) ? load() : showSecurityCardSwitched(id))),
-        SECURITY_READS_AT_ONCE);
+    box.replaceChildren(...(head ? [head, p] : [p]));
 }
 
 // Sessions
 async function loadSessions() {
+    const token = securityReadToken('sessions-list', '');
+    if (!token) return;
     if (isAnonSession()) {
         document.getElementById('sessions-list').innerHTML = '<p style="color:var(--text-muted);font-size:13px">Anonymous mode does not create device sessions.</p>';
         return;
     }
     try {
-        const data = await apiFetch('/api/auth/sessions');
+        const data = await apiFetch('/api/auth/sessions', { token });
         const list = document.getElementById('sessions-list');
         list.replaceChildren();
         if (!(data.sessions || []).length) {
@@ -704,9 +722,11 @@ async function loadSessions() {
 async function loadBlocks() {
     const box = document.getElementById('blocks-list');
     if (!box) return;
+    const token = securityReadToken('blocks-list', '');
+    if (!token) return;
     if (isAnonSession()) { box.textContent = 'Anonymous identities cannot block people.'; return; }
     try {
-        const data = await apiFetch('/api/v1/me/blocks');
+        const data = await apiFetch('/api/v1/me/blocks', { token });
         box.replaceChildren();
         if (!(data.blocks || []).length) {
             const p = document.createElement('p'); p.style.cssText = 'color:var(--text-muted);font-size:13px'; p.textContent = 'You have not blocked anyone.';
@@ -767,8 +787,12 @@ async function revokeSession(id, btn) {
 async function revokeAllSessions() {
     if (!confirm('Sign out every other device? They will need to sign in again. You stay signed in here.')) return;
     try {
+        const sentWith = getAuthToken();
         const data = await apiFetch('/api/auth/sessions', { method: 'DELETE' });
         if (data.token) {
+            // This page's own account, its token renewed here: still the header's, so the list below reads (a page
+            // without an account list knows its account only by that token, securityReadToken).
+            if (typeof myPageAccount !== 'undefined' && myPageAccount && myPageAccount.token === sentWith) myPageAccount = { ...myPageAccount, token: data.token };
             localStorage.setItem('ov_token', data.token);
             document.cookie = `ov_token=${data.token};path=/;max-age=${60*60*24*30};SameSite=Lax${location.protocol === 'https:' ? ';Secure' : ''}`;
         }
@@ -781,9 +805,11 @@ async function revokeAllSessions() {
 async function loadApps() {
     const list = document.getElementById('apps-list');
     if (!list) return;
+    const token = securityReadToken('apps-list', '');
+    if (!token) return;
     if (isAnonSession()) { list.textContent = 'Anonymous mode has no app sign-ins.'; return; }
     try {
-        const data = await apiFetch('/api/auth/apps');
+        const data = await apiFetch('/api/auth/apps', { token });
         list.replaceChildren();
         const apps = data.apps || [];
         if (!apps.length) {
