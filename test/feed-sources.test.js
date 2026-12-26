@@ -226,6 +226,22 @@ function fakeFetch(routes) {
     assert.deepStrictEqual(whereStat.facts[0], { label: 'on Live', n: 1 }, 'a site and how many are on it');
     assert.deepStrictEqual(peakCard.stat.facts[0], { label: 'people today', n: 1240 });
 
+    // 12-26 (the owner: "broke … fix the page views"): Report left its totals empty, and the card said "Page views, 30 days:
+    // 0 · +0% on the 30 days before". A number Report does not say is left out: no zero, no change, and the card keeps the last one.
+    const viewsRow = async () => (await rows()).find((r) => r.source_type === 'views');
+    assert.strictEqual((await viewsRow()).title, 'Page views, 30 days: 363,633');
+    assert.strictEqual((await viewsRow()).text, '56 sites open · 506 accounts · +44% on the 30 days before');
+    const where = { snapshot: () => ({ members: new Map([[A, { at: NOW, site: 'live' }]]), guests: 3 }), today: () => ({ day: DAY, members: 40, guests: 1200 }) };
+    src = make({ '/api/v1/stats': { totals: { pageviews: null, change_pct: null, sites_open: 56, accounts: 506 }, pageviews_daily: [{ day: DAY, n: null }], accounts: { daily: [{ day: DAY, n: 9 }] }, live: { live_now: null }, sites: [{ id: 'live', short: 'Live', pageviews: null }] } }, where);
+    await src.reportCard();
+    assert.strictEqual((await viewsRow()).title, 'Page views, 30 days: 363,633', 'an unknown total never replaces a known one with a zero');
+    const quietPeak = (await rows()).find((r) => r.source_type === 'peak').stat;
+    assert.deepStrictEqual((typeof quietPeak === 'string' ? JSON.parse(quietPeak) : quietPeak).facts.map((f) => f.label), ['people today', 'signed in today', 'new accounts today'], 'no "page views today: 0"');
+    src = make({ '/api/v1/stats': { totals: { pageviews: 312250, change_pct: null, sites_open: 59, accounts: null } } }, where);
+    await src.reportCard();
+    assert.strictEqual((await viewsRow()).title, 'Page views, 30 days: 312,250');
+    assert.strictEqual((await viewsRow()).text, '59 sites open', 'an unknown change or account count is not a zero either');
+
     // 11-20: a recording deleted on Live leaves the feed. Live's list ran past the 20 pages a run reads, so the removal,
     // which waited for its end, never ran (RePlayer009's deleted recording stayed, its preview a 404). A run removes what
     // is missing from the stretch it read; an hourly run reads it all and removes older ones too. Each on the second read

@@ -932,14 +932,14 @@ function createSetupRoutes(opts = {}) {
     });
 
     // "Check all now" (plan new 31): the very check the sign-in key watch runs on its schedule, Setup's Test on every
-    // sign-in app that is set up and switched on, now, with each app's answer. No switch, key or row state changes (its
-    // Tests are recorded in signin_provider_health like the watch's). An unknown answer is no pass and closes nothing. A
-    // second press while one runs gets the same answer, but only while the sign-in settings are the ones that check
-    // started from: a key saved or an app switched since then (the store's revision moved) starts a check of its own,
-    // so the answer is never about keys that are no longer stored.
+    // sign-in app that is set up and switched on, now, with each app's answer (works, not working, or unknown). Each Test
+    // is recorded as Setup's is (health.js: a confirmed "off" hides the button, a pass brings it back); no switch, key or
+    // row state changes. A second press while one runs gets the same answer, but only while the sign-in settings are the
+    // ones that check started from: a key saved or an app switched since then (the store's revision moved) starts a
+    // check of its own, so the answer is never about keys that are no longer stored.
     // An app that works closes the watch's open alert for it now, not at the watch's next run, but only if the settings
-    // are still the ones it was checked with, and no watch run reported it failing after the check began. A failing app
-    // never opens one here: that stays the watch's two-runs rule.
+    // are still the ones it was checked with, and no watch run reported it failing after the check began. An unknown
+    // answer is no pass and closes nothing; a failing app never opens one here: that stays the watch's two-runs rule.
     let signinCheck = null;   // { revision, startedAt, promise, closing }
     async function closeSigninAlerts(db, baseUrl, run, out, locals) {
         const closed = new Set();

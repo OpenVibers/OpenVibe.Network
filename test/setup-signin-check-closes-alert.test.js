@@ -286,13 +286,13 @@ const { createSetupRoutes } = require('../server/admin/setup');
     html = ctx.__r({ master_on: true, alerts_not_closed: true, apps: [{ id: 'google', name: 'Google', ok: true, alert_closed: false, message: 'ok' }] });
     assert.match(html, /An open alert could not be closed now\. The next scheduled check closes it\./);
     assert.doesNotMatch(html, /Its alert is closed/);
-    // An unknown answer is neither Works nor Not working, and is counted apart.
+    // An unknown answer is neither Works nor Not working (main's tone for it, is-warn), and is counted apart.
     html = ctx.__r({ master_on: true, apps: [
         { id: 'google', name: 'Google', ok: false, unknown: true, alert_closed: false, message: 'Unknown: a newer Test of these settings is already recorded.' },
         { id: 'steam', name: 'Steam', ok: false, message: 'Steam refused.' },
     ] });
     assert.match(html, /Checked 2 apps: 1 not working, 1 not known\./);
-    assert.match(html, /<li class="is-muted"><strong>Google<\/strong> <span class="setup-state is-muted">Not known<\/span>/);
+    assert.match(html, /<li class="is-warn"><strong>Google<\/strong> <span class="setup-state is-warn">Not known<\/span>/);
     assert.match(html, /<li class="is-bad"><strong>Steam<\/strong> <span class="setup-state is-bad">Not working<\/span>/);
     const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'admin.css'), 'utf8');
     assert.match(css, /\.setup-signin-closed\{color:var\(--success-text,var\(--success\)\)\}/, 'theme tokens only');

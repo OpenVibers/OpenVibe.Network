@@ -39,8 +39,10 @@ const fingerprint = (id) => `signin:${id}`;
 /**
  * The check itself, once, for every sign-in app that is set up and switched on, in the login page's order: Setup's Test
  * (internal.js testProvider) on each. Used by the watch and by Setup's "Check all now" (server/admin/setup.js), which
- * shows the answers. → { master_on, results: [{ id, name, ok, unknown?, message }] }. A switched-off app, or
- * every app when the switch for all of them is off, is not tested and not asked.
+ * shows the answers. Each Test is recorded as Setup's is (health.js): a confirmed "off" hides the app's button and a pass
+ * brings it back; no switch or key changes. → { master_on, results: [{ id, name, ok, unknown?, message }] }, where
+ * `unknown: true` is an answer that confirms nothing (neither works nor fails). A switched-off app, or every app when
+ * the switch for all of them is off, is not tested and not asked.
  */
 async function checkAll({ db, baseUrl, fetch: fetchImpl = null, test = null }) {
     const testProvider = test || require('./internal').testProvider;
@@ -56,7 +58,6 @@ async function checkAll({ db, baseUrl, fetch: fetchImpl = null, test = null }) {
         } catch (err) {
             result = { ok: false, message: `${p.name} could not be checked: ${String(err && err.message || 'no answer').slice(0, 120)}` };
         }
-        // `unknown` (internal.js testProvider: the answer confirmed nothing) is neither a pass nor a failure.
         const unknown = !!(result && result.unknown === true);
         results.push({ id: p.id, name: p.name, ok: !unknown && !!(result && result.ok), ...(unknown ? { unknown: true } : {}), message: String((result && result.message) || '').slice(0, 300) });
     }
@@ -86,6 +87,7 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
             if (r.state === 'resolved' && s && s.reported && Number(r.resolved_at) >= s.reported) strikes.delete(id);
         }
         const firing = [];
+        // The master switch off offers no provider at all, so none is tested (and any open alert closes).
         const { results } = await checkAll({ db, baseUrl, fetch: fetchImpl, test: testProvider });
         // Read again once the tests have answered: an alert that closed while they ran (Setup's "Check all now" saw the
         // app work) is newer than this run's answers, which may be about a key no longer stored. Its count starts again

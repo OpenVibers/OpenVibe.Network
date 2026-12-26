@@ -374,7 +374,7 @@ function setupRender(root) {
 
 // "Check all now" under Sign-in apps (plan new 31): the sign-in key watch's check, right away, one line per app that is
 // switched on (POST /api/admin/setup/sign-in-check). An app that works has its open watch alert closed, and its line
-// says so; nothing else changes. The last answer stays on screen until the page reloads.
+// says so; no switch, key or row state changes. The last answer stays on screen until the page reloads.
 function setupSigninCheckHtml() {
     return '<div class="setup-signin-check">'
         + '<button type="button" class="btn pai-quiet" data-act="signin-check"><i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now</button>'
@@ -388,18 +388,18 @@ function setupSigninResultsHtml(r) {
     if (r.master_on === false) return '<p>Sign-in apps are all switched off, so none was checked.</p>';
     const apps = Array.isArray(r.apps) ? r.apps : [];
     if (!apps.length) return '<p>No sign-in app is switched on yet, so none was checked.</p>';
-    // An unknown answer (the Test confirmed nothing: a newer one is recorded, or the keys changed while it ran) is
-    // neither Works nor Not working.
-    const tone = (a) => (a.ok ? 'is-ok' : a.unknown ? 'is-muted' : 'is-bad');
+    // An unknown answer (testProvider `unknown`) confirms nothing: it is neither Works nor Not working.
+    const toneOf = (a) => (a.unknown ? 'is-warn' : a.ok ? 'is-ok' : 'is-bad');
+    const labelOf = (a) => (a.unknown ? 'Not known' : a.ok ? 'Works' : 'Not working');
     const bad = apps.filter((a) => !a.ok && !a.unknown).length;
-    const unknown = apps.filter((a) => !a.ok && a.unknown).length;
+    const unknown = apps.filter((a) => a.unknown).length;
     const parts = [];
     if (bad) parts.push(bad + ' not working');
     if (unknown) parts.push(unknown + ' not known');
     const head = 'Checked ' + setupPlural(apps.length, 'app', 'apps') + ': ' + (parts.length ? parts.join(', ') + '.' : 'all working.');
     return '<p><strong>' + esc(head) + '</strong></p><ul class="setup-signin-list">'
-        + apps.map((a) => '<li class="' + tone(a) + '"><strong>' + esc(a.name) + '</strong> '
-            + '<span class="setup-state ' + tone(a) + '">' + (a.ok ? 'Works' : a.unknown ? 'Not known' : 'Not working') + '</span> '
+        + apps.map((a) => '<li class="' + toneOf(a) + '"><strong>' + esc(a.name) + '</strong> '
+            + '<span class="setup-state ' + toneOf(a) + '">' + labelOf(a) + '</span> '
             + '<span>' + esc(a.message) + '</span>'
             + (a.ok && a.alert_closed ? ' <span class="setup-signin-closed">Its alert is closed.</span>' : '') + '</li>').join('')
         + '</ul>'
@@ -973,8 +973,8 @@ async function setupSave(li, row, input, button) {
 async function setupClick(ev) {
     const button = ev.target.closest('button[data-act]');
     if (!button || button.type === 'submit') return;
-    if (button.dataset.act === 'retry') return setupRetry(button, button.dataset.service);
     if (button.dataset.act === 'signin-check') return setupSigninCheck(button);
+    if (button.dataset.act === 'retry') return setupRetry(button, button.dataset.service);
     const { li, row } = setupRowOf(button);
     if (!row) return;
     const act = button.dataset.act;

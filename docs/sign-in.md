@@ -173,16 +173,17 @@ as it is. The watch never changes a switch or a key; its Test is recorded like S
 button and a pass brings it back. `test/signin-key-watch.test.js` covers it.
 
 **Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
-(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. No switch, key or row state
-changes; its Tests are recorded like the watch's (an "off" hides the button, a pass brings it back), and the press is
-audited as `setup_signin_check`. An unknown answer shows as Not known: it neither passes nor fails, and closes
-nothing. A provider that works has its open watch alert closed at once (its line says "Its alert is closed."; the
-notification turns to Resolved), unless a key was saved or an app switched
-since the check began, or a watch run reported it failing after that. A failing provider never opens an alert here, and
-after such a close the watch again needs two failed runs to open one. A second press while a check runs shares
-its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A
-discovery document with no https token endpoint counts as not working (the keys could not be checked).
-`test/setup-signin-check.test.js` covers it.
+(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer: **Works**, **Not working**, or
+**Not known** for an unknown answer (see above), which is neither and closes nothing. Each Test is recorded like
+Setup's, so a confirmed "off" hides that provider's button and a pass brings it back; no switch, key or Setup row state
+changes. The press is audited as `setup_signin_check`, with the failing, the unknown and the closed apps apart. A
+provider that works has its open watch alert closed at once (its line says "Its alert is closed."; the notification
+turns to Resolved), unless a key was saved or an app switched since the check began, or a watch run reported it failing
+after that. A failing provider never opens an alert here, and after such a close the watch again needs two failed runs
+to open one. A second press while a check runs shares its answer only while the sign-in settings are unchanged: after a
+key is saved or an app switched, it checks again. A discovery document with no https token endpoint counts as not
+working (the keys could not be checked). `test/setup-signin-check.test.js` and
+`test/setup-signin-check-closes-alert.test.js` cover it.
 
 ## Signing out
 

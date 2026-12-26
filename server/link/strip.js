@@ -2,7 +2,8 @@
 /**
  * The Link tool strip (plan 8.4, 12-09): one row of Link's tools on every Link page, the home page and the machines
  * hub, the page you are on marked. Each entry is a real page or a card of the home page; a tool with no page yet
- * (desks: plan 8.7) is not listed; Automations has its page since plan 286 (server/link/automations.js). Its style
+ * (desks: plan 8.7) is not listed; Automations has its page since plan 286 (server/link/automations.js), and Jobs its box
+ * on the hub (/jobs lands on it: public/js/my/machines.js, Jobs on all your machines). Its style
  * travels with it, so every page draws it the same way (they come from different stylesheets). Glyphs from openvibe-shared, drawn on the server.
  */
 const glyphs = require('openvibe-shared/glyphs');
@@ -10,6 +11,7 @@ const glyphs = require('openvibe-shared/glyphs');
 const SITE = 'https://openvibe.link';
 const TOOLS = [
     { id: 'machines', label: 'Your machines', short: 'Machines', href: '/machines', glyph: 'computer' },
+    { id: 'jobs', label: 'Your jobs', short: 'Jobs', href: '/jobs', glyph: 'task' },
     { id: 'pair', label: 'Pair a computer', short: 'Pair', href: '/pair', glyph: 'plus' },
     { id: 'send', label: 'Send a file', short: 'Send', href: '/#send', glyph: 'send' },
     { id: 'browsing', label: 'Browse through a machine', short: 'Browse', href: '/#browsing', glyph: 'globe' },
@@ -18,7 +20,7 @@ const TOOLS = [
 ];
 
 const STYLE = '<style>'
-    // The row wraps at every width: six full names are wider than a 1000 px column, and a hidden scrollbar cut the last.
+    // The row wraps at every width: seven full names are wider than a 1000 px column, and a hidden scrollbar cut the last.
     + '.lk-strip{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px;padding:2px}'
     + '.lk-strip-a{flex:none;display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border-radius:999px;'
     + 'border:1px solid var(--border,rgba(255,255,255,.1));background:var(--bg-card,transparent);color:var(--text-secondary,#a8b3c4);'
