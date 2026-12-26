@@ -36,6 +36,34 @@ function minutesFrom(env = process.env) {
 const fingerprint = (id) => `signin:${id}`;
 
 /**
+ * The check itself, once, for every sign-in app that is set up and switched on, in the login page's order: Setup's Test
+ * (internal.js testProvider) on each. Used by the watch and by Setup's "Check all now" (server/admin/setup.js), which
+ * shows the answers. Each Test is recorded as Setup's is (health.js): a confirmed "off" hides the app's button and a pass
+ * brings it back; no switch or key changes. → { master_on, results: [{ id, name, ok, unknown?, message }] }, where
+ * `unknown: true` is an answer that confirms nothing (neither works nor fails). A switched-off app, or every app when
+ * the switch for all of them is off, is not tested and not asked.
+ */
+async function checkAll({ db, baseUrl, fetch: fetchImpl = null, test = null }) {
+    const testProvider = test || require('./internal').testProvider;
+    const store = await configNs.forDb(db, baseUrl);
+    const masterOn = (store.get() || {}).signin_switch !== false;
+    const results = [];
+    if (!masterOn) return { master_on: false, results };
+    for (const p of [...presets.PROVIDERS].sort((a, b) => a.rank - b.rank)) {
+        if (!configNs.isEnabled(store, p.id)) continue;
+        let result;
+        try {
+            result = await testProvider({ db, baseUrl, providerId: p.id, ...(fetchImpl ? { fetch: fetchImpl } : {}) });
+        } catch (err) {
+            result = { ok: false, message: `${p.name} could not be checked: ${String(err && err.message || 'no answer').slice(0, 120)}` };
+        }
+        const unknown = !!(result && result.unknown === true);
+        results.push({ id: p.id, name: p.name, ok: !unknown && !!(result && result.ok), ...(unknown ? { unknown: true } : {}), message: String((result && result.message) || '').slice(0, 300) });
+    }
+    return { master_on: true, results };
+}
+
+/**
  * One watch. `test` is testProvider (injected for tests); `notify(userId, n)` and `revise(userId, id, fields)` are the
  * notification service's, as POST /internal/operator/alerts passes them.
  */
@@ -45,26 +73,21 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
     let running = null;
 
     async function once() {
-        const store = await configNs.forDb(db, baseUrl);
         const openRows = new Map((await db.prepare("SELECT fingerprint, started_at, summary, description FROM operator_alerts WHERE source = ? AND state = 'firing'").all(SOURCE))
             .map((r) => [r.fingerprint, r]));
         const open = new Map([...openRows].map(([fp, r]) => [fp, r.started_at]));
         const firing = [];
-        const checked = [];
         // The master switch off offers no provider at all, so none is tested (and any open alert closes).
-        const masterOn = (store.get() || {}).signin_switch !== false;
-        for (const p of [...presets.PROVIDERS].sort((a, b) => a.rank - b.rank)) {
-            if (!masterOn || !configNs.isEnabled(store, p.id)) { strikes.delete(p.id); continue; }
-            let result;
-            try {
-                result = await testProvider({ db, baseUrl, providerId: p.id, ...(fetchImpl ? { fetch: fetchImpl } : {}) });
-            } catch (err) {
-                result = { ok: false, message: `${p.name} could not be checked: ${String(err && err.message || 'no answer').slice(0, 120)}` };
-            }
+        const { results } = await checkAll({ db, baseUrl, fetch: fetchImpl, test: testProvider });
+        const tested = new Set(results.map((x) => x.id));
+        for (const id of [...strikes.keys()]) if (!tested.has(id)) strikes.delete(id);
+        const checked = [];
+        for (const result of results) {
+            const p = presets.BY_ID.get(result.id);
             // An answer that confirms nothing (internal.js testProvider `unknown`: a newer Test is recorded, the settings
             // changed while it ran, or the answer could not be saved) is neither a pass nor a failure: the strikes stay
             // as they are, and an open alert stays open with its own words until a run that does confirm.
-            if (result && result.unknown === true) {
+            if (result.unknown === true) {
                 checked.push({ id: p.id, ok: false, unknown: true });
                 const prev = openRows.get(fingerprint(p.id));
                 if (prev) {
@@ -73,15 +96,15 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
                 }
                 continue;
             }
-            checked.push({ id: p.id, ok: !!(result && result.ok) });
-            if (result && result.ok) { strikes.delete(p.id); continue; }
+            checked.push({ id: p.id, ok: result.ok });
+            if (result.ok) { strikes.delete(p.id); continue; }
             const s = strikes.get(p.id) || { count: 0, since: open.get(fingerprint(p.id)) || new Date(now()).toISOString() };
             s.count += 1;
             strikes.set(p.id, s);
             if (s.count < 2 && !open.has(fingerprint(p.id))) continue;
             firing.push({
                 fingerprint: fingerprint(p.id), name: NAME, severity: 'critical', service: 'network', started_at: s.since,
-                summary: `Sign in with ${p.name} is failing. ${String((result && result.message) || '').slice(0, 300)}`.trim(),
+                summary: `Sign in with ${p.name} is failing. ${String(result.message || '').slice(0, 300)}`.trim(),
                 description: `Fix the app in ${p.name}'s own console, then press Test on ${p.name} in Setup, Sign-in apps. This alert closes itself when the check passes.`,
             });
         }
@@ -98,4 +121,4 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
     return { run, strikes };
 }
 
-module.exports = { createWatch, minutesFrom, SOURCE, NAME, MIN_MINUTES };
+module.exports = { createWatch, checkAll, minutesFrom, SOURCE, NAME, MIN_MINUTES };

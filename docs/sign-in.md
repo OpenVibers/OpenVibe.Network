@@ -172,6 +172,15 @@ it. An unknown answer (see above) is neither: no strike, and an open alert stays
 a switch or a key; its Test is recorded like Setup's, so a confirmed "off" hides the button and a pass brings it back.
 `test/signin-key-watch.test.js` covers it.
 
+**Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
+(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer: **Works**, **Not working**, or
+**Not known** for an unknown answer (see above), which is neither. Each Test is recorded like Setup's, so a confirmed
+"off" hides that provider's button and a pass brings it back; no switch, key, Setup row state or alert changes. The
+press is audited as `setup_signin_check`, with the failing and the unknown apps apart. A second press while a check runs shares
+its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A
+discovery document with no https token endpoint counts as not working (the keys could not be checked).
+`test/setup-signin-check.test.js` covers it.
+
 ## Signing out
 
 A site's **Sign out** ends that site's session and keeps the browser from signing back in quietly (`ov_sso_hint=guest`).
