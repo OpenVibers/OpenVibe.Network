@@ -8,12 +8,42 @@ const http = require('http');
 const express = require('express');
 const T = require('../server/terms');
 
-// A stand-in for the statements the module runs (the real table is migrations/0108_term_requests.sql).
+// A stand-in for the statements the module runs (the real tables are migrations/0108_term_requests.sql and
+// 0156_term_clicks.sql; test/term-clicks-migration.test.js runs the real click SQL on PGlite).
 const rows = new Map();
+const clickRows = new Map(); // term_clicks_daily stand-in: `${term_id}|${day}` -> clicks
 const days = new Map();   // term_request_days (migrations/0138_term_request_days.sql)
 const db = { prepare(sql) {
     const q = sql.trim();
     return {
+        get: async (...a) => {
+            if (/SELECT status FROM term_requests/.test(q)) { const r = rows.get(a[0]); return r ? { status: r.status } : undefined; }
+            if (/^INSERT INTO term_clicks_daily/.test(q)) {
+                const [termId, day] = a;
+                const k = `${termId}|${day}`;
+                const n = (clickRows.get(k) || 0) + 1;
+                clickRows.set(k, n);
+                return { clicks: n };
+            }
+            if (/term_clicks_daily/.test(q) && /SUM\(clicks\)/.test(q) && /AS today/.test(q)) {
+                const [day, termId] = a;
+                const fromDay = new Date(Date.parse(day) - 29 * 86400000).toISOString().slice(0, 10);
+                let total = 0;
+                for (const [k, n] of clickRows) {
+                    const [t, d] = k.split('|');
+                    if (t === termId && d >= fromDay && d <= day) total += n;
+                }
+                return { last_30d: total, today: clickRows.get(`${termId}|${day}`) || 0 };
+            }
+            if (/^INSERT INTO term_request_days/.test(q)) {
+                const [who, day, max] = a;
+                const n = days.get(`${who}|${day}`) || 0;
+                if (n >= max) return undefined;
+                days.set(`${who}|${day}`, n + 1);
+                return { count: n + 1 };
+            }
+            return null;
+        },
         run: async (...a) => {
             if (/^INSERT INTO term_requests/.test(q)) {
                 const [k, name, ctx] = a;
@@ -30,17 +60,6 @@ const db = { prepare(sql) {
                 return { changes: 1 };
             }
             return { changes: 0 };
-        },
-        get: async (...a) => {
-            if (/SELECT status FROM term_requests/.test(q)) { const r = rows.get(a[0]); return r ? { status: r.status } : undefined; }
-            if (/^INSERT INTO term_request_days/.test(q)) {
-                const [who, day, max] = a;
-                const n = days.get(`${who}|${day}`) || 0;
-                if (n >= max) return undefined;
-                days.set(`${who}|${day}`, n + 1);
-                return { count: n + 1 };
-            }
-            return undefined;
         },
         all: async (...a) => {
             if (/status = 'done'/.test(q)) return [...rows.values()].filter((r) => r.status === 'done');
@@ -139,12 +158,239 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
         assert.strictEqual(r.headers.get('etag'), `"${body.version}"`);
         assert.strictEqual((await fetch(base, { headers: { 'If-None-Match': `W/"${body.version}"` } })).status, 304, 'a weak ETag still matches (gzip)');
         assert.strictEqual((await fetch(`${base}/connect`).then((x) => x.json())).term.label, 'OpenVibe Connect');
+        // Privacy-safe click counts (piece 7): a signed-out beacon increments today's aggregate only.
+        let c = await fetch(`${base}/connect/click`, { method: 'POST' });
+        assert.strictEqual(c.status, 200);
+        assert.strictEqual((await c.json()).clicks, 1);
+        assert.strictEqual((await (await fetch(`${base}/connect/click`, { method: 'POST' })).json()).clicks, 2);
+        const detail = await (await fetch(`${base}/connect`)).json();
+        assert.deepStrictEqual(detail.clicks, { today: 2, last_30d: 2 }, 'detail carries today and 30-day aggregate clicks, never who clicked');
+        assert.strictEqual((await fetch(`${base}/no-such-term/click`, { method: 'POST' })).status, 404);
+        assert.deepStrictEqual(await terms.click('connect'), { ok: true, term_id: 'connect', day: new Date().toISOString().slice(0, 10), clicks: 3 });
+        // Multi-day totals from one snapshot: today + the 29 days behind it count, older rows do not.
+        const dayStr = (offset) => new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
+        clickRows.set(`connect|${dayStr(5)}`, 7);
+        clickRows.set(`connect|${dayStr(29)}`, 3);
+        clickRows.set(`connect|${dayStr(30)}`, 100);
+        const aged = await (await fetch(`${base}/connect`)).json();
+        assert.deepStrictEqual(aged.clicks, { today: 3, last_30d: 13 }, 'last_30d sums the real 30-day window, nothing older');
+        for (let i = 0; i < 30; i++) await fetch(`${base}/whip/click`, { method: 'POST' });
+        assert.strictEqual((await fetch(`${base}/whip/click`, { method: 'POST' })).status, 429, 'one address cannot inflate a term past 30 clicks a day');
         assert.strictEqual((await post('/request', { name: 'Cloudflare Tunnel' })).status, 401);
         r = await post('/request', { name: 'Cloudflare Tunnel' }, 'Bearer ok');
         assert.strictEqual((await r.json()).requested, 'Cloudflare Tunnel');
         assert.strictEqual((await post('/requests/done', { name: 'Cloudflare Tunnel', url: 'https://openvibe.wiki/x' }, 'Bearer ok')).status, 403, 'only staff answer');
         assert.deepStrictEqual((await fetch(`${base}/requests`).then((x) => x.json())).requests.map((x) => x.name), ['Cloudflare Tunnel']);
     } finally { server.close(); }
+    // Click limits (plan 330): the term is looked up before anything is counted, and the counters are the SDK's
+    // bounded per-address, per-term ones in UTC-day windows, so filling them never resets or locks out anyone else.
+    // The limiter runs on the terms module's one clock (createTerms({ now })), here capped at 3 counters.
+    {
+        let clock = Date.UTC(2026, 11, 22, 12, 0, 0);
+        const limitedTerms = T.createTerms({ db, sites, catalog, now: () => clock, log: { warn() {} } });
+        await limitedTerms.refresh();
+        const limitedApp = express();
+        limitedApp.set('trust proxy', true);   // X-Forwarded-For stands in for distinct addresses
+        const clickLimits = T.clickLimiter({ maxActors: 3, now: limitedTerms.now });
+        limitedApp.use('/api/v1/terms', T.router({ terms: limitedTerms, requireAuth, clicksLimit: clickLimits }));
+        const ls = http.createServer(limitedApp).listen(0);
+        const lb = `http://127.0.0.1:${ls.address().port}/api/v1/terms`;
+        const click = (id, addr) => fetch(`${lb}/${encodeURIComponent(id)}/click`, { method: 'POST', headers: { 'x-forwarded-for': addr } });
+        try {
+            for (let i = 0; i < 40; i++) assert.strictEqual((await click(`not-a-term-${i}`, '198.51.100.1')).status, 404, 'an unknown term is refused before it is counted');
+            for (let i = 0; i < T.CLICKS_PER_DAY; i++) assert.strictEqual((await click('whip', '198.51.100.1')).status, 200, `click ${i + 1} of the day counts, unknown ids used none`);
+            let over = await click('whip', '198.51.100.1');
+            assert.strictEqual(over.status, 429, 'the 31st click of the day from one address on one term is refused');
+            assert.strictEqual(over.headers.get('access-control-allow-origin'), null, 'the refusal lays no * over the app\'s allow-list answer');
+            assert.strictEqual((await over.json()).error, 'rate_limited');
+            assert.strictEqual(Number(over.headers.get('retry-after')), 12 * 3600, 'Retry-After points at the next UTC midnight');
+            assert.strictEqual((await click('connect', '198.51.100.1')).status, 200, 'the same address keeps its own limit on another term');
+            assert.strictEqual((await click('whip', '198.51.100.2')).status, 200, 'another address keeps its own limit on the same term');
+            // The cap (3 counters) is full: a new address is still served, and the least recently seen counter goes,
+            // not the one still being refused.
+            assert.strictEqual((await click('whip', '198.51.100.1')).status, 429);
+            assert.strictEqual((await click('whip', '198.51.100.3')).status, 200, 'a new address is not locked out when the counters are full');
+            assert.strictEqual((await click('whip', '198.51.100.1')).status, 429, 'new addresses at the cap do not reset a caller who keeps clicking');
+            // Unknown ids never reach the counters, so a flood of them cannot push out the refused caller's counter
+            // (with the limiter ahead of the lookup, 40 made-up ids would evict it at the cap and hand back a fresh 30).
+            const held = clickLimits.stats();
+            for (let i = 0; i < 40; i++) assert.strictEqual((await click(`made-up-${i}`, '198.51.100.1')).status, 404);
+            assert.deepStrictEqual(clickLimits.stats(), held, 'a 404 touches no counter');
+            assert.strictEqual((await click('whip', '198.51.100.1')).status, 429, 'unknown ids at the cap do not reset a caller who is refused');
+            clock = Date.UTC(2026, 11, 23, 0, 0, 1);
+            assert.strictEqual((await click('whip', '198.51.100.1')).status, 200, 'a new UTC day gives a fresh 30');
+        } finally { ls.close(); }
+    }
+
+    // The click limit cannot be frozen (review of b7e1ebdf, point 2): a full Map forgets the pair clicked least
+    // recently instead of answering 429 to every new visitor until midnight, and a pair still being clicked keeps
+    // its count.
+    let limClock = Date.UTC(2026, 11, 22, 12, 0, 0);
+    const lim = T.clickLimiter({ now: () => limClock });
+    const hit = (addr, id) => { let ok = false; lim({ ip: addr, params: { id } }, { setHeader() {}, end() {} }, () => { ok = true; }); return ok; };
+    for (let i = 0; i < 31; i++) hit('203.0.113.9', 'whip');
+    for (let i = 0; i < 50_000; i++) { hit(`198.51.${i}`, 'connect'); if (i % 1000 === 0) hit('203.0.113.9', 'whip'); }
+    assert.strictEqual(lim.stats().actors, 50_000, 'the Map stays bounded');
+    assert.strictEqual(hit('192.0.2.1', 'connect'), true, 'a new visitor is counted when the Map is full');
+    assert.strictEqual(hit('203.0.113.9', 'whip'), false, 'a pair still being clicked keeps its count past the cap');
+    limClock = Date.UTC(2026, 11, 23, 0, 0, 1);
+    assert.strictEqual(hit('203.0.113.9', 'whip'), true, 'a new day starts over');
+
+    // One clock (point 3): the route's limit day and the stored row's day both come from createTerms({ now }).
+    let clickClock = Date.parse('2026-12-01T23:59:00Z');
+    const clickTerms = T.createTerms({ db, sites, catalog, now: () => clickClock, log: { warn() {} } });
+    await clickTerms.refresh();
+    const clickApp = express();
+    clickApp.use('/api/v1/terms', T.router({ terms: clickTerms, requireAuth }));
+    const clickServer = http.createServer(clickApp).listen(0);
+    const clickBase = `http://127.0.0.1:${clickServer.address().port}/api/v1/terms`;
+    try {
+        for (let i = 0; i < 30; i++) assert.strictEqual((await fetch(`${clickBase}/rss/click`, { method: 'POST' })).status, 200);
+        assert.strictEqual((await fetch(`${clickBase}/rss/click`, { method: 'POST' })).status, 429, '30 a day on the injected day');
+        clickClock = Date.parse('2026-12-02T00:01:00Z');
+        const next = await fetch(`${clickBase}/rss/click`, { method: 'POST' });
+        assert.strictEqual(next.status, 200, 'the limit rolls over with the injected clock, not the wall clock');
+        const out = await next.json();
+        assert.deepStrictEqual([out.day, out.clicks], ['2026-12-02', 1], 'and the row is stored on that same day');
+    } finally { clickServer.close(); }
+    // Review of 420b8c26, point 1. The route behind the app's real origin guard (server/index.js mounts the gate and its
+    // 403 handler before every route): the click is not an any-origin endpoint, and an OpenVibe page gets the
+    // allow-list's own answer (its Origin echoed with credentials), not a * laid over it that the browser refuses.
+    const pc = require('../server/public-cors');
+    const guard = pc.originGuard((o) => o === 'https://openvibe.live', { log: { warn() {} } });
+    let failNext = null;   // 'throw': the write fails; 'gone': the term went away between the route's check and the write
+    let failDetail = false;
+    const flaky = { ...terms,
+        click: async (id) => {
+            const f = failNext; failNext = null;
+            if (f === 'throw') throw new Error('database unavailable');
+            if (f === 'gone') return { ok: false };
+            return terms.click(id);
+        },
+        clicks: async (id) => { if (failDetail) throw new Error('database unavailable'); return terms.clicks(id); },
+    };
+    const app3 = express();
+    app3.use(pc.gate(pc.restrictedCors(guard.origin), pc.bearerCors(guard.origin)));
+    app3.use(guard.denied);
+    app3.use('/api/v1/terms', T.router({ terms: flaky, requireAuth }));
+    const server3 = http.createServer(app3).listen(0);
+    const base3 = `http://127.0.0.1:${server3.address().port}/api/v1/terms`;
+    const click3 = (id, origin) => fetch(`${base3}/${id}/click`, { method: 'POST', headers: origin ? { origin } : {} });
+    try {
+        const before = (await terms.clicks('link-download')).today;
+        const foreign = await click3('link-download', 'https://evil.example');
+        assert.strictEqual(foreign.status, 403, 'an unlisted web origin is refused before the route runs');
+        assert.strictEqual((await foreign.json()).code, 'cors.origin_denied');
+        assert.strictEqual((await terms.clicks('link-download')).today, before, 'and counts nothing');
+        const own = await click3('link-download', 'https://openvibe.live');
+        assert.strictEqual(own.status, 200);
+        assert.strictEqual(own.headers.get('access-control-allow-origin'), 'https://openvibe.live', 'an OpenVibe page gets its Origin echoed, never *');
+        assert.strictEqual(own.headers.get('access-control-allow-credentials'), 'true');
+        assert.strictEqual((await click3('link-download')).status, 200, 'no Origin (not a browser) reaches the limit, not a CORS check');
+        assert.ok(!/answers any origin/.test(require('fs').readFileSync(require.resolve('../server/terms'), 'utf8')), 'the header no longer says any origin');
+
+        // A click that was not counted does not spend the address's slot: a failed write (503) and a term that went
+        // away meanwhile (404) each give it back, so 30 counted clicks still go through and the 31st is refused.
+        failNext = 'throw';
+        assert.strictEqual((await click3('tool:yt')).status, 503);
+        failNext = 'gone';
+        assert.strictEqual((await click3('tool:yt')).status, 404);
+        for (let i = 1; i <= 30; i++) assert.strictEqual((await click3('tool:yt')).status, 200, `counted click ${i} of 30 after two uncounted ones`);
+        assert.strictEqual((await click3('tool:yt')).status, 429, 'the 31st counted click is refused');
+        assert.strictEqual((await terms.clicks('tool:yt')).today, 30, 'exactly 30 were stored');
+        // Two at once at the edge: the slot is taken before the write, so they cannot both be the 30th.
+        for (let i = 1; i <= 29; i++) assert.strictEqual((await click3('rss')).status, 200);
+        const edge = await Promise.all([click3('rss'), click3('rss')]);
+        assert.deepStrictEqual(edge.map((x) => x.status).sort(), [200, 429], 'one of two clicks at once is the 30th');
+
+        // A failed detail read is not zero clicks, and is not kept for five minutes.
+        failDetail = true;
+        const broken = await fetch(`${base3}/connect`);
+        assert.strictEqual(broken.status, 200, 'the term itself is still served');
+        assert.strictEqual((await broken.json()).clicks, null, 'unknown, not { today: 0, last_30d: 0 }');
+        assert.strictEqual(broken.headers.get('cache-control'), 'no-store', 'and not cached');
+        failDetail = false;
+        const healthy = await fetch(`${base3}/connect`);
+        assert.strictEqual(healthy.headers.get('cache-control'), 'public, max-age=300');
+        assert.ok((await healthy.json()).clicks.today >= 3, 'the next read has the real count');
+    } finally { server3.close(); }
+
+    // The refund is for the day the slot was taken: a click that straddles midnight changes nothing on the new day.
+    let refundClock = Date.UTC(2026, 11, 22, 23, 59, 59);
+    const take = (l, req) => { let ok = false; l(req, { setHeader() {}, end() {} }, () => { ok = true; }); return ok; };
+    const pairReq = () => ({ ip: '192.0.2.7', params: { id: 'x' } });
+    const lim2 = T.clickLimiter({ now: () => refundClock });
+    const late = pairReq();
+    assert.strictEqual(take(lim2, late), true);                         // its write is still in flight at midnight
+    refundClock = Date.UTC(2026, 11, 23, 0, 0, 1);
+    for (let i = 0; i < T.CLICKS_PER_DAY; i++) assert.strictEqual(take(lim2, pairReq()), true);
+    lim2.refund(late);                                                  // ...and fails after it
+    assert.strictEqual(take(lim2, pairReq()), false, 'yesterday\'s refund does not free today\'s slot');
+    // A late failure after a refused hit: the refused one took no slot, so the failed one's slot is free again.
+    const lim3 = T.clickLimiter({ now: () => refundClock });
+    for (let i = 1; i < T.CLICKS_PER_DAY; i++) assert.strictEqual(take(lim3, pairReq()), true);
+    const inFlight = pairReq();
+    assert.strictEqual(take(lim3, inFlight), true);                     // the 30th, in flight
+    assert.strictEqual(take(lim3, pairReq()), false);                   // refused meanwhile
+    lim3.refund(inFlight);                                              // the in-flight write failed
+    lim3.refund(inFlight);                                              // a second refund of one click gives nothing more
+    assert.strictEqual(take(lim3, pairReq()), true, 'the failed click\'s slot is free');
+    assert.strictEqual(take(lim3, pairReq()), false, 'and only that one');
+    assert.deepStrictEqual(lim3.stats(), { allowed: 31, limited: 2, actors: 1, returned: 0 }, 'the given-back slot is counted as allowed, not limited');
+
+    // Review of a34845c9, point 2 (privacy): at the UTC day change every address:term pair and every given-back slot
+    // leaves memory, not only the counts. On a34845c9 the SDK kept yesterday's counters (its window only zeroes a
+    // count) and the refund Map kept yesterday's refunds until that same pair clicked again.
+    let rollClock = Date.UTC(2026, 11, 22, 23, 0, 0);
+    const lim4 = T.clickLimiter({ now: () => rollClock });
+    const at = (ip, id) => ({ ip, params: { id } });
+    assert.strictEqual(take(lim4, at('192.0.2.10', 'whip')), true);
+    const failed = at('192.0.2.11', 'connect');
+    assert.strictEqual(take(lim4, failed), true);
+    lim4.refund(failed);                                                // its write failed: one slot given back
+    assert.deepStrictEqual(lim4.stats(), { allowed: 2, limited: 0, actors: 2, returned: 1 });
+    rollClock = Date.UTC(2026, 11, 23, 0, 0, 1);
+    assert.strictEqual(take(lim4, at('192.0.2.12', 'rss')), true, 'one new pair after midnight');
+    assert.deepStrictEqual(lim4.stats(), { allowed: 3, limited: 0, actors: 1, returned: 0 }, 'only today\'s pair is held: yesterday\'s pairs and refund are gone');
+    rollClock = Date.UTC(2026, 11, 24, 0, 0, 1);
+    assert.strictEqual(lim4.stats().actors, 0, 'a day with no click still drops the last day\'s pairs');
+
+    // Review of a34845c9, point 2 (counting): a given-back slot belongs to the counter it was taken from. With a
+    // one-entry cap, a failed click's refund outlived its counter on a34845c9: the pair came back to the SDK's fresh 30
+    // and the old refund made it 31 counted clicks.
+    const lim5 = T.clickLimiter({ maxActors: 1, now: () => refundClock });
+    const a = () => at('192.0.2.20', 'whip');
+    const lost = a();
+    assert.strictEqual(take(lim5, lost), true);
+    lim5.refund(lost);                                                  // the write failed: a slot is given back
+    assert.strictEqual(take(lim5, at('192.0.2.21', 'whip')), true);     // another pair evicts the first counter
+    for (let i = 1; i <= T.CLICKS_PER_DAY; i++) assert.strictEqual(take(lim5, a()), true, `click ${i} on the fresh counter`);
+    assert.strictEqual(take(lim5, a()), false, 'the evicted counter\'s refund went with it: 30, not 31');
+    // A request in flight while its counter is evicted, failing after the pair came back on a new counter: its slot
+    // was on the old counter, so the new one gets nothing.
+    const lim6 = T.clickLimiter({ maxActors: 1, now: () => refundClock });
+    const inFlight6 = a();
+    assert.strictEqual(take(lim6, inFlight6), true);
+    assert.strictEqual(take(lim6, at('192.0.2.21', 'whip')), true);     // evicts it while the write is in flight
+    for (let i = 1; i <= T.CLICKS_PER_DAY; i++) assert.strictEqual(take(lim6, a()), true);
+    lim6.refund(inFlight6);                                             // the old write fails now
+    assert.strictEqual(take(lim6, a()), false, 'a refund for an evicted counter frees nothing on its successor');
+    // The same at a larger cap, where the order matters: the pair clicked least recently goes, with its refund, while a
+    // pair that kept clicking keeps its counter and its refund.
+    const p = (n) => at(`198.51.100.${n}`, 'whip');
+    const lim8 = T.clickLimiter({ maxActors: 3, now: () => refundClock });
+    let last1;
+    let last2;
+    for (let i = 1; i <= T.CLICKS_PER_DAY; i++) { last1 = p(1); last2 = p(2); assert.strictEqual(take(lim8, last1), true); assert.strictEqual(take(lim8, last2), true); }
+    lim8.refund(last1);
+    lim8.refund(last2);
+    assert.strictEqual(lim8.stats().returned, 2);
+    assert.strictEqual(take(lim8, p(2)), true, 'pair 2 spends its given-back slot (and moves to the end)');
+    assert.strictEqual(take(lim8, p(3)), true);                         // order now: 1, 2, 3 (full)
+    assert.strictEqual(take(lim8, p(4)), true);                         // pair 1, least recently seen, goes with its refund
+    assert.deepStrictEqual(lim8.stats(), { allowed: 63, limited: 0, actors: 3, returned: 0 });
+    for (let i = 1; i <= T.CLICKS_PER_DAY; i++) assert.strictEqual(take(lim8, p(1)), true, `pair 1 is back on a fresh counter (${i})`);
+    assert.strictEqual(take(lim8, p(1)), false, 'and its old refund is not added to it');
     // The request limit (plan 330): a name is checked before it is counted, each caller has their own 30 a day. Here the
     // process's own counters (what counts when the database fails, store: null): bounded by forgetting the oldest
     // caller, never by emptying everyone's count at once.
