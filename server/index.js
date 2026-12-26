@@ -555,7 +555,10 @@ const connectLimiter = require('./connect/limits').createLimiter({
     perMinute: Number(process.env.CONNECT_CALLS_PER_MINUTE) || undefined,
     dailyCap: Number(process.env.CONNECT_DAILY_CAP) || undefined,
 });
-const connectGateway = require('./connect/gateway').createGateway({ db, config, limiter: connectLimiter });
+// A resumed request with the same input digest gets its earlier, still fresh decision back (./connect/approvals.js).
+// Off unless CONNECT_APPROVAL_RESUME=1.
+const connectApprovalResume = process.env.CONNECT_APPROVAL_RESUME === '1';
+const connectGateway = require('./connect/gateway').createGateway({ db, config, limiter: connectLimiter, approvalResume: connectApprovalResume });
 app.locals.connectGateway = connectGateway;
 app.use('/api/v1/connect', require('./connect/routes').createConnectRoutes({ db, config, requireAuth, gateway: connectGateway }));
 // The public person-page tool of /mcp and /mcp/all, with that person's AI training switch (./connect/mcp.js).
@@ -580,6 +583,7 @@ app.post('/mcp/all', rateLimit({ windowMs: 60_000, max: 300 }), require('./conne
         // OpenVibe Design and Vision as the person, for a caller with a grant in them (./connect/first-party.js).
         firstParty: require('./connect/first-party').createFirstParty({
             db, privateKey, issuer: config.jwt.issuer, approvals: require('./connect/approvals'), writeLog: connectGateway.writeLog, log: console,
+            approvalResume: connectApprovalResume,
         }),
     }),
     db, config, gateway: connectGateway, publicKey, issuer: config.jwt.issuer,
@@ -1106,9 +1110,11 @@ let termDiscovery = null;
     // People's own controls (design 2026-11-11, piece 4): the active arrangement per surface and device,
     // saved layouts, share links, the gallery and the ui.layout.suggest call. Every write is validated
     // through openvibe-sdk/ui-layout; each change queues network.layout.changed in the same transaction.
-    const layouts = require('./layouts').createLayouts({ db, selfToken, aiUrl: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700' });
+    const layouts = require('./layouts').createLayouts({ db, selfToken, aiUrl: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700', baseUrl: config.baseUrl });
     app.use('/api/v1/me/layouts', require('./layouts').router({ layouts, requireAuth }));
     app.use('/api/v1/layouts', require('./layouts').publicRouter({ layouts, requireAuth }));
+    // The pages a share link and the gallery open: /layouts and /layouts/s/:token (server/layouts/page.js).
+    app.use(require('./layouts/page').pages({ layouts, baseUrl: config.baseUrl }));
     // The Dock's timer, for a first-party service and not for a person (plan L48 R2): Vibe starts the focus timer of
     // the person it is talking with, and it counts down in the Dock's pill on every OpenVibe site. The service names
     // the person and writes the timer and nothing else (network.dock.timer.write, granted to Chat alone).
@@ -1538,7 +1544,7 @@ app.get(['/login', '/forgot-password', '/reset-password'], async (req, res, next
 
 // The publication reviewer queue: a server-rendered staff page (openvibe-shared/kit) before the
 // admin SPA's catch-all. It asks each publication's own review-queue endpoint with the person's token.
-app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter({ requireAuth, config, privateKey: app.locals.privateKey }));
+app.use('/admin/review', require('./admin/review-queue').createReviewQueueRouter({ requireAuth, config, privateKey: app.locals.privateKey, db }));
 // Crawlers (the owner, 12-23): which crawlers read the sites and how much they take, from OpenVibe.Report's traffic;
 // a server-rendered staff page, read-only, before the admin SPA's catch-all.
 app.use('/admin/crawlers', require('./admin/crawlers').createCrawlersRouter({ requireAuth, config }));

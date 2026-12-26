@@ -30,7 +30,7 @@ Identity and account service for the OpenVibe network. Manages user accounts, OA
 - **Per-site theme overrides** — one theme follows a person to every site, and an override is their exception for one service ("Games in Neon Tokyo", "Live in Daylight"). `GET /api/themes/me/active?service=<id>` answers that service's theme (`override: true`, with the `service` named) or the person's global theme (`override: false`); a missing or unknown service answers exactly as before. The person owns their own list at `GET /api/themes/me/overrides`, `PUT /api/themes/me/overrides/:service` and `DELETE /api/themes/me/overrides/:service` (the theme and the custom colours are validated as `PUT /api/themes/me` does), at most 50 per person, and every change is kept in the theme history with the service recorded.
 - **Admin Panel** — email configuration, user management (role changes, bans), broadcast notifications, system health dashboard, and audit log.
 - **Setup** (`/admin#setup`, owner only) — one checklist of everything only the owner can give the network: keys, accounts, caps and a few registrations. It lists every field a service's config namespace marks `x-owner-input` (openvibe-shared 4.125.0), reached through the owner settings proxy (`server/admin/ai-config-proxy.js`, seventeen services), Needed first, then Provider problem, Not working, Not tested (saved, but no test of that value has passed yet), Connected and Optional, with a counted summary. A key is written once through the proxy (fresh sign-in, the service's vault, audit, alert) and never shown again; **Test** asks the service to try it and keeps the one-line answer, which counts only for the value it ran against (a key replaced during the test gets no result), by when the test began (a slow older test never replaces a newer one), and only when the provider said yes or no (a test that ran out of time leaves the key Not tested); an agent's save shows as saved only on its grant's receipt; Network's own to-dos (legal registrations, DNSSEC at the registrar, a top-up) are its `network.setup` namespace with **Mark done** (`server/admin/setup.js`). A Needed or Not working row (not a legal to-do marked done that still needs its proof) can carry the owner's dated **provider problem** note (a broken CAPTCHA, keys no longer issued, an IAM, billing or identity approval the provider has not made): the row turns **Provider problem**, says since when, and stops counting as a thing that needs the owner until the note is 30 days old, when it asks the owner to look again (`POST /api/admin/setup/problems`, kept as a `setup_problem` audit row, no email addresses or account numbers). The AI tab and every admin page explain their words; `/admin#glossary` lists them.
-- **Reviewer queue** (`/admin/review`) — one staff-only page for every Wiki page, Blog draft, AI brief and Trade company page waiting for a person, grouped by site with the publishing gate's noindex reason in words. Approve (indexable) or keep hidden calls the owning service's own review route and writes its own review log.
+- **Reviewer queue** (`/admin/review`) — one staff-only page for every Wiki page, Blog draft, AI brief and Trade company page waiting for a person, grouped by site with the publishing gate's noindex reason in words. Approve (indexable) or keep hidden calls the owning service's own review route and writes its own review log. Community themes are a section of it for admins only (the role `/api/admin/themes` asks), decided by the theme source's own review (a reason with words in it to reject, `reviewed_by` kept; the first decision stands, so a stale form or a retry on a decided theme changes nothing); pending themes are paged 200 at a time with the true total and a link to the next page; App access requests (a developer app's capability waiting in `dev_grants`) are a section for the owner or admin of the app's project, the role that approves them today, and are decided by the developer store's own `decideGrant` (its allowance rule and `dev_audit` row; staff as such see none, and a settled request stays settled). each person sees and decides only the sections their own role opens, and the queue sends no alerts.
 - **Internal API** — Server-to-server endpoints for token verification, user lookup, notification push, account linking, and audit logging. Every route takes a capability-scoped service token; the deployment-wide key they used to accept was retired on 2026-09-29 (plan T2, [docs/retirement.md](docs/retirement.md)) and opens nothing.
 - **Developer projects (foundation)** — projects, members, apps (OAuth clients with `app_` subjects), hashed client secrets with rotation and revocation, capability grants within a staff-set allowance (sandbox apps also get a default sandbox allowance of public Media, Events-app and Tools-job capabilities, so a new project works without staff), recorded quotas, per-project usage from the services' hourly rollups (`GET /api/v1/projects/:project/usage`) and an append-only audit at `/api/v1/projects`. Its events can be relayed to OpenVibe.Events through an outbox when `OV_EVENTS_INTERNAL_URL` is set. Bearer user tokens only; the console over this API is OpenVibe.Services at openvibe.services (it moved there from OpenVibe.Codes on 2026-10-08). See [docs/developer-projects.md](docs/developer-projects.md).
 - **Public discovery** — `/.well-known/openvibe`, `/api/v1/registry/*` and `/contracts/*.json` (services, capabilities, contract schemas) answer any origin with `Access-Control-Allow-Origin: *`, preflight included, so a browser app can discover the platform directly. Every other route keeps the first-party CORS allow-list (`server/public-cors.js`).
@@ -147,7 +147,8 @@ openvibe.network (port 4000)
 │   ├── notifications/
 │   │   ├── notification-service.js  # CRUD, preferences, email queue, cleanup
 │   │   ├── routes.js                # REST API for notification UI
-│   │   └── email-service.js         # Resend email service with HTML templates
+│   │   ├── email-service.js         # Resend email service (sends, logs, queue)
+│   │   └── mail-frame.js            # notification/digest mail in Shared's frame, in the person's theme
 │   ├── admin/
 │   │   └── routes.js         # Admin panel API (email settings, users, broadcast, health)
 │   ├── themes/
@@ -293,6 +294,10 @@ sudo apt install certbot python3-certbot-dns-cloudflare
 6. After issuance, Nginx configs reference certs at `/etc/letsencrypt/live/<domain>/fullchain.pem` and `/etc/letsencrypt/live/<domain>/privkey.pem`.
 
 7. Use `POST /api/admin/deploy/certs/renew` to renew existing certs.
+
+8. After any nginx reload, check `/var/log/nginx/error.log` for `[emerg]` (a refused reload still reports success), then
+   run `node scripts/verify-api-limit.js` to prove the running proxy's `/api/` limit: CORS preflights are not counted and
+   a refusal is a CORS-readable 429 with Retry-After. It exits 0 on a pass, 1 on a fail and 2 when the limit was not reached.
 
 ### Notes
 
@@ -713,6 +718,8 @@ their own `me` is `null`), gives them no `rank` (`GET /api/v1/levels/people/:use
 their user card (`server/profile/card.js`) and on their feed posts (`server/feed/api.js`). The server reads the switch
 on every request, so a card or board it built just before the change is not served again after it. The `rank` a person
 read gives is the board's all-time rank: the same people, with test accounts left out except the person themself.
+An erased, folded, banned or guest account is on neither board, has no rank and no level in `levels/batch`, and
+its old feed posts carry no level (`null`), whatever its switch said.
 
 It does not hide the level or experience on the public page (`/@username`, profile@1), on
 `GET /api/v1/levels/people/:username`, or in `GET /api/v1/levels/batch` (the level next to a name in chat). The
@@ -1177,5 +1184,5 @@ MIT (`license` in [package.json](package.json)).
 <!-- versions:start -->
 - openvibe-contracts: v0.503.0
 - openvibe-sdk: v0.249.0
-- openvibe-shared: v4.525.0
+- openvibe-shared: v4.526.0
 <!-- versions:end -->
