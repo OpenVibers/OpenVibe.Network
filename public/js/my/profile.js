@@ -520,12 +520,14 @@ async function loadFeaturedChoices() {
         if (links.length > 8) { msg.textContent = 'Add up to 8 links.'; return; }
         const places = Object.fromEntries(['live', 'media', 'space', 'community'].map(key => [key, document.getElementById(`public-place-${key}`).checked]));
         // The pin is sent only when it changed, so a pin that has since gone private never blocks saving the rest.
+        // The value sent is taken now: a choice made while the save is on its way stays unsaved, so the next Save sends it.
         const featured = document.getElementById('public-page-featured');
+        const pin = document.getElementById('public-page-featured-field').hidden || featured.value === featured.dataset.saved ? null : featured.value;
         save.disabled = true; msg.textContent = 'Saving…';
         try {
             const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ public_page_bio: document.getElementById('public-page-bio').value, public_page_links: links, public_page_places: places,
-                ...(document.getElementById('public-page-featured-field').hidden || featured.value === featured.dataset.saved ? {} : { public_page_featured: featured.value }) }) });
-            featured.dataset.saved = featured.value;
+                ...(pin === null ? {} : { public_page_featured: pin }) }) });
+            if (pin !== null) featured.dataset.saved = pin;
             mergeProfileResponse(data.user); msg.textContent = 'Your public page is saved.'; preview();
         } catch (err) { msg.textContent = err.message || 'Could not save your public page.'; }
         save.disabled = false;

@@ -11,6 +11,8 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const express = require('express');
+const vm = require('vm');
+const { parseHTML } = require('linkedom');
 const { getDb } = require('../server/db/database');
 const { createPublicProfiles, publicPlacesHtml, renderPage } = require('../server/profile/public');
 const featured = require('../server/profile/featured');
@@ -35,13 +37,13 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     assert.strictEqual(require('../server/config').profile.featuredVideoUrl, process.env.OV_PROFILE_FEATURED_VIDEO_URL || '', 'only the operator turns it on');
 
     // The column's migration has a number of its own: the runner keys migrations by number and refuses to boot on two
-    // with one number (openvibe-sdk/db migrate.js), so a number main has since taken (0144_feed_content_at) is a
+    // with one number (openvibe-sdk/db migrate.js), so a number main has since taken (0144_feed_content_at, 0150_user_reports_site) is a
     // merged tree that never starts.
     const migrations = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
     const numbers = migrations.map((f) => f.slice(0, f.indexOf('_')));
     assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number');
     const ours = migrations.filter((f) => /_public_page_featured\.sql$/.test(f));
-    assert.deepStrictEqual(ours, ['0150_public_page_featured.sql'], 'the featured migration comes after main\'s 0148');
+    assert.deepStrictEqual(ours, ['0151_public_page_featured.sql'], 'the featured migration comes after main\'s 0150_user_reports_site');
 
     const log = console.log; console.log = () => {};
     const db = getDb();
@@ -239,6 +241,61 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     page = await down.pageOf(ana);
     assert.strictEqual(page.places.featured, undefined);
     assert.strictEqual(page.places.videos.length, 2);
+
+    // ── edit-during-save: the account hub's Save marks saved only the pin it sent (review of #1646 on a580cad6) ──
+    // The real block of public/js/my/profile.js, against a fake apiFetch that answers when the test says so. Pin B,
+    // Save, choose C before the answer: B is the saved pin and C stays unsaved, so the next Save sends C.
+    {
+        const root = path.join(__dirname, '..');
+        const profileJs = fs.readFileSync(path.join(root, 'public', 'js', 'my', 'profile.js'), 'utf8');
+        const from = profileJs.indexOf('// Featured video (plan 196)');
+        const editor = profileJs.indexOf('// Public-page editor:', from);
+        assert.ok(from >= 0 && editor > from, 'the featured choices and the public-page editor are in profile.js');
+        const block = profileJs.slice(from, profileJs.indexOf('\n})();', editor) + '\n})();'.length);
+        const field = fs.readFileSync(path.join(root, 'public', 'my.html'), 'utf8').match(/<div class="form-field" id="public-page-featured-field" hidden>[\s\S]*?<\/div>\s*<\/div>/);
+        assert.ok(field, 'the featured field is in my.html');
+        const { window: win, document } = parseHTML(`<!doctype html><html><body><textarea id="public-page-bio"></textarea><textarea id="public-page-links"></textarea>${field[0]}
+            ${['live', 'media', 'space', 'community'].map((k) => `<input type="checkbox" id="public-place-${k}" checked>`).join('')}
+            <button id="public-page-preview-toggle"></button><div id="public-page-preview" hidden></div><button id="public-page-save"></button><p id="public-page-msg"></p></body></html>`);
+        const calls = [];
+        const apiFetch = (p, opts = {}) => new Promise((resolve, reject) => calls.push({ path: p, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : undefined, resolve, reject }));
+        const Option = function (text, value) { const o = document.createElement('option'); o.textContent = text; o.value = value; return o; };
+        const ctx = { document, apiFetch, JSON, Object, Option, currentUser: null, usernameInput: { label: () => 'Ana' }, mergeProfileResponse() {} };
+        // linkedom's <select> has no value setter: the browser's one, by the options' selected mark.
+        const select = document.getElementById('public-page-featured');
+        Object.defineProperty(select, 'value', { configurable: true,
+            get() { const all = [...this.querySelectorAll('option')]; const o = all.find((x) => x.hasAttribute('selected')) || all[0]; return o ? o.value : ''; },
+            set(v) { for (const o of this.querySelectorAll('option')) { if (o.value === String(v)) o.setAttribute('selected', ''); else o.removeAttribute('selected'); } } });
+        vm.runInNewContext(block, ctx);
+        const flush = () => new Promise((done) => setImmediate(done));
+        const choose = (url) => { select.value = url; assert.strictEqual(select.value, url, `chose ${url}`); };
+        const saveClick = () => document.getElementById('public-page-save').dispatchEvent(new win.Event('click'));
+        const next = () => { assert.ok(calls.length, 'a request is waiting'); return calls.shift(); };
+
+        ctx.loadFeaturedChoices();
+        next().resolve({ on: true, current: null, choices: [{ kind: 'clip', title: 'C', url: CLIP }, { kind: 'video', title: 'B', url: VIDEO }] }); await flush();
+        assert.deepStrictEqual([document.getElementById('public-page-featured-field').hidden, select.dataset.saved], [false, ''], 'shown, nothing pinned');
+
+        choose(VIDEO); saveClick(); await flush();
+        const first = next();
+        assert.deepStrictEqual([first.method, first.body.public_page_featured], ['PUT', VIDEO], 'Save sends B');
+        choose(CLIP);   // before the answer
+        first.resolve({ user: { public_page_featured: VIDEO } }); await flush();
+        assert.deepStrictEqual([select.dataset.saved, select.value], [VIDEO, CLIP], 'B is saved and C is still unsaved');
+
+        saveClick(); await flush();
+        const second = next();
+        assert.strictEqual(second.body.public_page_featured, CLIP, 'the next Save sends C');
+        second.reject(new Error('down')); await flush();
+        assert.strictEqual(select.dataset.saved, VIDEO, 'a failed save leaves B as the saved pin');
+        saveClick(); await flush();
+        const third = next();
+        assert.strictEqual(third.body.public_page_featured, CLIP, 'C is sent again after a failure');
+        third.resolve({ user: { public_page_featured: CLIP } }); await flush();
+        assert.strictEqual(select.dataset.saved, CLIP);
+        saveClick(); await flush();
+        assert.ok(!('public_page_featured' in next().body), 'an unchanged pin is not sent');
+    }
 
     console.log('profile-featured: ok');
     process.exit(0);
