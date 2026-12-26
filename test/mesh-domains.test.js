@@ -28,7 +28,8 @@ const accountData = require('../server/identity/account-data');
     assert.strictEqual(m.normalizeDomain(' Home.Ada-Example.NET. '), 'home.ada-example.net');
     for (const bad of ['', 'net', 'nas.local', 'box.lan', 'printer.home', 'x.internal', '1.168.192.in-addr.arpa', 'a.test', 'example.com',
         'home.example.org', 'openvibe.network', 'me.openvibe.link', 'tool.openvibe.tools', '192.168.1.4', 'https://ada.dev', 'ada.dev:443',
-        'bad_label.dev', `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(60)}.dev`]) {
+        'bad_label.dev', 'box.lan..', 'nas.home..', 'example.com..', 'x.openvibe.video..', '1.168.192.in-addr.arpa..',
+        `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(60)}.dev`]) {
         assert.throws(() => m.normalizeDomain(bad), (e) => e instanceof m.MeshDomainError && e.status === 400, `refuses ${JSON.stringify(bad)}`);
     }
 

@@ -220,6 +220,22 @@ function showLoadFailed(box, what, err, retry) {
     box.replaceChildren(p);
 }
 
+// Runs page loaders a few at a time instead of all at once (plan new 32). When the Security cards started their reads
+// together on first load, a phone and a desktop behind one address went over the request limit. Each loader shows its
+// own failure (showLoadFailed), so one that fails or throws never stops the ones after it.
+const SECURITY_READS_AT_ONCE = 2;
+async function loadInTurn(loaders, atOnce) {
+    const queue = loaders.filter((fn) => typeof fn === 'function');
+    const lane = async () => {
+        while (queue.length) {
+            const next = queue.shift();
+            try { await next(); } catch (err) { console.error(err); }
+        }
+    };
+    const lanes = Math.max(1, Math.min(Number(atOnce) || 1, queue.length));
+    await Promise.all(Array.from({ length: lanes }, lane));
+}
+
 // Section switching
 function showSection(id, btn) {
     document.body.classList.toggle('my-machines-open', id === 'machines');
@@ -228,7 +244,10 @@ function showSection(id, btn) {
     document.getElementById('sec-' + id).classList.add('active');
     const targetBtn = btn || [...document.querySelectorAll('.section-tabs button')].find((button) => button.getAttribute('onclick')?.includes(`'${id}'`));
     targetBtn?.classList.add('active');
-    history.replaceState(null, '', id === 'profile' ? window.location.pathname : `${window.location.pathname}#${id}`);
+    // A link to one machine (#machine-<id>, or -you / -others from pairing's line and OpenVibe Link) keeps its address:
+    // loadMachines reads it once the cards are drawn, so writing #machines here first would lose the card and its tab.
+    const keep = id === 'machines' && /^#machine-[A-Za-z0-9_-]{1,80}$/.test(window.location.hash || '') ? window.location.hash : `#${id}`;
+    history.replaceState(null, '', id === 'profile' ? window.location.pathname : `${window.location.pathname}${keep}`);
     if (id === 'history' && typeof loadHistory === 'function') loadHistory();
     if (id === 'data') loadDataSection();
     if (id === 'content' && typeof loadAdultSection === 'function') loadAdultSection();

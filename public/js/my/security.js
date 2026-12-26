@@ -59,6 +59,26 @@ function renderNotifInbox() {
 }
 
 // Notification preferences
+// The account these settings belong to: the one the page's header shows (myPageAccount, set by loadUser). Every read
+// and save here goes with the token of that account, taken when the read starts or the choice is made, never the one
+// active when a queued save leaves: another tab switching from A to B must not put A's choice on B, nor show B's
+// settings (or B's read-back) under A's name. Once another tab switched, the card asks for a reload instead.
+const NOTIF_SWITCHED = 'You switched accounts in another tab. Reload this page to manage these settings.';
+function notifAccountToken() {
+    const owner = typeof myPageAccount !== 'undefined' ? myPageAccount : null;
+    const token = getAuthToken();
+    if (!owner || !token) return null;
+    const active = localStorage.getItem('openvibe_active_account');
+    if (String(active ?? '') !== String(owner.active ?? '')) return null;
+    return active != null || token === owner.token ? token : null;   // no account list: only the very same token
+}
+// A save is done only when the server says so: an answer without ok (a proxy's page, which apiFetch hands back as {})
+// is no save.
+function savedOk(answer) {
+    if (!answer || answer.ok !== true) throw new Error('Unexpected answer');
+    return answer;
+}
+
 const CATEGORIES = ['social','chat','game','stream','economy','achievement','moderation','system','service','admin'];
 
 // What one channel of a stored row means: push NULL (no explicit choice) is on; email NULL is on for go-live
@@ -80,8 +100,17 @@ async function loadNotifPrefs() {
     if (isAnonSession()) return;
     const render = ++_prefRender;
     const epoch = _prefEpoch;
+    const token = notifAccountToken();
+    if (!token) {
+        const grid = document.getElementById('notif-prefs');
+        if (!grid) return;
+        grid.querySelectorAll('.notif-load').forEach(r => r.remove());
+        grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
+        grid.querySelector('.notif-load').textContent = NOTIF_SWITCHED;
+        return;
+    }
     try {
-        const data = await apiFetch('/api/notifications/preferences');
+        const data = await apiFetch('/api/notifications/preferences', { token });
         if (render !== _prefRender) return;
         const prefsMap = {};
         for (const p of data.preferences) prefsMap[p.category] = p;
@@ -122,15 +151,76 @@ async function loadNotifPrefs() {
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
-    } catch (err) { console.error('Failed to load notif prefs:', err); }
+        fillDigestZone(data.preferences, token);
+    } catch (err) {
+        console.error('Failed to load notif prefs:', err);
+        // A failed read says so and offers Try again: column names over no rows looked like a page with no settings.
+        if (render !== _prefRender) return;
+        const grid = document.getElementById('notif-prefs');
+        if (!grid) return;
+        grid.querySelectorAll('.notif-load').forEach(r => r.remove());
+        grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
+        showLoadFailed(grid.querySelector('.notif-load'), 'your notification settings', err, () => loadNotifPrefs());
+    }
 }
 
-async function setDigest(sel) {
-    const before = sel.dataset.was || 'off';
-    try {
-        await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: sel.dataset.cat, digest: sel.value }) });
-        sel.dataset.was = sel.value;
-    } catch (err) { sel.value = before; }
+// A daily or weekly digest chosen before its zone was kept (or on a device that sent none) comes at 08:00 UTC. Send
+// this device's zone once per page, as the page's account; the server fills only digests that still have none, so a
+// repeat changes nothing. An answer without ok is no save: the next load tries again.
+let _digestZoneSent = false;
+function fillDigestZone(prefs, token) {
+    if (_digestZoneSent || !token || !(prefs || []).some((p) => (p.digest === 'daily' || p.digest === 'weekly') && !p.digest_tz)) return;
+    let tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* no zone: the server keeps UTC */ }
+    if (!tz) return;
+    _digestZoneSent = true;
+    apiFetch('/api/notifications/preferences/digest-zone', { method: 'POST', token, body: JSON.stringify({ tz }) })
+        .then(savedOk)
+        .catch(() => { _digestZoneSent = false; });   // not saved: the next load tries again
+}
+
+// The zone sent with a digest choice (daily and weekly come around 08:00 on this clock, even with no quiet hours saved).
+function digestZone(choice) {
+    if (choice === 'off') return '';
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }   // the server keeps UTC
+}
+
+// A digest choice that fails is read back: the menu shows what the server holds, and says when that is not the choice.
+// Choices of one category are saved one after another (two quick choices cannot reach the server out of order), and
+// only the newest choice moves the menu or speaks: an older save's late failure or read-back never undoes it.
+const _digestSaves = new Map();   // category -> { chain, seq }
+function setDigest(sel) {
+    const cat = sel.dataset.cat;
+    const chosen = sel.value;
+    const token = notifAccountToken();
+    if (!token) { sel.value = sel.dataset.was || 'off'; toast(NOTIF_SWITCHED, 'error'); return Promise.resolve(); }
+    const entry = _digestSaves.get(cat) || { chain: Promise.resolve(), seq: 0 };
+    _digestSaves.set(cat, entry);
+    const seq = ++entry.seq;
+    const newest = () => seq === entry.seq;
+    entry.chain = entry.chain.then(async () => {
+        try {
+            const body = { category: cat, digest: chosen };
+            const tz = digestZone(chosen);
+            if (tz) body.tz = tz;
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify(body) }));
+            sel.dataset.was = chosen;
+        } catch (err) {
+            let held = null;
+            try {
+                const data = await apiFetch('/api/notifications/preferences', { token });
+                if (!data || !Array.isArray(data.preferences)) throw new Error('Unexpected answer');
+                const p = data.preferences.find((r) => r.category === cat);
+                held = p && ['hourly', 'daily', 'weekly'].includes(p.digest) ? p.digest : 'off';
+            } catch (e) { held = null; }
+            if (held !== null) sel.dataset.was = held;
+            if (!newest()) return;
+            if (held === null) { sel.value = sel.dataset.was || 'off'; toast('Not confirmed: reload to see how these emails come.', 'error'); return; }
+            sel.value = held;
+            if (held !== chosen) toast('Not saved: ' + (err && err.message ? err.message : 'try again'), 'error');
+        }
+    });
+    return entry.chain;
 }
 
 // Quiet hours: the person's window in their own time zone (Network keeps it; the bell and email follow it).
@@ -138,13 +228,35 @@ async function loadQuietHours() {
     if (isAnonSession()) return;
     const form = document.getElementById('quiet-form');
     if (!form || form.dataset.ready) return;
+    // A failed read hides the form until Try again works: showing "Off" with the default hours was not what the
+    // person had, and saving that form would have replaced their window.
+    // An answer without ok (a captive portal's or a proxy's page, which apiFetch hands back as {}) is no read either.
+    const token = notifAccountToken();
+    if (!token) {
+        form.style.display = 'none';
+        let box = document.getElementById('quiet-load');
+        if (!box) { box = document.createElement('div'); box.id = 'quiet-load'; form.after(box); }
+        box.textContent = NOTIF_SWITCHED;
+        return;
+    }
+    let q = null;
+    try {
+        q = await apiFetch('/api/notifications/quiet-hours', { token });
+        if (!q || q.ok !== true) throw new Error('Unexpected answer');
+    } catch (e) {
+        form.style.display = 'none';   // not hidden: .quiet-form's display:grid would win over it
+        let box = document.getElementById('quiet-load');
+        if (!box) { box = document.createElement('div'); box.id = 'quiet-load'; form.after(box); }
+        showLoadFailed(box, 'your quiet hours', e, () => loadQuietHours());
+        return;
+    }
+    document.getElementById('quiet-load')?.remove();
+    form.style.display = '';
     const tzSel = document.getElementById('quiet-tz');
     const device = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { return 'UTC'; } })();
     let zones = [];
     try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) { zones = [device, 'UTC']; }
     if (!zones.includes('UTC')) zones.unshift('UTC');
-    let q = null;
-    try { q = await apiFetch('/api/notifications/quiet-hours'); } catch (e) { q = null; }
     const tz = q && q.enabled ? q.tz : device;
     if (!zones.includes(tz)) zones.unshift(tz);
     tzSel.textContent = '';
@@ -157,11 +269,13 @@ async function loadQuietHours() {
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const status = document.getElementById('quiet-status');
+        const saveToken = notifAccountToken();
+        if (!saveToken) { status.textContent = NOTIF_SWITCHED; return; }
         status.textContent = 'Saving…';
         try {
-            const saved = await apiFetch('/api/notifications/quiet-hours', { method: 'PUT', body: JSON.stringify({
+            const saved = savedOk(await apiFetch('/api/notifications/quiet-hours', { method: 'PUT', token: saveToken, body: JSON.stringify({
                 enabled: document.getElementById('quiet-on').checked, start: document.getElementById('quiet-start').value,
-                end: document.getElementById('quiet-end').value, tz: tzSel.value }) });
+                end: document.getElementById('quiet-end').value, tz: tzSel.value }) }));
             showQuietStatus(saved, 'Saved. ');
         } catch (err) { status.textContent = 'Not saved: ' + (err && err.message ? err.message : 'try again'); }
     });
@@ -199,10 +313,11 @@ function prefSwitchNow(cat, field, tapped) {
     return now || tapped;
 }
 // What the server holds for one channel, read back now; null when it cannot be read.
-async function readPrefBack(cat, field) {
+async function readPrefBack(cat, field, token) {
     try {
-        const data = await apiFetch('/api/notifications/preferences');
-        const p = (data.preferences || []).find((r) => r.category === cat);
+        const data = await apiFetch('/api/notifications/preferences', { token });
+        if (!data || !Array.isArray(data.preferences)) return null;
+        const p = data.preferences.find((r) => r.category === cat);
         return prefOn(p || null, cat, field);
     } catch (err) { return null; }
 }
@@ -217,6 +332,8 @@ function togglePref(btn) {
     const field = btn.dataset.field;
     const key = cat + ':' + field;
     const want = !btn.classList.contains('on');
+    const token = notifAccountToken();
+    if (!token) { toast(NOTIF_SWITCHED, 'error'); return Promise.resolve(); }
     const entry = _prefSaves.get(key) || { chain: Promise.resolve(), seq: 0, pending: 0, want, saved: !want, known: true, settledAt: 0 };
     const seq = ++entry.seq;
     entry.want = want;
@@ -226,12 +343,12 @@ function togglePref(btn) {
         let outcome = 'saved';
         let reason = '';
         try {
-            await apiFetch('/api/notifications/preferences', { method: 'PUT', body: JSON.stringify({ category: cat, [field]: want }) });
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify({ category: cat, [field]: want }) }));
             entry.saved = want; entry.known = true;
         } catch (err) {
             reason = err && err.message ? err.message : 'try again';
             if (seq === entry.seq) {
-                const held = await readPrefBack(cat, field);
+                const held = await readPrefBack(cat, field, token);
                 if (held === null) { entry.known = false; outcome = 'unknown'; }
                 else { entry.saved = held; entry.known = true; outcome = held === want ? 'saved' : 'refused'; }
             } else {
@@ -273,17 +390,31 @@ async function loadSignInMethods() {
     try {
         const [listed, statuses] = await Promise.all([
             apiFetch('/api/auth/connect'),
-            apiFetch('/api/auth/connect/apps/status').catch(() => ({ apps: {} })),
+            // null: the person's link state could not be read. It stays unknown: never drawn as "not linked".
+            apiFetch('/api/auth/connect/apps/status').catch(() => null),
         ]);
-        const providers = listed.providers || [];
-        const apps = statuses.apps || {};
+        const known = !!(statuses && statuses.apps);
+        const apps = known ? statuses.apps : {};
+        const ways = known && statuses.ways_in ? statuses.ways_in : {};
+        // The offered apps, then any the person has linked that are not offered today (switched off at the provider or
+        // by the owner): still theirs, shown as not working, so they know it is not a way in right now.
+        const providers = (listed.providers || []).slice();
+        for (const [id, st] of Object.entries(apps)) {
+            if (st && st.linked && !providers.some((p) => p.id === id)) providers.push({ id, name: st.name || id });
+        }
+        const unread = '<p class="muted" style="font-size:13px">Which sign-in apps are linked to your account could not be read just now. Reload the page to try again.</p>';
         if (!providers.length) {
-            el.innerHTML = '<p class="muted" style="font-size:13px">No sign-in apps are set up on this network yet. Your password and passkeys still work.</p>';
+            el.innerHTML = known ? '<p class="muted" style="font-size:13px">No sign-in apps are set up on this network yet. Your password and passkeys still work.</p>' : unread;
             return;
         }
         const rows = providers.map((p) => {
             const st = apps[p.id] || {};
             const name = esc(p.name);
+            if (!known) {
+                return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
+                    <span class="svc-icon">${signInGlyph(p.id)}</span>
+                    <div><div class="svc-name">${name}</div><div class="svc-user">could not be checked just now</div></div></div>`;
+            }
             if (!st.linked) {
                 return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
                     <span class="svc-icon">${signInGlyph(p.id)}</span>
@@ -291,15 +422,22 @@ async function loadSignInMethods() {
                     <button class="btn" type="button" onclick="linkSignInApp('${esc(p.id)}')">Link ${name}</button></div>`;
             }
             const who = st.linked.service_username ? '@' + esc(st.linked.service_username) : 'linked';
+            // usable: true, false, or null when whether it works cannot be told right now (never shown as either).
+            const down = st.usable === false ? ' · not working right now' : st.usable === null ? ' · cannot be checked right now' : '';
+            // Whether another linked app works cannot be read: removing waits, and the row does not call this the only way in.
+            const othersUnknown = (ways.unknown_linked || []).some((id) => id !== p.id);
+            // Removing it needs another way in that works today; while there is none, the row says what to add.
             const remove = st.can_unlink
                 ? `<button class="btn" type="button" onclick="unlinkSignInApp('${esc(p.id)}')">Remove</button>`
-                : '<span class="svc-status" title="Set a password or link another app first">Your only way in</span>';
+                : othersUnknown ? '<span class="svc-status">Cannot be checked right now</span>'
+                    : down ? '<span class="svc-status">Set a password or link another app</span>'
+                        : '<span class="svc-status" title="Set a password or link another app that works first">Your only working way in</span>';
             return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
                 <span class="svc-icon">${signInGlyph(p.id)}</span>
-                <div><div class="svc-name">${name}</div><div class="svc-user">${who}</div></div>
+                <div><div class="svc-name">${name}</div><div class="svc-user">${who}${down}</div></div>
                 ${remove}</div>`;
         }).join('');
-        el.innerHTML = rows;
+        el.innerHTML = rows + (known ? '' : unread);
     } catch (err) {
         el.innerHTML = '<p class="muted" style="font-size:13px">Your sign-in apps could not be read just now. Reload the page to try again.</p>';
     }
@@ -378,7 +516,7 @@ let _histOffset = 0, _histService = '', _histTimer = null, _histLoaded = false;
 // settings change still out, never puts older settings back, and a read that fails says the settings are unknown instead
 // of leaving the last ones in view. _histReadSeq numbers the reads, _histSettingsGen the settings changes sent,
 // _histPutsOut the changes not answered yet.
-let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null;
+let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null, _histForgotAt = null;
 const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature]];
 function histShowToggles(data) {
     for (const [id, on] of HIST_TOGGLES) { const cb = document.getElementById(id); cb.checked = on(data); cb.indeterminate = false; }
@@ -405,7 +543,7 @@ async function loadHistory(more) {
         const data = await apiFetch('/api/history?' + q);
         if (seq !== _histReadSeq) return; // a newer read owns the list and the settings
         // A settings change out when this read started or sent since: its answer, and the read after it, are newer.
-        if (gen === _histSettingsGen) { histShowToggles(data); _histLastRead = data.agents_last_read || null; histAgentsNote(data); }
+        if (gen === _histSettingsGen) { histShowToggles(data); _histLastRead = data.agents_last_read || null; _histForgotAt = data.agents_forgot_at || null; histAgentsNote(data); }
         if (!_histLoaded || !more) {
             const chips = document.getElementById('hist-chips');
             chips.innerHTML = `<button class="${_histService ? '' : 'active'}" onclick="histFilter('', this)">All</button>` + (data.services || []).map(s => `<button class="${_histService === s.service ? 'active' : ''}" onclick="histFilter('${esc(s.service)}', this)">${esc(s.label || s.service)} <span style="opacity:.6">${s.count}</span></button>`).join('');
@@ -443,7 +581,7 @@ async function histPutSettings(cb, body, done) {
     try {
         const settings = await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify(body) });
         _histPutsOut--;
-        if (gen === _histSettingsGen && !_histPutsOut) { histShowToggles(settings); histAgentsNote({ ...settings, agents_last_read: _histLastRead }); }
+        if (gen === _histSettingsGen && !_histPutsOut) { histShowToggles(settings); _histForgotAt = settings.agents_forgot_at || _histForgotAt; histAgentsNote({ ...settings, agents_last_read: _histLastRead }); }
         if (done) done();
     } catch (e) { _histPutsOut--; if (gen === _histSettingsGen) cb.checked = !cb.checked; toast(e.message, 'error'); }
     loadHistory(false);
@@ -462,6 +600,12 @@ function histAgentsNote(data) {
         const when = new Date(last.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         const read = `An agent last read ${last.items} ${last.items === 1 ? 'item' : 'items'} on ${when} (${last.reads} ${last.reads === 1 ? 'read' : 'reads'} in all).`;
         text = text ? `${text} ${read}` : (data.agents_allowed ? read : `Agents are off. ${read}`);
+    }
+    // The forget signal: after a stop or a removal, agents drop what they kept from earlier reads.
+    const forgot = data.agents_forgot_at || _histForgotAt;
+    if (forgot && last) {
+        const when = new Date(forgot).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        text += ` Agents were told to forget what they read on ${when}.`;
     }
     note.textContent = text;
     delete note.dataset.state;
@@ -490,6 +634,42 @@ async function removeHistoryItem(ev, id) {
     ev.preventDefault(); ev.stopPropagation();
     const el = document.querySelector(`.hist-item[data-id="${id}"]`);
     try { await apiFetch('/api/history/' + id, { method: 'DELETE' }); if (el) { el.style.transition = 'opacity .2s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 200); } } catch (e) { toast(e.message, 'error'); }
+}
+
+// The Security section's cards, in page order and two reads at a time (plan new 32). All five used to start at once
+// with the rest of the page, so a phone and a desktop on one address went over the request limit.
+// A card waiting its turn reads with whichever account is active when it starts, so each one first checks that this is
+// still the header's account (myPageAccount): with A's header on screen, another tab switching to B (or to anonymous
+// mode) while the first cards loaded made the later ones list B's sessions, apps and blocks, with B's Revoke buttons.
+// The same account with a renewed token is still the same account.
+function securityCardsOwnerActive(owner) {
+    const active = localStorage.getItem('openvibe_active_account');
+    if (!owner || isAnonSession() || String(active ?? '') !== String(owner.active ?? '')) return false;
+    return active != null || getAuthToken() === owner.token;   // no account list: only the very same token
+}
+function showSecurityCardSwitched(id) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    const p = document.createElement('p');
+    p.className = 'load-failed';
+    p.setAttribute('role', 'status');
+    p.textContent = 'You switched accounts in another tab. Reload this page to see this account’s settings.';
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'btn btn-outline load-again';
+    again.textContent = 'Reload';
+    again.addEventListener('click', () => location.reload());
+    p.append(' ', again);
+    box.hidden = false;
+    box.replaceChildren(p);
+}
+function loadSecurityCards() {
+    const owner = (typeof myPageAccount !== 'undefined' && myPageAccount)
+        || { active: localStorage.getItem('openvibe_active_account'), token: getAuthToken() };
+    const cards = [[loadMfaSettings, 'mfa-settings'], [loadPasskeySettings, 'passkey-settings'],
+        [loadSessions, 'sessions-list'], [loadApps, 'apps-list'], [loadBlocks, 'blocks-list']];
+    return loadInTurn(cards.map(([load, id]) => () => (securityCardsOwnerActive(owner) ? load() : showSecurityCardSwitched(id))),
+        SECURITY_READS_AT_ONCE);
 }
 
 // Sessions
