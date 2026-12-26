@@ -38,7 +38,9 @@
  * its lead. A key that is set but failing is never folded in and never an action: a provider error stays its own Not
  * working row, counted in counts.not_working only. One provider account asked for by two services (AI's Hetzner server
  * key, Host's read-only Hetzner token) is one action too: the groups of alternatives prefer the provider they share or
- * one the owner already has, and the second service's key carries after.why 'same_account' under the first.
+ * one the owner already has, and the second service's key carries after.why 'same_account' under the first. Needed
+ * OAuth keys of two sign-ups made at one provider console share one owner sign-in record (sign_ins, each row's
+ * sign_in) and count once.
  * A saved key not tested yet is never an action either: a Not tested row, counted in counts.untested only (plan 332).
  * A provider problem (plan new 381; setup-sweep-2026-12-08: "a provider-owned broken CAPTCHA isn't solved by asking
  * the owner to retry") is a dated note the owner keeps on a Needed or Not working row: the provider's CAPTCHA is
@@ -538,6 +540,41 @@ function settleDependents(rows) {
     return rows;
 }
 
+/**
+ * One owner sign-in for dependent OAuth steps (plan new 381; owner-audit-1208: "a dependent OAuth setup should share one
+ * owner reauthentication record": Connect's Meta app waited on the same Facebook sign-in as Network's Facebook app, and
+ * both asked the owner). Needed OAuth keys (a client or app id or secret, a refresh token) of two or more sign-ups made
+ * at the same provider console (the host of get_it_at) point at one record, { id: 'sign-in:<host>', host, get_it_at,
+ * lead, rows }: every such row carries sign_in = its id, the first sign-up's lead row leads it, and each other sign-up's
+ * lead gets after: { why: 'same_sign_in' }, so the sign-in counts once in counts.actions. Only Needed rows: a set key
+ * whose test failed is a provider or key error, not the owner's sign-in, and stays its own Not working row. The record
+ * is a pointer only: nothing here signs in, retries a login, reads a password or changes anything at the provider; an
+ * earlier prepared step (a grant, a change waiting for "Confirm it's you") is never taken as the owner's yes to do so.
+ */
+const OAUTH_KEY = /(^|[._])(client_id|client_secret|app_id|app_secret|refresh_token|oauth_[a-z_]+)$/;
+function settleSignIns(rows) {
+    const byHost = new Map();
+    for (const r of rows) {
+        if (r.kind !== 'key' || r.state !== 'needed' || !r.get_it_at || !OAUTH_KEY.test(r.key)) continue;
+        let host;
+        try { host = new URL(r.get_it_at).host.replace(/^www\./, ''); } catch { continue; }
+        if (!byHost.has(host)) byHost.set(host, []);
+        byHost.get(host).push(r);
+    }
+    const records = [];
+    for (const [host, group] of byHost) {
+        const leads = group.filter((r) => !r.after).sort(byState);
+        if (leads.length < 2) continue;
+        const id = `sign-in:${host}`;
+        const lead = leads[0];
+        for (const r of group) r.sign_in = id;
+        for (const r of leads.slice(1)) r.after = { id: lead.id, title: lead.title, why: 'same_sign_in' };
+        lead.sign_in_steps = leads.length;
+        records.push({ id, host, get_it_at: lead.get_it_at, lead: lead.id, rows: group.map((r) => r.id) });
+    }
+    return records;
+}
+
 /** The newest audit row's id, or null when it cannot be read (then nothing asked now is kept). */
 async function auditMark(db) {
     try {
@@ -853,13 +890,17 @@ function createSetupRoutes(opts = {}) {
             for (const [key, prop] of Object.entries(TASKS_SCHEMA.properties)) rows.push(taskRow(key, prop, values[key], proof[key]));
             settleDependents(rows);
             // Registrar access before the provider notes: a noted approval the registrar is deciding is its problem too.
+            // It is made before the sign-in record, from the rows as settleDependents left them: a registrar key folded
+            // under another service's sign-in is still the key access waits on, never a reason to ask the owner for it.
             const access = registrarRow(rows, registrar.get(ACCESS));
             if (access) rows.push(access);
+            // The folds first, then the notes (as settleDependents): a sign-up whose lead waits on the provider stays under it.
+            const signIns = settleSignIns(rows);
             applyProblems(rows, problems, now());
             // Which email limit applies (plan new 332), read the way the senders read it; read only, never a row to do.
             let limits = null;
             try { limits = await emailLimits.describeLimits(db); } catch { limits = null; }
-            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null, email_limits: limits });
+            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), sign_ins: signIns, services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null, email_limits: limits });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'Setup could not be read', code: 'setup.internal' });
@@ -977,4 +1018,4 @@ function createSetupRoutes(opts = {}) {
     return r;
 }
 
-module.exports = { createSetupRoutes, checklist, keyRow, testOf, registrarRow, settleAlternatives, settleDependents, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, registrarStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, REGISTRAR_SCHEMA, NAMESPACE, PROOF_NAMESPACE, REGISTRAR_NAMESPACE, GROUPS, STATES };
+module.exports = { createSetupRoutes, checklist, keyRow, testOf, registrarRow, settleAlternatives, settleDependents, settleSignIns, applyProblems, latestProblems, PROBLEMS, taskRow, isSecretKey, tasksStore, proofStore, registrarStore, latestTests, TASKS_SCHEMA, PROOF_SCHEMA, REGISTRAR_SCHEMA, NAMESPACE, PROOF_NAMESPACE, REGISTRAR_NAMESPACE, GROUPS, STATES };
