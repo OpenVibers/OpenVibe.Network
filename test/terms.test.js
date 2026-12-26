@@ -9,7 +9,7 @@ const express = require('express');
 const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real tables are migrations/0108_term_requests.sql and
-// 0141_term_clicks.sql; test/term-clicks-migration.test.js runs the real click SQL on PGlite).
+// 0155_term_clicks.sql; test/term-clicks-migration.test.js runs the real click SQL on PGlite).
 const rows = new Map();
 const clickRows = new Map(); // term_clicks_daily stand-in: `${term_id}|${day}` -> clicks
 const days = new Map();   // term_request_days (migrations/0138_term_request_days.sql)
@@ -337,6 +337,60 @@ const terms = T.createTerms({ db, sites, catalog, log: { warn() {} } });
     assert.strictEqual(take(lim3, pairReq()), true, 'the failed click\'s slot is free');
     assert.strictEqual(take(lim3, pairReq()), false, 'and only that one');
     assert.deepStrictEqual(lim3.stats(), { allowed: 31, limited: 2, actors: 1, returned: 0 }, 'the given-back slot is counted as allowed, not limited');
+
+    // Review of a34845c9, point 2 (privacy): at the UTC day change every address:term pair and every given-back slot
+    // leaves memory, not only the counts. On a34845c9 the SDK kept yesterday's counters (its window only zeroes a
+    // count) and the refund Map kept yesterday's refunds until that same pair clicked again.
+    let rollClock = Date.UTC(2026, 11, 22, 23, 0, 0);
+    const lim4 = T.clickLimiter({ now: () => rollClock });
+    const at = (ip, id) => ({ ip, params: { id } });
+    assert.strictEqual(take(lim4, at('192.0.2.10', 'whip')), true);
+    const failed = at('192.0.2.11', 'connect');
+    assert.strictEqual(take(lim4, failed), true);
+    lim4.refund(failed);                                                // its write failed: one slot given back
+    assert.deepStrictEqual(lim4.stats(), { allowed: 2, limited: 0, actors: 2, returned: 1 });
+    rollClock = Date.UTC(2026, 11, 23, 0, 0, 1);
+    assert.strictEqual(take(lim4, at('192.0.2.12', 'rss')), true, 'one new pair after midnight');
+    assert.deepStrictEqual(lim4.stats(), { allowed: 3, limited: 0, actors: 1, returned: 0 }, 'only today\'s pair is held: yesterday\'s pairs and refund are gone');
+    rollClock = Date.UTC(2026, 11, 24, 0, 0, 1);
+    assert.strictEqual(lim4.stats().actors, 0, 'a day with no click still drops the last day\'s pairs');
+
+    // Review of a34845c9, point 2 (counting): a given-back slot belongs to the counter it was taken from. With a
+    // one-entry cap, a failed click's refund outlived its counter on a34845c9: the pair came back to the SDK's fresh 30
+    // and the old refund made it 31 counted clicks.
+    const lim5 = T.clickLimiter({ maxActors: 1, now: () => refundClock });
+    const a = () => at('192.0.2.20', 'whip');
+    const lost = a();
+    assert.strictEqual(take(lim5, lost), true);
+    lim5.refund(lost);                                                  // the write failed: a slot is given back
+    assert.strictEqual(take(lim5, at('192.0.2.21', 'whip')), true);     // another pair evicts the first counter
+    for (let i = 1; i <= T.CLICKS_PER_DAY; i++) assert.strictEqual(take(lim5, a()), true, `click ${i} on the fresh counter`);
+    assert.strictEqual(take(lim5, a()), false, 'the evicted counter\'s refund went with it: 30, not 31');
+    // A request in flight while its counter is evicted, failing after the pair came back on a new counter: its slot
+    // was on the old counter, so the new one gets nothing.
+    const lim6 = T.clickLimiter({ maxActors: 1, now: () => refundClock });
+    const inFlight6 = a();
+    assert.strictEqual(take(lim6, inFlight6), true);
+    assert.strictEqual(take(lim6, at('192.0.2.21', 'whip')), true);     // evicts it while the write is in flight
+    for (let i = 1; i <= T.CLICKS_PER_DAY; i++) assert.strictEqual(take(lim6, a()), true);
+    lim6.refund(inFlight6);                                             // the old write fails now
+    assert.strictEqual(take(lim6, a()), false, 'a refund for an evicted counter frees nothing on its successor');
+    // The same at a larger cap, where the order matters: the pair clicked least recently goes, with its refund, while a
+    // pair that kept clicking keeps its counter and its refund.
+    const p = (n) => at(`198.51.100.${n}`, 'whip');
+    const lim8 = T.clickLimiter({ maxActors: 3, now: () => refundClock });
+    let last1;
+    let last2;
+    for (let i = 1; i <= T.CLICKS_PER_DAY; i++) { last1 = p(1); last2 = p(2); assert.strictEqual(take(lim8, last1), true); assert.strictEqual(take(lim8, last2), true); }
+    lim8.refund(last1);
+    lim8.refund(last2);
+    assert.strictEqual(lim8.stats().returned, 2);
+    assert.strictEqual(take(lim8, p(2)), true, 'pair 2 spends its given-back slot (and moves to the end)');
+    assert.strictEqual(take(lim8, p(3)), true);                         // order now: 1, 2, 3 (full)
+    assert.strictEqual(take(lim8, p(4)), true);                         // pair 1, least recently seen, goes with its refund
+    assert.deepStrictEqual(lim8.stats(), { allowed: 63, limited: 0, actors: 3, returned: 0 });
+    for (let i = 1; i <= T.CLICKS_PER_DAY; i++) assert.strictEqual(take(lim8, p(1)), true, `pair 1 is back on a fresh counter (${i})`);
+    assert.strictEqual(take(lim8, p(1)), false, 'and its old refund is not added to it');
     // The request limit (plan 330): a name is checked before it is counted, each caller has their own 30 a day. Here the
     // process's own counters (what counts when the database fails, store: null): bounded by forgetting the oldest
     // caller, never by emptying everyone's count at once.

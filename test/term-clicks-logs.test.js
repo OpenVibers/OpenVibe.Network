@@ -7,6 +7,11 @@
 // in every HTTPS block that logs and can receive the URI, and requires it to keep no access log and, where it talks
 // to the app, no error log (limit rejections and upstream errors are logged with the client and the request line).
 // Every other API path keeps its log.
+// Review of a34845c9, point 3: the redirect servers logged it too. The port-80 block and the legacy my.openvibe.network
+// block answered with a server-level return, which runs before any location is chosen, so with nginx's default access
+// log a beacon sent there recorded the address and the term before the redirect. So every server block in every
+// supplied vhost file, redirect or not, is held to the same rule: a click URI is either in a server that logs nothing,
+// or answered from a location that keeps no access log, never by a server-level return.
 //   node test/term-clicks-logs.test.js
 const assert = require('assert');
 const fs = require('fs');
@@ -95,6 +100,40 @@ for (const v of VHOSTS) {
     }
 }
 
+// Every server block of every vhost file here, the redirects included (HTTP → HTTPS, legacy my., the subdomains,
+// parked names): none may log a click URI. A server-level return answers before a location is chosen, so it is
+// logged by the server's own settings (nginx's default access log when it sets none).
+const FILES = fs.readdirSync(NGINX).filter((f) => f.endsWith('.conf'));
+assert.ok(FILES.includes('network-subdomains.conf') && FILES.length >= 3, 'every vhost file is read');
+let redirects = 0;
+for (const f of FILES) {
+    for (const server of servers(fs.readFileSync(path.join(NGINX, f), 'utf8'))) {
+        const name = `${f}: ${(/server_name ([^;]+);/.exec(server) || [, '?'])[1]} (${(/listen (\S+?)[ ;]/.exec(server) || [, '?'])[1]})`;
+        const own = directive(server, 'access_log');
+        if (own.includes('off')) continue;
+        if (!/proxy_pass/.test(server)) redirects++;
+        assert.deepStrictEqual(directive(server, 'return'), [], `${name}: answers from locations, not a server-level return that is logged`);
+        for (const uri of CLICKS) {
+            const loc = pick(server, uri);
+            assert.ok(loc, `${name}: ${uri} has a location`);
+            assert.deepStrictEqual(directive(loc.body, 'access_log'), ['off'], `${name}: ${uri} keeps no access log (location ${loc.mod} ${loc.pattern})`);
+            if (directive(loc.body, 'proxy_pass').length) {
+                assert.deepStrictEqual(directive(loc.body, 'error_log'), ['/dev/null'], `${name}: ${uri} keeps no error log either`);
+            }
+            // The redirect itself is unchanged: the beacon gets the answer every other path of that server gets.
+            const other = pick(server, '/api/v1/terms/connect');
+            if (other && directive(other.body, 'return').length) {
+                assert.deepStrictEqual(directive(loc.body, 'return'), directive(other.body, 'return'), `${name}: ${uri} is redirected like the rest`);
+            }
+        }
+        for (const uri of ['/api/v1/terms/connect', '/api/v1/terms/connect/click/x', '/']) {
+            const loc = pick(server, uri);
+            assert.ok(!loc || !directive(loc.body, 'access_log').includes('off'), `${name}: ${uri} is still logged`);
+        }
+    }
+}
+assert.ok(redirects >= 6, `the logging redirect servers are checked (${redirects})`);
+
 // On openvibe.network the beacon still reaches the app the way /api/ does: the same per-address limit and the
 // forwarded address the app's own limit reads (req.ip under trust proxy).
 const net = VHOSTS[0].server;
@@ -117,4 +156,4 @@ for (const v of VHOSTS) {
     }
 }
 
-console.log('term-clicks-logs: the click beacon leaves no access or error log line on openvibe.network, openvibe.my and openvibe.link');
+console.log('term-clicks-logs: the click beacon leaves no access or error log line in any supplied vhost, redirects included');
