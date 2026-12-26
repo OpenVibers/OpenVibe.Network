@@ -1,12 +1,13 @@
 'use strict';
-// The term mentions tables (migrations/0155_term_mentions.sql, 0156_term_mentions_publication.sql) reach a database
+// The term mentions tables (migrations/0156_term_mentions.sql, 0157_term_mentions_publication.sql) reach a database
 // that production already migrated, and backlinks follow their page's publication.
 //
 // Review of b308922a: the file was numbered 0111, below 0127-0129 already on main, and the openvibe-sdk/db runner
 // refuses a pending file numbered below an applied one, so the issuer would not boot after deploy. This test migrates
-// a database with the ledger production had before this change (every migration below 0155, main's last being 0154;
-// main took 0137-0154 while this was open, so the files moved from 0137/0138 to 0139/0140, to 0141/0142, then
-// (review of 97368052, point 3: main's 0141 and 0142 duplicated those ids at boot) to 0155/0156),
+// a database with the ledger production had before this change (every migration below 0156, main's last being 0155;
+// main took 0137-0155 while this was open, so the files moved from 0137/0138 to 0139/0140, to 0141/0142, then
+// (review of 97368052, point 3: main's 0141 and 0142 duplicated those ids at boot) to 0155/0156, then (review of
+// ac129c4e: main's 0155_link_send_withdraw.sql duplicated 0155, and the runner refuses a duplicate id) to 0156/0157),
 // then runs the real directory plus a later migration: the term mentions migrations apply on top, once, and a later
 // valid migration does not break the test (review of 3803c0fc: it required this change to sort last forever).
 //
@@ -38,13 +39,16 @@ const { createDiscovery } = require('../server/terms/discovery');
 
 const MIGRATIONS = path.join(__dirname, '..', 'migrations');
 const quiet = { log() {}, warn() {}, error() {} };
-const FIRST = '0155';           // the first migration of this change
-const MAIN_LAST = '0154';       // main's last migration when this change was written: production's ledger before it
+const FIRST = '0156';           // the first migration of this change
+const MAIN_LAST = '0155';       // main's last migration when this change was written: production's ledger before it
 
 (async () => {
     const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
     assert.strictEqual(new Set(files.map((f) => f.slice(0, 4))).size, files.length, 'every migration number is unique');
-    assert.ok(files.includes('0155_term_mentions.sql') && files.includes('0156_term_mentions_publication.sql'));
+    assert.ok(files.includes('0156_term_mentions.sql') && files.includes('0157_term_mentions_publication.sql'));
+    // Main's own 0155 is part of the ledger before this change, not a sibling of it.
+    assert.ok(files.includes('0155_link_send_withdraw.sql'), 'main\'s 0155 is in the directory');
+    assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === '0155'), ['0155_link_send_withdraw.sql'], 'this change does not reuse main\'s 0155');
     // The pre-change ledger is pinned by number, not by "everything but mine", so a later migration changes nothing here.
     const before = files.filter((f) => f.slice(0, 4) < FIRST);
     assert.strictEqual(before[before.length - 1].slice(0, 4), MAIN_LAST, 'the fixture is the ledger production had before this change');
@@ -66,16 +70,16 @@ const MAIN_LAST = '0154';       // main's last migration when this change was wr
     try {
         assert.strictEqual((await t.db.prepare('SELECT id FROM ov_migrations ORDER BY id').all()).pop().id, MAIN_LAST);
 
-        // A release that ran only 0155 (term_mentions without its publication key, as an earlier revision of this change) left a mention row without a publication key.
-        const onlyFirst = await asOwner((db) => db.migrate({ dir: dir([...before, '0155_term_mentions.sql']), log: quiet }));
-        assert.deepStrictEqual(onlyFirst.applied.map((m) => m.id), ['0155']);
+        // A release that ran only 0156 (term_mentions without its publication key, as an earlier revision of this change) left a mention row without a publication key.
+        const onlyFirst = await asOwner((db) => db.migrate({ dir: dir([...before, '0156_term_mentions.sql']), log: quiet }));
+        assert.deepStrictEqual(onlyFirst.applied.map((m) => m.id), ['0156']);
         await t.db.prepare("INSERT INTO term_mentions (term_id, url, site, title) VALUES ('connect', 'https://openvibe.wiki/Old', 'wiki', 'Born before')").run();
 
-        // The real directory plus a later migration: 0156 applies on top, and a later number is fine.
+        // The real directory plus a later migration: 0157 applies on top, and a later number is fine.
         const later = { '9999_later_example.sql': '-- phase: expand\nCREATE TABLE IF NOT EXISTS later_example (id integer);\n' };
         const all = dir(files, later);
         const first = await asOwner((db) => db.migrate({ dir: all, log: quiet }));
-        assert.deepStrictEqual(first.applied.slice(0, 1).map((m) => [m.id, m.name, m.phase]), [['0156', 'term_mentions_publication', 'expand']]);
+        assert.deepStrictEqual(first.applied.slice(0, 1).map((m) => [m.id, m.name, m.phase]), [['0157', 'term_mentions_publication', 'expand']]);
         assert.strictEqual(first.applied[first.applied.length - 1].id, '9999', 'a migration after this change applies after it');
         assert.deepStrictEqual(first.held, []);
         assert.deepStrictEqual((await asOwner((db) => db.migrate({ dir: all, log: quiet }))).applied, [], 'already applied');
