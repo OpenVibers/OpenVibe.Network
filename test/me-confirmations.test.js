@@ -66,7 +66,8 @@ const adult = require('../server/identity/adult');
 
         // Account data: exported, then erased.
         const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server/identity/account-data.js'), 'utf8');
-        assert.match(src, /add\('confirmations\.json', \(await rowsOf\(db, 'person_confirmations', 'user_id = \?', \[u\.id\]\)\)\.rows\);/);
+        // The limited read marks the file cut when it hits the row limit (W3-RIGHTS-02, #1674).
+        assert.match(src, /add\('confirmations\.json', \(await rowsFor\('confirmations\.json', 'person_confirmations', 'user_id = \?', \[u\.id\]\)\)\.rows\);/);
         assert.match(src, /await del\('person_confirmations', `user_id IN \$\{inU\}`, userIds, 'confirmations'\);/);
         console.log('me-confirmations: 18+ is the account flag (audited, not for anonymous accounts), other kinds are rows, checked kinds, at most 200, withdrawn, exported and erased');
     } finally {

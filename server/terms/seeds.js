@@ -12,7 +12,9 @@
  * is left to the site list, and operational/moved/closed addresses stay out. Docs terms keep only https pages on
  * the site's own host whose Markdown list entry links a published page under /docs, /documentation or /developers;
  * a slug-shaped label is skipped, labels never replace a term already in the registry, and each site keeps its
- * last good list when a refresh fails. One guarded request per open site, at most 256 KB and 3 s each, six at a
+ * last good list when a refresh fails. A site that had docs and now answers with zero pages (a plain-text
+ * "Service unavailable" or custom-tag maintenance page parses that way) keeps its list for DOCS_EMPTY_HOLD_MS; only
+ * an empty answer that lasts that long clears it. One guarded request per open site, at most 256 KB and 3 s each, six at a
  * time, once an hour (server/index.js), never more terms than a small bounded list.
  */
 const crypto = require('crypto');
@@ -26,6 +28,8 @@ const DOCS_TIMEOUT_MS = 3000;
 const DOCS_AT_ONCE = 6;
 const DOCS_LINES_MAX = 5000;
 const DOCS_REFRESH_MS = 60 * 60_000;
+// How long a site that had docs must keep answering with zero pages before its list is cleared.
+const DOCS_EMPTY_HOLD_MS = 24 * 60 * 60_000;
 
 const clip = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
 const key = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -322,6 +326,7 @@ async function eachLimit(items, limit, fn) {
  */
 function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log = console, timeoutMs = DOCS_TIMEOUT_MS, maxBytes = DOCS_BYTES_MAX, enabled = true } = {}) {
     const byHost = new Map();
+    const emptySince = new Map();
     let snapshot = [];
     let inflight = null;
     let lastAt = 0;
@@ -356,6 +361,16 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
                     const { outside, links } = docsMarkdownLines(text);
                     const terms = parseDocLines(links, { ...site, host });
                     if (!validDocsListing(text, outside, terms.length > 0)) throw new Error('invalid docs listing');
+                    // Zero pages from a site that had pages is more often an outage page than a real change:
+                    // keep the last good list until the empty answer has lasted DOCS_EMPTY_HOLD_MS.
+                    const had = (byHost.get(host) || []).length > 0;
+                    if (terms.length) emptySince.delete(host);
+                    else if (had) {
+                        const at = now();
+                        if (!emptySince.has(host)) emptySince.set(host, at);
+                        if (at - emptySince.get(host) < DOCS_EMPTY_HOLD_MS) throw new Error('empty docs listing held');
+                    }
+                    if (!terms.length) emptySince.delete(host);
                     byHost.set(host, terms);
                     ok += 1;
                 } catch {
@@ -364,7 +379,7 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
                 }
             });
             const keep = new Set(list.map((s) => String(s.host).toLowerCase()));
-            for (const host of [...byHost.keys()]) if (!keep.has(host)) byHost.delete(host);
+            for (const host of [...byHost.keys()]) if (!keep.has(host)) { byHost.delete(host); emptySince.delete(host); }
             snapshot = list.flatMap((site) => byHost.get(String(site.host).toLowerCase()) || []);
             lastAt = now();
             const at = now();
@@ -386,5 +401,5 @@ function createDocsSource({ sites, fetchImpl = null, now = () => Date.now(), log
 
 module.exports = {
     productTerms, parseDocLinks, createDocsSource, guardedGet,
-    DOCS_PER_SITE, DOCS_SITES_MAX, DOCS_BYTES_MAX, DOCS_TIMEOUT_MS, DOCS_AT_ONCE, DOCS_REFRESH_MS,
+    DOCS_PER_SITE, DOCS_SITES_MAX, DOCS_BYTES_MAX, DOCS_TIMEOUT_MS, DOCS_AT_ONCE, DOCS_REFRESH_MS, DOCS_EMPTY_HOLD_MS,
 };
