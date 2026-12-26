@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 const { serviceAuth, assertValid } = require('openvibe-contracts');
 const store = require('./store');
+const topicAlerts = require('../notifications/topic-alerts');
 
 const CURSOR_KEY = 'events_cursor';
 const TOKEN_TTL_S = 300;
@@ -113,6 +114,14 @@ function eventToItems(event) {
             ? { items: [], remove: [{ service: 'live', type: event.subject.type === 'vod' ? 'recording' : 'clip', id }] }
             : { items: [], remove: [] };
     }
+    // A Blog post's author (review round on #1555): blog.post.created is internal and makes no card, but its signed
+    // envelope names the person who wrote the draft. A scheduled post is later published by service:blog, so this is the
+    // only verified author its topic alerts can use for the self-skip and recipients' blocks (feed_item_authors).
+    if (event && typeof event === 'object' && event.event_type === 'blog.post.created' && event.source === 'blog'
+        && event.subject && event.subject.type === 'post' && /^[A-Za-z0-9_.:-]{1,120}$/.test(String(event.subject.id || ''))) {
+        const author = event.actor && event.actor.type === 'user' ? userOf(event.actor) : null;
+        return author ? { items: [], remove: [], authors: [{ service: 'blog', type: 'post', id: String(event.subject.id), subject: author }] } : { items: [], remove: [] };
+    }
     if (!event || typeof event !== 'object') return { items: [], remove: [] };
     const withdrawn = withdrawalOf(event);
     if (withdrawn) return withdrawn;
@@ -133,6 +142,11 @@ function eventToItems(event) {
         media_ratio: over.media && over.media.ratio, media_length: over.media && over.media.length,
         counts: over.counts || {}, live_now: over.live_now === true, label: over.label || null,
         starts_at: over.starts_at || null, occurred_at: over.at || at, touch: over.touch === true,
+        // The address many items share (a channel page per stream, a room per hour, the games home per level): topic
+        // alerts key these by source, never by address.
+        url_shared: topicAlerts.sharedUrl(over.service || source, over.type),
+        // For topic alerts (apply): not a feed_items column, never stored. topics, tags or News's one topic slug.
+        topics: over.topics || topicAlerts.topicsOf(p),
         // The words are as of the event's own time: a later write that is older never brings them back (store.upsertItem).
         content_at: at,
         ...(Array.isArray(over.keep) && over.keep.length ? { keep: over.keep } : {}),
@@ -250,9 +264,12 @@ function eventToItems(event) {
     return { items: [], remove: [] };
 }
 
-/** Apply mapped rows; a chat hour grows instead of duplicating. */
-async function apply(db, mapped) {
+/** Apply mapped rows; a chat hour grows instead of duplicating. Every recorded public item with topics asks its topic
+ * followers to be alerted — new or not (a replay retries a failed pass; tags may arrive later); topic-alerts.js keeps it
+ * to one notice per recipient per canonical item and skips topics already done. */
+async function apply(db, mapped, { notifications = null, log = console, now = Date.now() } = {}) {
     let n = 0;
+    for (const a of mapped.authors || []) await topicAlerts.recordAuthor(db, a, a.subject);
     for (const it of mapped.items) {
         if (it.source_service === 'chat' && it.source_type === 'hour') {
             const had = await db.prepare('SELECT counts, text FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').get('chat', 'hour', it.source_id);
@@ -263,24 +280,62 @@ async function apply(db, mapped) {
                 continue;
             }
         }
+        let res;
         if (it.source_service === 'media-hub' && it.source_type === 'video') {
             // The shared per-video decision keeps a delayed publish event from resurrecting a withdrawn card or
             // replacing the site feed's current public metadata; unrelated event rows still go through upsertItem.
-            const res = await store.applyVideoEvent(db, it);
+            // A skip over a current site card still names the stored row, so its topic followers are still asked
+            // (once per canonical item); a withdrawn card has none and alerts nobody.
+            res = await store.applyVideoEvent(db, it);
+            if (res && res.skipped && !res.item) continue;
+            if (!(res && res.skipped)) n++;
+        } else {
+            // A card its producer withdrew (store.withdrawItem) comes back only on a public event newer than the withdrawal;
+            // an older one stores nothing, so it alerts nobody.
+            res = await store.relistItem(db, it);
             if (res && res.skipped) continue;
             n++;
-            continue;
         }
-        // A card its producer withdrew (store.withdrawItem) comes back only on a public event newer than the withdrawal.
-        const res = await store.relistItem(db, it);
-        if (res && res.skipped) continue;
-        n++;
+        if (notifications && it.visibility === 'public') await alertRecorded(db, notifications, it, res && res.item, { log, now });
     }
     for (const r of mapped.remove) {
         if (r.at) await store.withdrawItem(db, r.service, r.type, r.id, r.at, { url: r.url || null });
         else await store.removeItem(db, r.service, r.type, r.id);
     }
     return n;
+}
+
+/**
+ * Topic alerts for one recorded item (events pull and site-feeds share this). The stored row is the item's identity:
+ * a post folded into its twin by address (store ONE_ROW_PER_URL) alerts as that row, and its stored author counts too.
+ * The author is only a verified subject: the envelope's user actor or a site's own list, never payload flavour.
+ */
+async function alertRecorded(db, notifications, it, row, { log = console, now = Date.now() } = {}) {
+    // Nothing stored, nothing alerted: the store keeps no card for an erased account (#1791) or a withdrawn video, and
+    // its followers are not told about what the feed will never show.
+    if (!row || !row.source_service) return { alerted: 0, reason: 'not-stored' };
+    const src = row;
+    const subjects = [it.actor_subject, row && row.actor_subject].filter(Boolean);
+    try {
+        // The stored row's source is the identity a shared address keys by (a reconnect folded into its broadcast is that
+        // broadcast); the caller's own source, when it differs, may still have a recorded author.
+        if (Array.isArray(it.topics) && it.topics.length && src !== it && (src.source_service !== it.source_service || src.source_type !== it.source_type || String(src.source_id) !== String(it.source_id))) {
+            const own = await topicAlerts.recordedAuthor(db, { service: it.source_service, type: it.source_type, id: String(it.source_id) });
+            if (own) subjects.push(own);
+        }
+        const out = await topicAlerts.alertTopicItem({ db, notifications, now, item: {
+            source: { service: src.source_service, type: src.source_type, id: String(src.source_id) },
+            url: (row && row.url) || it.url,
+            // Every collector's shared address keys by source, whether or not it marked the row (review round 3 on #1555).
+            urlShared: it.url_shared === true || topicAlerts.sharedUrl(src.source_service, src.source_type),
+            // The card's title as stored: an update that left its title out (keep) carries only a stand-in ("A deal"),
+            // and the card keeps its own (store.upsertItem).
+            topics: it.topics, title: (row && row.title) || it.title, service: src.source_service, visibility: it.visibility,
+            at: (row && row.occurred_at) || it.occurred_at, authorSubjects: [...new Set(subjects)],
+        } });
+        if (out.failed && log && log.warn) log.warn(`[Feed] topic alerts failed for ${it.source_service}:${it.source_type}:${it.source_id}: ${out.failed} recipient(s), retried at the next sighting`);
+        return out;
+    } catch (err) { if (log && log.warn) log.warn('[Feed] topic alerts', err.message); return null; }
 }
 
 function tokenSource({ privateKey, issuer }) {
@@ -296,7 +351,7 @@ function tokenSource({ privateKey, issuer }) {
     };
 }
 
-function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globalThis.fetch, log = console, now = () => Date.now() }) {
+function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globalThis.fetch, log = console, now = () => Date.now(), notifications = null }) {
     const base = String(eventsUrl || '').replace(/\/+$/, '');
     const token = privateKey && issuer ? tokenSource({ privateKey, issuer }) : null;
     let timer = null;
@@ -334,7 +389,7 @@ function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globa
             for (const row of events) {
                 seen++;
                 const mapped = eventToItems(row && row.event);
-                created += await apply(db, mapped);
+                created += await apply(db, mapped, { notifications, log, now: now() });
             }
             if (typeof out.next_cursor === 'string') { cursor = out.next_cursor; await save(cursor); }
             if (!events.length || !out.next_cursor) break;
@@ -359,4 +414,4 @@ function createEventsPull({ db, eventsUrl, privateKey, issuer, fetchImpl = globa
     return { pullOnce, start, stop, eventToItems, apply };
 }
 
-module.exports = { eventToItems, apply, createEventsPull, SITE };
+module.exports = { eventToItems, apply, alertRecorded, createEventsPull, SITE };

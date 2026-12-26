@@ -81,6 +81,8 @@
 const net = require('net');
 const { isInternalName } = require('openvibe-shared/egress');
 const store = require('./store');
+const topicAlerts = require('../notifications/topic-alerts');
+const { alertRecorded } = require('./events');
 
 const PATH = '/api/v1/feed/public';
 const LIMIT = 50;
@@ -137,7 +139,7 @@ function plausibleAt(v, nowMs) {
 }
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
-function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6, drill = false, legacy = {} } = {}) {
+function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6, drill = false, legacy = {}, notifications = null } = {}) {
     // site id → { etag, missingUntil, counts: Map type → most items one clean list named (or the cap last seen full),
     //             named: Map type → the stored ids the last clean list named }
     const state = new Map();
@@ -200,6 +202,11 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
             store_name: typeof it.store === 'string' && it.store.trim() ? it.store.trim().slice(0, 60) : null,
             occurred_at: new Date(at).toISOString(),
             via: VIA,
+            // For topic alerts (R1220-0931-3): topics, tags or a single topic slug; not a feed_items column, never stored.
+            topics: topicAlerts.topicsOf(it),
+            // The address many items share (a channel page per stream, a room per hour): keyed by source, exactly as the
+            // events pull marks the same item, so one stream is one alert whichever collector saw it (review round 3).
+            url_shared: topicAlerts.sharedUrl(site.id, String(it.type)),
             // The list is the site as it was when it was made (`generated_at`), not when this read got it: a copy cached for
             // a minute is a snapshot from before a clear or a move an event has already applied, and must not undo it
             // (store.upsertItem judges each field by its own clock). A list that does not say when it was made is now.
@@ -292,10 +299,12 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         const note = (res) => { if (res && res.item) stored.add(`${res.item.source_type}:${res.item.source_id}`); };
         // Apply the whole response atomically and accept its ETag only after every withdrawal/item/restore has
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
+        const recorded = [];   // [row, stored] for topic alerts, sent only once the transaction has committed
         const videoFeed = site.id === 'media-hub';
         // The types an older reader in sources.js counts receipts for (`legacy`): no read here resets them.
         const theirs = legacy && Object.hasOwn(legacy, site.id) ? legacy[site.id] : null;
         const applied = await db.tx(async () => {
+            recorded.length = 0;
             let removed = 0;
             let created = 0;
             // What each type's items are stored as: the listed id, and the row an item actually updated (a URL twin).
@@ -338,6 +347,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 keep(row.source_type, res, row);
                 storedAs.set(`${row.source_type}:${row.source_id}`, res && res.item && res.item.source_type === row.source_type ? String(res.item.source_id) : row.source_id);
                 if (res && res.created) created++;
+                recorded.push([row, res && res.item]);
             }
             // Republished rows outside the page window arrive as full items in `restored`. A Today row already
             // restored by the legacy reader (or replayed here) keeps its original position; other sites keep their
@@ -354,6 +364,7 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                         note(res);
                         keep(row.source_type, res, row);
                         if (res && res.created) created++;
+                        recorded.push([row, res && res.item]);
                     }
                 }
             }
@@ -454,6 +465,13 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         });
         // What the committed list names, for the sweep, whether or not the acknowledgement below goes through.
         listed.set(site.id, stored);
+        // Topic alerts for every public item the list holds, new or already recorded by another collector (review round
+        // on #1555): one canonical identity per address, topics already done skipped, a failed pass retried at the next
+        // read. The author is the subject the site's own list states. They follow the commit, not the acknowledgement:
+        // a failed ack re-reads the list, and the rows it already holds are alerted either way.
+        if (notifications) {
+            for (const [row, item] of recorded) await alertRecorded(db, notifications, row, item, { log, now: now() });
+        }
         const ackToken = typeof d.ack === 'string' && ACK_TOKEN.test(d.ack) ? d.ack : null;
         if (ackToken) {
             let acked = false;
