@@ -8,6 +8,7 @@
  *   GET  /api/admin/setup?service=<id>    the same, with that one service given its full time (its "Try again")
  *   GET  /api/admin/setup?kept=1          also the rows a service that does not answer now gave last time (kept_at)
  *   POST /api/admin/setup/tasks/:key      { done, evidence } marks one of Network's own to-dos done (or not done)
+ * The GET also carries email_limits: Network's daily email limits and which one applies (../notifications/email-limits.js).
  *
  * Owner only on every route. Setup holds no value: a key row is a field of the owning service's config namespace
  * that carries x-owner-input (openvibe-shared 4.125.0), read through the owner settings proxy's caller
@@ -75,6 +76,7 @@ const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
 const { createServiceCaller, SERVICES, label, triedDigest, testedDigest, testScope, testOutcome, TRIED_UNKNOWN, changesTo } = require('./ai-config-proxy');
+const emailLimits = require('../notifications/email-limits');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
@@ -854,7 +856,10 @@ function createSetupRoutes(opts = {}) {
             const access = registrarRow(rows, registrar.get(ACCESS));
             if (access) rows.push(access);
             applyProblems(rows, problems, now());
-            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null });
+            // Which email limit applies (plan new 332), read the way the senders read it; read only, never a row to do.
+            let limits = null;
+            try { limits = await emailLimits.describeLimits(db); } catch { limits = null; }
+            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null, email_limits: limits });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'Setup could not be read', code: 'setup.internal' });
