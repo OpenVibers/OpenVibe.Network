@@ -4,14 +4,17 @@
  *
  * Every one is the file openvibe-shared ships at Network's pinned release, at an address that carries its content
  * revision, so no CDN or browser keeps an old mark. Network used to keep its own copies (public/assets/logo-*.png,
- * favicon.svg, public/manifest.webmanifest, an inline data: favicon in every page), last refreshed from Shared 4.66.0:
- * they had drifted from the mark every other site shows.
+ * logo.svg, favicon.svg, public/manifest.webmanifest, an inline data: favicon in every page), last refreshed from
+ * Shared 4.66.0: they had drifted from the mark every other site shows.
  *
  *   files()          { favicon, touch, manifest, card }: the addresses the pages name
  *   apply(html)      a page's <!--ov:brand--> marker becomes those three head tags, and a bare share card URL gets
  *                    its revision (server/look-boot.js runs it on every page)
  *   mount(app)       the old addresses (/manifest.webmanifest, /assets/logo-192.png…) answer Shared's bytes too,
  *                    for installed apps, FedCM and the sites that still link them
+ *   appIcon(base, size)  the absolute address of Shared's maskable app icon at its revision (FedCM's branding and
+ *                    the picture of an account without one: a browser may draw them in a circle, and the maskable
+ *                    tile keeps the whole mark inside it)
  *   check(family)    compares Network's files with a /brand/family.json from OpenVibe.Design: the same revision
  *                    for each file both name, or the names that differ (scripts/brand-family-check.js)
  *   LEGACY           old address -> the /shared file that answers it
@@ -59,6 +62,9 @@ function apply(html) {
 const LEGACY = {
     '/manifest.webmanifest': sharedName(serve.manifestUrl(SITE)),
     '/assets/favicon.svg': sharedName(appIcon.faviconUrl(SITE)),
+    // The mark on its tile, as favicon.svg was; Shared ships no 72 px icon, so the old 72 px address gets the 192.
+    '/assets/logo.svg': sharedName(appIcon.faviconUrl(SITE)),
+    '/assets/logo-72.png': sharedName(appIcons.url(SITE, 192)),
     '/assets/logo-192.png': sharedName(appIcons.url(SITE, 192)),
     '/assets/logo-512.png': sharedName(appIcons.url(SITE, 512)),
     '/assets/logo-maskable-192.png': sharedName(appIcons.url(SITE, 192, { maskable: true })),
@@ -72,6 +78,12 @@ function mount(app) {
         req.url = LEGACY[req.path];
         handler(req, res, next);
     });
+}
+
+/** `${base}/shared/icons/<variant>-maskable-<size>.png?v=<rev>`; the old address (which still answers) if Shared has none. */
+function maskableIcon(base, size) {
+    const b = String(base || ORIGIN).replace(/\/$/, '');
+    return b + (appIcons.url(SITE, size, { maskable: true }) || `/assets/logo-maskable-${size === 512 ? 512 : 192}.png`);
 }
 
 /** The files the family names that Network serves from the same openvibe-shared release, by the family's names. */
@@ -99,4 +111,4 @@ function localCopies(publicDir = path.join(__dirname, '..', 'public')) {
     return Object.keys(LEGACY).filter((p) => fs.existsSync(path.join(publicDir, p)));
 }
 
-module.exports = { MARK, FAMILY_URL, LEGACY, files, head, apply, mount, ours, check, localCopies };
+module.exports = { MARK, FAMILY_URL, LEGACY, files, head, apply, mount, appIcon: maskableIcon, ours, check, localCopies };
