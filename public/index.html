@@ -153,6 +153,7 @@ html[data-theme-mode="light"] .shw-kick{color:hsl(var(--h) 70% 36%)}
 .shw-go:focus-visible{outline:2px solid var(--accent-light);outline-offset:3px}
 .shw-stat{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:650;color:var(--text-secondary)}
 .shw-stat>i{width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 3px color-mix(in srgb,#22c55e 25%,transparent)}
+.shw-stat-live>i{background:var(--live-red,#e5484d);box-shadow:0 0 0 3px color-mix(in srgb,var(--live-red,#e5484d) 25%,transparent)}
 .shw-ctl{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:12px;padding:0 12px}
 .shw-ctl[hidden]{display:none}
 .shw-ctl button{display:grid;place-items:center;width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:var(--text-secondary);cursor:pointer}
@@ -493,10 +494,15 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
 
     const token = localStorage.getItem('ov_token') || getCookie('ov_token');
 
+    // navbar.js is deferred: it runs after the page is parsed, just before DOMContentLoaded. readyState turns
+    // "interactive" before the deferred scripts run, so a sign-in answer that came back in that gap found no bar and
+    // no longer "loading", and the bar was never started: no menu, no signed-in styles (plan 148, 12-23).
+    let parsed = false;
+    document.addEventListener('DOMContentLoaded', function () { parsed = true; }, { once: true });
     function initNavbar(user) {
-        // navbar.js is deferred: it runs after the page is parsed. A signed-out visit called this at once, before it had
-        // run, and the bar stayed the plain server row (2026-11-12). Until it is there, wait for the parse to finish.
-        if (typeof OpenVibeNavbar === 'undefined' && document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', function () { initNavbar(user); }, { once: true }); return; }
+        // A signed-out visit called this at once, before navbar.js had run, and the bar stayed the plain server row
+        // (2026-11-12). Until the parse has finished (and the deferred scripts with it), wait for it.
+        if (typeof OpenVibeNavbar === 'undefined' && !parsed) { document.addEventListener('DOMContentLoaded', function () { initNavbar(user); }, { once: true }); return; }
         if (typeof OpenVibeNavbar !== 'undefined') {
             OpenVibeNavbar.init({ service: 'network', notificationsRealtime: true, token: token || null, user: user || null, menu: { before: [{ id: 'ov-wallet', label: 'Wallet', short: 'Wallet', icon: 'fa-wallet', href: 'https://openvibe.network/wallet' }] }, links: [{"label":"Network","href":"/"},{"label":"Link","href":"https://openvibe.link/","icon":"fa-desktop","featured":true},{"label":"My Account","href":"https://openvibe.my/"},{"label":"Wallet","href":"/wallet"},{"label":"Themes","href":"/themes"}], networkLinks: 5 });
         }

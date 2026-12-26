@@ -6,6 +6,8 @@
  * second of it). The daily cap is counted in the table, so it survives a restart and is the same for
  * every process behind the load balancer.
  */
+const { NOT_ERASED } = require('./callers');
+
 const DEFAULT_PER_MINUTE = 120;
 const DEFAULT_DAILY_CAP = 2000;
 
@@ -54,9 +56,9 @@ function createLimiter({ perMinute = DEFAULT_PER_MINUTE, dailyCap = DEFAULT_DAIL
             hits.push(t);
             windows.set(key, hits);
             const day = new Date(t).toISOString().slice(0, 10);
-            await db.prepare(`INSERT INTO connect_usage_daily (subject, app, day, calls) VALUES (?, ?, ?, 1)
+            await db.prepare(`INSERT INTO connect_usage_daily (subject, app, day, calls) SELECT ?, ?, ?, 1 WHERE ${NOT_ERASED}
                               ON CONFLICT (subject, app, day) DO UPDATE SET calls = connect_usage_daily.calls + 1`)
-                .run(subject, app, day);
+                .run(subject, app, day, subject);
             return { used: hits.length };
         },
 
