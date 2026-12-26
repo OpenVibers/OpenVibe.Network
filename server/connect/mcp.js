@@ -30,6 +30,7 @@
  */
 const mcpKit = require('openvibe-sdk/mcp');
 const { resolveCaller } = require('./auth');
+const aiTraining = require('../identity/ai-training');
 const PUBLIC_PERSON_TOOL = {
     name: 'network.person_page.read',
     description: 'Read a person’s public OpenVibe page by handle. Returns only fields and places visible while signed out.',
@@ -65,6 +66,8 @@ const send = (res, status, body, headers = {}) => {
     res.json(body);
 };
 
+/** A tool result about a person who said no to AI training: the HTTP response says it too (X-Robots-Tag, Content-Signal). */
+const signalled = (res, result) => { if (aiTraining.metaSaysNoTrain(result)) aiTraining.noTrainingHeaders(res); return result; };
 const ok = (res, id, result) => send(res, 200, { jsonrpc: '2.0', id, result });
 const failRpc = (res, id, code, message) => send(res, 200, { jsonrpc: '2.0', id, error: { code, message } });
 const failHttp = (res, status, id, code, message, data) => send(res, status, { jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } });
@@ -83,6 +86,21 @@ function toTools(actions) {
             openWorldHint: true,
         },
     }));
+}
+
+/**
+ * The public person-page tool's read: (handle) → null | { value, noTraining }. The page as signed-out visitors see it,
+ * and whether that person's "Use my public posts for AI training" switch is off, read after the page so a switch turned
+ * off meanwhile counts; a switch that cannot be read counts as off. A move names no person, so it carries no switch.
+ */
+function createPersonPage({ db, profiles }) {
+    return async (handle) => {
+        const found = await profiles.find(handle);
+        if (!found) return null;
+        if (found.moved) return { value: { moved_to: found.moved }, noTraining: false };
+        const value = await profiles.pageOf(found.user);
+        return { value, noTraining: await aiTraining.offFor(db, found.user.id) };
+    };
 }
 
 /**
@@ -131,7 +149,7 @@ function createMcpHandler({ db, config, gateway, publicKey = null, issuer = null
             }
             if (method === 'ping') return ok(res, id, {});
             if (method === 'tools/list') return ok(res, id, { tools: await listTools(who) });
-            if (method === 'tools/call') return ok(res, id, await callTool(who, params));
+            if (method === 'tools/call') return ok(res, id, signalled(res, await callTool(who, params)));
             return failRpc(res, id, JSONRPC_ERRORS.method, `unknown method ${method}`);
         } catch (e) {
             return failRpc(res, id, JSONRPC_ERRORS.internal, String(e.message || 'the server failed').slice(0, 300));
@@ -160,10 +178,13 @@ function createMcpHandler({ db, config, gateway, publicKey = null, issuer = null
                     if (name === PUBLIC_PERSON_TOOL.name && publicPage) {
                         const handle = String(args.handle || '');
                         if (!/^[A-Za-z0-9_]{3,24}$/.test(handle)) throw Object.assign(new Error('Use a valid OpenVibe handle.'), { status: 400 });
-                        const out = await publicPage(handle);
-                        if (!out) throw Object.assign(new Error('No public page found for that handle.'), { status: 404 });
+                        // publicPage → null | { value, noTraining }: the page and that person's AI training switch, read together.
+                        const found = await publicPage(handle);
+                        if (!found || !found.value) throw Object.assign(new Error('No public page found for that handle.'), { status: 404 });
+                        const out = found.value;
                         const text = JSON.stringify(out, null, 2);
-                        return { content: [{ type: 'text', text }], structuredContent: out };
+                        // Switch off (or unreadable, which publicPage counts as off): the result says no training in its _meta.
+                        return { content: [{ type: 'text', text }], structuredContent: out, ...(found.noTraining === false ? {} : { _meta: { ...aiTraining.NO_TRAIN_META } }) };
                     }
                     if (name === MY_TRUST_TOOL.name && myTrust) {
                         const out = await myTrust(who.subject);
@@ -192,7 +213,7 @@ function createMcpHandler({ db, config, gateway, publicKey = null, issuer = null
                 return ok(res, id, mcpKit.discoverResult({ serverInfo: info, capabilities: { tools: {} }, instructions, versions, ttlMs: DISCOVER_TTL_MS }));
             }
             if (method === 'tools/list') return ok(res, id, mcpKit.listResult('tools', await listTools(who), { ttlMs: TOOLS_TTL_MS, cacheScope: 'private' }));
-            if (method === 'tools/call') return ok(res, id, mcpKit.complete(await callTool(who, params)));
+            if (method === 'tools/call') return ok(res, id, mcpKit.complete(signalled(res, await callTool(who, params))));
             if (method.startsWith('notifications/')) return send(res, 202, undefined);
             const unknown = mcpKit.methodNotFound(method);
             return failHttp(res, unknown.status, id, unknown.error.code, unknown.error.message);
@@ -202,4 +223,4 @@ function createMcpHandler({ db, config, gateway, publicKey = null, issuer = null
     }
 }
 
-module.exports = { createMcpHandler, toTools, PROTOCOL_VERSION, SUPPORTED_VERSIONS, MODERN_VERSIONS, SERVER_INFO, PUBLIC_PERSON_TOOL, MY_TRUST_TOOL };
+module.exports = { createMcpHandler, createPersonPage, toTools, PROTOCOL_VERSION, SUPPORTED_VERSIONS, MODERN_VERSIONS, SERVER_INFO, PUBLIC_PERSON_TOOL, MY_TRUST_TOOL };

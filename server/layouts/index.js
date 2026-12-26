@@ -39,6 +39,10 @@ const WRITE_LIMIT = 60;
 const SUGGEST_LIMIT = 10;
 const WINDOW_MS = 60_000;
 const MAX_BODY = '192kb';
+// The public reads (share link, gallery, copy from it) show a layout only while its maker's account is in good
+// standing: a banned, merged or deleted account is hidden here as on its public profile (server/profile/public.js).
+const AUTHOR_STANDING = `EXISTS (SELECT 1 FROM users au WHERE au.subject_id = ui_layouts.subject_id
+    AND au.deleted_at IS NULL AND au.merged_into IS NULL AND COALESCE(au.is_banned, 0) = 0)`;
 const BAD_TEXT = /(?:https?:\/\/|www\.|(?:^|[\s"'(])(?:javascript|data|vbscript|file):|<\s*\/?\s*(?:script|iframe|img|svg|style|a|object|embed)\b|\bon[a-z]{3,}\s*=|=>|\bfunction\s*\(|\beval\s*\(|\brequire\s*\(|\bimport\s*\()/i;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -163,10 +167,11 @@ function limiter() {
     };
 }
 
-function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'http://127.0.0.1:4700', selfToken = null, fetchImpl = globalThis.fetch } = {}) {
+function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'http://127.0.0.1:4700', selfToken = null, fetchImpl = globalThis.fetch, baseUrl = '' } = {}) {
     if (!db) throw new TypeError('createLayouts: db is required');
     const allow = limiter();
     const at = () => now();
+    const site = String(baseUrl || '').replace(/\/+$/, '');
 
     const rowFor = async (subject, id) => await db.prepare('SELECT * FROM ui_layouts WHERE id = ? AND subject_id = ?').get(id, subject);
     const activeRow = async (subject, surface, device) => await db.prepare('SELECT * FROM ui_layouts WHERE subject_id = ? AND surface = ? AND device = ? AND active').get(subject, surface, device);
@@ -299,17 +304,25 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
     }
 
     async function share(user, id) {
-        const row = await rowFor(user.subject_id, id);
-        if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
-        const token = row.share_token || crypto.randomBytes(24).toString('base64url');
-        const revision = Number(row.revision) + 1; const stamp = nowIso(now);
+        if (!await rowFor(user.subject_id, id)) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+        const stamp = nowIso(now);
         return await db.tx(async () => {
+            // Read again under the row lock: two Share presses at once both see no token outside it, and each wrote its
+            // own, so the first answer carried a link that was already dead. A layout in the gallery stays there; a
+            // link to it is the same token (shared() reads both).
+            const row = await db.prepare('SELECT * FROM ui_layouts WHERE id = ? AND subject_id = ? FOR UPDATE').get(id, user.subject_id);
+            if (!row) throw new LayoutError(404, 'layout.not_found', 'no such layout');
+            const token = row.share_token || crypto.randomBytes(24).toString('base64url');
+            const sharing = row.sharing === 'gallery' ? 'gallery' : 'link';
+            const revision = Number(row.revision) + 1;
             const doc = parseDoc(row.doc) || {};
-            await db.prepare("UPDATE ui_layouts SET sharing = 'link', share_token = ?, doc = ?, revision = ?, updated_at = ? WHERE id = ?")
-                .run(token, JSON.stringify({ ...doc, sharing: 'link' }), revision, stamp, id);
-            await queue(db, user.subject_id, { surface: row.surface, device: row.device, layout_id: id, change: 'shared', revision, sharing: 'link' }, stamp);
+            await db.prepare('UPDATE ui_layouts SET sharing = ?, share_token = ?, doc = ?, revision = ?, updated_at = ? WHERE id = ?')
+                .run(sharing, token, JSON.stringify({ ...doc, sharing }), revision, stamp, id);
+            await queue(db, user.subject_id, { surface: row.surface, device: row.device, layout_id: id, change: 'shared', revision, sharing }, stamp);
             const out = layoutOf(await db.prepare('SELECT * FROM ui_layouts WHERE id = ?').get(id));
-            return { layout: out, token, url: `/api/v1/layouts/shared/${token}` };
+            // url is the page a person opens (server/layouts/page.js); api_url is the same layout as JSON. The page is
+            // absolute on Network's own address, so a product that proxies the share never turns it into its own host.
+            return { layout: out, token, url: `${site}/layouts/s/${token}`, api_url: `/api/v1/layouts/shared/${token}` };
         });
     }
 
@@ -353,7 +366,7 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
     }
 
     async function gallery({ surface = null, device = null, limit = 60 } = {}) {
-        const where = ["sharing = 'gallery'", 'published_at IS NOT NULL']; const params = [];
+        const where = ["sharing = 'gallery'", 'published_at IS NOT NULL', AUTHOR_STANDING]; const params = [];
         if (surface) { where.push('surface = ?'); params.push(surface); }
         if (device) { where.push('device = ?'); params.push(device); }
         const rows = await db.prepare(`SELECT * FROM ui_layouts WHERE ${where.join(' AND ')} ORDER BY published_at DESC LIMIT ?`).all(...params, Math.min(100, Math.max(1, limit)));
@@ -362,12 +375,12 @@ function createLayouts({ db, now = () => Date.now(), log = console, aiUrl = 'htt
 
     async function shared(token) {
         if (!TOKEN_RE.test(String(token || ''))) return null;
-        const row = await db.prepare("SELECT * FROM ui_layouts WHERE share_token = ? AND sharing IN ('link', 'gallery')").get(token);
+        const row = await db.prepare(`SELECT * FROM ui_layouts WHERE share_token = ? AND sharing IN ('link', 'gallery') AND ${AUTHOR_STANDING}`).get(token);
         return row ? publicView(row) : null;
     }
 
     async function copy(user, id) {
-        const source = await db.prepare("SELECT * FROM ui_layouts WHERE id = ? AND sharing = 'gallery' AND published_at IS NOT NULL").get(id);
+        const source = await db.prepare(`SELECT * FROM ui_layouts WHERE id = ? AND sharing = 'gallery' AND published_at IS NOT NULL AND ${AUTHOR_STANDING}`).get(id);
         if (!source) throw new LayoutError(404, 'layout.not_found', 'no such gallery layout');
         const doc = parseDoc(source.doc);
         if (!doc) throw new LayoutError(500, 'layout.corrupt', 'this layout cannot be read');
@@ -607,4 +620,4 @@ function serviceRouter({ layouts }) {
     return r;
 }
 
-module.exports = { createLayouts, router, publicRouter, serviceRouter, serviceGuard, CONTRACT, EVENT_TYPE, SERVICE_CAPABILITY, MAX_SAVED };
+module.exports = { createLayouts, router, publicRouter, serviceRouter, serviceGuard, CONTRACT, EVENT_TYPE, SERVICE_CAPABILITY, MAX_SAVED, SURFACE_RE, DEVICES };

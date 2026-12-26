@@ -100,12 +100,15 @@ const DEAL_FACTS = new WeakMap();
 
 /** The price of an offer, as the group item states it: both halves, or nothing. */
 function dealFacts(row) {
-    const amount = Number(row.price_amount);
+    // A column left empty is unknown: Number(null) is 0, and a card must never say an unknown price or price before is 0.
+    const num = (v) => (v == null || v === '' ? NaN : Number(v));
+    const amount = num(row.price_amount);
     const currency = String(row.price_currency || '').trim().toUpperCase();
     const price = Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency) ? { amount, currency } : null;
-    const was = Number(row.was_price);
+    // The price before is in the price's currency; without a price it compares with nothing.
+    const was = price ? num(row.was_price) : NaN;
     const store = clean(row.store_name, 60) || null;
-    if (!price && !Number.isFinite(was) && !store) return null;
+    if (!price && !store) return null;
     return { price, was: Number.isFinite(was) && was >= 0 ? was : null, store };
 }
 
@@ -184,11 +187,14 @@ function cardOf(row, actor = null) {
     // A Tips goal's description is plain words, never a markdown picture: keep it as text and never let a URL in it
     // become the card's image (distinct goals also share the creator's /goals link, so oneCardPerPage keeps them apart).
     const goalCard = /^f:[^:]+:goal:/.test(String(card.id || ''));
-    const plain = plainText(row.text, card.site, { images: !goalCard });
+    // Rent listings are plain descriptions/city/region; a markdown string left in their text can never become
+    // an implicit thumbnail (only an explicitly supplied picture_url/media is shown).
+    const noImplicitMedia = goalCard || row.source_service === 'rent' || card.site === 'rent' || /^f:rent:/.test(String(card.id || ''));
+    const plain = plainText(row.text, card.site, { images: !noImplicitMedia });
     card.text = clean(plain.text, 280);
     if (card.text && card.text.toLowerCase() === card.title.toLowerCase()) card.text = '';
     if (!/^https?:/.test(card.url) && card.url) card.url = absolute(card.url, card.site) || card.url;
-    if (!card.media && plain.image && !goalCard) card.media = { thumb: plain.image, ratio: Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9 };
+    if (!card.media && plain.image && !noImplicitMedia) card.media = { thumb: plain.image, ratio: Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9 };
     // A Community paste's picture is served by Community (Media keeps it private to the paste): the small copy, never
     // Media's original address, which answers 404 to everyone else (the menu's broken picture, 11-12).
     if (row.source_service === 'community' && row.source_type === 'paste' && card.media && /^https:\/\/openvibe\.media\/o\//.test(card.media.thumb)) {

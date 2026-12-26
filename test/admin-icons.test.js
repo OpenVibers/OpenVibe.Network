@@ -87,6 +87,8 @@ const DOM_BUILDERS = [
     { file: 'moderation.js', re: /ok\.innerHTML = '<i class="fa-solid fa-check"><\/i> Approve';/, why: 'the theme approve button wears an icon' },
     { file: 'moderation.js', re: /no\.innerHTML = '<i class="fa-solid fa-circle-xmark"><\/i> Reject';/, why: 'the theme reject button wears an icon' },
     { file: 'moderation.js', re: /el\.innerHTML = '<i class="fa-solid fa-arrow-up-right-from-square"><\/i> Open ' \+ esc\(w\.tab\);/, why: 'the checklist open button wears an icon' },
+    { file: 'moderation.js', re: /first\.innerHTML = '<i class="fa-solid fa-chevron-left"><\/i> Back to the oldest';/, why: 'the theme queue\'s back-to-the-oldest button wears an icon' },
+    { file: 'moderation.js', re: /more\.innerHTML = '<i class="fa-solid fa-chevron-right"><\/i> Next page';/, why: 'the theme queue\'s next-page button wears an icon' },
 ];
 
 // The Font Awesome modifiers: they say how to draw the glyph, not which glyph.

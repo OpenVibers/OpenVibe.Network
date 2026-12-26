@@ -15,6 +15,8 @@ const cache = require('openvibe-shared/cache-policy');
  *   - providers, sessions, OAuth tokens and codes, reset and verification tokens;
  *   - modules, follows and blocks both ways, notifications, preferences, push subscriptions, effects;
  *   - history, username history, the sign-in IP log and email log;
+ *   - their cards in the network feed (feed_items), which no read lists and no later write stores again;
+ *   - creator analytics (creator_streams: the person's stream titles, times and counts);
  *   - project memberships; a project the person owns passes to another owner or admin, else it is archived and
  *     its apps revoked;
  *   - the person's paired node principals, revoked and announced as network.link.revoked@1.
@@ -212,9 +214,14 @@ async function networkPart(db, userId) {
     const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     const files = [];
     const truncated = [];
-    const add = (name, content, cut) => { files.push({ name, content }); if (cut) truncated.push(name); };
+    const cutFile = (name) => { if (!truncated.includes(name)) truncated.push(name); };
+    const add = (name, content, cut) => { files.push({ name, content }); if (cut) cutFile(name); };
+    // A limited read that lands inside a file (W3-RIGHTS-02): a cut there marks that file, so Network is never called
+    // complete while one of its files holds only the first ROW_LIMIT rows.
+    const rowsFor = async (name, table, where, params, opts) => { const r = await rowsOf(db, table, where, params, opts); if (r.truncated) cutFile(name); return r; };
     const keep = ['id', 'username', 'email', 'display_name', 'avatar_url', 'bio', 'role', 'profile_color', 'created_at', 'updated_at', 'last_seen',
-        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'card_visibility', 'subject_id'];
+        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'card_visibility', 'subject_id',
+        'ai_training_opt_out', 'ai_training_revision'];
     const account = {};
     for (const k of keep) if (k in u) account[k] = u[k];
     add('account.json', account);
@@ -230,6 +237,9 @@ async function networkPart(db, userId) {
         add('connections.json', connections.rows, connections.truncated);
         const grants = await rowsOf(db, 'connection_grants', `subject_id IN ${inS}`, subjects);
         add('connection_grants.json', grants.rows, grants.truncated);
+        // Domains proven for a private network (plan 167): the domain and its state; the TXT value is left out.
+        const meshDomains = await rowsOf(db, 'mesh_domains', `subject IN ${inS}`, subjects);
+        add('mesh_domains.json', meshDomains.rows, meshDomains.truncated);
     }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
@@ -248,19 +258,19 @@ async function networkPart(db, userId) {
     });
     // Group conversations (plan §AD.19): the groups they are in and what they said there.
     if (u.subject_id) {
-        add('groups.json', (await rowsOf(db, 'frame_group_members', "kind = 'person' AND subject = ?", [u.subject_id])).rows);
+        add('groups.json', (await rowsFor('groups.json', 'frame_group_members', "kind = 'person' AND subject = ?", [u.subject_id])).rows);
         const said = await rowsOf(db, 'frame_group_messages', "by_subject = ? AND from_kind = 'person'", [u.subject_id]);
         add('group-messages.json', said.rows, said.truncated);
     }
-    const prefs = (await rowsOf(db, 'user_preferences', 'user_id = ?', [u.id])).rows[0] || null;
+    const prefs = (await rowsFor('preferences.json', 'user_preferences', 'user_id = ?', [u.id])).rows[0] || null;
     add('preferences.json', {
         display: prefs,
-        notifications: (await rowsOf(db, 'notification_preferences', 'user_id = ?', [u.id])).rows,
-        quiet_hours: (await rowsOf(db, 'notification_quiet_hours', 'user_id = ?', [u.id])).rows[0] || null,
-        effects: (await rowsOf(db, 'user_effects', 'user_id = ?', [u.id])).rows,
-        push_devices: (await rowsOf(db, 'push_subscriptions', 'user_id = ?', [u.id], { omit: ['endpoint'] })).rows,
-        theme_history: (await rowsOf(db, 'user_theme_history', 'user_id = ?', [u.id])).rows,
-        theme_site_overrides: (await rowsOf(db, 'user_theme_site_overrides', 'user_id = ?', [u.id])).rows,
+        notifications: (await rowsFor('preferences.json', 'notification_preferences', 'user_id = ?', [u.id])).rows,
+        quiet_hours: (await rowsFor('preferences.json', 'notification_quiet_hours', 'user_id = ?', [u.id])).rows[0] || null,
+        effects: (await rowsFor('preferences.json', 'user_effects', 'user_id = ?', [u.id])).rows,
+        push_devices: (await rowsFor('preferences.json', 'push_subscriptions', 'user_id = ?', [u.id], { omit: ['endpoint'] })).rows,
+        theme_history: (await rowsFor('preferences.json', 'user_theme_history', 'user_id = ?', [u.id])).rows,
+        theme_site_overrides: (await rowsFor('preferences.json', 'user_theme_site_overrides', 'user_id = ?', [u.id])).rows,
     });
     // The menu's "Choose your feeds" (2026-11-07): the choice sits in the preferences row above; its own file makes
     // it readable without opening preferences.json. Never chosen reads as { on: null }, exactly as the route answers.
@@ -281,9 +291,10 @@ async function networkPart(db, userId) {
             ...r, doc: typeof r.doc === 'string' ? (() => { try { return JSON.parse(r.doc); } catch { return r.doc; } })() : r.doc, active: !!r.active,
         })) : []);
     await byUser('history.json', 'user_history');
-    // P1 raw requests collected under this account; omit cross-request pseudonyms from the personal ZIP.
+    // P1 raw requests collected under this account or one folded into it (nested folds too, as erasure deletes them);
+    // omit cross-request pseudonyms from the personal ZIP.
     if (await tableExists(db, 'analytics_p1_events')) {
-        const raw = await require('../analytics/p1-store').exportFor(db, u.id, ROW_LIMIT);
+        const raw = await require('../analytics/p1-store').exportFor(db, subjects, ROW_LIMIT);
         add('analytics-requests.json', raw.rows, raw.truncated);
     }
     // The Dock's state (the Dock plan 2026-10-30, K-D1): the little floating surface every OpenVibe site draws.
@@ -291,8 +302,8 @@ async function networkPart(db, userId) {
         ? await db.prepare('SELECT subject, state, updated_at FROM dock_states WHERE subject = ?').all(u.subject_id) : []);
     // The consent registry (L24): every choice and every change, the person's own rows (revoked ones included).
     add('consents.json', await require('../consent').exportOf(db, u.subject_id));
-    add('username_legacy_display.json', (await rowsOf(db, 'username_legacy_display', 'user_id = ?', [u.id])).rows);
-    add('username_history.json', (await rowsOf(db, 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
+    add('username_legacy_display.json', (await rowsFor('username_legacy_display.json', 'username_legacy_display', 'user_id = ?', [u.id])).rows);
+    add('username_history.json', (await rowsFor('username_history.json', 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
     await byUser('profile_changes.json', 'user_profile_changes');
     await byUser('sign_in_log.json', 'ip_log');
     await byUser('emails_sent.json', 'email_delivery_log');
@@ -305,42 +316,53 @@ async function networkPart(db, userId) {
     const follows = await rowsOf(db, 'user_follows', 'follower_subject = ?', [u.subject_id]);
     const followers = await tableExists(db, 'user_follows') ? (await db.prepare("SELECT COUNT(*) AS n FROM user_follows WHERE target_id = ? AND active = 1").get(u.subject_id)).n : 0;
     add('follows.json', { following: follows.rows, followers_count: followers }, follows.truncated);
-    add('blocks.json', (await rowsOf(db, 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
+    add('blocks.json', (await rowsFor('blocks.json', 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
     // Saved, across the network (plan 10.1): what they saved on every site.
     const saved = await rowsOf(db, 'saved_items', 'user_id = ?', [u.id]);
     add('saved.json', saved.rows, saved.truncated);
     // One-time confirmations (12-12, ov-gate): what they confirmed once and when (18+ is the account's own flag, above).
-    add('confirmations.json', (await rowsOf(db, 'person_confirmations', 'user_id = ?', [u.id])).rows);
+    add('confirmations.json', (await rowsFor('confirmations.json', 'person_confirmations', 'user_id = ?', [u.id])).rows);
     // Ask 287: who they muted and friended, and the reports they filed. These are the person's own
     // rows; a report about them names them as the target, so it is not their export.
-    add('mutes.json', (await rowsOf(db, 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
-    add('friends.json', (await rowsOf(db, 'user_friends', 'user_subject = ?', [u.subject_id])).rows);
-    add('reports.json', (await rowsOf(db, 'user_reports', 'reporter_subject = ?', [u.subject_id])).rows);
+    add('mutes.json', (await rowsFor('mutes.json', 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
+    add('friends.json', (await rowsFor('friends.json', 'user_friends', 'user_subject = ?', [u.subject_id])).rows);
+    add('reports.json', (await rowsFor('reports.json', 'user_reports', 'reporter_subject = ?', [u.subject_id])).rows);
     // Presence (plan X9): the chosen state, status line, emoji, switch and the heartbeat times. No last seen
     // beyond the heartbeat the person's own tabs sent.
-    add('presence.json', (await rowsOf(db, 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
+    add('presence.json', (await rowsFor('presence.json', 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
     // Sharing (design 2026-11-06): the same rows erasure deletes, for the person and every folded account: what was
     // shared with them, what they shared and with whom, the ownership transfers either way and their @name checks.
     const inShare = `(${subjects.map(() => '?').join(',')})`;
     const shareRows = async (table, where, twice) => subjects.length
-        ? await rowsOf(db, table, where, twice ? [...subjects, ...subjects] : subjects) : { rows: [], truncated: false };
+        ? await rowsFor('sharing.json', table, where, twice ? [...subjects, ...subjects] : subjects) : { rows: [], truncated: false };
     const sharedWithMe = await shareRows('share_grants', `recipient_subject IN ${inShare}`);
     const sharedByMe = await shareRows('share_grants', `owner_subject IN ${inShare}`);
     const transfers = await shareRows('share_transfers', `from_subject IN ${inShare} OR to_subject IN ${inShare}`, true);
-    const nameChecks = await rowsOf(db, 'share_name_checks', 'user_id = ?', [u.id]);
+    const nameChecks = await rowsFor('sharing.json', 'share_name_checks', 'user_id = ?', [u.id]);
     add('sharing.json', {
         shared_with_me: sharedWithMe.rows, shared_by_me: sharedByMe.rows, transfers: transfers.rows, name_checks: nameChecks.rows,
-    }, sharedWithMe.truncated || sharedByMe.truncated || transfers.truncated || nameChecks.truncated);
-    // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
-    add('today_streams.json', (await rowsOf(db, 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
-    add('developer_projects.json', {
-        owned: (await rowsOf(db, 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
-        memberships: (await rowsOf(db, 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
-        // The agents that act for this person (WS-Z2); who revoked one may be someone else, so revoked_by stays out.
-        agents: (await rowsOf(db, 'dev_agents', 'owner_subject = ?', [u.subject_id], { omit: ['revoked_by'] })).rows,
     });
-    add('moderation.json', (await rowsOf(db, 'moderation_audit', 'target_subject = ?', [u.subject_id], { omit: ['actor_subject'] })).rows);
+    // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
+    add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
+    add('developer_projects.json', {
+        owned: (await rowsFor('developer_projects.json', 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
+        memberships: (await rowsFor('developer_projects.json', 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
+        // The agents that act for this person (WS-Z2); who revoked one may be someone else, so revoked_by stays out.
+        agents: (await rowsFor('developer_projects.json', 'dev_agents', 'owner_subject = ?', [u.subject_id], { omit: ['revoked_by'] })).rows,
+    });
+    add('moderation.json', (await rowsFor('moderation.json', 'moderation_audit', 'target_subject = ?', [u.subject_id], { omit: ['actor_subject'] })).rows);
     return { files, truncated };
+}
+
+/**
+ * What one service's part holds, in four separate words (W3-RIGHTS-02): missing (it did not answer), cut (it named
+ * files cut at its limit), complete (it sent the list and named none) and received (it sent no list, so it said
+ * neither). A part without a list is never called complete.
+ */
+function sectionState(s) {
+    if (s.status !== 'received') return 'missing';
+    if (!Array.isArray(s.truncated)) return 'received';
+    return s.truncated.length ? 'cut' : 'complete';
 }
 
 function readme(row, sections, now) {
@@ -352,9 +374,22 @@ function readme(row, sections, now) {
         'hashes) are never included. Media files themselves are downloaded from the links in the media part.',
         '',
     ];
+    const by = (state) => sections.filter((s) => sectionState(s) === state).map((s) => s.service);
+    const missing = by('missing');
+    const cut = by('cut');
+    if (missing.length) lines.push(`Missing services: ${missing.join(', ')}. They did not answer in time, so nothing of theirs is in this copy.`);
+    if (cut.length) lines.push(`Cut files: ${cut.join(', ')} cut some files at a limit, so those files are not whole. Each is named below.`);
+    if (!missing.length && !cut.length) {
+        lines.push(by('received').length ? 'Every service answered, and none said a file was cut.' : 'Complete: every service sent all of its files.');
+    }
+    lines.push('');
     for (const s of sections) {
-        if (s.status !== 'received') { lines.push(`${s.service}: MISSING (it did not answer before ${row.deadline}; ask for a new export later)`); continue; }
-        lines.push(`${s.service}: ${s.files} file(s)${s.truncated.length ? `; cut at the service's row limit: ${s.truncated.join(', ')}` : ''}${s.note ? ` (${s.note})` : ''}`);
+        const state = sectionState(s);
+        const note = s.note ? ` (${s.note})` : '';
+        if (state === 'missing') lines.push(`${s.service}: MISSING (it did not answer before ${row.deadline}; ask for a new export later)`);
+        else if (state === 'cut') lines.push(`${s.service}: CUT, ${s.files} file(s); cut at the service's row limit: ${s.truncated.join(', ')}${note}`);
+        else if (state === 'complete') lines.push(`${s.service}: COMPLETE, ${s.files} file(s)${note}`);
+        else lines.push(`${s.service}: ${s.files} file(s); it does not say whether any file was cut${note}`);
     }
     return lines.join('\n') + '\n';
 }
@@ -374,7 +409,8 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         const entries = own.files.map((f) => ({ name: `network/${f.name}`, data: JSON.stringify(f.content, null, 2) }));
         for (const p of parts) {
             const b = JSON.parse(p.body || '{"files":[]}');
-            sections.push({ service: p.service, status: 'received', files: b.files.length, truncated: b.truncated || [], note: b.note });
+            // A part's list is kept as sent (each name once); a part without one stays without one.
+            sections.push({ service: p.service, status: 'received', files: b.files.length, truncated: Array.isArray(b.truncated) ? [...new Set(b.truncated)] : undefined, note: b.note });
             for (const f of b.files) entries.push({ name: `${p.service}/${f.name}`, data: JSON.stringify(f.content, null, 2) });
         }
         for (const s of expected) if (!got.has(s)) sections.push({ service: s, status: 'missing' });
@@ -385,8 +421,10 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         fs.writeFileSync(file, buf, { mode: 0o600 });
         const status = expected.every((s) => got.has(s)) ? 'ready' : 'partial';
         const services = sections.map((s) => (s.status === 'received'
-            ? { service: s.service, status: 'received', files: s.files, bytes: s.service === 'network' ? Buffer.byteLength(JSON.stringify(own.files)) : parts.find((p) => p.service === s.service).bytes }
+            ? { service: s.service, status: 'received', files: s.files, bytes: s.service === 'network' ? Buffer.byteLength(JSON.stringify(own.files)) : parts.find((p) => p.service === s.service).bytes,
+                ...(Array.isArray(s.truncated) ? { truncated: [...new Set(s.truncated)].slice(0, 64) } : {}) }
             : { service: s.service, status: 'missing' }));
+        const anyCut = sections.some((s) => sectionState(s) === 'cut');
         await db.tx(async () => {
             await db.prepare('UPDATE account_exports SET status = ?, ready_at = ?, expires_at = ?, size_bytes = ?, services = ? WHERE id = ?')
                 .run(status, iso(now), iso(now + EXPORT_KEEP_MS), buf.length, JSON.stringify(services), row.id);
@@ -394,7 +432,7 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         });
         if (notify) {
             try {
-                notify(row.user_id, { title: 'Your data export is ready', message: status === 'ready' ? 'Download it from your account page within 7 days.' : 'Some services did not answer in time; the archive says which. Download it from your account page within 7 days.' });
+                notify(row.user_id, { title: 'Your data export is ready', message: `${status === 'ready' ? '' : 'Some services did not answer in time; the archive says which. '}${anyCut ? 'Some files were cut at a limit; the archive names them. ' : ''}Download it from your account page within 7 days.` });
             } catch { /* the page shows it anyway */ }
         }
         return true;
@@ -545,12 +583,22 @@ async function eraseOnce(db, candidate, at, now) {
         if (await tableExists(db, 'notifications')) await db.prepare(`UPDATE notifications SET sender_id = NULL, sender_name = 'Deleted account', sender_avatar = NULL WHERE sender_id IN ${inU}`).run(...userIds);
         if (await tableExists(db, 'analytics_events')) await db.prepare(`UPDATE analytics_events SET user_id = NULL WHERE user_id IN ${inU}`).run(...userIds);
         await del('analytics_p1_events', `account IN ${inS}`, subjects);
+        await del('creator_streams', `creator_subject IN ${inS}`, subjects, 'creator_streams');
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
         await del('person_presence', `subject_id IN ${inS}`, subjects, 'presence');
         // Linked accounts and their per-site grants (plan-restream B1): credentials are gone with the person and
         // every folded account, never left active for a tombstoned subject.
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
+        // Domains proven for a private network (plan 167): the proof goes with the person.
+        await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
+        // Connect (server/connect/): the sealed app logins and keys, every caller (its keys and grants: connect_grants
+        // cascades), the approvals, standing rules, call log and daily counters of the person and every folded account.
+        // A key of theirs answers 401 after this (connect/auth.js openAccount), and a call already under way writes no
+        // row back (callers.NOT_ERASED).
+        if (await tableExists(db, 'connect_credentials')) for (const s of subjects) count('connect_credentials', (await require('../connect/vault').eraseFor(db, s)).erased);
+        await del('connect_callers', `subject IN ${inS}`, subjects, 'connect_callers');
+        for (const t of ['connect_approvals', 'connect_rules', 'connect_log', 'connect_usage_daily']) await del(t, `subject IN ${inS}`, subjects);
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
@@ -569,6 +617,14 @@ async function eraseOnce(db, candidate, at, now) {
         await del('user_follows', `follower_subject IN ${inS} OR target_id IN ${inS}`, [...subjects, ...subjects], 'follows');
         // The kept versions of their Today streams (the events consumer's today_event_states): gone with the streamer.
         await del('today_event_states', `owner_subject IN ${inS}`, subjects, 'today_event_states');
+        // Their cards in the network feed (a Live "<name> went live: …" card keeps the name in its title, and its first
+        // frame): gone with them, with the saved place of a removed Today card of theirs and the handles that named them.
+        // A collector's write after this finds the account erased and stores nothing (feed/store.js erasedActor).
+        await del('feed_today_tombstones', `source_id IN (SELECT source_id FROM feed_items WHERE source_service = 'today'
+            AND source_type = 'event' AND actor_subject IN ${inS})`, subjects, 'feed_today_tombstones');
+        await del('feed_items', `actor_subject IN ${inS}`, subjects, 'feed_items');
+        await del('feed_channel_people', `subject_id IN ${inS}`, subjects, 'feed_channel_people');
+        await del('feed_quest_people', `subject IN ${inS}`, subjects, 'feed_quest_people');
         await del('user_blocks', `blocker_subject IN ${inS} OR blocked_subject IN ${inS}`, [...subjects, ...subjects], 'blocks');
         await del('user_mutes', `muter_subject IN ${inS} OR muted_subject IN ${inS}`, [...subjects, ...subjects], 'mutes');
         await del('user_friends', `user_subject IN ${inS} OR friend_subject IN ${inS}`, [...subjects, ...subjects], 'friends');
@@ -636,6 +692,14 @@ async function eraseOnce(db, candidate, at, now) {
             const keys = Object.keys(set).filter((k) => cols.includes(k));
             await db.prepare(`UPDATE users SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => set[k]), id);
             count('accounts', 1);
+        }
+        // "Use my public posts for AI training" (network.ai_training.changed@1): a deletion is off for the account, at a
+        // revision above every revision its ids had, queued here with the deletion so a site that only knew "on" stops
+        // while it is still erasing. The tombstone keeps that revision; the check answers one above it.
+        if (cols.includes('ai_training_revision')) {
+            const revision = Math.max(0, ...locked.map((u) => Number(u.ai_training_revision) || 0)) + 1;
+            await db.prepare('UPDATE users SET ai_training_opt_out = true, ai_training_revision = ? WHERE id = ?').run(revision, user.id);
+            for (const s of subjects) await eventRelay.writerFor(db).enqueue(require('./ai-training').buildEnvelope({ subject: s, revision, use: false, at }));
         }
         await revocation.revokeTokens(db, user.id, { reason: 'account_deleted', actor: { type: 'user', id: subject }, strict: true });
         const expected = await expectedServices(db, CONFIRM);
