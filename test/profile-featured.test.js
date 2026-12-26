@@ -41,7 +41,7 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     const numbers = migrations.map((f) => f.slice(0, f.indexOf('_')));
     assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number');
     const ours = migrations.filter((f) => /_public_page_featured\.sql$/.test(f));
-    assert.deepStrictEqual(ours, ['0149_public_page_featured.sql'], 'the featured migration comes after main\'s 0148');
+    assert.deepStrictEqual(ours, ['0150_public_page_featured.sql'], 'the featured migration comes after main\'s 0148');
 
     const log = console.log; console.log = () => {};
     const db = getDb();
