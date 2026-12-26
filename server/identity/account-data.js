@@ -547,6 +547,8 @@ async function eraseOnce(db, candidate, at, now) {
         // every folded account, never left active for a tombstoned subject.
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
+        // Domains proven for a private network (plan 167): the proof goes with the person.
+        await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
         // Connect (server/connect/): the sealed app logins and keys, every caller (its keys and grants: connect_grants
         // cascades), the approvals, standing rules, call log and daily counters of the person and every folded account.
         // A key of theirs answers 401 after this (connect/auth.js openAccount), and a call already under way writes no
@@ -554,8 +556,6 @@ async function eraseOnce(db, candidate, at, now) {
         if (await tableExists(db, 'connect_credentials')) for (const s of subjects) count('connect_credentials', (await require('../connect/vault').eraseFor(db, s)).erased);
         await del('connect_callers', `subject IN ${inS}`, subjects, 'connect_callers');
         for (const t of ['connect_approvals', 'connect_rules', 'connect_log', 'connect_usage_daily']) await del(t, `subject IN ${inS}`, subjects);
-        // Domains proven for a private network (plan 167): the proof goes with the person.
-        await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
