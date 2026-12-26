@@ -125,6 +125,12 @@ assert.deepStrictEqual(S.wikiTerms([pub({ title: 'Gone tunnel guide', url: `${W}
     assert.notStrictEqual(g.version, without.get().version);
     assert.ok(!without.get().terms.some((t) => t.id.startsWith('wiki:')), 'with no Wiki source there are no Wiki terms');
 
+    // A source that has nothing to give answers null (or nothing at all): the registry is built without it.
+    for (const nothing of [{ terms: () => null }, { terms: () => undefined }, null]) {
+        const bare = T.createTerms({ sites: [], products: [], docs: nothing, wiki: nothing, log: { warn() {}, error() {} } }).get();
+        assert.ok(bare.terms.length > 0 && !bare.terms.some((t) => /^(docs|wiki):/.test(t.id)), 'the curated terms are served');
+    }
+
     // 3. Nothing hands Wiki articles to the production registry yet.
     const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
     const call = /^.*require\('\.\/terms'\)\.createTerms\(.*$/m.exec(indexSrc);

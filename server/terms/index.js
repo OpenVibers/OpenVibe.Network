@@ -224,7 +224,8 @@ function createTerms({ db, sites, catalog, products, docs, wiki, now = () => Dat
         const listed = typeof sites === 'function' ? sites() : sites;
         const cat = catalog && typeof catalog.peek === 'function' ? catalog.peek().catalog || catalog.peek() : catalog;
         const base = [...CURATED, ...siteTerms(listed), ...seeds.productTerms(productList(), listed), ...toolTerms(cat)];
-        const listOf = (src) => (src && typeof src.terms === 'function' ? src.terms() : (Array.isArray(src) ? src : []));
+        // A source with nothing to give (not read yet, away) answers null: the registry is built without it.
+        const listOf = (src) => { const list = src && typeof src.terms === 'function' ? src.terms() : src; return Array.isArray(list) ? list : []; };
         // Curated/base terms and approved Wiki answers keep their labels and aliases: Wiki article titles and
         // redirects join next, then harvested docs, and neither ever overrides a term already in the registry
         // by normalized title or alias (a Wiki redirect that names a curated term is dropped from its aliases).
