@@ -16,7 +16,8 @@
  *                                      public, CORS *, ETag = version, kept 5 minutes
  *   GET  /api/v1/terms/:id             one term
  *   POST /api/v1/terms/request         { name, context_url? } a concept that needs a page (signed in; 30 a day each)
- *   POST /api/v1/terms/:id/click       one follow of a term link's card (public; aggregate count only)
+ *   POST /api/v1/terms/:id/click       one follow of a term link's card (public; aggregate count only; 30 a day for
+ *                                      each address and term)
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
  *
@@ -35,11 +36,11 @@
  * for the limit is Express's req.ip under the app's trust proxy (Cloudflare → Nginx → Node, server/index.js); it is
  * kept only in memory, never written by the app, and the supplied nginx vhosts keep no access or error log for this
  * route (deploy/nginx/openvibe.network.conf, parked-domains.conf), so no log says which address clicked which term.
- * The limit (clickLimiter) is 30 counted clicks per address per term per UTC day, held in one Map per process: it
- * starts empty on every restart and at UTC midnight, and is not shared between processes, so the counts are a ranking
- * signal, not an audit. A click that is not counted (the write failed: 503; the term went away meanwhile: 404) gives
- * its slot back. The Map keeps at most 50,000 address:term pairs; when full it forgets the pair clicked least
- * recently instead of refusing newcomers, so many addresses cannot freeze counting for everyone.
+ * The limit (clickLimiter, openvibe-sdk/limits) is 30 counted clicks per address per term per UTC day, held in one
+ * Map per process: it starts empty on every restart and at UTC midnight, and is not shared between processes, so the
+ * counts are a ranking signal, not an audit. A click that is not counted (the write failed: 503; the term went away
+ * meanwhile: 404) gives its slot back. The Map keeps at most 50,000 address:term pairs; when full it forgets the pair
+ * clicked least recently instead of refusing newcomers, so many addresses cannot freeze counting for everyone.
  * Every day here (the limiter's and the stored row's) comes from the one injected clock, createTerms({ now }).
  * GET /:id carries clicks: { today, last_30d }; when they cannot be read it says clicks: null and is not cached
  * (no-store), never zeros kept for five minutes.
@@ -312,7 +313,7 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
             .get(day, termId, day, day);
         return { today: row ? Number(row.today) : 0, last_30d: row ? Number(row.last_30d) : 0 };
     }
-    return { get, refresh, request, retract, open, done, click, clicks, today, CURATED, requestCounts: db ? requestCounts(db) : null };
+    return { get, refresh, request, retract, open, done, click, clicks, today, now, CURATED, requestCounts: db ? requestCounts(db) : null };
 }
 
 /**
@@ -356,39 +357,76 @@ function requestLimiter({ maxActors = 50_000, now, store = null, log } = {}) {
         ...(now ? { now } : {}), ...(log ? { log } : {}) })('terms.request');
 }
 
+const CLICKS_PER_DAY = 30;
+
 /**
- * The per-process click limit: `perPair` clicks per address:term pair per day, at most `max` pairs remembered.
- * The Map is kept in least-recently-clicked order; a full Map drops its oldest pair rather than refusing a new one
- * (refusing let 50,000 addresses answer 429 to every other visitor until midnight). A pair that is still being
- * clicked stays at the end of the order, so it keeps its count. Resets at a new day and on every restart.
+ * The per-process click limit: 30 clicks per address:term pair per day, counted by openvibe-sdk/limits in fixed UTC-day
+ * windows on the terms module's clock (`now`, createTerms({ now })), so the limiter's day is the stored row's day.
+ * The counters are kept in least-recently-clicked order and capped at `maxActors` (default 50,000): past the cap the
+ * pair clicked least recently is dropped, one at a time, rather than refusing a new one (refusing let 50,000
+ * addresses answer 429 to every other visitor until midnight). A pair that is still being clicked, refused or not,
+ * moves to the end of the order, so it keeps its count. A refusal is the SDK's 429 problem+json with Retry-After.
+ * A click that is not counted gives its slot back (refund), on the day it was taken only.
+ * Addresses are held in memory only; the counters start empty on every restart; nothing about a caller is stored.
  */
-function clickLimiter({ max = 50_000, perPair = 30 } = {}) {
-    const seen = new Map();
-    let day = '';
-    return {
-        hit(key, today) {
-            if (day !== today) { day = today; seen.clear(); }
-            const n = Math.min(perPair + 1, (seen.get(key) || 0) + 1);
-            seen.delete(key);
-            if (seen.size >= max) seen.delete(seen.keys().next().value);
-            seen.set(key, n);
-            return n <= perPair;
-        },
-        /** Give back the slot a hit() took for a click that was not counted. Only on the day it was taken (a click
-         *  that straddles midnight finds a fresh Map and changes nothing) and only for a pair still remembered. A hit
-         *  refused meanwhile took no slot (the count stops at perPair + 1), so the slots taken are at most perPair. */
-        refund(key, today) {
-            if (day !== today) return;
-            const n = seen.get(key);
-            if (!n) return;
-            const taken = Math.min(n, perPair) - 1;
-            if (taken <= 0) seen.delete(key); else seen.set(key, taken);
-        },
-        get size() { return seen.size; },
+function clickLimiter({ maxActors = 50_000, now = () => Date.now() } = {}) {
+    const { createActorLimiter } = require('openvibe-sdk/limits');
+    const addressOf = (req) => req.ip || (req.socket && req.socket.remoteAddress) || 'unknown';
+    const pairOf = (req) => `ip:${addressOf(req)}|${String(req.params.id)}`;
+    const dayOf = () => Math.floor(now() / 86_400_000);   // the SDK's fixed UTC-day window, on the same clock
+    const limiter = createActorLimiter({ limits: { day: CLICKS_PER_DAY }, maxActors, standing: false, actor: pairOf, now });
+    const sdk = limiter('network.terms.click');
+    // Slots given back today by clicks that were not counted (pair -> { day, n }), as bounded as the counters. The SDK
+    // has no refund, so a given-back slot is spent only where the SDK would refuse: the SDK counter keeps its place and
+    // its count, and the clicks counted for a pair never pass what the SDK allowed it.
+    const returned = new Map();
+    const slots = new WeakMap();   // req -> { pair, day }: the slot this request took, for refund()
+    let reused = 0;
+    function limit(req, res, next) {
+        const pair = pairOf(req);
+        const day = dayOf();
+        let counted = false;
+        const refusal = { headers: {}, body: '' };
+        // No store is passed, so the SDK counts in this process and answers before it returns; the probe keeps its
+        // refusal so that a given-back slot can still let the click through.
+        sdk(req, { statusCode: 200, setHeader(k, v) { refusal.headers[k] = v; }, end(body) { refusal.body = body; } }, () => { counted = true; });
+        if (!counted) {
+            const back = returned.get(pair);
+            if (!back || back.day !== day) {
+                if (back) returned.delete(pair);
+                res.statusCode = 429;
+                for (const [k, v] of Object.entries(refusal.headers)) res.setHeader(k, v);
+                return res.end(refusal.body);
+            }
+            if (--back.n <= 0) returned.delete(pair);
+            reused++;
+        }
+        slots.set(req, { pair, day });
+        return next();
+    }
+    /** Give back the slot this request took, for a click that was not counted (the write failed, or the term went
+     *  away meanwhile). Once per request, only on the day it was taken (a click that straddles midnight changes
+     *  nothing on the new day), and never more than a day's 30 for one pair. */
+    limit.refund = (req) => {
+        const slot = slots.get(req);
+        if (!slot) return;
+        slots.delete(req);
+        if (slot.day !== dayOf()) return;
+        const back = returned.get(slot.pair);
+        const n = back && back.day === slot.day ? back.n : 0;
+        returned.delete(slot.pair);
+        if (returned.size >= maxActors) returned.delete(returned.keys().next().value);
+        returned.set(slot.pair, { day: slot.day, n: Math.min(CLICKS_PER_DAY, n + 1) });
     };
+    // { allowed, limited, actors, returned }: how many pairs are held, never which
+    limit.stats = () => {
+        const s = limiter.stats();
+        return { allowed: s.allowed + reused, limited: s.limited - reused, actors: s.actors, returned: returned.size };
+    };
+    return limit;
 }
 
-function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), limits = {}, clicksLimit = clickLimiter() }) {
+function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_mod'].includes(u.role), limits = {}, clicksLimit = clickLimiter({ now: terms.now }) }) {
     const r = express.Router();
     const cors = (res) => res.set({ 'Access-Control-Allow-Origin': '*', Vary: 'Origin' });
     const perDay = requestLimiter({ store: terms.requestCounts || null, ...limits });
@@ -419,19 +457,19 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
             res.status(out.ok ? 200 : out.missing ? 404 : out.conflict ? 409 : 400).json(out);
         } catch { res.status(503).json({ error: 'unavailable' }); }
     });
-    // No cors(res) here: the app's allow-list has already answered the Origin (see the header), and a * on top of its
-    // credentialed answer would make an OpenVibe page's credentialed beacon unreadable.
-    r.post('/:id/click', async (req, res) => {
+    // Look the term up first: an unknown id is answered 404 and never reaches the counter. No cors(res) here: the
+    // app's allow-list has already answered the Origin (see the header), and a * on top of its credentialed answer
+    // would make an OpenVibe page's credentialed beacon unreadable.
+    const knownTerm = (req, res, next) => {
+        if (!terms.get().terms.some((t) => t.id === String(req.params.id))) return res.status(404).json({ error: 'no such term' });
+        return next();
+    };
+    r.post('/:id/click', knownTerm, clicksLimit, async (req, res) => {
         const id = String(req.params.id);
-        if (!terms.get().terms.some((t) => t.id === id)) return res.status(404).json({ error: 'no such term' });
-        const addr = req.ip || (req.socket && req.socket.remoteAddress) || '';
-        const key = `${addr}:${id}`;
-        const day = terms.today();
-        if (!clicksLimit.hit(key, day)) return res.status(429).json({ error: 'click limit for today' });
         let out;
         try { out = await terms.click(id); } catch { out = null; }
         if (out && out.ok) return res.json(out);
-        clicksLimit.refund(key, day);   // nothing was counted: the slot is not spent
+        if (typeof clicksLimit.refund === 'function') clicksLimit.refund(req);   // nothing was counted: the slot is not spent
         return out ? res.status(404).json({ error: 'no such term' }) : res.status(503).json({ error: 'unavailable' });
     });
     r.get('/:id', async (req, res) => {
@@ -446,4 +484,4 @@ function router({ terms, requireAuth, isStaff = (u) => !!u && ['admin', 'global_
     return r;
 }
 
-module.exports = { createTerms, router, clickLimiter, requestLimiter, requestCounts, REQUESTS_PER_DAY, CURATED, LIMITS, bounded, conceptName, requestName, safetyForm, dotForm, isPrivateIdentifier, siteTerms, toolTerms };
+module.exports = { createTerms, router, clickLimiter, CLICKS_PER_DAY, requestLimiter, requestCounts, REQUESTS_PER_DAY, CURATED, LIMITS, bounded, conceptName, requestName, safetyForm, dotForm, isPrivateIdentifier, siteTerms, toolTerms };
