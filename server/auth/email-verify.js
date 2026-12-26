@@ -67,7 +67,7 @@ async function sendVerification(req, user, { force = false } = {}) {
     // Per-user: 1 per 3 minutes, N per day (site_settings email_verify_user_daily_cap, default 6); 5 per day per address.
     // A throttled answer says when the next request can pass (retry_after): every window that holds it is counted and
     // the longest one is named, so a client that waits that long is not turned away again by another window.
-    const dayCap = parseInt(await db.getSetting('email_verify_user_daily_cap'), 10) || 6;
+    const dayCap = await require('../notifications/email-limits').appliedLimit(db, 'email_verify_user_daily_cap');
     const recent = await db.prepare("SELECT COUNT(*) AS c, MAX(created_at) AS last FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-3 minutes')").get(user.id);
     const today = await db.prepare("SELECT COUNT(*) AS c FROM email_verification_tokens WHERE user_id = ? AND created_at > datetime('now','-1 day')").get(user.id);
     const perAddr = await db.prepare("SELECT COUNT(*) AS c FROM email_verification_tokens WHERE LOWER(email) = LOWER(?) AND created_at > datetime('now','-1 day')").get(user.email);

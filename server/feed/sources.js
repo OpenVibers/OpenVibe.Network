@@ -33,6 +33,10 @@ const PICTURE_READS = 100;  // and up to 100 offers read one by one a run, four 
 const DAY = 24 * 60 * MINUTE;
 const QUEST_RECENT_MS = 14 * DAY;
 const QUEST_CHECK_MS = 24 * 60 * MINUTE;
+const TODAY_RECONCILE_KEY = 'today-reconcile';
+const TODAY_RECONCILE_BUDGET_MS = 3000;
+const TODAY_RECONCILE_READ_MS = 1500;
+const TODAY_STATUSES = new Set(['scheduled', 'live', 'done', 'cancelled']);
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
 const https = (u) => {
@@ -65,14 +69,21 @@ function openSites() {
     } catch { return []; }
 }
 
-function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null } = {}) {
+function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, selfToken = null } = {}) {
     const feed = config.feed || {};
+    // Today keeps terminal withdrawal status (cancelled/erased) service-only. Network sends its own short-lived
+    // service token only to OpenVibe.Today, never to any other site.
+    const todayHeaders = () => {
+        let token = null;
+        try { token = typeof selfToken === 'function' ? selfToken('openvibe.today', ['today.feed.reconcile']) : null; } catch { token = null; }
+        return token ? { Authorization: `Bearer ${token}` } : {};
+    };
     // Every open site's own feed (12-11, site-feeds.js): a site joins the feed by publishing openvibe-shared/feed-source.
     // Work's configured transport (OV_WORK_URL, often loopback) stays separate from the canonical public link base,
     // while Inventory keeps its hub path for canonical links and the standalone host as fallback transport.
     const configuredSites = Array.isArray(feed.sites) ? feed.sites : openSites();
     const workTransport = String(feed.workUrl || '').replace(/\/+$/, '');
-    const sites = configuredSites.map((site) => {
+    const mappedSites = configuredSites.map((site) => {
         if (!site || typeof site !== 'object') return site;
         if (site.id === 'work') {
             const canonical = /^https:\/\//.test(String(site.url || '')) ? String(site.url).replace(/\/+$/, '') : 'https://openvibe.work';
@@ -88,7 +99,11 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             : (new URL(poll).hostname === 'openvibe.my' ? 'https://inventory.openvibe.network' : '');
         return { ...site, url: poll, linkUrl: link, ...(alt && alt !== poll ? { altUrl: alt } : {}) };
     });
-    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites });
+    const sites = mappedSites.map((site) => (site && site.id === 'today' ? { ...site, authHeaders: todayHeaders } : site));
+    // The rows the readers below remove by their own two reads: a site list here that cannot be believed leaves their
+    // receipts alone (site-feeds.js `legacy`), so its doubt never resets a chain this file is counting.
+    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites,
+        legacy: { community: '*', pics: ['picture'], live: ['episode', 'recording', 'clip'], space: ['space'] } });
     const urls = {
         community: String(feed.communityUrl || (config.services && config.services.community && config.services.community.internalUrl) || 'https://openvibe.community').replace(/\/+$/, ''),
         today: String(feed.todayUrl || 'https://openvibe.today').replace(/\/+$/, ''),
@@ -110,8 +125,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     let timer = null;
     let running = null;
 
-    async function getJson(url, { timeoutMs = 10000 } = {}) {
+    async function getJson(url, { timeoutMs = 10000, raw = false } = {}) {
         const res = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+        if (raw) return res;
         if (!res.ok) throw new Error(`${url} answered ${res.status}`);
         return await res.json();
     }
@@ -125,6 +141,18 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // of creation. Never reconstruct historical authors from a handle or feed_channel_people.
     async function upsert(it) { return await store.upsertItem(db, it); }
 
+    // What a source stopped listing leaves only when the next read of the same stretch misses it too (plan card 31,
+    // SRC-01: one cut or half-written page must not remove a card). The first miss is a receipt (store.confirmMissing);
+    // a row listed again loses it. The caller writes it in one transaction with the rest of its removals, so a read that
+    // fails halfway leaves none. → rows removed
+    async function goneTwice(service, type, keep, opts = {}) {
+        return (await store.confirmMissing(db, service, type, keep, { ...opts, reads: 2 })).removed;
+    }
+    // A row its source still names but marks not public is no silence to doubt: it leaves on this read, as a site list's
+    // `withdrawn` does (site-feeds.js). Only silence waits for a second read; a private episode or an unlisted picture
+    // does not stay on the public feed until the next whole read. → rows removed
+    async function withdrawNow(service, type, id) { return await store.removeItem(db, service, type, id); }
+
     // ── Community ─────────────────────────────────────────────
     /** Community's public activity, read directly from its tables: no Pulse store, no second pipeline. */
     async function communityActivity() {
@@ -135,10 +163,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const listed = Array.isArray(out.items) ? out.items : [];
         const seen = new Map();   // type -> ids Community still lists
         let oldest = null;
+        let named = 0;            // entries that name a row: only those are news (an answer of nameless entries is an empty one)
         for (const a of listed) {
             const id = clean(a && a.id, 120);
             const url = https(a && a.url);
             const title = clean(a && a.title, 300);
+            if (id) named++;
             if (!id || !url || !title) continue;
             if (store.isItemDiscussionUrl(url)) continue;   // an item's discussion: the item's comments (store.js)
             const type = clean(a.type, 40) || 'post';
@@ -160,37 +190,232 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         }
         // What Community no longer lists leaves the feed (12-13, the owner's phone: two deleted "QA 1213" pastes stayed in
         // the menu's Feed, each opening "Paste not found"). Within the span this read covered: the 30-day window, or from
-        // its oldest item when the list was cut at the limit. An empty or failed read removes nothing.
-        if (listed.length) {
+        // its oldest item when the list was cut at the limit. An empty or failed read removes nothing; one read that misses
+        // a row leaves a receipt, the next one removes it (goneTwice).
+        if (named) {
             const bound = listed.length >= LIMIT && oldest ? oldest : since;
-            const types = (await db.prepare("SELECT DISTINCT source_type FROM feed_items WHERE source_service = 'community'").all()).map((r) => r.source_type);
-            for (const type of types) await store.removeMissing(db, 'community', type, seen.get(type) || new Set(), { since: bound });
+            await db.tx(async () => {
+                const types = (await db.prepare("SELECT DISTINCT source_type FROM feed_items WHERE source_service = 'community'").all()).map((r) => r.source_type);
+                for (const type of types) await goneTwice('community', type, seen.get(type) || new Set(), { since: bound });
+            });
         }
         return created;
     }
 
     // ── Today ─────────────────────────────────────────────────
+    const todayCardPayload = (e, occurredAt = null, fallbackAt = now()) => {
+        if (!e || typeof e !== 'object') return null;
+        if (typeof e.id !== 'string' || !e.id || typeof e.title !== 'string' || !e.title.trim()) return null;
+        if (e.visibility !== 'public' || e.status === 'cancelled') return null;
+        const starts = Date.parse(String(e.starts_at || ''));
+        if (!Number.isFinite(starts)) return null;
+        const owner = subject(e.owner_subject);
+        const whenLabel = `Starts ${new Date(starts).toISOString().replace('T', ' ').slice(0, 16)} UTC`;
+        return {
+            source_service: 'today', source_type: 'event', source_id: e.id, kind: 'event',
+            title: `Coming up: ${clean(e.title, 140)}`, url: `${pub('today', 'https://openvibe.today')}/e/${encodeURIComponent(e.id)}`,
+            site: 'today', site_name: 'Today', actor_subject: owner, origin: owner ? 'user' : 'system',
+            text: [whenLabel, clean(e.description, 220)].filter(Boolean).join(' · '), starts_at: e.starts_at,
+            occurred_at: sqlFrom(occurredAt) || sqlFrom(e.created_at) || new Date(fallbackAt).toISOString(),
+            counts: Number.isSafeInteger(Number(e.attending)) && Number(e.attending) > 0 ? { people: Number(e.attending) } : {},
+        };
+    };
+
+    async function readTodayState() {
+        const row = await db.prepare('SELECT value FROM feed_state WHERE key = ?').get(TODAY_RECONCILE_KEY);
+        let parsed = null;
+        if (row && row.value != null) {
+            if (typeof row.value === 'string') { try { parsed = JSON.parse(row.value); } catch { parsed = null; } }
+            else if (typeof row.value === 'object') parsed = row.value;
+        }
+        const cursor = parsed && typeof parsed.cursor === 'string' ? parsed.cursor : '';
+        const retryUntil = parsed && Number.isFinite(Number(parsed.retry_until)) ? Number(parsed.retry_until) : 0;
+        return { cursor, retryUntil };
+    }
+    async function writeTodayState(cursor, retryUntil = 0) {
+        await db.prepare(`INSERT INTO feed_state (key, value, updated_at) VALUES (?, ?, now())
+            ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()`).run(TODAY_RECONCILE_KEY, JSON.stringify({ cursor, retry_until: retryUntil || 0, at: new Date(now()).toISOString() }));
+    }
+    /** Absolute epoch-ms deadline from Retry-After (delay-seconds or HTTP-date), measured at response receipt. */
+    function retryDeadline(res, atMs) {
+        let raw = '';
+        try { raw = res && res.headers && typeof res.headers.get === 'function' ? String(res.headers.get('retry-after') || '') : ''; } catch { raw = ''; }
+        raw = raw.trim();
+        if (raw) {
+            const secs = Number(raw);
+            if (Number.isFinite(secs) && secs >= 0) return atMs + Math.round(secs * 1000);
+            const when = Date.parse(raw);
+            if (Number.isFinite(when)) return when;
+        }
+        return atMs + 60_000;
+    }
+
+    /** One explicit Today event read, bounded by the remaining poll budget; missing/invalid/partial reads retain cards. */
+    async function readTodayEvent(id, deadline) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { kind: 'unavailable' };
+        const ms = Math.min(TODAY_RECONCILE_READ_MS, remaining);
+        if (ms <= 0) return { kind: 'unavailable' };
+        const controller = new AbortController();
+        let timer = null;
+        const timedOut = new Promise((resolve) => {
+            timer = setTimeout(() => { try { controller.abort(); } catch { /* already aborted */ } resolve({ kind: 'unavailable' }); }, ms);
+        });
+        try {
+            // Today answers the status-only receipt only to Network's own today.feed.reconcile token; without one
+            // (no signing key configured, or minting failed) a receipt-shaped body is not Today's verified answer.
+            const auth = todayHeaders();
+            const authenticated = typeof auth.Authorization === 'string' && auth.Authorization.length > 'Bearer '.length;
+            const request = Promise.resolve().then(() => fetchImpl(`${urls.today}/api/v1/events/${encodeURIComponent(id)}?feed_status=1`, {
+                headers: { accept: 'application/json', ...auth }, signal: controller.signal,
+            }));
+            request.catch(() => {});
+            const res = await Promise.race([request, timedOut]);
+            if (!res || res.kind === 'unavailable' || typeof res.status !== 'number') return { kind: 'unavailable' };
+            // Today's public API rate limit (429): stop this sweep at the first limited event and resume there
+            // on the next poll; temporary failures are retained and retried, never treated as removals.
+            if (res.status === 429) return { kind: 'rate_limited', retryUntil: retryDeadline(res, now()) };
+            // An indistinguishable 404 (no publication proof), 410, 5xx, partial or invalid reply retains the card
+            // and any recoverable position receipt: only a matching verified status-only receipt removes it.
+            if (res.status !== 200) return { kind: 'unavailable' };
+            const body = await res.json().catch(() => null);
+            if (!body || typeof body !== 'object' || Array.isArray(body) || Array.isArray(body.events)) return { kind: 'unavailable' };
+            if (typeof body.id !== 'string' || body.id !== id) return { kind: 'unavailable' };
+            // Today's authenticated feed_status receipt: { id, status: 'removed'|'hidden', at } — only these keys.
+            if (body.status === 'removed' || body.status === 'hidden') {
+                if (!authenticated) return { kind: 'unavailable' };
+                const keys = Object.keys(body);
+                if (!keys.every((k) => k === 'id' || k === 'status' || k === 'at')) return { kind: 'unavailable' };
+                if (typeof body.at !== 'string' || !Number.isFinite(Date.parse(body.at))) return { kind: 'unavailable' };
+                return { kind: body.status };
+            }
+            // A public event returned by feed_status keeps the normal public event shape.
+            if (typeof body.title !== 'string' || !body.title.trim() || !Number.isFinite(Date.parse(String(body.starts_at || '')))) return { kind: 'unavailable' };
+            if (typeof body.status !== 'string' || !TODAY_STATUSES.has(body.status)) return { kind: 'unavailable' };
+            // A Today without the feed_status handler (before #379 is live) answers by-ID with the ordinary event
+            // wire, cancelled events included. A well-formed cancelled wire hides the card reversibly; it is not a
+            // verified removal, so the saved position stays until Today's authenticated `removed` receipt says so.
+            if (body.status === 'cancelled' && (body.visibility === 'public' || body.visibility === 'followers')) return { kind: 'cancelled' };
+            if (body.visibility !== 'public') return { kind: 'unavailable' };
+            return { kind: 'public', event: body };
+        } catch {
+            return { kind: 'unavailable' };
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
     async function todayEvents() {
         const at = now();
-        const out = await getJson(`${urls.today}/api/v1/events?from=${encodeURIComponent(new Date(at).toISOString())}&to=${encodeURIComponent(new Date(at + 60 * DAY).toISOString())}&limit=100`);
+        let state;
+        try { state = await readTodayState(); } catch { state = { cursor: '', retryUntil: 0 }; }
+        // Respect a stored Retry-After/rate-limit cooldown even on forced polls: make no Today requests,
+        // keep the saved cursor/progress and let the other feed sources keep running.
+        if (state.retryUntil && at < state.retryUntil) return 0;
+        let out = { events: [] };
+        try {
+            const listUrl = `${urls.today}/api/v1/events?from=${encodeURIComponent(new Date(at).toISOString())}&to=${encodeURIComponent(new Date(at + 60 * DAY).toISOString())}&limit=100`;
+            const res = await getJson(listUrl, { raw: true });
+            if (res && res.status === 429) {
+                await writeTodayState(state.cursor, retryDeadline(res, now()));
+                return 0;
+            }
+            if (!res || !res.ok) throw new Error(`${listUrl} answered ${res ? res.status : 'no response'}`);
+            out = await res.json();
+        } catch (err) {
+            // An unavailable upcoming list must not stop the independent, bounded by-ID reconciliation below.
+            if (log && log.warn) log.warn('[Feed sources] Today events:', err && err.message ? err.message : err);
+        }
         let created = 0;
-        for (const e of (Array.isArray(out.events) ? out.events : [])) {
+        const seen = new Set();
+        for (const e of (Array.isArray(out && out.events) ? out.events : [])) {
             if (!e || typeof e.id !== 'string' || !e.id || typeof e.title !== 'string' || !e.title.trim()) continue;
             if (e.visibility !== 'public' || e.status === 'cancelled') continue;
             const starts = Date.parse(String(e.starts_at || ''));
             if (!Number.isFinite(starts) || starts <= at) continue;
-            const owner = subject(e.owner_subject);
-            const whenLabel = `Starts ${new Date(starts).toISOString().replace('T', ' ').slice(0, 16)} UTC`;
-            const r = await upsert({
-                source_service: 'today', source_type: 'event', source_id: e.id, kind: 'event',
-                title: `Coming up: ${clean(e.title, 140)}`, url: `${pub('today', 'https://openvibe.today')}/e/${encodeURIComponent(e.id)}`,
-                site: 'today', site_name: 'Today', actor_subject: owner, origin: owner ? 'user' : 'system',
-                text: [whenLabel, clean(e.description, 220)].filter(Boolean).join(' · '), starts_at: e.starts_at,
-                occurred_at: sqlFrom(e.created_at) || new Date(at).toISOString(),
-                counts: Number.isSafeInteger(Number(e.attending)) && Number(e.attending) > 0 ? { people: Number(e.attending) } : {},
-            });
+            const payload = todayCardPayload(e, null, at);
+            if (!payload) continue;
+            const r = await upsert(payload);
             if (r.created) created++;
+            seen.add(e.id);
         }
+        // Reconcile pre-rollout Today cards: the old reader retained every card it once wrote, and Today's new
+        // feed-withdrawal receipt starts empty, so cards whose event became followers-only, cancelled or deleted
+        // would otherwise stay public forever. Walk every card/tombstone across polls with a cursor and a bounded
+        // time budget: only an explicit matching Today result removes or restores a card; partial, generic, invalid
+        // or unavailable reads retain it. Removed cards keep a private tombstone so a public event appearing again
+        // outside the upcoming page can return at its original position, in either reader order.
+        try {
+            await db.prepare(`DELETE FROM feed_today_tombstones WHERE source_id IN
+                (SELECT source_id FROM feed_items WHERE source_service = 'today' AND source_type = 'event')`).run();
+            const tombRows = await db.prepare('SELECT source_id FROM feed_today_tombstones').all();
+            const tombstoneIds = new Set((Array.isArray(tombRows) ? tombRows : []).map((row) => String(row && row.source_id || '')));
+            const existing = await db.prepare(`SELECT source_id FROM feed_items WHERE source_service = 'today' AND source_type = 'event'
+                UNION
+                SELECT source_id FROM feed_today_tombstones
+                ORDER BY source_id`).all();
+            const candidates = (Array.isArray(existing) ? existing : [])
+                .map((row) => String(row && row.source_id || ''))
+                .filter((id) => /^[A-Za-z0-9._:~-]{1,160}$/.test(id) && !seen.has(id));
+            if (candidates.length) {
+                const saved = state.cursor;
+                let start = saved ? candidates.findIndex((id) => id > saved) : 0;
+                if (start < 0) start = 0;
+                const deadline = Date.now() + TODAY_RECONCILE_BUDGET_MS;
+                let idx = start;
+                let examined = 0;
+                let last = saved;
+                let stopped = false;
+                let retryAt = 0;
+                while (examined < candidates.length) {
+                    if (Date.now() >= deadline) { stopped = true; break; }
+                    const id = candidates[idx];
+                    idx = (idx + 1) % candidates.length;
+                    examined++;
+                    try {
+                        const result = await readTodayEvent(id, deadline);
+                        if (result.kind === 'rate_limited') {
+                            // Leave this event and every later card for the next poll: keep the cursor at the
+                            // last completed id (not the limited one), so the next sweep resumes right here,
+                            // and pause Today requests until the response deadline has passed.
+                            stopped = true;
+                            retryAt = Number.isFinite(result.retryUntil) ? result.retryUntil : now() + 60_000;
+                            break;
+                        }
+                        last = id;
+                        if (result.kind === 'removed') {
+                            // Matching removal Today verified to Network's service token: purge the active card and
+                            // any already-hidden receipt. This is the only path that erases a saved position.
+                            await store.purgeTodayEvent(db, id);
+                            tombstoneIds.delete(id);
+                        } else if (result.kind === 'hidden' || result.kind === 'cancelled') {
+                            // Verified reversible hide, or a well-formed cancelled event wire: remove the active card
+                            // and keep one recoverable position receipt (store.removeItem never purges one here).
+                            await store.removeItem(db, 'today', 'event', id);
+                        } else if (result.kind === 'public') {
+                            const starts = Date.parse(String(result.event.starts_at || ''));
+                            if (Number.isFinite(starts) && starts > at + 60 * DAY) {
+                                // A public event moved beyond Today's 60-day upcoming window retires its stale
+                                // legacy card reversibly and keeps the position receipt for when it returns.
+                                await store.removeItem(db, 'today', 'event', id);
+                            } else if (tombstoneIds.has(id)) {
+                                const payload = todayCardPayload(result.event, null, at);
+                                if (payload) {
+                                    // store.upsertItem restores the original feed id and occurrence time from the tombstone.
+                                    const r = await upsert(payload);
+                                    if (r.created) created++;
+                                    tombstoneIds.delete(id);
+                                }
+                            }
+                        }
+                    } catch {
+                        // Retention on read failure; the next poll retries this card.
+                        last = id;
+                    }
+                }
+                await writeTodayState(stopped ? last : '', retryAt);
+            }
+        } catch { /* reconciliation never breaks the Today refresh */ }
         return created;
     }
 
@@ -264,7 +489,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // ── Play achievements ─────────────────────────────────────
     async function playAchievements() {
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0, oldest = null;
         const seen = new Set();
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/achievements/feed', urls.play);
@@ -276,9 +501,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 const game = clean(a && a.title, 64);
                 const id = clean(a && a.id, 80);
                 const at = sqlFrom(a && a.unlocked_at);
-                if (!who || !/^[a-z0-9-]{2,40}$/.test(game) || !/^[a-z0-9_-]{1,64}$/.test(id) || !at) continue;
+                if (!who || !/^[a-z0-9-]{2,40}$/.test(game) || !/^[a-z0-9_-]{1,64}$/.test(id)) continue;
+                listed++;
+                if (!at) continue;
                 const sourceId = `${who}:${game}:${id}`;
                 seen.add(sourceId);
+                if (!oldest || at < oldest) oldest = at;
                 const r = await upsert({ source_service: 'games', source_type: 'achievement', source_id: sourceId, kind: 'game',
                     title: `Unlocked ${clean(a.name, 120)} in ${clean(a.title_name || game, 80)}`,
                     url: `https://openvibe.games/play?game=${encodeURIComponent(game)}`, site: 'games', site_name: 'Games',
@@ -288,8 +516,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
             if (!cursor) break;
         }
-        const old = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'games' AND source_type = 'achievement'").all();
-        for (const row of old) if (!seen.has(String(row.source_id))) await store.removeItem(db, 'games', 'achievement', row.source_id);
+        // What Play stopped listing leaves as the other readers' rows do (SRC-01): on the second read in a row that misses
+        // it. An empty answer, or one that names no achievement, is no news that every one is gone; a read cut at 20 pages
+        // asks only about the stretch it read, the whole list about all of them.
+        if (listed && (!cursor || oldest)) await db.tx(() => goneTwice('games', 'achievement', seen, cursor ? { since: oldest } : {}));
         return created;
     }
 
@@ -321,7 +551,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // ── Pics ──────────────────────────────────────────────────
     async function publicPictures() {
         const seen = new Set();
-        let cursor = null, created = 0;
+        const hidden = new Set();   // pictures the gallery names as unlisted: gone at once
+        let cursor = null, created = 0, listed = 0;
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/gallery', urls.pics);
             url.searchParams.set('sort', 'new');
@@ -331,33 +562,49 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             for (const p of (Array.isArray(out.pictures) ? out.pictures : [])) {
                 const id = clean(p && p.id, 80);
                 const links = p && p.links || {};
-                if (!/^pic_[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || !p.listed || !https(links.page) || !https(links.thumb)) continue;
+                // Only an entry that names a picture is news about the gallery: one without an id is no more than an empty list.
+                if (!/^pic_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+                listed++;
+                if (p.listed === false) { hidden.add(id); seen.delete(id); await withdrawNow('pics', 'picture', id); continue; }
+                if (hidden.has(id) || !p.listed || !https(links.page) || !https(links.thumb)) continue;
                 seen.add(id);
+                // A gallery entry is the picture as it is now (pics.picture@1: title always, description when it has one):
+                // an emptied title or description is the change; a field the entry leaves out keeps the card's.
+                const keep = [...(p.title === undefined ? ['title'] : []), ...(p.description === undefined ? ['text'] : [])];
                 const r = await upsert({ source_service: 'pics', source_type: 'picture', source_id: id, kind: 'pic',
                     title: clean(p.title, 160) || 'Picture on OpenVibe.Pics', url: https(links.page), site: 'pics', site_name: 'Pics',
                     picture_url: https(links.thumb), actor_name: clean(p.author, 80), actor_subject: null, origin: 'user',
                     occurred_at: sqlFrom(p.published_at) || new Date(now()).toISOString(), text: clean(p.description, 280),
-                    media_ratio: Number(p.width) > 0 && Number(p.height) > 0 ? Number(p.width) / Number(p.height) : null });
+                    media_ratio: Number(p.width) > 0 && Number(p.height) > 0 ? Number(p.width) / Number(p.height) : null,
+                    ...(keep.length ? { keep } : {}) });
                 if (r.created) created++;
             }
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
             if (!cursor) break;
         }
-        if (!cursor) await store.removeMissing(db, 'pics', 'picture', seen);
+        // A whole gallery read, not an empty one (a failing Pics answering [] is no news that every picture is gone).
+        if (!cursor && listed) await db.tx(() => goneTwice('pics', 'picture', seen));
         return created;
     }
 
     // ── Rundown ───────────────────────────────────────────────
     async function rundownEpisodes() {
-        let before = null, created = 0;
+        let before = null, created = 0, listed = 0;
         const seen = new Set();
+        const hidden = new Set();   // episodes Live names with an audience other than Everyone: gone at once
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/rundown/streams', urls.live);
             if (before) url.searchParams.set('before', before);
             const out = await getJson(url.href);
             for (const s of (Array.isArray(out.streams) ? out.streams : [])) {
-                if (!s || s.live || !s.episode || s.episode.audience !== 'public' || !Number.isSafeInteger(Number(s.stream_id)) || Number(s.stream_id) < 1) continue;
+                // Only an entry that names a stream is news about the Rundown: one without an id is no more than an empty list.
+                if (!s || !Number.isSafeInteger(Number(s.stream_id)) || Number(s.stream_id) < 1) continue;
+                listed++;
                 const id = String(s.stream_id);
+                if (s.episode && typeof s.episode.audience === 'string' && s.episode.audience !== 'public') {
+                    hidden.add(id); seen.delete(id); await withdrawNow('live', 'episode', id); continue;
+                }
+                if (hidden.has(id) || s.live || !s.episode || s.episode.audience !== 'public') continue;
                 const title = clean(s.episode.title || s.title, 160);
                 if (!title) continue;
                 seen.add(id);
@@ -373,7 +620,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             before = typeof out.next === 'string' && out.next ? out.next : null;
             if (!before) break;
         }
-        if (!before) await store.removeMissing(db, 'live', 'episode', seen);
+        if (!before && listed) await db.tx(() => goneTwice('live', 'episode', seen));
         return created;
     }
 
@@ -391,7 +638,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const oldest = { recording: null, clip: null };   // the oldest created_at read, per type: the stretch this run covered
         const full = now() - contentFullAt >= 60 * MINUTE;
         const deep = full || now() - contentDeepAt >= 30 * MINUTE;
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0;
         const live = await getJson(`${urls.live}/api/streams`);
         const onAir = new Map();
         const liveIds = new Set();
@@ -418,6 +665,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 title: `${name} went live: ${clean(s.title, 160) || 'a stream'}`, url,
                 site: 'live', site_name: 'Live', actor_name: name, actor_subject: who, origin: 'user',
                 occurred_at: started, live_now: true }, { onAir: liveIds });
+            if (!r.item) continue; // an erased account's stream: no card
             if (r.created) created++;
             // A reconnect kept the broadcast's first item: that item is the one on air now.
             liveIds.add(String(r.item.source_id));
@@ -454,9 +702,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             const out = await getJson(url.href);
             if (out.partial || (out.sources && (out.sources.vods !== 'ok' || out.sources.clips !== 'ok'))) throw new Error('Live Content feed was partial; retaining prior cards');
             for (const v of (Array.isArray(out.items) ? out.items : [])) {
-                if (!v || !['vod', 'clip'].includes(v.kind) || !https(v.href)) continue;
+                if (!v || !['vod', 'clip'].includes(v.kind)) continue;
                 const id = clean(v.id, 80);
+                // Only an entry that names a recording or a clip is news about the list: others are no more than an empty one.
                 if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) continue;
+                listed++;
+                if (!https(v.href)) continue;
                 const type = v.kind === 'vod' ? 'recording' : 'clip';
                 const at = sqlFrom(v.created_at);
                 if (!at) continue;
@@ -489,10 +740,16 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
             if (!cursor) break;
         }
-        for (const type of ['recording', 'clip']) {
-            const keep = new Set([...seen].filter((x) => x.startsWith(`${type}:`)).map((x) => x.split(':')[1]));
-            if (!cursor) await store.removeMissing(db, 'live', type, keep);
-            else if (oldest[type]) await store.removeMissing(db, 'live', type, keep, { since: oldest[type] });
+        // An empty answer is no news that every recording is gone; a whole read asks about all of them, a shorter one
+        // about the stretch it read. Either way a row leaves on the second read in a row that misses it.
+        if (listed) {
+            await db.tx(async () => {
+                for (const type of ['recording', 'clip']) {
+                    const keep = new Set([...seen].filter((x) => x.startsWith(`${type}:`)).map((x) => x.split(':')[1]));
+                    if (!cursor) await goneTwice('live', type, keep);
+                    else if (oldest[type]) await goneTwice('live', type, keep, { since: oldest[type] });
+                }
+            });
         }
         if (!cursor && full) contentFullAt = now();
         if (deep) contentDeepAt = now();
@@ -530,7 +787,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // ── Spaces ────────────────────────────────────────────────
     async function publicSpaces() {
         const seen = new Set();
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0;
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/apps/gallery', urls.space);
             url.searchParams.set('limit', '100');
@@ -539,7 +796,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             for (const s of (Array.isArray(out.spaces) ? out.spaces : [])) {
                 const id = clean(s && s.id, 80);
                 const at = Number(s && s.published_at);
-                if (!/^spc_[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || !Number.isFinite(at) || at <= 0 || !https(s.url)) continue;
+                // Only an entry that names a space is news about the gallery: one without an id is no more than an empty list.
+                if (!/^spc_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+                listed++;
+                if (!Number.isFinite(at) || at <= 0 || !https(s.url)) continue;
                 seen.add(id);
                 const r = await upsert({ source_service: 'space', source_type: 'space', source_id: id, kind: 'space',
                     title: clean(s.name, 160) || 'New space', url: https(s.url), site: 'space', site_name: 'Space',
@@ -550,7 +810,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             cursor = typeof out.next_cursor === 'string' && out.next_cursor ? out.next_cursor : null;
             if (!cursor) break;
         }
-        if (!cursor) await store.removeMissing(db, 'space', 'space', seen);
+        if (!cursor && listed) await db.tx(() => goneTwice('space', 'space', seen));
         return created;
     }
 
@@ -559,15 +819,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
      *  and the card's own picture). A half-stated price is no price at all. */
     function dealFacts(o) {
         const feed = (o && o.feed) || {};
-        const price = (feed.price && typeof feed.price === 'object') ? feed.price : {};
-        const amount = Number(price.amount);
-        const currency = String(price.currency || '').trim().toUpperCase();
-        const stated = Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency);
-        const was = Number(feed.was);
+        const p = (feed.price && typeof feed.price === 'object' && !Array.isArray(feed.price)) ? feed.price : {};
+        // Both halves or no price; an amount of null, '', false or [] is unknown, never $0 (store.statedPrice), and the
+        // price before is only read beside a price.
+        const price = store.statedPrice(p.amount, p.currency);
         return {
-            price_amount: stated ? amount : null,
-            price_currency: stated ? currency : null,
-            was_price: Number.isFinite(was) && was >= 0 ? was : null,
+            price_amount: price ? price.amount : null,
+            price_currency: price ? price.currency : null,
+            was_price: price ? store.statedAmount(feed.was) : null,
             store_name: clean(feed.store, 60) || null,
             picture_url: https(feed.media && feed.media.thumb),
         };
@@ -682,8 +941,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             const desc = decode((/<description>([\s\S]*?)<\/description>/i.exec(body) || [])[1]);
             const url = https(link);
             if (!title || !url) continue;
+            // An item with no <description> says nothing about the words: the card keeps the ones it has.
             const r = await upsert({ source_service: 'blog', source_type: 'post', source_id: url, kind: 'update',
                 title: clean(title, 300), text: clean(desc, 280), url, site: 'blog', site_name: 'Blog',
+                ...(/<description[\s/>]/i.test(body) ? {} : { keep: ['text'] }),
                 actor_subject: null, origin: 'system', label: 'Blog',
                 occurred_at: Number.isFinite(date) ? new Date(date).toISOString() : new Date(now()).toISOString() });
             if (r.created) created++;
@@ -698,15 +959,32 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         let created = 0;
         const since = now() - 30 * DAY;
         for (const p of (Array.isArray(out.results) ? out.results : [])) {
-            if (!p || p.state !== 'published' || p.visibility !== 'public' || p.noindex) continue;
+            if (!p) continue;
+            // The page's id is the one Wiki's events name it by (the envelope subject, pg_…): its card is one row,
+            // wiki/page/<id>, whichever wrote it first, and a page the search shows as no longer published or public
+            // leaves the feed (with a wiki/post row an earlier release wrote). A noindex page is still listed (Publishing's
+            // gate: noindex_requested keeps it out of search engines, not out of feeds, and Wiki's events for it are
+            // public): this read does not add one, as before, and leaves the card its events wrote.
+            const id = clean(p.id, 100);
+            if (p.state !== 'published' || p.visibility !== 'public') {
+                if (/^[A-Za-z0-9_.:-]{1,100}$/.test(id)) {
+                    await store.removeItem(db, 'wiki', 'page', id);
+                    await store.removeItem(db, 'wiki', 'post', id);
+                }
+                continue;
+            }
+            if (p.noindex) continue;
             const at = sqlFrom(p.revision_published_at || p.published_at || p.updated_at);
             if (!at || Date.parse(at) < since) continue;
             const url = https(p.url);
             const title = clean(p.title, 300);
             if (!url || !title) continue;
-            const r = await upsert({ source_service: 'wiki', source_type: 'page', source_id: clean(p.id, 100), kind: 'wiki',
-                title, text: '', url, site: 'wiki', site_name: 'Wiki', actor_subject: null, origin: 'system', label: 'Wiki',
-                occurred_at: at, touch: true });
+            // This read never sets a card's words (it leaves them to the page's own events): the card keeps what it has.
+            // Nor can it see Wiki's listing gate: a page Wiki's events withdrew (held back, deleted after this read was
+            // fetched) stays out until Wiki lists it again (store.upsertUnlessWithdrawn).
+            const r = await store.upsertUnlessWithdrawn(db, { source_service: 'wiki', source_type: 'page', source_id: id, kind: 'wiki',
+                title, text: '', keep: ['text'], url, site: 'wiki', site_name: 'Wiki',
+                actor_subject: null, origin: 'system', label: 'Wiki', occurred_at: at, touch: true });
             if (r.created) created++;
         }
         return created;
@@ -857,6 +1135,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     const SOURCES = [
         { name: 'community-activity', every: 2 * MINUTE, run: communityActivity },
         { name: 'site-feeds', every: 5 * MINUTE, run: async () => (await siteFeeds.run()).created },
+        // What a site stops listing without saying so: a few rows a pass asked at their own page (404/410 removes them).
+        { name: 'site-feeds-sweep', every: 5 * MINUTE, run: async () => (await siteFeeds.sweep()).removed },
         { name: 'today-events', every: 10 * MINUTE, run: todayEvents },
         { name: 'network-members', every: 60 * MINUTE, run: networkMembers },
         { name: 'quest-badges', every: 15 * MINUTE, run: questBadges },
