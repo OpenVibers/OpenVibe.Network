@@ -1164,9 +1164,12 @@ const pushService = require('./push/push-service');
 await pushService.initVapid(db);
 app.use('/api/push', requireAuth, require('./push/routes'));
 
-// Cross-site history (what the account touched anywhere on the network)
-app.use('/api/history', rateLimit({ windowMs: 60_000, max: 60 }), await require('./history/routes').createHistoryRoutes(db, requireAuth));
-app.use('/api/v1/history', rateLimit({ windowMs: 60_000, max: 60 }), await require('./history/routes').createHistoryRoutes(db, requireAuth));
+// Cross-site history (what the account touched anywhere on the network). Its AI analysis (plan 372) stays off unless
+// NETWORK_HISTORY_AI=1, and even then each person turns it on for themselves.
+// Network signs the person's own openvibe.ai token for each send (AI refuses a Network session's audience).
+const historyAi = { enabled: process.env.NETWORK_HISTORY_AI === '1', aiUrl: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700', privateKey, issuer: config.jwt.issuer };
+app.use('/api/history', rateLimit({ windowMs: 60_000, max: 60 }), await require('./history/routes').createHistoryRoutes(db, requireAuth, { ai: historyAi }));
+app.use('/api/v1/history', rateLimit({ windowMs: 60_000, max: 60 }), await require('./history/routes').createHistoryRoutes(db, requireAuth, { ai: historyAi }));
 
 // "Sign in everywhere" chain targets (public: the fanout page reads them before hopping)
 app.get('/api/sso/targets', (req, res) => {
