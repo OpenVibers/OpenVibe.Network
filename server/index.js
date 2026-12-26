@@ -910,9 +910,11 @@ app.use(require('./search-facade').searchFacade({ config, log: console }));
 // A person whose AI training switch is off gets noai, noimageai and ai-train=no on /@name, any Markdown copy of it and its
 // JSON reads; before the agent layer, which sets its own Content-Signal on a copy.
 app.use(require('./identity/ai-training').profileSignals(db));
+// What AI did in the last day, from OpenVibe.AI's own counts: one reader for /ai and its Markdown twin.
+const aiDay = require('./ai-activity-page').createDay({ aiUrl: config.services.ai.internalUrl });
 require('openvibe-shared/agent-layer').mount(app, {
     descriptor: require('./agent-descriptor'),
-    render: require('./agent-pages').createAgentPages({ openStats, release }).renderPublicPage,
+    render: require('./agent-pages').createAgentPages({ openStats, release, aiDay }).renderPublicPage,
 });
 // Hosted agent generators (plan-agent-web item 17): POST a descriptor to /api/v1/agent/generate and get the
 // well-known files for that site back — rate-limited like the other public API surfaces.
@@ -1366,7 +1368,7 @@ app.get(['/', '/index.html'], (req, res) => {
 });
 // The hub of the whole network (SEO-9): every open site, from the same registry the home reads, so the two cannot
 // disagree. Built at boot from the site list, so a deploy is the only thing that changes it.
-require('./ai-activity-page').mount(app);
+require('./ai-activity-page').mount(app, { day: aiDay, releaseId: release.release });
 app.get('/sites', (_req, res) => {
     res.set('Content-Type', 'text/html; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }));
     res.send(require('./sites/page').render({ releaseId: release.release }));
