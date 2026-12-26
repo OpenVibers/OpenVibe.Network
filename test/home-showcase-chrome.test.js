@@ -181,10 +181,10 @@ async function swipe(p, selector, where) {
 async function runBounded(items, limit, fn) {
     const results = new Array(items.length);
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async (_, lane) => {
         while (next < items.length) {
             const i = next++;
-            try { await fn(items[i], i); results[i] = { ok: true }; }
+            try { await fn(items[i], i, lane); results[i] = { ok: true }; }
             catch (e) { results[i] = { ok: false, error: e }; }
         }
     }));
@@ -195,13 +195,15 @@ async function runBounded(items, limit, fn) {
 (async () => {
     activity.setEnabled(false);
     const app = express();
-    app.get('/', (_req, res) => res.type('html').send(home.render().html));
+    // All cases use the same real, read-only SSR fixture; don't rebuild identical HTML per request.
+    const html = home.render().html;
+    app.get('/', (_req, res) => res.type('html').send(html));
     app.get('/without-js/:setting', (req, res) => {
         const mode = modes.find((m) => m.setting === req.params.setting);
         if (!mode) return res.sendStatus(404);
         // With scripts disabled the app's preference loader cannot run; set only the initial CSS attribute.
         const attr = mode.setting === 'auto' ? '' : ' data-ov-motion="' + mode.attr + '"';
-        return res.type('html').send(home.render().html.replace('<html lang="en">', '<html lang="en"' + attr + '>'));
+        return res.type('html').send(html.replace('<html lang="en">', '<html lang="en"' + attr + '>'));
     });
     app.use('/shared', shared.handler());
     app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -211,27 +213,34 @@ async function runBounded(items, limit, fn) {
     try {
         b = await browser.launch({ tmpDir: process.env.TMPDIR });
         const base = 'http://127.0.0.1:' + server.address().port;
-        // Each width x mode x theme check is an independent page (own context, media emulation and
-        // localStorage seed) against the read-only static server: run them through a bounded
-        // pool (at most four pages in flight), settled before the browser closes below.
+        // Each lane has its own isolated browser context. Reuse its asset cache with a fresh page
+        // and cleared origin storage for every width x mode x theme case; a lane is never shared
+        // by concurrent cases. Four pages at most, all settled before browser teardown.
+        const lanes = await Promise.all(Array.from({ length: 4 }, () => b.newContext()));
         const tasks = [];
         for (const width of [390, 1280]) for (const mode of modes) for (const theme of ['paper', 'vibe']) tasks.push([width, mode, theme]);
         try {
-        await runBounded(tasks, 4, async ([width, mode, theme]) => {
+        await runBounded(tasks, lanes.length, async ([width, mode, theme], _i, lane) => {
             const where = width + 'px ' + theme + ' ' + mode.setting, off = mode.setting === 'off';
-            const ctx = await b.newContext();
+            const ctx = lanes[lane];
             const page = await browser.openPage(b, ctx, { width, height: 900, block: ['https://*'] });
             try {
+                await page.send('Storage.clearDataForOrigin', { origin: base, storageTypes: 'cookies,local_storage,indexeddb,cache_storage,service_workers' });
                 await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.device }] });
                 await page.send('Page.addScriptToEvaluateOnNewDocument', {
                     source: 'localStorage.setItem("ov_display",' + JSON.stringify(JSON.stringify({ motion: mode.setting, scheme: 'manual', seasonal: 'off' })) + ');'
                         + 'localStorage.setItem("ov_theme",' + JSON.stringify(JSON.stringify({ id: theme })) + ');('
                         + controlShowcaseClock.toString() + ')();',
                 });
-                await page.goto(base + '/', { quietMs: 120, minMs: 80, maxMs: 7000 });
+                // Navigation readiness is the real document and applied root theme, not network quiet.
+                const nav = await page.send('Page.navigate', { url: base + '/' });
+                assert.ok(!nav.errorText, where + ': navigation succeeded');
                 await browser.eventually(async () => {
-                    assert.equal(await page.evaluate('document.documentElement.dataset.theme'), theme, where + ': applied the saved theme');
-                });
+                    const result = await page.evaluate('({ url: location.href, ready: document.readyState, theme: document.documentElement.dataset.theme })');
+                    assert.equal(result.url, base + '/', where + ': loaded the fixture');
+                    assert.equal(result.ready, 'complete', where + ': document and styles loaded');
+                    assert.equal(result.theme, theme, where + ': applied the saved theme');
+                }, { timeout: 30000 });
                 await touchTargets(page, where);
                 if (width > 700) await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
                 await focusView(page, '.shw-pause');
@@ -310,26 +319,26 @@ async function runBounded(items, limit, fn) {
                 await liveBadge('paused');
                 await press(page, '.shw-pause', width);
                 await liveBadge('running');
-            } finally { await page.close(); await ctx.dispose(); }
+            } finally { await page.close(); }
 
             console.log('home-showcase-chrome: ' + where + ' touch targets, automatic/manual steps, swipes and keyboard');
             if (theme !== 'vibe') return;
-            const staticCtx = await b.newContext();
-            const staticPage = await browser.openPage(b, staticCtx, { width, height: 900, js: false, block: ['https://*'] });
+            const staticPage = await browser.openPage(b, ctx, { width, height: 900, js: false, block: ['https://*'] });
             try {
                 await staticPage.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: mode.device }] });
                 await staticPage.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
-                await staticPage.goto(base + '/without-js/' + mode.setting, { quietMs: 120, minMs: 80, maxMs: 7000 });
+                await staticPage.goto(base + '/without-js/' + mode.setting, { quietMs: 0, minMs: 0, maxMs: 30000 });
                 // CDP inspection after the document parsed does not retroactively run its scripts.
                 await staticPage.send('Emulation.setScriptExecutionDisabled', { value: false });
                 const fallback = await staticPage.evaluate('({ js: document.querySelector(".shw").classList.contains("is-js"), sl: document.querySelectorAll(".shw-slide .shw-go[href]").length, hidden: document.querySelector(".shw-ctl").hidden })');
                 assert.deepEqual(fallback, { js: false, sl: ORDER.length, hidden: true }, where + ': SSR links remain and there are no dead controls');
                 await swipe(staticPage, '.shw-track', where + ' no-JS tile strip');
                 await swipe(staticPage, '.shw-stage', where + ' no-JS stage');
-            } finally { await staticPage.close(); await staticCtx.dispose(); }
+            } finally { await staticPage.close(); }
             console.log('home-showcase-chrome: ' + where + ' Pause/Play, centering, Next, real no-JS swipes');
         });
         } catch (e) { primary = e; }
+        finally { await Promise.all(lanes.map(ctx => ctx.dispose())); }
     } catch (e) { if (!primary) primary = e; }
     const cleanupErrors = [];
         if (b) { try { await b.close(); } catch (e) { cleanupErrors.push(e); } }
