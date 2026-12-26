@@ -248,6 +248,9 @@ async function networkPart(db, userId) {
         // Domains proven for a private network (plan 167): the domain and its state; the TXT value is left out.
         const meshDomains = await rowsOf(db, 'mesh_domains', `subject IN ${inS}`, subjects);
         add('mesh_domains.json', meshDomains.rows, meshDomains.truncated);
+        // The names proposed for their machines under those domains (stored only, never published).
+        const meshNames = await rowsOf(db, 'mesh_names', `subject IN ${inS}`, subjects);
+        add('mesh_names.json', meshNames.rows, meshNames.truncated);
     }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
@@ -608,6 +611,7 @@ async function eraseOnce(db, candidate, at, now) {
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
         // Domains proven for a private network (plan 167): the proof goes with the person.
+        await del('mesh_names', `subject IN ${inS}`, subjects, 'mesh_names');
         await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
         // Connect (server/connect/): the sealed app logins and keys, every caller (its keys and grants: connect_grants
         // cascades), the approvals, standing rules, call log and daily counters of the person and every folded account.
