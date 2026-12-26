@@ -72,10 +72,14 @@
         pause.setAttribute('aria-pressed', String(userPaused));
         pause.setAttribute('aria-label', userPaused ? 'Play the showcase' : 'Pause the showcase');
         resumeAt = 0;
+        // An explicit Play beats the focus left on this button and the mouse over the card; the next hover or focus holds.
+        if (!userPaused) { held = false; hover = false; }
         schedule();
     });
     root.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') { hover = true; schedule(); } });
     root.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { hover = false; schedule(); } });
+    // After Play the pointer is still inside, so no pointerenter comes: moving onto the stage or the tiles holds again.
+    root.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse' && !hover && !ctl.contains(e.target)) { hover = true; schedule(); } });
     root.addEventListener('focusin', () => { held = true; schedule(); });
     root.addEventListener('focusout', () => { if (!root.contains(document.activeElement)) { held = false; schedule(); } });
     root.addEventListener('keydown', (e) => {

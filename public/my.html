@@ -308,6 +308,10 @@
                 <label for="public-page-links">Links</label><textarea id="public-page-links" rows="5" placeholder="My website | https://example.com"></textarea>
                 <div class="hint">Up to 8, one per line: a label, a bar, then the address.</div>
             </div>
+            <div class="form-field" id="public-page-featured-field" hidden>
+                <label for="public-page-featured">Featured video</label><select id="public-page-featured"><option value="">None</option></select>
+                <div class="hint">Shown first on your page, with its picture, while Videos is ticked under Places to show. Only your own public videos and clips.</div>
+            </div>
             <fieldset class="form-field pp-places"><legend>Places to show</legend>
                 <div class="pp-places-row"><label class="data-check"><input type="checkbox" id="public-place-live" checked> <span>Live</span></label><label class="data-check"><input type="checkbox" id="public-place-media" checked> <span>Videos</span></label><label class="data-check"><input type="checkbox" id="public-place-space" checked> <span>Sites</span></label><label class="data-check"><input type="checkbox" id="public-place-community" checked> <span>Community</span></label></div>
             </fieldset>
@@ -423,7 +427,7 @@
                 <div style="font-weight:700;font-size:11px;color:var(--text-muted);text-align:center" class="notif-head col-digest">Emails</div>
                 <!-- Rows populated by JS -->
             </div>
-            <p class="muted" style="margin-top:12px;font-size:12px" id="notif-prefs-help">Push: an alert on each device where you turned push on, even with no OpenVibe tab open. Off stops those alerts for that category; its notices still wait in the bell, and Email keeps its own switch. Emails: one per notice, or gathered into an hourly, daily (around 8 in the morning) or weekly digest. An urgent notice about your account skips the digest and quiet hours, but never a Push or Email switch you turned off.</p>
+            <p class="muted" style="margin-top:12px;font-size:12px" id="notif-prefs-help">Push: an alert on each device where you turned push on, even with no OpenVibe tab open. Off stops those alerts for that category; its notices still wait in the bell, and Email keeps its own switch. Emails: one per notice, or gathered into an hourly, daily (around 8 in the morning, your time) or weekly digest. An urgent notice about your account skips the digest and quiet hours, but never a Push or Email switch you turned off.</p>
         </div>
         <div class="card" id="quiet-card">
             <h3><span class="icon"><i class="fa-solid fa-moon"></i></span> Quiet hours</h3>
