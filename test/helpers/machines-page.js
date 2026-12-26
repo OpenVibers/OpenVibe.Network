@@ -1,6 +1,6 @@
 'use strict';
 // Your machines (public/js/my/machines.js, and access.js when asked) on a tiny DOM, with the hub's answers given by the
-// test: page({ answers, access, timers, src }). `answers(method, path, body)` may answer a value, an Error or a promise.
+// test: page({ answers, access, timers, src, jobs, search }): `jobs` adds the Jobs on all your machines box, `search` is the address's query. `answers(method, path, body)` may answer a value, an Error or a promise.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -21,6 +21,7 @@ class Node {
     addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
     fire(t, ev = {}) { (this.listeners[t] || []).forEach((fn) => fn(ev)); }
     focus() {} select() {} play() { return Promise.resolve(); }
+    click() { if (!this.disabled) this.fire('click', { preventDefault() {} }); }
     get classList() { const n = this; return { toggle: (c, on) => { n.className = on ? `${n.className} ${c}` : n.className.replace(c, ''); }, contains: (c) => n.className.split(' ').includes(c) }; }
     get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
     set textContent(v) { this._text = String(v); this.children = []; }
@@ -35,9 +36,10 @@ class Node {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
 }
 
-function page({ answers, access = false, realTimers = false, src = SRC, accessSrc = ACCESS }) {
+function page({ answers, access = false, realTimers = false, src = SRC, accessSrc = ACCESS, jobs = false, search = '' }) {
     const ids = { 'mc-list': new Node('div'), 'mc-status': new Node('p'), 'mc-pair': new Node('div'), 'mc-pair-btn': new Node('button'), settings: new Node('h2') };
     ids['mc-pair'].hidden = true;
+    if (jobs) { ids['mc-jobs-all'] = new Node('div'); ids['mc-jobs-all'].hidden = true; }
     const calls = [];
     const heard = {};
     const hear = { addEventListener: (t, fn) => { (heard[t] = heard[t] || []).push(fn); } };
@@ -45,7 +47,7 @@ function page({ answers, access = false, realTimers = false, src = SRC, accessSr
     const sandbox = {
         window: hear,
         document: { ...hear, hidden: false, getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), querySelectorAll: (sel) => (sel === '[data-machine]' ? ids['mc-list'].all((n) => n.getAttribute('data-machine')) : []) },
-        console, Date, Number, String, Set, Math, JSON, Promise, URLSearchParams, location: { search: '' },
+        console, Date, Number, String, Set, Math, JSON, Promise, URLSearchParams, location: { search },
         navigator: { clipboard: { writeText: async () => {} } },
         setInterval: (fn) => { timers.push(fn); return timers.length; }, clearInterval: () => { timers = []; },
         setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: () => {},

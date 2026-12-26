@@ -477,11 +477,21 @@ router.put('/me/preferences', requireAuth, async (req, res) => {
     res.set('Cache-Control', 'private, no-store').json(out);
 });
 
+// What you may pin as your featured video (plan 196): your own public videos and clips, and your pin now.
+router.get('/profile/featured', requireAuth, async (req, res) => {
+    const featured = require('../profile/featured');
+    res.set('Cache-Control', 'private, no-store');
+    if (!featured.readBase(getConfig(req))) return res.json({ on: false, current: null, choices: [] });
+    const db = await getDb(req);
+    const row = await db.prepare('SELECT public_page_featured FROM users WHERE id = ?').get(req.user.id);
+    res.json({ on: true, current: (row && row.public_page_featured) || null, choices: await featured.choices(db, req.user.subject_id) });
+});
+
 // ── Update Profile ───────────────────────────────────────────
 router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name === undefined
     ? next() : usernameRoutes.guard(req, res, next), async (req, res) => {
     const db = await getDb(req);
-    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places } = req.body;
+    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places, public_page_featured } = req.body;
     const updates = [];
     const params = [];
 
@@ -530,11 +540,23 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         const places = Object.fromEntries(['live', 'media', 'space', 'community'].map((key) => [key, public_page_places[key] !== false]));
         updates.push('public_page_places = ?'); params.push(JSON.stringify(places));
     }
+    // The featured video (plan 196, profile/featured.js): '' or null unpins; anything else must be one of your own
+    // public videos or clips, and only while the operator has the MediaHub read on.
+    if (public_page_featured !== undefined) {
+        if (public_page_featured === null || public_page_featured === '') { updates.push('public_page_featured = NULL'); }
+        else {
+            const featured = require('../profile/featured');
+            if (!featured.readBase(getConfig(req))) return res.status(400).json({ error: 'Featured videos are not on yet' });
+            const url = featured.cleanUrl(public_page_featured);
+            if (!url || !await featured.owns(db, req.user.subject_id, url)) return res.status(400).json({ error: 'Choose one of your own public videos or clips' });
+            updates.push('public_page_featured = ?'); params.push(url);
+        }
+    }
 
     if (updates.length === 0 && display_name === undefined) return res.status(400).json({ error: 'No fields to update' });
 
-    const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || profile_public !== undefined;
-    const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places FROM users WHERE id = ?').get(req.user.id) : null;
+    const publicPageTouched = public_page_bio !== undefined || public_page_links !== undefined || public_page_places !== undefined || public_page_featured !== undefined || profile_public !== undefined;
+    const beforePage = publicPageTouched ? await db.prepare('SELECT username, profile_public, public_page_bio, public_page_links, public_page_places, public_page_featured FROM users WHERE id = ?').get(req.user.id) : null;
 
     updates.push('updated_at = ov_now()');
     params.push(req.user.id);
@@ -565,6 +587,7 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         const changed = String(beforePage.public_page_bio || '') !== String(user.public_page_bio || '')
             || JSON.stringify(json(beforePage.public_page_links) || []) !== JSON.stringify(json(user.public_page_links) || [])
             || JSON.stringify(json(beforePage.public_page_places) || {}) !== JSON.stringify(json(user.public_page_places) || {})
+            || String(beforePage.public_page_featured || '') !== String(user.public_page_featured || '')
             || Number(beforePage.profile_public) !== Number(user.profile_public);
         let links = json(user.public_page_links);
         if (!Array.isArray(links)) links = [];
@@ -769,23 +792,52 @@ router.put('/anon/:token/preferences', async (req, res) => {
 // ── Link Anonymous to Registered Account ─────────────────────
 // POST /api/auth/anon/:token/link
 // Merges anon stats into the authenticated user's account.
+//
+// A guest joins one account, once (2026-12-23). The guest row is claimed for this account inside the merge's
+// transaction, so two accounts holding the same guest token (a shared computer, two tabs at once) cannot both take the
+// guest's number and preferences: the first wins, the same account again is answered as done without merging twice,
+// and any other account is refused. A guest linked by the previous release carries no linked_user_id; the account that
+// already holds its number counts as the one it joined. Only a live account holds a guest: once the account it joined
+// is deleted (a tombstone keeps its number) or folded into another, the guest can join again. The caller's account is
+// read again under a lock inside the transaction, so an account erased while this waited takes nothing.
+const GUEST_HOLDER = 'deleted_at IS NULL AND merged_into IS NULL AND COALESCE(is_anon, 0) = 0';
 router.post('/anon/:token/link', requireAuth, async (req, res) => {
     const db = await getDb(req);
     const anon = await db.prepare('SELECT * FROM anon_users WHERE session_token = ?').get(req.params.token);
     if (!anon) return res.status(404).json({ error: 'Anonymous session not found' });
 
     const userSubject = await subjects.ensureUserSubject(db, req.user);
-    await db.tx(async () => {
+    const joined = await db.tx(async () => {
+        // Users before anon_users, the order the account erasure locks them in.
+        const me = await db.prepare(`SELECT id FROM users WHERE id = ? AND ${GUEST_HOLDER} AND COALESCE(is_banned, 0) = 0 FOR SHARE`).get(req.user.id);
+        if (!me) return 'account_gone';
+        const row = await db.prepare('SELECT id, anon_number, linked_user_id FROM anon_users WHERE id = ? FOR UPDATE').get(anon.id);
+        if (!row) return 'guest_gone';
+        const linked = row.linked_user_id == null ? null
+            : await db.prepare(`SELECT id FROM users WHERE id = ? AND ${GUEST_HOLDER}`).get(row.linked_user_id);
+        if (linked) return Number(linked.id) === Number(req.user.id) ? 'already' : 'other';
+        const carrier = await db.prepare(`SELECT 1 AS held FROM users WHERE anon_number = ? AND id <> ? AND ${GUEST_HOLDER} LIMIT 1`).get(row.anon_number, req.user.id);
+        if (carrier) return 'other';
+        const claimed = await db.prepare(`UPDATE anon_users SET linked_user_id = ?, linked_at = ov_now()
+            WHERE id = ? AND ${row.linked_user_id == null ? 'linked_user_id IS NULL' : 'linked_user_id = ?'}`)
+            .run(req.user.id, row.id, ...(row.linked_user_id == null ? [] : [row.linked_user_id]));
+        if (!claimed.changes) return 'other';
         // Store anon number on the user for reference
         await db.prepare('UPDATE users SET anon_number = ? WHERE id = ? AND anon_number IS NULL')
-            .run(anon.anon_number, req.user.id);
+            .run(row.anon_number, req.user.id);
         // The guest's user modules (portable preferences) move to the account; where the account already
         // has a record in a namespace, the account's is kept (server/identity/modules.js onGuestLinked).
         if (anon.subject_id && userSubject) await require('../identity/modules').onGuestLinked(db, { from: anon.subject_id, into: userSubject });
+        return 'linked';
     });
+    if (joined === 'account_gone') return res.status(401).json({ error: 'Account not available' });
+    if (joined === 'guest_gone') return res.status(404).json({ error: 'Anonymous session not found' });
+    if (joined === 'other') {
+        return res.status(409).json({ error: 'This guest is already part of another account.', code: 'auth.guest_already_linked' });
+    }
 
-    console.log(`[Auth] Linked anon #${anon.anon_number} to user ${req.user.username}`);
-    res.json({ ok: true, anon_number: anon.anon_number });
+    if (joined === 'linked') console.log(`[Auth] Linked anon #${anon.anon_number} to user ${req.user.username}`);
+    res.json({ ok: true, anon_number: anon.anon_number, ...(joined === 'already' ? { already_linked: true } : {}) });
 });
 
 // ── List All Anon Identities for Current IP ──────────────────
@@ -991,6 +1043,10 @@ router.get('/users/:id/card', async (req, res) => {
         WHERE user_id = ? AND is_active = 1
     `).all(userId);
 
+    // "Use my public posts for AI training" off: this card says no training too, as /api/v1/people/:username/card and
+    // /@name do; a switch that cannot be read counts as off (server/identity/ai-training.js).
+    const aiTraining = require('../identity/ai-training');
+    if (await aiTraining.offFor(db, userId)) aiTraining.noTrainingHeaders(res);
     res.json({
         ok: true,
         user: {
