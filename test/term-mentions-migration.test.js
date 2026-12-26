@@ -4,12 +4,13 @@
 //
 // Review of b308922a: the file was numbered 0111, below 0127-0129 already on main, and the openvibe-sdk/db runner
 // refuses a pending file numbered below an applied one, so the issuer would not boot after deploy. This test migrates
-// a database with the ledger production had before this change (every migration below 0160, main's last being 0157;
+// a database with the ledger production had before this change (every migration below 0160, main's last being 0159;
 // main took 0137-0155 while this was open, so the files moved from 0137/0138 to 0139/0140, to 0141/0142, then
 // (review of 97368052, point 3: main's 0141 and 0142 duplicated those ids at boot) to 0155/0157, then (review of
 // ac129c4e: main's 0155_link_send_withdraw.sql duplicated 0155, and the runner refuses a duplicate id) to 0157/0160,
 // then (review of 35801412: main's 0156_ai_activity_rollups.sql moved the pre-change ledger to 0156, and main's
-// 0157_history_agents_forget.sql duplicated 0157) to 0160/0161),
+// 0157_history_agents_forget.sql duplicated 0157) to 0160/0161; review of 5e307639: main's 0158 and 0159 joined
+// the ledger below 0160, so its last is now 0159),
 // then runs the real directory plus a later migration: the term mentions migrations apply on top, once, and a later
 // valid migration does not break the test (review of 3803c0fc: it required this change to sort last forever).
 //
@@ -42,7 +43,7 @@ const { createDiscovery } = require('../server/terms/discovery');
 const MIGRATIONS = path.join(__dirname, '..', 'migrations');
 const quiet = { log() {}, warn() {}, error() {} };
 const FIRST = '0160';           // the first migration of this change
-const MAIN_LAST = '0157';       // main's last migration when this change was written: production's ledger before it
+const MAIN_LAST = '0159';       // main's last migration below this change (0158/0159 landed while it was open): production's ledger before it
 
 (async () => {
     const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
