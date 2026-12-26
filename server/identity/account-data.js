@@ -27,6 +27,7 @@ const cache = require('openvibe-shared/cache-policy');
  * network.account-deletion-confirmation@1); staff (staff.users.manage) see what is still outstanding.
  */
 const express = require('express');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { ids, validate, staff } = require('openvibe-contracts');
@@ -144,9 +145,16 @@ async function receivePart(db, exportId, service, body, { now = Date.now() } = {
     const text = JSON.stringify(body);
     const bytes = Buffer.byteLength(text);
     if (bytes > PART_MAX_BYTES) throw new AccountDataError(413, 'export.part_too_large', 'a part is at most 20 MB');
-    const had = !!await db.prepare('SELECT 1 FROM account_export_parts WHERE export_id = ? AND service = ?').get(row.id, service);
-    await db.prepare('INSERT INTO account_export_parts (export_id, service, received_at, files, bytes, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (export_id, service) DO UPDATE SET received_at = excluded.received_at, files = excluded.files, bytes = excluded.bytes, body = excluded.body')
-        .run(row.id, service, iso(now), body.files.length, bytes, text);
+    // The export may have been built since it was read above: check again under the row's lock as the part is written,
+    // so a receipt is only ever given for a part the archive will hold (maybeBuild takes the same lock to commit).
+    const had = await db.tx(async () => {
+        const cur = await db.prepare('SELECT status FROM account_exports WHERE id = ? FOR UPDATE').get(row.id);
+        if (!cur || cur.status !== 'pending') throw new AccountDataError(409, 'export.closed', 'this export was already built');
+        const was = !!await db.prepare('SELECT 1 FROM account_export_parts WHERE export_id = ? AND service = ?').get(row.id, service);
+        await db.prepare('INSERT INTO account_export_parts (export_id, service, received_at, files, bytes, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (export_id, service) DO UPDATE SET received_at = excluded.received_at, files = excluded.files, bytes = excluded.bytes, body = excluded.body')
+            .run(row.id, service, iso(now), body.files.length, bytes, text);
+        return was;
+    });
     return { id: row.id, service, received_at: iso(now), replaced: had };
 }
 
@@ -214,9 +222,13 @@ async function networkPart(db, userId) {
     const u = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     const files = [];
     const truncated = [];
-    const add = (name, content, cut) => { files.push({ name, content }); if (cut) truncated.push(name); };
+    const cutFile = (name) => { if (!truncated.includes(name)) truncated.push(name); };
+    const add = (name, content, cut) => { files.push({ name, content }); if (cut) cutFile(name); };
+    // A limited read that lands inside a file (W3-RIGHTS-02): a cut there marks that file, so Network is never called
+    // complete while one of its files holds only the first ROW_LIMIT rows.
+    const rowsFor = async (name, table, where, params, opts) => { const r = await rowsOf(db, table, where, params, opts); if (r.truncated) cutFile(name); return r; };
     const keep = ['id', 'username', 'email', 'display_name', 'avatar_url', 'bio', 'role', 'profile_color', 'created_at', 'updated_at', 'last_seen',
-        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'card_visibility', 'subject_id',
+        'email_verified', 'email_verified_at', 'name_effect', 'particle_effect', 'history_paused', 'history_agents_allowed', 'history_keep_private', 'history_keep_mature', 'history_agents_read_at', 'history_agents_read_items', 'history_agents_reads', 'history_agents_forget_seq', 'history_agents_forget_at', 'card_visibility', 'subject_id',
         'ai_training_opt_out', 'ai_training_revision'];
     const account = {};
     for (const k of keep) if (k in u) account[k] = u[k];
@@ -254,19 +266,19 @@ async function networkPart(db, userId) {
     });
     // Group conversations (plan §AD.19): the groups they are in and what they said there.
     if (u.subject_id) {
-        add('groups.json', (await rowsOf(db, 'frame_group_members', "kind = 'person' AND subject = ?", [u.subject_id])).rows);
+        add('groups.json', (await rowsFor('groups.json', 'frame_group_members', "kind = 'person' AND subject = ?", [u.subject_id])).rows);
         const said = await rowsOf(db, 'frame_group_messages', "by_subject = ? AND from_kind = 'person'", [u.subject_id]);
         add('group-messages.json', said.rows, said.truncated);
     }
-    const prefs = (await rowsOf(db, 'user_preferences', 'user_id = ?', [u.id])).rows[0] || null;
+    const prefs = (await rowsFor('preferences.json', 'user_preferences', 'user_id = ?', [u.id])).rows[0] || null;
     add('preferences.json', {
         display: prefs,
-        notifications: (await rowsOf(db, 'notification_preferences', 'user_id = ?', [u.id])).rows,
-        quiet_hours: (await rowsOf(db, 'notification_quiet_hours', 'user_id = ?', [u.id])).rows[0] || null,
-        effects: (await rowsOf(db, 'user_effects', 'user_id = ?', [u.id])).rows,
-        push_devices: (await rowsOf(db, 'push_subscriptions', 'user_id = ?', [u.id], { omit: ['endpoint'] })).rows,
-        theme_history: (await rowsOf(db, 'user_theme_history', 'user_id = ?', [u.id])).rows,
-        theme_site_overrides: (await rowsOf(db, 'user_theme_site_overrides', 'user_id = ?', [u.id])).rows,
+        notifications: (await rowsFor('preferences.json', 'notification_preferences', 'user_id = ?', [u.id])).rows,
+        quiet_hours: (await rowsFor('preferences.json', 'notification_quiet_hours', 'user_id = ?', [u.id])).rows[0] || null,
+        effects: (await rowsFor('preferences.json', 'user_effects', 'user_id = ?', [u.id])).rows,
+        push_devices: (await rowsFor('preferences.json', 'push_subscriptions', 'user_id = ?', [u.id], { omit: ['endpoint'] })).rows,
+        theme_history: (await rowsFor('preferences.json', 'user_theme_history', 'user_id = ?', [u.id])).rows,
+        theme_site_overrides: (await rowsFor('preferences.json', 'user_theme_site_overrides', 'user_id = ?', [u.id])).rows,
     });
     // The menu's "Choose your feeds" (2026-11-07): the choice sits in the preferences row above; its own file makes
     // it readable without opening preferences.json. Never chosen reads as { on: null }, exactly as the route answers.
@@ -298,8 +310,8 @@ async function networkPart(db, userId) {
         ? await db.prepare('SELECT subject, state, updated_at FROM dock_states WHERE subject = ?').all(u.subject_id) : []);
     // The consent registry (L24): every choice and every change, the person's own rows (revoked ones included).
     add('consents.json', await require('../consent').exportOf(db, u.subject_id));
-    add('username_legacy_display.json', (await rowsOf(db, 'username_legacy_display', 'user_id = ?', [u.id])).rows);
-    add('username_history.json', (await rowsOf(db, 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
+    add('username_legacy_display.json', (await rowsFor('username_legacy_display.json', 'username_legacy_display', 'user_id = ?', [u.id])).rows);
+    add('username_history.json', (await rowsFor('username_history.json', 'username_history', 'user_id = ?', [u.id], { omit: ['changed_by'] })).rows);
     await byUser('profile_changes.json', 'user_profile_changes');
     await byUser('sign_in_log.json', 'ip_log');
     await byUser('emails_sent.json', 'email_delivery_log');
@@ -312,30 +324,41 @@ async function networkPart(db, userId) {
     const follows = await rowsOf(db, 'user_follows', 'follower_subject = ?', [u.subject_id]);
     const followers = await tableExists(db, 'user_follows') ? (await db.prepare("SELECT COUNT(*) AS n FROM user_follows WHERE target_id = ? AND active = 1").get(u.subject_id)).n : 0;
     add('follows.json', { following: follows.rows, followers_count: followers }, follows.truncated);
-    add('blocks.json', (await rowsOf(db, 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
+    add('blocks.json', (await rowsFor('blocks.json', 'user_blocks', 'blocker_subject = ?', [u.subject_id])).rows);
     // Saved, across the network (plan 10.1): what they saved on every site.
     const saved = await rowsOf(db, 'saved_items', 'user_id = ?', [u.id]);
     add('saved.json', saved.rows, saved.truncated);
     // One-time confirmations (12-12, ov-gate): what they confirmed once and when (18+ is the account's own flag, above).
-    add('confirmations.json', (await rowsOf(db, 'person_confirmations', 'user_id = ?', [u.id])).rows);
+    add('confirmations.json', (await rowsFor('confirmations.json', 'person_confirmations', 'user_id = ?', [u.id])).rows);
     // Ask 287: who they muted and friended, and the reports they filed. These are the person's own
     // rows; a report about them names them as the target, so it is not their export.
-    add('mutes.json', (await rowsOf(db, 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
-    add('friends.json', (await rowsOf(db, 'user_friends', 'user_subject = ?', [u.subject_id])).rows);
-    add('reports.json', (await rowsOf(db, 'user_reports', 'reporter_subject = ?', [u.subject_id])).rows);
+    add('mutes.json', (await rowsFor('mutes.json', 'user_mutes', 'muter_subject = ?', [u.subject_id])).rows);
+    add('friends.json', (await rowsFor('friends.json', 'user_friends', 'user_subject = ?', [u.subject_id])).rows);
+    add('reports.json', (await rowsFor('reports.json', 'user_reports', 'reporter_subject = ?', [u.subject_id])).rows);
     // Presence (plan X9): the chosen state, status line, emoji, switch and the heartbeat times. No last seen
     // beyond the heartbeat the person's own tabs sent.
-    add('presence.json', (await rowsOf(db, 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
+    add('presence.json', (await rowsFor('presence.json', 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
     // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
-    add('today_streams.json', (await rowsOf(db, 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
+    add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
     add('developer_projects.json', {
-        owned: (await rowsOf(db, 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
-        memberships: (await rowsOf(db, 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
+        owned: (await rowsFor('developer_projects.json', 'dev_projects', 'owner_subject = ?', [u.subject_id])).rows,
+        memberships: (await rowsFor('developer_projects.json', 'dev_project_members', 'subject_id = ?', [u.subject_id], { omit: ['added_by'] })).rows,
         // The agents that act for this person (WS-Z2); who revoked one may be someone else, so revoked_by stays out.
-        agents: (await rowsOf(db, 'dev_agents', 'owner_subject = ?', [u.subject_id], { omit: ['revoked_by'] })).rows,
+        agents: (await rowsFor('developer_projects.json', 'dev_agents', 'owner_subject = ?', [u.subject_id], { omit: ['revoked_by'] })).rows,
     });
-    add('moderation.json', (await rowsOf(db, 'moderation_audit', 'target_subject = ?', [u.subject_id], { omit: ['actor_subject'] })).rows);
+    add('moderation.json', (await rowsFor('moderation.json', 'moderation_audit', 'target_subject = ?', [u.subject_id], { omit: ['actor_subject'] })).rows);
     return { files, truncated };
+}
+
+/**
+ * What one service's part holds, in four separate words (W3-RIGHTS-02): missing (it did not answer), cut (it named
+ * files cut at its limit), complete (it sent the list and named none) and received (it sent no list, so it said
+ * neither). A part without a list is never called complete.
+ */
+function sectionState(s) {
+    if (s.status !== 'received') return 'missing';
+    if (!Array.isArray(s.truncated)) return 'received';
+    return s.truncated.length ? 'cut' : 'complete';
 }
 
 function readme(row, sections, now) {
@@ -347,9 +370,22 @@ function readme(row, sections, now) {
         'hashes) are never included. Media files themselves are downloaded from the links in the media part.',
         '',
     ];
+    const by = (state) => sections.filter((s) => sectionState(s) === state).map((s) => s.service);
+    const missing = by('missing');
+    const cut = by('cut');
+    if (missing.length) lines.push(`Missing services: ${missing.join(', ')}. They did not answer in time, so nothing of theirs is in this copy.`);
+    if (cut.length) lines.push(`Cut files: ${cut.join(', ')} cut some files at a limit, so those files are not whole. Each is named below.`);
+    if (!missing.length && !cut.length) {
+        lines.push(by('received').length ? 'Every service answered, and none said a file was cut.' : 'Complete: every service sent all of its files.');
+    }
+    lines.push('');
     for (const s of sections) {
-        if (s.status !== 'received') { lines.push(`${s.service}: MISSING (it did not answer before ${row.deadline}; ask for a new export later)`); continue; }
-        lines.push(`${s.service}: ${s.files} file(s)${s.truncated.length ? `; cut at the service's row limit: ${s.truncated.join(', ')}` : ''}${s.note ? ` (${s.note})` : ''}`);
+        const state = sectionState(s);
+        const note = s.note ? ` (${s.note})` : '';
+        if (state === 'missing') lines.push(`${s.service}: MISSING (it did not answer before ${row.deadline}; ask for a new export later)`);
+        else if (state === 'cut') lines.push(`${s.service}: CUT, ${s.files} file(s); cut at the service's row limit: ${s.truncated.join(', ')}${note}`);
+        else if (state === 'complete') lines.push(`${s.service}: COMPLETE, ${s.files} file(s)${note}`);
+        else lines.push(`${s.service}: ${s.files} file(s); it does not say whether any file was cut${note}`);
     }
     return lines.join('\n') + '\n';
 }
@@ -360,16 +396,20 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
     const row = await db.prepare('SELECT * FROM account_exports WHERE id = ?').get(exportId);
     if (!row || row.status !== 'pending') return false;
     const expected = JSON.parse(row.expected || '[]');
-    const parts = await db.prepare('SELECT service, received_at, files, bytes, body FROM account_export_parts WHERE export_id = ? ORDER BY service').all(row.id);
+    const partsSql = 'SELECT service, received_at, files, bytes, body, md5(body) AS h FROM account_export_parts WHERE export_id = ? ORDER BY service';
+    const parts = await db.prepare(partsSql).all(row.id);
+    const seen = (list) => JSON.stringify(list.map((p) => [p.service, p.received_at, p.h]));
     const got = new Set(parts.map((p) => p.service));
     if (!force && now < Date.parse(row.deadline) && !expected.every((s) => got.has(s))) return false;
+    let tmp = null;
     try {
         const own = await networkPart(db, row.user_id);
         const sections = [{ service: 'network', status: 'received', files: own.files.length, truncated: own.truncated }];
         const entries = own.files.map((f) => ({ name: `network/${f.name}`, data: JSON.stringify(f.content, null, 2) }));
         for (const p of parts) {
             const b = JSON.parse(p.body || '{"files":[]}');
-            sections.push({ service: p.service, status: 'received', files: b.files.length, truncated: b.truncated || [], note: b.note });
+            // A part's list is kept as sent (each name once); a part without one stays without one.
+            sections.push({ service: p.service, status: 'received', files: b.files.length, truncated: Array.isArray(b.truncated) ? [...new Set(b.truncated)] : undefined, note: b.note });
             for (const f of b.files) entries.push({ name: `${p.service}/${f.name}`, data: JSON.stringify(f.content, null, 2) });
         }
         for (const s of expected) if (!got.has(s)) sections.push({ service: s, status: 'missing' });
@@ -377,26 +417,43 @@ async function maybeBuild(db, exportId, { dir, now = Date.now(), force = false, 
         const buf = zip.build(entries, { date: new Date(now) });
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         const file = path.join(dir, `${row.id}.zip`);
-        fs.writeFileSync(file, buf, { mode: 0o600 });
+        tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+        fs.writeFileSync(tmp, buf, { mode: 0o600 });
         const status = expected.every((s) => got.has(s)) ? 'ready' : 'partial';
         const services = sections.map((s) => (s.status === 'received'
-            ? { service: s.service, status: 'received', files: s.files, bytes: s.service === 'network' ? Buffer.byteLength(JSON.stringify(own.files)) : parts.find((p) => p.service === s.service).bytes }
+            ? { service: s.service, status: 'received', files: s.files, bytes: s.service === 'network' ? Buffer.byteLength(JSON.stringify(own.files)) : parts.find((p) => p.service === s.service).bytes,
+                ...(Array.isArray(s.truncated) ? { truncated: [...new Set(s.truncated)].slice(0, 64) } : {}) }
             : { service: s.service, status: 'missing' }));
-        await db.tx(async () => {
+        const anyCut = sections.some((s) => sectionState(s) === 'cut');
+        // Commit only if this build is still the export's: another build (the last part's request, a second part at
+        // the same moment, the sweep) may have finished first, or a part may have arrived while this one ran. Then
+        // this archive is dropped, the other build's file is left alone and nobody is told twice; a newer part is
+        // built by its own request's call (or the next sweep).
+        const won = await db.tx(async () => {
+            const cur = await db.prepare('SELECT status FROM account_exports WHERE id = ? FOR UPDATE').get(row.id);
+            if (!cur || cur.status !== 'pending') return false;
+            if (seen(await db.prepare(partsSql).all(row.id)) !== seen(parts)) return false;
             await db.prepare('UPDATE account_exports SET status = ?, ready_at = ?, expires_at = ?, size_bytes = ?, services = ? WHERE id = ?')
                 .run(status, iso(now), iso(now + EXPORT_KEEP_MS), buf.length, JSON.stringify(services), row.id);
             await db.prepare('UPDATE account_export_parts SET body = NULL WHERE export_id = ?').run(row.id);
+            fs.renameSync(tmp, file);
+            tmp = null;
+            return true;
         });
+        if (!won) return false;
         if (notify) {
             try {
-                notify(row.user_id, { title: 'Your data export is ready', message: status === 'ready' ? 'Download it from your account page within 7 days.' : 'Some services did not answer in time; the archive says which. Download it from your account page within 7 days.' });
+                notify(row.user_id, { title: 'Your data export is ready', message: `${status === 'ready' ? '' : 'Some services did not answer in time; the archive says which. '}${anyCut ? 'Some files were cut at a limit; the archive names them. ' : ''}Download it from your account page within 7 days.` });
             } catch { /* the page shows it anyway */ }
         }
         return true;
     } catch (e) {
-        await db.prepare("UPDATE account_exports SET status = 'failed', error = ? WHERE id = ?").run(String(e.message).slice(0, 300), row.id);
+        // Only a build still pending fails: a build another call already finished stays as it is.
+        await db.prepare("UPDATE account_exports SET status = 'failed', error = ? WHERE id = ? AND status = 'pending'").run(String(e.message).slice(0, 300), row.id);
         console.error('[AccountData] export build failed:', row.id, e.message);
         return false;
+    } finally {
+        if (tmp) { try { fs.rmSync(tmp, { force: true }); } catch { /* nothing to remove */ } }
     }
 }
 
