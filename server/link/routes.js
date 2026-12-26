@@ -36,7 +36,9 @@ let hubCache = { mtimeMs: -1, html: '' };
 function hubHtml() {
     const { mtimeMs } = fs.statSync(HUB_PAGE);
     if (hubCache.mtimeMs === mtimeMs) return hubCache.html;
-    const html = fs.readFileSync(HUB_PAGE, 'utf8')
+    // my.html's look-boot marker (and its brand and shared-file marks) filled as on openvibe.my (server/look-boot.js): the
+    // raw file kept only the old script that knows a picked theme (ov_theme), so a default look flashed blue, then teal.
+    const html = require('../look-boot').apply(fs.readFileSync(HUB_PAGE, 'utf8'))
         .replace('<body>', () => '<body class="link-hub">')
         .replace(/<title>[^<]*<\/title>/, () => '<title>Your machines - OpenVibe Link</title>')
         .replace('<h1 id="user-name">Loading...</h1>', () => '<p class="me-name" id="user-name">Loading...</p>')
