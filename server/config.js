@@ -88,6 +88,9 @@ module.exports = {
         // First-party services (OAuth client ids) that may host a project member's agents (comma list).
         // Unset = the code default (actor: server/developer/policy.js); set to an empty value = none.
         agentHostServices: process.env.AGENT_HOST_SERVICES,
+        // Off unless NETWORK_CONFIRMATION_RESUME=1: POST /internal/confirmations with the same agent, capability,
+        // audience, request_digest and session returns the live confirmation (server/developer/confirmations.js).
+        confirmationResume: process.env.NETWORK_CONFIRMATION_RESUME === '1',
         // Developer API keys and per-project budgets (plan G-P3, server/developer/api-keys.js).
         // Off unless NETWORK_DEV_API_KEYS=1: the key lifecycle, the key exchange and the budget routes
         // answer 503 api_keys.disabled while it is off.
