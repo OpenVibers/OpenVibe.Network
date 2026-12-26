@@ -87,6 +87,15 @@ The page debounces anyway, and a runaway tab must not fill the table.
 
 Every object refuses extra keys, so a page cannot smuggle a field into the state another page reads.
 
+## Unread session reports
+
+`GET /api/frame/session-reports/unread` relays OpenVibe.Report's `GET /api/v1/me/session-reports/unread`
+(`{ unread, report }`: the count and the newest unread report). The Dock asks Network because every site's
+connect-src allows openvibe.network and not openvibe.report. Only the person's Bearer token goes upstream, never a
+cookie: signed out is a `401` and Report hears nothing. The answer is `private, no-store` and Network keeps no copy.
+Report keeps the one unread mark and clears it when the owner opens the report. This route is a read: Report's
+nginx lets only GETs through.
+
 ## Account data
 
 The row is the person's own, so it goes into their account export (`network/dock.json` in Network's part of the
