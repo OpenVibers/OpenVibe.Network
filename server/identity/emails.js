@@ -172,10 +172,12 @@ async function issue(req, row) {
 async function consume(db, row) {
     if (!row.account_email_id) return null;
     const address = await db.prepare('SELECT * FROM account_emails WHERE id = ? AND user_id = ? AND LOWER(email) = LOWER(?)').get(row.account_email_id, row.user_id, row.email);
-    if (!address) return { ok: false, error: 'Your email address changed since this link was sent — request a new one.' };
+    if (!address) return { ok: false, state: 'invalidated', error: 'Your email address changed since this link was sent — request a new one.' };
     let claimed;
     try {
         claimed = await db.tx(async (t) => {
+            // Read again under the row lock: an address edited after the check above is not verified by this link.
+            if (!await t.prepare('SELECT id FROM account_emails WHERE id = ? AND user_id = ? AND LOWER(email) = LOWER(?) FOR UPDATE').get(address.id, address.user_id, row.email)) return 'changed';
             const count = (await t.prepare('UPDATE email_verification_tokens SET used_at = ov_now() WHERE token_hash = ? AND used_at IS NULL').run(row.token_hash)).changes;
             if (!count) return false;
             const claimedByOther = await t.prepare('SELECT id FROM account_emails WHERE LOWER(email) = LOWER(?) AND verified = 1 AND user_id <> ?').get(address.email, address.user_id);
@@ -195,8 +197,9 @@ async function consume(db, row) {
         });
         claimed = 'claimed';
     }
-    if (claimed === 'claimed') return { ok: false, error: 'This address has already been verified for another account. Remove it from this account and use a different address.' };
-    return claimed ? { ok: true, user: await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id), email: row.email } : { ok: false, error: 'This verification link was already used.' };
+    if (claimed === 'changed') return { ok: false, state: 'invalidated', error: 'Your email address changed since this link was sent — request a new one.' };
+    if (claimed === 'claimed') return { ok: false, state: 'invalidated', error: 'This address has already been verified for another account. Remove it from this account and use a different address.' };
+    return claimed ? { ok: true, state: 'verified', user: await db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id), email: row.email } : { ok: false, state: 'used', error: 'This verification link was already used.' };
 }
 
 module.exports = { meRouter, verifiedCheckRouter, consume, selectedForClient };
