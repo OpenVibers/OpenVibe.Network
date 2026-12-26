@@ -126,6 +126,9 @@ const EDITOR_CAPS = contracts.staff.capabilitiesOf({ role: 'admin' });
         const admin2Csrf = csrfToken({ id: 5, role: 'admin' }, 'k');   // a second admin's form (the empty page has none)
         loc = await post(admin2, { csrf: admin2Csrf, site: 'themes', kind: 'community_theme', id: 'community-rq-moss', decision: 'rejected', note: 'Changed my mind' });
         assert.match(loc, /error=This theme was already approved; nothing changed/, loc);
+        // Taking an approved theme down is the admin API's deliberate act (`from`); the queue's form cannot ask for it.
+        loc = await post(admin2, { csrf: admin2Csrf, site: 'themes', kind: 'community_theme', id: 'community-rq-moss', decision: 'rejected', note: 'Down', from: 'approved' });
+        assert.match(loc, /error=This theme was already approved; nothing changed/, loc);
         assert.deepStrictEqual(await settledRow('community-rq-ember'), emberFirst, 'the first rejection, its reviewer, time and reason are kept');
         assert.deepStrictEqual(await settledRow('community-rq-moss'), mossFirst, 'the first approval stays public with its reviewer');
         // The admin tab's route runs the same function: 409, nothing written.
