@@ -37,13 +37,13 @@ const PIC = 'https://openvibe.media/o/med_01JZ00000000000000000000V1';
     assert.strictEqual(require('../server/config').profile.featuredVideoUrl, process.env.OV_PROFILE_FEATURED_VIDEO_URL || '', 'only the operator turns it on');
 
     // The column's migration has a number of its own: the runner keys migrations by number and refuses to boot on two
-    // with one number (openvibe-sdk/db migrate.js), so a number main has since taken (0144_feed_content_at, 0150_user_reports_site) is a
+    // with one number (openvibe-sdk/db migrate.js), so a number main has since taken (0144_feed_content_at, 0150_user_reports_site, 0151_mesh_domains) is a
     // merged tree that never starts.
     const migrations = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
     const numbers = migrations.map((f) => f.slice(0, f.indexOf('_')));
     assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number');
     const ours = migrations.filter((f) => /_public_page_featured\.sql$/.test(f));
-    assert.deepStrictEqual(ours, ['0151_public_page_featured.sql'], 'the featured migration comes after main\'s 0150_user_reports_site');
+    assert.deepStrictEqual(ours, ['0153_public_page_featured.sql'], 'the featured migration comes after main\'s 0151_mesh_domains (0152 is claimed by open changes)');
 
     const log = console.log; console.log = () => {};
     const db = getDb();
