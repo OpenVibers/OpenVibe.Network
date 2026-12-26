@@ -62,6 +62,19 @@ async function page() {
     assert.ok(out().includes(`loadUserReports(null,{target:'${T1}'})`), 'all reports about one person');
     assert.ok(els['user-reports-filter'].innerHTML.includes('aria-selected="true" class="active" onclick="loadUserReports(\'open\')">Open'), 'the open filter is on');
 
+    // A site safety report (main's plan 110 site reports share this queue): the site, its page as text (never a link),
+    // the Help conversation, and no "All about this person" button.
+    calls.length = 0;
+    answer = queue([
+        { id: 5, kind: 'site', reporter: R1, target: null, site: 'openvibe.live', page_url: 'https://openvibe.live/watch?x=<i>1</i>', help_ticket: 'tkt_01JAB2C3D4E5F6G7H8J9K0XRK1', reason: 'explicit', detail: 'on the front page', status: 'open', created_at: '2026-12-23T09:00:00.000Z' },
+    ], { [R1]: 'rob' });
+    await ctx.loadUserReports();
+    assert.strictEqual(calls[1], `/api/v1/staff/user-reports/names?subjects=${R1}`, 'a site is never looked up as a person');
+    assert.ok(out().includes('<span class="ban-who">openvibe.live</span>') && out().includes('Sexual content'), 'the site and the reason');
+    assert.ok(out().includes('Page: <code>https://openvibe.live/watch?x=&lt;i&gt;1&lt;/i&gt;</code>') && !out().includes('href="https://openvibe.live/watch'), 'the page as escaped text, not a link');
+    assert.ok(out().includes('Help conversation: <code>tkt_01JAB2C3D4E5F6G7H8J9K0XRK1</code>'), 'the Help conversation staff answer in');
+    assert.ok(!out().includes('All about this person') && !out().includes('An account that is gone'), 'a site is not a person, nor a gone one');
+
     // A failed name lookup shows the ids and says so; nobody is called gone.
     answer = queue([{ id: 2, reporter: R1, target: T1, reason: 'spam', detail: '', status: 'open', created_at: '2026-12-23T08:00:00.000Z' }], new Error('down'));
     await ctx.loadUserReports();

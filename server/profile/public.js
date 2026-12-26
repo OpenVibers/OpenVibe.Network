@@ -20,6 +20,7 @@ const pageLinks = require('../frame/page-links');
 const express = require('express');
 const seo = require('openvibe-shared/seo');
 const usernames = require('../identity/usernames');
+const aiTraining = require('../identity/ai-training');
 const { nameAttr } = require('../identity/name-mark');
 const glyphs = require('openvibe-shared/glyphs');
 const { siteForHost, fullName } = require('../frame/sites');
@@ -37,7 +38,21 @@ const ITEMS_TTL_MS = 60_000;
 const KINDS_TTL_MS = 10 * 60_000;
 const TIMEOUT_MS = 4000;
 const PUBLIC_PLACE_TIMEOUT_MS = 2000;
+// The profile picture: the resolution the page asks /avatar for (s=, which /avatar doubles for sharp screens) is not
+// the size it is drawn at. The page draws it at `wide` px, and at `phone` px on a screen `phoneMax` px wide or less.
+// The CSS and the <img> below use these numbers, and the admin brand readback (server/profile/brand-check.js) shows
+// the picture at the same drawn sizes.
+const PROFILE_AVATAR = Object.freeze({ request: 160, wide: 112, phone: 92, phoneMax: 560 });
 const PUBLIC_PLACE_TTL_MS = 5 * 60_000;
+// Whether the person is live now, the stream's title and its picture are read apart from the places above and kept
+// only this long (Live's own channel page polls its live state every 15 s): a first frame, a new title, an end or a
+// new stream shows on the next view, not five minutes later.
+const LIVE_STATE_TTL_MS = 15_000;
+const LIVE_PICTURE_RE = /^https:\/\/openvibe\.live\/api\/thumbnails\/stream-\d+-live\.jpg$/;
+// Live's content labels (server/labels in OpenVibe.Live). A stream labelled (or suggested) 18+ or nudity, or one whose
+// labels are missing, malformed or unknown here, shows no picture: a public profile is not age-gated.
+const KNOWN_LABELS = new Set(['nudity', 'language', 'graphic', '18+', 'flashing', 'spoilers']);
+const ADULT_LABELS = new Set(['18+', 'nudity']);
 const MAX_ITEMS = 400;   // two pages of Inventory's 200; the rest is one link away on OpenVibe.Inventory
 const COLLECTION_MAX = 24;   // owned items a profile lends other sites for their inventory grids (12-20)
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -49,6 +64,34 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const itemUrl = (definitionId) => `${INVENTORY_SITE}/${encodeURIComponent(definitionId)}`;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const rarityRank = (r) => Math.max(0, RARITY.indexOf(r));
+
+const LIVE_UNKNOWN = Symbol('Live could not say');
+const isOff = (v) => v === 0 || v === false || v === '0';
+const isOn = (v) => v === 1 || v === true || v === '1';
+/** True only for labels Live stored as { labels: [...], suggested?: [...] } of known, non-adult labels. */
+function labelsClear(raw) {
+    if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { return false; } }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.labels)) return false;
+    for (const part of [raw.labels, raw.suggested === undefined ? [] : raw.suggested]) {
+        if (!Array.isArray(part)) return false;
+        for (const l of part) if (typeof l !== 'string' || !KNOWN_LABELS.has(l) || ADULT_LABELS.has(l)) return false;
+    }
+    return true;
+}
+/**
+ * May a public, not age-gated page show this live stream's frame? Every mark Live's own adult check reads
+ * (home/routes.js _isAdultStream: the stream's is_nsfw and labels, its force_nsfw marks, the channel's force_nsfw) and
+ * the channel's own is_nsfw must say so; a mark that is missing or odd is a no. The stream must be live in this read.
+ */
+function previewAllowed(stream, ch) {
+    if (!stream || typeof stream !== 'object' || !ch || typeof ch !== 'object') return false;
+    const absentOrOff = (v) => v === undefined || isOff(v);
+    const nested = stream.channel;
+    return isOn(stream.is_live) && isOff(stream.is_nsfw) && isOff(ch.is_nsfw) && isOff(ch.force_nsfw)
+        && absentOrOff(stream.force_nsfw) && absentOrOff(stream.channel_force_nsfw)
+        && (nested === undefined || (!!nested && typeof nested === 'object' && absentOrOff(nested.force_nsfw) && absentOrOff(nested.is_nsfw)))
+        && labelsClear(stream.content_labels);
+}
 
 /**
  * The view-store ref for a public profile page (plan views analytics, network:profile). The immutable Network
@@ -80,6 +123,9 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
     const achievementsCache = new Map();  // subject → { at, value }
     const placesCache = new Map();         // subject + identity version → { at, value }
     const placesPending = new Map();
+    const liveStateCache = new Map();      // subject → { at, seq, value: { is_live, stream_title?, picture? } | null }
+    const liveStatePending = new Map();
+    let liveSeq = 0;                       // the order Live reads were started in: an older answer never replaces a newer one
     const liveBase = String(liveUrl).replace(/\/+$/, '');
     const communityBase = String(communityUrl).replace(/\/+$/, '');
     const spaceBase = String(spaceUrl).replace(/\/+$/, '');
@@ -220,20 +266,42 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
 
     async function publicJson(url) {
         const r = await fetchImpl(url, { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(PUBLIC_PLACE_TIMEOUT_MS) });
-        if (!r.ok) throw new Error(`answered ${r.status}`);
+        if (!r.ok) throw Object.assign(new Error(`answered ${r.status}`), { status: r.status });
         return await r.json();
     }
 
     // Never infer ownership from the current spelling of a username. A cached page from another
     // service can outlive a reservation. The Live endpoint is keyed by the original account.
+    const channelUrl = (subject, query) => `${liveBase}/api/streams/channel/by-subject/${subject}?${query}`;
+    const ownChannel = (body, subject) => {
+        const ch = body && body.channel;
+        return ch && typeof ch === 'object' && (ch.subject_id || ch.subject) === subject ? ch : null;
+    };
+
+    // The channel card only; whether it is live now, and what, is read apart (liveStateOf).
+    const channelCard = (user) => ({ title: user.display_name, username: user.username, url: `https://openvibe.live/u/${user.subject_id}` });
+
     async function livePlace(user) {
         const subject = user.subject_id;
-        const channel = await publicJson(`${liveBase}/api/streams/channel/by-subject/${subject}?vodLimit=3&vodOrderBy=newest&clipLimit=1`);
-        const ch = channel.channel;
-        if (!ch || (ch.subject_id || ch.subject) !== subject) return null;
-        const streams = Array.isArray(channel.streams) ? channel.streams : [];
+        const seq = ++liveSeq;
+        let channel;
+        try {
+            channel = await publicJson(channelUrl(subject, 'vodLimit=3&vodOrderBy=newest&clipLimit=1'));
+        } catch (err) {
+            // Live could not say: unknown, as of this read's start (a newer read that answered stays).
+            rememberLiveState(subject, null, seq);
+            // Live's 404 is its answer, "Channel not found": no channel, kept with the places for five minutes, not an
+            // unknown that asks Live again every 15 s for every person without a channel.
+            if (err && err.status === 404) return null;
+            throw err;
+        }
+        const ch = ownChannel(channel, subject);
+        if (!ch) { rememberLiveState(subject, null, seq); return null; }
+        // This read is also a live state: the first view after a cold start reads Live once. It may land after a newer
+        // live-state read; then it is the older answer and is not kept (rememberLiveState).
+        rememberLiveState(subject, liveNow(channel, ch), seq);
         return {
-            live: { title: user.display_name, username: user.username, is_live: streams.length > 0, url: `https://openvibe.live/u/${subject}` },
+            live: channelCard(user),
             videos: (Array.isArray(channel.vods) ? channel.vods : []).filter((v) => v && v.visibility === 'public' && (v.id || v.vod_id) && (v.title || v.name)).slice(0, 3).map((v) => ({
                 // Video's watch page by its public id (Track U); /v/<number> 301s there for a recording without one yet.
                 title: String(v.title || v.name).slice(0, 100), url: /^[A-Za-z0-9_-]{11}$/.test(String(v.watch_id || ''))
@@ -245,6 +313,54 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
                 seconds: Number.isFinite(Number(v.duration_seconds)) && Number(v.duration_seconds) > 0 ? Math.round(Number(v.duration_seconds)) : null,
             })),
         };
+    }
+
+    // Plan 196: the stream on now, as a picture. Live's stream-<id>-live.jpg is always its newest frame (no-cache, taken
+    // about every 30 s while watched). Only a stream Live has a frame for, and only when every adult mark says no
+    // (previewAllowed): a public profile is not age-gated. Anything missing or odd means no picture.
+    // Live now only for a stream this read itself says is live (is_live on, no end): a listed stream that is not, or
+    // an answer without a stream list, is never "Live now". No list at all is unknown (null), not offline.
+    function liveNow(channel, ch) {
+        if (!Array.isArray(channel.streams)) return null;
+        const stream = channel.streams.find((s) => s && typeof s === 'object' && isOn(s.is_live) && !s.ended_at);
+        const out = { is_live: !!stream };
+        if (!stream) return out;
+        if (typeof stream.title === 'string' && stream.title.trim()) out.stream_title = stream.title.trim().slice(0, 100);
+        const id = Number(stream.id);
+        if (previewAllowed(stream, ch) && Number.isSafeInteger(id) && id > 0 && typeof stream.thumbnail_url === 'string' && stream.thumbnail_url) {
+            out.picture = `https://openvibe.live/api/thumbnails/stream-${id}-live.jpg`;
+        }
+        return out;
+    }
+
+    /** Keep a read's live state unless a read started later already answered; → the newest kept state. */
+    function rememberLiveState(subject, value, seq) {
+        const kept = liveStateCache.get(subject);
+        if (kept && kept.seq > seq) return kept.value;
+        liveStateCache.delete(subject);
+        liveStateCache.set(subject, { at: now(), seq, value });
+        if (liveStateCache.size > 2000) liveStateCache.delete(liveStateCache.keys().next().value);
+        return value;
+    }
+
+    /** Is the person live now, with what: Live's cheap live-state read (pollOnly), kept 15 s. null when Live cannot say. */
+    async function liveStateOf(subject) {
+        const hit = liveStateCache.get(subject);
+        if (hit && now() - hit.at < LIVE_STATE_TTL_MS) return hit.value;
+        if (!liveStatePending.has(subject)) {
+            const seq = ++liveSeq;
+            const task = publicJson(channelUrl(subject, 'pollOnly=1')).then((body) => {
+                const ch = ownChannel(body, subject);
+                if (!ch) throw new Error('not this person\'s channel');
+                return rememberLiveState(subject, liveNow(body, ch), seq);
+            }).catch(() => {
+                // Unknown is not "still live": it replaces what was kept, so no stale title or picture outlives it, and
+                // is itself kept 15 s, so Live down is not asked again on every view.
+                return rememberLiveState(subject, null, seq);
+            }).finally(() => liveStatePending.delete(subject));
+            liveStatePending.set(subject, task);
+        }
+        return await liveStatePending.get(subject);
     }
 
     async function communityPlaces({ username, subject_id }) {
@@ -285,10 +401,10 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             // Single-flight the public reads, but apply each request's privacy choices separately.
             if (!placesPending.has(key)) {
                 const task = Promise.all([
-                    livePlace(user).catch(() => null), communityPlaces(user).catch(() => []), spacePlaces(subject).catch(() => []),
+                    livePlace(user).catch(() => LIVE_UNKNOWN), communityPlaces(user).catch(() => []), spacePlaces(subject).catch(() => []),
                     hostedSites(subject).catch(() => []),
                 ]).then(([live, community, spaces, sites]) => {
-                    const value = { live: live?.live || null, videos: live?.videos || [], spaces, sites, community };
+                    const value = { live: live?.live || null, liveUnknown: live === LIVE_UNKNOWN, videos: live?.videos || [], spaces, sites, community };
                     placesCache.set(key, { at: now(), value });
                     if (placesCache.size > 2000) placesCache.delete(placesCache.keys().next().value);
                     return value;
@@ -297,8 +413,19 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
             }
             all = await placesPending.get(key);
         }
+        let live = null;
+        if (choices.live !== false && (all.live || all.liveUnknown)) {
+            // The channel card from the five-minute read; what is on now from a read at most 15 s old. Live unable to
+            // say: the channel card with its mark, never an older title or picture. Live down at the five-minute read:
+            // the live-state read, not the places cache, decides when the card is back (it names this person's channel).
+            // Unknown says nothing about being live: no is_live at all, never a false "not live" in the JSON and MCP reads.
+            const state = await liveStateOf(subject);
+            const card = all.live || (state ? channelCard(user) : null);
+            if (card) live = { ...card, ...(state ? { is_live: !!state.is_live } : {}), ...(state && state.is_live && state.stream_title ? { stream_title: state.stream_title } : {}),
+                ...(state && state.is_live && state.picture ? { picture: state.picture } : {}) };
+        }
         const value = {
-            ...(choices.live === false ? {} : (all.live ? { live: all.live } : {})),
+            ...(live ? { live } : {}),
             ...(choices.media === false ? {} : { videos: all.videos }),
             spaces: choices.space === false ? [] : all.spaces,
             sites: choices.space === false ? [] : (all.sites || []),
@@ -425,12 +552,16 @@ function createPublicProfiles({ db, pictures = null, selfToken = () => null, inv
                 return move(req, res, canonical);
             }
             const u = found.user;
-            const [inv, page, recent] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : []]);
+            const [inv, page, recent, train] = await Promise.all([Number(u.profile_public) ? wearsOf(u.subject_id) : null, pageOf(u), Number(u.profile_public) ? recentOf(u.subject_id) : [], aiTraining.trainFor(db, u.id)]);
             res.set('Content-Type', 'text/html; charset=utf-8');
+            // "Use my public posts for AI training": the page passes the person's answer to Shared as `train` (null when it
+            // could not be read, which Shared reads as no). Off: its head and headers say so, and so does its Markdown copy,
+            // which the agent layer makes from this page and its headers (server/identity/ai-training.js).
+            if (!seo.mayTrain({ train })) aiTraining.noTrainingHeaders(res);
             // A person's public profile lives on openvibe.network (the owner, 11-08: "OpenVibe.My is for users' stuff,
             // the profiles should be on .Network"). openvibe.my is the person's own hub: /@name there moves here.
             const declined = String((req.headers && (req.headers.dnt || '')) || '') === '1' || String((req.headers && (req.headers['sec-gpc'] || '')) || '') === '1';
-            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined }));
+            res.send(renderPage(u, inv, SITE, page.places, await require('../levels/store').total(db, u.id), recent, { track: !declined, train }));
         } catch (err) { next(err); }
     }
 
@@ -497,8 +628,16 @@ const placeCard = ({ url, media, title, line, cls = '' }) => `<li class="pf-plac
 
 function publicPlacesHtml(places) {
     const cards = [];
-    if (places.live) cards.push(placeCard({ url: places.live.url, media: placeIcon('live'), cls: places.live.is_live ? 'is-live' : '',
-        title: `@${esc(places.live.username || places.live.title)}`, line: places.live.is_live ? '<span class="pf-live">Live now</span>' : 'Live channel' }));
+    if (places.live) {
+        const live = places.live, on = live.is_live === true, handle = `@${esc(live.username || live.title)}`;
+        // On now: the stream's newest frame and its title; otherwise the channel's mark and handle. The mark stays under
+        // the frame, so a frame that is gone by the time it loads (the stream just ended) leaves the mark, not a hole.
+        const media = on && LIVE_PICTURE_RE.test(String(live.picture || ''))
+            ? `<span class="pf-place-pic pf-place-pic--live">${placeIcon('live')}<img src="${esc(live.picture)}" alt="" loading="lazy" decoding="async" width="96" height="54"></span>` : placeIcon('live');
+        const named = on && live.stream_title;
+        cards.push(placeCard({ url: live.url, media, cls: on ? 'is-live' : '', title: named ? esc(live.stream_title) : handle,
+            line: on ? `<span class="pf-live">Live now</span>${named ? ` · ${handle}` : ''}` : 'Live channel' }));
+    }
     for (const video of places.videos || []) cards.push(placeCard({ url: video.url, cls: 'pf-place--video',
         media: video.thumb ? `<span class="pf-place-pic"><img src="${esc(video.thumb)}?w=320&amp;fmt=webp" alt="" loading="lazy" decoding="async" width="96" height="54">${video.seconds ? `<b>${esc(clock(video.seconds))}</b>` : ''}</span>` : placeIcon('video'),
         title: esc(video.title), line: `Video${video.date ? ` · ${esc(monthDay(video.date))}` : ''}${!video.thumb && video.seconds ? ` · ${esc(clock(video.seconds))}` : ''}` }));
@@ -582,6 +721,26 @@ function recentHtml(items, places = {}) {
     return `<section class="pf-section" aria-labelledby="pf-recent"><h2 id="pf-recent">Lately on OpenVibe</h2><ul class="pf-places">${cards.join('')}</ul></section>`;
 }
 
+/**
+ * What the page shows of the stored public fields: the description, the links it draws (the first 8 stored, https
+ * without a user or password) and whether search engines may list it (public, not a test account, and a page
+ * description or any stored link). The admin brand readback (server/profile/brand-check.js) reads this same answer.
+ */
+function pageFacts(u, isPublic) {
+    const isTest = !!Number(u.is_test);
+    const bio = isPublic ? String(u.public_page_bio || u.bio || '').trim().slice(0, 280) : '';
+    let publicLinks = [];
+    try { publicLinks = typeof u.public_page_links === 'string' ? JSON.parse(u.public_page_links) : (u.public_page_links || []); } catch {}
+    if (!Array.isArray(publicLinks)) publicLinks = [];
+    const links = !isPublic ? [] : publicLinks.slice(0, 8).map((link) => {
+        let href = '';
+        try { const parsed = new URL(link.url); if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) href = parsed.href; } catch {}
+        return href ? { href, label: String(link.label || '').slice(0, 40) } : null;
+    }).filter(Boolean);
+    const indexable = isPublic && !isTest && (!!String(u.public_page_bio || '').trim() || publicLinks.length > 0);
+    return { isTest, bio, publicLinks, links, indexable };
+}
+
 function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [], videos: [] }, level = null, recent = [], options = {}) {
     const canonicalUrl = `${origin}/@${encodeURIComponent(u.username)}`;
     const name = u.display_name || u.username;
@@ -603,10 +762,12 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
     const since = monthOf(u.created_at);
     const viewRef = profileViewRef(u, { track: !(options && options.track === false) });
     const viewMeta = viewRef ? `<meta name="ov-open-view" content="${esc(JSON.stringify(viewRef))}">` : '';
-    const bio = isPublic ? String(u.public_page_bio || u.bio || '').trim().slice(0, 280) : '';
-    let publicLinks = [];
-    try { publicLinks = typeof u.public_page_links === 'string' ? JSON.parse(u.public_page_links) : (u.public_page_links || []); } catch {}
-    const indexable = isPublic && !isTest && (!!String(u.public_page_bio || '').trim() || (Array.isArray(publicLinks) && publicLinks.length > 0));
+    const { bio, publicLinks, links, indexable } = pageFacts(u, isPublic);
+    // `train` (options: the person's use_for_training) by Shared's rule: anything but true adds noai, noimageai. A page open
+    // to search whose person said yes says index, follow, so the agent layer makes its Markdown copy (/@name.md; the page
+    // itself is no-store). Said no: no copy, as Shared's "For AI agents" text in a copy still welcomes training.
+    const mayTrain = seo.mayTrain(options);
+    const robots = !indexable ? (mayTrain ? 'noindex' : seo.noAi('noindex')) : mayTrain ? 'index, follow' : seo.noAi('');
     const title = `${name} (@${u.username}) · OpenVibe`;
     const description = !isPublic
         ? `${name} on OpenVibe. This profile is private.`
@@ -631,7 +792,7 @@ function renderPage(u, inv, origin = SITE, places = { spaces: [], community: [],
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
 <link rel="canonical" href="${esc(canonicalUrl)}">
-${indexable ? '' : '<meta name="robots" content="noindex">'}
+<meta name="robots" content="${robots}">
 <meta property="og:type" content="profile">
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
@@ -656,7 +817,7 @@ a{color:var(--accent)}
 .pf-banner{height:96px;background:linear-gradient(120deg,color-mix(in srgb,var(--pf-color) 70%,transparent),color-mix(in srgb,var(--pf-color) 18%,transparent) 60%,transparent),var(--bg-card)}
 .pf-head{display:flex;gap:20px;align-items:flex-end;padding:0 24px 20px;margin-top:-52px;flex-wrap:wrap}
 .pf-pic{position:relative;flex:none}.pf-hat{position:absolute;top:-22px;left:50%;transform:translateX(-50%) rotate(-12deg);font-size:40px;line-height:1;filter:drop-shadow(0 3px 4px rgba(0,0,0,.45));pointer-events:none}
-.pf-avatar{width:112px;height:112px;border-radius:50%;object-fit:cover;border:4px solid var(--bg-secondary);box-shadow:0 0 0 2px var(--pf-color);background:var(--bg-card);flex:none}
+.pf-avatar{width:${PROFILE_AVATAR.wide}px;height:${PROFILE_AVATAR.wide}px;border-radius:50%;object-fit:cover;border:4px solid var(--bg-secondary);box-shadow:0 0 0 2px var(--pf-color);background:var(--bg-card);flex:none}
 .pf-who{flex:1;min-width:200px;padding-top:56px}
 .pf-who h1{margin:0;font-size:clamp(1.5rem,4vw,2.1rem);line-height:1.15;overflow-wrap:anywhere}
 .pf-name-badge{width:.85em;height:.85em;margin-right:.25em;vertical-align:-.08em;border-radius:6px;object-fit:contain}
@@ -703,8 +864,8 @@ a{color:var(--accent)}
 .pf-note{color:var(--text-secondary);font-size:.85rem;margin:12px 0 0}
 .pf-links{display:flex;flex-wrap:wrap;gap:10px;list-style:none;margin:0 0 18px;padding:0 24px}.pf-links a{display:inline-flex;min-height:44px;align-items:center;padding:8px 14px;border:1px solid var(--border);border-radius:999px;color:var(--text-primary);text-decoration:none}
 @media(max-width:600px){.pf-links{display:grid;padding:0 24px}.pf-links a{justify-content:center;min-height:50px;border-radius:14px;font-weight:650}}
-.pf-places{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;list-style:none;padding:0;margin:0}.pf-places li{min-width:0}.pf-places a{display:flex;align-items:center;gap:12px;min-height:72px;padding:10px 14px 10px 10px;transition:border-color .15s ease,transform .15s ease;border:1px solid var(--border);border-radius:14px;background:var(--bg-secondary);color:var(--text-primary);text-decoration:none;overflow-wrap:anywhere}.pf-places a:hover{border-color:color-mix(in srgb,var(--accent,#3b82f6) 55%,var(--border))}.pf-places a:active{transform:scale(.99)}.pf-place-t{display:grid;gap:3px;min-width:0}.pf-place-t strong{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.pf-place-t>span{font-size:.82rem;color:var(--text-secondary)}.pf-place-i{display:grid;place-items:center;flex:none;width:52px;height:52px;border-radius:14px;background:color-mix(in srgb,var(--accent,#3b82f6) 13%,transparent);color:var(--accent-text,var(--accent,#3b82f6))}.pf-place-i svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.pf-place-i--live{background:color-mix(in srgb,var(--live-red,#e5484d) 14%,transparent);color:var(--live-red,#e5484d)}.pf-place.is-live a{border-color:color-mix(in srgb,var(--live-red,#e5484d) 55%,var(--border))}.pf-place-i--site{background:color-mix(in srgb,var(--success,#34d399) 13%,transparent);color:var(--success-text,var(--success,#34d399))}.pf-place-i--paste,.pf-place-i--picture{background:color-mix(in srgb,#a78bfa 15%,transparent);color:#a78bfa}.pf-place-pic{position:relative;flex:none;width:96px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:var(--bg-primary)}.pf-place-pic img{display:block;width:100%;height:100%;object-fit:cover}.pf-place-pic b{position:absolute;right:4px;bottom:4px;padding:1px 5px;border-radius:6px;background:rgba(0,0,0,.72);color:#fff;font-size:.68rem;font-weight:700;font-variant-numeric:tabular-nums}
-@media (max-width:560px){.pf-head{padding:0 16px 16px;gap:14px}.pf-avatar{width:92px;height:92px}.pf-hat{font-size:32px;top:-18px}.pf-who{padding-top:0;min-width:100%}.pf-bio,.pf-stats,.pf-private{padding-left:16px;padding-right:16px}.pf-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.pf-stats li{min-width:0}.pf-stats li:last-child:nth-child(odd){grid-column:1/-1}.pf-grid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}.pf-badge small{display:none}.pf-badge{padding:6px 12px 6px 9px}}
+.pf-places{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;list-style:none;padding:0;margin:0}.pf-places li{min-width:0}.pf-places a{display:flex;align-items:center;gap:12px;min-height:72px;padding:10px 14px 10px 10px;transition:border-color .15s ease,transform .15s ease;border:1px solid var(--border);border-radius:14px;background:var(--bg-secondary);color:var(--text-primary);text-decoration:none;overflow-wrap:anywhere}.pf-places a:hover{border-color:color-mix(in srgb,var(--accent,#3b82f6) 55%,var(--border))}.pf-places a:active{transform:scale(.99)}.pf-place-t{display:grid;gap:3px;min-width:0}.pf-place-t strong{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.pf-place-t>span{font-size:.82rem;color:var(--text-secondary)}.pf-place-i{display:grid;place-items:center;flex:none;width:52px;height:52px;border-radius:14px;background:color-mix(in srgb,var(--accent,#3b82f6) 13%,transparent);color:var(--accent-text,var(--accent,#3b82f6))}.pf-place-i svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.pf-place-i--live{background:color-mix(in srgb,var(--live-red,#e5484d) 14%,transparent);color:var(--live-red,#e5484d)}.pf-place.is-live a{border-color:color-mix(in srgb,var(--live-red,#e5484d) 55%,var(--border))}.pf-place-i--site{background:color-mix(in srgb,var(--success,#34d399) 13%,transparent);color:var(--success-text,var(--success,#34d399))}.pf-place-i--paste,.pf-place-i--picture{background:color-mix(in srgb,#a78bfa 15%,transparent);color:#a78bfa}.pf-place-pic{position:relative;flex:none;width:96px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:var(--bg-primary)}.pf-place-pic img{display:block;width:100%;height:100%;object-fit:cover}.pf-place-pic--live .pf-place-i{position:absolute;inset:0;width:auto;height:auto;border-radius:0}.pf-place-pic--live img{position:relative;color:transparent}.pf-place-pic b{position:absolute;right:4px;bottom:4px;padding:1px 5px;border-radius:6px;background:rgba(0,0,0,.72);color:#fff;font-size:.68rem;font-weight:700;font-variant-numeric:tabular-nums}
+@media (max-width:${PROFILE_AVATAR.phoneMax}px){.pf-head{padding:0 16px 16px;gap:14px}.pf-avatar{width:${PROFILE_AVATAR.phone}px;height:${PROFILE_AVATAR.phone}px}.pf-hat{font-size:32px;top:-18px}.pf-who{padding-top:0;min-width:100%}.pf-bio,.pf-stats,.pf-private{padding-left:16px;padding-right:16px}.pf-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.pf-stats li{min-width:0}.pf-stats li:last-child:nth-child(odd){grid-column:1/-1}.pf-grid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}.pf-badge small{display:none}.pf-badge{padding:6px 12px 6px 9px}}
 </style>
 </head>
 <body>
@@ -714,11 +875,11 @@ ${require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links
 <section class="pf-hero" aria-label="Profile">
 <div class="pf-banner" aria-hidden="true"></div>
 <div class="pf-head">
-<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u))}" alt="" width="112" height="112">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
+<div class="pf-pic"><img class="pf-avatar" src="${esc(avatarUrl(u, PROFILE_AVATAR.request))}" alt="" width="${PROFILE_AVATAR.wide}" height="${PROFILE_AVATAR.wide}">${hatGlyph ? `<span class="pf-hat" title="${esc(hat.name)}" aria-hidden="true">${esc(hatGlyph)}</span>` : ''}</div>
 <div class="pf-who">${level ? `<p><a href="https://openvibe.quest/levels">Level ${level.level}</a> · ${level.xp} experience <progress aria-label="Experience to next level" value="${level.into}" max="${level.span}"></progress></p>` : ''}<h1>${badgeId ? `<img class="pf-name-badge" src="https://openvibe.media/o/${badgeId}?w=96&amp;fmt=webp" alt="" title="${esc(badge.name)}" width="32" height="32">` : ''}${fxClass ? `<span class="ov-fx ${fxClass}" title="${esc(fx.name)}"${mark}>${esc(name)}</span>` : mark ? `<span${mark}>${esc(name)}</span>` : esc(name)}</h1><p class="pf-handle">@${esc(u.username)}${isTest ? '<span class="pf-test-tag" title="A test account: it is hidden from public lists and never reaches a public feed">Test account</span>' : ''}</p></div>
 </div>
 ${bio ? `<p class="pf-bio">${esc(bio)}</p>` : ''}
-${isPublic && Array.isArray(publicLinks) && publicLinks.length ? `<nav aria-label="${esc(name)}'s links"><ul class="pf-links">${publicLinks.slice(0, 8).map((link) => { let href = ''; try { const parsed = new URL(link.url); if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) href = parsed.href; } catch {} return href ? `<li><a rel="me noopener noreferrer" href="${esc(href)}">${esc(String(link.label || '').slice(0, 40))}</a></li>` : ''; }).join('')}</ul></nav>` : ''}
+${isPublic && publicLinks.length ? `<nav aria-label="${esc(name)}'s links"><ul class="pf-links">${links.map((link) => `<li><a rel="me noopener noreferrer" href="${esc(link.href)}">${esc(link.label)}</a></li>`).join('')}</ul></nav>` : ''}
 ${isPublic ? `<ul class="pf-stats">${stats}</ul>` : '<p class="pf-private">This profile is private.</p>'}
 </section>
 ${isPublic ? publicPlacesHtml(places) : ''}
@@ -734,4 +895,4 @@ ${viewRef ? '<script src="/shared/ov-views.js" defer></script>' : ''}
 </html>`;
 }
 
-module.exports = { createPublicProfiles, renderPage, recentHtml, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS };
+module.exports = { createPublicProfiles, renderPage, pageFacts, PROFILE_AVATAR, publicPlacesHtml, recentHtml, monthOf, profileViewRef, SUBJECT_RE, PUBLIC_PLACE_TIMEOUT_MS, PUBLIC_PLACE_TTL_MS, LIVE_STATE_TTL_MS };

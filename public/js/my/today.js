@@ -462,6 +462,9 @@ async function nyDo(item, action, button) {
         const sub = document.getElementById('needs-you-sub');
         if (sub) sub.textContent = left ? `${left} more waiting` : '';
         if (!left && box) box.hidden = true;
+        // The Agents row counts the same list: the item leaves its waiting count too.
+        const kept = globalThis.__tdActs;
+        if (kept && kept.buckets && Array.isArray(kept.buckets.waiting)) renderAgents({ ...kept, buckets: { ...kept.buckets, waiting: kept.buckets.waiting.filter((x) => !(x.service === item.service && x.id === item.id)) } });
         if (typeof toast === 'function') toast(action === 'retry' ? 'Trying it again' : action === 'decline' ? 'Declined' : 'Approved', 'success');
     } catch (err) {
         button.disabled = false;
@@ -535,6 +538,106 @@ function renderNeedsYou(doc, confirmationDoc) {
     box.hidden = false;
 }
 
+/* ── Agents (plan 61): the phone's door to the Action Center ─────────────────────────────────────────────
+   The ✦ beside the bell is hidden under 640 px; this row opens the same queue on every screen. Its counts are the
+   lengths of the lists GET /api/v1/me/actions returned, the lists the Action Center draws under each tab (AL12), never
+   the answer's separate counts. With no answer it still shows, so the queue is never out of reach. */
+const AG_BUCKETS = ['running', 'waiting', 'scheduled', 'done', 'failed'];
+function agentCounts(doc) {
+    const b = doc && doc.buckets;
+    return Object.fromEntries(AG_BUCKETS.map((id) => [id, b && Array.isArray(b[id]) ? b[id].length : 0]));
+}
+
+// The Action Center itself (openvibe-shared action-center.js, the file the bell's ✦ loads), from this host's /shared/.
+let agLoading = null;
+function agActionCenter() {
+    if (globalThis.OpenVibeActionCenter) return Promise.resolve(globalThis.OpenVibeActionCenter);
+    return agLoading || (agLoading = new Promise((ok) => {
+        const s = document.createElement('script');
+        s.src = '/shared/action-center.js';
+        s.async = true;
+        s.onload = () => ok(globalThis.OpenVibeActionCenter || null);
+        s.onerror = () => { agLoading = null; ok(null); };
+        document.head.appendChild(s);
+    }));
+}
+
+// Opened with this page's own session, read at the tap: the shared bell's openActions sends the token the bell got in
+// loadUser, and before that finished (or when /api/auth/me failed) it had none, so the Action Center opened signed out
+// ("Sign in to see your agents" on openvibe.my) while this row counted the person's work.
+function openAgents(anchor) {
+    return agActionCenter().then((AC) => {
+        if (AC && AC.toggle) { AC.toggle({ anchor, token: () => getAuthToken(), apiBase: API }); return; }
+        // Without the Action Center (it did not load), the Notifications section's AI tab still links to every agent's work.
+        showSection('notifications');
+        document.getElementById('sec-notifications')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
+}
+
+/* Redrawn when the Action Center closes (plan 61), so what was approved, declined or finished inside it leaves its count.
+   Shared's Action Center has no close callback, but its dialog (div.ovac) loses the class "open" on every way out: ×,
+   Escape, a tap outside, a drag down, the row or the ✦ again, another panel. So the row watches that dialog, whoever
+   opened it: this row or the ✦ beside the bell. Only the newest answer draws; a failed one says "See what your agents
+   are doing", never the old counts or "nothing". Needs you, the same waiting list, is redrawn from a complete answer. */
+let agAsk = 0, agRowAt = 0, agNyAt = 0, agDialog = null, agConfirm = null;
+async function agRefresh() {
+    const mine = ++agAsk;
+    const quiet = (p) => p.catch(() => null);
+    const [acts, conf] = await Promise.all([quiet(apiFetch('/api/v1/me/actions')), quiet(apiFetch('/api/v1/confirmations?state=pending&limit=100'))]);
+    if (mine !== agAsk) return;
+    if (conf) agConfirm = conf;
+    agRowAt = mine;
+    renderAgents(acts);
+    if (acts && acts.buckets && typeof acts.buckets === 'object' && !acts.partial) { agNyAt = mine; renderNeedsYou(acts, agConfirm); }
+}
+function agWatch(el) {
+    if (!el || el === agDialog || typeof MutationObserver !== 'function') return;
+    agDialog = el;
+    let was = el.classList.contains('open');
+    // Closed, or something inside changed while closed: an Approve tapped just before × answers after it, and its
+    // "Approved" or the Action Center's own reload is the sign to ask once more.
+    new MutationObserver((list) => {
+        const now = el.classList.contains('open');
+        if (!now && (was || list.some((m) => m.target !== el))) agRefresh();
+        was = now;
+    }).observe(el, { attributes: true, attributeFilter: ['class'], childList: true, characterData: true, subtree: true });
+}
+// From loadToday, for a signed-in person only, before its answers come: a close while they are asked counts too.
+let agWatching = false;
+function agWatchDialogs() {
+    if (agWatching || typeof MutationObserver !== 'function' || !document.body) return;
+    agWatching = true;
+    agWatch(document.querySelector('div.ovac[role="dialog"]'));
+    new MutationObserver((list) => {
+        for (const m of list) for (const n of m.addedNodes) if (n.classList && n.classList.contains('ovac') && n.getAttribute('role') === 'dialog') agWatch(n);
+    }).observe(document.body, { childList: true });
+}
+
+function renderAgents(doc) {
+    const a = document.getElementById('me-agents');
+    const line = document.getElementById('me-agents-counts');
+    if (!a || !line) return;
+    globalThis.__tdActs = doc || null;
+    const n = agentCounts(doc);
+    const shown = AG_BUCKETS.filter((id) => n[id] > 0);
+    // A partial answer left out a service that was slow or down (sources says which): its empty lists are not "nothing".
+    // Nor is an answer without the lists: apiFetch hands back {} for a 200 that was not JSON (a proxy's page).
+    const known = !!(doc && doc.buckets && typeof doc.buckets === 'object' && !doc.partial);
+    const words = shown.length ? shown.map((id) => `${tdNum(n[id])} ${id}`).join(', ') : known ? 'Nothing running or waiting' : 'See what your agents are doing';
+    if (doc && shown.length) line.replaceChildren(...shown.map((id) => tdEl('span', 'me-agents-c', [tdEl('b', '', [tdNum(n[id])]), ` ${id}`], { 'data-b': id })));
+    else line.replaceChildren(words);
+    a.setAttribute('aria-label', `Agents: ${words}`);
+    if (!a.getAttribute('data-wired')) {
+        a.setAttribute('data-wired', '1');
+        a.addEventListener('click', (e) => {
+            if (e && (e.metaKey || e.ctrlKey || e.shiftKey)) return;
+            if (e && e.preventDefault) e.preventDefault();
+            openAgents(a);
+        });
+    }
+    a.hidden = false;
+}
+
 function openMachines(pair) {
     showSection('machines');
     document.getElementById('sec-machines')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -560,6 +663,8 @@ async function loadToday() {
     const quiet = (p) => p.catch(() => null);
     renderActions(null);
     renderStatus();
+    agWatchDialogs();
+    const asked = agAsk;   // an Action Center closed while these were asked already drew a newer answer
     const [acts, live, hist, coins, last, unread, sites, nodes, frame, tryNext, confirmationsDoc, machineList] = await Promise.all([
         quiet(apiFetch('/api/v1/me/actions')),
         quiet(apiFetch('/api/v1/me/live-follows')),
@@ -575,7 +680,9 @@ async function loadToday() {
         quiet(apiFetch('/api/v1/machines')),
     ]);
     globalThis.__tdUnread = unread;
-    renderNeedsYou(acts, confirmationsDoc);
+    if (!agConfirm) agConfirm = confirmationsDoc;
+    if (agNyAt <= asked) renderNeedsYou(acts, confirmationsDoc);
+    if (agRowAt <= asked) renderAgents(acts);
     renderActions(unread);
     renderNet(frame);
     renderNow(live, unread);

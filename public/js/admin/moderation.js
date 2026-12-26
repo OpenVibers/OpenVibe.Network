@@ -357,10 +357,15 @@ const CHECKLIST_STATUS = {
     unknown: 'Not checked.',
 };
 
+// Each open of the Checklist tab asks again; only the newest ask may draw, so an older reply that lands late never
+// replaces a newer one (or its error) on the screen.
+let _checklistAsk = 0;
 async function loadOperatorChecklist() {
     const c = document.getElementById('checklist-content');
+    const ask = ++_checklistAsk;
     let areas = [];
-    try { areas = (await api('/api/admin/operator-checklist')).areas || []; } catch (err) { c.textContent = 'Could not load: ' + err.message; return; }
+    try { areas = (await api('/api/admin/operator-checklist')).areas || []; } catch (err) { if (ask === _checklistAsk) c.textContent = 'Could not load: ' + err.message; return; }
+    if (ask !== _checklistAsk) return;
     c.replaceChildren();
     const colour = { up: 'var(--success, #3ee6b0)', degraded: 'var(--warning, #f5a524)', down: 'var(--danger, #ef4444)', 'not-running': 'var(--text-muted, #888)', unknown: 'var(--text-muted, #888)' };
     for (const a of areas) {
@@ -391,6 +396,53 @@ async function loadOperatorChecklist() {
             c.appendChild(row);
         }
     }
+}
+
+// Brand profiles, read back (plan new 373): every field as the public sees it now, never a change.
+const BRAND_STATE = { complete: 'Complete', partial: 'Not complete', missing: 'Not found', ok: 'OK' };
+let _brandAsk = 0;   // only the newest ask draws, like the checklist above
+async function loadBrandProfiles() {
+    const c = document.getElementById('brand-profiles-content');
+    if (!c) return;
+    const ask = ++_brandAsk;
+    let out;
+    try { out = await api('/api/admin/brand-profiles'); } catch (err) { if (ask === _brandAsk) c.textContent = 'Could not load: ' + err.message; return; }
+    if (ask !== _brandAsk) return;
+    c.replaceChildren();
+    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    if (!out.enabled) { c.appendChild(el('p', 'muted', 'No brand accounts are listed. The host setting NETWORK_BRAND_PROFILES lists them (handle=name).')); return; }
+    for (const p of out.profiles || []) {
+        const card = el('div', 'brand-card is-' + p.state);
+        const head = el('div', 'brand-head');
+        const link = el('a', null, '@' + p.handle); link.href = p.profile_url; link.target = '_blank'; link.rel = 'noopener';
+        head.append(link, el('span', 'brand-state', BRAND_STATE[p.state] || p.state), el('span', 'muted', 'Should show ' + p.expected_name));
+        card.appendChild(head);
+        if (p.say) card.appendChild(el('p', 'brand-say', p.say));
+        for (const f of p.fields || []) {
+            const row = el('div', 'brand-row is-' + f.state);
+            row.append(el('strong', null, f.field), el('span', 'brand-state', f.state === 'ok' ? 'OK' : f.state === 'partial' ? 'Not complete' : 'Missing'), el('span', 'brand-say', f.say));
+            if (f.field === 'picture' && Array.isArray(f.shown)) {
+                const pics = el('div', 'brand-pics');
+                // Drawn at each size the place draws it (display), from the address that place asks for (request_px):
+                // the resolution asked for is not the size anyone sees.
+                for (const s of f.shown) {
+                    for (const d of s.display || []) {
+                        const img = document.createElement('img'); img.src = s.url; img.width = d.px; img.height = d.px; img.alt = s.slot + ', shown at ' + d.px + ' px';
+                        const fig = el('figure');
+                        fig.append(img, el('figcaption', 'muted', s.slot + ' · shown at ' + d.px + ' px, ' + d.on + ' · asks for ' + s.request_px + ' px'));
+                        pics.appendChild(fig);
+                    }
+                }
+                row.appendChild(pics);
+                // The file's own size beside the approved mark's, so a stretched or small picture is plain to see.
+                if (f.approved) row.appendChild(el('span', 'brand-shown', (f.stored ? 'Stored ' + f.stored.width + ' × ' + f.stored.height + ' px' : 'Stored size unknown')
+                    + ' · approved mark ' + f.approved.width + ' × ' + f.approved.height + ' px'));
+            } else if (typeof f.shown === 'string' || Array.isArray(f.shown)) row.appendChild(el('span', 'brand-shown', [].concat(f.shown).join(' · ')));
+            card.appendChild(row);
+        }
+        c.appendChild(card);
+    }
+    c.appendChild(el('p', 'muted', 'Read ' + new Date(out.checked_at).toLocaleString() + '.'));
 }
 
 async function loadThemeReview() {
@@ -759,7 +811,8 @@ async function markFlaggedSpeech(id, status) {
 
 // ═══════════════════════════════════════════════════════════════
 // User reports (GET /api/v1/staff/user-reports, staff.moderation.logs): what people reported about another person with
-// "Report" on the person card. The queue is read here; a decision is made with the usual tools (Bans, Chat Logs) and
+// "Report" on the person card, and (plan 110, when NETWORK_SITE_SAFETY_REPORTS is on) safety reports about an OpenVibe
+// site that OpenVibe.Help sends on from the footer's "Report a problem". The queue is read here; a decision is made with the usual tools (Bans, Chat Logs) and
 // kept in the moderation log. Names come from /names, which only names people who are in reports.
 // ═══════════════════════════════════════════════════════════════
 const USER_REPORT_REASONS = { spam: 'Spam', harassment: 'Harassment', impersonation: 'Pretending to be someone', explicit: 'Sexual content', scam: 'Scam', other: 'Something else' };
@@ -817,6 +870,11 @@ async function loadUserReports(status, options = {}) {
     };
     // A report about a site (no person) names the site.
     const reported = (r) => (USER_REPORT_SUBJECT.test(String(r.target || '')) ? person(r.target) : `<span class="ban-who">${esc(r.site || 'A site')}</span>`);
+    // A site report's page is shown as text, never as a link (the service keeps it as typed and never fetches it), and
+    // its Help conversation is where staff answer the person.
+    const siteFacts = (r) => (r.kind === 'site' && (r.page_url || r.help_ticket)
+        ? `<div class="ban-meta muted ur-site">${r.page_url ? `<span>Page: <code>${esc(r.page_url)}</code></span>` : ''}${r.help_ticket ? `<span>Help conversation: <code>${esc(r.help_ticket)}</code></span>` : ''}</div>`
+        : '');
     // /names only names people who are in some report, so the person the card's link asked about, who may never have been
     // reported, has no name there without being gone: shown with the account id unless reports here prove they are in one.
     const aboutWho = () => (names[about] || namesFailed || reports.length ? person(about) : `<span class="ban-who">${esc(about)}</span>`);
@@ -825,13 +883,14 @@ async function loadUserReports(status, options = {}) {
         : '';
     const note = namesFailed ? '<p class="muted">Names did not load, so accounts show their id.</p>' : '';
     if (!reports.length) {
-        c.innerHTML = `${head}${note}<p class="muted">${wanted === 'open' ? 'Nothing is waiting. A report appears here as soon as someone uses "Report" on a person card.' : 'None here.'}</p>`;
+        c.innerHTML = `${head}${note}<p class="muted">${wanted === 'open' ? 'Nothing is waiting. A report appears here as soon as someone uses "Report" on a person card or reports a problem with a site.' : 'None here.'}</p>`;
         return;
     }
     c.innerHTML = `${head}${note}<ul class="ban-list">${reports.map((r) => `
         <li class="ban-card">
             <div class="ban-top">${reported(r)}<span class="ban-len">${esc(USER_REPORT_REASONS[r.reason] || r.reason)}</span></div>
             <p class="ban-reason">${r.detail ? esc(r.detail) : '<span class="muted">No words added.</span>'}</p>
+            ${siteFacts(r)}
             <div class="ban-meta muted">Reported ${esc(timeAgo(r.created_at))} by ${person(r.reporter)}</div>
             ${!about && USER_REPORT_SUBJECT.test(String(r.target || '')) ? `<div class="flag-act"><button type="button" class="btn btn-sm btn-outline" onclick="loadUserReports(null,{target:'${r.target}'})"><i class="fa-solid fa-magnifying-glass"></i> All about this person</button></div>` : ''}
         </li>`).join('')}</ul>`;

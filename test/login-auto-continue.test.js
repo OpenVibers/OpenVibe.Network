@@ -88,11 +88,18 @@ assert.match(init, /params\.get\('add_account'\) === '1' \|\| params\.get\('prom
 // Where the page may go back to: the owned zones, or any first-party origin the Network names (manifests).
 const ret = block('let returnOrigins = new Set();', 'getReturnUrl');
 const safe = block('const OV_OWNED_ZONES', 'safeReturnUrl');
-function back(raw, origins = []) {
-    const ctx = { params: new URLSearchParams({ return: raw }), URL, window: { location: { origin: 'https://openvibe.network', hostname: 'openvibe.network' } }, fetch: () => new Promise(() => {}), API_BASE: 'https://openvibe.network' };
-    vm.runInNewContext(`${safe}\n${ret.replace('let returnOrigins = new Set();', 'var returnOrigins = new Set();')}\nreturnOrigins = new Set(${JSON.stringify(origins)});\nthis.out = getReturnUrl();`, ctx);
+const requested = block('// The one target a sign-in that is not an app', 'requestedReturn');
+function back(raw, origins = [], query = { return: raw }) {
+    const ctx = { params: new URLSearchParams(query), URL, window: { location: { origin: 'https://openvibe.network', hostname: 'openvibe.network' } }, fetch: () => new Promise(() => {}), API_BASE: 'https://openvibe.network' };
+    vm.runInNewContext(`${requested}\n${safe}\n${ret.replace('let returnOrigins = new Set();', 'var returnOrigins = new Set();')}\nreturnOrigins = new Set(${JSON.stringify(origins)});\nthis.out = getReturnUrl();`, ctx);
     return ctx.out;
 }
+// The one target (review of #1603 on cdf8d4a9): a ?next=-only link (Network's own /login?next=/apps, a pay link) is
+// where the sign-in finishes, as the purpose line says; ?return= wins when both are given.
+assert.strictEqual(back(null, [], { next: '/pay/vch_01JABCDEFGHJKMNPQRSTVWXYZ0' }), '/pay/vch_01JABCDEFGHJKMNPQRSTVWXYZ0', 'next-only finishes there');
+assert.strictEqual(back(null, [], { return: '', next: '/apps' }), '/apps', 'an empty return falls to next');
+assert.strictEqual(back(null, [], { return: '/my', next: '/pay/vch_1' }), '/my', 'return wins over next');
+assert.strictEqual(back(null, [], { next: '//evil.example/pay/vch_1' }), '/', 'next is validated like return');
 assert.strictEqual(back('https://openvibe.live/api/auth/sso/login?next=%2F'), 'https://openvibe.live/api/auth/sso/login?next=%2F');
 assert.strictEqual(back('https://openvibe.video/auth/login?next=x'), '/', 'not an owned zone, the list not read yet: home');
 assert.strictEqual(back('https://openvibe.video/auth/login?next=x', ['https://openvibe.video']), 'https://openvibe.video/auth/login?next=x', 'a manifest origin');
