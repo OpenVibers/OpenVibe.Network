@@ -136,7 +136,9 @@ body{min-height:100dvh;background:var(--bg);color:var(--text);font-family:'Inter
 /* Messages */
 .message{padding:10px 14px;border-radius:8px;font-size:12px;font-weight:500;margin-bottom:16px;display:none;animation:msg-in var(--ov-dur-3, .3s) var(--ov-ease-out, ease)}
 .message.visible{display:block}
-.message.error{background:rgba(231,76,60,0.1);border:1px solid rgba(231,76,60,0.3);color:#e74c3c}
+/* The theme's danger text mixed into its body text, on a 10% danger wash of the card: at least 4.8:1 in every built-in
+   theme (a fixed #e74c3c read 3.18:1 on Paper and 4.08:1 on Vibe, below AA). */
+.message.error{background:color-mix(in srgb,var(--danger,#ef4444) 10%,var(--bg-card));border:1px solid color-mix(in srgb,var(--danger,#ef4444) 30%,var(--bg-card));color:color-mix(in srgb,var(--danger-text,var(--danger,#ef4444)) 70%,var(--text-primary))}
 .message.success{background:rgba(46,204,113,0.1);border:1px solid rgba(46,204,113,0.3);color:#2ecc71}
 @keyframes msg-in{from{transform:translateY(-4px);opacity:0}to{transform:translateY(0);opacity:1}}
 

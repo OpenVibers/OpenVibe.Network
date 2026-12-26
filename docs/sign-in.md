@@ -128,9 +128,30 @@ Setup tab, and only a switched-on provider with its keys set is drawn on `/login
   links or merges**: the person is sent back to `/login` with "This email has an OpenVibe account: sign in to it, then
   link <provider>" (ADR-029).
 - **Linking** from the account page (`/my`, **Ways to sign in**) uses `GET /api/auth/connect/<id>?mode=link`, and
-  `DELETE /api/auth/connect/<id>/link` removes one — unless it is the last way in (no password, no passkey, no second
-  app), which answers `409 last_way_in`. `GET /api/auth/connect/apps/status` lists each app's link state for the page.
+  `DELETE /api/auth/connect/<id>/link` removes one — unless no other way in that works today would stay (no password,
+  no passkey, no second linked app that is usable now), which answers `409 last_way_in`. A linked app that is switched
+  off (by the owner or at the provider) is not a way back, and neither is one whose state cannot be read right now: when
+  only such an app would stay, the removal answers `503 ways_in_unknown` and nothing is removed. `GET
+  /api/auth/connect/apps/status` lists each app's link state for the page, with `usable` (`true`, `false`, or `null`
+  when it cannot be told), read once for the whole answer so `usable` and `can_unlink` agree with the removal itself;
+  an app the person has linked stays on that list while it is not offered, shown as not working right now. When the
+  list cannot be read, `/my` says so and never shows an app as "not linked".
 - Every start, sign-in, link, unlink and refusal is an audit row (`signin_*`), with no token, code or secret in it.
+- **A switched-off app is unavailable.** When the owner's Setup **Test** finds that the provider itself turned the
+  OpenVibe app off or deleted it (Google's `disabled_client` / `deleted_client`), it says so in plain words and records it
+  in `signin_provider_health` (migration 0149) with a one-way digest of the provider's settings it read. Until a later
+  Test passes, or the owner saves other settings for that provider (the answer is then about keys no longer in use),
+  `/login` and `GET /api/auth/connect` leave that provider out, a start from an old button comes back to
+  `/login?error=provider_unavailable` (an app's sign-in keeps its query), and a link start answers `503
+  provider_unavailable`. Wrong keys are not this: they keep the button, and the owner's own switches and keys are never
+  changed. Each Test has a place in line, when it started (never two the same): its answer is recorded only when the
+  provider's settings did not change while it ran and no Test that started later is recorded; otherwise, or when the
+  record cannot be saved, the Test answers "Unknown: …" (`unknown: true`), never a pass and never a failure. Setup's row
+  keeps the answer of the Test that started last and was confirmed; an unknown answer does not change it. A recorded
+  place more than five minutes past the clock (written while the clock ran ahead) orders nothing, for the page and for
+  Setup's row, so a passing Test after the clock is set right still brings the provider back. A `/login`
+  drawn with no provider keeps an empty, hidden place for them, so a cached copy shows a provider that is back, and a
+  page restored by Back or Forward (the back-forward cache) reads the providers again.
 
 The old Discord link-only flow keeps its paths: `/api/auth/discord/link` and `/api/auth/discord/callback` are an alias
 of the same flow, so an existing Discord app registration keeps working.
@@ -147,8 +168,9 @@ switched OpenVibe's app off (Google's `disabled_client`), deleted it or stopped 
 anyone pressing Test. Set `NETWORK_SIGNIN_WATCH_MINUTES` (at least 15, at most a day) to turn it on. Each run tests every
 switched-on provider with the same check as Test (nothing is granted). A provider that fails two runs in a row opens
 one operator alert for the owner (source `signin-watch`, pushed). The next pass, or switching the provider off, closes
-it. The watch only reads and tells: it never changes a switch, a key or a button. `test/signin-key-watch.test.js`
-covers it.
+it. An unknown answer (see above) is neither: no strike, and an open alert stays open as it is. The watch never changes
+a switch or a key; its Test is recorded like Setup's, so a confirmed "off" hides the button and a pass brings it back.
+`test/signin-key-watch.test.js` covers it.
 
 ## Signing out
 

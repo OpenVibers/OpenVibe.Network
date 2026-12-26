@@ -123,14 +123,18 @@ const image = (id, state, createdAt, extra = {}) => ({
         // A moderator cannot decide a publication with the page's own form token, nor send an image decision.
         reset();
         const tokenFor2 = csrfToken({ id: 2 }, key);   // a valid form token of the moderator's own
-        for (const form of [
-            { csrf: tokenFor2, site: 'wiki', kind: 'wiki_page', id: 'pg_a', revision: '2', decision: 'approved' },
-            { csrf: tokenFor2, site: 'media', kind: 'media_image', id: 'med_a', revision: '', decision: 'approved' },
+        // main's rule for publications (only editorial staff decide them) answers the first; an image has no decision here.
+        for (const [form, said] of [
+            [{ csrf: tokenFor2, site: 'wiki', kind: 'wiki_page', id: 'pg_a', revision: '2', decision: 'approved' }, 'Only editorial staff review the publications'],
+            [{ csrf: tokenFor2, site: 'media', kind: 'media_image', id: 'med_a', revision: '', decision: 'approved' }, 'Images are decided in OpenVibe.Vision'],
         ]) {
             const r = await fetch(`${on.base}/admin/review/action`, { method: 'POST', headers: { ...mod, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString(), redirect: 'manual' });
             assert.strictEqual(r.status, 303);
-            assert.ok(decodeURIComponent(r.headers.get('location') || '').includes('Only editorial staff decide publications here'), form.site);
+            assert.ok(decodeURIComponent(r.headers.get('location') || '').includes(said), form.site);
         }
+        // An admin (editorial staff too) cannot send an image decision either: no upstream write.
+        const adminImage = await fetch(`${on.base}/admin/review/action`, { method: 'POST', headers: { ...admin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf: csrfToken({ id: 1 }, key), site: 'media', kind: 'media_image', id: 'med_a', revision: '', decision: 'approved' }).toString(), redirect: 'manual' });
+        assert.ok(decodeURIComponent(adminImage.headers.get('location') || '').includes('Images are decided in OpenVibe.Vision'), 'an admin\'s image decision is refused');
         assert.strictEqual(wiki.seen.filter((s) => s.method === 'POST').length + media.seen.filter((s) => s.method === 'POST').length, 0, 'no upstream write');
 
         // An editor who is not a moderator: publications only; Media is never asked with their token.
