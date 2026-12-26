@@ -333,9 +333,9 @@ The bell's tabs (All · Mentions · Live · Deals & alerts · System · Agents) 
 
 A person can set a do-not-disturb window with `GET`/`PUT /api/notifications/quiet-hours` — `{ enabled, start: 'HH:MM', end: 'HH:MM', tz }`, default off at 22:00–07:00 UTC; the GET also reports `in_quiet`. Normal notification email and browser push wait until the window ends; `critical` notifications still go at once. The notification itself is always stored and appears in the bell.
 
-Each category can choose `digest`: `off` (the default, NULL), `hourly`, `daily` or `weekly`, through `PUT /api/notifications/preferences`. A digested category is not emailed one by one: `runDigests()` sends one summary email after the period is due (daily and weekly at 08:00 or later in the person's own zone, never during quiet hours: the quiet-hours zone while quiet hours are on, else the `tz` sent with the latest digest choice, which /my sends from the device and migration `0150_notification_digest_zone.sql` keeps as `digest_tz` on every category the person digests (a choice without `tz` keeps that zone, or takes it from the person's other digests), else the zone of quiet hours saved off, else UTC; an invalid `tz` is refused with 400 and `off` forgets it), lists up to 20 items and says "and N more", then marks them emailed. It runs every 15 minutes in `server/index.js` and uses the same daily caps and verified/bounced-address checks as the email queue.
+Each category can choose `digest`: `off` (the default, NULL), `hourly`, `daily` or `weekly`, through `PUT /api/notifications/preferences`. A digested category is not emailed one by one: `runDigests()` sends one summary email after the period is due (daily and weekly at 08:00 or later in the person's own zone, never during quiet hours: the quiet-hours zone while quiet hours are on, else the `tz` sent with the latest digest choice, which /my sends from the device and migration `0152_notification_digest_zone.sql` keeps as `digest_tz` on every category the person digests (a choice without `tz` keeps that zone, or takes it from the person's other digests), else the zone of quiet hours saved off, else UTC; an invalid `tz` is refused with 400 and `off` forgets it), lists up to 20 items and says "and N more", then marks them emailed. It runs every 15 minutes in `server/index.js` and uses the same daily caps and verified/bounced-address checks as the email queue.
 
-A daily or weekly digest chosen before 0150 has no zone. When /my loads and finds one, it sends the device's zone once to `POST /api/notifications/preferences/digest-zone` `{ tz }`. That call only fills: it gives each daily or weekly digest that still has no zone the person's own zone (another digest's, when one has it), else `tz`. It never changes a zone already saved, an hourly digest or one turned off. An unknown zone gets 400. It answers `{ ok, filled }`.
+A daily or weekly digest chosen before 0152 has no zone. When /my loads and finds one, it sends the device's zone once to `POST /api/notifications/preferences/digest-zone` `{ tz }`. That call only fills: it gives each daily or weekly digest that still has no zone the person's own zone (another digest's, when one has it), else `tz`. It never changes a zone already saved, an hourly digest or one turned off. An unknown zone gets 400. It answers `{ ok, filled }`.
 
 Each category can also choose `push` (migration `0129_notification_push_channel.sql`): NULL (the default) or `true` sends a browser push to the person's subscribed devices, `false` keeps that category's notices in the bell without a push. An explicit `false` wins over everything, `critical` included, as an explicit `email: false` does for mail; otherwise quiet hours hold a normal push (it is not sent later; the bell has it) and let a `critical` one through. `create()` and a keyed `upsert()`'s first sighting share this rule (`pushHeld()`), read from the database at dispatch and once more by `sendPush()` right before it sends, so a "push off" saved a moment earlier holds that push. Each switch takes `true` or `false` (also `1`/`0`; `null` on `email` and `push` for the default); anything else is refused with 400, never read as on. A request writes only the channels it names, so two edits of one category at once both stay.
 
@@ -970,6 +970,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `today_event_states` | The latest version of each OpenVibe.Today stream the events consumer heard about (seq, status, title, time, visibility) |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
 | `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
+| `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet) |
 
 ---
 
@@ -1174,7 +1175,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.501.0
-- openvibe-sdk: v0.248.0
+- openvibe-contracts: v0.503.0
+- openvibe-sdk: v0.249.0
 - openvibe-shared: v4.525.0
 <!-- versions:end -->
