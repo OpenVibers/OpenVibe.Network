@@ -173,17 +173,18 @@ a switch or a key; its Test is recorded like Setup's, so a confirmed "off" hides
 `test/signin-key-watch.test.js` covers it.
 
 **Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
-(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. Each answer is also kept as
-that provider's last test (an `ai_config_test` row per set, testable key, in Test's shape: tied to the value it tried,
-with Test's outcome rule, `passed`, `failed` or `unverified`, and `started_at` when that app's check began), so its rows
-go from Not tested to Connected or Not working after the press. A provider's check tries its client id and secret together, so
-each row's digest covers every field of that provider, as Test's does (`testedDigest`): saving a new secret makes the old
-answer stale on the client id row too. An unknown answer (see above) is kept as Test keeps it, `unverified` with
-`unknown: true`, and the box says Unknown, not Not working. It is kept once per check, and not at all when the
-sign-in settings changed while it checked, the stored keys could not be read or the row could not be saved, nor for an
-app whose row a Test answered for after that app's check began (the Test's answer is newer and stays; the page says so).
-Each app's check is that app's Test, so it is recorded in `signin_provider_health` the same way (a confirmed "off" hides
-the button, a pass brings it back). No switch, key or alert changes; the press is audited as `setup_signin_check`. A second press while a check runs shares
+(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer: **Works**, **Not working**, or
+**Not known** for an unknown answer (see above), which is neither. Each answer is also kept as that provider's last test
+(an `ai_config_test` row per set, testable key, in Test's shape: tied to the value it tried, with Test's outcome rule,
+`passed`, `failed` or `unverified`, and `started_at` when that app's check began), so its rows go from Not tested to
+Connected or Not working after the press. A provider's check tries its client id and secret together, so each row's
+digest covers every field of that provider, as Test's does (`testedDigest`): saving a new secret makes the old answer
+stale on the client id row too. An unknown answer is kept as Test keeps it, `unverified` with `unknown: true`, so it
+neither fails nor passes the rows. It is kept once per check, and not at all when the sign-in settings changed while it
+checked, the stored keys could not be read or the row could not be saved, nor for an app whose row a Test answered for
+after that app's check began (the Test's answer is newer and stays; the page says so). Each Test is recorded like
+Setup's, so a confirmed "off" hides that provider's button and a pass brings it back; no switch, key or alert changes.
+The press is audited as `setup_signin_check`, with the failing and the unknown apps apart. A second press while a check runs shares
 its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A
 discovery document with no https token endpoint counts as not working (the keys could not be checked).
 `test/setup-signin-check.test.js`, `test/setup-signin-check-records.test.js` and `test/setup-signin-check-late.test.js`

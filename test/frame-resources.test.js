@@ -115,5 +115,32 @@ const AUTH = 'Bearer tok_abcdefghijklmnopqrstuvwxyz';
     const keyed = (await createResources({ svcUrl, fetchImpl, computers, fleet: async () => [], log: { warn() {} } }).get({ auth: AUTH, subject: 'usr_me' })).body.road;
     assert.deepStrictEqual([keyed.code.road, keyed.code.provider, keyed.agent.road], ['key', 'anthropic', 'free']);
 
+    // Plan card 59: a Link from before Codes #802 reports a promotional credit among the windows. A credit expires, it never
+    // resets: it is no plan window in "Your AI" (no meter, its expiry no reset), and a credit spent to 99 % never makes
+    // Codex's week with room look full. An agent whose only reading is a spent credit still reads as spent, with no reset.
+    const credited = async () => [
+        { id: 'dev_desk', name: 'Desk', online: true, fleet: [
+            { agent: 'codex', name: 'Codex', installed: true, signed_in: true, windows: [
+                { name: 'week', pct: 20, resets_at: '2026-12-28T00:00:00Z' },
+                { name: 'promo', kind: 'promo', pct: 99, expires_at: '2026-12-25T00:00:00Z', resets_at: '2026-12-25T00:00:00Z' },
+                { name: 'bonus', pct: 97, expires_at: '2026-12-26T00:00:00Z' },
+                { name: 'credits', kind: 'credits', pct: 30, resets_at: '2026-12-29T00:00:00Z' },
+            ] },
+            { agent: 'claude-code', name: 'Claude Code', installed: true, signed_in: true, windows: [
+                { name: 'api credit', type: 'credit_grant', pct: 100, expires_at: '2026-12-27T00:00:00Z', resets_at: '2026-12-27T00:00:00Z' },
+            ] },
+        ] },
+    ];
+    const withCredit = (await createResources({ svcUrl, fetchImpl, computers, fleet: credited, log: { warn() {} } }).get({ auth: AUTH, subject: 'usr_me' })).body;
+    assert.deepStrictEqual(withCredit.harnesses.map((x) => [x.agent, x.windows]), [
+        ['codex', [{ name: 'week', pct: 20, resets_at: '2026-12-28T00:00:00Z' }, { name: 'credits', pct: 30, resets_at: '2026-12-29T00:00:00Z' }]],
+        ['claude-code', [{ name: 'api credit', pct: 100, resets_at: null }]],
+    ], 'a credit among the windows is no plan window and its expiry no reset; a plan named credits that resets stays');
+    assert.deepStrictEqual([withCredit.road.code.road, withCredit.road.code.harness], ['plan', 'codex'], JSON.stringify(withCredit.road.code));
+    const { codeFleetOf } = require('../server/frame/resources');
+    assert.deepStrictEqual((codeFleetOf(await credited())).map((f) => [f.harness, f.window_left]), [['codex', null], ['claude-code', 0]],
+        'a spent credit never fills a plan with room; a spent credit that is all an agent has is still spent');
+    console.log('  ✓ a credit among a Link\'s windows is no plan window, no reset and never fills a plan');
+
     console.log('frame-resources: one read of your AI (allowance, keys by name, who may use them, Balance), as you, nothing secret');
 })().catch((err) => { console.error(err); process.exit(1); });

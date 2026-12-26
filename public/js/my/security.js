@@ -516,7 +516,7 @@ let _histOffset = 0, _histService = '', _histTimer = null, _histLoaded = false;
 // settings change still out, never puts older settings back, and a read that fails says the settings are unknown instead
 // of leaving the last ones in view. _histReadSeq numbers the reads, _histSettingsGen the settings changes sent,
 // _histPutsOut the changes not answered yet.
-let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null;
+let _histReadSeq = 0, _histSettingsGen = 0, _histPutsOut = 0, _histLastRead = null, _histForgotAt = null;
 const HIST_TOGGLES = [['hist-pause', (d) => !d.paused], ['hist-agents', (d) => !!d.agents_allowed], ['hist-private', (d) => !!d.keep_private], ['hist-mature', (d) => !!d.keep_mature]];
 function histShowToggles(data) {
     for (const [id, on] of HIST_TOGGLES) { const cb = document.getElementById(id); cb.checked = on(data); cb.indeterminate = false; }
@@ -543,7 +543,7 @@ async function loadHistory(more) {
         const data = await apiFetch('/api/history?' + q);
         if (seq !== _histReadSeq) return; // a newer read owns the list and the settings
         // A settings change out when this read started or sent since: its answer, and the read after it, are newer.
-        if (gen === _histSettingsGen) { histShowToggles(data); _histLastRead = data.agents_last_read || null; histAgentsNote(data); }
+        if (gen === _histSettingsGen) { histShowToggles(data); _histLastRead = data.agents_last_read || null; _histForgotAt = data.agents_forgot_at || null; histAgentsNote(data); }
         if (!_histLoaded || !more) {
             const chips = document.getElementById('hist-chips');
             chips.innerHTML = `<button class="${_histService ? '' : 'active'}" onclick="histFilter('', this)">All</button>` + (data.services || []).map(s => `<button class="${_histService === s.service ? 'active' : ''}" onclick="histFilter('${esc(s.service)}', this)">${esc(s.label || s.service)} <span style="opacity:.6">${s.count}</span></button>`).join('');
@@ -581,7 +581,7 @@ async function histPutSettings(cb, body, done) {
     try {
         const settings = await apiFetch('/api/history/settings', { method: 'PUT', body: JSON.stringify(body) });
         _histPutsOut--;
-        if (gen === _histSettingsGen && !_histPutsOut) { histShowToggles(settings); histAgentsNote({ ...settings, agents_last_read: _histLastRead }); }
+        if (gen === _histSettingsGen && !_histPutsOut) { histShowToggles(settings); _histForgotAt = settings.agents_forgot_at || _histForgotAt; histAgentsNote({ ...settings, agents_last_read: _histLastRead }); }
         if (done) done();
     } catch (e) { _histPutsOut--; if (gen === _histSettingsGen) cb.checked = !cb.checked; toast(e.message, 'error'); }
     loadHistory(false);
@@ -600,6 +600,12 @@ function histAgentsNote(data) {
         const when = new Date(last.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
         const read = `An agent last read ${last.items} ${last.items === 1 ? 'item' : 'items'} on ${when} (${last.reads} ${last.reads === 1 ? 'read' : 'reads'} in all).`;
         text = text ? `${text} ${read}` : (data.agents_allowed ? read : `Agents are off. ${read}`);
+    }
+    // The forget signal: after a stop or a removal, agents drop what they kept from earlier reads.
+    const forgot = data.agents_forgot_at || _histForgotAt;
+    if (forgot && last) {
+        const when = new Date(forgot).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        text += ` Agents were told to forget what they read on ${when}.`;
     }
     note.textContent = text;
     delete note.dataset.state;
@@ -628,6 +634,42 @@ async function removeHistoryItem(ev, id) {
     ev.preventDefault(); ev.stopPropagation();
     const el = document.querySelector(`.hist-item[data-id="${id}"]`);
     try { await apiFetch('/api/history/' + id, { method: 'DELETE' }); if (el) { el.style.transition = 'opacity .2s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 200); } } catch (e) { toast(e.message, 'error'); }
+}
+
+// The Security section's cards, in page order and two reads at a time (plan new 32). All five used to start at once
+// with the rest of the page, so a phone and a desktop on one address went over the request limit.
+// A card waiting its turn reads with whichever account is active when it starts, so each one first checks that this is
+// still the header's account (myPageAccount): with A's header on screen, another tab switching to B (or to anonymous
+// mode) while the first cards loaded made the later ones list B's sessions, apps and blocks, with B's Revoke buttons.
+// The same account with a renewed token is still the same account.
+function securityCardsOwnerActive(owner) {
+    const active = localStorage.getItem('openvibe_active_account');
+    if (!owner || isAnonSession() || String(active ?? '') !== String(owner.active ?? '')) return false;
+    return active != null || getAuthToken() === owner.token;   // no account list: only the very same token
+}
+function showSecurityCardSwitched(id) {
+    const box = document.getElementById(id);
+    if (!box) return;
+    const p = document.createElement('p');
+    p.className = 'load-failed';
+    p.setAttribute('role', 'status');
+    p.textContent = 'You switched accounts in another tab. Reload this page to see this account’s settings.';
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'btn btn-outline load-again';
+    again.textContent = 'Reload';
+    again.addEventListener('click', () => location.reload());
+    p.append(' ', again);
+    box.hidden = false;
+    box.replaceChildren(p);
+}
+function loadSecurityCards() {
+    const owner = (typeof myPageAccount !== 'undefined' && myPageAccount)
+        || { active: localStorage.getItem('openvibe_active_account'), token: getAuthToken() };
+    const cards = [[loadMfaSettings, 'mfa-settings'], [loadPasskeySettings, 'passkey-settings'],
+        [loadSessions, 'sessions-list'], [loadApps, 'apps-list'], [loadBlocks, 'blocks-list']];
+    return loadInTurn(cards.map(([load, id]) => () => (securityCardsOwnerActive(owner) ? load() : showSecurityCardSwitched(id))),
+        SECURITY_READS_AT_ONCE);
 }
 
 // Sessions

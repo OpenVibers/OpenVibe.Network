@@ -933,10 +933,11 @@ function createSetupRoutes(opts = {}) {
     });
 
     // "Check all now" (plan new 31): the very check the sign-in key watch runs on its schedule, Setup's Test on every
-    // sign-in app that is set up and switched on, now, with each app's answer. No switch, key or alert changes. A second
-    // press while one runs gets the same answer, but only while the sign-in settings are the ones that check started
-    // from: a key saved or an app switched since then (the store's revision moved) starts a check of its own, so the
-    // answer is never about keys that are no longer stored.
+    // sign-in app that is set up and switched on, now, with each app's answer (works, not working, or unknown). Each Test
+    // is recorded as Setup's is (health.js: a confirmed "off" hides the button, a pass brings it back); no switch, key or
+    // alert changes. A second press while one runs gets the same answer, but only while the sign-in settings are the
+    // ones that check started from: a key saved or an app switched since then (the store's revision moved) starts a
+    // check of its own, so the answer is never about keys that are no longer stored.
     // Each app's answer is also that app's last test, as if Test had been pressed on its key rows (recordSigninTests),
     // so its Setup row says Connected or Not working after the press. Once per check, however many presses share it.
     let signinCheck = null;   // { revision, promise }
@@ -1060,7 +1061,7 @@ function createSetupRoutes(opts = {}) {
             const out = await signinCheck.promise;
             try {
                 await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
-                    .run(req.user.id, 'setup_signin_check', JSON.stringify({ checked: out.results.length, failing: out.results.filter((x) => !x.ok && !x.unknown).map((x) => x.id) }));
+                    .run(req.user.id, 'setup_signin_check', JSON.stringify({ checked: out.results.length, failing: out.results.filter((x) => !x.ok && !x.unknown).map((x) => x.id), unknown: out.results.filter((x) => x.unknown).map((x) => x.id) }));
             } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
             const apps = out.results.map(({ unchecked, ...a }) => ({ ...a, recorded: out.recorded.has(a.id) }));
             const missed = apps.filter((a) => !a.recorded).length;
