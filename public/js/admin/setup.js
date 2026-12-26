@@ -343,6 +343,7 @@ function setupRender(root) {
         if (g.counts.unknown) counts.push('<span class="setup-count is-muted">' + g.counts.unknown + ' not known</span>');
         return '<section class="setup-group" id="setup-group-' + esc(g.id) + '" aria-labelledby="setup-group-h-' + esc(g.id) + '">'
             + '<h3 id="setup-group-h-' + esc(g.id) + '">' + esc(g.label) + ' ' + counts.join(' ') + '</h3>'
+            + (g.id === 'sign-in-apps' ? setupSigninCheckHtml() : '')
             + '<ol class="setup-rows">' + g.rows.map(setupRowHtml).join('') + '</ol></section>';
     }).join('');
     const empty = d.empty_groups && d.empty_groups.length
@@ -369,6 +370,67 @@ function setupRender(root) {
         if (li) setupShowResult(li, 'Ready. It saves when you confirm it\'s you (the bar at the top).', 'muted');
     }
     if (window.OVForms && window.OVForms.enhance) window.OVForms.enhance(root);
+}
+
+// "Check all now" under Sign-in apps (plan new 31): the sign-in key watch's check, right away, one line per app that is
+// switched on (POST /api/admin/setup/sign-in-check). An app that works has its open watch alert closed, and its line
+// says so; nothing else changes. The last answer stays on screen until the page reloads.
+function setupSigninCheckHtml() {
+    return '<div class="setup-signin-check">'
+        + '<button type="button" class="btn pai-quiet" data-act="signin-check"><i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now</button>'
+        + '<span class="muted">Tests every sign-in app that is switched on, the way the login page uses it.</span>'
+        + '<div class="setup-result is-muted" data-signin-results role="status"' + (SETUP.signinCheck ? '>' + setupSigninResultsHtml(SETUP.signinCheck) : ' hidden>') + '</div>'
+        + '</div>';
+}
+
+function setupSigninResultsHtml(r) {
+    if (!r) return '';
+    if (r.master_on === false) return '<p>Sign-in apps are all switched off, so none was checked.</p>';
+    const apps = Array.isArray(r.apps) ? r.apps : [];
+    if (!apps.length) return '<p>No sign-in app is switched on yet, so none was checked.</p>';
+    // An unknown answer (the Test confirmed nothing: a newer one is recorded, or the keys changed while it ran) is
+    // neither Works nor Not working.
+    const tone = (a) => (a.ok ? 'is-ok' : a.unknown ? 'is-muted' : 'is-bad');
+    const bad = apps.filter((a) => !a.ok && !a.unknown).length;
+    const unknown = apps.filter((a) => !a.ok && a.unknown).length;
+    const parts = [];
+    if (bad) parts.push(bad + ' not working');
+    if (unknown) parts.push(unknown + ' not known');
+    const head = 'Checked ' + setupPlural(apps.length, 'app', 'apps') + ': ' + (parts.length ? parts.join(', ') + '.' : 'all working.');
+    return '<p><strong>' + esc(head) + '</strong></p><ul class="setup-signin-list">'
+        + apps.map((a) => '<li class="' + tone(a) + '"><strong>' + esc(a.name) + '</strong> '
+            + '<span class="setup-state ' + tone(a) + '">' + (a.ok ? 'Works' : a.unknown ? 'Not known' : 'Not working') + '</span> '
+            + '<span>' + esc(a.message) + '</span>'
+            + (a.ok && a.alert_closed ? ' <span class="setup-signin-closed">Its alert is closed.</span>' : '') + '</li>').join('')
+        + '</ul>'
+        + (r.alerts_not_closed ? '<p>An open alert could not be closed now. The next scheduled check closes it.</p>' : '');
+}
+
+// Only the latest press may draw its answer: an earlier one that answers late (a key was saved and the rows drawn
+// again in between) is about keys that may be gone. The box is found again when the answer comes, as the rows may
+// have been drawn again while it waited.
+let setupSigninSeq = 0;
+async function setupSigninCheck(button) {
+    const seq = ++setupSigninSeq;
+    const boxNow = () => document.querySelector('[data-signin-results]');
+    let box = boxNow();
+    button.disabled = true;
+    button.innerHTML = '<i class="fa-solid fa-flask" aria-hidden="true"></i> Checking…';
+    if (box) { box.className = 'setup-result is-muted'; box.textContent = 'Asking each sign-in app\'s provider…'; box.hidden = false; }
+    try {
+        const r = await api('/api/admin/setup/sign-in-check', { method: 'POST', body: {} });
+        if (seq !== setupSigninSeq) return;
+        SETUP.signinCheck = r;
+        box = boxNow();
+        if (box) { box.className = 'setup-result is-muted'; box.innerHTML = setupSigninResultsHtml(r); box.hidden = false; }
+    } catch (err) {
+        if (seq !== setupSigninSeq) return;
+        box = boxNow();
+        if (box) { box.className = 'setup-result is-bad'; box.textContent = err.message || 'The check did not run.'; box.hidden = false; }
+    } finally {
+        button.disabled = false;
+        button.innerHTML = '<i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now';
+    }
 }
 
 /**
@@ -912,6 +974,7 @@ async function setupClick(ev) {
     const button = ev.target.closest('button[data-act]');
     if (!button || button.type === 'submit') return;
     if (button.dataset.act === 'retry') return setupRetry(button, button.dataset.service);
+    if (button.dataset.act === 'signin-check') return setupSigninCheck(button);
     const { li, row } = setupRowOf(button);
     if (!row) return;
     const act = button.dataset.act;

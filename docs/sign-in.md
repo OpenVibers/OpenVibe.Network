@@ -167,10 +167,22 @@ once. Each row's description carries the exact redirect URI to copy into that pr
 switched OpenVibe's app off (Google's `disabled_client`), deleted it or stopped taking its keys is caught without
 anyone pressing Test. Set `NETWORK_SIGNIN_WATCH_MINUTES` (at least 15, at most a day) to turn it on. Each run tests every
 switched-on provider with the same check as Test (nothing is granted). A provider that fails two runs in a row opens
-one operator alert for the owner (source `signin-watch`, pushed). The next pass, or switching the provider off, closes
-it. An unknown answer (see above) is neither: no strike, and an open alert stays open as it is. The watch never changes
-a switch or a key; its Test is recorded like Setup's, so a confirmed "off" hides the button and a pass brings it back.
-`test/signin-key-watch.test.js` covers it.
+one operator alert for the owner (source `signin-watch`, pushed). The next pass (or one of Check all now, below), or
+switching the provider off, closes it. An unknown answer (see above) is neither: no strike, and an open alert stays open
+as it is. The watch never changes a switch or a key; its Test is recorded like Setup's, so a confirmed "off" hides the
+button and a pass brings it back. `test/signin-key-watch.test.js` covers it.
+
+**Check all now** (Setup, under Sign-in apps, owner only) runs the watch's check right away, even with the watch off
+(`POST /api/admin/setup/sign-in-check`), and shows each switched-on provider's answer. No switch, key or row state
+changes; its Tests are recorded like the watch's (an "off" hides the button, a pass brings it back), and the press is
+audited as `setup_signin_check`. An unknown answer shows as Not known: it neither passes nor fails, and closes
+nothing. A provider that works has its open watch alert closed at once (its line says "Its alert is closed."; the
+notification turns to Resolved), unless a key was saved or an app switched
+since the check began, or a watch run reported it failing after that. A failing provider never opens an alert here, and
+after such a close the watch again needs two failed runs to open one. A second press while a check runs shares
+its answer only while the sign-in settings are unchanged: after a key is saved or an app switched, it checks again. A
+discovery document with no https token endpoint counts as not working (the keys could not be checked).
+`test/setup-signin-check.test.js` covers it.
 
 ## Signing out
 
