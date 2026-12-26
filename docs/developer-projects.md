@@ -282,7 +282,7 @@ Loopback only, service tokens for `openvibe.network`, `Cache-Control: no-store`.
 | Route | Capability | Result |
 |---|---|---|
 | `GET /internal/agents/:agent` | `network.project.read` | `{ agent, grants, budgets }`: the agent's active, unexpired grants at the caller's audience (`capability`, `audience`, `mode`, `effective_mode`, `sensitive`, `expires_at`) and those grants' budgets; `grants: []` when the caller's audience has none or the agent is not `active`. `project_id`, `owner` and `host` only for a service the agent concerns (an active grant at its audience, or its service host); any other caller gets `agent: { id, subject }`; `404 agent.not_found` |
-| `POST /internal/confirmations` | `network.confirmation.manage` | `{ requested_by: { type: 'agent', id }, capability, summary, details?, resources?, request_digest, session_id?, ttl_s? }` → `201 { confirmation }` pending, or `200` when a standing rule approved it. The owner is the agent's, never the body's; the capability must be the caller's own (`403 confirmation.wrong_audience`) |
+| `POST /internal/confirmations` | `network.confirmation.manage` | `{ requested_by: { type: 'agent', id }, capability, summary, details?, resources?, request_digest, session_id?, ttl_s? }` → `201 { confirmation }` pending, or `200` when a standing rule approved it. The owner is the agent's, never the body's; the capability must be the caller's own (`403 confirmation.wrong_audience`). With `NETWORK_CONFIRMATION_RESUME=1` (off by default) the same agent, capability, audience, `request_digest` and `session_id` get back the live one (pending, approved and unused, or denied, before its `expires_at` and created within this request's `ttl_s`) with `resumed: true`, the status still by its state |
 | `GET /internal/confirmations/:id` | `network.confirmation.manage` | `{ confirmation, used_at }` |
 | `POST /internal/confirmations/:id/consume` | `network.confirmation.manage` | `{ request_digest }` → `{ confirmation, used_at }`, once, after re-checking the agent, its owner, host, grant and budget, and that the standing rule that approved it (if one did) is not revoked; `409 confirmation.used`, `.mismatch`, `.expired`, `.cancelled`, `.not_pending`, `.agent_inactive`, or `403 grant.not_delegated` |
 | `POST /internal/confirmations/:id/cancel` | `network.confirmation.manage` | `{ confirmation }`; a pending or approved-unused one becomes `cancelled`, again is a no-op, a used, denied or expired one is `409 confirmation.not_pending` |
@@ -330,6 +330,7 @@ Until the relay is turned on in an environment, nobody else receives these event
 | `DEV_MAX_PROJECTS_PER_OWNER` | 10 | Active projects per owner |
 | `DEV_MAX_APPS_PER_PROJECT` | 20 | Active apps per project |
 | `AGENT_HOST_SERVICES` | unset: `actor` | First-party services (OAuth client ids) that may host a member's agents (comma list; `docs/t2-projects-and-grants.md`). Each must also be an OAuth client. Unset means the code default; an empty value means none. |
+| `NETWORK_CONFIRMATION_RESUME` | off | `1` lets `POST /internal/confirmations` return the live confirmation for an action already asked instead of a second ask |
 
 ## Known gaps (next steps)
 

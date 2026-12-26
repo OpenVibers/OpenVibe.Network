@@ -97,6 +97,8 @@ function settings(config) {
         maxAppsPerProject: num(d.maxAppsPerProject, 20, 1, 1000),
         // First-party services that may host agents (OAuth client ids, AGENT_HOST_SERVICES). Unset = actor; empty = none.
         agentHostServices: new Set(list(orDefault(d.agentHostServices, DEFAULT_AGENT_HOST_SERVICES))),
+        // A confirmation asked again resumes the live one (NETWORK_CONFIRMATION_RESUME=1; off unless exactly true).
+        confirmationResume: d.confirmationResume === true,
     };
 }
 

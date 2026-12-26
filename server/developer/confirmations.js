@@ -124,7 +124,16 @@ async function checkAuthority(db, agent, capability, settings) {
  * Create a confirmation for an agent's sensitive use of `capability`, asked by `audience` (the owning service). The
  * owner is the agent's, never the caller's say. A live standing rule approves it at once. → the contract document.
  */
-async function create(db, { agentId, capability, audience, summary, details, resources, requestDigest, sessionId, ttlS }, { ctx, settings } = {}) {
+async function create(db, input, opts) { return (await createOrResume(db, input, opts)).confirmation; }
+
+/**
+ * `create`, and with settings.confirmationResume (NETWORK_CONFIRMATION_RESUME=1, off by default) a request already
+ * asked comes back as the row it has instead of a second ask: same agent, owner, project, capability, audience,
+ * request_digest and session_id, pending, approved and unused, or denied, before its own expires_at and created within
+ * this request's ttl (so a shorter policy wins and no window grows). It is looked up after authority is re-checked,
+ * under the agent's row lock, so two asks at once make one row. → { confirmation, resumed }
+ */
+async function createOrResume(db, { agentId, capability, audience, summary, details, resources, requestDigest, sessionId, ttlS }, { ctx, settings } = {}) {
     const invalid = (d) => fail(422, 'confirmation.invalid', d);
     if (!agents.AGENT_ID_RE.test(String(agentId))) fail(404, 'agent.not_found', 'no such agent');
     if (!capabilities.get(String(capability))) fail(404, 'grant.unknown_capability', 'no such capability in the catalog');
@@ -138,13 +147,26 @@ async function create(db, { agentId, capability, audience, summary, details, res
     if (sessionId != null && !SESSION_RE.test(String(sessionId))) invalid('session_id is 8-128 of [A-Za-z0-9._:-]');
     const ttl = ttlS == null ? TTL.default : Number(ttlS);
     if (!Number.isInteger(ttl) || ttl < TTL.min || ttl > TTL.max) invalid(`ttl_s is ${TTL.min}-${TTL.max}`);
-    const id = ids.newId('confirmation');
+    const resume = !!(settings || policy.settings()).confirmationResume;
+    let id = ids.newId('confirmation');
     let created = null;
+    let resumed = false;
     await db.tx(async () => {
         const agent = await db.prepare('SELECT * FROM dev_agents WHERE id = ? FOR UPDATE').get(agentId);
         if (!agent) fail(404, 'agent.not_found', 'no such agent');
         await checkAuthority(db, agent, capability, settings);
         const now = nowIso();
+        const prior = resume ? await db.prepare(`SELECT * FROM dev_confirmations WHERE agent_id = ? AND owner_subject = ? AND project_id = ? AND capability = ?
+                    AND audience = ? AND request_digest = ? AND session_id IS NOT DISTINCT FROM ? AND expires_at > ? AND created_at > ?
+                    AND (state IN ('pending', 'denied') OR (state = 'approved' AND used_at IS NULL)) ORDER BY created_at DESC, id DESC LIMIT 1`)
+            .get(agent.id, agent.owner_subject, agent.project_id, capability, audience, String(requestDigest), sessionId == null ? null : String(sessionId),
+                now, new Date(Date.parse(now) - ttl * 1000).toISOString()) : null;
+        if (prior) {
+            id = prior.id;
+            resumed = true;
+            await audit(db, prior, 'confirmation.resumed', { actor: `service:${audience}`, detail: { state: prior.state }, ctx });
+            return;
+        }
         const pending = await db.prepare("SELECT count(*) AS n FROM dev_confirmations WHERE agent_id = ? AND state = 'pending' AND expires_at > ?").get(agent.id, now);
         if (Number(pending.n) >= MAX_PENDING) fail(429, 'confirmation.too_many_pending', `at most ${MAX_PENDING} pending confirmations per agent`);
         const rule = await db.prepare(`SELECT * FROM dev_standing_rules WHERE agent_id = ? AND capability = ? AND revoked_at IS NULL
@@ -167,8 +189,8 @@ async function create(db, { agentId, capability, audience, summary, details, res
         if (rule) await audit(db, row, 'confirmation.approved', { actor: `rule:${rule.id}`, detail: { rule_id: Number(rule.id), standing_rule: rule.rule }, ctx });
         created = { state: row.state, owner: agent.owner_subject, name: agent.name };
     });
-    if (created.state === 'pending') await notifyOwner(db, created, summary);
-    return confirmationView(await db.prepare('SELECT * FROM dev_confirmations WHERE id = ?').get(id));
+    if (created && created.state === 'pending') await notifyOwner(db, created, summary);
+    return { confirmation: confirmationView(await db.prepare('SELECT * FROM dev_confirmations WHERE id = ?').get(id)), resumed };
 }
 
 let notifier = null;
@@ -503,7 +525,8 @@ function router() {
  * /internal/confirmations — the owning service's side (service tokens with network.confirmation.manage; the guard is
  * the mount's, server/internal/routes.js). The caller's audience is openvibe.<service> from its token's sub.
  *   POST /             { requested_by: { type: 'agent', id }, capability, summary, details?, resources?, request_digest,
- *                        session_id?, ttl_s? }   201 { confirmation } pending, 200 { confirmation } approved by a rule
+ *                        session_id?, ttl_s? }   201 { confirmation } pending, 200 { confirmation } approved by a rule;
+ *                        with NETWORK_CONFIRMATION_RESUME=1 a live match comes back as it is, with resumed: true
  *   GET  /:id          { confirmation, used_at }
  *   POST /:id/consume  { request_digest }   { confirmation, used_at }
  *   POST /:id/cancel   { confirmation }
@@ -521,9 +544,11 @@ function internalRouter() {
             const b = body(req);
             const by = b.requested_by && typeof b.requested_by === 'object' ? b.requested_by : {};
             if (by.type !== 'agent') fail(422, 'confirmation.invalid', "requested_by is { type: 'agent', id: 'agt_…' }");
-            const c = await create(req.app.locals.db, { agentId: by.id, capability: b.capability, audience: aud(req), summary: b.summary, details: b.details,
-                resources: b.resources, requestDigest: b.request_digest, sessionId: b.session_id, ttlS: b.ttl_s }, { ctx: req.ov, settings: policy.settings(req.app.locals.config) });
-            res.status(c.state === 'pending' ? 201 : 200).json({ confirmation: c });
+            const { confirmation: c, resumed } = await createOrResume(req.app.locals.db, { agentId: by.id, capability: b.capability, audience: aud(req), summary: b.summary,
+                details: b.details, resources: b.resources, requestDigest: b.request_digest, sessionId: b.session_id, ttlS: b.ttl_s },
+            { ctx: req.ov, settings: policy.settings(req.app.locals.config) });
+            // The status follows the state, resumed or not: 201 still means "wait for the owner".
+            res.status(c.state === 'pending' ? 201 : 200).json({ confirmation: c, ...(resumed ? { resumed: true } : {}) });
         } catch (err) { send(req, res, err); }
     });
     r.get('/:id', handle(async (db, _a, req) => await read(db, { id: req.params.id, audience: aud(req) })));
@@ -542,6 +567,6 @@ function start(db, { intervalMs = 60_000 } = {}) {
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
 module.exports = {
-    create, read, consume, cancel, internalRouter, list, get, decide, cancelFor, expireDue, confirmationView, ruleView, listRules, revokeRule, ownerRules, revokeOwnerRule, router, start, stop, setNotifier,
+    create, createOrResume, read, consume, cancel, internalRouter, list, get, decide, cancelFor, expireDue, confirmationView, ruleView, listRules, revokeRule, ownerRules, revokeOwnerRule, router, start, stop, setNotifier,
     MAX_PENDING,
 };

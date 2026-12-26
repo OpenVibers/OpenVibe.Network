@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { keyRow, taskRow, settleAlternatives, settleDependents, checklist, TASKS_SCHEMA } = require('../server/admin/setup');
+const { triedDigest } = require('../server/admin/ai-config-proxy');
 
 const field = (title, feature, account, extra = {}) => ({
     title, type: 'string', 'x-group': account, 'x-required-for': feature, 'x-owner-input': { group: 'design-publishing', unlocks: 'x' }, ...extra,
@@ -27,7 +28,9 @@ const failing = ns('codes.publishing2', { 'gh.client_id': 'Ov23liEXAMPLE' }, {
     'gh.client_id': field('GitHub client ID', 'GitHub sign-in', 'GitHub'),
     'gh.client_secret': field('GitHub client secret', 'GitHub sign-in', 'GitHub'),
 });
-const tests = new Map([['codes|codes.publishing2|gh.client_id', { passed: false, message: 'GitHub answered 401', at: '2026-12-21T00:00:00Z', tried: null }]]);
+// A test counts only for the value it tried (plan 332): the fixture carries the digest of the value set now.
+const tests = new Map([['codes|codes.publishing2|gh.client_id', [{ passed: false, outcome: 'failed', message: 'GitHub answered 401', at: '2026-12-21T00:00:00Z',
+    tried: triedDigest('codes', 'codes.publishing2', 'gh.client_id', 'Ov23liEXAMPLE', null) }]]]);
 const tasks = Object.entries(TASKS_SCHEMA.properties).map(([k, p]) => taskRow(k, p, null));
 const rows = settleDependents(settleAlternatives([...rowsOf('codes', store), ...rowsOf('codes', failing, tests), ...tasks]));
 const by = (title) => rows.find((r) => r.title === title);
@@ -129,7 +132,8 @@ assert.deepStrictEqual(onlyNeeded(cr), []);
 assert.strictEqual(checklist(cr).counts.actions, 0);
 // failed: the staged app's test failed: an error on that app, never a reason to need every other app
 cr = connectRows({ google_client_id: '123.apps.googleusercontent.com' },
-    new Map([['connect|connect.signin_apps|google_client_id', { passed: false, message: 'invalid_client', at: '2026-12-21T00:00:00Z', tried: null }]]));
+    new Map([['connect|connect.signin_apps|google_client_id', [{ passed: false, outcome: 'failed', message: 'invalid_client', at: '2026-12-21T00:00:00Z',
+        tried: triedDigest('connect', 'connect.signin_apps', 'google_client_id', '123.apps.googleusercontent.com', null) }]]]));
 assert.strictEqual(st(cr).google_client_id, 'not_working');
 assert.deepStrictEqual(onlyNeeded(cr), ['google_client_secret'], 'the other apps are not required');
 assert.ok(['twitch', 'linear', 'notion', 'meta', 'twilio'].every((a) => st(cr)[`${a}_client_id`] === 'optional' && st(cr)[`${a}_client_secret`] === 'optional'));
@@ -184,5 +188,60 @@ assert.strictEqual(gv.step.state, 'needs_you');
 assert.ok(gv.step.plain.startsWith('1 thing here waits on you.') && /1 is set but not working/.test(gv.step.plain), gv.step.plain);
 assert.strictEqual(gv.left.text, 'Sign-in apps · 1 waiting, 1 not working');
 assert.ok(S.setupSummary(gv.sl.counts).startsWith('1 thing needs you (2 steps) · 1 not working'), S.setupSummary(gv.sl.counts));
+
+// ── dependent steps and Not tested together (PR #1619 review on 0e4169bc: main's actions and this PR's untested) ──
+// A saved sign-in app whose test has not passed yet is the owner's chosen option: the other apps stay optional, it is
+// counted as Not tested (never as an action, never as connected), and a half-made app's dependent key counts once.
+const twitchOnly = { twitch_client_id: 'tw-123', twitch_client_secret: secretSet };
+cr = connectRows(twitchOnly);
+assert.deepStrictEqual([st(cr).twitch_client_id, st(cr).twitch_client_secret], ['untested', 'untested'], 'saved, no test passed yet');
+assert.deepStrictEqual(onlyNeeded(cr), [], 'a saved, untested app covers the group: no other app is asked for');
+assert.ok(['google', 'linear', 'notion', 'meta', 'twilio'].every((a) => st(cr)[`${a}_client_id`] === 'optional'));
+let cl = checklist(cr);
+assert.deepStrictEqual([cl.counts.actions, cl.counts.needed, cl.counts.untested, cl.counts.connected], [0, 0, 2, 0], 'Not tested is counted apart, not as connected');
+assert.strictEqual(cl.groups[0].counts.untested, 2);
+// a failed chosen app keeps the group covered too, whatever its state (main #1623 rule kept through the merge)
+cr = connectRows(twitchOnly, new Map([['connect|connect.signin_apps|twitch_client_id', [{ passed: false, outcome: 'failed', message: 'invalid_client', at: '2026-12-21T00:00:00Z',
+    tried: triedDigest('connect', 'connect.signin_apps', 'twitch_client_id', 'tw-123', null) }]]]));
+assert.deepStrictEqual([st(cr).twitch_client_id, st(cr).twitch_client_secret], ['not_working', 'untested']);
+assert.deepStrictEqual(onlyNeeded(cr), [], 'a failed chosen key does not make every other app needed');
+// mixed: one app made in full and untested, a second app started (ID set, untested) with its secret to give
+cr = connectRows({ ...twitchOnly, google_client_id: 'g-123' });
+assert.deepStrictEqual(onlyNeeded(cr), ['google_client_secret']);
+cl = checklist(cr);
+assert.deepStrictEqual([cl.counts.actions, cl.counts.needed, cl.counts.untested], [1, 1, 3]);
+// an unstarted app's two needed keys fold into one action beside a saved, untested key in the same group
+const mixed = settleDependents([
+    keyRowOf('connect/c/twitch_client_id', 'needed', { kind: 'key', service: 'connect', namespace: 'c', account: 'Sign-in apps', required_for: 'Twitch sign-in' }),
+    keyRowOf('connect/c/twitch_client_secret', 'needed', { kind: 'key', service: 'connect', namespace: 'c', account: 'Sign-in apps', required_for: 'Twitch sign-in' }),
+    keyRowOf('connect/c/google_client_id', 'untested', { kind: 'key', service: 'connect', namespace: 'c', account: 'Sign-in apps', required_for: 'Google sign-in', testable: true }),
+    keyRowOf('connect/c/meta_client_id', 'not_working', { kind: 'key', service: 'connect', namespace: 'c', account: 'Sign-in apps', required_for: 'Meta sign-in' }),
+]);
+assert.strictEqual(mixed[2].after, undefined, 'a saved key is never folded as a step');
+gv = guideOf(mixed);
+assert.deepStrictEqual([gv.sl.counts.actions, gv.sl.counts.needed, gv.sl.counts.untested, gv.sl.counts.not_working], [1, 2, 1, 1]);
+assert.strictEqual(gv.step.count, 1, 'the guide counts the dependent step once, as Setup does');
+assert.strictEqual(gv.step.untested, 1);
+assert.strictEqual(gv.step.broken, 1);
+assert.strictEqual(gv.step.state, 'needs_you');
+assert.ok(gv.step.plain.startsWith('1 thing here waits on you.') && /1 is set but not working/.test(gv.step.plain) && /1 saved key is not tested yet: press Test/.test(gv.step.plain), gv.step.plain);
+assert.deepStrictEqual(gv.step.rows, ['connect/c/twitch_client_id', 'connect/c/twitch_client_secret', 'connect/c/meta_client_id', 'connect/c/google_client_id'],
+    'the waiting rows, then the one to test');
+assert.strictEqual(gv.left.text, 'Sign-in apps · 1 waiting, 1 not working, 1 to test');
+assert.strictEqual(S.setupSummary(gv.sl.counts), '1 thing needs you (2 steps) · 1 not working · 1 not tested · 0 connected');
+// only untested: not done, never "All connected", and the Finish list says what to test
+gv = guideOf([keyRowOf('connect/c/google_client_id', 'untested', { testable: true }), keyRowOf('connect/c/twitch_client_id', 'optional')]);
+assert.strictEqual(gv.step.state, 'todo');
+assert.strictEqual(gv.step.count, 0);
+assert.strictEqual(gv.step.plain, '1 saved key is not tested yet: press Test on it below.');
+assert.strictEqual(gv.left.text, 'Sign-in apps · 1 to test');
+assert.strictEqual(S.setupSummary(gv.sl.counts), '0 things need you · 0 not working · 1 not tested · 0 connected · 1 optional');
+
+// ── The module's own description keeps main's rule (#1623) beside this PR's (plan 332): a merge of main into #1619 had
+//    replaced the not_working sentence, so the description no longer said a failing key counts in not_working only ──
+// The sentence is read with its line breaks joined: main's #1679 wrapped that paragraph again around its provider note.
+const doc = fs.readFileSync(path.join(__dirname, '..', 'server', 'admin', 'setup.js'), 'utf8').split('*/')[0].replace(/\n \* ?/g, ' ');
+assert.ok(doc.includes('a provider error stays its own Not working row, counted in counts.not_working only.'), 'a failing key is counted in counts.not_working only');
+assert.ok(/counted in counts\.untested only \(plan 332\)/.test(doc), 'a saved key not tested yet is counted in counts.untested only');
 
 console.log('setup dependent steps: one sign-up and a to-do that follows another are one owner action; provider errors stay their own: passed');
