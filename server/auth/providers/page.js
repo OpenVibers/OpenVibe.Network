@@ -5,7 +5,8 @@
  * and one link per switched-on provider are in the HTML as it leaves the server, not added by script.
  *
  * Only providers the owner has set up are drawn (config.isEnabled): a button that leads to "not configured" is worse
- * than no button. When none is, the section is left out and the page reads as it did before.
+ * than no button, and so is one whose app the provider itself switched off (health.js). When none is, the section is
+ * left out and the page reads as it did before.
  *
  *   const { html, providers } = await signInPage({ db, baseUrl, file })
  */
@@ -65,13 +66,22 @@ function inner(providers, hrefFor = (p) => `/api/auth/connect/${encodeURICompone
         + `<p class="providers-note">${NOTE}</p>`;
 }
 
+// The place the providers go when none is offered as the page leaves the server: empty and hidden, so it reads as before,
+// but there for login.js to fill. The page is cached (a minute, and longer in a browser's back-forward cache): without
+// it, a page drawn while the only provider was unavailable could never show that provider again once it is back.
+const MOUNT = '<section class="providers" id="signin-providers" hidden></section>';
+
 function section(providers, hrefFor) {
     if (!providers.length) return '';
     return `<section class="providers" id="signin-providers" aria-labelledby="providers-head">${inner(providers, hrefFor)}</section>`;
 }
 
-/** Replace the head's description and the card's provider marker; leave everything else exactly as the file wrote it. */
-function render(src, providers, hrefFor) {
+/**
+ * Replace the head's description and the card's provider marker; leave everything else exactly as the file wrote it.
+ * `hrefFor`: each provider's start link (default /api/auth/connect/<id>). `mount`: the sign-in view, which keeps an
+ * empty place for providers when none is offered now (MOUNT).
+ */
+function render(src, providers, hrefFor, { mount = false } = {}) {
     const names = providers.map((p) => p.name);
     const description = names.length
         ? `Sign in to OpenVibe with ${listNames(names)} — one account across OpenVibe.Live, OpenVibe.Tools, OpenVibe.Games and OpenVibe.Media.`
@@ -83,7 +93,7 @@ function render(src, providers, hrefFor) {
             .replace(/(<meta property="og:description" content=")[^"]*(">)/, `$1${esc(description)}$2`);
     }
     if (!html.includes(MARK)) return html;      // an older page: the server-side buttons are simply not there
-    return html.replace(MARK, () => section(providers, hrefFor));
+    return html.replace(MARK, () => (providers.length || !mount ? section(providers, hrefFor) : MOUNT));
 }
 
 /** The page as it goes out, with the providers this Network offers today. */
@@ -93,13 +103,16 @@ async function signInPage({ db, baseUrl, file = LOGIN, providers: wanted = true,
         try {
             const store = await configNs.forDb(db, baseUrl);
             const all = await store.get();
-            providers = (all && all.signin_switch === false) ? [] : configNs.enabledProviders(store);
+            // Only an answer confirmed for the settings in use hides a provider; a record that cannot be read hides
+            // nothing (the same as GET /api/auth/connect, index.js snapshot).
+            const off = await require('./health').unavailable(db, store).catch(() => new Map());
+            providers = (all && all.signin_switch === false) ? [] : configNs.enabledProviders(store).filter((p) => !off.has(p.id));
         } catch { /* a fresh database without the namespace: no buttons, the page still works */ }
     }
     // On /login each link already carries what login.js providerStartUrl() adds, so the first paint (and a page
     // whose refresh of the list fails) sends the sign-in back to the same place as the refreshed buttons.
     const query = path === '/login' ? loginQuery(url) : '';
-    let html = render(source(file), providers, query ? (p) => providerHref(p.id, query) : undefined);
+    let html = render(source(file), providers, query ? (p) => providerHref(p.id, query) : undefined, { mount: !!wanted });
     const purpose = path === '/login' ? loginPurpose(returnTo) : '';
     if (purpose) {
         html = html.replace('<p class="login-purpose" id="login-purpose" hidden></p>', () => `<p class="login-purpose" id="login-purpose">${esc(purpose)}</p>`);
@@ -170,4 +183,4 @@ function landingPath(returnTo) {
     } catch { return ''; }
 }
 
-module.exports = { signInPage, loginReturnTarget, loginPurpose, landingPath, providerHref, render, section, inner, button, listNames, MARK };
+module.exports = { signInPage, loginReturnTarget, loginPurpose, landingPath, providerHref, render, section, inner, button, listNames, MARK, MOUNT };

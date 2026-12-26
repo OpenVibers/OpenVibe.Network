@@ -169,11 +169,23 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
         }
     });
 
+    // ─── POST /api/notifications/preferences/digest-zone ───
+    // Body: { tz }. /my sends the device's zone once when a daily or weekly digest has none; fills only empty zones.
+    router.post('/preferences/digest-zone', requireAuth, async (req, res) => {
+        try {
+            const filled = await notificationService.fillDigestZone(req.user.id, (req.body || {}).tz);
+            res.json({ ok: true, filled });
+        } catch (err) {
+            if (err.status === 400) return res.status(400).json({ ok: false, error: err.message });
+            res.status(500).json({ ok: false, error: 'Failed to save the digest zone' });
+        }
+    });
+
     // ─── PUT /api/notifications/preferences ────────────────
-    // Body: { category, enabled, sound, toasts, email, digest, push }
+    // Body: { category, enabled, sound, toasts, email, digest, push, tz } (tz: the digest's zone, read with digest)
     router.put('/preferences', requireAuth, async (req, res) => {
         try {
-            const { category, enabled, sound, toasts, email, digest, push } = req.body;
+            const { category, enabled, sound, toasts, email, digest, push, tz } = req.body;
             if (!category) return res.status(400).json({ ok: false, error: 'Category required' });
             await notificationService.setPreference(req.user.id, category, {
                 enabled,
@@ -182,6 +194,7 @@ module.exports = function createNotificationRoutes(db, notificationService, requ
                 email,
                 digest,
                 push,
+                tz,
             });
             res.json({ ok: true });
         } catch (err) {

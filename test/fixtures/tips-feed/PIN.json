@@ -1,0 +1,28 @@
+{
+  "about": "OpenVibe.Tips' real feed producer, byte for byte at one commit: test/feed-source-tips.test.js serves it to Network's site-feeds and writes goals with Tips' own profiles and goals code. Each file's git blob sha is checked by the test. To move the pin: for each path, gh api repos/OpenVibers/OpenVibe.Tips/git/trees/<commit>?recursive=1 gives the blob sha, gh api repos/OpenVibers/OpenVibe.Tips/git/blobs/<sha> its content; replace the file and its sha here, then run the test.",
+  "repo": "OpenVibers/OpenVibe.Tips",
+  "commit": "57284735a2be2549d29c5e5e64a7df8c54282849",
+  "taken": "2026-12-22",
+  "files": {
+    "server/feed-source.js": "3378d3d8d7087fbeac9bd4f07e403679c234cdb0",
+    "server/db.js": "a721ea4c32d951c8da393fff946941e6304a00e8",
+    "server/util.js": "24f5ab29d116d7442a43984339caddcec69b353b",
+    "server/vibes-scale.js": "7cef2a9a7263c9dc9bd0c17fd619ca9063de4280",
+    "server/events/outbox.js": "61c858fa239267969dd5735ea4f087627212c170",
+    "server/domain/profiles.js": "0b48eb6e3ba8856a562ed21b0170c1e644809600",
+    "server/domain/goals.js": "17183314cc1dd622b219b7086980b9515fd18818",
+    "server/domain/privacy.js": "05e8eed24578fdb8234932f754a61bb497888f22",
+    "server/domain/filter.js": "79bc984e6bbe3ae393bc092a9af83768f8b01d21",
+    "server/domain/support-links.js": "987d35cbb503eee2263576f3f31d4e746586fef4",
+    "migrations/0001_initial.sql": "d49512cd47708bb83291c754e5d8f20fa1221e71",
+    "migrations/0002_drop_legacy_import.sql": "fe02e08b4be865ba4f061156d786e13277c64b48",
+    "migrations/0003_account_data.sql": "c073af736443a5d4c539b3b4f62e9079d5faafbb",
+    "migrations/0004_telemetry.sql": "14260fa96eb89aa55a5d86f41837a2e9aaa1b736",
+    "migrations/0005_paid_sounds.sql": "87dc52a8bfcea8f6fa055797271390583e4b5fae",
+    "migrations/0006_support_links.sql": "b27ce0115b633af201aa03b732d626304b034b90",
+    "migrations/0007_creator_posts.sql": "afdb64814251ee105e694a86c5dd92391c11d37a",
+    "migrations/0008_outbox_rejected_index.sql": "41ef172c1282ef6c5c43035e33bbff4d88d6848d",
+    "migrations/0009_feed_publications.sql": "63529cfe838cec7299ef77b4e1ff394d134af3fc",
+    "migrations/0010_feed_publications_goal_only.sql": "e48890365a330dfb8644803b6167c4aaf5c73aa1"
+  }
+}

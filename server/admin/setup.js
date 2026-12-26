@@ -8,6 +8,7 @@
  *   GET  /api/admin/setup?service=<id>    the same, with that one service given its full time (its "Try again")
  *   GET  /api/admin/setup?kept=1          also the rows a service that does not answer now gave last time (kept_at)
  *   POST /api/admin/setup/tasks/:key      { done, evidence } marks one of Network's own to-dos done (or not done)
+ * The GET also carries email_limits: Network's daily email limits and which one applies (../notifications/email-limits.js).
  *
  * Owner only on every route. Setup holds no value: a key row is a field of the owning service's config namespace
  * that carries x-owner-input (openvibe-shared 4.125.0), read through the owner settings proxy's caller
@@ -74,7 +75,8 @@ const express = require('express');
 const config = require('openvibe-shared/config');
 const { requireOwner } = require('../auth/owner-guard');
 const siteConfig = require('./site-config');
-const { createServiceCaller, SERVICES, label, triedDigest, testOutcome, TRIED_UNKNOWN, changesTo } = require('./ai-config-proxy');
+const { createServiceCaller, SERVICES, label, triedDigest, testedDigest, testScope, testOutcome, TRIED_UNKNOWN, changesTo } = require('./ai-config-proxy');
+const emailLimits = require('../notifications/email-limits');
 
 const NAMESPACE = 'network.setup';
 const LIST_TIMEOUT_MS = 4000;
@@ -310,6 +312,17 @@ async function latestTests(db) {
 }
 
 /**
+ * What a Test of this key tries with the settings saved now: the key's own digest, or for a sign-in provider's Test
+ * (testScope) the digest of all of that provider's fields, so a change to any of them makes its answer stale.
+ */
+function triedNow(service, ns, key, value, marker) {
+    const keys = Object.keys(ns.values || {}).concat(Object.keys(ns.secret_markers || {}));
+    return testScope(service, ns.namespace, key, keys).length > 1
+        ? testedDigest(service, ns.namespace, key, ns.values, ns.secret_markers)
+        : triedDigest(service, ns.namespace, key, value, marker);
+}
+
+/**
  * The result that decides a key's state (plan 332): the newest test that ran against the value set now (its digest
  * matches; a test with no digest proves nothing) and that said passed or failed. A newer unverified one (the tester ran
  * out of time) is shown but decides nothing, so it never hides the last real answer.
@@ -317,7 +330,7 @@ async function latestTests(db) {
 function testOf(tests, service, ns, key, value, marker) {
     const found = tests.get(`${service}|${ns.namespace}|${key}`);
     const list = Array.isArray(found) ? found : found ? [found] : [];
-    const digest = triedDigest(service, ns.namespace, key, value, marker);
+    const digest = triedNow(service, ns, key, value, marker);
     const mine = list.filter((t) => t && typeof t.tried === 'string' && t.tried === digest);
     const decided = mine.find((t) => t.outcome === 'passed' || t.outcome === 'failed') || null;
     const unsure = mine[0] && mine[0].outcome === 'unverified' ? mine[0] : null;
@@ -567,7 +580,8 @@ function keyRow(service, ns, key, prop, tests) {
     const set = isSet(value, secret);
     const types = [].concat(prop.type || 'string');
     const type = types.find((t) => t !== 'null') || 'string';
-    // A test is about the value it tried: once that key holds another value, its old answer no longer counts.
+    // A test is about what it tried: once that key holds another value, its old answer no longer counts (a sign-in
+    // provider's Test tried all of that provider's fields together: testScope, triedNow).
     const { decided: test, unsure } = set ? testOf(tests, service, ns, key, value, marker) : { decided: null, unsure: null };
     const requiredFor = text(prop['x-required-for'], 200) || null;
     // A switch with a default is On or Off already: it never "needs" the owner (Chat's channel switches default to On and
@@ -595,10 +609,12 @@ function keyRow(service, ns, key, prop, tests) {
     };
     // Which value is saved, for answers bound to it (registrar access), and whether a passed test is known to be of that
     // value: a test recorded while its value could not be read (tried null) is of some value, maybe an older one. Never
-    // sent to the page.
+    // sent to the page. A test is compared with what it tried (triedNow: the key's own digest, or for a sign-in
+    // provider's Test all of that provider's fields), the saved value with its own digest.
     const digest = set ? triedDigest(service, ns.namespace, key, value, marker) : null;
+    const tried = set ? triedNow(service, ns, key, value, marker) : null;
     Object.defineProperty(row, 'digest', { value: digest, enumerable: false });
-    Object.defineProperty(row, 'tested', { value: !!(test && test.outcome === 'passed' && test.tried && test.tried === digest), enumerable: false });
+    Object.defineProperty(row, 'tested', { value: !!(test && test.outcome === 'passed' && test.tried && test.tried === tried), enumerable: false });
     return row;
 }
 
@@ -840,7 +856,10 @@ function createSetupRoutes(opts = {}) {
             const access = registrarRow(rows, registrar.get(ACCESS));
             if (access) rows.push(access);
             applyProblems(rows, problems, now());
-            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null });
+            // Which email limit applies (plan new 332), read the way the senders read it; read only, never a row to do.
+            let limits = null;
+            try { limits = await emailLimits.describeLimits(db); } catch { limits = null; }
+            send(res, 200, { ok: true, generated_at: new Date(now()).toISOString(), ...checklist(rows), services: reach, problem_kinds: PROBLEMS, problems_read: problems !== null, email_limits: limits });
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'Setup could not be read', code: 'setup.internal' });

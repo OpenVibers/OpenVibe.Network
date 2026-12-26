@@ -47,7 +47,7 @@
  *                 is stored as (a URL twin), whatever the read proves for its type. A listed item keeps the row it is
  *                 stored as (a post whose address is already a row updates that row, store.upsertItem), and so does a
  *                 `restored` item. A read with `withdrawn`, or one that is not clean, removes nothing by silence and clears every
- *                 receipt. Anything less keeps every row.
+ *                 receipt, except those of `legacy`. Anything less keeps every row.
  *                 A list that names one item twice is not clean either: it served fewer things than it says.
  *     complete    `complete: true` with `total` (12-21): the list is everything the site has public. Believed only when
  *                 it is validated as the whole list: `total` is a whole number equal to the distinct items served
@@ -59,7 +59,11 @@
  *                 'site', see store.upsertItem) that is not the stored identity of an item it serves (a URL twin is
  *                 the row the item updated); an empty list too, and instead of the silence rule. Like any silence
  *                 it is believed twice: the first whole read that misses a row leaves a receipt, the next removes it.
- *                 Rows another collector wrote, or shares, and rows stored before `via` existed stay.
+ *                 Rows another collector wrote, or shares, and rows stored before `via` existed stay. Such a read
+ *                 clears every other receipt of the site, except those of `legacy`.
+ *     legacy      optional { [site id]: [types] | '*' }: the types an older reader in sources.js still removes by its
+ *                 own two reads (Community, Pics, Live, Space); this list's doubt is about its own rows, so it does not
+ *                 reset the receipts that reader counts.
  *     edits       an item already stored (same type and id) updates its words, picture and price (`price: { amount,
  *                 currency }`, `was`, `store`, as feed.item@1) and keeps its time, so its place in the feed holds.
  *
@@ -135,7 +139,7 @@ function plausibleAt(v, nowMs) {
 }
 const https = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : null; } catch { return null; } };
 
-function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6, drill = false, notifications = null } = {}) {
+function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, concurrency = 6, drill = false, legacy = {}, notifications = null } = {}) {
     // site id → { etag, missingUntil, counts: Map type → most items one clean list named (or the cap last seen full),
     //             named: Map type → the stored ids the last clean list named }
     const state = new Map();
@@ -297,6 +301,8 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
         // committed. A mid-batch failure rolls back cleanly and leaves the validator invalidated above.
         const recorded = [];   // [row, stored] for topic alerts, sent only once the transaction has committed
         const videoFeed = site.id === 'media-hub';
+        // The types an older reader in sources.js counts receipts for (`legacy`): no read here resets them.
+        const theirs = legacy && Object.hasOwn(legacy, site.id) ? legacy[site.id] : null;
         const applied = await db.tx(async () => {
             recorded.length = 0;
             let removed = 0;
@@ -402,12 +408,12 @@ function createSiteFeeds({ db, sites = [], fetchImpl = globalThis.fetch, now = (
                 // a receipt, never a removal, and the ETag is not kept while one waits. Network's own cards and other
                 // collectors' rows stay; so do rows stored before via existed (their owner is unknown), which the
                 // two-read rule of a list without the flag, or a `withdrawn` entry, still removes.
-                const gone = await store.confirmOwnedMissing(db, site.id, VIA, stored, { reads: 2, skip: (x) => videoFeed && x.source_type === 'video' });
+                const gone = await store.confirmOwnedMissing(db, site.id, VIA, stored, { reads: 2, skip: (x) => videoFeed && x.source_type === 'video', except: theirs });
                 removed += gone.removed;
                 pending += gone.pending;
                 for (const type of gone.types) if (!spans.has(type)) spans.set(type, { since: null, via: VIA });
             } else if (!clean) {
-                await store.clearMisses(db, site.id);
+                await store.clearMisses(db, site.id, null, { except: theirs });
             } else {
                 const named = (it) => it && typeof it === 'object' && ID.test(String(it.id || '')) && TYPE.test(String(it.type || ''));
                 const sighted = [...d.items, ...(Array.isArray(d.restored) ? d.restored.filter(named) : [])];
