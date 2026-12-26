@@ -8,6 +8,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 const https = require('https');
+const { reconcileReport } = require('./resend-webhook');
 const glyphs = require('openvibe-shared/glyphs');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 
@@ -62,8 +63,8 @@ class EmailService {
         this._fromEmail = 'noreply@openvibe.network';
         this._fromName = 'OpenVibe';
         this._logDelivery = db.prepare(`
-            INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, user_id, notification_id, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO email_delivery_log (email_type, recipient, subject, status, error_message, user_id, notification_id, metadata, provider_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         // Settings are read from the database (async): `ready` settles once they are loaded. Every send and
         // getStatus() waits for it; the boot awaits it too. A rejection is kept for those awaiters, not left unhandled.
@@ -193,14 +194,16 @@ class EmailService {
         try {
             const source = fromEmail || this._fromEmail;
             const from = `${this._fromName} <${source}>`;
-            await resendSend(this._apiKey, {
+            // "sent" means Resend accepted it; its id ties the delivered/delayed/bounced/... report to this row.
+            const accepted = await resendSend(this._apiKey, {
                 from,
                 to,
                 subject,
                 html: htmlBody,
                 text: textBody,
             });
-            await this._recordDelivery({
+            const providerId = accepted && accepted.id ? String(accepted.id).slice(0, 100) : null;
+            await this._recordAccepted({
                 emailType,
                 recipient: to,
                 subject,
@@ -208,6 +211,7 @@ class EmailService {
                 userId,
                 notificationId,
                 metadata,
+                providerId,
             });
             return true;
         } catch (err) {
@@ -498,18 +502,39 @@ body { margin: 0; padding: 0; background: #1a1a24; font-family: -apple-system, B
         return true;
     }
 
-    async _recordDelivery({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null }) {
+    /**
+     * The accepted send's row and the merge of any report Resend sent before it are one transaction: the email is
+     * one row, or (rolled back) none yet, never the send beside its stand-in failure row. If that transaction fails,
+     * the row is still written on its own (the send is never lost from the log) and the merge is tried once more;
+     * whatever is left, reconcilePending() on the email timer and after each report finishes.
+     */
+    async _recordAccepted(fields) {
+        if (!fields.providerId) return this._recordDelivery(fields);
         try {
-            await this._logDelivery.run(
-                emailType,
-                recipient,
-                subject || null,
-                status,
-                errorMessage,
-                userId,
-                notificationId,
-                metadata ? JSON.stringify(metadata) : null,
-            );
+            await this.db.tx(async () => {
+                await this._logDelivery.run(...this._deliveryArgs(fields));
+                await reconcileReport(this.db, fields.providerId);
+            });
+            return;
+        } catch (err) {
+            console.warn('[Email] Failed to record the send with its early delivery report; recording it alone:', err.message);
+        }
+        try {
+            const kept = await this.db.prepare("SELECT 1 FROM email_delivery_log WHERE provider_id = ? AND email_type NOT LIKE 'webhook:%' LIMIT 1").get(fields.providerId);
+            if (!kept) await this._recordDelivery(fields);
+            await reconcileReport(this.db, fields.providerId);
+        } catch (err) {
+            console.warn('[Email] Early delivery report not applied yet (the sweep retries it):', err.message);
+        }
+    }
+
+    _deliveryArgs({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null }) {
+        return [emailType, recipient, subject || null, status, errorMessage, userId, notificationId, metadata ? JSON.stringify(metadata) : null, providerId];
+    }
+
+    async _recordDelivery({ emailType, recipient, subject, status, errorMessage = null, userId = null, notificationId = null, metadata = null, providerId = null }) {
+        try {
+            await this._logDelivery.run(...this._deliveryArgs({ emailType, recipient, subject, status, errorMessage, userId, notificationId, metadata, providerId }));
         } catch (err) {
             console.warn('[Email] Failed to record email delivery log:', err.message);
         }

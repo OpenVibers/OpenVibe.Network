@@ -521,6 +521,23 @@ Configure email at runtime via the admin panel (the API key only when `RESEND_AP
 - `PUT /api/admin/email` — update API key, default from address, and per-service from addresses
 - `POST /api/admin/email/test` — send a test email
 
+### Delivery status
+
+A `sent` row in `email_delivery_log` only means Resend accepted the email; the admin panel shows it as
+**Accepted**. The row keeps Resend's message id (`provider_id`). Resend's signed reports at
+`/api/webhooks/resend` (secret `RESEND_WEBHOOK_SECRET`) then set `outcome` to `delayed`, `delivered`, `bounced`,
+`complained`, `failed` or `suppressed` on that row, with the report's time (`outcome_at`, ISO 8601 UTC) and the
+provider's reason, never message content. A report never steps back: a late `delayed` never replaces `delivered`,
+and only a complaint replaces a failure. A report that arrives before the send's row waits in
+`email_provider_reports` and is applied once when the row lands (a failure meanwhile counts as one stand-in
+`webhook:` row, which the send's row then replaces); unmatched reports are pruned after a day. The send's row and
+that merge are one transaction, and a send and its report that overlap take the message id's lock in turn, so the
+second sees the first; a merge a crash or a failed statement left undone is finished by a sweep (after each
+report and every 10 minutes), so an email is never counted twice. Bounced, complained, failed and suppressed count as
+failed, once, in the admin panel and the open stats; in the admin summary a failure reported after the send is dated
+by when Network received the report (`outcome_received_at`), and every time there is read as UTC. Without the
+webhook secret, rows stay **Accepted**: delivery is unknown, and nothing is sent again.
+
 ## Provider secrets
 
 Each provider secret has an environment variable, read first; the `site_settings` row is only a
