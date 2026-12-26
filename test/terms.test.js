@@ -9,7 +9,7 @@ const express = require('express');
 const T = require('../server/terms');
 
 // A stand-in for the statements the module runs (the real tables are migrations/0108_term_requests.sql and
-// 0155_term_clicks.sql; test/term-clicks-migration.test.js runs the real click SQL on PGlite).
+// 0156_term_clicks.sql; test/term-clicks-migration.test.js runs the real click SQL on PGlite).
 const rows = new Map();
 const clickRows = new Map(); // term_clicks_daily stand-in: `${term_id}|${day}` -> clicks
 const days = new Map();   // term_request_days (migrations/0138_term_request_days.sql)

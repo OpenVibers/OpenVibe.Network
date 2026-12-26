@@ -1,10 +1,10 @@
 'use strict';
-// The term click counts (migrations/0155_term_clicks.sql) on a real database (review of b7e1ebdf, points 1 and 4).
+// The term click counts (migrations/0156_term_clicks.sql) on a real database (review of b7e1ebdf, points 1 and 4).
 //   1. The file was numbered 0112, below 0119-0129 that production already applied, and the openvibe-sdk/db runner
 //      refuses a pending file numbered below an applied one ("0112 is older than applied migration 0129"), so the
-//      boot after deploy would fail and roll back; main later took 0138 to 0154 (its 0141 is coin_keys_per_app, which
-//      collided with this file's old 0141), so the file is 0155. This
-//      migrates a database with what main had when this was last merged (every file up to PRODUCTION_LAST, 0154), then
+//      boot after deploy would fail and roll back; main later took 0138 to 0155 (its 0141 is coin_keys_per_app, which
+//      collided with this file's old 0141, and its 0155 is link_send_withdraw), so the file is 0156. This
+//      migrates a database with what main had when this was last merged (every file up to PRODUCTION_LAST, 0155), then
 //      adds the click migration: it must apply on top, once. Later migrations are left out of both steps, so one
 //      landing after this does not break the test.
 //   2. The fake database in test/terms.test.js matches SQL by pattern, so the real statements never ran. Here
@@ -21,7 +21,7 @@ const T = require('../server/terms');
 
 const MIGRATIONS = path.join(__dirname, '..', 'migrations');
 const quiet = { log() {}, warn() {}, error() {} };
-const PRODUCTION_LAST = '0154';   // main's newest migration when this was last merged (0154_connect_approval_used.sql)
+const PRODUCTION_LAST = '0155';   // main's newest migration when this was last merged (0155_link_send_withdraw.sql)
 
 (async () => {
     const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4,}_.*\.sql$/.test(f)).sort();
