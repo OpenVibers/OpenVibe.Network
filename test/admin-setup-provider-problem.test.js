@@ -63,7 +63,8 @@ assert.strictEqual(checklist(old).counts.actions, before.counts.actions);
 const { triedDigest } = require('../server/admin/ai-config-proxy');
 const tried = { title: 'Tried key', type: 'string', 'x-required-for': 'Renting servers', 'x-owner-input': { group: 'domains', test: true } };
 const triedNs = { namespace: 'domains.tried', values: { k: 'v1' } };
-const failed = (when) => new Map([['domains|domains.tried|k', { passed: false, message: 'The key was refused', at: when, tried: triedDigest('domains', 'domains.tried', 'k', 'v1', null) }]]);
+// shaped as latestTests reads it (plan 332): a list per key, each test with its outcome and the digest of the value it tried
+const failed = (when) => new Map([['domains|domains.tried|k', [{ passed: false, outcome: 'failed', message: 'The key was refused', at: when, started: when, tried: triedDigest('domains', 'domains.tried', 'k', 'v1', null) }]]]);
 const noted = new Map([['domains/domains.tried/k', { kind: 'waiting_billing', note: null, noted_at: at(7) }]]);
 const later = applyProblems([keyRow('domains', triedNs, 'k', tried, failed(at(1)))], noted, NOW)[0];
 assert.strictEqual(later.state, 'not_working', 'a test after the note decides the row');
@@ -145,6 +146,36 @@ const unreadLegal = G.build({ setup: unreadList, ai: null, machines: null, acces
 assert.strictEqual(unreadLegal.count, 0, 'the guide counts the same');
 assert.notStrictEqual(unreadLegal.state, 'needs_you');
 assert.ok(/could not be checked for a provider note/.test(unreadLegal.plain), unreadLegal.plain);
+
+// ── provider-and-untested: main's Provider problem beside plan 332's Not tested (PR #1619 merge) ──
+// A saved key its service can test, never tested, is Not tested; a provider note on it changes nothing (only a Needed
+// or Not working row takes one), both are counted apart, the page names both and the guide keeps the group to do.
+const saved = { namespace: 'domains.saved', values: { k: 'v1' } };
+const untestedRow = keyRow('domains', saved, 'k', tried, new Map());
+assert.strictEqual(untestedRow.state, 'untested');
+const mixed = applyProblems([untestedRow, ...build({ [ncmec]: { kind: 'waiting_identity', note: null, noted_at: at(1) } })],
+    new Map([[untestedRow.id, { kind: 'captcha_broken', note: null, noted_at: at(1) }], [ncmec, { kind: 'waiting_identity', note: null, noted_at: at(1) }]]), NOW);
+const mixedSaved = mixed.find((r) => r.id === untestedRow.id);
+assert.strictEqual(mixedSaved.state, 'untested', 'a saved, untested key is not turned Provider by a note');
+assert.strictEqual(mixedSaved.problem, undefined);
+const mixedList = checklist(mixed);
+assert.deepStrictEqual([mixedList.counts.provider, mixedList.counts.untested], [1, 1], 'each counted apart');
+assert.strictEqual(mixedList.counts.total, Object.keys(mixedList.counts).filter((k) => !['total', 'actions', 'unknown'].includes(k)).reduce((a, k) => a + mixedList.counts[k], 0), 'the counts add up to the rows');
+const order = mixedList.rows.map((r) => r.state);
+assert.ok(order.lastIndexOf('provider') < order.indexOf('untested') && order.lastIndexOf('untested') < order.indexOf('optional'), order.join(','));
+const mixedSummary = S.setupSummary(mixedList.counts);
+assert.ok(/ · 1 waiting on the provider · .* · 1 not tested · \d+ connected/.test(mixedSummary), mixedSummary);
+// the guide: a group whose only waiting row is the provider's, beside a saved key to test, is still to do
+const heldKey = keyRow('domains', { namespace: 'domains.held', values: {} }, 'k', tried, new Map());
+const pair = checklist(applyProblems([untestedRow, heldKey], new Map([[heldKey.id, { kind: 'waiting_billing', note: null, noted_at: at(1) }]]), NOW));
+assert.deepStrictEqual(pair.rows.map((r) => r.state), ['provider', 'untested']);
+const pairStep = G.build({ setup: pair, ai: null, machines: null, access: {}, progress: {} }).steps.find((s) => s.id === 'keys-domains');
+assert.strictEqual(pairStep.state, 'todo', 'a saved key to test keeps its group to do, not optional as a provider wait alone would');
+assert.ok(/not tested yet: press Test/.test(pairStep.plain) && /waits on the provider/.test(pairStep.plain), pairStep.plain);
+assert.deepStrictEqual(pairStep.rows, [heldKey.id, untestedRow.id]);
+const statesEntry = vm.runInContext("GLOSSARY.find((g) => g.id === 'setup-states')", ctx);
+assert.ok(/Not tested means/.test(statesEntry.text) && /Provider problem means/.test(statesEntry.text), 'the glossary explains both');
+assert.ok(vm.runInContext('setupHead("")', ctx).includes('Provider problem, Not working, Not tested'), 'the help link names both');
 
 // ── The route: owner only, no identifiers, a clear puts the row back ──
 (async () => {

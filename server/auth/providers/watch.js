@@ -12,9 +12,11 @@
  *   still failing             nothing new (the alerts module reminds once a day)
  *   passes, or switched off   the alert resolves (the app's own switch or the one for all of them)
  *   Setup's Check all now     a pass there resolves it too, at once (server/admin/setup.js); the count starts again
+ *   unknown                   nothing changes: no strike, no pass, an open alert stays as it is
  *
  * One failed run is not enough (a provider that timed out once is not a broken app), except when the alert is already
- * open: then a restart does not close it. The watch only reads and tells: it never changes a switch, a key or a button.
+ * open: then a restart does not close it. The watch never changes a switch or a key; its Test is recorded like Setup's
+ * (health.js), so a confirmed "off" hides the button and a pass brings it back.
  */
 const presets = require('./presets');
 const configNs = require('./config');
@@ -37,7 +39,7 @@ const fingerprint = (id) => `signin:${id}`;
 /**
  * The check itself, once, for every sign-in app that is set up and switched on, in the login page's order: Setup's Test
  * (internal.js testProvider) on each. Used by the watch and by Setup's "Check all now" (server/admin/setup.js), which
- * shows the answers and changes nothing. → { master_on, results: [{ id, name, ok, message }] }. A switched-off app, or
+ * shows the answers. → { master_on, results: [{ id, name, ok, unknown?, message }] }. A switched-off app, or
  * every app when the switch for all of them is off, is not tested and not asked.
  */
 async function checkAll({ db, baseUrl, fetch: fetchImpl = null, test = null }) {
@@ -54,7 +56,9 @@ async function checkAll({ db, baseUrl, fetch: fetchImpl = null, test = null }) {
         } catch (err) {
             result = { ok: false, message: `${p.name} could not be checked: ${String(err && err.message || 'no answer').slice(0, 120)}` };
         }
-        results.push({ id: p.id, name: p.name, ok: !!(result && result.ok), message: String((result && result.message) || '').slice(0, 300) });
+        // `unknown` (internal.js testProvider: the answer confirmed nothing) is neither a pass nor a failure.
+        const unknown = !!(result && result.unknown === true);
+        results.push({ id: p.id, name: p.name, ok: !unknown && !!(result && result.ok), ...(unknown ? { unknown: true } : {}), message: String((result && result.message) || '').slice(0, 300) });
     }
     return { master_on: true, results };
 }
@@ -68,11 +72,12 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
     const strikes = new Map();   // provider id → { count, since }
     let running = null;
 
-    const alertRows = () => db.prepare('SELECT fingerprint, state, started_at, resolved_at FROM operator_alerts WHERE source = ?').all(SOURCE);
+    const alertRows = () => db.prepare('SELECT fingerprint, state, started_at, resolved_at, summary, description FROM operator_alerts WHERE source = ?').all(SOURCE);
 
     async function once() {
         const rows = await alertRows();
-        const open = new Map(rows.filter((r) => r.state === 'firing').map((r) => [r.fingerprint, r.started_at]));
+        const openRows = new Map(rows.filter((r) => r.state === 'firing').map((r) => [r.fingerprint, r]));
+        const open = new Map([...openRows].map(([fp, r]) => [fp, r.started_at]));
         // An alert this watch reported that closed since, without a pass here (Setup's "Check all now" saw the app
         // work): the count starts again, so one failed run after that is not enough to open it again.
         for (const r of rows) {
@@ -92,8 +97,23 @@ function createWatch({ db, baseUrl, fetch: fetchImpl, notify, revise = null, env
         const checked = [];
         for (const result of results) {
             const p = presets.BY_ID.get(result.id);
+            const closedNow = closedMeanwhile.has(fingerprint(p.id));
+            // An answer that confirms nothing (internal.js testProvider `unknown`: a newer Test is recorded, the settings
+            // changed while it ran, or the answer could not be saved) is neither a pass nor a failure: the strikes stay
+            // as they are, and an open alert stays open with its own words until a run that does confirm. One that
+            // Setup's "Check all now" closed while this run waited stays closed, and its count starts again.
+            if (result.unknown === true) {
+                checked.push({ id: p.id, ok: false, unknown: true });
+                if (closedNow) { strikes.delete(p.id); continue; }
+                const prev = openRows.get(fingerprint(p.id));
+                if (prev) {
+                    firing.push({ fingerprint: fingerprint(p.id), name: NAME, severity: 'critical', service: 'network', started_at: prev.started_at,
+                        summary: prev.summary, ...(prev.description ? { description: prev.description } : {}) });
+                }
+                continue;
+            }
             checked.push({ id: p.id, ok: result.ok });
-            if (result.ok || closedMeanwhile.has(fingerprint(p.id))) { strikes.delete(p.id); continue; }
+            if (result.ok || closedNow) { strikes.delete(p.id); continue; }
             const s = strikes.get(p.id) || { count: 0, since: open.get(fingerprint(p.id)) || new Date(now()).toISOString() };
             s.count += 1;
             strikes.set(p.id, s);

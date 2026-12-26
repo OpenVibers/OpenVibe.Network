@@ -27,6 +27,8 @@ const SETUP_STATE = {
     needed: { label: 'Needed', tone: 'bad' },
     provider: { label: 'Provider problem', tone: 'warn' },
     not_working: { label: 'Not working', tone: 'warn' },
+    // Saved, but no test has passed for it yet (plan 332): not counted as connected.
+    untested: { label: 'Not tested', tone: 'warn' },
     connected: { label: 'Connected', tone: 'ok' },
     optional: { label: 'Optional', tone: 'muted' },
 };
@@ -51,14 +53,15 @@ function setupPlural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
  */
 function setupActions(c) { return typeof c.actions === 'number' ? c.actions : c.needed; }
 
-/** "6 things need you · 2 not working · 31 connected · 4 optional" */
+/** "6 things need you · 2 not working · 3 not tested · 31 connected · 4 optional" */
 function setupSummary(c) {
     const n = setupActions(c);
     const parts = [
         (n === 1 ? '1 thing needs you' : n + ' things need you') + (n < c.needed && !c.unknown ? ' (' + c.needed + ' steps)' : ''),
         c.not_working + ' not working',
-        c.connected + ' connected',
     ];
+    if (c.untested) parts.push(c.untested + ' not tested');
+    parts.push(c.connected + ' connected');
     if (c.provider) parts.splice(1, 0, c.provider + ' waiting on the provider');
     // the provider notes could not be read: these rows may wait on the provider, so they are not said to need you
     if (c.unknown) parts.splice(1, 0, c.unknown + ' not known (provider notes could not be read)');
@@ -143,7 +146,9 @@ function setupStateBase(row) {
     else parts.push('Set');
     if (row.state === 'not_working' && row.last_test) parts.push('test failed ' + setupWhen(row.last_test.at) + ': ' + row.last_test.message);
     else if (row.last_test && row.last_test.passed) parts.push('test passed ' + setupWhen(row.last_test.at));
-    else if (row.testable) parts.push('not tested yet');
+    // A test that could not tell (the provider did not answer in time) decides nothing: the row stays Not tested.
+    else if (row.last_test && row.last_test.unverified) parts.push('the test ' + setupWhen(row.last_test.at) + ' could not tell: ' + row.last_test.message + ' · press Test again');
+    else if (row.testable) parts.push(row.state === 'untested' ? 'saved, not tested yet: press Test' : 'not tested yet');
     return parts.join(' · ');
 }
 
@@ -318,7 +323,7 @@ function setupHead(summary) {
         + '<h2><i class="fa-solid fa-list-check" aria-hidden="true"></i> Setup</h2>'
         + '<p class="muted">Everything only you can give OpenVibe: keys, accounts, limits and a few registrations, from every part of the network. Come here when something says it needs you, or when you change a key or an account.</p>'
         + (summary ? '<p class="setup-summary" role="status">' + summary + '</p>' : '')
-        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Provider problem, Not working, Connected and Optional mean?') + '</p>'
+        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Provider problem, Not working, Not tested, Connected and Optional mean?') + '</p>'
         + '<div id="setup-fresh" class="pai-fresh" hidden><i class="fa-solid fa-lock" aria-hidden="true"></i> <span>Confirm it\'s you to change keys and money settings.</span> <a class="btn btn-primary" href="' + SETUP_SIGN_IN + '">Sign in again</a> ' + glossaryLink('fresh-sign-in') + '</div>'
         + '</header>';
 }
@@ -333,6 +338,7 @@ function setupRender(root) {
         const acts = setupActions(g.counts);
         if (acts) counts.push('<span class="setup-count is-bad">' + setupPlural(acts, 'needs you', 'need you') + '</span>');
         if (g.counts.not_working) counts.push('<span class="setup-count is-warn">' + g.counts.not_working + ' not working</span>');
+        if (g.counts.untested) counts.push('<span class="setup-count is-warn">' + g.counts.untested + ' not tested</span>');
         if (g.counts.provider) counts.push('<span class="setup-count is-muted">' + g.counts.provider + ' waiting on the provider</span>');
         if (g.counts.unknown) counts.push('<span class="setup-count is-muted">' + g.counts.unknown + ' not known</span>');
         return '<section class="setup-group" id="setup-group-' + esc(g.id) + '" aria-labelledby="setup-group-h-' + esc(g.id) + '">'
@@ -381,11 +387,18 @@ function setupSigninResultsHtml(r) {
     if (r.master_on === false) return '<p>Sign-in apps are all switched off, so none was checked.</p>';
     const apps = Array.isArray(r.apps) ? r.apps : [];
     if (!apps.length) return '<p>No sign-in app is switched on yet, so none was checked.</p>';
-    const bad = apps.filter((a) => !a.ok).length;
-    const head = 'Checked ' + setupPlural(apps.length, 'app', 'apps') + ': ' + (bad ? bad + ' not working.' : 'all working.');
+    // An unknown answer (the Test confirmed nothing: a newer one is recorded, or the keys changed while it ran) is
+    // neither Works nor Not working.
+    const tone = (a) => (a.ok ? 'is-ok' : a.unknown ? 'is-muted' : 'is-bad');
+    const bad = apps.filter((a) => !a.ok && !a.unknown).length;
+    const unknown = apps.filter((a) => !a.ok && a.unknown).length;
+    const parts = [];
+    if (bad) parts.push(bad + ' not working');
+    if (unknown) parts.push(unknown + ' not known');
+    const head = 'Checked ' + setupPlural(apps.length, 'app', 'apps') + ': ' + (parts.length ? parts.join(', ') + '.' : 'all working.');
     return '<p><strong>' + esc(head) + '</strong></p><ul class="setup-signin-list">'
-        + apps.map((a) => '<li class="' + (a.ok ? 'is-ok' : 'is-bad') + '"><strong>' + esc(a.name) + '</strong> '
-            + '<span class="setup-state ' + (a.ok ? 'is-ok' : 'is-bad') + '">' + (a.ok ? 'Works' : 'Not working') + '</span> '
+        + apps.map((a) => '<li class="' + tone(a) + '"><strong>' + esc(a.name) + '</strong> '
+            + '<span class="setup-state ' + tone(a) + '">' + (a.ok ? 'Works' : a.unknown ? 'Not known' : 'Not working') + '</span> '
             + '<span>' + esc(a.message) + '</span>'
             + (a.ok && a.alert_closed ? ' <span class="setup-signin-closed">Its alert is closed.</span>' : '') + '</li>').join('')
         + '</ul>'
@@ -746,16 +759,41 @@ function setupAgentNotice(li, row, grant) {
     actions.append(watch, stop);
     note.append(text, actions);
     box.prepend(note);
-    // Saved when the row says so (the agent's save is the owner's own, through the same path).
+    // Saved only on the grant's own receipt (plan 332): a row that was set already (a key being replaced) is set before
+    // the agent saves anything, so the row's state alone would say "saved" too early.
     timer = setInterval(async () => {
         if (!li.isConnected || Date.now() > until) { clearInterval(timer); return; }
         try {
+            const receipt = await api('/api/admin/setup/grants/' + encodeURIComponent(grant.ref));
+            const state = receipt && receipt.state;
+            if (state !== 'spent') {
+                const out = setupAgentOutcome(state, null);
+                if (out) end(out.text, out.tone);
+                return;
+            }
             const mine = ++SETUP.seq;
             const data = await api(SETUP_URL);
             const now = (data.rows || []).find((r) => r.id === row.id);
-            if (now && now.set && now.state === 'connected') { const take = setupTake(mine, data); end('Saved by your agent.', 'ok'); if (take) setupRender(document.getElementById('setup-content')); }
+            const out = setupAgentOutcome(state, now);
+            if (!out) return;
+            const take = setupTake(mine, data);
+            end(out.text, out.tone);
+            if (take) setupRender(document.getElementById('setup-content'));
         } catch { /* try again */ }
     }, 10000);
+}
+
+/**
+ * What the agent's grant receipt means for its row (plan 332): null while it may still save; "saved" only once the grant
+ * is spent and the row is set; Connected only when a test of the value set now passed, else the row asks for a test.
+ */
+function setupAgentOutcome(state, row) {
+    if (state === 'save_failed') return { text: 'Your agent tried to save the key and the save failed, so nothing new is in Setup.', tone: 'bad' };
+    if (state === 'revoked' || state === 'expired') return { text: 'Your agent did not save the key before its permission ended. Paste it yourself, or ask your agent again.', tone: 'muted' };
+    if (state !== 'spent' || !row || !row.set) return null;
+    if (row.state === 'connected') return { text: 'Saved by your agent, and its test passed.', tone: 'ok' };
+    if (row.state === 'not_working') return { text: 'Saved by your agent, but its test failed: see the row.', tone: 'bad' };
+    return { text: 'Saved by your agent. It is not tested yet: press Test to check it works.', tone: 'muted' };
 }
 
 function setupFresh(err) {
@@ -920,12 +958,16 @@ async function setupTest(li, row, button) {
     setupShowResult(li, 'Asking ' + row.service_name + ' to try it…', 'muted');
     try {
         const r = await api(setupConfigPath(row) + '/test/' + encodeURIComponent(row.key), { method: 'POST', body: {} });
-        setupShowResult(li, (r.passed ? 'It works: ' : 'It did not work: ') + r.message, r.passed ? 'ok' : 'bad');
-        // Keep the answer on screen while the row's state catches up.
-        const keep = li.querySelector('[data-setup-result]').textContent;
-        await loadSetup();
-        const again = document.querySelector('[data-setup-row][data-id="' + CSS.escape(row.id) + '"]');
-        if (again) setupShowResult(again, keep, r.passed ? 'ok' : 'bad');
+        // The answer is shown against the checklist read after it (plan 332): success only when the row now holds this
+        // very test as the result for the value set now, never for a key replaced meanwhile or a result a newer test retired.
+        setupShowResult(li, 'Checking the result…', 'muted');
+        if (document.getElementById('setup-content')) await loadSetup();
+        else { const mine = ++SETUP.seq; try { setupTake(mine, await api(SETUP_URL)); } catch { /* the verdict says it could not be checked */ } }
+        const now = SETUP.data && (SETUP.data.rows || []).find((x) => x.id === row.id);
+        const verdict = setupTestVerdict(r, now);
+        const again = document.querySelector('[data-setup-row][data-id="' + CSS.escape(row.id) + '"]') || li;
+        setupShowResult(again, verdict.text, verdict.tone);
+        if (again === li) { button.disabled = false; button.textContent = 'Test'; }
     } catch (err) {
         const msg = err && err.body && err.body.code === 'config.test_not_available'
             ? row.service_name + ' cannot test this yet.'
@@ -934,6 +976,21 @@ async function setupTest(li, row, button) {
         button.disabled = false;
         button.textContent = 'Test';
     }
+}
+
+/**
+ * The line a Test leaves on its row (plan 332), from the test's answer and the row as read after it. It works only when
+ * the test ran against the value set now (current) and the row's latest result is this test, passed.
+ */
+function setupTestVerdict(r, now) {
+    const msg = r && r.message ? r.message : '';
+    if (!r || r.current !== true) return { text: 'The key changed while it was being tested, so this answer is not about the key saved now. Press Test again.', tone: 'muted' };
+    if (r.outcome === 'unverified') return { text: 'The test could not tell whether it works: ' + msg + ' Press Test again.', tone: 'muted' };
+    const mine = !!(now && now.last_test && now.last_test.at === r.tested_at);
+    if (!mine) return { text: 'Setup does not show this test as the key\'s latest result. Press Test again to be sure.', tone: 'muted' };
+    if (r.outcome === 'failed' && now.state === 'not_working') return { text: 'It did not work: ' + msg, tone: 'bad' };
+    if (r.outcome === 'passed' && r.passed === true && now.state === 'connected' && now.last_test.passed === true) return { text: 'It works: ' + msg, tone: 'ok' };
+    return { text: 'Setup does not show this test as the key\'s latest result. Press Test again to be sure.', tone: 'muted' };
 }
 
 async function setupRemove(li, row, button) {

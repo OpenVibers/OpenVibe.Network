@@ -144,8 +144,10 @@ const { createSetupRoutes } = require('../server/admin/setup');
     await setSecret('google-secret-broken');
     gate.open(); gate = null;
     body = await p;
-    assert.equal(body.apps[0].ok, true, 'the check of the key it read passed');
-    assert.equal(body.apps[0].alert_closed, false, 'but the key changed since, so the alert is not closed');
+    // Main's rule (#1604): a Test the settings changed under confirms nothing, so it is unknown, not a pass.
+    assert.equal(body.apps[0].ok, false, 'the key changed while it ran, so it is no pass');
+    assert.equal(body.apps[0].unknown, true, 'and no failure either: unknown');
+    assert.equal(body.apps[0].alert_closed, false, 'so the alert is not closed');
     assert.equal((await alertRow()).state, 'firing');
 
     // ── A watch run reported Google failing after the check began: newer than the pass, so it stays open ──
@@ -159,7 +161,10 @@ const { createSetupRoutes } = require('../server/admin/setup');
     assert.deepEqual((await otherWatch.run()).firing, ['signin:google'], 'the other run saw it failing');
     gate.open(); gate = null;
     body = await p;
-    assert.equal(body.apps[0].ok, true);
+    // Main's order of Tests (#1604): the watch's Test began later and is recorded, so the press's older pass is unknown.
+    assert.equal(body.apps[0].ok, false);
+    assert.equal(body.apps[0].unknown, true);
+    assert.match(body.apps[0].message, /^Unknown: a newer Test/);
     assert.equal(body.apps[0].alert_closed, false, 'a failure reported after the check began is not closed by it');
     assert.equal((await alertRow()).state, 'firing');
 
@@ -228,6 +233,38 @@ const { createSetupRoutes } = require('../server/admin/setup');
     assert.deepEqual((await slowWatch.run()).firing, [], 'one failed run after the close opens nothing');
     clock += 60 * 60 * 1000;
     assert.deepEqual((await slowWatch.run()).firing, ['signin:google'], 'the second one opens it');
+
+    // ── A watch run whose answer is unknown (main's #1604 rule) while the press closes the alert: an unknown keeps an
+    // open alert as it is, but one closed meanwhile stays closed; it is never sent back to firing ──
+    const unknownGate = hold();
+    let unknownAsked = 0;
+    const unknownWatch = watchLib.createWatch({ db, baseUrl: BASE, notify, revise, env, now: () => clock, test: async ({ providerId }) => {
+        if (providerId !== 'google') return { ok: true, message: 'ok' };
+        unknownAsked += 1; await unknownGate.wait;
+        return { ok: false, unknown: true, message: 'Unknown: a newer Test of these settings is already recorded, so this older answer was not.' };
+    } });
+    clock += 60 * 1000;
+    const pending = unknownWatch.run();
+    await until(() => unknownAsked === 1, 'the watch asks about Google');
+    clock += 1000;
+    assert.deepEqual(await alertsLib.resolveNow(db, watchLib.SOURCE, ['signin:google'], { revise, now: clock, seenBefore: clock }), ['signin:google']);
+    const revisedAtClose = revised.length;
+    unknownGate.open();
+    w = await pending;
+    assert.deepEqual(w.checked.find((c) => c.id === 'google'), { id: 'google', ok: false, unknown: true });
+    assert.deepEqual(w.firing, [], 'an unknown answer does not send a closed alert back to firing');
+    assert.equal((await alertRow()).state, 'resolved');
+    assert.equal(revised.length, revisedAtClose, 'its notification stays Resolved');
+
+    // ── resolveNow's guard, directly: an alert reported after the pass began (last_seen_at) is not closed by it ──
+    await setSecret('google-secret-broken');
+    await openAlert(otherWatch);
+    assert.deepEqual(await alertsLib.resolveNow(db, watchLib.SOURCE, ['signin:google'], { now: clock + 1, seenBefore: clock - 1 }), [],
+        'reported after the pass began: stays open');
+    assert.equal((await alertRow()).state, 'firing');
+    assert.deepEqual(await alertsLib.resolveNow(db, watchLib.SOURCE, ['signin:google'], { now: clock + 1, seenBefore: clock, still: () => false }), [],
+        'a pass that no longer holds closes nothing');
+    assert.equal((await alertRow()).state, 'firing');
     srv.close();
 
     // ── The page: a closed alert is said on the app's line; a close that failed is said under the list ──
@@ -249,6 +286,14 @@ const { createSetupRoutes } = require('../server/admin/setup');
     html = ctx.__r({ master_on: true, alerts_not_closed: true, apps: [{ id: 'google', name: 'Google', ok: true, alert_closed: false, message: 'ok' }] });
     assert.match(html, /An open alert could not be closed now\. The next scheduled check closes it\./);
     assert.doesNotMatch(html, /Its alert is closed/);
+    // An unknown answer is neither Works nor Not working, and is counted apart.
+    html = ctx.__r({ master_on: true, apps: [
+        { id: 'google', name: 'Google', ok: false, unknown: true, alert_closed: false, message: 'Unknown: a newer Test of these settings is already recorded.' },
+        { id: 'steam', name: 'Steam', ok: false, message: 'Steam refused.' },
+    ] });
+    assert.match(html, /Checked 2 apps: 1 not working, 1 not known\./);
+    assert.match(html, /<li class="is-muted"><strong>Google<\/strong> <span class="setup-state is-muted">Not known<\/span>/);
+    assert.match(html, /<li class="is-bad"><strong>Steam<\/strong> <span class="setup-state is-bad">Not working<\/span>/);
     const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'admin.css'), 'utf8');
     assert.match(css, /\.setup-signin-closed\{color:var\(--success-text,var\(--success\)\)\}/, 'theme tokens only');
 
