@@ -330,6 +330,18 @@ async function networkPart(db, userId) {
     // Presence (plan X9): the chosen state, status line, emoji, switch and the heartbeat times. No last seen
     // beyond the heartbeat the person's own tabs sent.
     add('presence.json', (await rowsFor('presence.json', 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
+    // Sharing (design 2026-11-06): the same rows erasure deletes, for the person and every folded account: what was
+    // shared with them, what they shared and with whom, the ownership transfers either way and their @name checks.
+    const inShare = `(${subjects.map(() => '?').join(',')})`;
+    const shareRows = async (table, where, twice) => subjects.length
+        ? await rowsFor('sharing.json', table, where, twice ? [...subjects, ...subjects] : subjects) : { rows: [], truncated: false };
+    const sharedWithMe = await shareRows('share_grants', `recipient_subject IN ${inShare}`);
+    const sharedByMe = await shareRows('share_grants', `owner_subject IN ${inShare}`);
+    const transfers = await shareRows('share_transfers', `from_subject IN ${inShare} OR to_subject IN ${inShare}`, true);
+    const nameChecks = await rowsFor('sharing.json', 'share_name_checks', 'user_id = ?', [u.id]);
+    add('sharing.json', {
+        shared_with_me: sharedWithMe.rows, shared_by_me: sharedByMe.rows, transfers: transfers.rows, name_checks: nameChecks.rows,
+    });
     // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
     add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
     add('developer_projects.json', {
@@ -619,6 +631,12 @@ async function eraseOnce(db, candidate, at, now) {
         // Reports by or about the person go. user_report_intake stays: a count per month and reason naming nobody, which
         // the public transparency counts read, so this erasure cannot be seen there (server/identity/report-transparency.js).
         await del('user_reports', `reporter_subject IN ${inS} OR target_subject IN ${inS}`, [...subjects, ...subjects], 'reports');
+        // Sharing (design 2026-11-06): Network's index of what was shared with or by them, the transfers either way
+        // (a pending offer from or to them no longer waits in anyone's list) and their @name checks. A late share
+        // event naming an erased account is refused (server/sharing/store.anyErased), so none of it comes back.
+        await del('share_grants', `recipient_subject IN ${inS} OR owner_subject IN ${inS}`, [...subjects, ...subjects], 'share_grants');
+        await del('share_transfers', `from_subject IN ${inS} OR to_subject IN ${inS}`, [...subjects, ...subjects], 'share_transfers');
+        await del('share_name_checks', `user_id IN ${inU}`, userIds, 'share_name_checks');
         // The person's agents first (WS-Z2), then the agents of the projects archived below.
         // Their projects' locks first, as agent creation takes them (developer/store.lockProject): no agent of theirs is created after this.
         if (await tableExists(db, 'dev_projects')) {
