@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { keyRow, settleAlternatives, settleDependents, checklist } = require('../server/admin/setup');
+const { triedDigest } = require('../server/admin/ai-config-proxy');
 
 // OpenVibe.AI server/settings.js hostRows(SERVER_HOSTS): one key per host, x-owner-row the host id, one feature for all.
 const AI_HOSTS = [['hetzner', 'Hetzner Cloud'], ['ovh', 'OVHcloud'], ['vultr', 'Vultr'], ['digitalocean', 'DigitalOcean'], ['linode', 'Linode (Akamai)']];
@@ -73,7 +74,9 @@ assert.strictEqual(r['ai/ai.servers/hetzner.key'].state, 'optional');
 assert.strictEqual(checklist(rows).counts.actions, 1);
 
 // ── A failing key is a provider error: it is never folded in or counted as an action ──
-const failed = new Map([['host|host.data_sources|hetzner.token', { passed: false, message: 'Hetzner refused the token (401)', at: '2026-12-22T00:00:00Z', tried: null }]]);
+// A test counts only for the value it tried (plan 332): the fixture carries the digest of the value set now.
+const failed = new Map([['host|host.data_sources|hetzner.token', [{ passed: false, outcome: 'failed', message: 'Hetzner refused the token (401)', at: '2026-12-22T00:00:00Z',
+    tried: triedDigest('host', 'host.data_sources', 'hetzner.token', SECRET, null) }]]]);
 rows = setup({ host: { 'hetzner.token': SECRET }, tests: failed });
 r = of(rows);
 assert.strictEqual(r['host/host.data_sources/hetzner.token'].state, 'not_working');
@@ -82,6 +85,15 @@ assert.strictEqual(r['ai/ai.servers/hetzner.key'].state, 'needed');
 assert.strictEqual(r['ai/ai.servers/hetzner.key'].shares, undefined, 'nothing to fold under it');
 list = checklist(rows);
 assert.deepStrictEqual([list.counts.actions, list.counts.not_working], [1, 1]);
+// A saved key not tested yet (plan 332) is never folded in or counted as an action either, and it is the owner's account.
+rows = setup({ host: { 'hetzner.token': SECRET } });
+r = of(rows);
+assert.strictEqual(r['host/host.data_sources/hetzner.token'].state, 'untested');
+assert.strictEqual(r['host/host.data_sources/hetzner.token'].after, undefined);
+assert.strictEqual(r['ai/ai.servers/hetzner.key'].shares, undefined);
+assert.strictEqual(r['ai/ai.servers/hetzner.key'].known_account.id, 'host/host.data_sources/hetzner.token');
+list = checklist(rows);
+assert.deepStrictEqual([list.counts.actions, list.counts.untested, list.counts.not_working], [1, 1, 0]);
 
 // ── The page says it in words ──
 rows = setup();
