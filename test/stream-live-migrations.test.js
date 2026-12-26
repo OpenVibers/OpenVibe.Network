@@ -20,10 +20,12 @@ const quiet = { log() {}, warn() {}, error() {} };
     assert.ok(OURS.every((f) => files.includes(f)), 'our two migrations are named');
     // Migrations numbered after ours (added by later changes) are not part of the ledger this test simulates.
     const num = (f) => Number(f.slice(0, f.indexOf('_')));
+    assert.strictEqual(new Set(files.map(num)).size, files.length, 'no two migrations share a number');
     const lastOurs = Math.max(...OURS.map(num));
     const mainFiles = files.filter((f) => !OURS.includes(f) && num(f) < lastOurs);
     const mainMax = Math.max(...mainFiles.map(num));
     assert.ok(mainMax < Number(OURS[0].slice(0, 4)), 'our migrations take free slots after main');
+    const later = files.filter((f) => !OURS.includes(f) && num(f) > lastOurs).sort();
     for (const f of mainFiles) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
 
     const t = await createTestDb({ migrations: before, store: process.env.NETWORK_TEST_STORE || 'pglite', service: 'network', log: quiet });
@@ -51,6 +53,7 @@ const quiet = { log() {}, warn() {}, error() {} };
             ['0130', 'stream_live_resume_proof', 'expand'],
             ['0131', 'stream_live_serialize', 'expand'],
         ]);
+        assert.deepStrictEqual(first.applied.filter((m) => Number(m.id) > lastOurs).map((m) => `${m.id}_${m.name}.sql`), later, 'a later migration runs after them');
         assert.strictEqual(await hasTable('stream_live_ends'), true);
         assert.strictEqual(await hasTable('stream_live_locks'), true);
         const col = await t.db.prepare("SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'stream_live_announcements' AND column_name = 'broadcast_id'").get();

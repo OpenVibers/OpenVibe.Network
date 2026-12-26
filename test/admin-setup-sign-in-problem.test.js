@@ -69,6 +69,8 @@ const actionsOf = (b) => keyRows(b).filter((r) => r.state === 'needed' && !r.aft
         let r = await get(srv);
         assert.strictEqual(r.status, 200);
         assert.strictEqual(r.body.sign_ins.length, 1, 'one sign-in at developers.facebook.com');
+        // Main's read-only email limits (#1673) ride in the same answer as the sign-in record.
+        assert.ok(r.body.email_limits && Array.isArray(r.body.email_limits.limits) && r.body.email_limits.limits.length, 'the answer still carries email_limits');
         const rec = r.body.sign_ins[0];
         const lead = rec.lead;
         const other = keyRows(r.body).find((x) => x.after && x.after.why === 'same_sign_in');

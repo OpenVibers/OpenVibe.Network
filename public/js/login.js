@@ -309,9 +309,9 @@ function setActivePanel(panelId, { showTabs = true, activeTab = null, showExtras
     document.getElementById(panelId).classList.add('active');
     setPrimaryExtrasVisible(showExtras);
     // The provider buttons belong to signing in and making an account, not to a reset, an app's permissions or the
-    // saved-accounts chooser (which has its own "Use another account").
+    // saved-accounts chooser (which has its own "Use another account"); an empty block (none offered) stays hidden.
     const providers = document.getElementById('signin-providers');
-    if (providers) providers.hidden = !(panelId === 'panel-login' || panelId === 'panel-register');
+    if (providers) providers.hidden = !(panelId === 'panel-login' || panelId === 'panel-register') || !providers.firstElementChild;
     if (activeTab) {
         const buttons = document.querySelectorAll('.tab-bar button');
         const idx = activeTab === 'register' ? 1 : 0;
@@ -1195,10 +1195,18 @@ function providerStartUrl(id) {
     }
     return u.toString();
 }
+// The provider buttons belong to signing in and making an account, not to a reset, an app's permissions or the
+// saved-accounts chooser (which has its own "Use another account"); an empty block is never shown.
+function providersBelongHere() {
+    const active = document.querySelector('.form-panel.active');
+    return !!active && (active.id === 'panel-login' || active.id === 'panel-register');
+}
 function renderProviderButtons(list) {
+    // The server leaves an empty, hidden block when it offered none (page.js MOUNT): a provider back since this page
+    // was drawn (or cached) is filled in here. With none offered now the block empties and hides, and stays to be filled.
     const el = document.getElementById('signin-providers');
     if (!el) return;
-    if (!list.length) { el.remove(); return; }
+    if (!list.length) { el.innerHTML = ''; el.hidden = true; return; }
     const names = list.map(p => p.name);
     const sentence = names.length === 1 ? names[0] : names.length === 2 ? `${names[0]} and ${names[1]}`
         : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
@@ -1211,6 +1219,8 @@ function renderProviderButtons(list) {
         <h2 class="providers-head${many ? ' sr-only' : ''}" id="providers-head">Sign in to OpenVibe with ${escapeHtml(sentence)}</h2>
         <div class="provider-list${many ? ' is-marks' : ''}">${list.map(button).join('')}</div>
         <p class="providers-note">New here? Your first sign-in with any of these makes your account.</p>`;
+    el.setAttribute('aria-labelledby', 'providers-head');
+    el.hidden = !providersBelongHere();
 }
 const PROVIDER_ERRORS = {
     state_mismatch: 'That sign-in link was not the one this browser started. Please try again.',
@@ -1222,6 +1232,8 @@ const PROVIDER_ERRORS = {
     mfa_unavailable: 'Two-factor sign-in cannot be checked right now. Sign in with your password instead.',
     provider_access_denied: 'You cancelled on the provider’s page. No account was created.',
 };
+// The provider switched off OpenVibe's app there (plan new 31): say so, and point at the ways in that still work.
+const providerUnavailable = (name) => `Sign in with ${name} is not working right now. Use your password or another way in.`;
 const PROVIDER_NAMES = { google: 'Google', discord: 'Discord', steam: 'Steam', twitch: 'Twitch', github: 'GitHub', apple: 'Apple', microsoft: 'Microsoft', kick: 'Kick', x: 'X', roblox: 'Roblox', facebook: 'Facebook' };
 function showProviderError() {
     const code = params.get('error');
@@ -1235,7 +1247,8 @@ function showProviderError() {
         const email = params.get('email') || '';
         text = `${email ? escapeHtml(email) + ' already has' : 'This email has'} an OpenVibe account: sign in to it below, then link ${escapeHtml(name)} from your account page.`;
     } else if (code.startsWith('provider_')) {
-        text = PROVIDER_ERRORS[code] || `${escapeHtml(name)} could not finish the sign-in. Please try again.`;
+        text = code === 'provider_unavailable' ? providerUnavailable(escapeHtml(name))
+            : PROVIDER_ERRORS[code] || `${escapeHtml(name)} could not finish the sign-in. Please try again.`;
     } else if (code.startsWith('id_token') || code.startsWith('openid_')) {
         text = `${escapeHtml(name)} answered in a way this site does not trust, so nothing was signed in. Please try again.`;
     } else {
@@ -1251,6 +1264,14 @@ function loadSignInProviders() {
         .then((d) => { signInProviders = d && Array.isArray(d.providers) ? d.providers : null; if (signInProviders) renderProviderButtons(signInProviders); return signInProviders; })
         .catch(() => { signInProviders = []; return signInProviders; });
 }
+
+// Back or Forward can bring this page back from the browser's back-forward cache without running it again: the providers
+// it shows were read when it was first drawn (an empty place when none was offered then). Read them again, so one that
+// is back, or gone, since is drawn as it is now.
+function refreshProvidersOnShow(event) {
+    if (event && event.persisted) loadSignInProviders();
+}
+window.addEventListener('pageshow', refreshProvidersOnShow);
 
 // ── Page Init ───────────────────────────────────────────────
 (function init() {
