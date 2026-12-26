@@ -785,11 +785,15 @@ async function loadMachineJobs() {
     const unread = Array.isArray(out.unread) ? out.unread : [];
     const days = Number(out.days) || 30;
     const others = (out.machines || []).reduce((n, m) => n + (Number(m.others) || 0), 0);
+    // Machines past the first ones were not asked about: then nothing here speaks for all of them, only for those read.
+    const more = Math.max(0, Math.floor(Number(out.more) || 0));
+    const shown = (out.machines || []).length;
+    const where = more ? `the ${shown} ${shown === 1 ? 'machine' : 'machines'} in this list` : 'your machines';
     const notes = [];
-    if (!jobs.length && !unread.length) notes.push(mcEl('p', 'mc-confirm', [`No jobs of yours ran on your machines in the last ${days} days.`]));
+    if (!jobs.length && !unread.length) notes.push(mcEl('p', 'mc-confirm', [`No jobs of yours ran on ${where} in the last ${days} days.`]));
     if (unread.length) notes.push(mcEl('p', 'mc-confirm is-bad', [`The jobs on ${unread.map(name).join(', ')} could not be read just now. Try Refresh.`]));
-    if (others) notes.push(mcEl('p', 'mc-confirm', [`${others} ${others === 1 ? 'job' : 'jobs'} for other people ran on your machines in the last ${days} days.`]));
-    if (Number(out.more) > 0) notes.push(mcEl('p', 'mc-confirm', [`${out.more} more ${out.more === 1 ? 'machine is' : 'machines are'} not in this list: open its card for its jobs.`]));
+    if (others) notes.push(mcEl('p', 'mc-confirm', [`${others} ${others === 1 ? 'job' : 'jobs'} for other people ran on ${where} in the last ${days} days.`]));
+    if (more) notes.push(mcEl('p', 'mc-confirm', [more === 1 ? '1 more machine was not read: open its card for its jobs.' : `${more} more machines were not read: open their cards for their jobs.`]));
     const list = mcEl('ul', 'mc-jobs-list', jobs.map((j) => mcJobRow(j, names.get(j.machine_id) || 'A machine')));
     box.replaceChildren(head, mcEl('p', 'muted ma-note', [`Your own jobs of the last ${days} days, newest first. Each machine's card has its own too.`]), ...(jobs.length ? [list] : []), ...notes);
     box.hidden = false;

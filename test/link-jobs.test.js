@@ -6,8 +6,8 @@
 //   - only the person's own session reads it, and "jobs" is never taken for a machine id;
 //   - openvibe.link/jobs lands on the hub as ?jobs=1 (it survives the sign-in round trip), the strip links it, the vhost
 //     lets it through and llms.txt names it;
-//   - the hub's box draws each job with its machine, says when a machine could not be read, and an older read's late
-//     answer never draws over a newer one.
+//   - the hub's box draws each job with its machine, says when a machine could not be read, speaks only for the machines
+//     it read when more were not asked about, and an older read's late answer never draws over a newer one.
 //   node test/link-jobs.test.js
 const assert = require('assert');
 const crypto = require('crypto');
@@ -202,6 +202,16 @@ const job = (n) => `job_01J8Z3V9Q6N1X2Y3Z4A5B6C${String(n).padStart(3, '0')}`;
     await flush();
     assert.ok(box.textContent.includes('No jobs of yours ran on your machines in the last 30 days.'), 'the newer answer stands');
     assert.ok(!box.textContent.includes('Running'));
+
+    // more-machines-no-global-empty: 22 machines, the first 20 read and empty, 2 not asked about. The box speaks only for
+    // the 20 it read and names the 2 it did not: never "no jobs ran on your machines".
+    jobsAnswer = () => ({ days: 30, jobs: [], machines: Array.from({ length: 20 }, (_, i) => ({ id: `dev_R${i}`, name: 'Rack', others: i === 0 ? 1 : 0 })), unread: [], more: 2 });
+    refresh.click();
+    await flush();
+    assert.ok(!box.textContent.includes('ran on your machines'), 'no claim about all the machines when 2 were not read');
+    assert.ok(box.textContent.includes('No jobs of yours ran on the 20 machines in this list in the last 30 days.'), 'the empty line speaks for the machines read');
+    assert.ok(box.textContent.includes('1 job for other people ran on the 20 machines in this list'), 'and so does the count of other people\u2019s');
+    assert.ok(box.textContent.includes('2 more machines were not read: open their cards for their jobs.'), 'the ones not read are counted');
 
     // A read that failed says so, and is not "no jobs".
     jobsAnswer = () => Object.assign(new Error('Bot answered 503'), { status: 503 });
