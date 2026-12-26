@@ -33,7 +33,7 @@ const createNotificationRoutes = require('./notifications/routes');
 const createAdminRoutes = require('./admin/routes');
 const createSetupRoutes = require('./setup/routes');
 const networkAnalytics = require('./analytics/network'); // ADR-021: no IP/user id, route templates, 30-day raw retention
-const { createAnalyticsCollector, createNetworkTokenSource } = require('./analytics/collector');
+const { createAnalyticsCollector, createNetworkTokenSource, collectorReadinessCheck } = require('./analytics/collector');
 const { DiscordService } = require('./discord/discord-service');
 const createDiscordRoutes = require('./discord/routes');
 const createCoinsRoutes = require('./coins/routes');
@@ -472,6 +472,8 @@ const publicProfiles = require('./profile/public').createPublicProfiles({
     liveUrl: config.services.live.internalUrl,
     communityUrl: process.env.OV_COMMUNITY_INTERNAL_URL || 'http://127.0.0.1:4200',
     spaceUrl: process.env.OV_SPACE_INTERNAL_URL || 'http://127.0.0.1:4940',
+    // MediaHub's OpenVibe.Video read for a person's featured video (plan 196); unset = off.
+    videoUrl: config.profile.featuredVideoUrl,
 });
 
 // Shared counters on Valkey when VALKEY_URL is set (ADR-035, plan T2): every process and host counts one
@@ -553,7 +555,10 @@ const connectLimiter = require('./connect/limits').createLimiter({
     perMinute: Number(process.env.CONNECT_CALLS_PER_MINUTE) || undefined,
     dailyCap: Number(process.env.CONNECT_DAILY_CAP) || undefined,
 });
-const connectGateway = require('./connect/gateway').createGateway({ db, config, limiter: connectLimiter });
+// A resumed request with the same input digest gets its earlier, still fresh decision back (./connect/approvals.js).
+// Off unless CONNECT_APPROVAL_RESUME=1.
+const connectApprovalResume = process.env.CONNECT_APPROVAL_RESUME === '1';
+const connectGateway = require('./connect/gateway').createGateway({ db, config, limiter: connectLimiter, approvalResume: connectApprovalResume });
 app.locals.connectGateway = connectGateway;
 app.use('/api/v1/connect', require('./connect/routes').createConnectRoutes({ db, config, requireAuth, gateway: connectGateway }));
 // The public person-page tool of /mcp and /mcp/all, with that person's AI training switch (./connect/mcp.js).
@@ -578,6 +583,7 @@ app.post('/mcp/all', rateLimit({ windowMs: 60_000, max: 300 }), require('./conne
         // OpenVibe Design and Vision as the person, for a caller with a grant in them (./connect/first-party.js).
         firstParty: require('./connect/first-party').createFirstParty({
             db, privateKey, issuer: config.jwt.issuer, approvals: require('./connect/approvals'), writeLog: connectGateway.writeLog, log: console,
+            approvalResume: connectApprovalResume,
         }),
     }),
     db, config, gateway: connectGateway, publicKey, issuer: config.jwt.issuer,
@@ -773,6 +779,11 @@ app.use('/api/v1/staff/user-reports', rateLimit({ windowMs: 60_000, max: 60 }), 
 if (require('./identity/report-transparency').isEnabled()) {
     app.use('/api/v1/transparency/reports', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/report-transparency').router());
 }
+// Proof that a person holds a domain, for a private network on it (plan 167): a one-time value, a TXT record at
+// _openvibe.<domain>, the verified domain kept. Nothing uses it yet. Off unless NETWORK_MESH_DOMAINS is on.
+if (require('./link/mesh-domains').isEnabled()) {
+    app.use('/api/v1/mesh/domains', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-domains').router(requireAuth));
+}
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
 {
@@ -792,11 +803,11 @@ if (require('./identity/report-transparency').isEnabled()) {
     require('./identity/follows').setNotifier(require('./notifications/follow-notify').followNotifier(notificationService));
 }
 // Presence (plan 2026-10-22 track X item 9; Contracts 0.318.0): the person's chosen online status, the
-// heartbeat from any open tab and the public view their followers and DM peers may read. Chat and the
+// heartbeat from any open tab and the public view read by the people they follow or are friends with. Chat and the
 // navbar read /api/v1/presence; Chat may read /internal/presence with network.presence.read.
 {
     const presence = require('./presence').createPresence({
-        db, requireAuth, guard: require('./identity/principals').guard, selfToken, config,
+        db, requireAuth, guard: require('./identity/principals').guard, config,
     });
     app.use('/api/v1/me/presence', rateLimit({ windowMs: 60_000, max: 240 }), requireAuth, presence.me);
     app.use('/api/v1/presence', rateLimit({ windowMs: 60_000, max: 600 }), requireAuth, presence.pub);
@@ -951,6 +962,7 @@ app.get('/api/health', (_req, res) => {
 {
     const ready = observability.createNetworkReadiness({
         db, release: release.release, ecosystem, discordService,
+        analyticsCheck: collectorReadinessCheck({ collector: analyticsCollector, config }),
         getKeys: () => ({ privateKey: app.locals.privateKey, publicKey: app.locals.publicKey }),
     });
     app.get('/api/ready', ready.handler);
@@ -1098,9 +1110,11 @@ let termDiscovery = null;
     // People's own controls (design 2026-11-11, piece 4): the active arrangement per surface and device,
     // saved layouts, share links, the gallery and the ui.layout.suggest call. Every write is validated
     // through openvibe-sdk/ui-layout; each change queues network.layout.changed in the same transaction.
-    const layouts = require('./layouts').createLayouts({ db, selfToken, aiUrl: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700' });
+    const layouts = require('./layouts').createLayouts({ db, selfToken, aiUrl: process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700', baseUrl: config.baseUrl });
     app.use('/api/v1/me/layouts', require('./layouts').router({ layouts, requireAuth }));
     app.use('/api/v1/layouts', require('./layouts').publicRouter({ layouts, requireAuth }));
+    // The pages a share link and the gallery open: /layouts and /layouts/s/:token (server/layouts/page.js).
+    app.use(require('./layouts/page').pages({ layouts, baseUrl: config.baseUrl }));
     // The Dock's timer, for a first-party service and not for a person (plan L48 R2): Vibe starts the focus timer of
     // the person it is talking with, and it counts down in the Dock's pill on every OpenVibe site. The service names
     // the person and writes the timer and nothing else (network.dock.timer.write, granted to Chat alone).
@@ -1520,7 +1534,8 @@ app.get(['/login', '/forgot-password', '/reset-password'], async (req, res, next
     try {
         // Only the sign-in view carries the buttons: /forgot-password and /reset-password are the same file, and a
         // reset page that says "sign in with Google" would be a trap.
-        const { html } = await require('./auth/providers/page').signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login', path: req.path, returnTo: req.path === '/login' ? String(req.query.return || req.query.next || '') : '' });
+        const providersPage = require('./auth/providers/page');
+        const { html } = await providersPage.signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login', path: req.path, returnTo: req.path === '/login' ? providersPage.loginReturnTarget(req.originalUrl) : '', url: req.originalUrl });
         // A minute of shared caching: the provider list changes only when the owner sets a key, and the page stays
         // indexable (no private, no no-store).
         res.type('html').set('Cache-Control', cache.htmlHeaders({ maxAge: 60 })).send(html);

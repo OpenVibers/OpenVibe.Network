@@ -4,7 +4,9 @@
  *
  * One list of everything other people have shared with this person, on every site: the site, the
  * item and its link, who shared it, when, and the role. The transfers that wait for an answer come
- * first, with Accept and Decline links to the item itself, where the share sheet asks.
+ * first, with Accept and Decline links to the item itself, where the share sheet asks. An item the
+ * service gave a link for has Open and Share: Share sends that link (Copy, the phone's own sheet, a
+ * QR code) and never shows who can open it, which only the owner changes, on the item's own site.
  *
  * The page is built from the kit's own components (openvibe-shared/kit). The one rule of its own is for
  * a phone, where the kit's row would cut the item's name and the words under it: the row wraps there
@@ -111,17 +113,26 @@ async function renderPage(ctx, user) {
     const itemRows = items.map((i) => {
         const when = kit.when(i.shared_at);
         const site = i.site ? (i.site.full_name || i.site.name) : '';
-        return kit.row({
-            href: i.url || null,
+        const title = i.title || fallbackName(i);
+        const row = {
             mark: kit.mark({ name: nameOf(i.owner), src: i.owner ? i.owner.avatar_url : null, size: 36 }),
-            title: i.title || fallbackName(i),
+            title,
             badge: kit.badge(i.role === 'editor' ? 'Can edit' : 'Can view', i.role === 'editor' ? 'accent' : ''),
             meta: when.text,
             metaIso: when.iso,
             subHtml: 'shared by ' + markedLabel(i.owner) + (site ? ' \u00b7 ' + esc(site) : ''),
+        };
+        if (!i.url) return kit.row(row);
+        // Send it (plan 119): anyone the item is shared with may pass its link on, with Copy, the phone's own
+        // share sheet or a QR code. The link is the one the owning service gave this viewer, exactly, with
+        // nothing added. No kind or id goes to the sheet, so it never offers "Who can open this": that stays
+        // with the owner, on the item's own site. Without a link from the service there is nothing to send.
+        return kit.row({
+            ...row,
+            trail: kit.button({ href: i.url, label: 'Open', kind: 'quiet', small: true })
+                + kit.share({ title, url: i.url, small: true }),
         });
     });
-
     const stats = kit.stats([
         [items.length, 'shared with you'],
         [transfers.length, 'waiting for you'],
@@ -151,6 +162,7 @@ async function renderPage(ctx, user) {
             items.length ? kit.section({
                 title: 'Shared with you',
                 count: items.length,
+                note: 'Share sends the link. Only the owner can change who can open it.',
                 body: kit.list(itemRows),
             }) : '',
         ].join('\n');

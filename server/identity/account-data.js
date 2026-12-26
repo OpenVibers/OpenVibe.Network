@@ -233,6 +233,9 @@ async function networkPart(db, userId) {
         add('connections.json', connections.rows, connections.truncated);
         const grants = await rowsOf(db, 'connection_grants', `subject_id IN ${inS}`, subjects);
         add('connection_grants.json', grants.rows, grants.truncated);
+        // Domains proven for a private network (plan 167): the domain and its state; the TXT value is left out.
+        const meshDomains = await rowsOf(db, 'mesh_domains', `subject IN ${inS}`, subjects);
+        add('mesh_domains.json', meshDomains.rows, meshDomains.truncated);
     }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
@@ -284,9 +287,10 @@ async function networkPart(db, userId) {
             ...r, doc: typeof r.doc === 'string' ? (() => { try { return JSON.parse(r.doc); } catch { return r.doc; } })() : r.doc, active: !!r.active,
         })) : []);
     await byUser('history.json', 'user_history');
-    // P1 raw requests collected under this account; omit cross-request pseudonyms from the personal ZIP.
+    // P1 raw requests collected under this account or one folded into it (nested folds too, as erasure deletes them);
+    // omit cross-request pseudonyms from the personal ZIP.
     if (await tableExists(db, 'analytics_p1_events')) {
-        const raw = await require('../analytics/p1-store').exportFor(db, u.id, ROW_LIMIT);
+        const raw = await require('../analytics/p1-store').exportFor(db, subjects, ROW_LIMIT);
         add('analytics-requests.json', raw.rows, raw.truncated);
     }
     // The Dock's state (the Dock plan 2026-10-30, K-D1): the little floating surface every OpenVibe site draws.
@@ -543,6 +547,15 @@ async function eraseOnce(db, candidate, at, now) {
         // every folded account, never left active for a tombstoned subject.
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
+        // Domains proven for a private network (plan 167): the proof goes with the person.
+        await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
+        // Connect (server/connect/): the sealed app logins and keys, every caller (its keys and grants: connect_grants
+        // cascades), the approvals, standing rules, call log and daily counters of the person and every folded account.
+        // A key of theirs answers 401 after this (connect/auth.js openAccount), and a call already under way writes no
+        // row back (callers.NOT_ERASED).
+        if (await tableExists(db, 'connect_credentials')) for (const s of subjects) count('connect_credentials', (await require('../connect/vault').eraseFor(db, s)).erased);
+        await del('connect_callers', `subject IN ${inS}`, subjects, 'connect_callers');
+        for (const t of ['connect_approvals', 'connect_rules', 'connect_log', 'connect_usage_daily']) await del(t, `subject IN ${inS}`, subjects);
         // The consent registry (L24): the account's active choices are revoked (and its aliases' too), but the rows
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });

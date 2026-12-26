@@ -35,7 +35,14 @@ async function get(app, url) {
         return { status: res.status, cache: res.headers.get('cache-control'), body: await res.json() };
     } finally { server.close(); }
 }
-const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db, list: () => list, now: () => new Date('2026-12-22T10:00:00Z') })); return a; };
+// openvibe.media, faked: a served picture is measured from its first bytes (server/profile/brand-picture.js). The
+// approved network mark for every Media object, a stretched one for WIDE_PIC; every ask is kept.
+const MARK = fs.readFileSync(require('openvibe-shared/app-icons').path('icons/network-512.png'));
+const WIDE_PIC = 'https://openvibe.media/o/med_01JZ00000000000000000BRWD1';
+const wide = Buffer.alloc(24); wide.writeUInt32BE(0x89504e47, 0); wide.writeUInt32BE(0x0d0a1a0a, 4); wide.write('IHDR', 12, 'latin1'); wide.writeUInt32BE(1024, 16); wide.writeUInt32BE(512, 20);
+const mediaAsks = [];
+const media = async (url) => { mediaAsks.push(url); assert.strictEqual(new URL(url).hostname, 'openvibe.media', 'only Media is asked'); return new Response(url === WIDE_PIC ? wide : MARK, { status: 206 }); };
+const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db, list: () => list, now: () => new Date('2026-12-22T10:00:00Z'), fetchImpl: media })); return a; };
 
 (async () => {
     // The list: canonical handles, one each, junk left out; empty means off.
@@ -50,6 +57,7 @@ const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db
     let r = await get(appOf(counting, ''), '/b');
     assert.deepStrictEqual([r.status, r.body], [200, { enabled: false, profiles: [] }]);
     assert.strictEqual(reads, 0);
+    assert.strictEqual(mediaAsks.length, 0, 'off: no picture is fetched');
 
     const db = getDb();
     await globalThis.__ovNetworkDdl('INSERT INTO username_legacy_coverage VALUES (true)');
@@ -71,6 +79,9 @@ const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db
             BIO, BIO, JSON.stringify([{ label: 'Help', url: 'https://openvibe.help/' }]));
     const viber = await db.prepare("SELECT id FROM users WHERE username = 'openviber'").get();
     await db.prepare("INSERT INTO username_registry (canonical, user_id, state, reserved_at, expires_at) VALUES ('oldbrand', ?, 'reserved', ?, ?)").run(viber.id, Date.now() - 10000, Date.now() + 86400000);
+    // A stretched picture on an otherwise complete brand account (read back below, apart from the parity list).
+    await db.prepare(`INSERT INTO users (username, password_hash, display_name, bio, profile_color, subject_id, profile_public, avatar_url, public_page_bio, public_page_links)
+        SELECT 'brandwide', 'x', 'brandwide', '', '#7c3aed', 'usr_01JZ0000000000000000000BR8', 1, ?, public_page_bio, public_page_links FROM users WHERE username = 'OpenVibe'`).run(WIDE_PIC);
     const before = JSON.stringify(await db.prepare('SELECT * FROM users ORDER BY id').all());
 
     // Read only: anything but a SELECT fails the test.
@@ -170,6 +181,18 @@ const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db
         assert.deepStrictEqual([chat.request_px, chat.display.map((d) => d.px)], [32, [32]]);
     }
 
+    // A stretched picture (another shape than the approved mark), on an otherwise complete brand account: served and
+    // resized, yet not complete, and the card says its real size beside the mark's.
+    mediaAsks.length = 0;
+    r = await get(appOf(readOnly, 'brandwide=brandwide,openvibe=OpenVibe,openvibers=OpenVibers'), '/b');
+    const [wideP, markP] = r.body.profiles;
+    const wideF = wideP.fields.find((x) => x.field === 'picture');
+    assert.deepStrictEqual([wideP.state, wideF.state, wideF.stored, wideF.approved], ['partial', 'partial', { width: 1024, height: 512, type: 'png' }, { name: 'network-512.png', width: 512, height: 512 }]);
+    assert.match(wideF.say, /1024 × 512 px, not the shape of the approved mark/);
+    assert.ok(wideP.fields.filter((x) => x.field !== 'picture').every((x) => x.state === 'ok'), 'only the picture holds it back');
+    assert.deepStrictEqual([markP.state, markP.fields.find((x) => x.field === 'picture').stored], ['complete', { width: 512, height: 512, type: 'png' }]);
+    assert.deepStrictEqual(mediaAsks.sort(), [MEDIA_PIC, WIDE_PIC], 'the stored originals only, once each; a picture off Media is never fetched');
+
     // Nothing changed.
     assert.strictEqual(JSON.stringify(await db.prepare('SELECT * FROM users ORDER BY id').all()), before);
 
@@ -228,6 +251,12 @@ const appOf = (db, list) => { const a = express(); a.use('/b', brand.router({ db
     assert.deepStrictEqual(caps, ['profile · shown at 112 px, wider than 560 px · asks for 160 px',
         'profile · shown at 92 px, 560 px wide or less · asks for 160 px', 'chat · shown at 32 px, every screen · asks for 32 px']);
     assert.ok(imgs.every((i) => !/160/.test(i.getAttribute('alt'))), 'no picture is labelled with the requested resolution as its size');
+    assert.ok(box.textContent.includes('Stored 512 × 512 px · approved mark 512 × 512 px'), 'the card says the file size beside the mark');
+    pending.length = 0;
+    const drawnWide = ctx.loadBrandProfiles();
+    pending[0].resolve({ enabled: true, checked_at: '2026-12-22T10:00:00Z', profiles: [wideP] });
+    await drawnWide;
+    assert.ok(box.textContent.includes('Stored 1024 × 512 px · approved mark 512 × 512 px') && box.textContent.includes('Not complete'));
     console.log('brand-profiles: ok');
     process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });

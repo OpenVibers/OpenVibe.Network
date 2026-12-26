@@ -29,7 +29,7 @@ Identity and account service for the OpenVibe network. Manages user accounts, OA
 - **Theme Catalog** — Shared theme system with ~30 built-in themes and community submissions. Theme preferences sync across all services.
 - **Per-site theme overrides** — one theme follows a person to every site, and an override is their exception for one service ("Games in Neon Tokyo", "Live in Daylight"). `GET /api/themes/me/active?service=<id>` answers that service's theme (`override: true`, with the `service` named) or the person's global theme (`override: false`); a missing or unknown service answers exactly as before. The person owns their own list at `GET /api/themes/me/overrides`, `PUT /api/themes/me/overrides/:service` and `DELETE /api/themes/me/overrides/:service` (the theme and the custom colours are validated as `PUT /api/themes/me` does), at most 50 per person, and every change is kept in the theme history with the service recorded.
 - **Admin Panel** — email configuration, user management (role changes, bans), broadcast notifications, system health dashboard, and audit log.
-- **Setup** (`/admin#setup`, owner only) — one checklist of everything only the owner can give the network: keys, accounts, caps and a few registrations. It lists every field a service's config namespace marks `x-owner-input` (openvibe-shared 4.125.0), reached through the owner settings proxy (`server/admin/ai-config-proxy.js`, seventeen services), Needed first, then Not working, Connected and Optional, with a counted summary. A key is written once through the proxy (fresh sign-in, the service's vault, audit, alert) and never shown again; **Test** asks the service to try it and keeps the one-line answer; Network's own to-dos (legal registrations, DNSSEC at the registrar, a top-up) are its `network.setup` namespace with **Mark done** (`server/admin/setup.js`). The AI tab and every admin page explain their words; `/admin#glossary` lists them.
+- **Setup** (`/admin#setup`, owner only) — one checklist of everything only the owner can give the network: keys, accounts, caps and a few registrations. It lists every field a service's config namespace marks `x-owner-input` (openvibe-shared 4.125.0), reached through the owner settings proxy (`server/admin/ai-config-proxy.js`, seventeen services), Needed first, then Provider problem, Not working, Not tested (saved, but no test of that value has passed yet), Connected and Optional, with a counted summary. A key is written once through the proxy (fresh sign-in, the service's vault, audit, alert) and never shown again; **Test** asks the service to try it and keeps the one-line answer, which counts only for the value it ran against (a key replaced during the test gets no result), by when the test began (a slow older test never replaces a newer one), and only when the provider said yes or no (a test that ran out of time leaves the key Not tested); an agent's save shows as saved only on its grant's receipt; Network's own to-dos (legal registrations, DNSSEC at the registrar, a top-up) are its `network.setup` namespace with **Mark done** (`server/admin/setup.js`). A Needed or Not working row (not a legal to-do marked done that still needs its proof) can carry the owner's dated **provider problem** note (a broken CAPTCHA, keys no longer issued, an IAM, billing or identity approval the provider has not made): the row turns **Provider problem**, says since when, and stops counting as a thing that needs the owner until the note is 30 days old, when it asks the owner to look again (`POST /api/admin/setup/problems`, kept as a `setup_problem` audit row, no email addresses or account numbers). The AI tab and every admin page explain their words; `/admin#glossary` lists them.
 - **Reviewer queue** (`/admin/review`) — one staff-only page for every Wiki page, Blog draft, AI brief and Trade company page waiting for a person, grouped by site with the publishing gate's noindex reason in words. Approve (indexable) or keep hidden calls the owning service's own review route and writes its own review log.
 - **Internal API** — Server-to-server endpoints for token verification, user lookup, notification push, account linking, and audit logging. Every route takes a capability-scoped service token; the deployment-wide key they used to accept was retired on 2026-09-29 (plan T2, [docs/retirement.md](docs/retirement.md)) and opens nothing.
 - **Developer projects (foundation)** — projects, members, apps (OAuth clients with `app_` subjects), hashed client secrets with rotation and revocation, capability grants within a staff-set allowance (sandbox apps also get a default sandbox allowance of public Media, Events-app and Tools-job capabilities, so a new project works without staff), recorded quotas, per-project usage from the services' hourly rollups (`GET /api/v1/projects/:project/usage`) and an append-only audit at `/api/v1/projects`. Its events can be relayed to OpenVibe.Events through an outbox when `OV_EVENTS_INTERNAL_URL` is set. Bearer user tokens only; the console over this API is OpenVibe.Services at openvibe.services (it moved there from OpenVibe.Codes on 2026-10-08). See [docs/developer-projects.md](docs/developer-projects.md).
@@ -37,7 +37,7 @@ Identity and account service for the OpenVibe network. Manages user accounts, OA
 - **Public profiles** — `/@<username>`: one page per person with their picture, bio, when they joined, what they wear and the items they own in [OpenVibe.Inventory](https://inventory.openvibe.network) (plan T21). The same data is at `GET /api/v1/profiles/:username`, open to every origin. An old username answers 301 to the current one. A person can hide their profile from Edit Profile (`users.profile_public`); a hidden one shows only the name and picture and is not indexed. Items are read with the Network's own service token and kept 60 s per person (`server/profile/public.js`).
 - **OpenCoins Wallet** — Network-wide currency. User balance/history at `/api/coins/*`; atomic credit/debit/transfer for services at `/internal/coins/*` with idempotency-key dedupe.
 - **User modules** — versioned per-person preferences and summaries in namespaces owned by services (openvibe-contracts `manifests/namespaces`); see [User modules](#user-modules).
-- **Online status** — each person has a presence of online, away, do not disturb or invisible, with an optional status line and one emoji, carried across every site. `POST /api/v1/me/presence/heartbeat` keeps it fresh (the shared navbar sends it every 60 s while the page is visible), `PUT /api/v1/me/presence` sets the chosen state, and `GET /api/v1/presence?subjects=…` answers only for people the caller follows or has a DM with (and themselves), never for a stranger and never for an invisible person; last seen is never returned. `network.presence@1` and `network.presence.changed@1`, contracts 0.318.0, `server/presence/`. Chat reads it through `GET /internal/presence` (`network.presence.read`) and asks back for the DM half of the rule (`chat.dm.peers.read`). Live streaming makes `live: true`. Every row is in the person's export and erased with the account (ADR-033).
+- **Online status** — each person has a presence of online, away, do not disturb or invisible, with an optional status line and one emoji, carried across every site. `POST /api/v1/me/presence/heartbeat` keeps it fresh (the shared navbar sends it every 60 s while the page is visible), `PUT /api/v1/me/presence` sets the chosen state, and `GET /api/v1/presence?subjects=…` answers only for people who follow the caller or are their mutual friends (and themselves), never for someone the caller only follows or only shares a DM conversation with (anyone can open one with anyone), never for a stranger, never for someone who blocked the caller and never for an invisible person; last seen is never returned. `network.presence@1` and `network.presence.changed@1`, contracts 0.318.0, `server/presence/`. Chat reads it through `GET /internal/presence` (`network.presence.read`). Live streaming makes `live: true`. Every row is in the person's export and erased with the account (ADR-033).
 - **The Dock's state** — the little floating surface every OpenVibe site draws (your agent, your chats, your activity) follows the person across every domain, because `localStorage` is per site and the state lives here instead. `GET /api/v1/me/dock` and `PUT /api/v1/me/dock` (`network.dock-state@1`, `network.dock-result@1`, contracts 0.251.0; `server/dock/`). See [docs/dock.md](docs/dock.md).
 
 ## Your account ID
@@ -147,7 +147,8 @@ openvibe.network (port 4000)
 │   ├── notifications/
 │   │   ├── notification-service.js  # CRUD, preferences, email queue, cleanup
 │   │   ├── routes.js                # REST API for notification UI
-│   │   └── email-service.js         # Resend email service with HTML templates
+│   │   ├── email-service.js         # Resend email service (sends, logs, queue)
+│   │   └── mail-frame.js            # notification/digest mail in Shared's frame, in the person's theme
 │   ├── admin/
 │   │   └── routes.js         # Admin panel API (email settings, users, broadcast, health)
 │   ├── themes/
@@ -294,6 +295,10 @@ sudo apt install certbot python3-certbot-dns-cloudflare
 
 7. Use `POST /api/admin/deploy/certs/renew` to renew existing certs.
 
+8. After any nginx reload, check `/var/log/nginx/error.log` for `[emerg]` (a refused reload still reports success), then
+   run `node scripts/verify-api-limit.js` to prove the running proxy's `/api/` limit: CORS preflights are not counted and
+   a refusal is a CORS-readable 429 with Retry-After. It exits 0 on a pass, 1 on a fail and 2 when the limit was not reached.
+
 ### Notes
 
 - The deploy module does not replace a full deployment toolchain; it is a built-in helper for cert issuance and Nginx preview.
@@ -333,7 +338,9 @@ The bell's tabs (All · Mentions · Live · Deals & alerts · System · Agents) 
 
 A person can set a do-not-disturb window with `GET`/`PUT /api/notifications/quiet-hours` — `{ enabled, start: 'HH:MM', end: 'HH:MM', tz }`, default off at 22:00–07:00 UTC; the GET also reports `in_quiet`. Normal notification email and browser push wait until the window ends; `critical` notifications still go at once. The notification itself is always stored and appears in the bell.
 
-Each category can choose `digest`: `off` (the default, NULL), `hourly`, `daily` or `weekly`, through `PUT /api/notifications/preferences`. A digested category is not emailed one by one: `runDigests()` sends one summary email after the period is due (daily and weekly at 08:00 or later in the person's quiet-hours zone, never during quiet hours), lists up to 20 items and says "and N more", then marks them emailed. It runs every 15 minutes in `server/index.js` and uses the same daily caps and verified/bounced-address checks as the email queue.
+Each category can choose `digest`: `off` (the default, NULL), `hourly`, `daily` or `weekly`, through `PUT /api/notifications/preferences`. A digested category is not emailed one by one: `runDigests()` sends one summary email after the period is due (daily and weekly at 08:00 or later in the person's own zone, never during quiet hours: the quiet-hours zone while quiet hours are on, else the `tz` sent with the latest digest choice, which /my sends from the device and migration `0152_notification_digest_zone.sql` keeps as `digest_tz` on every category the person digests (a choice without `tz` keeps that zone, or takes it from the person's other digests), else the zone of quiet hours saved off, else UTC; an invalid `tz` is refused with 400 and `off` forgets it), lists up to 20 items and says "and N more", then marks them emailed. It runs every 15 minutes in `server/index.js` and uses the same daily caps and verified/bounced-address checks as the email queue.
+
+A daily or weekly digest chosen before 0152 has no zone. When /my loads and finds one, it sends the device's zone once to `POST /api/notifications/preferences/digest-zone` `{ tz }`. That call only fills: it gives each daily or weekly digest that still has no zone the person's own zone (another digest's, when one has it), else `tz`. It never changes a zone already saved, an hourly digest or one turned off. An unknown zone gets 400. It answers `{ ok, filled }`.
 
 Each category can also choose `push` (migration `0129_notification_push_channel.sql`): NULL (the default) or `true` sends a browser push to the person's subscribed devices, `false` keeps that category's notices in the bell without a push. An explicit `false` wins over everything, `critical` included, as an explicit `email: false` does for mail; otherwise quiet hours hold a normal push (it is not sent later; the bell has it) and let a `critical` one through. `create()` and a keyed `upsert()`'s first sighting share this rule (`pushHeld()`), read from the database at dispatch and once more by `sendPush()` right before it sends, so a "push off" saved a moment earlier holds that push. Each switch takes `true` or `false` (also `1`/`0`; `null` on `email` and `push` for the default); anything else is refused with 400, never read as on. A request writes only the channels it names, so two edits of one category at once both stay.
 
@@ -685,9 +692,13 @@ set of folded accounts changes under it (`deletion.accounts_changed`).
   `404 { error: user_not_found }` when the earner is erased, banned or a guest, and no coins move. A folded
   account's earn belongs to the account it was folded into: the coins, the `network.balance.changed` notice and the
   experience all go to that one locked owner.
+  The Levels limits (a daily or total experience cap, the largest single award) cap only the experience: an earn
+  over one still pays its coins, once, and counts no experience. The refusal is kept (`experience_refusals`, the
+  ledger key and the limit only), so the backfill never counts that experience later.
 - **Backfill** (`scripts/backfill-levels.js`, a dry run unless `--apply`): it resolves each owner again under the
   fence. A row whose owner was erased or banned meanwhile is counted as `skipped`, a row whose owner was folded
-  meanwhile goes to the new owner, and the rest of the ledger still runs.
+  meanwhile goes to the new owner, and the rest of the ledger still runs. A live earn whose experience a limit
+  refused is counted as `refused`, never awarded.
 - **Leaderboard switch** (`PUT /api/v1/me/levels`): only for the signed-in, live account. The session guard
   refuses a banned account (`403 Account banned`) and a deleted or merged one (`401`), and a banned person is not on
   the board anyway. A ban that lands after the guard gets `403 levels.account_banned`, and an erasure or fold gets
@@ -826,6 +837,13 @@ Google-style account management supporting up to 5 accounts:
   the latest tag, or a tag that was never published (`--dir ~/OpenVibers` for local checkouts,
   `--registry https://openvibe.network` for what is running, `--package all` for sdk and shared too).
   It exits 0 unless `--strict`; CI runs it as a warning-only step.
+- `node scripts/brand-outside-check.js discord:<invite>=OpenVibe.Network telegram:<username>=OpenVibe.Help
+  github:<login>=OpenVibe.Network` (or the same list, comma-separated, in `NETWORK_BRAND_OUTSIDE`) reads each brand
+  account's public page signed out and judges it field by field (`server/profile/brand-outside.js`): name by the
+  service's own punctuation rule, each picture slot with where it is seen, description, invite or link, verified
+  badge. Each picture is downloaded from the service's own image host (first 64 KB) and its real size is checked
+  against the slot: another shape, smaller than the upload size, or a size it cannot read is partial. Read only; nothing listed reads nothing. Exit 0 when every account is complete, 1 when one is not, 2 when
+  an entry of the list cannot be used (each is named; the rest are still read).
 - `GET /api/v1/status/slo` returns the proposed SLO categories, as does
   [docs/slo.md](docs/slo.md) / [docs/slo.json](docs/slo.json).
 
@@ -940,7 +958,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `user_effects` | Equipped name/particle effects |
 | `follows` | User follow relationships |
 | `wallets` | OpenCoins balance per Network user |
-| `coin_transactions` | OpenCoins ledger (idempotency-key deduped) |
+| `coin_transactions` | OpenCoins ledger (deduped by app and idempotency key) |
 | `dev_projects`, `dev_project_members` | Developer projects and member roles |
 | `dev_apps`, `dev_credentials`, `dev_auth_codes` | Developer apps, hashed client secrets, app authorization codes |
 | `dev_grants`, `dev_quotas` | App capability grants; per-project quotas (enforced by the owning service) |
@@ -957,6 +975,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `today_event_states` | The latest version of each OpenVibe.Today stream the events consumer heard about (seq, status, title, time, visibility) |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
 | `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
+| `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet) |
 
 ---
 
@@ -1161,7 +1180,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.494.0
-- openvibe-sdk: v0.246.0
-- openvibe-shared: v4.519.0
+- openvibe-contracts: v0.503.0
+- openvibe-sdk: v0.249.0
+- openvibe-shared: v4.526.0
 <!-- versions:end -->
