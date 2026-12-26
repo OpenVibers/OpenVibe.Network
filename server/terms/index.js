@@ -18,12 +18,13 @@
  *   POST /api/v1/terms/request         { name, context_url? } a concept that needs a page (signed in; 30 a day each)
  *   GET  /api/v1/terms/requests        the open requests, most asked first (public: names only)
  *   POST /api/v1/terms/requests/done   { name, url, summary? } OpenVibe.Wiki answers one (staff or the Wiki service)
- *   POST /api/v1/terms/mentions        { mentions: [{ term_id, url, title? }] } a linking site records where
+ *   POST /api/v1/terms/mentions        { mentions: [{ term_id, url, revision, title? }] } a linking site records where
  *                                      it linked a term (the page's site comes from its URL; staff/service only,
  *                                      one transaction per batch, bounded per caller per day;
  *                                      matching stays in shared ov-terms; a service-token capability is the
  *                                      follow-up once Contracts registers it); a page its publisher withdrew
- *                                      through discovery is refused ({ withdrawn: n })
+ *                                      through discovery is refused ({ withdrawn: n }), and so is a report from a
+ *                                      revision older than the page's public head or its stored row ({ stale: n })
  *   GET  /api/v1/terms/:id             one term, with backlinks (the pages that mentioned it, newest first, never
  *                                      a withdrawn one; backlinks_unavailable when the read failed)
  *
@@ -280,31 +281,46 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     // the term ids it linked on a page, and only known terms on pages of open OpenVibe sites enter the store.
     // A page is keyed by the canonical publication key discovery uses (server/terms/discovery.js locatePage), so
     // a publisher's unpublish/hide/delete there removes its backlinks, and a late report for a withdrawn
-    // publication is refused here rather than republishing its title and URL.
-    const locate = (url) => require('./discovery').locatePage(url, sites);
+    // publication is refused here rather than republishing its title and URL. Each report names the publisher's
+    // publication revision it was rendered from (the one discovery compares): a report older than the page's
+    // public head, or than the row it would overwrite, is refused as stale, so a delayed report from a withdrawn or
+    // superseded revision never brings back a title the publisher has since changed. A report without a revision
+    // cannot be checked and is dropped.
+    const discoveryModule = () => require('./discovery');
     async function recordMentions(list) {
+        const { locatePage, normalizeRevision } = discoveryModule();
         const known = new Set(get().terms.map((t) => t.id));
         const clean = [];
         for (const row of Array.isArray(list) ? list.slice(0, 100) : []) {
             const termId = clip(row && (row.term_id || row.id), 120);
-            const page = row && typeof row.url === 'string' ? locate(row.url) : null;
-            if (!known.has(termId) || !page || page.url.length > LIMITS.url) continue;
-            clean.push({ termId, url: page.url, key: page.key, site: page.site, title: clip(row.title, 200) || null });
+            const page = row && typeof row.url === 'string' ? locatePage(row.url, sites) : null;
+            const revision = row ? normalizeRevision(row.revision) : null;
+            if (!known.has(termId) || !page || page.url.length > LIMITS.url || !revision) continue;
+            clean.push({ termId, url: page.url, key: page.key, site: page.site, revision, title: clip(row.title, 200) || null });
         }
-        const out = { ok: true, recorded: 0, withdrawn: 0 };
+        const out = { ok: true, recorded: 0, withdrawn: 0, stale: 0 };
         if (!clean.length || !db) return out;
+        const { compareRevisions } = discoveryModule();
         // One transaction, so a failure part way records nothing (the route refunds the whole reservation). Lock
         // order matches discovery's withdrawal: the publication head first, then the page's mention rows; heads in
         // key order so two batches never wait on each other.
         clean.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
         await db.tx(async () => {
-            out.recorded = 0; out.withdrawn = 0;
+            out.recorded = 0; out.withdrawn = 0; out.stale = 0;
             for (const m of clean) {
-                const head = await db.prepare('SELECT status FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(m.key);
+                const head = await db.prepare('SELECT status, revision FROM term_discovery_heads WHERE publication_key = ? FOR UPDATE').get(m.key);
                 if (head && head.status === 'withdrawn') { out.withdrawn++; continue; }
-                await db.prepare(`INSERT INTO term_mentions (term_id, url, publication_key, site, title) VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT (term_id, url) DO UPDATE SET publication_key = EXCLUDED.publication_key, site = EXCLUDED.site, title = EXCLUDED.title, seen_at = ov_now()`)
-                    .run(m.termId, m.url, m.key, m.site, m.title);
+                if (head && compareRevisions(m.revision, head.revision) < 0) { out.stale++; continue; }
+                // Insert, or lock the existing row and overwrite it only from the same or a newer revision: two
+                // reports of one page racing cannot leave the older one standing.
+                const created = await db.prepare(`INSERT INTO term_mentions (term_id, url, publication_key, site, title, revision) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (term_id, url) DO NOTHING`).run(m.termId, m.url, m.key, m.site, m.title, m.revision);
+                if (!(created && (created.changes || created.rowCount) > 0)) {
+                    const row = await db.prepare('SELECT revision FROM term_mentions WHERE term_id = ? AND url = ? FOR UPDATE').get(m.termId, m.url);
+                    if (row && row.revision != null && compareRevisions(m.revision, row.revision) < 0) { out.stale++; continue; }
+                    await db.prepare(`UPDATE term_mentions SET publication_key = ?, site = ?, title = ?, revision = ?, seen_at = ov_now()
+                        WHERE term_id = ? AND url = ?`).run(m.key, m.site, m.title, m.revision, m.termId, m.url);
+                }
                 out.recorded++;
             }
         });
@@ -312,15 +328,21 @@ function createTerms({ db, sites, catalog, products, docs, now = () => Date.now(
     }
     /**
      * The pages that mentioned a term, newest first; never a page its publisher withdrew (even one reported while it
-     * was being withdrawn), nor a row without a publication key (recorded before 0142), which cannot be checked.
+     * was being withdrawn), never a row from a revision older than the page's public head (its title may be one the
+     * publisher changed), nor a row without a publication key or revision (recorded before 0156), which cannot be
+     * checked.
      */
     async function backlinks(termId, limit = 50) {
         if (!db) return [];
-        return db.prepare(`SELECT m.url, m.site, m.title, m.seen_at FROM term_mentions m
+        const { compareRevisions } = discoveryModule();
+        const rows = await db.prepare(`SELECT m.url, m.site, m.title, m.seen_at, m.revision, h.revision AS head_revision FROM term_mentions m
             LEFT JOIN term_discovery_heads h ON h.publication_key = m.publication_key
-            WHERE m.term_id = ? AND m.publication_key IS NOT NULL AND (h.status IS NULL OR h.status <> 'withdrawn')
+            WHERE m.term_id = ? AND m.publication_key IS NOT NULL AND m.revision IS NOT NULL AND (h.status IS NULL OR h.status <> 'withdrawn')
             ORDER BY m.seen_at DESC LIMIT ?`)
             .all(termId, Math.min(200, Math.max(1, Number(limit) || 50)));
+        return rows
+            .filter((r) => r.head_revision == null || compareRevisions(r.revision, r.head_revision) >= 0)
+            .map(({ url, site, title, seen_at }) => ({ url, site, title, seen_at }));
     }
     return { get, refresh, request, retract, open, done, recordMentions, backlinks, CURATED, requestCounts: db ? requestCounts(db) : null };
 }
