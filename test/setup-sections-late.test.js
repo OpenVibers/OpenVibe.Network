@@ -214,6 +214,40 @@ const aiRows = (b) => b.rows.filter((r) => r.service === 'ai');
         assert.ok(asked.includes('/api/admin/setup?kept=1'), asked.join(', '));
     }
 
+    // ── 3b. A Test pressed in the guide (no Setup tab on the page, plan 332) reads the checklist as every other reader
+    //        does: with the kept rows, and never over a newer read already drawn ──
+    {
+        const answers = [];
+        const result = { textContent: '', className: '', hidden: true };
+        const li = { querySelector: (s) => (s === '[data-setup-result]' ? result : null) };
+        const ctx = {
+            esc, timeAgo: () => '5m ago', currentUser: { is_owner: true }, console, CSS: { escape: (s) => s },
+            document: { addEventListener() {}, dispatchEvent() {}, getElementById: () => null, querySelector: () => null, activeElement: null },
+            location: { hash: '' }, CustomEvent: class { constructor(t) { this.type = t; } }, toast() {},
+            api: (url, o) => new Promise((resolve, reject) => answers.push({ url, method: o && o.method, resolve, reject })),
+        };
+        vm.createContext(ctx);
+        vm.runInContext(read('glossary.js') + '\n' + read('ai.js') + '\n' + read('setup.js')
+            + '\n;globalThis.__s = { setupTest, setupRetry, SETUP };', ctx);
+        const S = ctx.__s;
+        const AT = '2026-12-25T10:00:00.000Z';
+        const row = { id: 'chat/chat.telegram/bot_token', service: 'chat', service_name: 'OpenVibe.Chat', namespace: 'chat.telegram', key: 'bot_token' };
+        const tick = () => new Promise((resolve) => setImmediate(resolve));
+        const pressed = S.setupTest(li, row, { disabled: false, textContent: 'Test' });
+        assert.strictEqual(answers[0].url, '/api/admin/ai/config/chat/chat.telegram/test/bot_token');
+        answers[0].resolve({ ok: true, passed: true, outcome: 'passed', current: true, message: 'Telegram knows the bot.', tested_at: AT });
+        await tick();
+        assert.strictEqual(answers[1].url, '/api/admin/setup?kept=1', 'the guide\'s Test reads with the kept rows, as the guide does');
+        // a "Try again" asked after it lands first and is drawn: the Test's older read must not replace it
+        const retry = S.setupRetry({ isConnected: true }, 'ai');
+        answers[2].resolve({ tag: 'newer', services: [], rows: [{ id: row.id, state: 'connected', last_test: { passed: true, at: AT } }] });
+        await retry;
+        answers[1].resolve({ tag: 'older', services: [], rows: [{ id: row.id, state: 'untested', last_test: null }] });
+        await pressed;
+        assert.strictEqual(S.SETUP.data.tag, 'newer', 'an older read never replaces a newer one');
+        assert.deepStrictEqual([result.textContent, result.className], ['It works: Telegram knows the bot.', 'setup-result is-ok'], 'judged against the newest read');
+    }
+
     // ── 4. On the server: kept rows only when asked for, and dropped by a change whose audit row failed ──
     const db = getDb();
     let auditBroken = false;

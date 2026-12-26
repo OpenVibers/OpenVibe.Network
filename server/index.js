@@ -472,6 +472,8 @@ const publicProfiles = require('./profile/public').createPublicProfiles({
     liveUrl: config.services.live.internalUrl,
     communityUrl: process.env.OV_COMMUNITY_INTERNAL_URL || 'http://127.0.0.1:4200',
     spaceUrl: process.env.OV_SPACE_INTERNAL_URL || 'http://127.0.0.1:4940',
+    // MediaHub's OpenVibe.Video read for a person's featured video (plan 196); unset = off.
+    videoUrl: config.profile.featuredVideoUrl,
 });
 
 // Shared counters on Valkey when VALKEY_URL is set (ADR-035, plan T2): every process and host counts one
@@ -772,6 +774,11 @@ app.use('/api/v1/staff/user-reports', rateLimit({ windowMs: 60_000, max: 60 }), 
 // Off unless NETWORK_REPORT_TRANSPARENCY is on; off means the route is not mounted.
 if (require('./identity/report-transparency').isEnabled()) {
     app.use('/api/v1/transparency/reports', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/report-transparency').router());
+}
+// Proof that a person holds a domain, for a private network on it (plan 167): a one-time value, a TXT record at
+// _openvibe.<domain>, the verified domain kept. Nothing uses it yet. Off unless NETWORK_MESH_DOMAINS is on.
+if (require('./link/mesh-domains').isEnabled()) {
+    app.use('/api/v1/mesh/domains', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-domains').router(requireAuth));
 }
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
