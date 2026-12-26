@@ -151,6 +151,7 @@ async function loadNotifPrefs() {
             `;
             grid.insertAdjacentHTML('beforeend', html);
         }
+        fillDigestZone(data.preferences, token);
     } catch (err) {
         console.error('Failed to load notif prefs:', err);
         // A failed read says so and offers Try again: column names over no rows looked like a page with no settings.
@@ -161,6 +162,27 @@ async function loadNotifPrefs() {
         grid.insertAdjacentHTML('beforeend', '<div class="pref-row notif-load" style="grid-column:1/-1"></div>');
         showLoadFailed(grid.querySelector('.notif-load'), 'your notification settings', err, () => loadNotifPrefs());
     }
+}
+
+// A daily or weekly digest chosen before its zone was kept (or on a device that sent none) comes at 08:00 UTC. Send
+// this device's zone once per page, as the page's account; the server fills only digests that still have none, so a
+// repeat changes nothing. An answer without ok is no save: the next load tries again.
+let _digestZoneSent = false;
+function fillDigestZone(prefs, token) {
+    if (_digestZoneSent || !token || !(prefs || []).some((p) => (p.digest === 'daily' || p.digest === 'weekly') && !p.digest_tz)) return;
+    let tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* no zone: the server keeps UTC */ }
+    if (!tz) return;
+    _digestZoneSent = true;
+    apiFetch('/api/notifications/preferences/digest-zone', { method: 'POST', token, body: JSON.stringify({ tz }) })
+        .then(savedOk)
+        .catch(() => { _digestZoneSent = false; });   // not saved: the next load tries again
+}
+
+// The zone sent with a digest choice (daily and weekly come around 08:00 on this clock, even with no quiet hours saved).
+function digestZone(choice) {
+    if (choice === 'off') return '';
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }   // the server keeps UTC
 }
 
 // A digest choice that fails is read back: the menu shows what the server holds, and says when that is not the choice.
@@ -178,7 +200,10 @@ function setDigest(sel) {
     const newest = () => seq === entry.seq;
     entry.chain = entry.chain.then(async () => {
         try {
-            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify({ category: cat, digest: chosen }) }));
+            const body = { category: cat, digest: chosen };
+            const tz = digestZone(chosen);
+            if (tz) body.tz = tz;
+            savedOk(await apiFetch('/api/notifications/preferences', { method: 'PUT', token, body: JSON.stringify(body) }));
             sel.dataset.was = chosen;
         } catch (err) {
             let held = null;
@@ -365,17 +390,31 @@ async function loadSignInMethods() {
     try {
         const [listed, statuses] = await Promise.all([
             apiFetch('/api/auth/connect'),
-            apiFetch('/api/auth/connect/apps/status').catch(() => ({ apps: {} })),
+            // null: the person's link state could not be read. It stays unknown: never drawn as "not linked".
+            apiFetch('/api/auth/connect/apps/status').catch(() => null),
         ]);
-        const providers = listed.providers || [];
-        const apps = statuses.apps || {};
+        const known = !!(statuses && statuses.apps);
+        const apps = known ? statuses.apps : {};
+        const ways = known && statuses.ways_in ? statuses.ways_in : {};
+        // The offered apps, then any the person has linked that are not offered today (switched off at the provider or
+        // by the owner): still theirs, shown as not working, so they know it is not a way in right now.
+        const providers = (listed.providers || []).slice();
+        for (const [id, st] of Object.entries(apps)) {
+            if (st && st.linked && !providers.some((p) => p.id === id)) providers.push({ id, name: st.name || id });
+        }
+        const unread = '<p class="muted" style="font-size:13px">Which sign-in apps are linked to your account could not be read just now. Reload the page to try again.</p>';
         if (!providers.length) {
-            el.innerHTML = '<p class="muted" style="font-size:13px">No sign-in apps are set up on this network yet. Your password and passkeys still work.</p>';
+            el.innerHTML = known ? '<p class="muted" style="font-size:13px">No sign-in apps are set up on this network yet. Your password and passkeys still work.</p>' : unread;
             return;
         }
         const rows = providers.map((p) => {
             const st = apps[p.id] || {};
             const name = esc(p.name);
+            if (!known) {
+                return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
+                    <span class="svc-icon">${signInGlyph(p.id)}</span>
+                    <div><div class="svc-name">${name}</div><div class="svc-user">could not be checked just now</div></div></div>`;
+            }
             if (!st.linked) {
                 return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
                     <span class="svc-icon">${signInGlyph(p.id)}</span>
@@ -383,15 +422,22 @@ async function loadSignInMethods() {
                     <button class="btn" type="button" onclick="linkSignInApp('${esc(p.id)}')">Link ${name}</button></div>`;
             }
             const who = st.linked.service_username ? '@' + esc(st.linked.service_username) : 'linked';
+            // usable: true, false, or null when whether it works cannot be told right now (never shown as either).
+            const down = st.usable === false ? ' · not working right now' : st.usable === null ? ' · cannot be checked right now' : '';
+            // Whether another linked app works cannot be read: removing waits, and the row does not call this the only way in.
+            const othersUnknown = (ways.unknown_linked || []).some((id) => id !== p.id);
+            // Removing it needs another way in that works today; while there is none, the row says what to add.
             const remove = st.can_unlink
                 ? `<button class="btn" type="button" onclick="unlinkSignInApp('${esc(p.id)}')">Remove</button>`
-                : '<span class="svc-status" title="Set a password or link another app first">Your only way in</span>';
+                : othersUnknown ? '<span class="svc-status">Cannot be checked right now</span>'
+                    : down ? '<span class="svc-status">Set a password or link another app</span>'
+                        : '<span class="svc-status" title="Set a password or link another app that works first">Your only working way in</span>';
             return `<div class="linked-item signin-method" data-provider="${esc(p.id)}">
                 <span class="svc-icon">${signInGlyph(p.id)}</span>
-                <div><div class="svc-name">${name}</div><div class="svc-user">${who}</div></div>
+                <div><div class="svc-name">${name}</div><div class="svc-user">${who}${down}</div></div>
                 ${remove}</div>`;
         }).join('');
-        el.innerHTML = rows;
+        el.innerHTML = rows + (known ? '' : unread);
     } catch (err) {
         el.innerHTML = '<p class="muted" style="font-size:13px">Your sign-in apps could not be read just now. Reload the page to try again.</p>';
     }
@@ -597,11 +643,17 @@ function loadSecuritySection() {
     if (securitySectionLoad || typeof myPageAccount === 'undefined' || !myPageAccount) return securitySectionLoad;
     securitySectionLoad = (async () => {
         if (myPageReads) await Promise.race([myPageReads, new Promise((r) => setTimeout(r, SECURITY_FIRST_WAIT_MS))]);
-        // Each loader checks the account itself (securityReadToken): this first read, a card's Try again and the
-        // refresh after a Revoke, Block or Unblock all read as the header's account or not at all.
-        await Promise.allSettled([loadMfaSettings(), loadPasskeySettings(), loadSessions(), loadApps(), loadBlocks()]);
+        await loadSecurityCards();
     })();
     return securitySectionLoad;
+}
+// The Security section's cards, in page order and two reads at a time (SECURITY_READS_AT_ONCE): five at once still went
+// over the request limit from a phone and a desktop on one address. A card waiting its turn would read with whichever
+// account is active when it starts, so each loader checks the account itself (securityReadToken) right before its read:
+// this first read, a card's Try again and the refresh after a Revoke, Block or Unblock all read as the header's account
+// or not at all. The same account with a renewed token is still the same account.
+function loadSecurityCards() {
+    return loadInTurn([loadMfaSettings, loadPasskeySettings, loadSessions, loadApps, loadBlocks], SECURITY_READS_AT_ONCE);
 }
 // The token a Security card reads with: the header's account's (notifAccountToken), taken as the read leaves. Another
 // tab switched to B (or to anonymous mode): null, and the card says so and offers Reload instead of drawing B's
@@ -617,7 +669,7 @@ function showSecuritySwitched(id, title) {
     const p = document.createElement('p');
     p.className = 'load-failed';
     p.setAttribute('role', 'status');
-    p.textContent = NOTIF_SWITCHED;
+    p.textContent = 'You switched accounts in another tab. Reload this page to see this account’s settings.';
     const again = document.createElement('button');
     again.type = 'button';
     again.className = 'btn btn-outline load-again';

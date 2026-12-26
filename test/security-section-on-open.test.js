@@ -57,7 +57,7 @@ const PAGE_READS = ['loadStanding', 'loadThemes', 'loadThemeSubmissions', 'loadA
     'loadConsent', 'loadLabelPrefs', 'loadNotifPrefs', 'loadQuietHours', 'loadLinked', 'loadSignInMethods', 'loadAnonInfo',
     'loadEmailStatus', 'loadRecentTools'];
 
-function page({ holdMe = false, noAccountList = false } = {}) {
+function page({ holdMe = false, noAccountList = false, holdSecurity = false } = {}) {
     const store = noAccountList ? { ov_token: 'tok-A' } : { ov_token: 'tok-A', openvibe_active_account: '11',
         openvibe_accounts: JSON.stringify([{ id: 11, token: 'tok-A' }, { id: 22, token: 'tok-B' }]) };
     const els = {};
@@ -67,6 +67,7 @@ function page({ holdMe = false, noAccountList = false } = {}) {
     const requests = [];
     const timers = [];
     const pageReads = [];
+    const heldSecurity = [];
     let releaseMe = null;
     const answer = (body) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => body });
     const fail = {};   // path → how many reads of it answer 503 before the real body
@@ -97,6 +98,8 @@ function page({ holdMe = false, noAccountList = false } = {}) {
                 const me = answer({ user: { id: 11, username: 'a' }, features: {} });
                 return holdMe ? new Promise((r) => { releaseMe = () => r(me); }) : me;
             }
+            // Security reads held until the test lets them answer, to count how many are open at once.
+            if (holdSecurity && SECURITY_PATHS.includes(p)) return new Promise((r) => heldSecurity.push(() => r(answer(bodies[p] || {}))));
             return answer(bodies[p] || {});
         },
         console, Promise, Math, Date, Number, String, JSON, Error, Object, Array, Set,
@@ -104,11 +107,12 @@ function page({ holdMe = false, noAccountList = false } = {}) {
     for (const name of PAGE_READS) ctx[name] = () => new Promise((r) => pageReads.push(r));
     const src = [
         line(core, /^let myPageAccount = .*$/m), line(core, /^let myPageReads = .*$/m), line(core, /^const RETRY_WAIT_MAX_MS = .*$/m),
+        line(core, /^const SECURITY_READS_AT_ONCE = .*$/m),
         ...['getStoredAccounts', 'getActiveAccount', 'isAnonSession', '_getCookieToken', 'getAuthToken', 'getAnonToken',
-            'fetchWithTimeout', 'retryWaitMs', 'apiFetch', 'isRetryableLoadError', 'showLoadFailed', 'showSection'].map((n) => fnSource(core, n)),
+            'fetchWithTimeout', 'retryWaitMs', 'apiFetch', 'isRetryableLoadError', 'showLoadFailed', 'loadInTurn', 'showSection'].map((n) => fnSource(core, n)),
         line(security, /^const NOTIF_SWITCHED = .*$/m), line(security, /^const SECURITY_FIRST_WAIT_MS = .*$/m),
         line(security, /^let securitySectionLoad = .*$/m),
-        ...['notifAccountToken', 'loadSecuritySection', 'securityReadToken', 'showSecuritySwitched', 'loadSessions', 'loadApps', 'loadBlocks',
+        ...['notifAccountToken', 'loadSecuritySection', 'loadSecurityCards', 'securityReadToken', 'showSecuritySwitched', 'loadSessions', 'loadApps', 'loadBlocks',
             'unblockPerson', 'revokeAllSessions'].map((n) => fnSource(security, n)),
         read('public/js/my/mfa.js'), read('public/js/my/passkeys.js'), fnSource(profile, 'loadUser'),
     ].join('\n');
@@ -126,6 +130,8 @@ function page({ holdMe = false, noAccountList = false } = {}) {
         passRetryWaits: () => p_timers(timers).forEach((t) => t.fn()),
         releasePageReads: () => pageReads.splice(0).forEach((r) => r()),
         pendingPageReads: () => pageReads.length,
+        heldSecurity: () => heldSecurity.length,
+        answerOneSecurityRead: () => heldSecurity.shift()(),
         releaseMe: () => releaseMe(),
         show: (id) => vm.runInContext(`showSection(${JSON.stringify(id)})`, ctx),
     };
@@ -210,6 +216,25 @@ for (const [label, to] of [['account B', { ov_token: 'tok-B', openvibe_active_ac
         }
     }]);
 }
+cases.push(['showing Security reads its cards two at a time, in page order, and every card still loads', async () => {
+    const p = page({ holdSecurity: true });
+    p.els['sec-profile'].classList.add('active');
+    await p.ctx.loadUser();
+    p.releasePageReads();
+    await flush();
+    p.show('security');
+    await flush();
+    let most = 0;
+    while (p.heldSecurity()) {
+        most = Math.max(most, p.heldSecurity());
+        p.answerOneSecurityRead();
+        await flush();
+    }
+    assert.strictEqual(most, 2, `at most two Security reads open at once (saw ${most})`);
+    assert.deepStrictEqual(p.securityReads().map((r) => r.path), SECURITY_PATHS, 'each card once, in page order');
+    once(p, 'tok-A');
+    drawn(p);
+}]);
 cases.push(['a renewed token of the same account still reads', async () => {
     const p = page();
     p.els['sec-profile'].classList.add('active');
@@ -240,8 +265,8 @@ cases.push(['Try again after another tab switched to account B: no card reads as
     for (const path of SECURITY_PATHS) p.fail[path] = 2;   // the read and apiFetch's own retry both answer 503
     p.show('security');
     await flush();
-    p.passRetryWaits();
-    await flush();
+    // The cards go two at a time, so the later ones start only after the first ones' retry waits: pass each in turn.
+    for (let i = 0; i < SECURITY_PATHS.length; i++) { p.passRetryWaits(); await flush(); }
     const first = p.securityReads();
     assert.deepStrictEqual(first.map((r) => r.path).sort(), [...SECURITY_PATHS, ...SECURITY_PATHS].sort(), 'each card: its read and apiFetch\'s one retry');
     assert.ok(first.every((r) => r.token === 'tok-A'), 'as A');

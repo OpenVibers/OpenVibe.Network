@@ -114,6 +114,19 @@ async function main() {
     });
     assert.deepEqual(await watchPage(cut, 300), { states: ['ready', 'unavailable'], cards: 0 }, 'a broken stream still shows unavailable');
 
+    // A rollup read that fails is an outage on the page, never "No public counts were published".
+    const down = express();
+    mountApi(down, { clock: () => Date.parse('2026-12-19T12:34:00Z'), intervalMs: 25, readClosedPublicRollups: async () => { throw new Error('synthetic read failure'); } });
+    assert.deepEqual(await watchPage(down, 300), { states: ['unavailable'], cards: 0 }, 'a failed read shows unavailable, not an empty window');
+    // Counts on screen, then the reader fails: the board clears and says unavailable at the next check.
+    let reads = 0;
+    const lost = express();
+    mountApi(lost, { clock: () => Date.parse('2026-12-19T12:34:00Z'), intervalMs: 25, readClosedPublicRollups: async () => {
+        if (++reads > 3) throw new Error('synthetic read failure');
+        return [rollup];
+    } });
+    assert.deepEqual(await watchPage(lost, 2600), { states: ['ready', 'unavailable'], cards: 0 }, 'a reader lost mid-stream clears the counts');
+
     // The page caps each stream itself at 5 minutes + 5 s, in case the server's own close never
     // arrives. That cap is planned too: when it fires after a valid frame, the counts stay. Only
     // the page's cap is shortened (305 s to 150 ms); the stream below sends a frame, then
@@ -134,7 +147,7 @@ async function main() {
     assert.deepEqual({ streams, closedByPage }, { streams: 1, closedByPage: 1 }, 'the page closed its stream at its own cap');
     assert.deepEqual(pageCap, { states: ['ready'], cards: 1 }, "the page's own stream cap keeps the counts on screen");
 
-    console.log('AI activity page: a planned stream close and the page cap keep the board, shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
+    console.log('AI activity page: a planned stream close and the page cap keep the board, a failed read shows unavailable, shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
 }
 
 main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });

@@ -289,6 +289,7 @@ function renderProfile(user) {
         for (const key of ['live', 'media', 'space', 'community']) document.getElementById(`public-place-${key}`).checked = places[key] !== false;
         for (const id of ['public-page-bio', 'public-page-links', 'public-place-live', 'public-place-media', 'public-place-space', 'public-place-community', 'public-page-preview-toggle', 'public-page-save']) document.getElementById(id).disabled = unavailable;
         if (unavailable) document.getElementById('public-page-msg').textContent = 'Sign in to edit your public page.';
+        else loadFeaturedChoices();
     }
     if (!user.is_anon) {
         document.getElementById('pf-bio').disabled = false;
@@ -485,6 +486,22 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
     } catch (err) { alert('Error: ' + err.message); }
 });
 
+// Featured video (plan 196): your own public videos and clips to pin first on your page. Hidden while it is off.
+async function loadFeaturedChoices() {
+    const field = document.getElementById('public-page-featured-field');
+    const select = document.getElementById('public-page-featured');
+    if (!field || !select) return;
+    let data;
+    try { data = await apiFetch('/api/auth/profile/featured'); } catch { return; }
+    if (!data || !data.on) { field.hidden = true; return; }
+    const options = [new Option('None', '')];
+    for (const c of data.choices || []) options.push(new Option(`${c.kind === 'clip' ? 'Clip' : 'Video'}: ${c.title}${c.date ? ` (${c.date})` : ''}`, c.url));
+    if (data.current && !options.some((o) => o.value === data.current)) options.push(new Option('Your current pin', data.current));
+    select.replaceChildren(...options);
+    select.value = select.dataset.saved = data.current || '';
+    field.hidden = false;
+}
+
 // Public-page editor: browser preview uses text nodes, and the server repeats every validation.
 (() => {
     const save = document.getElementById('public-page-save');
@@ -502,9 +519,15 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
         const links = document.getElementById('public-page-links').value.split('\n').map(x => x.trim()).filter(Boolean).map(line => { const i = line.indexOf('|'); return { label: i < 0 ? '' : line.slice(0, i).trim(), url: i < 0 ? '' : line.slice(i + 1).trim() }; });
         if (links.length > 8) { msg.textContent = 'Add up to 8 links.'; return; }
         const places = Object.fromEntries(['live', 'media', 'space', 'community'].map(key => [key, document.getElementById(`public-place-${key}`).checked]));
+        // The pin is sent only when it changed, so a pin that has since gone private never blocks saving the rest.
+        // The value sent is taken now: a choice made while the save is on its way stays unsaved, so the next Save sends it.
+        const featured = document.getElementById('public-page-featured');
+        const pin = document.getElementById('public-page-featured-field').hidden || featured.value === featured.dataset.saved ? null : featured.value;
         save.disabled = true; msg.textContent = 'Saving…';
         try {
-            const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ public_page_bio: document.getElementById('public-page-bio').value, public_page_links: links, public_page_places: places }) });
+            const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ public_page_bio: document.getElementById('public-page-bio').value, public_page_links: links, public_page_places: places,
+                ...(pin === null ? {} : { public_page_featured: pin }) }) });
+            if (pin !== null) featured.dataset.saved = pin;
             mergeProfileResponse(data.user); msg.textContent = 'Your public page is saved.'; preview();
         } catch (err) { msg.textContent = err.message || 'Could not save your public page.'; }
         save.disabled = false;
@@ -568,8 +591,8 @@ async function renderExport() {
         return;
     }
     if (latest && (latest.status === 'ready' || latest.status === 'partial')) {
-        const missing = latest.services.filter((s) => s.status === 'missing').map((s) => s.service);
-        body.appendChild(ovEl('p', `Ready since ${whenText(latest.ready_at)} (${sizeText(latest.size_bytes || 0)}), until ${whenText(latest.expires_at)}.${missing.length ? ` Not included, because they did not answer in time: ${missing.join(', ')}. Ask again tomorrow for a complete copy.` : ''}`));
+        body.appendChild(ovEl('p', `Ready since ${whenText(latest.ready_at)} (${sizeText(latest.size_bytes || 0)}), until ${whenText(latest.expires_at)}.`));
+        for (const line of exportStatusLines(latest.services)) body.appendChild(ovEl('p', line));
         const dl = ovEl('button', 'Download (.zip)', 'btn btn-primary');
         dl.type = 'button';
         dl.onclick = () => downloadExport(latest.export_id, dl);
