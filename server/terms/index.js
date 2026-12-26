@@ -354,7 +354,7 @@ function createTerms({ db, sites, catalog, products, docs, wiki, now = () => Dat
     /**
      * The pages that mentioned a term, newest first; never a page its publisher withdrew (even one reported while it
      * was being withdrawn), never a row from a revision older than the page's public head (its title may be one the
-     * publisher changed), nor a row without a publication key or revision (recorded before 0158), which cannot be
+     * publisher changed), nor a row without a publication key or revision (recorded before 0159), which cannot be
      * checked.
      */
     async function backlinks(termId, limit = 50) {
