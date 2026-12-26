@@ -35,6 +35,7 @@ const DAY = 86400000;
 const CHART_PACE_START = 5 * 60 * 60 * 1000;
 const WINDOWS = [7, 30, 90];
 const TTL_MS = 5 * 60 * 1000;
+const LIVE_NUMBER_TTL_MS = DAY;
 // The network's own share card, the one the home page and /sites carry (served at /shared/social/network.jpg).
 const shareCard = require('openvibe-shared/social').url('network', 'https://openvibe.network/shared');
 // Routes that are plumbing, not something a person uses (as the admin insights): left out of the busiest pages.
@@ -97,6 +98,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     const prom = String(prometheusUrl || 'http://127.0.0.1:9090').replace(/\/+$/, '');
     const live = String(liveUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
     const cache = new Map();   // days → { at, promise }
+    // Live's headline numbers do not depend on the selected stats window. Keep only their last observed values.
+    const liveKnown = new Map();    // field → { value, at }, in this process only
     // The new source: the P1 rollups. It answers null when the store is not on this deployment, and the old
     // source answers then. It is read only where the deployment has approved publishing it: the ingest switch may
     // be on for a canary (docs/analytics-p1.md), and a canary's rows are not this page's business.
@@ -357,7 +360,20 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const j = await getJson(`${live}/api/home/hero`);
         const s = j && j.stats;
         if (!s) return null;
-        const pick = (k) => num(s[k]);
+        // A restarting Live may know one headline count and not another until Chat's totals arrive again.
+        // Keep each previously observed value for at most 24 hours; an unknown reply never renews its age.
+        const at = now();
+        const pick = (k) => {
+            const value = num(s[k]);
+            if (value != null) {
+                liveKnown.set(k, { value, at });
+                return value;             // a real zero is a new observation, not an unknown
+            }
+            const last = liveKnown.get(k);
+            if (last && at >= last.at && at - last.at < LIVE_NUMBER_TTL_MS) return last.value;
+            liveKnown.delete(k);
+            return null;
+        };
         return {
             live_now: pick('liveNow'), watching: pick('viewersNow'), streamers: pick('streamers'), streams: pick('liveSessions'),
             accounts: pick('users'), visitors: pick('anons'), messages: pick('chatMessages'), chatted_7d: pick('weeklyActive'),
