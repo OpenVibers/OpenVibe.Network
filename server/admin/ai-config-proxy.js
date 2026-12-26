@@ -61,6 +61,22 @@ const LABELS = {
 };
 const TEST_TIMEOUT_MS = 20000;   // the service gives its tester 15 s; this leaves it time to answer
 const TEST_MESSAGE_MAX = 300;
+// openvibe-shared's config.adminRoutes answers ok:false with this line when its tester ran out of time (testTimeoutMs):
+// the provider never answered, so it says nothing about the key either way (plan 332: unverified, not a refusal).
+const TEST_UNFINISHED_RE = /^The test did not finish in \d+ seconds?\.$/;
+/**
+ * What a test's answer says about the key: 'passed' (ok true), 'failed' (ok false: the provider refused it) or
+ * 'unverified' (the tester ran out of time, or the answer said neither). setup.js reads a test row from the release
+ * before outcomes were kept with the same rule (its passed flag as ok), so a timeout it recorded is unverified too.
+ */
+function testOutcome(ok, message) {
+    if (ok === true) return 'passed';
+    return ok === false && !TEST_UNFINISHED_RE.test(String(message == null ? '' : message).replace(/\s+/g, ' ').trim()) ? 'failed' : 'unverified';
+}
+// The `tried` of a test the key changed under: proof of nothing. Not null: the release before plan 332 counts a row
+// with no digest for whatever value is set (it only skips a digest that differs), so a rollback would show a key put in
+// during the test as Connected (or Not working) by a test that never tried it. No value's digest is this word.
+const TRIED_UNKNOWN = 'unknown';
 const FRESH_S = 10 * 60;
 const WRITES_PER_HOUR = 60;
 // A key test changes nothing but asks a provider: its own allowance, not the settings-change one (12-06: one run of all
@@ -283,6 +299,20 @@ function createServiceCaller(opts = {}) {
     return { state, callService, serviceNamespaces };
 }
 
+/**
+ * Changes saved through this proxy in this process, per service. Setup (server/admin/setup.js) keeps a service's last
+ * answer while it does not answer, and drops it when a change to that service was saved since: by the ai_config_change
+ * audit row (which the release beside this one writes too), and by this count, which is there even when that row could
+ * not be written.
+ */
+const changeCounts = new Map();
+function noteChange(service) {
+    const s = typeof service === 'string' && service ? service : '*';
+    changeCounts.set(s, (changeCounts.get(s) || 0) + 1);
+}
+/** How many changes to `service` (and to no named service) were saved through the proxy in this process. */
+const changesTo = (service) => (changeCounts.get(service) || 0) + (changeCounts.get('*') || 0);
+
 function createAiConfigProxy(opts = {}) {
     const r = express.Router();
     const log = opts.log || console;
@@ -336,6 +366,8 @@ function createAiConfigProxy(opts = {}) {
 
     /** The audit row: names, revision and action only — never a value, never a reason that could hold one. */
     async function audit(req, { service, namespace, keys, action, revision = null }) {
+        // counted first, in this process: an audit row that cannot be written never leaves Setup's kept rows standing
+        noteChange(service);
         const st = state(req);
         if (!st.db || !req.user) return;
         const list = [...new Set((keys || []).filter(Boolean))];
@@ -675,30 +707,51 @@ function createAiConfigProxy(opts = {}) {
      * and answers { ok, message } in one line. The outcome is kept as an audit row with a digest of what was tried
      * (triedDigest), so a later change to that key makes it stale. No fresh sign-in:
      * a test changes nothing and shows nothing of the value. It counts against the hourly write allowance.
+     *
+     * Plan 332: a result only counts as evidence for the value it ran against. The namespace is read before and after
+     * the test; the digest (and the namespace revision) are kept only when both reads agree, so a key rotated while it
+     * was being tested gets no result from it (`current: false`). The outcome is `passed` (ok: true), `failed` (the
+     * provider refused it: ok: false) or `unverified` (the tester ran out of time, or the answer said neither), which
+     * never makes a key Not working nor Connected. started_at orders results by when they began, so a slow, older test
+     * that finishes last does not replace a newer one (server/admin/setup.js latestTests).
      */
     r.post('/:service/:namespace/test/:key', async (req, res) => {
         try {
             const service = serviceOf(req);
             const namespace = namespaceOf(req, service);
             const key = keyOf(req);
-            let tried = null;
-            const current = await callService(req, service, `/internal/config/${encodeURIComponent(namespace)}`);
-            if (current.status >= 200 && current.status < 300) {
+            const evidence = (current) => {
+                if (!current || current.status < 200 || current.status >= 300) return null;
                 const { summary, extra } = normaliseSummary(current.answer);
-                const value = summary && summary.values ? summary.values[key] : undefined;
-                tried = triedDigest(service, namespace, key, value, secretMarkers(extra.secrets)[key]);
-            }
-            const out = await callService(req, service, `/internal/config/${encodeURIComponent(namespace)}/test/${encodeURIComponent(key)}`, {
+                if (!summary || typeof summary !== 'object') return null;
+                const value = summary.values ? summary.values[key] : undefined;
+                return {
+                    tried: triedDigest(service, namespace, key, value, secretMarkers(extra.secrets)[key]),
+                    revision: Number.isInteger(summary.revision) ? summary.revision : null,
+                };
+            };
+            const nsPath = `/internal/config/${encodeURIComponent(namespace)}`;
+            const before = evidence(await callService(req, service, nsPath));
+            const startedAt = new Date(now()).toISOString();
+            const out = await callService(req, service, `${nsPath}/test/${encodeURIComponent(key)}`, {
                 method: 'POST', body: {}, timeout: TEST_TIMEOUT_MS,
             });
             if (out.status < 200 || out.status >= 300) return upstreamFailed(res, service, out);
+            let after = null;
+            try { after = evidence(await callService(req, service, nsPath)); } catch { after = null; }
+            const current = !!(before && after && before.tried === after.tried && before.revision === after.revision);
             const answer = out.answer && typeof out.answer === 'object' ? out.answer : {};
-            const passed = answer.ok === true;
-            const message = String(answer.message == null ? '' : answer.message).replace(/\s+/g, ' ').trim().slice(0, TEST_MESSAGE_MAX)
-                || (passed ? 'It works.' : 'It did not work.');
+            const message = String(answer.message == null ? '' : answer.message).replace(/\s+/g, ' ').trim().slice(0, TEST_MESSAGE_MAX);
+            const outcome = testOutcome(answer.ok, message);
+            const passed = outcome === 'passed';
+            const line = message || (passed ? 'It works.' : outcome === 'failed' ? 'It did not work.' : 'The test could not tell whether it works.');
             const testedAt = new Date(now()).toISOString();
-            await recordTest(req, { service, namespace, key, passed, message, tried, tested_at: testedAt });
-            send(res, 200, { ok: true, passed, message, tested_at: testedAt });
+            await recordTest(req, {
+                service, namespace, key, passed, outcome, message: line,
+                tried: current ? before.tried : TRIED_UNKNOWN, revision: current ? before.revision : null,
+                started_at: startedAt, tested_at: testedAt,
+            });
+            send(res, 200, { ok: true, passed, outcome, current, message: line, started_at: startedAt, tested_at: testedAt });
         } catch (err) { fail(res, err); }
     });
 
@@ -773,5 +826,5 @@ function createAiConfigProxy(opts = {}) {
 
 module.exports = { keyWords,
     createAiConfigProxy, createServiceCaller, SERVICES, LABELS, label, FRESH_S, WRITES_PER_HOUR, signInUrl, isFresh, dangerOf,
-    normaliseSummary, secretMarkers, triedDigest, sanitizeProvider, redact, ProxyError,
+    normaliseSummary, secretMarkers, triedDigest, testOutcome, TRIED_UNKNOWN, sanitizeProvider, redact, ProxyError, changesTo,
 };
