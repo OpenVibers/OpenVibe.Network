@@ -51,7 +51,11 @@ const envelope = (type, payload, over = {}) => ({
     assert.deepStrictEqual(eventToItems(envelope('space.deploy.activated', { site_id: 'sit_1', site: 'band-page', deploy_id: 'dpl_2', previous_deploy_id: 'dpl_1', rollback: true })).items, [], 'a rollback is not news');
     assert.deepStrictEqual(eventToItems(envelope('space.deploy.activated', { site_id: 'sit_1', site: 'Bad Name!', deploy_id: 'dpl_3', rollback: false })).items, [], 'no address, no card');
     assert.deepStrictEqual(eventToItems(envelope('live.stream.started', { channel: { username: 'alex', url: 'https://openvibe.live/@alex' } }, { visibility: 'internal' })).items, [], 'a non-public event never enters the feed');
-    assert.deepStrictEqual(eventToItems(envelope('wiki.page.deleted', { page_id: 'w1' })).remove[0], { service: 'wiki', type: 'post', id: 'w1' });
+    // One Wiki page is one card, wiki/page (store.withdrawItem also takes out a wiki/post row an earlier release wrote),
+    // withdrawn as of the event's own time.
+    const { at: wikiGoneAt, ...wikiGone } = eventToItems(envelope('wiki.page.deleted', { page_id: 'w1' })).remove[0];
+    assert.deepStrictEqual(wikiGone, { service: 'wiki', type: 'page', id: 'w1' });
+    assert.ok(Number.isFinite(Date.parse(wikiGoneAt)), 'the withdrawal carries its time');
     // 12-15 (the owner: an unlisted recording "should unlist from the feed"): Live's tombstone for Search, an internal event,
     // takes the card out at once; it never adds one, and nothing else internal is read.
     const tomb = (subj) => eventToItems(envelope('live.index_document.deleted', { owner: 'live', type: subj.type, id: subj.id, deleted: true }, { visibility: 'internal', actor: { type: 'service', id: 'live' }, subject: { ...subj, revision: 3 } }));
