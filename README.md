@@ -976,6 +976,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `locker_key_history` | Every Locker key change, append-only: the fingerprint before and after |
 | `user_follows` | The follow graph by subject (follower, target type and id, active, notify flags, per-pair revision, source) |
 | `today_event_states` | The latest version of each OpenVibe.Today stream the events consumer heard about (seq, status, title, time, visibility) |
+| `push_uptake_daily` | Devices turned on for push per UTC day and source (the Follow offer, the bell, a settings page, unknown); no person |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
 | `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
 | `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet) |
