@@ -158,12 +158,12 @@ const sharedConfigStore = (db, schema, log) => require('openvibe-shared/config')
         assert.deepStrictEqual(keys, ['ai/ai.gpus/monthly_cap', 'ai/ai.gpus/vast.key', 'chat/chat.apps/slack_client_id', 'chat/chat.apps/telegram_bot_token', ...expectSignIn].sort(), 'every field with x-owner-input, and only those');
         const tasks = r.body.rows.filter((x) => x.kind === 'task').map((x) => x.key).sort();
         assert.deepStrictEqual(tasks, ['csam_scanning', 'dmca_agent', 'dnssec_records', 'ncmec_registration', 'provider_topup', 'public_suffix_list']);
-        const rank = { needed: 0, not_working: 1, connected: 2, optional: 3 };
-        r.body.rows.forEach((row, i) => { if (i) assert.ok(rank[r.body.rows[i - 1].state] <= rank[row.state], 'rows are Needed, Not working, Connected, Optional'); });
+        const rank = { needed: 0, provider: 1, not_working: 2, untested: 3, connected: 4, optional: 5 };
+        r.body.rows.forEach((row, i) => { if (i) assert.ok(rank[r.body.rows[i - 1].state] <= rank[row.state], 'rows are Needed, Provider problem, Not working, Not tested, Connected, Optional'); });
         assert.strictEqual(r.body.rows[0].state, 'needed', 'Needed sorts first');
         assert.strictEqual(r.body.groups[0].rows[0].state, 'needed', 'the page opens on a group with something that needs the owner');
         const c = r.body.counts;
-        assert.strictEqual(c.needed + c.not_working + c.connected + c.optional, c.total, 'the counts add up');
+        assert.strictEqual(c.needed + c.provider + c.not_working + c.untested + c.connected + c.optional, c.total, 'the counts add up');
         assert.strictEqual(c.total, r.body.rows.length);
         assert.strictEqual(r.body.groups.reduce((n, g) => n + g.rows.length, 0), c.total, 'every row is in one group');
         const row = (id) => r.body.rows.find((x) => x.id === id);
@@ -185,7 +185,8 @@ const sharedConfigStore = (db, schema, log) => require('openvibe-shared/config')
         assert.strictEqual(r.body.services.find((s) => s.service === 'media').note, 'OpenVibe.Media has not published settings yet.', 'one that does not answer too');
         assert.ok(r.body.empty_groups.some((g) => g.id === 'voices'), 'a group no service fills yet is listed as empty');
 
-        // ── A secret entered on Setup: through the proxy to the service's vault, then Connected with its hint ──
+        // ── A secret entered on Setup: through the proxy to the service's vault, then Not tested with its hint (plan 332:
+        //    a saved key the service can test is not Connected until a test of that value passes) ──
         r = await ownerCall('PUT', '/api/admin/ai/config/chat/chat.apps/secrets/telegram_bot_token', { value: SECRET, reason: 'Entered on Setup' });
         assert.strictEqual(r.status, 200, r.text);
         assert.ok(!r.text.includes(SECRET), 'the answer is the marker, never the value');
@@ -194,7 +195,10 @@ const sharedConfigStore = (db, schema, log) => require('openvibe-shared/config')
         assert.strictEqual(put.headers['x-ov-fresh'], '1');
         r = await ownerCall('GET', '/api/admin/setup');
         tg = r.body.rows.find((x) => x.id === 'chat/chat.apps/telegram_bot_token');
-        assert.deepStrictEqual({ state: tg.state, set: tg.set, secret: tg.secret, hint: tg.hint, last_test: tg.last_test }, { state: 'connected', set: true, secret: true, hint: SECRET.slice(-4), last_test: null });
+        assert.deepStrictEqual({ state: tg.state, set: tg.set, secret: tg.secret, hint: tg.hint, last_test: tg.last_test }, { state: 'untested', set: true, secret: true, hint: SECRET.slice(-4), last_test: null },
+            'saved but never tested is Not tested, not Connected');
+        assert.strictEqual(r.body.counts.untested, 1, 'and counted apart');
+        assert.strictEqual(r.body.groups.find((g) => g.id === 'chat-apps').counts.untested, 1, 'its group counts it too');
         assert.ok(!r.text.includes(SECRET), 'Setup never shows the value');
 
         // ── Test: the service's one-line answer; a failure makes the row Not working ──
@@ -213,13 +217,102 @@ const sharedConfigStore = (db, schema, log) => require('openvibe-shared/config')
         assert.strictEqual(r.status, 200, r.text);
         r = await ownerCall('GET', '/api/admin/setup');
         tg = r.body.rows.find((x) => x.id === 'chat/chat.apps/telegram_bot_token');
-        assert.deepStrictEqual({ state: tg.state, last_test: tg.last_test }, { state: 'connected', last_test: null }, 'a replaced key is not judged by the old key\'s test');
+        assert.deepStrictEqual({ state: tg.state, last_test: tg.last_test }, { state: 'untested', last_test: null }, 'a replaced key is not judged by the old key\'s test: it waits for its own');
         chatTest = { ok: true, message: 'Telegram knows the bot @openvibe_bot.' };
         r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
         assert.deepStrictEqual({ passed: r.body.passed, message: r.body.message }, { passed: true, message: 'Telegram knows the bot @openvibe_bot.' });
         r = await ownerCall('GET', '/api/admin/setup');
         tg = r.body.rows.find((x) => x.id === 'chat/chat.apps/telegram_bot_token');
-        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed }, { state: 'connected', passed: true });
+        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed }, { state: 'connected', passed: true }, 'Connected once a test of this value passed');
+        assert.strictEqual(r.body.counts.untested, 0);
+
+        // ── revision-and-result-lifecycle (plan 332): only a test of the value set now counts, the newest real result
+        //    stays across a slow older test that finishes last, and a test that could not tell is not a refusal ──
+        const { triedDigest } = require('../server/admin/ai-config-proxy');
+        const tgDigest = (v) => triedDigest('chat', 'chat.apps', 'telegram_bot_token', undefined, { fingerprint: fp(v) });
+        const tgRow = async () => (await ownerCall('GET', '/api/admin/setup')).body.rows.find((x) => x.id === 'chat/chat.apps/telegram_bot_token');
+        const testRow = async (d) => w.db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+            .run(owner.id, 'ai_config_test', JSON.stringify({ service: 'chat', namespace: 'chat.apps', key: 'telegram_bot_token', ...d }));
+        const passedAt = tg.last_test.at;
+        const ago = (ms) => new Date(Date.parse(passedAt) - ms).toISOString();
+        const later = (ms) => new Date(Date.parse(passedAt) + ms).toISOString();
+        // A test of this same value that began an hour before the pass and failed, finishing only now: it is older evidence.
+        await testRow({ passed: false, outcome: 'failed', message: 'slow and old', tried: tgDigest(SECRET2), started_at: ago(3600e3), tested_at: later(1000) });
+        // A test of the earlier key finishing now says nothing about this one.
+        await testRow({ passed: false, outcome: 'failed', message: 'the old key', tried: tgDigest(SECRET), started_at: later(500), tested_at: later(2000) });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed, at: tg.last_test.at }, { state: 'connected', passed: true, at: passedAt },
+            'the latest valid result stays when an older or another value\'s test completes later');
+        // A test that ran out of time could not tell: it shows nothing as failing and keeps the last real answer.
+        chatTest = { ok: false, message: 'The test did not finish in 15 seconds.' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.deepStrictEqual({ passed: r.body.passed, outcome: r.body.outcome, current: r.body.current }, { passed: false, outcome: 'unverified', current: true }, 'unverified, not refused');
+        chatTest = { message: 'no verdict' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.strictEqual(r.body.outcome, 'unverified', 'an answer that says neither ok nor not ok is unverified too');
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed, at: tg.last_test.at }, { state: 'connected', passed: true, at: passedAt }, 'an unverified test never makes a key Not working');
+        // The key is replaced while it is being tested: the answer carries no evidence about the key set now.
+        const SECRET3 = 'setup-sentinel-third-token-5e1a0c';
+        chat.routes['POST /internal/config/chat.apps/test/telegram_bot_token'] = () => { chatState.token = SECRET3; chatState.revision += 1; return { ok: true, message: 'fine' }; };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.deepStrictEqual({ passed: r.body.passed, current: r.body.current }, { passed: true, current: false }, 'a test the key changed under is not current');
+        const rotated = JSON.parse((await w.db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT 1").get()).details);
+        assert.deepStrictEqual({ tried: rotated.tried, revision: rotated.revision }, { tried: 'unknown', revision: null }, 'and its row proves nothing');
+        // The release before plan 332 skips a row only when its digest is there and differs (a null one counted for any
+        // value): on a rollback it must not read this row as a test of the key put in during it.
+        assert.ok(rotated.tried && rotated.tried !== tgDigest(SECRET3) && rotated.tried !== tgDigest(SECRET2), 'the previous release does not count it for either key');
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, last_test: tg.last_test }, { state: 'untested', last_test: null }, 'the new key waits for its own test');
+        // A pass with no digest of what it tried (the service could not be read before the test) is no evidence.
+        await testRow({ passed: true, outcome: 'passed', message: 'ok', tried: null, started_at: later(5000), tested_at: later(5000) });
+        tg = await tgRow();
+        assert.strictEqual(tg.state, 'untested', 'a result without matching evidence never makes a key Connected');
+        // An unverified answer on a key with no result yet: still Not tested, saying the test could not tell.
+        chat.routes['POST /internal/config/chat.apps/test/telegram_bot_token'] = () => chatTest;
+        chatTest = { ok: false, message: 'The test did not finish in 15 seconds.' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.deepStrictEqual({ outcome: r.body.outcome, current: r.body.current }, { outcome: 'unverified', current: true });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, unverified: tg.last_test.unverified, passed: tg.last_test.passed }, { state: 'untested', unverified: true, passed: false });
+        chatTest = { ok: true, message: 'Telegram knows the bot @openvibe_bot.' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.deepStrictEqual({ outcome: r.body.outcome, current: r.body.current }, { outcome: 'passed', current: true });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, at: tg.last_test.at }, { state: 'connected', at: r.body.tested_at }, 'Connected by its own current test');
+        // A row the release running now wrote when its tester ran out of time (no outcome yet, passed false): it could not
+        // tell either, so it neither makes this key Not working nor hides its pass.
+        await testRow({ passed: false, message: 'The test did not finish in 15 seconds.', tried: tgDigest(SECRET3), tested_at: new Date(Date.parse(r.body.tested_at) + 1).toISOString() });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, passed: tg.last_test.passed, at: tg.last_test.at }, { state: 'connected', passed: true, at: r.body.tested_at },
+            'a timeout recorded before outcomes were kept is unverified, not a refusal');
+        // and one that was a refusal stays one
+        await testRow({ passed: false, message: 'Telegram says the token was revoked.', tried: tgDigest(SECRET3), tested_at: new Date(Date.parse(r.body.tested_at) + 2).toISOString() });
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, message: tg.last_test.message }, { state: 'not_working', message: 'Telegram says the token was revoked.' }, 'an older release\'s failure still counts');
+        chatTest = { ok: true, message: 'Telegram knows the bot @openvibe_bot.' };
+        r = await ownerCall('POST', '/api/admin/ai/config/chat/chat.apps/test/telegram_bot_token', {});
+        assert.strictEqual(r.body.outcome, 'passed');
+        assert.ok(Date.parse(r.body.started_at) > Date.parse(tg.last_test.at), 'the new test began after the refusal');
+        // A pass stays proof however many tests of other keys come after it (the checklist read only the newest 1000 test
+        // rows, so the owner's 1000th test of anything else turned this working key back into Not tested).
+        await w.db.prepare("INSERT INTO audit_log (user_id, action, details) SELECT ?, 'ai_config_test', ? FROM generate_series(1, 1500)")
+            .run(owner.id, JSON.stringify({ service: 'ai', namespace: 'ai.gpus', key: 'vast.key', passed: true, outcome: 'passed', message: 'ok', tried: 'other', started_at: later(9000), tested_at: later(9000) }));
+        tg = await tgRow();
+        assert.deepStrictEqual({ state: tg.state, at: tg.last_test && tg.last_test.at }, { state: 'connected', at: r.body.tested_at }, 'still Connected after 1500 tests of another key');
+        // The test rows cannot be read (here only their second page, where this key's pass now is): an error, never "no
+        // tests", which said "saved, not tested yet: press Test" of a key just tested and dropped a failing one's Not working.
+        const realPrepare = w.db.prepare;
+        w.db.prepare = function (sql, ...rest) {
+            if (/action = 'ai_config_test' AND id </.test(String(sql))) throw new Error('audit_log read failed');
+            return realPrepare.call(this, sql, ...rest);
+        };
+        try {
+            const down = await ownerCall('GET', '/api/admin/setup');
+            assert.deepStrictEqual({ status: down.status, code: down.body && down.body.code }, { status: 500, code: 'setup.internal' }, 'a failed read of the tests is an error, not Not tested');
+        } finally { w.db.prepare = realPrepare; }
+        tg = await tgRow();
+        assert.strictEqual(tg.state, 'connected', 'and once the read works the proof is back');
 
         // ── Network's own to-dos: Mark done, kept in network.setup, and undone ──
         // A legal to-do is done with its proof (plan new 332): a click alone is refused and nothing is written.
@@ -299,7 +392,7 @@ const sharedConfigStore = (db, schema, log) => require('openvibe-shared/config')
         else for (const [k, p] of Object.entries(TASKS_SCHEMA.properties)) assert.ok(p.title && p.description.length >= 30, `${k} reads clearly`);
 
         // ── No secret in a Network table or log line ──
-        await checkSecretsStored(w, () => ({ 'setup secret': SECRET, 'setup second secret': SECRET2 }));
+        await checkSecretsStored(w, () => ({ 'setup secret': SECRET, 'setup second secret': SECRET2, 'setup third secret': 'setup-sentinel-third-token-5e1a0c' }));
 
         out('setup: all checks passed');
     } finally {

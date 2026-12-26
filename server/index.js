@@ -33,7 +33,7 @@ const createNotificationRoutes = require('./notifications/routes');
 const createAdminRoutes = require('./admin/routes');
 const createSetupRoutes = require('./setup/routes');
 const networkAnalytics = require('./analytics/network'); // ADR-021: no IP/user id, route templates, 30-day raw retention
-const { createAnalyticsCollector, createNetworkTokenSource } = require('./analytics/collector');
+const { createAnalyticsCollector, createNetworkTokenSource, collectorReadinessCheck } = require('./analytics/collector');
 const { DiscordService } = require('./discord/discord-service');
 const createDiscordRoutes = require('./discord/routes');
 const createCoinsRoutes = require('./coins/routes');
@@ -472,6 +472,8 @@ const publicProfiles = require('./profile/public').createPublicProfiles({
     liveUrl: config.services.live.internalUrl,
     communityUrl: process.env.OV_COMMUNITY_INTERNAL_URL || 'http://127.0.0.1:4200',
     spaceUrl: process.env.OV_SPACE_INTERNAL_URL || 'http://127.0.0.1:4940',
+    // MediaHub's OpenVibe.Video read for a person's featured video (plan 196); unset = off.
+    videoUrl: config.profile.featuredVideoUrl,
 });
 
 // Shared counters on Valkey when VALKEY_URL is set (ADR-035, plan T2): every process and host counts one
@@ -777,6 +779,11 @@ app.use('/api/v1/staff/user-reports', rateLimit({ windowMs: 60_000, max: 60 }), 
 if (require('./identity/report-transparency').isEnabled()) {
     app.use('/api/v1/transparency/reports', rateLimit({ windowMs: 60_000, max: 60 }), require('./identity/report-transparency').router());
 }
+// Proof that a person holds a domain, for a private network on it (plan 167): a one-time value, a TXT record at
+// _openvibe.<domain>, the verified domain kept. Nothing uses it yet. Off unless NETWORK_MESH_DOMAINS is on.
+if (require('./link/mesh-domains').isEnabled()) {
+    app.use('/api/v1/mesh/domains', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-domains').router(requireAuth));
+}
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
 {
@@ -796,11 +803,11 @@ if (require('./identity/report-transparency').isEnabled()) {
     require('./identity/follows').setNotifier(require('./notifications/follow-notify').followNotifier(notificationService));
 }
 // Presence (plan 2026-10-22 track X item 9; Contracts 0.318.0): the person's chosen online status, the
-// heartbeat from any open tab and the public view their followers and DM peers may read. Chat and the
+// heartbeat from any open tab and the public view read by the people they follow or are friends with. Chat and the
 // navbar read /api/v1/presence; Chat may read /internal/presence with network.presence.read.
 {
     const presence = require('./presence').createPresence({
-        db, requireAuth, guard: require('./identity/principals').guard, selfToken, config,
+        db, requireAuth, guard: require('./identity/principals').guard, config,
     });
     app.use('/api/v1/me/presence', rateLimit({ windowMs: 60_000, max: 240 }), requireAuth, presence.me);
     app.use('/api/v1/presence', rateLimit({ windowMs: 60_000, max: 600 }), requireAuth, presence.pub);
@@ -955,6 +962,7 @@ app.get('/api/health', (_req, res) => {
 {
     const ready = observability.createNetworkReadiness({
         db, release: release.release, ecosystem, discordService,
+        analyticsCheck: collectorReadinessCheck({ collector: analyticsCollector, config }),
         getKeys: () => ({ privateKey: app.locals.privateKey, publicKey: app.locals.publicKey }),
     });
     app.get('/api/ready', ready.handler);
@@ -1524,7 +1532,8 @@ app.get(['/login', '/forgot-password', '/reset-password'], async (req, res, next
     try {
         // Only the sign-in view carries the buttons: /forgot-password and /reset-password are the same file, and a
         // reset page that says "sign in with Google" would be a trap.
-        const { html } = await require('./auth/providers/page').signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login', path: req.path, returnTo: req.path === '/login' ? String(req.query.return || req.query.next || '') : '' });
+        const providersPage = require('./auth/providers/page');
+        const { html } = await providersPage.signInPage({ db: app.locals.db, baseUrl: config.baseUrl, providers: req.path === '/login', path: req.path, returnTo: req.path === '/login' ? providersPage.loginReturnTarget(req.originalUrl) : '', url: req.originalUrl });
         // A minute of shared caching: the provider list changes only when the owner sets a key, and the page stays
         // indexable (no private, no no-store).
         res.type('html').set('Cache-Control', cache.htmlHeaders({ maxAge: 60 })).send(html);

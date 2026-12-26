@@ -20,6 +20,7 @@ const quiet = { log() {}, warn() {}, error() {} };
     assert.ok(OURS.every((f) => files.includes(f)), 'our two migrations are named');
     // Migrations numbered after ours (added by later changes) are not part of the ledger this test simulates.
     const num = (f) => Number(f.slice(0, f.indexOf('_')));
+    assert.strictEqual(new Set(files.map(num)).size, files.length, 'no two migrations share a number');
     const lastOurs = Math.max(...OURS.map(num));
     const mainFiles = files.filter((f) => !OURS.includes(f) && num(f) < lastOurs);
     const mainMax = Math.max(...mainFiles.map(num));

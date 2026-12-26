@@ -27,6 +27,8 @@ const SETUP_STATE = {
     needed: { label: 'Needed', tone: 'bad' },
     provider: { label: 'Provider problem', tone: 'warn' },
     not_working: { label: 'Not working', tone: 'warn' },
+    // Saved, but no test has passed for it yet (plan 332): not counted as connected.
+    untested: { label: 'Not tested', tone: 'warn' },
     connected: { label: 'Connected', tone: 'ok' },
     optional: { label: 'Optional', tone: 'muted' },
 };
@@ -51,14 +53,15 @@ function setupPlural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
  */
 function setupActions(c) { return typeof c.actions === 'number' ? c.actions : c.needed; }
 
-/** "6 things need you · 2 not working · 31 connected · 4 optional" */
+/** "6 things need you · 2 not working · 3 not tested · 31 connected · 4 optional" */
 function setupSummary(c) {
     const n = setupActions(c);
     const parts = [
         (n === 1 ? '1 thing needs you' : n + ' things need you') + (n < c.needed && !c.unknown ? ' (' + c.needed + ' steps)' : ''),
         c.not_working + ' not working',
-        c.connected + ' connected',
     ];
+    if (c.untested) parts.push(c.untested + ' not tested');
+    parts.push(c.connected + ' connected');
     if (c.provider) parts.splice(1, 0, c.provider + ' waiting on the provider');
     // the provider notes could not be read: these rows may wait on the provider, so they are not said to need you
     if (c.unknown) parts.splice(1, 0, c.unknown + ' not known (provider notes could not be read)');
@@ -119,6 +122,7 @@ function setupStateBase(row) {
         if (row.after.why === 'same_account') return 'Same account as "' + row.after.title + '" (' + row.after.service_name + '): sign up once there, then make this key too.';
         return 'Comes with "' + row.after.title + '" above: the same sign-up gives it.';
     }
+    if (row.kind === 'prerequisite') return setupAccessLine(row);
     if (row.kind === 'task') {
         if (row.done) return 'Done' + (row.done.at ? ' on ' + row.done.at : '') + (row.done.by ? ' by @' + row.done.by : '') + '.'
             + (row.done.proof_missing ? ' No proof yet: add a link or a note.' : '');
@@ -142,8 +146,46 @@ function setupStateBase(row) {
     else parts.push('Set');
     if (row.state === 'not_working' && row.last_test) parts.push('test failed ' + setupWhen(row.last_test.at) + ': ' + row.last_test.message);
     else if (row.last_test && row.last_test.passed) parts.push('test passed ' + setupWhen(row.last_test.at));
-    else if (row.testable) parts.push('not tested yet');
+    // A test that could not tell (the provider did not answer in time) decides nothing: the row stays Not tested.
+    else if (row.last_test && row.last_test.unverified) parts.push('the test ' + setupWhen(row.last_test.at) + ' could not tell: ' + row.last_test.message + ' · press Test again');
+    else if (row.testable) parts.push(row.state === 'untested' ? 'saved, not tested yet: press Test' : 'not tested yet');
     return parts.join(' · ');
+}
+
+// Registrar access (plan new 381): the three answers, and the one thing to do next. A test (sandbox) key is never capacity.
+const SETUP_ACCESS = [
+    ['key', 'Key', { real: 'Real key', sandbox: 'Test (sandbox) key', unknown: 'Not answered' }],
+    ['funded', 'Money on the account', { yes: 'Yes, or it needs none', no: 'No', unknown: 'Not answered' }],
+    ['eligible', 'Allowed for real domains', { yes: 'Yes', no: 'No, or still waiting', unknown: 'Not answered' }],
+];
+function setupAccessLine(row) {
+    const c = row.checks || {};
+    const name = String(row.registrar || 'The registrar').replace(/ domains$/, '');
+    const said = SETUP_ACCESS.map(([k, label, words]) => label + ': ' + (words[c[k]] || words.unknown).toLowerCase()).join(' · ');
+    if (row.capacity) return name + ' can run real domains. ' + said + (row.answered && row.answered.at ? ' (answered ' + setupDay(row.answered.at) + ')' : '') + '.';
+    const next = row.untested ? 'Test the ' + name + ' key above first: until it passes it is not known to work.'
+        : c.key === 'sandbox' ? 'A test key runs no real domain: make a real key at ' + name + ' and save it above.'
+        : c.key !== 'real' ? 'Say if the ' + name + ' key is a real one or a test (sandbox) key.'
+        : c.funded === 'no' ? 'Add the money ' + name + ' asks for before its API renews or buys.'
+        : c.funded !== 'yes' ? 'Say if the ' + name + ' account has the money it needs.'
+        : c.eligible === 'no' ? 'Ask ' + name + ' to allow API access for real domains on this account.'
+        : 'Say if ' + name + ' allows this account to run real domains.';
+    return (row.old_answers ? 'Your earlier answers were for other keys. ' : '') + next + ' Not counted as working until all three are yes. ' + said + '.';
+}
+
+async function setupAccessSave(li, row, form, button) {
+    const body = { registrar: row.registrar, basis: row.basis };
+    for (const [k] of SETUP_ACCESS) body[k] = form.elements[k].value;
+    button.disabled = true;
+    try {
+        await api('/api/admin/setup/registrar', { method: 'POST', body });
+        toast('Registrar access saved', 'success');
+        await loadSetup();
+    } catch (err) {
+        setupShowResult(li, (err && err.message) || 'It was not saved.', 'bad');
+        button.disabled = false;
+        if (err && err.body && err.body.code === 'setup.registrar_changed') await loadSetup();
+    }
 }
 
 async function loadSetup() {
@@ -281,7 +323,7 @@ function setupHead(summary) {
         + '<h2><i class="fa-solid fa-list-check" aria-hidden="true"></i> Setup</h2>'
         + '<p class="muted">Everything only you can give OpenVibe: keys, accounts, limits and a few registrations, from every part of the network. Come here when something says it needs you, or when you change a key or an account.</p>'
         + (summary ? '<p class="setup-summary" role="status">' + summary + '</p>' : '')
-        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Provider problem, Not working, Connected and Optional mean?') + '</p>'
+        + '<p class="setup-help muted">Keys are written once and locked; nothing here can show one again. ' + glossaryLink('setup-states', 'What do Needed, Provider problem, Not working, Not tested, Connected and Optional mean?') + '</p>'
         + '<div id="setup-fresh" class="pai-fresh" hidden><i class="fa-solid fa-lock" aria-hidden="true"></i> <span>Confirm it\'s you to change keys and money settings.</span> <a class="btn btn-primary" href="' + SETUP_SIGN_IN + '">Sign in again</a> ' + glossaryLink('fresh-sign-in') + '</div>'
         + '</header>';
 }
@@ -296,6 +338,7 @@ function setupRender(root) {
         const acts = setupActions(g.counts);
         if (acts) counts.push('<span class="setup-count is-bad">' + setupPlural(acts, 'needs you', 'need you') + '</span>');
         if (g.counts.not_working) counts.push('<span class="setup-count is-warn">' + g.counts.not_working + ' not working</span>');
+        if (g.counts.untested) counts.push('<span class="setup-count is-warn">' + g.counts.untested + ' not tested</span>');
         if (g.counts.provider) counts.push('<span class="setup-count is-muted">' + g.counts.provider + ' waiting on the provider</span>');
         if (g.counts.unknown) counts.push('<span class="setup-count is-muted">' + g.counts.unknown + ' not known</span>');
         return '<section class="setup-group" id="setup-group-' + esc(g.id) + '" aria-labelledby="setup-group-h-' + esc(g.id) + '">'
@@ -336,7 +379,7 @@ function setupRowHtml(row) {
     const noProof = row.kind === 'task' && row.done && row.done.proof_missing;
     // its provider note could not be read: not called Needed, since it may wait on the provider
     const unknown = !!(row.problem && row.problem.unknown);
-    const stateLabel = unknown ? 'Not known' : step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.secret ? st.label : 'Set';
+    const stateLabel = unknown ? 'Not known' : step ? (row.after.why === 'first' ? 'Waits' : row.after.why === 'same_account' ? 'Same account' : 'Same step') : noProof ? 'No proof' : row.state !== 'connected' ? st.label : row.kind === 'task' ? 'Done' : row.kind === 'prerequisite' ? 'Ready' : row.secret ? st.label : 'Set';
     const tone = unknown ? 'warn' : step ? 'muted' : noProof ? 'warn' : st.tone;
     // 12-05, the owner: "improve the formatting and wording". One line of purpose under the title, a short status, the
     // way to get it only while it is missing, and the long description and the ids folded under "More".
@@ -349,7 +392,7 @@ function setupRowHtml(row) {
     const how = row.get_it_how ? '<span class="setup-how">' + esc(row.get_it_how) + '</span>' : '';
     const purpose = row.unlocks || row.description || '';
     const about = row.unlocks && row.description && row.description !== row.unlocks ? row.description : '';
-    const ids = row.kind === 'task' ? 'Kept by OpenVibe.Network'
+    const ids = row.kind === 'task' || row.kind === 'prerequisite' ? 'Kept by OpenVibe.Network'
         : esc(row.service_name) + ' <code>' + esc(row.namespace) + '</code> <code>' + esc(row.key) + '</code>';
     const line = setupStateLine(row);
     const more = (about || (!unset && (getIt || how)) || ids)
@@ -441,6 +484,27 @@ function setupAttachControls(li) {
             return;
         }
         box.append(row.done ? setupButton('Mark not done', 'undo') : setupButton('Mark done', 'done', 'btn-primary'));
+        setupProblemButtons(box, row);
+        return;
+    }
+    if (row.kind === 'prerequisite') {
+        if (!row.basis) return;   // nothing to answer yet: it waits on the registrar row above
+        const form = document.createElement('form');
+        form.className = 'setup-access';
+        for (const [k, label, words] of SETUP_ACCESS) {
+            const l = document.createElement('label');
+            const sel = document.createElement('select');
+            sel.name = k;
+            for (const [v, w] of Object.entries(words)) sel.append(new Option(w, v, false, (row.checks || {})[k] === v));
+            l.append(label, sel);
+            form.append(l);
+        }
+        const save = setupButton('Save', 'save', 'btn-primary');
+        save.type = 'submit';
+        form.append(save);
+        form.addEventListener('submit', (ev) => { ev.preventDefault(); setupAccessSave(li, row, form, save); });
+        box.append(form);
+        // the registrar still deciding its yes is the provider's to answer (plan new 381): it can be noted like any row
         setupProblemButtons(box, row);
         return;
     }
@@ -633,16 +697,41 @@ function setupAgentNotice(li, row, grant) {
     actions.append(watch, stop);
     note.append(text, actions);
     box.prepend(note);
-    // Saved when the row says so (the agent's save is the owner's own, through the same path).
+    // Saved only on the grant's own receipt (plan 332): a row that was set already (a key being replaced) is set before
+    // the agent saves anything, so the row's state alone would say "saved" too early.
     timer = setInterval(async () => {
         if (!li.isConnected || Date.now() > until) { clearInterval(timer); return; }
         try {
+            const receipt = await api('/api/admin/setup/grants/' + encodeURIComponent(grant.ref));
+            const state = receipt && receipt.state;
+            if (state !== 'spent') {
+                const out = setupAgentOutcome(state, null);
+                if (out) end(out.text, out.tone);
+                return;
+            }
             const mine = ++SETUP.seq;
             const data = await api(SETUP_URL);
             const now = (data.rows || []).find((r) => r.id === row.id);
-            if (now && now.set && now.state === 'connected') { const take = setupTake(mine, data); end('Saved by your agent.', 'ok'); if (take) setupRender(document.getElementById('setup-content')); }
+            const out = setupAgentOutcome(state, now);
+            if (!out) return;
+            const take = setupTake(mine, data);
+            end(out.text, out.tone);
+            if (take) setupRender(document.getElementById('setup-content'));
         } catch { /* try again */ }
     }, 10000);
+}
+
+/**
+ * What the agent's grant receipt means for its row (plan 332): null while it may still save; "saved" only once the grant
+ * is spent and the row is set; Connected only when a test of the value set now passed, else the row asks for a test.
+ */
+function setupAgentOutcome(state, row) {
+    if (state === 'save_failed') return { text: 'Your agent tried to save the key and the save failed, so nothing new is in Setup.', tone: 'bad' };
+    if (state === 'revoked' || state === 'expired') return { text: 'Your agent did not save the key before its permission ended. Paste it yourself, or ask your agent again.', tone: 'muted' };
+    if (state !== 'spent' || !row || !row.set) return null;
+    if (row.state === 'connected') return { text: 'Saved by your agent, and its test passed.', tone: 'ok' };
+    if (row.state === 'not_working') return { text: 'Saved by your agent, but its test failed: see the row.', tone: 'bad' };
+    return { text: 'Saved by your agent. It is not tested yet: press Test to check it works.', tone: 'muted' };
 }
 
 function setupFresh(err) {
@@ -806,12 +895,16 @@ async function setupTest(li, row, button) {
     setupShowResult(li, 'Asking ' + row.service_name + ' to try it…', 'muted');
     try {
         const r = await api(setupConfigPath(row) + '/test/' + encodeURIComponent(row.key), { method: 'POST', body: {} });
-        setupShowResult(li, (r.passed ? 'It works: ' : 'It did not work: ') + r.message, r.passed ? 'ok' : 'bad');
-        // Keep the answer on screen while the row's state catches up.
-        const keep = li.querySelector('[data-setup-result]').textContent;
-        await loadSetup();
-        const again = document.querySelector('[data-setup-row][data-id="' + CSS.escape(row.id) + '"]');
-        if (again) setupShowResult(again, keep, r.passed ? 'ok' : 'bad');
+        // The answer is shown against the checklist read after it (plan 332): success only when the row now holds this
+        // very test as the result for the value set now, never for a key replaced meanwhile or a result a newer test retired.
+        setupShowResult(li, 'Checking the result…', 'muted');
+        if (document.getElementById('setup-content')) await loadSetup();
+        else { const mine = ++SETUP.seq; try { setupTake(mine, await api(SETUP_URL)); } catch { /* the verdict says it could not be checked */ } }
+        const now = SETUP.data && (SETUP.data.rows || []).find((x) => x.id === row.id);
+        const verdict = setupTestVerdict(r, now);
+        const again = document.querySelector('[data-setup-row][data-id="' + CSS.escape(row.id) + '"]') || li;
+        setupShowResult(again, verdict.text, verdict.tone);
+        if (again === li) { button.disabled = false; button.textContent = 'Test'; }
     } catch (err) {
         const msg = err && err.body && err.body.code === 'config.test_not_available'
             ? row.service_name + ' cannot test this yet.'
@@ -820,6 +913,21 @@ async function setupTest(li, row, button) {
         button.disabled = false;
         button.textContent = 'Test';
     }
+}
+
+/**
+ * The line a Test leaves on its row (plan 332), from the test's answer and the row as read after it. It works only when
+ * the test ran against the value set now (current) and the row's latest result is this test, passed.
+ */
+function setupTestVerdict(r, now) {
+    const msg = r && r.message ? r.message : '';
+    if (!r || r.current !== true) return { text: 'The key changed while it was being tested, so this answer is not about the key saved now. Press Test again.', tone: 'muted' };
+    if (r.outcome === 'unverified') return { text: 'The test could not tell whether it works: ' + msg + ' Press Test again.', tone: 'muted' };
+    const mine = !!(now && now.last_test && now.last_test.at === r.tested_at);
+    if (!mine) return { text: 'Setup does not show this test as the key\'s latest result. Press Test again to be sure.', tone: 'muted' };
+    if (r.outcome === 'failed' && now.state === 'not_working') return { text: 'It did not work: ' + msg, tone: 'bad' };
+    if (r.outcome === 'passed' && r.passed === true && now.state === 'connected' && now.last_test.passed === true) return { text: 'It works: ' + msg, tone: 'ok' };
+    return { text: 'Setup does not show this test as the key\'s latest result. Press Test again to be sure.', tone: 'muted' };
 }
 
 async function setupRemove(li, row, button) {
