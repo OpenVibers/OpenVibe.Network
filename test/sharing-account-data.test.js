@@ -9,13 +9,13 @@
 //   - late or replayed share events naming an erased account write nothing back, also when the event and the
 //     erasure run at the same time;
 //   - an @name check whose request was signed in before the erasure committed is neither kept nor answered;
-//   - accounts erased before this release: migrations/0157 removes the rows they left.
+//   - accounts erased before this release: migrations/0162 removes the rows they left.
 //   node test/sharing-account-data.test.js
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ids } = require('openvibe-contracts');
-const { getDb } = require('../server/db/database');
+const { initDb } = require('../server/db/database');
 const accounts = require('../server/identity/account-data');
 const store = require('../server/sharing/store');
 const { applyShareEvent } = require('../server/sharing/events');
@@ -24,7 +24,7 @@ const express = require('express');
 const http = require('node:http');
 
 (async () => {
-    const db = await getDb();
+    const db = await initDb();
     let n = 0;
     const mk = async (name) => db.prepare('INSERT INTO users (username, password_hash, subject_id) VALUES (?, ?, ?) RETURNING *')
         .get(`${name}_${++n}`, 'x', ids.newId('user'));
@@ -69,6 +69,8 @@ const http = require('node:http');
     assert.equal((await transfer('share.transfer.requested', ana, bob, 'a2', 'tr_a2', 'pending')).outcome, 'indexed');
     assert.equal((await transfer('share.transfer.requested', cara, ana, 'c1', 'tr_c1', 'pending')).outcome, 'indexed');
     assert.equal((await share(cara, bob, 'c2')).outcome, 'indexed');
+    // A name she looked up from her old account before folding it into hers (review of 60b597f3, point 2).
+    await store.recordNameCheck(db, anaOld.id, 'cara');
     await fold(anaOld, ana);
     await store.recordNameCheck(db, ana.id, 'bob');
     await store.recordNameCheck(db, eve.id, 'ana');
@@ -81,7 +83,7 @@ const http = require('node:http');
     assert.deepEqual(s.shared_with_me.map((g) => g.item_id).sort(), ['b1', 'b2'], 'what was shared with her and with her folded account');
     assert.deepEqual(s.shared_by_me.map((g) => [g.item_id, g.recipient_subject]), [['a1', bob.subject_id]], 'what she shared, and with whom');
     assert.deepEqual(s.transfers.map((t) => t.id).sort(), ['tr_a2', 'tr_c1'], 'the transfers she offered and was offered');
-    assert.deepEqual(s.name_checks.map((c) => c.name), ['bob'], 'her own @name checks only');
+    assert.deepEqual(s.name_checks.map((c) => c.name).sort(), ['bob', 'cara'], "her own @name checks and her folded account's, nobody else's");
     assert.ok(!JSON.stringify(s).includes('"c2"'), "nothing from Cara and Bob's own sharing");
     assert.ok(!part.truncated.includes('sharing.json'));
 
@@ -95,7 +97,7 @@ const http = require('node:http');
     assert.ok(erased, 'the account is erased');
     assert.equal(erased.share_grants, 3, 'a1 she shared, b1 and b2 shared with her');
     assert.equal(erased.share_transfers, 2);
-    assert.equal(erased.share_name_checks, 1);
+    assert.equal(erased.share_name_checks, 2, 'her check and the one her folded account made: the ones her export held');
     assert.equal(await rowsAbout([ana.subject_id, anaOld.subject_id]), 0, 'nothing about her or her folded account is left');
     assert.ok(!(await store.listGrants(db, bob.subject_id)).some((g) => g.item_id === 'a1'), "her item left Bob's list");
     assert.ok(!(await store.listTransfers(db, bob.subject_id)).some((t) => t.id === 'tr_a2'), "her offer no longer waits in Bob's list");
@@ -154,12 +156,18 @@ const http = require('node:http');
     await store.recordGrant(db, { ...row, recipient: fay.subject_id, owner: bob.subject_id, itemId: 'old1' });
     await store.recordGrant(db, { ...row, recipient: eve.subject_id, owner: fay.subject_id, itemId: 'old2' });
     await store.recordTransfer(db, { id: 'tr_old3', service: 'wiki', kind: 'page', itemId: 'old3', from: fay.subject_id, to: eve.subject_id, state: 'pending', requestedAt: at });
-    await store.recordNameCheck(db, fay.id, 'eve');
+    // Straight into the table, as the old release kept it: store.recordNameCheck refuses an erased account, so seeding
+    // through it would leave nothing for the migration to remove (review of 60b597f3, point 4).
+    await db.prepare('INSERT INTO share_name_checks (user_id, name, checked_at) VALUES (?, ?, ?)').run(fay.id, 'eve', at);
+    assert.equal(await count('SELECT count(*)::int AS n FROM share_name_checks WHERE user_id = ?', [fay.id]), 1, 'the legacy check is there');
+    const liveChecks = await count('SELECT count(*)::int AS n FROM share_name_checks WHERE user_id <> ?', [fay.id]);
+    assert.ok(liveChecks > 0);
     assert.equal(await rowsAbout([fay.subject_id]), 3);
     const before = await rowsAbout([eve.subject_id, bob.subject_id]);
-    await db.prepare(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0157_sharing_erased_accounts.sql'), 'utf8')).run();
+    await db.prepare(fs.readFileSync(path.join(__dirname, '..', 'migrations', '0162_sharing_erased_accounts.sql'), 'utf8')).run();
     assert.equal(await rowsAbout([fay.subject_id]), 0, 'rows an earlier erasure left are gone');
-    assert.equal(await count('SELECT count(*)::int AS n FROM share_name_checks WHERE user_id = ?', [fay.id]), 0);
+    assert.equal(await count('SELECT count(*)::int AS n FROM share_name_checks WHERE user_id = ?', [fay.id]), 0, 'her legacy check is gone');
+    assert.equal(await count('SELECT count(*)::int AS n FROM share_name_checks WHERE user_id <> ?', [fay.id]), liveChecks, "live people's checks stay");
     assert.equal(await rowsAbout([eve.subject_id, bob.subject_id]), before - 3, "only Fay's rows went");
     assert.ok((await store.listGrants(db, eve.subject_id)).some((g) => g.item_id === 'c3'), "Eve's own share stays");
 

@@ -349,7 +349,9 @@ async function networkPart(db, userId) {
     const sharedWithMe = await shareRows('share_grants', `recipient_subject IN ${inShare}`);
     const sharedByMe = await shareRows('share_grants', `owner_subject IN ${inShare}`);
     const transfers = await shareRows('share_transfers', `from_subject IN ${inShare} OR to_subject IN ${inShare}`, true);
-    const nameChecks = await rowsFor('sharing.json', 'share_name_checks', 'user_id = ?', [u.id]);
+    // The @name checks are keyed by account, not subject: every folded account's checks, as erasure deletes them.
+    const accountIds = await foldedAccountIds(db, u.id);
+    const nameChecks = await rowsFor('sharing.json', 'share_name_checks', `user_id IN (${accountIds.map(() => '?').join(',')})`, accountIds);
     add('sharing.json', {
         shared_with_me: sharedWithMe.rows, shared_by_me: sharedByMe.rows, transfers: transfers.rows, name_checks: nameChecks.rows,
     });
