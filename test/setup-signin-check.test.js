@@ -67,7 +67,7 @@ const { createSetupRoutes } = require('../server/admin/setup');
     let body = JSON.parse(r.text);
     assert.equal(body.master_on, true);
     assert.deepEqual(body.apps.map((a) => [a.id, a.name, a.ok]), [['google', 'Google', false], ['steam', 'Steam', true]], 'only the apps that are on, in the login page\'s order');
-    assert.match(body.apps[0].message, /Google refused the client id or secret \(disabled_client\)/, 'it says what Google answered');
+    assert.match(body.apps[0].message, /Google says this app is switched off \(disabled_client\)/, 'it says what Google answered');
     assert.ok(calls.includes('https://oauth2.googleapis.com/token'), 'the same key check as Test: a token request');
     assert.ok(!r.text.includes('sentinel'), 'no client id or secret in the answer');
     const audit = await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_signin_check'").all();
@@ -182,6 +182,11 @@ const { createSetupRoutes } = require('../server/admin/setup');
     assert.match(html, /<strong>Google<\/strong> <span class="setup-state is-bad">Not working<\/span> <span>Google refused the client id or secret \(disabled_client\)\.<\/span>/);
     assert.match(html, /&lt;Steam&gt;<\/strong> <span class="setup-state is-ok">Works<\/span>/, 'names are escaped');
     assert.match(S.setupSigninResultsHtml({ master_on: true, apps: [{ id: 'steam', name: 'Steam', ok: true, message: 'ok' }] }), /Checked 1 app: all working\./);
+    // An answer that confirmed nothing (main's #1604 `unknown`) is neither working nor not working.
+    const unsureHtml = S.setupSigninResultsHtml({ master_on: true, apps: [{ id: 'google', name: 'Google', ok: false, unknown: true, message: 'Unknown: x' }] });
+    assert.match(unsureHtml, /Checked 1 app: none not working, 1 unknown\./);
+    assert.match(unsureHtml, /<span class="setup-state is-muted">Unknown<\/span>/);
+    assert.doesNotMatch(unsureHtml, /Not working/);
     assert.match(S.setupSigninResultsHtml({ master_on: false, apps: [] }), /all switched off, so none was checked/);
     assert.match(S.setupSigninResultsHtml({ master_on: true, apps: [] }), /No sign-in app is switched on yet/);
     // The last answer stays when the rows are drawn again.

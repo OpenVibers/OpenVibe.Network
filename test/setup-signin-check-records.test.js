@@ -53,7 +53,11 @@ const { createSetupRoutes } = require('../server/admin/setup');
         throw new Error(`no recorded answer for ${href}`);
     };
     let breakGoogle = false;   // the check itself throws for Google (not a provider's answer)
-    const signinTest = async (o) => { if (breakGoogle && o.providerId === 'google') throw new Error('boom'); return testProvider({ ...o, fetch: fakeFetch }); };
+    let lateGoogle = false;   // Google's Test takes a place in line older than one already recorded (main's #1604 ticket)
+    const signinTest = async (o) => {
+        if (breakGoogle && o.providerId === 'google') throw new Error('boom');
+        return testProvider({ ...o, fetch: fakeFetch, ...(lateGoogle && o.providerId === 'google' ? { ticket: 1 } : {}) });
+    };
 
     const app = express();
     app.locals.db = db;
@@ -86,7 +90,8 @@ const { createSetupRoutes } = require('../server/admin/setup');
     assert.deepEqual([google.ok, google.recorded], [false, true]);
     assert.equal(body.not_recorded, undefined);
     assert.equal(body.apps.find((a) => a.id === 'steam').recorded, false, 'Steam has no key set here: no row to update');
-    const refused = 'Google refused the client id or secret (disabled_client).';
+    // main's #1604: a switched-off app is named as such, not as wrong keys.
+    const refused = "Google says this app is switched off (disabled_client). Google is hidden from the sign-in page until a Test passes: turn the app back on in Google's developer console, then press Test again.";
     assert.deepEqual(await googleRows(), [['google.client_id', 'not_working', false, refused], ['google.client_secret', 'not_working', false, refused]]);
     assert.equal(await testRows(), 2, 'one test row per key of the app');
     const kept = await db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test'").all();
@@ -172,6 +177,23 @@ const { createSetupRoutes } = require('../server/admin/setup');
     assert.equal(await testRows(), n, 'nothing kept by the three cases above');
     // The secret set now is the first one again: its last real test is the first press's refusal, of this very value.
     assert.deepEqual(await googleRows(), [['google.client_id', 'not_working', false, refused], ['google.client_secret', 'not_working', false, refused]], 'the rows keep their last real test');
+
+    // ── An answer that confirmed nothing (testProvider's `unknown`: a newer Test is already recorded) is neither a pass
+    //    nor a failure, as with Test on a row: kept as unverified, the rows keep their last real answer ──
+    await hush(() => store.setSecret('google.client_secret', 'google-secret-fixed', { actor, reason: 'test' }));
+    assert.deepEqual(await googleRows(), [['google.client_id', 'connected', true, accepted], ['google.client_secret', 'connected', true, accepted]]);
+    lateGoogle = true;
+    body = await press();
+    lateGoogle = false;
+    const unsure = body.apps.find((a) => a.id === 'google');
+    assert.deepEqual([unsure.ok, unsure.unknown, unsure.recorded], [false, true, true]);
+    assert.match(unsure.message, /^Unknown: a newer Test of these settings is already recorded/);
+    const unsureRow = JSON.parse((await db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' ORDER BY id DESC LIMIT 1").get()).details);
+    assert.deepEqual([unsureRow.outcome, unsureRow.passed, unsureRow.unknown], ['unverified', false, true]);
+    const pressRow = JSON.parse((await db.prepare("SELECT details FROM audit_log WHERE action = 'setup_signin_check' ORDER BY id DESC LIMIT 1").get()).details);
+    assert.equal(pressRow.failing.includes('google'), false, 'an unknown answer is not audited as failing');
+    assert.deepEqual((await googleRows()).map((r) => r.slice(0, 3)), [['google.client_id', 'connected', true], ['google.client_secret', 'connected', true]],
+        'an unknown answer does not turn a passed row Not working');
     srv.close();
 
     // ── The page: rows are read again after a press that kept something, and it says when nothing was kept ──

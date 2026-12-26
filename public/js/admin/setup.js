@@ -387,11 +387,16 @@ function setupSigninResultsHtml(r) {
     if (r.master_on === false) return '<p>Sign-in apps are all switched off, so none was checked.</p>';
     const apps = Array.isArray(r.apps) ? r.apps : [];
     if (!apps.length) return '<p>No sign-in app is switched on yet, so none was checked.</p>';
-    const bad = apps.filter((a) => !a.ok).length;
-    const head = 'Checked ' + setupPlural(apps.length, 'app', 'apps') + ': ' + (bad ? bad + ' not working.' : 'all working.');
+    // An answer that confirmed nothing (`unknown`: a newer Test is recorded, or the settings changed while it ran) is
+    // neither working nor not working.
+    const tone = (a) => (a.ok ? 'is-ok' : a.unknown ? 'is-muted' : 'is-bad');
+    const bad = apps.filter((a) => !a.ok && !a.unknown).length;
+    const unsure = apps.filter((a) => !a.ok && a.unknown).length;
+    const head = 'Checked ' + setupPlural(apps.length, 'app', 'apps') + ': '
+        + (bad ? bad + ' not working' : unsure ? 'none not working' : 'all working') + (unsure ? ', ' + unsure + ' unknown.' : '.');
     return '<p><strong>' + esc(head) + '</strong></p><ul class="setup-signin-list">'
-        + apps.map((a) => '<li class="' + (a.ok ? 'is-ok' : 'is-bad') + '"><strong>' + esc(a.name) + '</strong> '
-            + '<span class="setup-state ' + (a.ok ? 'is-ok' : 'is-bad') + '">' + (a.ok ? 'Works' : 'Not working') + '</span> '
+        + apps.map((a) => '<li class="' + tone(a) + '"><strong>' + esc(a.name) + '</strong> '
+            + '<span class="setup-state ' + tone(a) + '">' + (a.ok ? 'Works' : a.unknown ? 'Unknown' : 'Not working') + '</span> '
             + '<span>' + esc(a.message) + '</span></li>').join('')
         + '</ul>'
         + (r.not_recorded ? '<p>The rows below still show the last test before this one: ' + esc(r.not_recorded) + '. Press Check all now again.</p>' : '');

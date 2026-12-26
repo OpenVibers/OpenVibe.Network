@@ -141,16 +141,15 @@ const { createAiConfigProxy } = require('../server/admin/ai-config-proxy');
     assert.equal(Number((await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'ai_config_test'").get()).n), testsBefore, 'no test row written');
     assert.deepEqual(await googleRows(), [['google.client_id', 'connected', true], ['google.client_secret', 'connected', true]], 'the rows keep their last test');
 
-    // A row from before this release (no companion digests, no outcome) still reads exactly as before: tied to its own
-    // key only, so a new client id leaves it standing on the secret row.
-    const newest = JSON.parse((await db.prepare("SELECT details FROM audit_log WHERE action = 'ai_config_test' AND details LIKE '%client_secret%' ORDER BY id DESC LIMIT 1").get()).details);
+    // A row from before main's #1604 (its digest of the tested key alone, no outcome) is not about what a sign-in Test
+    // reads now (every field of the provider, testedDigest): it decides nothing, so the newest pass stands.
+    const { triedDigest } = require('../server/admin/ai-config-proxy');
     await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)').run(1, 'ai_config_test', JSON.stringify({
-        service: 'network', namespace: 'network.signin', key: 'google.client_secret', passed: false, message: 'old release',
-        tried: newest.tried, tested_at: new Date(Date.now() + 1000).toISOString(),
+        service: 'network', namespace: 'network.signin', key: 'google.client_id', passed: false, message: 'old release',
+        tried: triedDigest('network', 'network.signin', 'google.client_id', 'google-client-idsentinel'),
+        tested_at: new Date(Date.now() + 1000).toISOString(),
     }));
-    assert.deepEqual((await googleRows()).find((r) => r[0] === 'google.client_secret'), ['google.client_secret', 'not_working', false]);
-    await hush(() => store.apply({ 'google.client_id': 'google-client-other' }, { merge: true, actor, reason: 'test' }));
-    assert.deepEqual((await googleRows()).find((r) => r[0] === 'google.client_secret'), ['google.client_secret', 'not_working', false], 'no tried_with: tied to its own key only');
+    assert.deepEqual((await googleRows()).find((r) => r[0] === 'google.client_id'), ['google.client_id', 'connected', true], 'an own-key digest decides nothing on a sign-in row');
 
     srv.close();
     console.log('setup sign-in check: the newest answer is the row\'s, and it is about the id and secret together: passed');
