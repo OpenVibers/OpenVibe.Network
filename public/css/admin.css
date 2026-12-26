@@ -621,6 +621,13 @@ body:has(.admin-clarity.active) .ov-sel-opt { min-height:44px; }
 .flag-why{color:var(--text-secondary)}
 .flag-unavailable{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-card,var(--bg-secondary))}
 .flag-unavailable .btn{min-height:44px}
+/* User reports: the ban cards' shape; the filter tabs and "Show everyone" are full touch targets */
+.ur-filter button{min-height:44px}
+.ur-about{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:0 0 12px;min-width:0}
+.ur-about span{min-width:0;overflow-wrap:anywhere}
+.ur-about .btn{min-height:44px}
+.ur-site{display:flex;flex-wrap:wrap;gap:4px 12px;min-width:0}
+.ur-site span{min-width:0;overflow-wrap:anywhere}
 
 /* Every on/off in the panel is the network's switch (2026-11-13, the owner: "the whole entire admin panel needs to use
    openvibe.design, especially for like these checkboxes"): core.js marks a lone checkbox role="switch" and ov-forms draws
