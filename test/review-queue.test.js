@@ -60,7 +60,8 @@ const item = (id, kind, createdAt, extra = {}) => ({
     app.use('/admin/review', createReviewQueueRouter({ requireAuth, config: { baseUrl: 'https://openvibe.network' }, privateKey: key, env }));
     const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
     const base = `http://127.0.0.1:${server.address().port}`;
-    const auth = (extra = {}) => ({ 'x-test-user': JSON.stringify({ id: 7, role: 'admin', caps: ADMIN_CAPS, ...extra }) });
+    // An editor, not an admin: community themes are an admin's section (test/review-queue-themes.test.js).
+    const auth = (extra = {}) => ({ 'x-test-user': JSON.stringify({ id: 7, role: 'editor', caps: ADMIN_CAPS, ...extra }) });
     const page = async (headers = auth()) => {
         const r = await fetch(`${base}/admin/review`, { headers, redirect: 'manual' });
         return { status: r.status, text: await r.text() };

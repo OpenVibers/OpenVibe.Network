@@ -138,7 +138,7 @@ async function connectedApps(db, subject, defs, config) {
     return out;
 }
 
-function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs = approvals.DEFAULT_WAIT_MS, defaultRequestOptions = null, oauthRefresh = null, oauthRefreshIfDue = null } = {}) {
+function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs = approvals.DEFAULT_WAIT_MS, defaultRequestOptions = null, oauthRefresh = null, oauthRefreshIfDue = null, approvalResume = false } = {}) {
     // A signed-in app (plan 3.5): when it refuses the access token, the refresh token is traded once for new ones;
     // an app that says when its token runs out (Linear: a day) is refreshed just before.
     const refreshOAuth = oauthRefresh || ((subject, def) => require('./oauth').refresh(db, subject, def, { config }));
@@ -223,9 +223,15 @@ function createGateway({ db, config, defs = null, limiter = null, approvalWaitMs
             if (!rules.has(`${def.key}.${action.name}`)) {
                 approval = await approvals.request(db, {
                     subject, callerId, app: def.key, action: action.name,
-                    summary: approvals.summaryOf(def, action, input), input,
+                    summary: approvals.summaryOf(def, action, input), input, resume: approvalResume,
                 });
                 const decided = await approvals.wait(db, approval.id, { timeoutMs: approvalWaitMs });
+                if (decided.state === 'used') {
+                    // The person approved it and another call with the same input ran on that approval: this one is
+                    // not "not approved yet", or the caller would retry it into a second run.
+                    await writeLog({ subject, callerId, callerName, app: def.key, action: action.name, risk: action.risk, ok: false, status: 409, errorCode: 'connect.approval_used' });
+                    fail(409, 'connect.approval_used', 'the person approved this once and another call with the same input already ran on it');
+                }
                 if (decided.state !== 'approved') {
                     await writeLog({ subject, callerId, callerName, app: def.key, action: action.name, risk: action.risk, ok: false, status: 403, errorCode: decided.state === 'denied' ? 'connect.approval_denied' : 'connect.approval_required' });
                     fail(403, decided.state === 'denied' ? 'connect.approval_denied' : 'connect.approval_required',

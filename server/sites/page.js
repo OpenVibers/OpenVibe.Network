@@ -6,6 +6,7 @@ const pageLinks = require('../frame/page-links');
 // home reads, so the hub cannot disagree with the home, and a site that is not open is never listed.
 const seo = require('openvibe-shared/seo');
 const icons = require('openvibe-shared/ov-icons');
+const pictureSize = require('../../public/js/icon-sizes');
 const { LISTED, GROUPS, groupOf, fullName } = require('../frame/sites');
 
 const esc = seo.esc;
@@ -21,7 +22,7 @@ const groupsOf = (sites) => GROUPS.map((group) => ({ group, sites: sites.filter(
 // The network's own share card, the same one the home pages carry (an indexable page without og:image is the one
 // thing the SEO audit still finds on this page).
 const shareCard = require('openvibe-shared/social').url('network', 'https://openvibe.network/shared') || 'https://openvibe.network/assets/logo-512.png';
-const card = (site) => `<a class="sc-card" id="${esc(site.id)}" href="https://${esc(site.host)}/"><span class="sc-ic sc-ic-ov"><span class="ov-icon sc-ovi" data-icon="${esc(site.icon)}" style="--ovi-size:40px" aria-hidden="true">${icons.svg(site.icon)}</span></span><span><b>${esc(siteName(site))}</b><small>${esc(siteLine(site))}</small></span></a>`;
+const card = (site) => `<a class="sc-card" id="${esc(site.id)}" href="https://${esc(site.host)}/"><span class="sc-ic sc-ic-ov"><span class="ov-icon sc-ovi" data-icon="${esc(site.icon)}" style="--ovi-size:40px" aria-hidden="true">${pictureSize.svg(icons.svg(site.icon), 40)}</span></span><span><b>${esc(siteName(site))}</b><small>${esc(siteLine(site))}</small></span></a>`;
 
 function render({ releaseId = '', sites = LISTED } = {}) {
     const open = openSites(sites);
@@ -80,6 +81,7 @@ ${jump}
 ${body}
 </main>
 ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' })}
+<script src="/js/icon-sizes.js"></script>
 <script src="/shared/navbar.js" defer></script>
 <script src="/js/account-safety.js" defer></script>
 ${require('../boost').SCRIPT}

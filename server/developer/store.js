@@ -673,11 +673,16 @@ async function requestGrant(db, actor, projectId, appId, { capability }, { ctx, 
     return grantView(await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(app.id, capability));
 }
 
-async function decideGrant(db, actor, projectId, appId, capability, decision, { ctx, settings }) {
+/**
+ * `pendingOnly`: decide only a request still waiting (the review queue's forms), so a stale or second form never
+ * turns a denied or revoked grant back into an approval. Checked after the role, so a stranger learns nothing.
+ */
+async function decideGrant(db, actor, projectId, appId, capability, decision, { ctx, settings, pendingOnly = false }) {
     const { project } = await access(db, actor, projectId, { need: 'admin', staffOk: decision === 'revoked', allowArchived: decision === 'revoked' });
     const app = await loadApp(db, project.id, appId);
     const g = await db.prepare('SELECT * FROM dev_grants WHERE app_id = ? AND capability = ?').get(app.id, String(capability));
     if (!g) fail(404, 'grant.not_found', 'no such grant');
+    if (pendingOnly && g.status !== 'requested') fail(409, 'grant.not_pending', `grant is ${g.status}`);
     if (decision === 'approved') {
         if (app.revoked_at) fail(409, 'app.revoked', 'app is revoked');
         const ok = policy.grantability(g.capability);
@@ -694,7 +699,10 @@ async function decideGrant(db, actor, projectId, appId, capability, decision, { 
     await db.tx(async () => {
         // A revoke takes the project's lock first, as a delegated grant's PUT does, so neither misses the other.
         if (decision === 'revoked') await lockProject(db, project.id);
-        await db.prepare('UPDATE dev_grants SET status = ?, decided_by = ?, decided_at = ? WHERE app_id = ? AND capability = ?').run(decision, actor.label, nowIso(), app.id, g.capability);
+        // Only from the status read above: of two decisions sent at once, the second finds it changed and is refused.
+        const changed = await db.prepare('UPDATE dev_grants SET status = ?, decided_by = ?, decided_at = ? WHERE app_id = ? AND capability = ? AND status = ?')
+            .run(decision, actor.label, nowIso(), app.id, g.capability, g.status);
+        if (!changed.changes) fail(409, 'grant.changed', 'the grant was decided meanwhile; reload and try again');
         await grantEvent(db, actor, project.id, app.id, g.capability, g.audience, g.status, decision, ctx);
         // The app's agents lose the delegated grants it no longer covers (WS-Z2).
         if (decision === 'revoked') await require('./agents').revokeBeyondHost(db, 'host_app_id = ?', [app.id], { actor: actor.label, ctx, settings });

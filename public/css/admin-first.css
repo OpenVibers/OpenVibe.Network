@@ -1,0 +1,20 @@
+/* Small synchronous first-paint shell. Full section styles arrive independently. */
+*{box-sizing:border-box}
+html[data-admin-boot="loading"] body{margin:0;color:var(--text-primary,#e6edf7);background:var(--bg-primary,#0d131d);font:16px system-ui,sans-serif}
+#admin-style-skeleton{display:none}
+html[data-admin-boot="loading"] #admin-style-skeleton{display:block;position:fixed;inset:0;z-index:10000;margin:0 auto;padding:20px;max-width:1200px;background:var(--bg-primary,#0d131d)}
+html[data-admin-boot="loading"] :is(#navbar-mount,.page,.toast-container){visibility:hidden}
+.admin-style-line{height:20px;max-width:480px;background:var(--bg-secondary,#1c2636);border-radius:8px;margin:12px 0}
+.admin-style-line:nth-child(2){max-width:260px}
+html[data-admin-styles="degraded"] .page{max-width:1200px;margin:0 auto;padding:16px}
+html[data-admin-styles="degraded"] .section:not(.active){display:none}
+html[data-admin-styles="degraded"] .section-tabs{display:flex;overflow-x:auto;gap:6px}
+html[data-admin-styles="degraded"] .admin-tab-btn{flex:none;min-height:44px}
+html[data-admin-styles="degraded"] .page :is(button,input,select,textarea){max-width:100%}
+html[data-admin-styles="degraded"] .admin-table{max-width:100%;display:block;overflow-x:auto}
+html[data-admin-styles="degraded"] .card{margin:12px 0;padding:12px;border:1px solid var(--border,#334155);border-radius:8px}
+html[data-admin-navbar-missing] #navbar-mount{height:56px}
+html[data-admin-navbar-missing] #navbar-mount .openvibe-navbar{display:flex;align-items:center;gap:8px;padding:6px;height:56px;overflow:auto;white-space:nowrap}
+html[data-admin-navbar-missing] #navbar-mount .openvibe-navbar-dropdown.ovnav-account{display:none}
+html[data-admin-navbar-missing] #navbar-mount img{max-width:64px;max-height:64px}
+html[data-admin-navbar-missing] #navbar-mount .openvibe-navbar-avatar{width:44px;height:44px;object-fit:cover;border-radius:50%}

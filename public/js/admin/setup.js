@@ -343,6 +343,7 @@ function setupRender(root) {
         if (g.counts.unknown) counts.push('<span class="setup-count is-muted">' + g.counts.unknown + ' not known</span>');
         return '<section class="setup-group" id="setup-group-' + esc(g.id) + '" aria-labelledby="setup-group-h-' + esc(g.id) + '">'
             + '<h3 id="setup-group-h-' + esc(g.id) + '">' + esc(g.label) + ' ' + counts.join(' ') + '</h3>'
+            + (g.id === 'sign-in-apps' ? setupSigninCheckHtml() : '')
             + '<ol class="setup-rows">' + g.rows.map(setupRowHtml).join('') + '</ol></section>';
     }).join('');
     const empty = d.empty_groups && d.empty_groups.length
@@ -356,6 +357,7 @@ function setupRender(root) {
     root.innerHTML = setupHead(summary)
         + setupDownHtml(d.services)
         + (d.rows.length ? groups : '<p class="muted">No service asks anything of you yet. When one publishes its settings, its keys appear here.</p>')
+        + setupLimitsHtml(d.email_limits)
         + empty + reach
         + '<p class="setup-foot muted">Network\'s own email and Discord keys are on the <a href="/admin/settings">Settings</a> tab; the AI providers\' keys are also on the <a href="/admin/ai">AI</a> tab.</p>';
     for (const li of root.querySelectorAll('[data-setup-row]')) setupAttachControls(li);
@@ -368,6 +370,97 @@ function setupRender(root) {
         if (li) setupShowResult(li, 'Ready. It saves when you confirm it\'s you (the bar at the top).', 'muted');
     }
     if (window.OVForms && window.OVForms.enhance) window.OVForms.enhance(root);
+}
+
+// "Check all now" under Sign-in apps (plan new 31): the sign-in key watch's check, right away, one line per app that is
+// switched on (POST /api/admin/setup/sign-in-check). It only reads; the last answer stays on screen until the page reloads.
+function setupSigninCheckHtml() {
+    return '<div class="setup-signin-check">'
+        + '<button type="button" class="btn pai-quiet" data-act="signin-check"><i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now</button>'
+        + '<span class="muted">Tests every sign-in app that is switched on, the way the login page uses it.</span>'
+        + '<div class="setup-result is-muted" data-signin-results role="status"' + (SETUP.signinCheck ? '>' + setupSigninResultsHtml(SETUP.signinCheck) : ' hidden>') + '</div>'
+        + '</div>';
+}
+
+function setupSigninResultsHtml(r) {
+    if (!r) return '';
+    if (r.master_on === false) return '<p>Sign-in apps are all switched off, so none was checked.</p>';
+    const apps = Array.isArray(r.apps) ? r.apps : [];
+    if (!apps.length) return '<p>No sign-in app is switched on yet, so none was checked.</p>';
+    // An unknown answer (testProvider `unknown`) confirms nothing: it is neither Works nor Not working.
+    const toneOf = (a) => (a.unknown ? 'is-warn' : a.ok ? 'is-ok' : 'is-bad');
+    const labelOf = (a) => (a.unknown ? 'Not known' : a.ok ? 'Works' : 'Not working');
+    const bad = apps.filter((a) => !a.ok && !a.unknown).length;
+    const unknown = apps.filter((a) => a.unknown).length;
+    const parts = [];
+    if (bad) parts.push(bad + ' not working');
+    if (unknown) parts.push(unknown + ' not known');
+    const head = 'Checked ' + setupPlural(apps.length, 'app', 'apps') + ': ' + (parts.length ? parts.join(', ') + '.' : 'all working.');
+    return '<p><strong>' + esc(head) + '</strong></p><ul class="setup-signin-list">'
+        + apps.map((a) => '<li class="' + toneOf(a) + '"><strong>' + esc(a.name) + '</strong> '
+            + '<span class="setup-state ' + toneOf(a) + '">' + labelOf(a) + '</span> '
+            + '<span>' + esc(a.message) + '</span></li>').join('')
+        + '</ul>';
+}
+
+// Only the latest press may draw its answer: an earlier one that answers late (a key was saved and the rows drawn
+// again in between) is about keys that may be gone. The box is found again when the answer comes, as the rows may
+// have been drawn again while it waited.
+let setupSigninSeq = 0;
+async function setupSigninCheck(button) {
+    const seq = ++setupSigninSeq;
+    const boxNow = () => document.querySelector('[data-signin-results]');
+    let box = boxNow();
+    button.disabled = true;
+    button.innerHTML = '<i class="fa-solid fa-flask" aria-hidden="true"></i> Checking…';
+    if (box) { box.className = 'setup-result is-muted'; box.textContent = 'Asking each sign-in app\'s provider…'; box.hidden = false; }
+    try {
+        const r = await api('/api/admin/setup/sign-in-check', { method: 'POST', body: {} });
+        if (seq !== setupSigninSeq) return;
+        SETUP.signinCheck = r;
+        box = boxNow();
+        if (box) { box.className = 'setup-result is-muted'; box.innerHTML = setupSigninResultsHtml(r); box.hidden = false; }
+    } catch (err) {
+        if (seq !== setupSigninSeq) return;
+        box = boxNow();
+        if (box) { box.className = 'setup-result is-bad'; box.textContent = err.message || 'The check did not run.'; box.hidden = false; }
+    } finally {
+        button.disabled = false;
+        button.innerHTML = '<i class="fa-solid fa-flask" aria-hidden="true"></i> Check all now';
+    }
+}
+
+/**
+ * Which email limit applies (plan new 332): Network's three daily email limits as the senders read them, read only.
+ * A saved 0 or a word falls back to the default, so the saved number and the one that applies can differ; for one
+ * person the lower of the person and total limits wins. Changing a limit stays on the Settings tab.
+ */
+function setupLimitsHtml(e) {
+    if (!e || !Array.isArray(e.limits) || !e.limits.length) return '';
+    const n = (v) => Number(v).toLocaleString('en-US');
+    const words = (l) => {
+        const now = l.applies < 1 ? 'Applies: none are sent' : 'Applies: ' + n(l.applies) + ' a day';
+        if (l.source === 'saved') return now + ' (saved on Settings).';
+        if (l.source === 'ignored') return now + ' (the default: the saved "' + l.saved + '" does not count).';
+        return now + ' (the default; nothing is saved).';
+    };
+    const chip = { saved: ['Saved', 'ok'], ignored: ['Default', 'warn'], unset: ['Default', 'muted'] };
+    const rows = e.limits.map((l) => {
+        const [word, tone] = chip[l.source] || chip.unset;
+        const sent = l.key === 'email_daily_cap' && typeof e.sent_24h === 'number' ? ' ' + n(e.sent_24h) + ' sent in the last 24 hours.' : '';
+        return '<li class="setup-row is-limit is-' + (l.source === 'ignored' ? 'not_working' : 'connected') + '" data-limit="' + esc(l.key) + '">'
+            + '<div class="setup-row-main"><div class="setup-row-title"><strong>' + esc(l.title) + '</strong> <span class="setup-state is-' + tone + '">' + esc(word) + '</span></div>'
+            + '<p class="setup-purpose">' + esc(l.what) + '</p>'
+            + '<p class="setup-state-line is-' + tone + '">' + esc(words(l) + sent) + '</p>'
+            + '<p class="setup-from"><code>' + esc(l.key) + '</code></p></div></li>';
+    }).join('');
+    const lead = e.per_person < 1 ? 'No notification emails are sent: a limit is below 1.'
+        : 'For one person the lower limit wins: at most ' + n(e.per_person) + ' notification emails a day.';
+    return '<section class="setup-group setup-limits" id="setup-email-limits" aria-labelledby="setup-limits-h">'
+        + '<h3 id="setup-limits-h">Email limits <span class="setup-state is-muted">Read only</span></h3>'
+        + '<p class="setup-limits-lead" role="note"><strong>' + esc(lead) + '</strong> The first two hold back only notification and digest emails; sign-in and password emails always go.</p>'
+        + '<ol class="setup-rows">' + rows + '</ol>'
+        + '<p class="setup-limits-change"><a class="btn btn-secondary btn-sm" href="/admin/settings">Change on Settings</a></p></section>';
 }
 
 function setupRowHtml(row) {
@@ -877,6 +970,7 @@ async function setupSave(li, row, input, button) {
 async function setupClick(ev) {
     const button = ev.target.closest('button[data-act]');
     if (!button || button.type === 'submit') return;
+    if (button.dataset.act === 'signin-check') return setupSigninCheck(button);
     if (button.dataset.act === 'retry') return setupRetry(button, button.dataset.service);
     const { li, row } = setupRowOf(button);
     if (!row) return;

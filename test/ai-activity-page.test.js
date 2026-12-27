@@ -1,140 +1,84 @@
 'use strict';
-
+// GET /ai, what AI did for OpenVibe in the last day (12-26, the owner on the page that was always empty: "Seems like this
+// feature doesn't really work"): real counts from OpenVibe.AI in plain words, never a zero for a number it does not have.
 const assert = require('node:assert/strict');
 const express = require('express');
 const { once } = require('node:events');
-const { mount: mountPage } = require('../server/ai-activity-page');
-const { mount: mountApi } = require('../server/ai-activity');
-const { eventFrame, mount: mountClient, readSnapshot, readStream, snapshotOf } = require('../public/js/ai-activity-page');
+const { mount, render, dayOf, createDay, AREAS } = require('../server/ai-activity-page');
 
-const end = '2026-12-19T12:00:00.000Z';
-const hour = '2026-12-19T11:00:00.000Z';
-const bucket = { site: 'live', kind: 'chat_summary', hour, count: 'a few' };
-const body = (buckets) => ({ as_of: end, window_hours: 24, timezone: 'UTC', buckets });
-const response = (s, type = 'application/json') => new Response(s, { headers: { 'Content-Type': type } });
-const signal = new AbortController().signal;
-const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-
-// The real page client against a real route, in a minimal DOM: every status it shows, in order.
-async function watchPage(app, ms) {
-    const server = app.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const node = (tag) => ({
-        tag, dataset: {}, textContent: '', hidden: false, children: [], setAttribute() {},
-        append(...c) { this.children.push(...c); },
-        replaceChildren(...c) { this.children = c.flatMap(x => (x.tag === '#fragment' ? x.children : [x])); },
-    });
-    const board = node('div'), status = node('p'), states = [], events = {};
-    Object.defineProperty(status.dataset, 'state', { set(v) { states.push(v); }, get() { return states.at(-1); } });
-    const ids = { 'aia-buckets': board, 'aia-status': status, 'aia-window': node('p') };
-    const doc = { hidden: false, getElementById: id => ids[id], createElement: node, createDocumentFragment: () => node('#fragment'), addEventListener() {} };
-    const base = 'http://127.0.0.1:' + server.address().port;
-    mountClient(doc, { fetch: (p, o) => fetch(base + p, o), addEventListener: (type, fn) => { events[type] = fn; } });
-    try {
-        await wait(ms);
-        return { states: [...states], cards: board.children.length };
-    } finally {
-        events.pagehide();
-        server.closeAllConnections();
-        await new Promise(resolve => server.close(resolve));
-    }
-}
+const FROM = Date.parse('2026-12-25T21:00:00Z'), HOUR = 3_600_000;
+const answer = (work, hourly = (i) => (i === 3 ? 202 : 10)) => ({
+    from: new Date(FROM).toISOString(), as_of: new Date(FROM + 24 * HOUR).toISOString(), hours: 24, total: 0,
+    work: Object.entries(work).map(([workflow, n]) => ({ workflow, n })),
+    by_hour: Array.from({ length: 24 }, (_, i) => ({ hour: new Date(FROM + i * HOUR).toISOString(), n: hourly(i) })),
+});
+const WORK = { 'live.stream.describe_frame': 1624, 'live.moments.pick': 60, 'live.moments.rank': null, 'ai.embed': 984, 'food.suggest_recipes': null, 'something.new': 900 };
+const ok = (body) => ({ ok: true, json: async () => body });
+const quiet = { warn() {} };
 
 async function main() {
-    // The actual shell exposes no data, does not require any identity, and keeps its
-    // styling/JS assets separate. No public API route is added by this UI patch.
-    const mounts = [];
-    mountPage({ get: (path, route) => mounts.push([path, route]) }, { applyLook: html => html.replace('<!--ov:look-boot-->', '<!--theme test-->') });
-    assert.deepEqual(mounts.map(x => x[0]), ['/ai']);
-    const shell = { set() { return this; }, type() { return this; }, send(html) { this.html = html; } };
-    mounts[0][1]({}, shell);
-    assert.match(shell.html, /<h1>AI at work<\/h1>/);
-    assert.match(shell.html, /id="aia-status"[^>]+role="status"/);
-    assert.match(shell.html, /<!--theme test-->/);
-    assert.match(shell.html, /<div id="aia-buckets"><\/div>/);
-    assert.doesNotMatch(shell.html, /<li class="aia-bucket"|<script>.*innerHTML/);
+    // The counts in words, the busiest site first; a workflow the page has no words for is in no number.
+    const day = dayOf(answer(WORK));
+    assert.equal(day.total, 1624 + 60 + 984);
+    assert.deepEqual(day.areas.map((a) => [a.name, a.total]), [['Watching the streams', 1684], ['Learning what pages mean', 984], ['Thinking up dinner', 0]]);
+    const html = render(day);
+    assert.match(html, /<span class="aiw-big">2,668<\/span>/);
+    assert.match(html, /<b>1,624<\/b> <span>looks at the picture<\/span>/);
+    assert.match(html, /and a few rounds of ranking them/, 'one to four of a thing is "a few", never a number');
+    assert.match(html, /<li class="aiw-few">a few rounds of recipe ideas<\/li>/);
+    assert.ok(!html.includes('something.new') && !html.includes('>900<'), 'nothing without words is shown');
+    assert.equal((html.match(/<i style="--h:/g) || []).length, 24, 'a bar for each hour');
+    assert.match(html, /busiest hour: 202/);
+    assert.match(html, /name="robots" content="index, follow"/);
+    assert.ok(!/No public counts|not loaded yet/.test(html));
 
-    const big = { ...bucket, site: 'ai', kind: 'ai_run', count: 3 };
-    assert.deepEqual(snapshotOf(body([bucket, big])), { as_of: end, buckets: [big, bucket] });
-    assert.deepEqual(snapshotOf(body([])), { as_of: end, buckets: [] });
-    assert.deepEqual(snapshotOf(body([{ ...bucket, hour: '2026-12-18T12:00:00.000Z' }])).buckets.length, 1);
-    for (const bad of [
-        null, { ...body([]), total: 42 }, { ...body([]), timezone: 'PST' },
-        { ...body([]), window_hours: 23 }, { ...body([]), as_of: '2026-12-19T12:01:00.000Z' },
-        { ...body([]), as_of: '2026-02-30T12:00:00.000Z' },
-        body([bucket, { ...bucket, count: 3 }]), body(Array(1153).fill(bucket)),
-        ...[
-            { site: '<img src=x>' }, { kind: 'constructor' }, { hour: end },
-            { hour: '2026-12-18T11:00:00.000Z' }, { hour: '2026-12-19T11:00:00Z' },
-            { hour: '2026-12-19T11:30:00.000Z' }, { count: 0 }, { count: 2 }, { count: '3' },
-            { count: 4.1 }, { count: 2 ** 53 }, { actor: 'private' }, { note: 'not allowed' },
-        ].map(x => body([{ ...bucket, ...x }])),
-    ]) assert.equal(snapshotOf(bad), null, JSON.stringify(bad).slice(0, 220));
+    // openvibe.ai is somebody else's site: every address on the page is one of ours, or a path of this one.
+    const hosts = [...html.slice(html.indexOf('<main'), html.indexOf('</main>')).matchAll(/(?:href|src)="https?:\/\/([^/"]+)/g)].map((m) => m[1]);
+    const ours = new Set(require('../server/frame/sites').SITES.map((s) => s.host));
+    assert.deepEqual(hosts.filter((h) => !ours.has(h)), []);
 
-    const calls = [];
-    const fetchFor = (res) => async (...args) => { calls.push(args); return res; };
-    assert.deepEqual(await readSnapshot(fetchFor(response(JSON.stringify(body([])))), signal), { as_of: end, buckets: [] });
-    assert.deepEqual(calls.pop(), ['/api/v1/ai/activity', {
-        headers: { Accept: 'application/json' }, signal, credentials: 'omit', cache: 'no-store', redirect: 'error',
-    }]);
-    await assert.rejects(readSnapshot(fetchFor(new Response(null, { status: 503 })), signal), /unavailable/i);
-    await assert.rejects(readSnapshot(fetchFor(response('no HTML accepted', 'text/html')), signal), /unavailable/i);
-    await assert.rejects(readSnapshot(fetchFor(response(JSON.stringify(body([{ ...bucket, count: 1 }])))), signal), /invalid/i);
-    await assert.rejects(readSnapshot(fetchFor(response(' '.repeat(262145))), signal), /too large/i);
+    // Every card leads to a site over https and has words for each of its workflows.
+    for (const a of AREAS) assert.ok(/^https:\/\//.test(a.href) && Object.values(a.work).every((w) => w.length > 3), a.name);
+    // Words from an answer are never markup.
+    assert.ok(!render(dayOf(answer({ '<script>x</script>': 50, 'ai.embed': 9 }))).includes('<script>x'));
 
-    assert.equal(eventFrame(': keep-alive'), null);
-    assert.equal(eventFrame('event: other\ndata: not rendered'), null);
-    assert.throws(() => eventFrame('event: activity\ndata: ' + JSON.stringify({ ...body([]), actor: 'private' })), /invalid/i);
-    const encoded = new TextEncoder();
-    const chunks = ['event: act', 'ivity\r\ndata: ', JSON.stringify(body([bucket])),
-        '\r\n\r', '\n: keep-alive\n\n', 'event: activity\ndata: ', JSON.stringify(body([])), '\n\n'];
-    const frames = [];
-    await readStream(fetchFor(response(new ReadableStream({
-        start(c) { for (const chunk of chunks) c.enqueue(encoded.encode(chunk)); c.close(); },
-    }), 'text/event-stream')), signal, next => frames.push(next));
-    assert.deepEqual(frames, [{ as_of: end, buckets: [bucket] }, null, { as_of: end, buckets: [] }]);
-    assert.deepEqual(calls.pop(), ['/api/v1/ai/activity/stream', {
-        headers: { Accept: 'text/event-stream' }, signal, credentials: 'omit', cache: 'no-store', redirect: 'error',
-    }]);
-    await assert.rejects(readStream(fetchFor(response('x'.repeat(262145), 'text/event-stream')), signal, assert.fail), /too large/i);
-    await assert.rejects(readStream(fetchFor(response('event: activity\ndata: ' + JSON.stringify(body([{ ...bucket, email: 'not allowed' }])) + '\n\n', 'text/event-stream')), signal, assert.fail), /invalid/i);
+    // What is no answer: a wrong shape, a day of other than 24 hours, an unreadable time.
+    for (const bad of [null, {}, { ...answer(WORK), by_hour: [] }, { ...answer(WORK), from: 'yesterday' }, { ...answer(WORK), work: 'many' }]) assert.equal(dayOf(bad), null);
 
-    // The server ends every stream after its lifetime (5 minutes in production). That planned
-    // close must not empty the page or announce an outage; a stream cut by an error still does.
-    const rollup = { site: 'live', kind: 'chat_summary', hour, count: 3, visibility: 'public', public_verified: true, finalized: true };
-    const api = express();
-    mountApi(api, { clock: () => Date.parse('2026-12-19T12:34:00Z'), intervalMs: 25, lifetimeMs: 150, readClosedPublicRollups: async () => [rollup] });
-    const planned = await watchPage(api, 500);
-    assert.deepEqual(planned, { states: ['ready'], cards: 1 }, 'a planned stream close keeps the counts on screen');
-    const cut = express();
-    cut.get('/api/v1/ai/activity', (req, res) => res.json(body([bucket])));
-    cut.get('/api/v1/ai/activity/stream', (req, res) => {
-        res.type('text/event-stream').write('event: activity\ndata: ' + JSON.stringify(body([bucket])) + '\n\n');
-        setTimeout(() => res.destroy(), 50);
-    });
-    assert.deepEqual(await watchPage(cut, 300), { states: ['ready', 'unavailable'], cards: 0 }, 'a broken stream still shows unavailable');
+    // One read for many visitors, again after five minutes behind them, and the last good answer while AI is away.
+    let now = 0, reads = 0, next = () => ok(answer(WORK));
+    const day2 = createDay({ aiUrl: 'http://ai.test/', now: () => now, log: quiet, fetchImpl: async (url) => { reads++; assert.equal(url, 'http://ai.test/api/v1/work-day'); return next(); } });
+    assert.deepEqual((await Promise.all([day2(), day2(), day2()])).map((d) => d.total), [2668, 2668, 2668]);
+    assert.equal(reads, 1);
+    now = 6 * 60_000; next = () => { throw new Error('away'); };
+    assert.equal((await day2()).total, 2668);
+    assert.equal(reads, 2);
+    now = 25 * HOUR;
+    assert.equal(await day2(), null, 'a day old is not "the last 24 hours" any more');
 
-    // The page caps each stream itself at 5 minutes + 5 s, in case the server's own close never
-    // arrives. That cap is planned too: when it fires after a valid frame, the counts stay. Only
-    // the page's cap is shortened (305 s to 150 ms); the stream below sends a frame, then
-    // keepalives, and never closes by itself.
-    const capped = express();
-    let streams = 0, closedByPage = 0;
-    capped.get('/api/v1/ai/activity', (req, res) => res.json(body([bucket])));
-    capped.get('/api/v1/ai/activity/stream', (req, res) => {
-        streams++;
-        res.type('text/event-stream').write('event: activity\ndata: ' + JSON.stringify(body([bucket])) + '\n\n');
-        const keepalive = setInterval(() => res.write(': keep-alive\n\n'), 25);
-        res.once('close', () => { clearInterval(keepalive); closedByPage++; });
-    });
-    const realSetTimeout = globalThis.setTimeout;
-    globalThis.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms === 5 * 60000 + 5000 ? 150 : ms, ...rest);
-    let pageCap;
-    try { pageCap = await watchPage(capped, 500); } finally { globalThis.setTimeout = realSetTimeout; }
-    assert.deepEqual({ streams, closedByPage }, { streams: 1, closedByPage: 1 }, 'the page closed its stream at its own cap');
-    assert.deepEqual(pageCap, { states: ['ready'], cards: 1 }, "the page's own stream cap keeps the counts on screen");
-
-    console.log('AI activity page: a planned stream close and the page cap keep the board, shell-only route, strict anonymous projection, bounds, credentials omitted, split SSE and keepalive');
+    // The page over HTTP: with counts, and without them (said so, not kept by any cache, and no zero).
+    let up = false;
+    const app = express();
+    mount(app, { log: quiet, applyLook: (h) => h.replace('<!--ov:look-boot-->', '<!--theme test-->'), fetchImpl: async () => (up ? ok(answer(WORK)) : { ok: false }) });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+        const get = async () => { const r = await fetch(`http://127.0.0.1:${server.address().port}/ai`); return { r, text: await r.text() }; };
+        let { r, text } = await get();
+        assert.equal(r.status, 200);
+        assert.equal(r.headers.get('cache-control'), 'no-store');
+        assert.match(text, /The counts can’t be read right now/);
+        assert.ok(!/aiw-big">|<b>0<\/b>/.test(text), 'no zero for an unknown number');
+        assert.match(text, /<!--theme test-->/);
+        up = true;
+        ({ r, text } = await get());
+        assert.equal(r.headers.get('cache-control'), 'public, max-age=60');
+        assert.match(text, /2,668/);
+    } finally {
+        server.closeAllConnections();
+        server.close();
+    }
+    console.log('ai-activity-page: what AI did, in words and real counts; unknown is said, never zero');
 }
 
-main().catch(e => { console.error(e.stack || e); process.exitCode = 1; });
+main().catch((e) => { console.error(e); process.exit(1); });

@@ -105,7 +105,7 @@ async function liveOf(streams, channel = CHANNEL) {
     w.state.streams = [stream({ thumbnail_url: null })];
     let page = await w.profiles.pageOf(user);
     assert.deepStrictEqual([page.places.live.is_live, page.places.live.picture], [true, undefined], 'cold: live, no frame yet');
-    assert.deepStrictEqual(w.reads, ['?vodLimit=3&vodOrderBy=newest&clipLimit=1'], 'cold: one read of Live serves the card and the live state');
+    assert.deepStrictEqual(w.reads, ['?vodLimit=12&vodOrderBy=newest&clipLimit=1'], 'cold: one read of Live serves the card and the live state');
     // The first frame arrives: the next view after 15 s shows it, while the places stay cached.
     w.state.streams = [stream()];
     w.tick(5_000);
@@ -170,7 +170,7 @@ async function liveOf(streams, channel = CHANNEL) {
     assert.ok(page.places.live, 'cold outage: the card is back on the next view after 15 s, not after five minutes');
     assert.deepStrictEqual([page.places.live.is_live, page.places.live.stream_title, page.places.live.picture, page.places.live.url],
         [true, 'Building a <desk>', PIC(), `https://openvibe.live/u/${A}`], 'cold outage: recovered with what is on now');
-    assert.deepStrictEqual(r.reads, ['?vodLimit=3&vodOrderBy=newest&clipLimit=1', '?pollOnly=1'], 'recovered by the live-state read alone');
+    assert.deepStrictEqual(r.reads, ['?vodLimit=12&vodOrderBy=newest&clipLimit=1', '?pollOnly=1'], 'recovered by the live-state read alone');
     html = publicPlacesHtml(page.places);
     assert.ok(html.includes(`<img src="${PIC()}"`) && html.includes('<span class="pf-live">Live now</span> · @ana'), 'recovered HTML');
     // Recovered to "offline" too: a confirmed channel that is not live is the channel card.
@@ -288,7 +288,7 @@ async function liveOf(streams, channel = CHANNEL) {
         assert.strictEqual((await none.profiles.pageOf(user)).places.live, undefined, 'no channel: no card');
         none.tick(LIVE_STATE_TTL_MS + 1);
     }
-    assert.deepStrictEqual(none.reads, ['?vodLimit=3&vodOrderBy=newest&clipLimit=1'], 'no channel: one read of Live in five minutes');
+    assert.deepStrictEqual(none.reads, ['?vodLimit=12&vodOrderBy=newest&clipLimit=1'], 'no channel: one read of Live in five minutes');
     none.tick(PUBLIC_PLACE_TTL_MS);
     await none.profiles.pageOf(user);
     assert.strictEqual(none.reads.length, 2, 'asked again when the places are read again');

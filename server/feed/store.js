@@ -569,10 +569,11 @@ async function confirmMissing(db, service, type, keepIds, { since = null, reads 
  * the list does not name (`keepKeys`: ['type:id', …], the rows its items became) gets a miss receipt; the second whole
  * read in a row that misses it too removes it (removeOwned, so a row another producer wrote meanwhile stays). Every other
  * receipt of the service breaks its chain: a named row was seen, and another producer's row was not asked about.
- * `skip(row)` leaves a row to another rule (MediaHub's videos). In the read's transaction. → { removed, pending, types }:
+ * `skip(row)` leaves a row to another rule (MediaHub's videos). `except`: types whose receipts another reader counts (a
+ * list of types, or '*' for all of them, as clearMisses), kept. In the read's transaction. → { removed, pending, types }:
  * `types` are the source types of the rows it answered for, which the read's spans cover for `via` alone (setSpans).
  */
-async function confirmOwnedMissing(db, service, via, keepKeys, { reads = 2, skip = () => false } = {}) {
+async function confirmOwnedMissing(db, service, via, keepKeys, { reads = 2, skip = () => false, except = null } = {}) {
     if (!VIA.test(String(via || ''))) return { removed: 0, pending: 0, types: [] };
     const keep = new Set([...keepKeys].map(String));
     const need = Math.max(1, Math.floor(Number(reads)) || 1);
@@ -580,8 +581,12 @@ async function confirmOwnedMissing(db, service, via, keepKeys, { reads = 2, skip
     const answered = own.filter((x) => !skip(x));
     const missing = answered.filter((x) => !keep.has(`${x.source_type}:${x.source_id}`));
     const missed = new Set(missing.map((x) => String(x.id)));
-    const held = await db.prepare(`SELECT m.item_id FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id WHERE i.source_service = ?`).all(service);
-    for (const h of held) if (!missed.has(String(h.item_id))) await db.prepare('DELETE FROM feed_item_misses WHERE item_id = ?').run(h.item_id);
+    const counted = except === '*' ? null : new Set(Array.isArray(except) ? except.map(String) : []);
+    const held = await db.prepare(`SELECT m.item_id, i.source_type FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id WHERE i.source_service = ?`).all(service);
+    for (const h of held) {
+        if (missed.has(String(h.item_id)) || !counted || counted.has(String(h.source_type))) continue;
+        await db.prepare('DELETE FROM feed_item_misses WHERE item_id = ?').run(h.item_id);
+    }
     let removed = 0;
     let pending = 0;
     for (const x of missing) {
@@ -630,15 +635,19 @@ async function setSpans(db, service, spans = new Map()) {
 
 /**
  * Forget a service's miss receipts: those of the rows a read named (`keys`: ['type:id', …]), or every one of them when
- * `keys` is null (a read that owns its removals, or one that cannot be believed, breaks every chain of misses). → count
+ * `keys` is null (a read that owns its removals, or one that cannot be believed, breaks every chain of misses).
+ * `except`: types whose receipts another reader counts (a list of types, or '*' for all of them), kept. → count
  */
-async function clearMisses(db, service, keys = null) {
+async function clearMisses(db, service, keys = null, { except = null } = {}) {
+    if (except === '*') return 0;
+    const skip = new Set(Array.isArray(except) ? except.map(String) : []);
     const held = await db.prepare(`SELECT m.item_id, i.source_type, i.source_id FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id
         WHERE i.source_service = ?`).all(service);
     const want = keys ? new Set([...keys].map(String)) : null;
     let cleared = 0;
     for (const h of held) {
         if (want && !want.has(`${h.source_type}:${h.source_id}`)) continue;
+        if (skip.has(String(h.source_type))) continue;
         const r = await db.prepare('DELETE FROM feed_item_misses WHERE item_id = ?').run(h.item_id);
         cleared += Number(r.changes || 0);
     }

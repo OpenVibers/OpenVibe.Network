@@ -307,8 +307,10 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     }
 
     // A 200 HTML or JSON maintenance response preserves the site's last good listing and the registry ETag; a valid empty
-    // listing replaces it (changing the ETag), and the next valid listing recovers.
+    // listing (or a plain-text outage page) keeps it until the empty answer has lasted DOCS_EMPTY_HOLD_MS, then
+    // replaces it (changing the ETag), and the next valid listing recovers.
     let recoverMode = 'valid';
+    let clock = 1_000_000;
     const recoverDocs = S.createDocsSource({
         sites: () => [{ id: 'live', name: 'Live', host: 'openvibe.live', status: 'open' }],
         fetchImpl: async () => {
@@ -344,10 +346,13 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
                 return new Response('# OpenVibe.Live\n\n- ~~~html\n  <!doctype html>\n  <html><body>Example document</body></html>\n  ~~~\n' + real);
             }
             if (recoverMode === 'empty') return { status: 200, text: async () => '# OpenVibe.Live\n\nNo documentation pages listed.\n' };
+            if (recoverMode === 'plain-unavailable') return new Response('Service unavailable\n', { headers: { 'content-type': 'text/plain' } });
+            if (recoverMode === 'inline-custom-tag') return new Response('<ov-maintenance>Back soon</ov-maintenance>\n', { headers: { 'content-type': 'text/plain' } });
             if (recoverMode === 'blank') return new Response('');
             return { status: 200, text: async () => liveLlms };
         },
         log: { warn() {} },
+        now: () => clock,
     });
     const validIds = [docId('live', '/docs/go-live-in-your-browser'), docId('live', '/docs/whip')];
     assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.id), validIds);
@@ -403,8 +408,27 @@ const servicesV2 = '- [OpenVibe.Services capability catalog](https://openvibe.se
     await recoverTerms.refresh();
     assert.notStrictEqual(recoverTerms.get().version, stableVersion, 'a genuine new listing updates the ETag');
     assert.ok(recoverTerms.get().terms.some((t) => t.url === 'https://openvibe.live/docs/production-settings'));
+    const exampleVersion = recoverTerms.get().version;
+    // Zero pages from a site that had pages keeps its list, and the registry ETag, while the hold lasts.
+    for (const mode of ['plain-unavailable', 'inline-custom-tag', 'empty']) {
+        recoverMode = mode;
+        clock += S.DOCS_REFRESH_MS;
+        assert.deepStrictEqual((await recoverDocs.refresh()).map((t) => t.label), visible, mode + ': zero pages keep the last good list');
+        await recoverTerms.refresh();
+        assert.strictEqual(recoverTerms.get().version, exampleVersion, mode + ': zero pages keep the registry ETag');
+    }
+    // A listing with pages in between starts the hold again.
+    recoverMode = 'with-html-example';
+    clock += S.DOCS_REFRESH_MS;
+    await recoverDocs.refresh();
     recoverMode = 'empty';
-    assert.deepStrictEqual(await recoverDocs.refresh(), [], 'a valid empty listing is accepted');
+    clock += S.DOCS_REFRESH_MS;
+    const heldFrom = clock;
+    assert.strictEqual((await recoverDocs.refresh()).length, visible.length, 'a new empty answer starts a new hold');
+    clock = heldFrom + S.DOCS_EMPTY_HOLD_MS - 1;
+    assert.strictEqual((await recoverDocs.refresh()).length, visible.length, 'the hold lasts its full length');
+    clock = heldFrom + S.DOCS_EMPTY_HOLD_MS;
+    assert.deepStrictEqual(await recoverDocs.refresh(), [], 'a valid empty listing that lasts the hold is accepted');
     await recoverTerms.refresh();
     assert.notStrictEqual(recoverTerms.get().version, stableVersion, 'a valid empty listing changes the registry ETag');
     assert.ok(!recoverTerms.get().terms.some((t) => t.id.startsWith('docs:')), 'a valid empty listing removes the site docs terms');
