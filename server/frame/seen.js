@@ -165,6 +165,14 @@ function snapshot(now = Date.now()) {
     return { members: out, guests: guests.size, guestSites, guestList, at: now };
 }
 
+// The numbers card needs only existing online inputs. Do not construct the named visitor/site list
+// or keep any input past this request. Test members are excluded by its aggregate database read.
+function countInputs(now = Date.now()) {
+    rotate(now);
+    prune(now);
+    return { members: [...members.keys()], guests: guests.size };
+}
+
 /** Tests and diagnostics: the sizes only, never a hash or an address. */
 function state() {
     return { members: members.size, guests: guests.size, day };
@@ -182,4 +190,4 @@ function reset() {
     guestOrder = 0;
 }
 
-module.exports = { WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };
+module.exports = { WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, countInputs, today, state, reset };
