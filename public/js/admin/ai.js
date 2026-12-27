@@ -214,7 +214,7 @@ async function loadRundownPictures() {
         // unwrappable cells made the page 430 px on a 390 px phone): the picture, the episode, its state and Remake
         // together; the reason under them.
         const rows = (d.pictures || []).slice(0, 12).map((p) => `<li style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 0;border-top:1px solid var(--border)">
-            ${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy" style="flex:none;width:64px;height:34px;object-fit:cover;border-radius:4px">` : '<span class="muted" style="flex:none;width:64px;text-align:center">—</span>'}
+            ${p.image ? `<img src="${esc(p.image)}" ${OpenVibeIconSizes.attrs(64, 34)} alt="" loading="lazy" style="flex:none;width:64px;height:34px;object-fit:cover;border-radius:4px">` : '<span class="muted" style="flex:none;width:64px;text-align:center">—</span>'}
             <div style="flex:1 1 160px;min-width:0"><div style="overflow-wrap:anywhere">${esc(p.title || ('stream ' + p.stream_id))}</div><small class="muted" style="overflow-wrap:anywhere">${esc(p.username ? '@' + p.username : '')} · ${esc(p.model || '')} ${p.size ? '· ' + esc(p.size) : ''}</small></div>
             <div style="flex:none;white-space:nowrap;font-size:13px">${esc(badge[p.status] || p.status)}${p.cost_usd ? ` <small class="muted">${money(p.cost_usd)}</small>` : ''}</div>
             <button type="button" class="btn btn-sm" style="flex:none" onclick="remakeRundownPicture(${Number(p.stream_id)})"><i class="fa-solid fa-rotate"></i> Remake</button>

@@ -26,6 +26,10 @@
  */
 const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
+const { guestsOn } = require('../frame/visitors');
+const { validate } = require('openvibe-contracts');
+const { cardsKnown } = require('./achievement-contract');
+const { laterFrame } = require('./stream-pictures');
 
 const MINUTE = 60_000;
 const PICTURE_PAGES = 40;   // 1,000 offers a run at most (Deals answers 25 to a page)
@@ -100,7 +104,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return { ...site, url: poll, linkUrl: link, ...(alt && alt !== poll ? { altUrl: alt } : {}) };
     });
     const sites = mappedSites.map((site) => (site && site.id === 'today' ? { ...site, authHeaders: todayHeaders } : site));
-    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites });
+    // The rows the readers below remove by their own two reads: a site list here that cannot be believed leaves their
+    // receipts alone (site-feeds.js `legacy`), so its doubt never resets a chain this file is counting.
+    const siteFeeds = createSiteFeeds({ db, fetchImpl, now, log, sites,
+        legacy: { community: '*', pics: ['picture'], live: ['episode', 'recording', 'clip'], space: ['space'] } });
     const urls = {
         community: String(feed.communityUrl || (config.services && config.services.community && config.services.community.internalUrl) || 'https://openvibe.community').replace(/\/+$/, ''),
         today: String(feed.todayUrl || 'https://openvibe.today').replace(/\/+$/, ''),
@@ -122,8 +129,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     let timer = null;
     let running = null;
 
-    async function getJson(url, { timeoutMs = 10000, raw = false } = {}) {
-        const res = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+    async function getJson(url, { timeoutMs = 10000, raw = false, redirect = 'follow' } = {}) {
+        const res = await fetchImpl(url, { redirect, headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
         if (raw) return res;
         if (!res.ok) throw new Error(`${url} answered ${res.status}`);
         return await res.json();
@@ -138,6 +145,18 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // of creation. Never reconstruct historical authors from a handle or feed_channel_people.
     async function upsert(it) { return await store.upsertItem(db, it); }
 
+    // What a source stopped listing leaves only when the next read of the same stretch misses it too (plan card 31,
+    // SRC-01: one cut or half-written page must not remove a card). The first miss is a receipt (store.confirmMissing);
+    // a row listed again loses it. The caller writes it in one transaction with the rest of its removals, so a read that
+    // fails halfway leaves none. → rows removed
+    async function goneTwice(service, type, keep, opts = {}) {
+        return (await store.confirmMissing(db, service, type, keep, { ...opts, reads: 2 })).removed;
+    }
+    // A row its source still names but marks not public is no silence to doubt: it leaves on this read, as a site list's
+    // `withdrawn` does (site-feeds.js). Only silence waits for a second read; a private episode or an unlisted picture
+    // does not stay on the public feed until the next whole read. → rows removed
+    async function withdrawNow(service, type, id) { return await store.removeItem(db, service, type, id); }
+
     // ── Community ─────────────────────────────────────────────
     /** Community's public activity, read directly from its tables: no Pulse store, no second pipeline. */
     async function communityActivity() {
@@ -148,10 +167,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const listed = Array.isArray(out.items) ? out.items : [];
         const seen = new Map();   // type -> ids Community still lists
         let oldest = null;
+        let named = 0;            // entries that name a row: only those are news (an answer of nameless entries is an empty one)
         for (const a of listed) {
             const id = clean(a && a.id, 120);
             const url = https(a && a.url);
             const title = clean(a && a.title, 300);
+            if (id) named++;
             if (!id || !url || !title) continue;
             if (store.isItemDiscussionUrl(url)) continue;   // an item's discussion: the item's comments (store.js)
             const type = clean(a.type, 40) || 'post';
@@ -173,11 +194,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         }
         // What Community no longer lists leaves the feed (12-13, the owner's phone: two deleted "QA 1213" pastes stayed in
         // the menu's Feed, each opening "Paste not found"). Within the span this read covered: the 30-day window, or from
-        // its oldest item when the list was cut at the limit. An empty or failed read removes nothing.
-        if (listed.length) {
+        // its oldest item when the list was cut at the limit. An empty or failed read removes nothing; one read that misses
+        // a row leaves a receipt, the next one removes it (goneTwice).
+        if (named) {
             const bound = listed.length >= LIMIT && oldest ? oldest : since;
-            const types = (await db.prepare("SELECT DISTINCT source_type FROM feed_items WHERE source_service = 'community'").all()).map((r) => r.source_type);
-            for (const type of types) await store.removeMissing(db, 'community', type, seen.get(type) || new Set(), { since: bound });
+            await db.tx(async () => {
+                const types = (await db.prepare("SELECT DISTINCT source_type FROM feed_items WHERE source_service = 'community'").all()).map((r) => r.source_type);
+                for (const type of types) await goneTwice('community', type, seen.get(type) || new Set(), { since: bound });
+            });
         }
         return created;
     }
@@ -441,27 +465,63 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             WHERE i.actor_subject IS NOT NULL AND i.origin = 'user' AND i.occurred_at >= ?
               AND (q.subject IS NULL OR q.checked_at < ?) ORDER BY i.actor_subject LIMIT 25`)
             .all(new Date(at - QUEST_RECENT_MS).toISOString(), new Date(at - QUEST_CHECK_MS).toISOString());
-        let created = 0;
+        let created = 0, read = 0;
         for (const p of people) {
             const who = subject(p.subject);
             if (!who) continue;
+            // Quest answers 429 past its reads a minute: this person and everyone after wait for the next run instead of a
+            // day. The first of a run had the whole allowance, so they are never the one who holds the others up.
+            let busy = false, begun = false;
             try {
                 const res = await fetchImpl(`${urls.quest}/api/v1/profiles/${encodeURIComponent(who)}/badges`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+                busy = res.status === 429;
+                begun = !busy;
                 if (res.ok) {
                     const body = await res.json();
                     const recent = (Array.isArray(body.badges) ? body.badges : [])
                         .filter((b) => b && typeof b.id === 'string' && b.id && typeof b.name === 'string' && b.name.trim())
                         .map((b) => ({ ...b, awarded: Date.parse(String(b.awarded_at || '')) }))
                         .filter((b) => Number.isFinite(b.awarded) && at - b.awarded <= QUEST_RECENT_MS)
-                        .sort((a, b) => b.awarded - a.awarded).slice(0, 2);
+                        .sort((a, b) => b.awarded - a.awarded).slice(0, cardsKnown ? 100 : 2);
+                    const hours = new Map();
                     for (const b of recent) {
-                        const r = await upsert({ source_service: 'quest', source_type: 'badge', source_id: `${who}:${b.id}`, kind: 'quest',
-                            title: `Finished a quest: ${clean(b.name, 90)}`, url: `${urls.quest}/`, site: 'quest', site_name: 'Quest',
-                            actor_subject: who, origin: 'user', occurred_at: new Date(b.awarded).toISOString(), text: '' });
-                        if (r.created) created++;
+                        const group = `${who}~${Math.floor(b.awarded / 3600000)}`;
+                        if (!hours.has(group)) hours.set(group, []);
+                        hours.get(group).push(b);
+                    }
+                    for (const [group, inHour] of hours) {
+                        // Until the pinned Contracts define achievement cards, the two newest badges stay sentences. After,
+                        // a badge is left out only when the stored group represents it (store.upsertAchievement); every
+                        // other badge of the hour, and every badge when Quest's group cannot be read, stays a sentence.
+                        let represented = new Set();
+                        if (cardsKnown) {
+                            const reply = await fetchImpl(`${urls.quest}/api/v1/achievements/${encodeURIComponent(group)}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) }).catch(() => null);
+                            if (reply && reply.status === 429) { busy = true; break; }
+                            if (reply && reply.ok) {
+                                const card = (await reply.json().catch(() => ({}))).item;
+                                if (card && card.id === `f:quest:achievement:${group}` && card.subject === who && validate('feed.item@1', card).valid && Array.isArray(card.achievements) && card.achievements.length) {
+                                    // Only a catalog badge (Quest names its site) can be one of the group's quests.
+                                    const badges = inHour.filter((b) => typeof b.site === 'string' && b.site).map((b) => ({ source_id: `${who}:${b.id}`, name: b.name }));
+                                    const r = await store.upsertAchievement(db, { source_service: 'quest', source_type: 'achievement', source_id: group,
+                                        kind: 'quest', title: card.title, url: card.url, site: 'quest', site_name: 'Quest', actor_subject: who,
+                                        origin: 'user', visibility: 'public', occurred_at: card.at, achievements: card.achievements }, { badges });
+                                    if (r.created) created++;
+                                    represented = new Set(r.represented || []);
+                                }
+                            }
+                        }
+                        for (const b of inHour) {
+                            if (represented.has(`${who}:${b.id}`)) continue;
+                            const r = await upsert({ source_service: 'quest', source_type: 'badge', source_id: `${who}:${b.id}`, kind: 'quest',
+                                title: `Finished a quest: ${clean(b.name, 90)}`, url: `${urls.quest}/`, site: 'quest', site_name: 'Quest',
+                                actor_subject: who, origin: 'user', occurred_at: new Date(b.awarded).toISOString(), text: '' });
+                            if (r.created) created++;
+                        }
                     }
                 }
             } catch (err) { log.warn && log.warn(`[Feed sources] Quest ${who}:`, err.message); }
+            if (busy && (read > 0 || !begun)) break;
+            read++;
             await db.prepare(`INSERT INTO feed_quest_people (subject, checked_at) VALUES (?, now()) ON CONFLICT (subject) DO UPDATE SET checked_at = now()`).run(who);
         }
         return created;
@@ -469,7 +529,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // ── Play achievements ─────────────────────────────────────
     async function playAchievements() {
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0, oldest = null;
         const seen = new Set();
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/achievements/feed', urls.play);
@@ -481,9 +541,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 const game = clean(a && a.title, 64);
                 const id = clean(a && a.id, 80);
                 const at = sqlFrom(a && a.unlocked_at);
-                if (!who || !/^[a-z0-9-]{2,40}$/.test(game) || !/^[a-z0-9_-]{1,64}$/.test(id) || !at) continue;
+                if (!who || !/^[a-z0-9-]{2,40}$/.test(game) || !/^[a-z0-9_-]{1,64}$/.test(id)) continue;
+                listed++;
+                if (!at) continue;
                 const sourceId = `${who}:${game}:${id}`;
                 seen.add(sourceId);
+                if (!oldest || at < oldest) oldest = at;
                 const r = await upsert({ source_service: 'games', source_type: 'achievement', source_id: sourceId, kind: 'game',
                     title: `Unlocked ${clean(a.name, 120)} in ${clean(a.title_name || game, 80)}`,
                     url: `https://openvibe.games/play?game=${encodeURIComponent(game)}`, site: 'games', site_name: 'Games',
@@ -493,8 +556,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
             if (!cursor) break;
         }
-        const old = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'games' AND source_type = 'achievement'").all();
-        for (const row of old) if (!seen.has(String(row.source_id))) await store.removeItem(db, 'games', 'achievement', row.source_id);
+        // What Play stopped listing leaves as the other readers' rows do (SRC-01): on the second read in a row that misses
+        // it. An empty answer, or one that names no achievement, is no news that every one is gone; a read cut at 20 pages
+        // asks only about the stretch it read, the whole list about all of them.
+        if (listed && (!cursor || oldest)) await db.tx(() => goneTwice('games', 'achievement', seen, cursor ? { since: oldest } : {}));
         return created;
     }
 
@@ -526,7 +591,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // ── Pics ──────────────────────────────────────────────────
     async function publicPictures() {
         const seen = new Set();
-        let cursor = null, created = 0;
+        const hidden = new Set();   // pictures the gallery names as unlisted: gone at once
+        let cursor = null, created = 0, listed = 0;
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/gallery', urls.pics);
             url.searchParams.set('sort', 'new');
@@ -536,33 +602,49 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             for (const p of (Array.isArray(out.pictures) ? out.pictures : [])) {
                 const id = clean(p && p.id, 80);
                 const links = p && p.links || {};
-                if (!/^pic_[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || !p.listed || !https(links.page) || !https(links.thumb)) continue;
+                // Only an entry that names a picture is news about the gallery: one without an id is no more than an empty list.
+                if (!/^pic_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+                listed++;
+                if (p.listed === false) { hidden.add(id); seen.delete(id); await withdrawNow('pics', 'picture', id); continue; }
+                if (hidden.has(id) || !p.listed || !https(links.page) || !https(links.thumb)) continue;
                 seen.add(id);
+                // A gallery entry is the picture as it is now (pics.picture@1: title always, description when it has one):
+                // an emptied title or description is the change; a field the entry leaves out keeps the card's.
+                const keep = [...(p.title === undefined ? ['title'] : []), ...(p.description === undefined ? ['text'] : [])];
                 const r = await upsert({ source_service: 'pics', source_type: 'picture', source_id: id, kind: 'pic',
                     title: clean(p.title, 160) || 'Picture on OpenVibe.Pics', url: https(links.page), site: 'pics', site_name: 'Pics',
                     picture_url: https(links.thumb), actor_name: clean(p.author, 80), actor_subject: null, origin: 'user',
                     occurred_at: sqlFrom(p.published_at) || new Date(now()).toISOString(), text: clean(p.description, 280),
-                    media_ratio: Number(p.width) > 0 && Number(p.height) > 0 ? Number(p.width) / Number(p.height) : null });
+                    media_ratio: Number(p.width) > 0 && Number(p.height) > 0 ? Number(p.width) / Number(p.height) : null,
+                    ...(keep.length ? { keep } : {}) });
                 if (r.created) created++;
             }
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
             if (!cursor) break;
         }
-        if (!cursor) await store.removeMissing(db, 'pics', 'picture', seen);
+        // A whole gallery read, not an empty one (a failing Pics answering [] is no news that every picture is gone).
+        if (!cursor && listed) await db.tx(() => goneTwice('pics', 'picture', seen));
         return created;
     }
 
     // ── Rundown ───────────────────────────────────────────────
     async function rundownEpisodes() {
-        let before = null, created = 0;
+        let before = null, created = 0, listed = 0;
         const seen = new Set();
+        const hidden = new Set();   // episodes Live names with an audience other than Everyone: gone at once
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/rundown/streams', urls.live);
             if (before) url.searchParams.set('before', before);
             const out = await getJson(url.href);
             for (const s of (Array.isArray(out.streams) ? out.streams : [])) {
-                if (!s || s.live || !s.episode || s.episode.audience !== 'public' || !Number.isSafeInteger(Number(s.stream_id)) || Number(s.stream_id) < 1) continue;
+                // Only an entry that names a stream is news about the Rundown: one without an id is no more than an empty list.
+                if (!s || !Number.isSafeInteger(Number(s.stream_id)) || Number(s.stream_id) < 1) continue;
+                listed++;
                 const id = String(s.stream_id);
+                if (s.episode && typeof s.episode.audience === 'string' && s.episode.audience !== 'public') {
+                    hidden.add(id); seen.delete(id); await withdrawNow('live', 'episode', id); continue;
+                }
+                if (hidden.has(id) || s.live || !s.episode || s.episode.audience !== 'public') continue;
                 const title = clean(s.episode.title || s.title, 160);
                 if (!title) continue;
                 seen.add(id);
@@ -578,7 +660,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             before = typeof out.next === 'string' && out.next ? out.next : null;
             if (!before) break;
         }
-        if (!before) await store.removeMissing(db, 'live', 'episode', seen);
+        if (!before && listed) await db.tx(() => goneTwice('live', 'episode', seen));
         return created;
     }
 
@@ -596,7 +678,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const oldest = { recording: null, clip: null };   // the oldest created_at read, per type: the stretch this run covered
         const full = now() - contentFullAt >= 60 * MINUTE;
         const deep = full || now() - contentDeepAt >= 30 * MINUTE;
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0;
         const live = await getJson(`${urls.live}/api/streams`);
         const onAir = new Map();
         const liveIds = new Set();
@@ -623,12 +705,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 title: `${name} went live: ${clean(s.title, 160) || 'a stream'}`, url,
                 site: 'live', site_name: 'Live', actor_name: name, actor_subject: who, origin: 'user',
                 occurred_at: started, live_now: true }, { onAir: liveIds });
+            if (!r.item) continue; // an erased account's stream: no card
             if (r.created) created++;
             // A reconnect kept the broadcast's first item: that item is the one on air now.
             liveIds.add(String(r.item.source_id));
             const shot = typeof s.thumbnail_url === 'string' && /^\/api\/thumbnails\/[A-Za-z0-9._-]{1,120}$/.test(s.thumbnail_url)
                 ? `${liveBase}${s.thumbnail_url}` : https(s.thumbnail_url);
-            await db.prepare("UPDATE feed_items SET live_now = true, url = ?, picture_url = COALESCE(?, picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(url, shot || null, String(r.item.source_id));
+            const later = laterFrame(shot, r.item.source_id, started, liveBase, now());
+            await db.prepare("UPDATE feed_items SET live_now = true, url = ?, picture_url = COALESCE(?, picture_url), later_picture_url = COALESCE(?, later_picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(url, shot || null, later, String(r.item.source_id));
         }
         // Anything no longer on Live's list is a past broadcast, not "live now".
         const onAirRows = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'live' AND source_type = 'stream' AND live_now = true").all();
@@ -659,9 +743,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             const out = await getJson(url.href);
             if (out.partial || (out.sources && (out.sources.vods !== 'ok' || out.sources.clips !== 'ok'))) throw new Error('Live Content feed was partial; retaining prior cards');
             for (const v of (Array.isArray(out.items) ? out.items : [])) {
-                if (!v || !['vod', 'clip'].includes(v.kind) || !https(v.href)) continue;
+                if (!v || !['vod', 'clip'].includes(v.kind)) continue;
                 const id = clean(v.id, 80);
+                // Only an entry that names a recording or a clip is news about the list: others are no more than an empty one.
                 if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) continue;
+                listed++;
+                if (!https(v.href)) continue;
                 const type = v.kind === 'vod' ? 'recording' : 'clip';
                 const at = sqlFrom(v.created_at);
                 if (!at) continue;
@@ -687,17 +774,23 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     actor_subject: who, actor_name: clean(v.channel && v.channel.display_name, 80),
                     origin: 'user', occurred_at: at, text: clean(v.excerpt, 280),
                     media_length: Number(v.duration_seconds) > 0 ? Number(v.duration_seconds) : null,
-                    counts: Number(v.view_count) > 0 ? { views: Number(v.view_count) } : {} });
+                    counts: Number(v.views) > 0 ? { views: Number(v.views) } : {} });
                 if (r.created) created++;
                 if (prior) await store.removeItem(db, 'live', 'stream', prior.source_id);
             }
             cursor = typeof out.next === 'string' && out.next ? out.next : null;
             if (!cursor) break;
         }
-        for (const type of ['recording', 'clip']) {
-            const keep = new Set([...seen].filter((x) => x.startsWith(`${type}:`)).map((x) => x.split(':')[1]));
-            if (!cursor) await store.removeMissing(db, 'live', type, keep);
-            else if (oldest[type]) await store.removeMissing(db, 'live', type, keep, { since: oldest[type] });
+        // An empty answer is no news that every recording is gone; a whole read asks about all of them, a shorter one
+        // about the stretch it read. Either way a row leaves on the second read in a row that misses it.
+        if (listed) {
+            await db.tx(async () => {
+                for (const type of ['recording', 'clip']) {
+                    const keep = new Set([...seen].filter((x) => x.startsWith(`${type}:`)).map((x) => x.split(':')[1]));
+                    if (!cursor) await goneTwice('live', type, keep);
+                    else if (oldest[type]) await goneTwice('live', type, keep, { since: oldest[type] });
+                }
+            });
         }
         if (!cursor && full) contentFullAt = now();
         if (deep) contentDeepAt = now();
@@ -727,6 +820,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 picture_url: `https://openvibe.live/api/thumbnails/first-${Number(s.stream_id)}.jpg`,
                 site: 'live', site_name: 'Live', actor_subject: who, origin: 'user', occurred_at: ended,
                 counts: { watchers: peak } });
+            if (r.item && who) await db.prepare(`UPDATE feed_items w SET later_picture_url = s.later_picture_url FROM feed_items s
+                WHERE w.source_service = 'live' AND w.source_type = 'watched' AND w.source_id = ? AND w.actor_subject = ?
+                  AND s.source_service = 'live' AND s.source_type = 'stream' AND s.source_id = w.source_id AND s.actor_subject = w.actor_subject
+                  AND s.visibility = 'public' AND s.later_picture_url IS NOT NULL`).run(String(s.stream_id), who);
             if (r.created) created++;
         }
         return created;
@@ -735,7 +832,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     // ── Spaces ────────────────────────────────────────────────
     async function publicSpaces() {
         const seen = new Set();
-        let cursor = null, created = 0;
+        let cursor = null, created = 0, listed = 0;
         for (let page = 0; page < 20; page++) {
             const url = new URL('/api/v1/apps/gallery', urls.space);
             url.searchParams.set('limit', '100');
@@ -744,7 +841,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             for (const s of (Array.isArray(out.spaces) ? out.spaces : [])) {
                 const id = clean(s && s.id, 80);
                 const at = Number(s && s.published_at);
-                if (!/^spc_[0-9A-HJKMNP-TV-Z]{26}$/.test(id) || !Number.isFinite(at) || at <= 0 || !https(s.url)) continue;
+                // Only an entry that names a space is news about the gallery: one without an id is no more than an empty list.
+                if (!/^spc_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
+                listed++;
+                if (!Number.isFinite(at) || at <= 0 || !https(s.url)) continue;
                 seen.add(id);
                 const r = await upsert({ source_service: 'space', source_type: 'space', source_id: id, kind: 'space',
                     title: clean(s.name, 160) || 'New space', url: https(s.url), site: 'space', site_name: 'Space',
@@ -755,7 +855,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             cursor = typeof out.next_cursor === 'string' && out.next_cursor ? out.next_cursor : null;
             if (!cursor) break;
         }
-        if (!cursor) await store.removeMissing(db, 'space', 'space', seen);
+        if (!cursor && listed) await db.tx(() => goneTwice('space', 'space', seen));
         return created;
     }
 
@@ -764,15 +864,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
      *  and the card's own picture). A half-stated price is no price at all. */
     function dealFacts(o) {
         const feed = (o && o.feed) || {};
-        const price = (feed.price && typeof feed.price === 'object') ? feed.price : {};
-        const amount = Number(price.amount);
-        const currency = String(price.currency || '').trim().toUpperCase();
-        const stated = Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency);
-        const was = Number(feed.was);
+        const p = (feed.price && typeof feed.price === 'object' && !Array.isArray(feed.price)) ? feed.price : {};
+        // Both halves or no price; an amount of null, '', false or [] is unknown, never $0 (store.statedPrice), and the
+        // price before is only read beside a price.
+        const price = store.statedPrice(p.amount, p.currency);
         return {
-            price_amount: stated ? amount : null,
-            price_currency: stated ? currency : null,
-            was_price: Number.isFinite(was) && was >= 0 ? was : null,
+            price_amount: price ? price.amount : null,
+            price_currency: price ? price.currency : null,
+            was_price: price ? store.statedAmount(feed.was) : null,
             store_name: clean(feed.store, 60) || null,
             picture_url: https(feed.media && feed.media.thumb),
         };
@@ -887,8 +986,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             const desc = decode((/<description>([\s\S]*?)<\/description>/i.exec(body) || [])[1]);
             const url = https(link);
             if (!title || !url) continue;
+            // An item with no <description> says nothing about the words: the card keeps the ones it has.
             const r = await upsert({ source_service: 'blog', source_type: 'post', source_id: url, kind: 'update',
                 title: clean(title, 300), text: clean(desc, 280), url, site: 'blog', site_name: 'Blog',
+                ...(/<description[\s/>]/i.test(body) ? {} : { keep: ['text'] }),
                 actor_subject: null, origin: 'system', label: 'Blog',
                 occurred_at: Number.isFinite(date) ? new Date(date).toISOString() : new Date(now()).toISOString() });
             if (r.created) created++;
@@ -898,20 +999,72 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // ── Wiki ──────────────────────────────────────────────────
     /** Wiki's public search for a common word, filtered to pages published in the last 30 days. */
+    let wikiReconcileAfter = 0;
+    async function reconcileWikiPages() {
+        const rows = await db.prepare(`SELECT id, source_id, source_type, url, occurred_at FROM feed_items
+            WHERE source_service = 'wiki' AND source_type IN ('page', 'post') AND wiki_reconciled_at IS NULL AND id > ?
+            ORDER BY id LIMIT 100`).all(wikiReconcileAfter);
+        if (!rows.length) wikiReconcileAfter = 0;
+        let corrected = 0;
+        const deadline = Date.now() + 20000;
+        for (const row of rows) {
+            if (Date.now() >= deadline) break;
+            wikiReconcileAfter = row.id;
+            let url;
+            try { url = new URL(row.url); } catch { continue; }
+            if (url.hostname !== 'openvibe.wiki' || !/^\/w\/[^/]+\/[^/]+$/.test(url.pathname)) continue;
+            let page;
+            try { page = await getJson(`${urls.wiki}${url.pathname}.json`, { timeoutMs: Math.min(5000, deadline - Date.now()), redirect: 'error' }); }
+            catch { continue; } // Unknown is not deleted; retry when Wiki answers.
+            if (page.id !== row.source_id || page.url !== `${url.origin}${url.pathname}` || page.state !== 'published' || page.visibility !== 'public') continue;
+            const at = sqlFrom(page.revision_published_at || page.published_at);
+            if (!at) continue;
+            const automated = page.authorship?.mode === 'ai' || page.authorship?.ai_assisted === true;
+            // Compare the fetched row's timestamp: a concurrent genuine publication wins.
+            const result = await db.prepare(`UPDATE feed_items SET occurred_at = ?,
+                actor_subject = CASE WHEN ? THEN NULL ELSE actor_subject END,
+                actor_name = CASE WHEN ? THEN NULL ELSE actor_name END,
+                origin = CASE WHEN ? THEN 'system' ELSE origin END,
+                label = CASE WHEN ? THEN 'Wiki' ELSE label END, wiki_reconciled_at = NOW()
+                WHERE id = ? AND occurred_at = ? AND wiki_reconciled_at IS NULL`)
+                .run(at, automated, automated, automated, automated, row.id, row.occurred_at);
+            corrected += result.changes || 0;
+        }
+        return corrected;
+    }
+
     async function wikiPages() {
+        await reconcileWikiPages();
         const out = await getJson(`${urls.wiki}/api/v1/search?q=the&limit=50`);
         let created = 0;
         const since = now() - 30 * DAY;
         for (const p of (Array.isArray(out.results) ? out.results : [])) {
-            if (!p || p.state !== 'published' || p.visibility !== 'public' || p.noindex) continue;
+            if (!p) continue;
+            // The page's id is the one Wiki's events name it by (the envelope subject, pg_…): its card is one row,
+            // wiki/page/<id>, whichever wrote it first, and a page the search shows as no longer published or public
+            // leaves the feed (with a wiki/post row an earlier release wrote). A noindex page is still listed (Publishing's
+            // gate: noindex_requested keeps it out of search engines, not out of feeds, and Wiki's events for it are
+            // public): this read does not add one, as before, and leaves the card its events wrote.
+            const id = clean(p.id, 100);
+            if (p.state !== 'published' || p.visibility !== 'public') {
+                if (/^[A-Za-z0-9_.:-]{1,100}$/.test(id)) {
+                    await store.removeItem(db, 'wiki', 'page', id);
+                    await store.removeItem(db, 'wiki', 'post', id);
+                }
+                continue;
+            }
+            if (p.noindex) continue;
             const at = sqlFrom(p.revision_published_at || p.published_at || p.updated_at);
             if (!at || Date.parse(at) < since) continue;
             const url = https(p.url);
             const title = clean(p.title, 300);
             if (!url || !title) continue;
-            const r = await upsert({ source_service: 'wiki', source_type: 'page', source_id: clean(p.id, 100), kind: 'wiki',
-                title, text: '', url, site: 'wiki', site_name: 'Wiki', actor_subject: null, origin: 'system', label: 'Wiki',
-                occurred_at: at, touch: true });
+            // This read never sets a card's words (it leaves them to the page's own events): the card keeps what it has.
+            // Nor can it see Wiki's listing gate: a page Wiki's events withdrew (held back, deleted after this read was
+            // fetched) stays out until Wiki lists it again (store.upsertUnlessWithdrawn).
+            const r = await store.upsertUnlessWithdrawn(db, { source_service: 'wiki', source_type: 'page', source_id: id, kind: 'wiki',
+                title, text: '', keep: ['text'], url, site: 'wiki', site_name: 'Wiki',
+                actor_subject: null, origin: 'system', label: 'Wiki', occurred_at: at, touch: true });
             if (r.created) created++;
         }
         return created;
@@ -924,11 +1077,13 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const online = snap.members.size + snap.guests;
         if (!Number.isFinite(online) || online <= 0) return 0;
         const day = new Date(now()).toISOString().slice(0, 10);
-        // The day's distinct people beside the peak (seen.today: counts only); the larger count wins, so a restart that
-        // empties the memory never lowers it.
+        // The day's distinct people beside the peak. The memory's count (seen.today) starts again at every restart, so the
+        // stored ones stand beside it: today's anons (frame/visitors.js) and everyone whose heartbeat came today.
         const t = typeof presence.today === 'function' ? presence.today(now()) : null;
-        const dayMembers = t && t.day === day ? Number(t.members) || 0 : 0;
-        const dayGuests = t && t.day === day ? Number(t.guests) || 0 : 0;
+        const inMemory = t && t.day === day ? t : { members: 0, guests: 0 };
+        const beat = await db.prepare('SELECT COUNT(*)::int AS n FROM person_presence WHERE last_heartbeat_at >= ?').get(`${day}T00:00:00.000Z`);
+        const dayMembers = Math.max(Number(inMemory.members) || 0, Number(beat && beat.n) || 0);
+        const dayGuests = Math.max(Number(inMemory.guests) || 0, await guestsOn(db, day));
         await db.prepare(`INSERT INTO feed_peaks (day, peak, peak_at, members_day, guests_day) VALUES (?, ?, now(), ?, ?)
             ON CONFLICT (day) DO UPDATE SET peak = GREATEST(feed_peaks.peak, excluded.peak),
                 peak_at = CASE WHEN excluded.peak > feed_peaks.peak THEN excluded.peak_at ELSE feed_peaks.peak_at END,
@@ -937,6 +1092,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 updated_at = now()`).run(day, online, dayMembers, dayGuests);
         return 1;
     }
+
+    /** A source's count, or null when it does not say one. Number(null) is 0: a number Report withheld was "Page views, 30 days: 0". */
+    const countOf = (v) => (v == null || v === '' || !Number.isSafeInteger(Number(v)) || Number(v) < 0 ? null : Number(v));
 
     async function reportCard() {
         const at = now();
@@ -949,14 +1107,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             // The time is not in the words: each reader's own clock says it (feed.item@1 1.2.0 stat.at, openvibe-shared
             // 4.248.0). The side numbers are today's: people (signed in and guests), signed in, page views, new
             // accounts, streaming now. Each is there only when its source answered.
-            const todayOf = (daily) => { const d = (Array.isArray(daily) ? daily : []).find((x) => x && x.day === day); return d && Number.isSafeInteger(Number(d.n)) ? Number(d.n) : null; };
+            const todayOf = (daily) => { const d = (Array.isArray(daily) ? daily : []).find((x) => x && x.day === day); return d ? countOf(d.n) : null; };
             const people = Number(peak.members_day || 0) + Number(peak.guests_day || 0);
             const facts = [
                 people > 0 ? { label: 'people today', n: people } : null,
                 Number(peak.members_day) > 0 ? { label: 'signed in today', n: Number(peak.members_day) } : null,
                 stats ? (todayOf(stats.pageviews_daily) != null ? { label: 'page views today', n: todayOf(stats.pageviews_daily) } : null) : null,
                 stats && stats.accounts ? (todayOf(stats.accounts.daily) != null ? { label: 'new accounts today', n: todayOf(stats.accounts.daily) } : null) : null,
-                stats && stats.live && Number.isSafeInteger(Number(stats.live.live_now)) ? { label: 'live now', n: Number(stats.live.live_now) } : null,
+                stats && stats.live && countOf(stats.live.live_now) != null ? { label: 'live now', n: countOf(stats.live.live_now) } : null,
             ].filter(Boolean);
             const key = `peak:${day}`;
             const r = await upsert({ source_service: 'report', source_type: 'peak', source_id: key, kind: 'report',
@@ -1004,19 +1162,19 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             }
         }
         const totals = stats && stats.totals;
-        if (totals && Number.isSafeInteger(Number(totals.pageviews))) {
-            const pct = Number(totals.change_pct);
-            const views = Number(totals.pageviews);
+        const views = totals ? countOf(totals.pageviews) : null;
+        if (views > 0) {
+            const pct = totals.change_pct == null ? NaN : Number(totals.change_pct);
             const r = await upsert({ source_service: 'report', source_type: 'views', source_id: `views:${day}`, kind: 'report',
                 title: `Page views, 30 days: ${views.toLocaleString('en-US')}`,
-                text: [`${Number(totals.sites_open) || 0} sites open`, `${Number(totals.accounts) || 0} accounts`, Number.isFinite(pct) ? `${pct >= 0 ? '+' : ''}${pct}% on the 30 days before` : ''].filter(Boolean).join(' · '),
+                text: [countOf(totals.sites_open) ? `${countOf(totals.sites_open)} sites open` : '', countOf(totals.accounts) ? `${countOf(totals.accounts)} accounts` : '', Number.isFinite(pct) ? `${pct >= 0 ? '+' : ''}${pct}% on the 30 days before` : ''].filter(Boolean).join(' · '),
                 url: `${urls.report}/`, site: 'report', site_name: 'Report', actor_subject: null, origin: 'system', label: 'Report',
                 counts: { people: views }, trend: Number.isFinite(pct) ? { direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat', pct: Math.abs(pct) } : undefined,
                 occurred_at: new Date(at).toISOString(), touch: true });
             if (r.created) created++;
             // Per site (11-14, the owner: "per site breakdowns … each site tell us how many views it has … what's
             // trending"): the six busiest sites' views on the card, and a Trending card for the ones growing fastest.
-            const sites = (Array.isArray(stats.sites) ? stats.sites : []).filter((x) => x && x.short && Number.isSafeInteger(Number(x.pageviews)) && Number(x.pageviews) > 0);
+            const sites = (Array.isArray(stats.sites) ? stats.sites : []).filter((x) => x && x.short && countOf(x.pageviews) > 0);
             const busiest = sites.slice().sort((a, b) => Number(b.pageviews) - Number(a.pageviews)).slice(0, 6);
             if (busiest.length) {
                 await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'views' AND source_id = ?")
@@ -1062,6 +1220,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     const SOURCES = [
         { name: 'community-activity', every: 2 * MINUTE, run: communityActivity },
         { name: 'site-feeds', every: 5 * MINUTE, run: async () => (await siteFeeds.run()).created },
+        // What a site stops listing without saying so: a few rows a pass asked at their own page (404/410 removes them).
+        { name: 'site-feeds-sweep', every: 5 * MINUTE, run: async () => (await siteFeeds.sweep()).removed },
         { name: 'today-events', every: 10 * MINUTE, run: todayEvents },
         { name: 'network-members', every: 60 * MINUTE, run: networkMembers },
         { name: 'quest-badges', every: 15 * MINUTE, run: questBadges },
@@ -1132,7 +1292,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return { sources: SOURCES.map((s) => s.name), runs: await db.prepare('SELECT * FROM feed_source_runs ORDER BY name').all() };
     }
 
-    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, samplePeak, reportCard };
+    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, reconcileWikiPages, samplePeak, reportCard };
 }
 
 module.exports = { createFeedSources };

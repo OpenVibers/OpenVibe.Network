@@ -1,6 +1,7 @@
 'use strict';
 const kit = require('openvibe-shared/kit');
 const glyphs = require('openvibe-shared/glyphs');
+const pictureSize = require('../../public/js/icon-sizes');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 const sectionIcon = (name) => kit.icon(name, { cls: 'ovk-heading-icon' });
 const cache = require('openvibe-shared/cache-policy');
@@ -23,7 +24,7 @@ const lookBoot = require('../look-boot');
 
 const SHELL = path.join(__dirname, '..', '..', 'public', 'index.html');
 const esc = seo.esc;
-const icon = (name, size) => `<span class="ov-icon" data-icon="${esc(name)}" data-ovi="${esc(icons.resolve(name))}" data-fx="none" style="--ovi-size:${size}px" aria-hidden="true">${icons.svg(name)}</span>`;
+const icon = (name, size) => `<span class="ov-icon" data-icon="${esc(name)}" data-ovi="${esc(icons.resolve(name))}" data-fx="none" style="--ovi-size:${size}px" aria-hidden="true">${pictureSize.svg(icons.svg(name), size)}</span>`;
 
 // The sites come from the frame's list (server/frame/sites.js): a site is open only when its service's
 // public domain serves the service itself (Network's exposure overlay), so the home page, the navbar and
@@ -96,15 +97,16 @@ const INTENT_SITE = { vibe: null, paste: 'community', video: 'media-hub', pics: 
 const siteOfIntent = (id) => (Object.prototype.hasOwnProperty.call(INTENT_SITE, id) ? INTENT_SITE[id] : id);
 const fmtVisits = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n));
 /** The intents, most visited first this week; the first five say how many visits. Unknown numbers keep the order. */
-function rankedIntents(popularity) {
+function rankedIntents(popularity, paymentsOpen = false) {
+    const available = paymentsOpen ? INTENTS : INTENTS.filter(([id]) => id !== 'tips' && id !== 'vip');
     const visits = (id) => { const s = siteOfIntent(id); const n = s && popularity ? Number(popularity[s]) : NaN; return Number.isFinite(n) && n > 0 ? n : 0; };
-    if (!popularity) return INTENTS.map((it) => ({ it, n: 0 }));
-    return INTENTS.map((it, i) => ({ it, n: visits(it[0]), i })).sort((a, b) => (b.n - a.n) || (a.i - b.i));
+    if (!popularity) return available.map((it) => ({ it, n: 0 }));
+    return available.map((it, i) => ({ it, n: visits(it[0]), i })).sort((a, b) => (b.n - a.n) || (a.i - b.i));
 }
 
-function intents(catalog, popularity = null) {
+function intents(catalog, popularity = null, paymentsOpen = false) {
     const toolsLine = catalog.tools.length ? `Convert, compress, look up or download: ${catalog.tools.length} tools that just open.` : 'Convert, compress, look up or download: free tools that just open.';
-    const ranked = rankedIntents(popularity);
+    const ranked = rankedIntents(popularity, paymentsOpen);
     return `<ul class="intents" data-ovk-scroll aria-label="What you can do here${popularity ? ', most visited this week first' : ''}">${ranked.map(({ it: [id, fa, verb, line, href, k], n }, pos) => `<li><a class="intent" href="${esc(href)}" data-id="${esc(id)}" data-k="${esc(k)}">${intentTile(id)}<span><b>${esc(verb)}</b><small>${esc(line || toolsLine)}</small>${pos < 5 && n >= 10 ? `<em class="intent-n">${esc(fmtVisits(n))} visits this week</em>` : ''}</span></a></li>`).join('')}</ul>`;
 }
 
@@ -136,7 +138,7 @@ const appIcon = (site) => (site.id === 'media-hub' ? 'video' : site.icon || site
 // a fraction of the bytes (appHtml inlines each SVG: 61 sites twice in the belt made the page 350 KB).
 // 12-18 (the owner: "These look dumb as all Vs no labels"): every tile names its icon (data-icon, data-ovi). ov-icons.js
 // mount() redraws any .ov-icon without a name as the OpenVibe V, so the sprite's own glyph was replaced on every tile.
-const tileName = (name, size) => `<span class="ov-appicon" style="--ova-h:${ovIcons.hue(name)};--ova-size:${size}px" aria-hidden="true"><span class="ov-icon" data-icon="${esc(ovIcons.resolve(name))}" data-ovi="${esc(ovIcons.resolve(name))}"><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(name))}"/></svg></span></span>`;   // the resolved SVG needs no runtime icon attributes
+const tileName = (name, size) => `<span class="ov-appicon" style="--ova-h:${ovIcons.hue(name)};--ova-size:${size}px" aria-hidden="true"><span class="ov-icon" data-icon="${esc(ovIcons.resolve(name))}" data-ovi="${esc(ovIcons.resolve(name))}"><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(name))}"/></svg></span></span>`;   // the in-head .ov-appicon size sets each repeated sprite's first box
 const tileOf = (site, size) => tileName(appIcon(site), size);
 const HERO_WORDS = [
     ['AI', 'expert', '#d9c8ff', '#a77bff', '#6d3fd6'], ['Agents', 'actor', '#c7d2ff', '#7c8cff', '#3f4fd0'],
@@ -166,10 +168,12 @@ function heroWords() {
 // 12-18 23:4x: the showcase (server/home/showcase.js) replaces the panel of nine tiles (the owner: "redesign badges",
 // "centers in or zooms on each site … a cool animated visual"); its badges sit under the tile, never over the glyph.
 const { showcase: heroShowcaseHtml } = require('./showcase');
-function heroShowcase(popularity) {
+function heroShowcase(a) {
+    const popularity = a.popularity;
     return heroShowcaseHtml({
         siteById: SITE_BY_ID, tileOf, siteName, hueOf: (site) => ovIcons.hue(appIcon(site)),
         visits: (id) => { const v = popularity ? Number(popularity[id]) : NaN; return Number.isFinite(v) && v > 0 ? v : 0; }, fmtVisits,
+        liveNow: () => activity.liveNow(a),
     });
 }
 const BELT_SCRIPT = fs.readFileSync(path.join(__dirname, 'belt-client.js'), 'utf8');
@@ -323,12 +327,13 @@ function popularNow() {
 // could not read is left out rather than guessed.
 function numbers(catalog, a) {
     const c = a.counts || {};
+    const onAir = activity.liveNow(a);
     const items = [
         c.services ? [fmtCount(c.services.up), 'services up', `of ${c.services.live} checked`, '/status'] : null,
         [String(SITE_COUNT), 'sites, one account', '', '#network'],
         catalog.tools.length ? [fmtCount(catalog.tools.length), 'online tools', '', 'https://openvibe.tools/'] : null,
         c.accounts ? [fmtCount(c.accounts), 'accounts', '', '/login?tab=register'] : null,
-        a.liveCount ? [fmtCount(a.liveCount), a.liveCount === 1 ? 'stream live now' : 'streams live now', '', 'https://openvibe.live/'] : null,
+        onAir ? [fmtCount(onAir), onAir === 1 ? 'stream live now' : 'streams live now', '', 'https://openvibe.live/'] : null,
     ].filter(Boolean);
     return `<section class="net-num" aria-labelledby="h-num"><h2 id="h-num" class="ovk-titled">${sectionIcon('grid')}OpenVibe in numbers</h2><ul>${items.map(([n, label, note, href]) => `<li><a href="${esc(href)}"><b>${esc(n)}</b><span>${esc(label)}${note ? ` <small>${esc(note)}</small>` : ''}</span></a></li>`).join('')}</ul><p class="net-num-more"><a href="/stats">Every site's numbers, open to everyone ${arrowRight}</a></p></section>`;
 }
@@ -442,7 +447,7 @@ html[data-ov-motion="off"] .home-fade-btn::after{transition:none}
 .now-h{display:flex;align-items:center;gap:8px;min-width:0;margin:0;font-size:16px;font-weight:800;letter-spacing:-.01em;text-transform:none;color:var(--text-primary,#e6edf7)}
 .now-h-live{width:9px;height:9px;border-radius:50%;background:#ef4444;box-shadow:0 0 0 4px rgba(239,68,68,.18);flex:none}
 .now-h-ic{display:grid;place-items:center;width:26px;height:26px;border-radius:8px;font-size:12px;color:var(--accent-light,#60a5fa);background:color-mix(in srgb,var(--accent,#3b82f6) 14%,transparent);flex:none}
-.now-n{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;font:700 11.5px/1 Inter,system-ui,sans-serif;font-style:normal;color:var(--text-muted,#7d8aa0);background:color-mix(in srgb,var(--text-primary,#fff) 7%,transparent)}
+.now-n{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;font:700 12px/1 Inter,system-ui,sans-serif;font-style:normal;color:var(--text-muted,#7d8aa0);background:color-mix(in srgb,var(--text-primary,#fff) 7%,transparent)}
 .now-head .now-more{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:36px;padding:0 4px 0 10px;border-radius:10px;white-space:nowrap;font-size:13px;font-weight:650;color:var(--accent-light,#60a5fa);text-decoration:none}
 .now-head .now-more:hover,.now-head .now-more:focus-visible{background:color-mix(in srgb,var(--accent,#3b82f6) 12%,transparent)}
 .now-head .now-more i{font-size:11px;transition:transform .2s}
@@ -571,7 +576,7 @@ function body(catalog, act) {
         const end = html.indexOf('<p class="sc-apps-more">');
         if (heads.length < 3 || end < heads[2]) return html;
         const peek = groups.slice(2, 3).map((g) => {
-            const tiles = g.items.slice(0, 4).map((it) => `<li><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(it.icon.slice(3)))}"/></svg><b>${esc(it.name)}</b></li>`).join('');
+            const tiles = g.items.slice(0, 4).map((it) => `<li><svg viewBox="0 0 48 48" ${pictureSize.attrs(36)}><use href="#ovi-${esc(ovIcons.resolve(it.icon.slice(3)))}"/></svg><b>${esc(it.name)}</b></li>`).join('');
             return `<div class="sc-apps-group">${esc(g.name)}</div><ul class="sc-apps sc-apps--c4">${tiles}</ul>`;
         }).join('');
         return `${html.slice(0, heads[2])}<div class="home-fade home-fold-sites"><details class="home-fade-disclosure"><summary class="home-fade-btn"><span class="hf-more">Show all ${heads.length} neighbourhoods</span><span class="hf-less">Show less</span></summary><div class="home-fade-body">${html.slice(heads[2], end)}</div></details><div class="home-fade-preview" aria-hidden="true" inert>${peek}</div></div>${html.slice(end)}`;
@@ -635,12 +640,12 @@ function withSameAs(html) {
     return html.replace(/("@id":"https:\/\/openvibe\.network\/#org"[^]*?"sameAs":)\[[^\]]*\]/, (_, head) => `${head}${JSON.stringify(SAME_AS)}`);
 }
 
-function render({ releaseId = '' } = {}) {
+function render({ releaseId = '', paymentsOpen = false } = {}) {
     const { catalog } = toolsCatalog.peek();
     const act = activity.peek();
     const popular = homePopular.peek();
     const stat = fs.statSync(SHELL);
-    const key = `${stat.mtimeMs}:${catalog.updated}:${catalog.tools.length}:${act.version}:${popular.source}:${popular.generated_at || ''}:${(popular.items || []).map((i) => i.id).join(',')}:${releaseId}`;
+    const key = `${stat.mtimeMs}:${catalog.updated}:${catalog.tools.length}:${act.version}:${popular.source}:${popular.generated_at || ''}:${(popular.items || []).map((i) => i.id).join(',')}:${releaseId}:${activity.liveNow(act)}:${paymentsOpen}`;
     if (pageCache.key === key) return pageCache;
     // The network as one entity (SEO-31): a WebSite whose sitelinks search is the network's own search service, so a
     // search box in a Google result searches OpenVibe rather than the wider web. The description is true of today.
@@ -652,14 +657,18 @@ function render({ releaseId = '' } = {}) {
     })) + seo.jsonLdTag(seo.jsonLd.itemList(sitesHeading(), OPEN.map((site) => ({ name: siteName(site), url: `https://${site.host}/`, description: site.what })))) + seo.jsonLdTag(seo.jsonLd.faq(faqPairs()));
     const card = social.url('network', 'https://openvibe.network/shared') || 'https://openvibe.network/assets/logo-512.png';
     const summary = summaryOf(catalog);
-    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'))).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act.popularity) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${ovIcons.CSS || ''}${ovIcons.APP_CSS || ''}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
+    // CSS already starts with the identical APP_CSS on this Shared pin. Keep
+    // its last cascade position without duplicating that block in every page.
+    const appCss = ovIcons.APP_CSS || '', fullCss = ovIcons.CSS || '';
+    const iconCss = (appCss && fullCss.startsWith(appCss) ? fullCss.slice(appCss.length) : fullCss) + appCss;
+    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'), { iconSizes: false })).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity, paymentsOpen)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${iconCss}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
     pageCache = { key, html, etag: '"' + crypto.createHash('sha1').update(html).digest('base64url').slice(0, 20) + '"' };
     return pageCache;
 }
 
-function sendHome(req, res, { releaseId = '' } = {}) {
+async function sendHome(req, res, { releaseId = '', paymentsOpen = async () => false } = {}) {
     toolsCatalog.getCatalog().catch(() => {});     // refresh in the background; this response uses what is known now
-    const page = render({ releaseId });
+    const page = render({ releaseId, paymentsOpen: await paymentsOpen() });
     res.set('Content-Type', 'text/html; charset=utf-8');
     res.set('Cache-Control', cache.htmlHeaders({ maxAge: 120 }));
     res.set('ETag', page.etag);
@@ -756,6 +765,7 @@ const LLMS_PAGE_TEXT = {
     '/': () => ['One OpenVibe account signs you in on every site:', ...OPEN.map((site) => `- ${siteName(site)} (https://${site.host}/): ${site.what}`)].join('\n'),
     '/updates': () => "Every change deployed to the OpenVibe network, newest first: each site's commits as they ship, and the Patch notes posts that gather them.",
     '/stats': () => "Open stats: page views, people, streams, OpenCoins and how fast each service answers, for every OpenVibe site, public and reusable as JSON (https://openvibe.network/api/v1/stats) or CSV. Counts only, never about a person.",
+    '/ai': () => "What AI did for OpenVibe's sites in the last 24 completed hours, as counts: one number for everything, a bar for each hour, and each site's work in plain words (streams watched and summed up, talk written up for The Rundown, pages read for search, prices explained, places written about, changes sorted, replies in chat). No person, prompt or answer is in the counts, and what people ask AI for themselves is not counted. One to four of a thing is 'a few'.",
     '/sites': () => require('../sites/page').llmsText(),
     '/glossary': () => 'The OpenVibe glossary: every site, feature, page, tool and wiki concept the network links to, each with its one-line purpose and its OpenVibe page.',
     '/agents': () => 'OpenVibe for AI agents: every open site grouped, what each is for and whether it answered, its MCP server where it has one, the network\'s MCP tools, and five tested recipes with the exact calls (live streams and chat summaries, Tools search and run, wiki Markdown twins, a labelled Community post, following a streamer).',
@@ -765,7 +775,7 @@ const LLMS_PAGE_TEXT = {
     '/privacy': () => 'What OpenVibe.Network collects, why, and the choices you have.',
     '/dmca': () => 'How to report copyright infringement on OpenVibe.Network, and how to respond to a report.',
 };
-const LLMS_PAGE_TITLE = { '/': 'OpenVibe.Network', '/updates': 'Updates', '/stats': 'Open stats', '/sites': 'All the sites', '/agents': 'For AI agents', '/glossary': 'Glossary', '/how-it-works': 'How OpenVibe works', '/bot': 'OpenVibeBot', '/terms': 'Terms of Service', '/privacy': 'Privacy Policy', '/dmca': 'DMCA' };
+const LLMS_PAGE_TITLE = { '/': 'OpenVibe.Network', '/updates': 'Updates', '/stats': 'Open stats', '/ai': 'AI at work', '/sites': 'All the sites', '/agents': 'For AI agents', '/glossary': 'Glossary', '/how-it-works': 'How OpenVibe works', '/bot': 'OpenVibeBot', '/terms': 'Terms of Service', '/privacy': 'Privacy Policy', '/dmca': 'DMCA' };
 const LLMS_FULL_MAX_BYTES = 512 * 1024;
 
 function llmsFullTxt({ baseUrl = 'https://openvibe.network', pageText = LLMS_PAGE_TEXT, maxBytes = LLMS_FULL_MAX_BYTES } = {}) {

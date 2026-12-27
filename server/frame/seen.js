@@ -182,4 +182,10 @@ function reset() {
     guestOrder = 0;
 }
 
-module.exports = { WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };
+// Bumped when someone changes who may see them (the footer opt-in, "Show my status", Invisible): the footer's cached
+// list (server/frame/service.js) is not reused across a bump, so a person who stops being listed is not named again.
+let choices = 0;
+function choicesChanged() { choices++; }
+function choicesVersion() { return choices; }
+
+module.exports = { choicesChanged, choicesVersion, WINDOW_MS, MAX_MEMBERS, MAX_GUESTS, BOT, isBot, guestKey, seenMember, seenGuest, forgetGuest, siteOfOrigin, snapshot, today, state, reset };

@@ -145,6 +145,14 @@ const challenge = (v) => b64(crypto.createHash('sha256').update(v).digest());
         assert.strictEqual(actorToken.status, 200);
         assert.strictEqual(jwt.decode(actorToken.body.access_token).scope, 'actor.me.read actor.me.write');
 
+        // The Workbench's scope (12-26): what the sign-in is for, never who the person is. The token still carries no role.
+        const benchVerifier = verifier();
+        const benchCx = await confirm({ client_id: 'companion', redirect_uri: CHROME, response_type: 'code', scope: 'dock workbench', state: 'bench-test', code_challenge: challenge(benchVerifier), code_challenge_method: 'S256' });
+        assert.strictEqual(benchCx.status, 200);
+        const benchToken = await token({ grant_type: 'authorization_code', client_id: 'companion', code: new URL(benchCx.body.redirect).searchParams.get('code'), redirect_uri: CHROME, code_verifier: benchVerifier });
+        const benchClaims = jwt.decode(benchToken.body.access_token);
+        assert.deepStrictEqual([benchClaims.scope, benchClaims.role, benchClaims.staff_caps, benchClaims.is_owner], ['dock workbench', undefined, undefined, undefined]);
+
         const lockerVerifier = verifier();
         const lockerCx = await confirm({ client_id: 'companion', redirect_uri: CHROME, response_type: 'code', scope: 'locker.login.manage', state: 'locker-test', code_challenge: challenge(lockerVerifier), code_challenge_method: 'S256' });
         assert.strictEqual(lockerCx.status, 200);
@@ -178,6 +186,7 @@ const challenge = (v) => b64(crypto.createHash('sha256').update(v).digest());
         assert.strictEqual((await authorize({ client_id: 'companion-other', redirect_uri: 'https://other.example/cb', response_type: 'code', state: 'o', scope: 'mail.mask.manage', code_challenge: challenge(verifier()), code_challenge_method: 'S256' })).status, 400, 'mail.mask.manage is not its scope');
 
         assert.strictEqual((await authorize({ client_id: 'companion-other', redirect_uri: 'https://other.example/cb', response_type: 'code', state: 'o', scope: 'locker.login.manage', code_challenge: challenge(verifier()), code_challenge_method: 'S256' })).status, 400, 'Locker scope belongs to Companion');
+        assert.strictEqual((await authorize({ client_id: 'companion-other', redirect_uri: 'https://other.example/cb', response_type: 'code', state: 'o', scope: 'workbench', code_challenge: challenge(verifier()), code_challenge_method: 'S256' })).status, 400);
         assert.strictEqual((await authorize({ client_id: 'companion-other', redirect_uri: 'https://other.example/cb', response_type: 'code', state: 'o', scope: 'run.fill.approve', code_challenge: challenge(verifier()), code_challenge_method: 'S256' })).status, 400, 'fill approval scope belongs to Companion');
 
         // The Dock accepts it; a normal account route refuses it. Activity reads are open, action

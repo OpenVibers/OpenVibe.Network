@@ -70,25 +70,29 @@ const { createSiteFeeds } = require('../server/feed/site-feeds');
     await feeds.run();
     const once = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' AND source_type = 'tool' ORDER BY source_id").all()).map((x) => x.source_id);
     assert.deepStrictEqual(once, ['tool_new', 'tool_old', 'tool_pdf'], 'one read that misses tool_pdf does not remove it (SRC-01)');
+    assert.strictEqual(await db.prepare("SELECT count(*) AS n FROM feed_item_misses m JOIN feed_items i ON i.id = m.item_id WHERE i.source_service = 'tools'").get().then((x) => Number(x.n)), 0, 'a list that proves nothing leaves no receipt');
     asked.length = 0;
     t += 5 * 60 * 1000;
     await feeds.run();
-    assert.ok(asked.some((a) => a.origin === 'https://openvibe.tools' && a.inm === null), 'the second read asks for the whole list, not a 304');
+    assert.ok(asked.some((a) => a.origin === 'https://openvibe.tools' && a.inm === '"v3"'), 'nothing is waiting on a second read, so the validator is kept and the same answer is a 304');
     const left2 = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' AND source_type = 'tool' ORDER BY source_id").all()).map((x) => x.source_id);
-    assert.deepStrictEqual(left2, ['tool_new', 'tool_old'], 'tool_pdf (10:00) is inside the list\'s time now and missed twice: it leaves');
+    // SRC-01: the list grew (two tools where one was): a cap of the site's could have dropped tool_pdf for tool_old, so
+    // its silence proves nothing, however many reads repeat it. It stays until the site withdraws it (below) or a
+    // clean list shrinks.
+    assert.deepStrictEqual(left2, ['tool_new', 'tool_old', 'tool_pdf'], 'tool_pdf (10:00) is not listed, but a list that grew proves no withdrawal: it stays');
     void r3;
     // Explicit withdrawals from a site: remove both types regardless of the page's time window, ignore bad entries,
     // preserve still-listed rows, and handle the last item / empty feed (including a fresh ETag after withdrawal).
     answers['https://openvibe.tools'] = () => new Response(JSON.stringify({ site: 'tools', site_name: 'Tools', items: [
         { id: 'tool_new', type: 'tool', title: 'A newer tool', url: 'https://openvibe.tools/n', at: '2026-12-11T10:30:00Z' },
     ], withdrawn: [
-        { id: 'tool_old', type: 'tool' }, { id: 'by_alex', type: 'guide' }, { id: 'bad/id', type: 'tool' }, { id: 'x', type: 'not a type' },
+        { id: 'tool_old', type: 'tool' }, { id: 'tool_pdf', type: 'tool' }, { id: 'by_alex', type: 'guide' }, { id: 'bad/id', type: 'tool' }, { id: 'x', type: 'not a type' },
     ] }), { status: 200, headers: { 'content-type': 'application/json', etag: '"v4"' } });
     toolsTag = '"v4"';
     t += 5 * 60 * 1000;
     await feeds.run();
     const left3 = (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'tools' ORDER BY source_id").all()).map((x) => x.source_id);
-    assert.deepStrictEqual(left3, ['tool_new'], 'explicit withdrawals remove the old tool and the guide; invalid entries and the still-listed row stay safe');
+    assert.deepStrictEqual(left3, ['tool_new'], 'explicit withdrawals remove the old tools and the guide; invalid entries and the still-listed row stay safe');
     answers['https://openvibe.tools'] = () => new Response(JSON.stringify({ site: 'tools', site_name: 'Tools', items: [], withdrawn: [
         { id: 'tool_new', type: 'tool' },
     ] }), { status: 200, headers: { 'content-type': 'application/json', etag: '"v5"' } });

@@ -107,8 +107,13 @@ async function accountForEmail(db, email) {
     return row ? row.id : null;
 }
 
-/** The person's ways in: a password they know, a passkey, another provider, or a live recovery code. */
-async function waysIn(db, userId) {
+/**
+ * The person's ways in: a password they know, a passkey, or a linked sign-in provider. `usable(id)` says whether a
+ * provider works today (switched on, keys set, not switched off at the provider): true, false, or null when that cannot
+ * be told. Only a true one is in `usable_linked`, so a linked provider that cannot sign anyone in, or one whose state is
+ * unknown, is never counted as the way back after a removal; an unknown one is in `unknown_linked`.
+ */
+async function waysIn(db, userId, { usable = null } = {}) {
     const user = await db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(userId);
     // Only a sign-in provider is a way in. linked_accounts also holds the sites a person has signed in to (Live,
     // Tools, and the `network:<id>` row the code exchange writes): those are not accounts anyone can sign in with,
@@ -118,7 +123,27 @@ async function waysIn(db, userId) {
     let passkeys = 0;
     try { passkeys = (await require('../passkeys').list(db, userId)).length; } catch { /* no passkeys table in an old database */ }
     const hasPassword = !!(user && user.password_hash && !/^!/.test(user.password_hash));
-    return { password: hasPassword, passkeys, linked: rows.length };
+    const usableLinked = [];
+    const unknownLinked = [];
+    for (const r of rows) {
+        const works = usable ? await usable(r.service) : true;
+        if (works === true) usableLinked.push(r.service);
+        else if (works === null || works === undefined) unknownLinked.push(r.service);
+    }
+    return { password: hasPassword, passkeys, linked: rows.length, usable_linked: usableLinked, unknown_linked: unknownLinked };
+}
+
+/**
+ * Whether `id` may be removed: some other way in that works today stays (a password, a passkey, another app confirmed
+ * usable). A linked app whose state is unknown is not that way in.
+ */
+function canRemove(w, id) {
+    return !!(w.password || w.passkeys > 0 || (w.usable_linked || []).some((other) => other !== id));
+}
+
+/** Whether the answer to "may `id` go" could change once the state of another linked app can be read again. */
+function removalUnknown(w, id) {
+    return !canRemove(w, id) && (w.unknown_linked || []).some((other) => other !== id);
 }
 
 /**
@@ -234,6 +259,19 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         const p = presets.BY_ID.get(providerId);
         if (!p) return res.status(404).json({ ok: false, error: 'No such sign-in provider', code: 'unknown_provider' });
         const s = await registry.settings(db, providerId);
+        // The provider switched the owner's app off (plan new 31): its own page would only say "disabled_client", so the
+        // person stays here and reads why, with every other way in still on the page.
+        if (s && s.unavailable) {
+            await audit(db, 'signin_refused', { provider: providerId, outcome: 'provider_unavailable', detail: s.unavailable });
+            if (String(req.query.mode || '') === 'link' || forceMode === 'link') return res.status(503).json({ ok: false, error: `Sign in with ${p.name} is not available right now`, code: 'provider_unavailable' });
+            // An app's sign-in keeps its authorize query, so the password form still answers that app.
+            const app = typeof req.query.app === 'string' && req.query.app.length <= 1200 ? req.query.app : '';
+            const back = new URLSearchParams(app);
+            if (!app) back.set('return', safeReturn(req.query.return));
+            back.set('error', 'provider_unavailable');
+            back.set('provider', providerId);
+            return res.redirect(302, `${baseUrl()}/login?${back}`);
+        }
         if (!s || !s.enabled) return res.status(503).json({ ok: false, error: `Sign in with ${p.name} is not configured`, code: 'provider_not_configured' });
         const mode = forceMode || (String(req.query.mode || '') === 'link' ? 'link' : 'signin');
         if (mode === 'link' && !req.user) return res.status(401).json({ ok: false, error: 'Sign in first, then link', code: 'link_needs_session', sign_in_url: `${baseUrl()}/login?return=${encodeURIComponent(`/my`)}` });
@@ -284,23 +322,32 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
     async function appsStatus(req, res, next, only = null) {
         try {
             const db = dbOf(req);
-            const s = only ? null : await registry.listed(db);
-            const ids = only ? [only] : (s || []).map((p) => p.id);
             if (only && !presets.BY_ID.has(only)) return res.status(404).json({ ok: false, error: 'No such sign-in provider', code: 'unknown_provider' });
-            const w = await waysIn(db, req.user.id);
+            // One reading for the whole answer: what is offered, whether each app works, and whether it may go agree.
+            const seen = await registry.snapshot(db);
+            const offered = only ? [only] : seen.offered.map((p) => p.id);
+            const w = await waysIn(db, req.user.id, { usable: seen.usable });
+            // A provider the person has linked stays on their list while it cannot sign anyone in (switched off at the
+            // provider, or by the owner): it is still theirs, and they need to see it is not a way in today.
+            const mine = only ? [] : (await db.prepare(`SELECT service FROM linked_accounts WHERE user_id = ? AND service IN (${[...presets.BY_ID.keys()].map(() => '?').join(', ')})`)
+                .all(req.user.id, ...presets.BY_ID.keys())).map((r) => r.service);
+            const ids = [...offered, ...presets.PROVIDERS.filter((p) => mine.includes(p.id) && !offered.includes(p.id)).sort((a, b) => a.rank - b.rank).map((p) => p.id)];
             const apps = {};
             for (const id of ids) {
                 const linked = await db.prepare('SELECT service_user_id, service_username, linked_at, last_used_at FROM linked_accounts WHERE user_id = ? AND service = ?').get(req.user.id, id);
                 apps[id] = {
+                    name: presets.BY_ID.get(id).name,
                     linked: linked || null,
-                    // Whether this one can be unlinked: some other way in has to stay (a password, a passkey, or a
-                    // second linked app).
-                    can_unlink: !!linked && (w.password || w.passkeys > 0 || w.linked > 1),
+                    // Whether it signs anyone in today (null: it cannot be told right now); a linked one that does
+                    // not is shown, not offered.
+                    usable: seen.usable(id),
+                    // Whether this one can be unlinked: some other way in that works today has to stay (a password,
+                    // a passkey, or a second linked app confirmed usable now).
+                    can_unlink: !!linked && canRemove(w, id),
                 };
             }
             if (only) {
-                const one = await registry.settings(db, only);
-                return res.json({ ok: true, configured: !!(one && one.enabled), linked: apps[only].linked, can_unlink: apps[only].can_unlink });
+                return res.json({ ok: true, configured: apps[only].usable !== false, usable: apps[only].usable, linked: apps[only].linked, can_unlink: apps[only].can_unlink });
             }
             return res.json({ ok: true, apps, ways_in: w });
         } catch (err) { return next(err); }
@@ -455,13 +502,22 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         if (!p) return res.status(404).json({ ok: false, error: 'No such sign-in provider', code: 'unknown_provider' });
         const mine = await db.prepare('SELECT service_user_id FROM linked_accounts WHERE user_id = ? AND service = ?').get(req.user.id, id);
         if (!mine) return res.json({ ok: true, unlinked: false });
-        const w = await waysIn(db, req.user.id);
-        // This row is one of the ways in: after removing it, something else must remain (a password, a passkey, or
-        // one more linked sign-in provider). sites in linked_accounts are not ways in.
-        if (!(w.password || w.passkeys > 0 || w.linked > 1)) {
+        const w = await waysIn(db, req.user.id, { usable: (await registry.snapshot(db)).usable });
+        // This row is one of the ways in: after removing it, something that works today must remain (a password, a
+        // passkey, or one more linked sign-in provider confirmed usable now: one switched off at the provider or by the
+        // owner signs nobody in). sites in linked_accounts are not ways in. The same rule as can_unlink (canRemove).
+        if (removalUnknown(w, id)) {
+            // Another linked app may well work, but that cannot be read right now: never remove on a guess.
+            return res.status(503).json({
+                ok: false, code: 'ways_in_unknown',
+                error: `Whether your other sign-ins work cannot be checked right now, so ${p.name} was not removed. Try again in a minute.`,
+                ways_in: w,
+            });
+        }
+        if (!canRemove(w, id)) {
             return res.status(409).json({
                 ok: false, code: 'last_way_in',
-                error: `That is your only way in. Set a password or add another sign-in first, then remove ${p.name}.`,
+                error: `That is your only way in that works right now. Set a password or add another sign-in first, then remove ${p.name}.`,
                 ways_in: w,
             });
         }
@@ -483,6 +539,7 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
         try {
             const s = await registry.settings(db, id);
             if (!s) return res.json({ ok: true, reachable: false, message: 'No such provider' });
+            if (s.unavailable) return res.json({ ok: true, reachable: false, message: `${p.name} says this app is switched off or deleted (${s.unavailable}), so it is hidden from the sign-in page. Turn it back on there, then press Test in Setup.` });
             if (!s.enabled) return res.json({ ok: true, reachable: false, message: `${p.name} is not set up yet: its keys are missing or its switch is off.` });
             if (p.kind === 'oidc' || p.kind === 'apple') {
                 const doc = await registry.discovery.get(p.issuer || p.discoveryIssuer);
@@ -522,4 +579,4 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
     return { router: r, discordAlias, list, registry, fetch: fetchImpl };
 }
 
-module.exports = { createRouter, NO_PASSWORD, SIGNIN_SWITCH, cleanIdentity, suggestUsername, uniqueUsername, waysIn, createAccount, link, safeReturn, audit };
+module.exports = { createRouter, NO_PASSWORD, SIGNIN_SWITCH, cleanIdentity, suggestUsername, uniqueUsername, waysIn, canRemove, removalUnknown, createAccount, link, safeReturn, audit };

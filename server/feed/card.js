@@ -10,7 +10,8 @@
  * module after store.listItems() applied the visibility and test-account rules.
  */
 
-const { schema } = require('openvibe-contracts');
+const { schema, validate } = require('openvibe-contracts');
+const achievementContract = require('./achievement-contract');
 // Until the separately released Contracts pin declares this optional field, keep the old closed wire shape.
 const groupTextField = schema('feed.item@1')?.properties?.group?.properties?.items?.items?.properties?.text;
 const groupTextLimit = groupTextField?.type === 'string' && Number.isSafeInteger(groupTextField.maxLength)
@@ -100,12 +101,15 @@ const DEAL_FACTS = new WeakMap();
 
 /** The price of an offer, as the group item states it: both halves, or nothing. */
 function dealFacts(row) {
-    const amount = Number(row.price_amount);
+    // A column left empty is unknown: Number(null) is 0, and a card must never say an unknown price or price before is 0.
+    const num = (v) => (v == null || v === '' ? NaN : Number(v));
+    const amount = num(row.price_amount);
     const currency = String(row.price_currency || '').trim().toUpperCase();
     const price = Number.isFinite(amount) && amount >= 0 && /^[A-Z]{3}$/.test(currency) ? { amount, currency } : null;
-    const was = Number(row.was_price);
+    // The price before is in the price's currency; without a price it compares with nothing.
+    const was = price ? num(row.was_price) : NaN;
     const store = clean(row.store_name, 60) || null;
-    if (!price && !Number.isFinite(was) && !store) return null;
+    if (!price && !store) return null;
     return { price, was: Number.isFinite(was) && was >= 0 ? was : null, store };
 }
 
@@ -179,6 +183,14 @@ function cardOf(row, actor = null) {
             : null,
         counts: safe,
     };
+    // Only once the pinned Contracts define the achievements field and feed.achievement@1 (achievement-contract.js).
+    if (!achievementContract.cardsKnown) { /* the old wire shape */ } else if (Array.isArray(row.achievements) && row.achievements.length) card.achievements = row.achievements;
+    else if ((row.source_service === 'games' && /^(level|achievement)$/.test(row.source_type)) || row.source_service === 'inventory') {
+        const achievement = { id: clean(row.source_id, 120), kind: row.source_service === 'inventory' ? 'item' : row.source_type === 'level' ? 'level' : 'badge',
+            title: clean(card.title, 200), url: card.url, image: card.media && /^https:/.test(card.media.thumb) ? card.media.thumb : null,
+            rewards: row.text && row.text !== row.title ? [clean(row.text, 160)] : [] };
+        if (validate('feed.achievement@1', achievement).valid) card.achievements = [achievement];
+    }
     // The words as words: Markdown out, relative addresses on the source's own site, and no text that only repeats
     // the title (a shared post's body is "[its title](its link)"). A shared post's picture becomes the card's picture.
     // A Tips goal's description is plain words, never a markdown picture: keep it as text and never let a URL in it
@@ -277,6 +289,7 @@ function titleKey(card) {
 function foldCards(cards, now = Date.now()) {
     const groups = [];
     for (const card of cards) {
+        if (card.achievements) { groups.push({ card, cards: [card] }); continue; }
         if (card.kind === 'work') {
             const hour = String(card.at || '').slice(0, 13);
             const prior = groups.find((g) => g.workHour === hour);

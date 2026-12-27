@@ -24,18 +24,28 @@
     } catch (_) { /* nothing kept: theme-loader.js paints shortly */ }
 })();
 </script>
-<link rel="stylesheet" href="/css/admin.css">
-<link rel="stylesheet" href="/css/ai-setup.css">
-<link rel="stylesheet" href="/css/guide.css">
-<!-- OpenVibe's own form controls (4.109.0): every select in Platform AI is one, with data-badge/data-desc/data-state. -->
-<link rel="stylesheet" href="/shared/ov-forms.css">
+<!-- The first, small blocking stylesheet makes the skeleton safe before any section sheet. -->
+<link id="admin-first-css" rel="stylesheet" data-admin-style href="/css/admin-first.css">
+<script src="/js/icon-sizes.js"></script>
+<!-- media=print loads without holding the first-paint shell; the gate activates each loaded sheet. -->
+<link id="admin-layout-css" rel="stylesheet" media="print" data-admin-style href="/css/admin.css">
+<link id="admin-setup-css" rel="stylesheet" media="print" data-admin-style href="/css/ai-setup.css">
+<link id="admin-guide-css" rel="stylesheet" media="print" data-admin-style href="/css/guide.css">
+<link id="ov-forms-css" rel="stylesheet" media="print" data-admin-style href="/shared/ov-forms.css">
+<link id="openvibe-navbar-styles" rel="stylesheet" media="print" data-admin-style href="/shared/navbar.css">
+<link id="ov-glyphs-css" rel="stylesheet" media="print" data-admin-style href="/shared/ov-glyphs.css">
+<link id="ov-icons-css" rel="stylesheet" media="print" data-admin-style href="/shared/ov-icons.css">
+<script src="/js/admin-style-ready.js"></script>
 </head>
 <body>
 
-<div id="navbar-mount"></div>
-<div class="toast-container" id="toast-container"></div>
+<div id="admin-style-skeleton" role="status" aria-live="polite">
+    <strong>Loading admin panel…</strong><div class="admin-style-line"></div><div class="admin-style-line"></div><div class="admin-style-line"></div>
+</div>
+<div id="navbar-mount" style="visibility:hidden"></div>
+<div class="toast-container" id="toast-container" style="visibility:hidden"></div>
 
-<div class="page">
+<div class="page" style="visibility:hidden">
     <div class="page-title">
         <h1><i class="fa-solid fa-shield-halved" style="color:var(--accent)"></i> Admin Panel</h1>
         <span class="badge" id="admin-role-badge">ADMIN</span>
@@ -147,7 +157,7 @@
 
     <!-- Flagged speech: transcript windows OpenVibe.AI's hard floor flagged (Live GET /api/mod/transcript-flags) -->
     <div class="section admin-clarity admin-cards" id="sec-flagged-speech">
-        <p class="admin-intro">Moments in streams whose transcribed words read as one of the hard lines: sexual content involving a minor, non-consensual sexual content, or weapons of mass harm. The words are not kept. Open the recording at that moment and listen, act with the usual tools (remove the recording, ban), then mark it.</p>
+        <p class="admin-intro">Moments in streams whose transcribed words read as one of the hard lines: sexual content involving a minor, non-consensual sexual content, or weapons of mass harm. Recordings whose summary the AI refused are here too, kept off public pages. The words are not kept. Open the recording at that moment and listen, act with the usual tools (remove the recording, ban), then mark it.</p>
         <div class="sub-tabs" id="flagged-speech-filter" role="tablist" aria-label="Which flags"></div>
         <div id="flagged-speech-content"><div class="loading">Loading...</div></div>
     </div>

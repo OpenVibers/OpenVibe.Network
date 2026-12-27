@@ -4,7 +4,7 @@
 const { earned } = require('../server/levels/coins');
 const store = require('../server/levels/store');
 async function backfill(db, { apply = false } = {}) {
-    const counts = { scanned: 0, eligible: 0, existing: 0, skipped: 0, awarded: 0, xp: 0 };
+    const counts = { scanned: 0, eligible: 0, existing: 0, refused: 0, skipped: 0, awarded: 0, xp: 0 };
     let after = 0;
     while (true) {
         const rows = await db.prepare(`SELECT c.id, c.user_id, c.app_id, c.delta, c.reason, c.idempotency_key, c.created_at
@@ -20,6 +20,9 @@ async function backfill(db, { apply = false } = {}) {
             counts.eligible++;
             const key = `coin:${row.idempotency_key}`;
             if (await db.prepare("SELECT 1 FROM experience_events WHERE service = 'opencoins' AND idempotency_key = ?").get(key)) { counts.existing++; continue; }
+            // A live earn whose experience a Levels limit refused (server/levels/coins.js) was decided then; counting it
+            // here, with no daily cap, quota or award limit, would undo that limit.
+            if (await db.prepare("SELECT 1 FROM experience_refusals WHERE service = 'opencoins' AND idempotency_key = ?").get(key)) { counts.refused++; continue; }
             counts.xp += Number(row.delta);
             if (apply) {
                 // An erasure, a ban or a fold may land between that read and this write. The fence re-resolves a folded

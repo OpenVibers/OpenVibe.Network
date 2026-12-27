@@ -156,7 +156,8 @@ router.get('/url-registry/resolved', principals.guard('network.registry.read'), 
 // ═══════════════════════════════════════════════════════════════
 // OpenCoins Wallet (server-to-server)
 // Atomic database transactions with idempotency_key dedupe.
-// Repeating a key returns the original result (no double-apply).
+// Repeating a key for the same app, person and amount returns the original result (no double-apply);
+// the same key for anything else is 409 idempotency_mismatch.
 // user_id is ALWAYS the Network (SSO) user id.
 // ═══════════════════════════════════════════════════════════════
 

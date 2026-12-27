@@ -32,17 +32,44 @@ const PURPOSE_BY_CLIENT = {
     finance: 'see this month and what-if',
     wallet: 'see your Wallet',
 };
+// The one target a sign-in that is not an app's goes back to: ?return=, or ?next= when there is no ?return= (Network's
+// own pages link /login?next=/apps). The purpose line, the redirect after sign-in, the sign-in apps and the guest
+// button all read this, so the page never promises a place it does not return to. The server reads the same
+// (loginReturnTarget in server/auth/providers/page.js).
+function requestedReturn() { return params.get('return') || params.get('next') || ''; }
+/**
+ * The page a local return really opens, as the browser resolves it when getReturnUrl() hands it over: dot segments,
+ * plain or percent-encoded, are applied first (/pay/%2e%2e is the home page, /x/../wallet the Wallet). '' for anything
+ * that is not a path on this site, or that getReturnUrl() sends to / (a backslash or a control character). The server
+ * reads the same (landingPath in server/auth/providers/page.js).
+ */
+function landingPath(raw) {
+    const s = String(raw || '');
+    if (!s.startsWith('/') || s.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(s)) return '';
+    try {
+        const u = new URL(s, location.origin);
+        return u.origin === location.origin ? u.pathname + u.search + u.hash : '';
+    } catch { return ''; }
+}
+/** A Vibes Pay link, /pay/:id (server/index.js), with an optional trailing slash, query or fragment. */
+const PAY_LINK_PATH = /^\/pay\/[^/?#]+\/?(?:[?#]|$)/;
 function showLoginPurpose() {
     const el = document.getElementById('login-purpose');
     if (!el) return;
     const id = params.get('client_id');
-    const returnPath = params.get('return') || params.get('next') || '';
+    // An app's sign-in finishes at the app (isOAuth), never at ?return=: only another sign-in names its return.
+    const returnPath = isOAuth ? '' : landingPath(requestedReturn());
     const onLogin = location.pathname === '/login';
     const walletReturn = onLogin && /^\/wallet(?:[/?#]|$)/.test(returnPath);
+    // A Vibes Pay link (/pay/:id) a guest opened from another site: say what it is and that signing in pays nothing.
+    const payReturn = onLogin && PAY_LINK_PATH.test(returnPath);
     const purpose = PURPOSE_BY_CLIENT[id] || '';
-    // The server already sent the requested Wallet sentence; do not replace it with a shorter one.
-    if (!clientName && !purpose && walletReturn) {
-        if (!el.textContent.trim()) el.textContent = 'Sign in to open your Wallet and see your balance.';
+    // The server already sent the requested sentence (server/auth/providers/page.js); do not replace it with a shorter one.
+    if (!clientName && !purpose && (walletReturn || payReturn)) {
+        if (!el.textContent.trim()) {
+            el.textContent = walletReturn ? 'Sign in to open your Wallet and see your balance.'
+                : 'Sign in to see this payment. Nothing is paid until you confirm it.';
+        }
         el.hidden = false;
         return;
     }
@@ -257,6 +284,22 @@ function setPrimaryExtrasVisible(visible) {
     // By id: the passkey button wears .anon-btn too and comes first, so a class lookup hid it instead.
     const anonBtn = document.getElementById('anon-btn');
     if (anonBtn) anonBtn.style.display = display;
+    // Every panel (sign in, create account, the chooser, back from recovery) comes through here: on a return into a
+    // page that needs an account, showing the extras must not bring Continue as a guest back.
+    if (visible) hideGuestOnAccountReturn();
+}
+/**
+ * A return into a page that only makes sense signed in (the machines hub, the Wallet, a Vibes Pay link, Saved):
+ * anonymous mode would only land on a sign-in wall, so Continue as a guest and the divider above it stay hidden.
+ * Read from the validated target (safeReturnUrl), the place the sign-in will really go back to.
+ */
+function hideGuestOnAccountReturn() {
+    if (!isSignedInOnlyReturn(safeReturnUrl(requestedReturn()))) return;
+    const anon = document.getElementById('anon-btn');
+    if (!anon) return;
+    anon.style.display = 'none';
+    const prev = anon.previousElementSibling;
+    if (prev && prev.classList && prev.classList.contains('divider')) prev.style.display = 'none';
 }
 
 function setActivePanel(panelId, { showTabs = true, activeTab = null, showExtras = true } = {}) {
@@ -266,9 +309,9 @@ function setActivePanel(panelId, { showTabs = true, activeTab = null, showExtras
     document.getElementById(panelId).classList.add('active');
     setPrimaryExtrasVisible(showExtras);
     // The provider buttons belong to signing in and making an account, not to a reset, an app's permissions or the
-    // saved-accounts chooser (which has its own "Use another account").
+    // saved-accounts chooser (which has its own "Use another account"); an empty block (none offered) stays hidden.
     const providers = document.getElementById('signin-providers');
-    if (providers) providers.hidden = !(panelId === 'panel-login' || panelId === 'panel-register');
+    if (providers) providers.hidden = !(panelId === 'panel-login' || panelId === 'panel-register') || !providers.firstElementChild;
     if (activeTab) {
         const buttons = document.querySelectorAll('.tab-bar button');
         const idx = activeTab === 'register' ? 1 : 0;
@@ -853,7 +896,7 @@ const returnOriginsReady = fetch(`${API_BASE}/api/auth/return-origins`, { creden
 
 // Get return URL (non-OAuth)
 function getReturnUrl() {
-    const raw = params.get('return');
+    const raw = requestedReturn();
     const safe = safeReturnUrl(raw);
     if (safe !== '/' || !raw || /[\\\u0000-\u001f\u007f]/.test(String(raw))) return safe;
     try {
@@ -1146,16 +1189,24 @@ function providerStartUrl(id) {
     const u = new URL('/api/auth/connect/' + encodeURIComponent(id), window.location.origin);
     if (isOAuth) u.searchParams.set('app', window.location.search.replace(/^\?/, ''));
     else {
-        const back = params.get('return');
+        const back = requestedReturn();
         if (back) u.searchParams.set('return', back);
         if (params.get('everywhere') === '1') u.searchParams.set('everywhere', '1');
     }
     return u.toString();
 }
+// The provider buttons belong to signing in and making an account, not to a reset, an app's permissions or the
+// saved-accounts chooser (which has its own "Use another account"); an empty block is never shown.
+function providersBelongHere() {
+    const active = document.querySelector('.form-panel.active');
+    return !!active && (active.id === 'panel-login' || active.id === 'panel-register');
+}
 function renderProviderButtons(list) {
+    // The server leaves an empty, hidden block when it offered none (page.js MOUNT): a provider back since this page
+    // was drawn (or cached) is filled in here. With none offered now the block empties and hides, and stays to be filled.
     const el = document.getElementById('signin-providers');
     if (!el) return;
-    if (!list.length) { el.remove(); return; }
+    if (!list.length) { el.innerHTML = ''; el.hidden = true; return; }
     const names = list.map(p => p.name);
     const sentence = names.length === 1 ? names[0] : names.length === 2 ? `${names[0]} and ${names[1]}`
         : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
@@ -1168,6 +1219,8 @@ function renderProviderButtons(list) {
         <h2 class="providers-head${many ? ' sr-only' : ''}" id="providers-head">Sign in to OpenVibe with ${escapeHtml(sentence)}</h2>
         <div class="provider-list${many ? ' is-marks' : ''}">${list.map(button).join('')}</div>
         <p class="providers-note">New here? Your first sign-in with any of these makes your account.</p>`;
+    el.setAttribute('aria-labelledby', 'providers-head');
+    el.hidden = !providersBelongHere();
 }
 const PROVIDER_ERRORS = {
     state_mismatch: 'That sign-in link was not the one this browser started. Please try again.',
@@ -1179,6 +1232,8 @@ const PROVIDER_ERRORS = {
     mfa_unavailable: 'Two-factor sign-in cannot be checked right now. Sign in with your password instead.',
     provider_access_denied: 'You cancelled on the provider’s page. No account was created.',
 };
+// The provider switched off OpenVibe's app there (plan new 31): say so, and point at the ways in that still work.
+const providerUnavailable = (name) => `Sign in with ${name} is not working right now. Use your password or another way in.`;
 const PROVIDER_NAMES = { google: 'Google', discord: 'Discord', steam: 'Steam', twitch: 'Twitch', github: 'GitHub', apple: 'Apple', microsoft: 'Microsoft', kick: 'Kick', x: 'X', roblox: 'Roblox', facebook: 'Facebook' };
 function showProviderError() {
     const code = params.get('error');
@@ -1192,7 +1247,8 @@ function showProviderError() {
         const email = params.get('email') || '';
         text = `${email ? escapeHtml(email) + ' already has' : 'This email has'} an OpenVibe account: sign in to it below, then link ${escapeHtml(name)} from your account page.`;
     } else if (code.startsWith('provider_')) {
-        text = PROVIDER_ERRORS[code] || `${escapeHtml(name)} could not finish the sign-in. Please try again.`;
+        text = code === 'provider_unavailable' ? providerUnavailable(escapeHtml(name))
+            : PROVIDER_ERRORS[code] || `${escapeHtml(name)} could not finish the sign-in. Please try again.`;
     } else if (code.startsWith('id_token') || code.startsWith('openid_')) {
         text = `${escapeHtml(name)} answered in a way this site does not trust, so nothing was signed in. Please try again.`;
     } else {
@@ -1209,6 +1265,14 @@ function loadSignInProviders() {
         .catch(() => { signInProviders = []; return signInProviders; });
 }
 
+// Back or Forward can bring this page back from the browser's back-forward cache without running it again: the providers
+// it shows were read when it was first drawn (an empty place when none was offered then). Read them again, so one that
+// is back, or gone, since is drawn as it is now.
+function refreshProvidersOnShow(event) {
+    if (event && event.persisted) loadSignInProviders();
+}
+window.addEventListener('pageshow', refreshProvidersOnShow);
+
 // ── Page Init ───────────────────────────────────────────────
 (function init() {
     loadSignInProviders();
@@ -1216,16 +1280,8 @@ function loadSignInProviders() {
     hasAccounts = accounts.length > 0;
     const resetToken = params.get('token');
 
-    // A return into a page that only makes sense signed in (the machines hub): anonymous mode would
-    // only land on a sign-in wall, so Continue as a guest — and the divider above it — stays hidden.
-    if (isSignedInOnlyReturn(params.get('return'))) {
-        const anon = document.getElementById('anon-btn');
-        if (anon) {
-            anon.style.display = 'none';
-            const prev = anon.previousElementSibling;
-            if (prev && prev.classList && prev.classList.contains('divider')) prev.style.display = 'none';
-        }
-    }
+    // Before any panel is chosen (first paint); setPrimaryExtrasVisible keeps it so on every later panel.
+    hideGuestOnAccountReturn();
 
     if (window.location.pathname === '/forgot-password') {
         showForgotForm();
@@ -1412,14 +1468,18 @@ if (window.PublicKeyCredential) {
     PublicKeyCredential.isConditionalMediationAvailable?.().then(available => { if (available) signInWithPasskey(true); }).catch(() => {});
 }
 
-// Pages that only make sense signed in (the machines hub): Continue as a guest would only land on a
+// Pages that only make sense signed in: the machines hub, and this site's pages that send a guest straight back to
+// sign in (public/js/wallet/common.js person(): /wallet, /pay/:id, /saved). Continue as a guest would only land on a
 // sign-in wall, so the button (and its divider) stays hidden when the return targets one of them.
+// (The rule lives inside the function: init() above calls it while the script is still loading.)
 function isSignedInOnlyReturn(raw) {
+    const accountOnly = /^\/(?:machines(?:[/?#]|$)|wallet\/?(?:[?#]|$)|saved\/?(?:[?#]|$)|pay\/[^/?#]+\/?(?:[?#]|$))/;
     const s = String(raw || '');
     if (!s) return false;
-    if (s.startsWith('/') && !s.startsWith('//')) return /^\/machines(\/|\?|#|$)/.test(s);
+    if (s.startsWith('/') && !s.startsWith('//')) return accountOnly.test(landingPath(s));
     try {
         const u = new URL(s);
-        return u.protocol === 'https:' && u.hostname.toLowerCase() === 'openvibe.link' && /^\/machines(\/|$)/.test(u.pathname);
+        if (u.protocol === 'https:' && u.hostname.toLowerCase() === 'openvibe.link' && /^\/machines(\/|$)/.test(u.pathname)) return true;
+        return u.origin === location.origin && accountOnly.test(u.pathname);
     } catch { return false; }
 }

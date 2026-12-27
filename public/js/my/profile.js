@@ -153,11 +153,7 @@ async function loadUser() {
             loadNotifPrefs(); loadQuietHours();
             loadLinked();
             loadSignInMethods();
-            loadSessions();
-            loadMfaSettings();
-            loadPasskeySettings();
-            loadApps();
-            loadBlocks();
+            loadSecurityCards();
             loadAnonInfo();
             loadEmailStatus();
             loadRecentTools();
@@ -278,6 +274,9 @@ function renderProfile(user) {
     const pub = document.getElementById('pf-public');
     pub.checked = user.profile_public === undefined || Number(user.profile_public) !== 0;
     pub.disabled = !!user.is_anon;
+    // The footer's "who is online" list names you only when this is on (off unless you turned it on).
+    const listed = document.getElementById('pf-online-listed');
+    if (listed) { listed.checked = Number(user.online_listed) === 1; listed.disabled = !!user.is_anon; }
     renderUsernameLinks(user);
     const pageBio = document.getElementById('public-page-bio');
     if (pageBio) {
@@ -289,6 +288,7 @@ function renderProfile(user) {
         for (const key of ['live', 'media', 'space', 'community']) document.getElementById(`public-place-${key}`).checked = places[key] !== false;
         for (const id of ['public-page-bio', 'public-page-links', 'public-place-live', 'public-place-media', 'public-place-space', 'public-place-community', 'public-page-preview-toggle', 'public-page-save']) document.getElementById(id).disabled = unavailable;
         if (unavailable) document.getElementById('public-page-msg').textContent = 'Sign in to edit your public page.';
+        else loadFeaturedChoices();
     }
     if (!user.is_anon) {
         document.getElementById('pf-bio').disabled = false;
@@ -317,6 +317,30 @@ function renderAccountId(user) {
 (function () {
     const save = document.getElementById('avatar-save'), clear = document.getElementById('avatar-clear'), src = document.getElementById('avatar-source'), msg = document.getElementById('avatar-msg'), prev = document.getElementById('avatar-preview');
     if (!save) return;
+    const share = document.getElementById('avatar-share-pics');
+    if (share) {
+        apiFetch('/api/profile/avatar/sharing').then((data) => { share.checked = data.share; share.disabled = false; })
+            .catch(() => { msg.textContent = 'Picture sharing could not be loaded. Refresh to change it.'; });
+        share.addEventListener('change', async () => {
+            const chosen = share.checked;
+            share.disabled = true;
+            try {
+                await apiFetch('/api/profile/avatar/sharing', { method: 'PUT', body: JSON.stringify({ share: chosen }) });
+                msg.textContent = chosen ? 'New public profile pictures will also appear on OpenVibe.Pics.' : 'Sharing is off. The current shared picture has left both public pages.';
+            } catch {
+                try {
+                    const confirmed = await apiFetch('/api/profile/avatar/sharing');
+                    share.checked = confirmed.share;
+                    msg.textContent = confirmed.share === chosen ? 'Sharing setting saved.' : 'Sharing could not be saved. Try again.';
+                } catch {
+                    share.indeterminate = true;
+                    msg.textContent = 'Could not confirm the sharing setting. Refresh before changing it again.';
+                    return;
+                }
+            }
+            share.disabled = false;
+        });
+    }
     const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) { prev.src = avatarSrc(currentUser, 96); prev.onerror = () => { prev.src = avatarPlaceholder(currentUser, 96); }; } };
     const refreshSavedAccountPhoto = (url) => {
         try {
@@ -472,18 +496,40 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
     e.preventDefault();
     try {
         if (isAnonSession()) return;
+        // The form shows the header's account (myPageAccount, set by loadUser): the save names it, and the server
+        // refuses it if another tab has switched this browser to someone else since.
+        if (!myPageAccount) return alert('Your account is still loading. Try again in a moment.');
         // Bio and privacy edits never write an identity, even when an older tab saves last.
         const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({
+            expect_user_id: myPageAccount.userId,
             bio: document.getElementById('pf-bio').value,
             email: document.getElementById('pf-email').value || undefined,
             profile_color: document.getElementById('pf-color').value,
             profile_public: document.getElementById('pf-public').checked,
+            // undefined (a page from before the switch) leaves the choice as it is.
+            online_listed: document.getElementById('pf-online-listed')?.checked,
         })});
         mergeProfileResponse(data.user);
         renderHeader(currentUser);
         alert('Profile updated!');
     } catch (err) { alert('Error: ' + err.message); }
 });
+
+// Featured video (plan 196): your own public videos and clips to pin first on your page. Hidden while it is off.
+async function loadFeaturedChoices() {
+    const field = document.getElementById('public-page-featured-field');
+    const select = document.getElementById('public-page-featured');
+    if (!field || !select) return;
+    let data;
+    try { data = await apiFetch('/api/auth/profile/featured'); } catch { return; }
+    if (!data || !data.on) { field.hidden = true; return; }
+    const options = [new Option('None', '')];
+    for (const c of data.choices || []) options.push(new Option(`${c.kind === 'clip' ? 'Clip' : 'Video'}: ${c.title}${c.date ? ` (${c.date})` : ''}`, c.url));
+    if (data.current && !options.some((o) => o.value === data.current)) options.push(new Option('Your current pin', data.current));
+    select.replaceChildren(...options);
+    select.value = select.dataset.saved = data.current || '';
+    field.hidden = false;
+}
 
 // Public-page editor: browser preview uses text nodes, and the server repeats every validation.
 (() => {
@@ -502,9 +548,15 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
         const links = document.getElementById('public-page-links').value.split('\n').map(x => x.trim()).filter(Boolean).map(line => { const i = line.indexOf('|'); return { label: i < 0 ? '' : line.slice(0, i).trim(), url: i < 0 ? '' : line.slice(i + 1).trim() }; });
         if (links.length > 8) { msg.textContent = 'Add up to 8 links.'; return; }
         const places = Object.fromEntries(['live', 'media', 'space', 'community'].map(key => [key, document.getElementById(`public-place-${key}`).checked]));
+        // The pin is sent only when it changed, so a pin that has since gone private never blocks saving the rest.
+        // The value sent is taken now: a choice made while the save is on its way stays unsaved, so the next Save sends it.
+        const featured = document.getElementById('public-page-featured');
+        const pin = document.getElementById('public-page-featured-field').hidden || featured.value === featured.dataset.saved ? null : featured.value;
         save.disabled = true; msg.textContent = 'Saving…';
         try {
-            const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ public_page_bio: document.getElementById('public-page-bio').value, public_page_links: links, public_page_places: places }) });
+            const data = await apiFetch('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ public_page_bio: document.getElementById('public-page-bio').value, public_page_links: links, public_page_places: places,
+                ...(pin === null ? {} : { public_page_featured: pin }) }) });
+            if (pin !== null) featured.dataset.saved = pin;
             mergeProfileResponse(data.user); msg.textContent = 'Your public page is saved.'; preview();
         } catch (err) { msg.textContent = err.message || 'Could not save your public page.'; }
         save.disabled = false;
@@ -568,8 +620,8 @@ async function renderExport() {
         return;
     }
     if (latest && (latest.status === 'ready' || latest.status === 'partial')) {
-        const missing = latest.services.filter((s) => s.status === 'missing').map((s) => s.service);
-        body.appendChild(ovEl('p', `Ready since ${whenText(latest.ready_at)} (${sizeText(latest.size_bytes || 0)}), until ${whenText(latest.expires_at)}.${missing.length ? ` Not included, because they did not answer in time: ${missing.join(', ')}. Ask again tomorrow for a complete copy.` : ''}`));
+        body.appendChild(ovEl('p', `Ready since ${whenText(latest.ready_at)} (${sizeText(latest.size_bytes || 0)}), until ${whenText(latest.expires_at)}.`));
+        for (const line of exportStatusLines(latest.services)) body.appendChild(ovEl('p', line));
         const dl = ovEl('button', 'Download (.zip)', 'btn btn-primary');
         dl.type = 'button';
         dl.onclick = () => downloadExport(latest.export_id, dl);

@@ -47,9 +47,13 @@ async function loadMfaSettings() {
         for (const device of state.devices) {
             const row = document.createElement('p');
             row.textContent = 'Remembered browser added ' + new Date(Number(device.created_at)).toLocaleDateString() + ' ';
-            const button = document.createElement('button'); button.className = 'ovk-btn ovk-btn--quiet'; button.textContent = 'Forget';
+            const button = document.createElement('button'); button.type = 'button'; button.className = 'ovk-btn ovk-btn--quiet'; button.textContent = 'Forget';
+            // One press, one request: the button waits until the answer, so a double press sends nothing more.
             button.addEventListener('click', async () => {
-                try { await call('devices/revoke', { id: device.id }); row.remove(); } catch (err) { status.textContent = err.message; }
+                if (button.disabled) return;
+                button.disabled = true; button.setAttribute('aria-busy', 'true'); button.textContent = 'Forgetting…';
+                try { await call('devices/revoke', { id: device.id }); row.remove(); }
+                catch (err) { status.textContent = err.message; button.disabled = false; button.removeAttribute('aria-busy'); button.textContent = 'Forget'; }
             });
             row.append(button); root.querySelector('[data-devices]').append(row);
         }
