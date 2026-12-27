@@ -188,7 +188,7 @@ async function consume(db, row) {
             return true;
         });
     } catch (err) {
-        if (err.code !== '23505' || !String(err.constraint || err.message || '').includes('account_emails_verified_email_unique')) throw err;
+        if (err.code !== '23505' || !/account_emails_verified_email_unique|account_email_exclusive/.test(String(err.constraint || err.message || ''))) throw err;
         await db.tx(async (t) => {
             await t.prepare('UPDATE email_verification_tokens SET used_at = ov_now() WHERE token_hash = ? AND used_at IS NULL').run(row.token_hash);
             await t.prepare('DELETE FROM account_emails WHERE id = ? AND user_id = ? AND verified = 0').run(address.id, address.user_id);

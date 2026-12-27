@@ -653,6 +653,7 @@ const notifyAccountData = async (userId, n) => await notificationService.create(
     const guard = require('./identity/principals').guard;
     const dataRouters = accountData.routers({
         requireAuth, staffClaims: require('./auth/staff-claims').staffClaims, dir: ACCOUNT_EXPORT_DIR, notify: notifyAccountData,
+        emailService, baseUrl: config.baseUrl,
         contributeGuard: guard('network.account.export.contribute'), confirmGuard: guard('network.account.deletion.confirm'),
     });
     // The deletion banner on every Network page reads GET /deletion once per page; it is a read-only, signed-in
