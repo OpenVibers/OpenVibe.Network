@@ -307,11 +307,13 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
 
     async function refreshRank() {
         const scores = Object.assign({}, rank.scores);
-        // Live runs its own navbar and its own analytics: ask it for totals (live.analytics.read, totals only).
+        // Every site is ranked and summed by the same counter, the browsers' page-view beacon below. Live's own analytics
+        // (live.analytics.read, totals only) counts requests its server answered: it stands in only while the beacon has
+        // no row for Live.
         const liveToken = selfToken('openvibe.live', ['live.analytics.read']);
         const live = liveToken ? await getJson(`${svcUrl('live', 'http://127.0.0.1:3000')}/internal/analytics-summary?days=7`, { Authorization: `Bearer ${liveToken}` }) : null;
         if (live && live.summary) scores.live = Math.round(Number(live.summary.total_pageviews) || 0);
-        // Everything else: the navbar's page-view beacon, summed per site over 7 days.
+        // The navbar's page-view beacon, summed per site over 7 days.
         let tools = rank.tools || [];
         try {
             const rows = await db.prepare("SELECT host, SUM(hits)::bigint AS n FROM frame_hits WHERE day >= substring(datetime('now', '-7 days'), 1, 10) GROUP BY host").all();
@@ -325,7 +327,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 perSite[site.id] = (perSite[site.id] || 0) + r.n;
                 const tool = toolOfHost.get(r.host); if (tool) perTool.set(tool, (perTool.get(tool) || 0) + r.n);
             }
-            for (const [id, n] of Object.entries(perSite)) if (id !== 'live') scores[id] = Math.round(id === 'network' ? n * 0.5 : n);   // the account desk is not a destination
+            for (const [id, n] of Object.entries(perSite)) scores[id] = Math.round(id === 'network' ? n * 0.5 : n);   // the account desk is not a destination
             if (perTool.size) tools = [...perTool.entries()].sort((x, y) => y[1] - x[1]).slice(0, 12).map(x => x[0]);
         } catch { /* */ }
         // Signed-in history is a second opinion that also covers hosts without the shared navbar. Service names that
