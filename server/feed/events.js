@@ -14,9 +14,10 @@
  * The mapper is pure (eventToItems) so the recorded-input tests cover every kind.
  */
 const crypto = require('crypto');
-const { serviceAuth, assertValid } = require('openvibe-contracts');
+const { serviceAuth, assertValid, validate } = require('openvibe-contracts');
 const store = require('./store');
 const topicAlerts = require('../notifications/topic-alerts');
+const { questCompletedKnown } = require('./achievement-contract');
 
 const CURSOR_KEY = 'events_cursor';
 const TOKEN_TTL_S = 300;
@@ -152,6 +153,15 @@ function eventToItems(event) {
         ...(Array.isArray(over.keep) && over.keep.length ? { keep: over.keep } : {}),
     });
 
+    if (type === 'quest.completed') {
+        const who = userOf({ type: 'user', id: p.person });
+        const expected = `${who}~${Math.floor(Date.parse(p.completed_at) / 3600000)}`;
+        if (!questCompletedKnown || source !== 'quest' || !who || p.group_id !== expected || !validate('quest.completed@1', p).valid || p.achievement.id !== p.completion_id) return { items: [], remove: [] };
+        const row = item({ service: 'quest', type: 'achievement', id: p.group_id, kind: 'quest', subject: who, origin: 'user',
+            title: 'Finished a quest', url: `https://openvibe.quest/achievements/${encodeURIComponent(p.group_id)}`, at: p.completed_at });
+        row.achievements = [p.achievement];
+        return { items: [row], remove: [] };
+    }
     if (type === 'live.stream.started') {
         const channel = p.channel && typeof p.channel === 'object' ? p.channel : {};
         const url = https(channel.url) || (channel.username ? `https://openvibe.live/@${encodeURIComponent(channel.username)}` : null);
@@ -271,6 +281,11 @@ async function apply(db, mapped, { notifications = null, log = console, now = Da
     let n = 0;
     for (const a of mapped.authors || []) await topicAlerts.recordAuthor(db, a, a.subject);
     for (const it of mapped.items) {
+        if (it.source_service === 'quest' && it.source_type === 'achievement') {
+            const result = await store.upsertAchievement(db, it);
+            if (!result.skipped) n++;
+            continue;
+        }
         if (it.source_service === 'chat' && it.source_type === 'hour') {
             const had = await db.prepare('SELECT counts, text FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ?').get('chat', 'hour', it.source_id);
             if (had) {
