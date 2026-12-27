@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 const { serviceAuth, assertValid, validate } = require('openvibe-contracts');
 const store = require('./store');
+const { questCompletedKnown } = require('./achievement-contract');
 
 const CURSOR_KEY = 'events_cursor';
 const TOKEN_TTL_S = 300;
@@ -141,7 +142,7 @@ function eventToItems(event) {
     if (type === 'quest.completed') {
         const who = userOf({ type: 'user', id: p.person });
         const expected = `${who}~${Math.floor(Date.parse(p.completed_at) / 3600000)}`;
-        if (source !== 'quest' || !who || p.group_id !== expected || !validate('quest.completed@1', p).valid || p.achievement.id !== p.completion_id) return { items: [], remove: [] };
+        if (!questCompletedKnown || source !== 'quest' || !who || p.group_id !== expected || !validate('quest.completed@1', p).valid || p.achievement.id !== p.completion_id) return { items: [], remove: [] };
         const row = item({ service: 'quest', type: 'achievement', id: p.group_id, kind: 'quest', subject: who, origin: 'user',
             title: 'Finished a quest', url: `https://openvibe.quest/achievements/${encodeURIComponent(p.group_id)}`, at: p.completed_at });
         row.achievements = [p.achievement];

@@ -11,6 +11,7 @@
  */
 
 const { schema, validate } = require('openvibe-contracts');
+const achievementContract = require('./achievement-contract');
 // Until the separately released Contracts pin declares this optional field, keep the old closed wire shape.
 const groupTextField = schema('feed.item@1')?.properties?.group?.properties?.items?.items?.properties?.text;
 const groupTextLimit = groupTextField?.type === 'string' && Number.isSafeInteger(groupTextField.maxLength)
@@ -182,7 +183,8 @@ function cardOf(row, actor = null) {
             : null,
         counts: safe,
     };
-    if (Array.isArray(row.achievements) && row.achievements.length) card.achievements = row.achievements;
+    // Only once the pinned Contracts define the achievements field and feed.achievement@1 (achievement-contract.js).
+    if (!achievementContract.cardsKnown) { /* the old wire shape */ } else if (Array.isArray(row.achievements) && row.achievements.length) card.achievements = row.achievements;
     else if ((row.source_service === 'games' && /^(level|achievement)$/.test(row.source_type)) || row.source_service === 'inventory') {
         const achievement = { id: clean(row.source_id, 120), kind: row.source_service === 'inventory' ? 'item' : row.source_type === 'level' ? 'level' : 'badge',
             title: clean(card.title, 200), url: card.url, image: card.media && /^https:/.test(card.media.thumb) ? card.media.thumb : null,

@@ -17,6 +17,7 @@
  */
 const express = require('express');
 const store = require('./store');
+const { isAchievementRef } = require('./achievement-contract');
 const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
 const { createFeedSources } = require('./sources');
@@ -489,10 +490,10 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             }
             const row = await db.prepare(`SELECT ${store.COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? AND visibility = 'public' AND NOT EXISTS (SELECT 1 FROM users u WHERE u.subject_id = feed_items.actor_subject AND (u.deleted_at IS NOT NULL OR COALESCE(u.is_test, 0) = 1)) LIMIT 1`)
                 .get(service, type, id);
-            if (!row) { res.set('Cache-Control', type === 'achievement' ? 'no-store' : 'public, max-age=60'); return res.status(404).send('{"error":"No such public item","code":"feed.not_found"}'); }
+            if (!row) { res.set('Cache-Control', isAchievementRef(service, type) ? 'no-store' : 'public, max-age=60'); return res.status(404).send('{"error":"No such public item","code":"feed.not_found"}'); }
             const person = row.actor_subject ? await db.prepare('SELECT display_name, username FROM users WHERE subject_id = ? AND deleted_at IS NULL').get(row.actor_subject) : null;
             const card = cardOf(row, null);
-            res.set('Cache-Control', type === 'achievement' ? 'no-store' : 'public, max-age=60');
+            res.set('Cache-Control', isAchievementRef(service, type) ? 'no-store' : 'public, max-age=60');
             return res.json({ item: { id: card.id, title: card.title, url: card.url, site: card.site, site_name: card.site_name, kind: card.kind,
                 picture: card.media && card.media.thumb ? card.media.thumb : null, by: person?.display_name || person?.username || row.actor_name || null, subject: card.subject, at: card.at, ...(card.achievements ? { achievements: card.achievements } : {}) } });
         } catch (err) { return next(err); }

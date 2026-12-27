@@ -1,9 +1,10 @@
 'use strict';
+const { isAchievementRef } = require('../feed/achievement-contract');
 
 /** Called inside the existing Events inbox transaction. The recipient comes from the public feed row. */
 async function achievementReply(db, notifications, event) {
     const p = event.payload || {}, ref = p.ref || {};
-    if (event.source !== 'community' || !((ref.service === 'quest' && ref.type === 'achievement') || (ref.service === 'games' && ['level', 'achievement'].includes(ref.type)) || (ref.service === 'inventory' && ref.type === 'item')) || p.visibility !== 'public'
+    if (event.source !== 'community' || !isAchievementRef(ref.service, ref.type) || p.visibility !== 'public'
         || !p.author || p.author.type !== 'user' || !/^cth_[A-Za-z0-9_-]{22}$/.test(p.thread_access_id || '')) return 'ignored:achievement_reply';
     const row = await db.prepare(`SELECT u.id, u.subject_id, f.id AS feed_id FROM feed_items f JOIN users u ON u.subject_id = f.actor_subject
         WHERE f.source_service = ? AND f.source_type = ? AND f.source_id = ? AND f.visibility = 'public'

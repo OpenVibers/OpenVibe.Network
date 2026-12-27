@@ -27,6 +27,7 @@
 const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
 const { validate } = require('openvibe-contracts');
+const { cardsKnown } = require('./achievement-contract');
 const { laterFrame } = require('./stream-pictures');
 
 const MINUTE = 60_000;
@@ -475,13 +476,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                         .filter((b) => b && typeof b.id === 'string' && b.id && typeof b.name === 'string' && b.name.trim())
                         .map((b) => ({ ...b, awarded: Date.parse(String(b.awarded_at || '')) }))
                         .filter((b) => Number.isFinite(b.awarded) && at - b.awarded <= QUEST_RECENT_MS)
-                        .sort((a, b) => b.awarded - a.awarded).slice(0, 100);
+                        .sort((a, b) => b.awarded - a.awarded).slice(0, cardsKnown ? 100 : 2);
                     const groups = new Map();
                     for (const b of recent) {
                         const group = `${who}~${Math.floor(b.awarded / 3600000)}`;
-                        if (!groups.has(group)) {
+                        // Until the pinned Contracts define achievement cards, the two newest badges stay sentences.
+                        if (!cardsKnown) { /* no group to read */ } else if (!groups.has(group)) {
                             groups.set(group, false);
-                            const reply = await fetchImpl(`${urls.quest}/api/v1/achievements/${encodeURIComponent(group)}`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
+                            const reply = await fetchImpl(`${urls.quest}/api/v1/achievements/${encodeURIComponent(group)}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) }).catch(() => null);
                             if (reply && reply.ok) {
                                 const card = (await reply.json().catch(() => ({}))).item;
                                 if (card && card.id === `f:quest:achievement:${group}` && card.subject === who && validate('feed.item@1', card).valid && Array.isArray(card.achievements) && card.achievements.length) {
