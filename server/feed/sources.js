@@ -126,8 +126,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     let timer = null;
     let running = null;
 
-    async function getJson(url, { timeoutMs = 10000, raw = false } = {}) {
-        const res = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+    async function getJson(url, { timeoutMs = 10000, raw = false, redirect = 'follow' } = {}) {
+        const res = await fetchImpl(url, { redirect, headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
         if (raw) return res;
         if (!res.ok) throw new Error(`${url} answered ${res.status}`);
         return await res.json();
@@ -960,7 +960,42 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // ── Wiki ──────────────────────────────────────────────────
     /** Wiki's public search for a common word, filtered to pages published in the last 30 days. */
+    let wikiReconcileAfter = 0;
+    async function reconcileWikiPages() {
+        const rows = await db.prepare(`SELECT id, source_id, source_type, url, occurred_at FROM feed_items
+            WHERE source_service = 'wiki' AND source_type IN ('page', 'post') AND wiki_reconciled_at IS NULL AND id > ?
+            ORDER BY id LIMIT 100`).all(wikiReconcileAfter);
+        if (!rows.length) wikiReconcileAfter = 0;
+        let corrected = 0;
+        const deadline = Date.now() + 20000;
+        for (const row of rows) {
+            if (Date.now() >= deadline) break;
+            wikiReconcileAfter = row.id;
+            let url;
+            try { url = new URL(row.url); } catch { continue; }
+            if (url.hostname !== 'openvibe.wiki' || !/^\/w\/[^/]+\/[^/]+$/.test(url.pathname)) continue;
+            let page;
+            try { page = await getJson(`${urls.wiki}${url.pathname}.json`, { timeoutMs: Math.min(5000, deadline - Date.now()), redirect: 'error' }); }
+            catch { continue; } // Unknown is not deleted; retry when Wiki answers.
+            if (page.id !== row.source_id || page.url !== `${url.origin}${url.pathname}` || page.state !== 'published' || page.visibility !== 'public') continue;
+            const at = sqlFrom(page.revision_published_at || page.published_at);
+            if (!at) continue;
+            const automated = page.authorship?.mode === 'ai' || page.authorship?.ai_assisted === true;
+            // Compare the fetched row's timestamp: a concurrent genuine publication wins.
+            const result = await db.prepare(`UPDATE feed_items SET occurred_at = ?,
+                actor_subject = CASE WHEN ? THEN NULL ELSE actor_subject END,
+                actor_name = CASE WHEN ? THEN NULL ELSE actor_name END,
+                origin = CASE WHEN ? THEN 'system' ELSE origin END,
+                label = CASE WHEN ? THEN 'Wiki' ELSE label END, wiki_reconciled_at = NOW()
+                WHERE id = ? AND occurred_at = ? AND wiki_reconciled_at IS NULL`)
+                .run(at, automated, automated, automated, automated, row.id, row.occurred_at);
+            corrected += result.changes || 0;
+        }
+        return corrected;
+    }
+
     async function wikiPages() {
+        await reconcileWikiPages();
         const out = await getJson(`${urls.wiki}/api/v1/search?q=the&limit=50`);
         let created = 0;
         const since = now() - 30 * DAY;
@@ -1216,7 +1251,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return { sources: SOURCES.map((s) => s.name), runs: await db.prepare('SELECT * FROM feed_source_runs ORDER BY name').all() };
     }
 
-    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, samplePeak, reportCard };
+    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, reconcileWikiPages, samplePeak, reportCard };
 }
 
 module.exports = { createFeedSources };

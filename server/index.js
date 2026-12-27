@@ -1363,9 +1363,10 @@ require('./home/activity').configure({
         return known.length && known.length * 2 >= live.length ? { up: known.filter((r) => r.status === 'up').length, live: known.length } : null;
     },
 });
+const homePaymentsOpen = require('./home/payments').createPaymentsStatus({ billingUrl: config.services.billing.internalUrl });
 app.get(['/', '/index.html'], (req, res) => {
     if (req.path === '/index.html') return redirectWithoutHtml(req, res, '/');
-    return require('./home/render').sendHome(req, res, { releaseId: release.release });
+    return require('./home/render').sendHome(req, res, { releaseId: release.release, paymentsOpen: homePaymentsOpen });
 });
 // The hub of the whole network (SEO-9): every open site, from the same registry the home reads, so the two cannot
 // disagree. Built at boot from the site list, so a deploy is the only thing that changes it.
