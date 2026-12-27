@@ -33,7 +33,7 @@ const toolsCatalog = () => require('../domains/catalog').peek().catalog;
 const esc = seo.esc;
 const DAY = 86400000;
 const CHART_PACE_START = 5 * 60 * 60 * 1000;
-const WINDOWS = [7, 30, 90];
+const WINDOWS = [1, 7, 28, 30, 90, 365];
 const TTL_MS = 5 * 60 * 1000;
 const LIVE_NUMBER_TTL_MS = DAY;
 // The network's own share card, the one the home page and /sites carry (served at /shared/social/network.jpg).
@@ -234,18 +234,26 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
     }
 
     // ── OpenVibe.Live counts its own page views (its own navbar and analytics): totals for the windows ──
-    // ── Distinct visitors per site (frame/visitors.js, 11-16): each day's distinct visitors, summed over the window ──
+    // ── Distinct visitors per site and day (frame/visitors.js): summed within each window, never joined across days or sites ──
     async function visitorsBySite(days, at) {
         const window = new Set(daysOf(days, at));
-        const since = [...window].sort()[0];
+        const before = new Set(daysBefore(days, at));
+        const since = [...before].sort()[0];
         const rows = await all(`SELECT day, host, visitors::bigint AS n FROM frame_visitor_days WHERE day >= ?
             UNION ALL SELECT day, host, COUNT(*)::bigint AS n FROM frame_visitors WHERE day >= ? GROUP BY day, host`, since, since);
         if (!rows) return null;
         const by = new Map();
         for (const r of rows) {
-            if (!window.has(r.day)) continue;
+            if (!window.has(r.day) && !before.has(r.day)) continue;
             const site = siteForHost(r.host);
-            if (site) by.set(site.id, (by.get(site.id) || 0) + (Number(r.n) || 0));
+            if (!site) continue;
+            const entry = by.get(site.id) || { total: 0, prev: 0, daily: new Map() };
+            const count = Number(r.n) || 0;
+            if (window.has(r.day)) {
+                entry.total += count;
+                entry.daily.set(r.day, (entry.daily.get(r.day) || 0) + count);
+            } else entry.prev += count;
+            by.set(site.id, entry);
         }
         return by;
     }
@@ -485,7 +493,11 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 ...(use ? { uses_24h: use.u24, uses_7d: use.u7, uses_prev_7d: use.uPrev } : {}),
                 daily: e ? window.map((d) => ({ day: d, n: publish(dayValue(e.daily, d)) })) : null,
                 ...(isLive && livePv ? { unique_visitors: livePv.visitors, signed_in_people: livePv.people } : {}),
-                ...(!isLive && vis && vis.has(s.id) ? { unique_visitors: vis.get(s.id) } : {}),
+                ...(!isLive && vis && vis.has(s.id) ? {
+                    unique_visitors: vis.get(s.id).total,
+                    visitors_prev: vis.get(s.id).prev,
+                    visitors_daily: window.map((d) => ({ day: d, n: vis.get(s.id).daily.get(d) || 0 })),
+                } : {}),
                 traffic_24h: t || null,
             };
         }).sort((a, b) => (b.pageviews || 0) - (a.pageviews || 0) || a.name.localeCompare(b.name));
