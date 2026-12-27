@@ -64,125 +64,27 @@ const EDITOR_CAPS = contracts.staff.capabilitiesOf({ role: 'admin' });
     const row = (id) => db.prepare('SELECT review_status, is_public, reviewed_by, review_note FROM themes WHERE id = ?').get(id);
 
     try {
-        // An admin who is not editorial staff: the theme section only, with the theme source's own words.
-        let r = await page(admin);
-        assert.strictEqual(r.status, 200, r.text.slice(0, 300));
-        assert.ok(r.text.includes('Community themes') && r.text.includes('Ember Night') && r.text.includes('Moss'));
-        assert.ok(r.text.includes('Approve theme') && r.text.includes('name="note" required'), 'reject asks for its reason');
-        assert.ok(r.text.includes('/rq-ember · dark · by ann'), 'the card says which theme and whose');
-        assert.ok(r.text.indexOf('Ember Night') < r.text.indexOf('Moss'), 'oldest first');
-        assert.ok(!r.text.includes('OpenVibe.Wiki') && !r.text.includes('Wiki page A'), 'no publication section for a non-editor');
-        assert.ok(!seen.length, 'publications are not even asked with an admin\'s token');
-        const cnt = await (await fetch(`${base}/admin/review/count`, { headers: admin })).json();
-        assert.strictEqual(cnt.total, 2);
-        assert.strictEqual(cnt.counts.themes, 2);
-        assert.strictEqual(cnt.oldest_at, '2026-12-01T08:00:00.000Z', 'the theme\'s UTC time is read as UTC');
-        const adminCsrf = csrfOf(r.text);
-
-        // An editor sees publications, not themes, and cannot decide a theme through the list.
-        r = await page(editor);
+        await db.prepare(`UPDATE themes SET variables = '{"--made-up":"red"}' WHERE id = 'community-rq-moss'`).run();
+        const r = await page(admin);
         assert.strictEqual(r.status, 200);
-        assert.ok(r.text.includes('Wiki page A'));
-        assert.ok(!r.text.includes('Community themes') && !r.text.includes('Ember Night'), 'no theme section for a non-admin');
-        const editorCsrf = csrfOf(r.text);
-        let loc = await post(editor, { csrf: editorCsrf, site: 'themes', kind: 'community_theme', id: 'community-rq-ember', decision: 'approved' });
-        assert.match(loc, /error=Only an admin reviews community themes/);
-        assert.strictEqual((await row('community-rq-ember')).review_status, 'pending', 'the editor\'s try changed nothing');
-
-        // And an admin cannot decide a publication through it.
-        seen.length = 0;
-        loc = await post(admin, { csrf: adminCsrf, site: 'wiki', kind: 'wiki_page', id: 'pg_a', revision: '2', decision: 'approved' });
-        assert.match(loc, /error=Only editorial staff review the publications/);
-        assert.ok(!seen.some((x) => x.method === 'POST'), 'no write reached the Wiki');
-
-        // The theme source's own rule: a rejection needs a reason.
-        loc = await post(admin, { csrf: adminCsrf, site: 'themes', kind: 'community_theme', id: 'community-rq-ember', decision: 'rejected', note: '' });
-        assert.match(loc, /error=Say why it is rejected/);
-        assert.strictEqual((await row('community-rq-ember')).review_status, 'pending');
-        loc = await post(admin, { csrf: 'bad', site: 'themes', kind: 'community_theme', id: 'community-rq-ember', decision: 'approved' });
-        assert.match(loc, /error=That form expired/);
-
-        loc = await post(admin, { csrf: adminCsrf, site: 'themes', kind: 'community_theme', id: 'community-rq-ember', decision: 'rejected', note: 'Text is hard to read' });
-        assert.match(loc, /saved=Rejected: Ember Night\./);
-        let t = await row('community-rq-ember');
-        assert.deepStrictEqual([t.review_status, Number(t.is_public), Number(t.reviewed_by), t.review_note], ['rejected', 0, 3, 'Text is hard to read'], 'recorded as the theme source records it');
-        loc = await post(admin, { csrf: adminCsrf, site: 'themes', kind: 'community_theme', id: 'community-rq-moss', decision: 'approved' });
-        assert.match(loc, /saved=Approved: Moss\./);
-        t = await row('community-rq-moss');
-        assert.deepStrictEqual([t.review_status, Number(t.is_public), Number(t.reviewed_by)], ['approved', 1, 3]);
-        r = await page(admin);
-        assert.ok(r.text.includes('No theme waits for review.') || r.text.includes('Every community theme has a decision.'), 'the section empties');
-
-        // settled-retry: the first decision stands. A stale form (the page loaded before the decision), a second
-        // admin or a retry cannot flip it, and its reviewer, time and reason stay as first recorded.
-        const settledRow = (id) => db.prepare('SELECT review_status, is_public, reviewed_by, reviewed_at, review_note FROM themes WHERE id = ?').get(id);
-        const emberFirst = await settledRow('community-rq-ember');
-        const mossFirst = await settledRow('community-rq-moss');
-        loc = await post(admin, { csrf: adminCsrf, site: 'themes', kind: 'community_theme', id: 'community-rq-ember', decision: 'approved' });
-        assert.match(loc, /error=This theme was already rejected; nothing changed/, loc);
-        loc = await post(admin, { csrf: adminCsrf, site: 'themes', kind: 'community_theme', id: 'community-rq-ember', decision: 'rejected', note: 'Another reason' });
-        assert.match(loc, /error=This theme was already rejected/, 'a repeated rejection does not rewrite the reason');
-        const admin2 = { 'x-test-user': JSON.stringify({ id: 5, role: 'admin', caps: [] }) };
-        const admin2Csrf = csrfToken({ id: 5, role: 'admin' }, 'k');   // a second admin's form (the empty page has none)
-        loc = await post(admin2, { csrf: admin2Csrf, site: 'themes', kind: 'community_theme', id: 'community-rq-moss', decision: 'rejected', note: 'Changed my mind' });
-        assert.match(loc, /error=This theme was already approved; nothing changed/, loc);
-        // Taking an approved theme down is the admin API's deliberate act (`from`); the queue's form cannot ask for it.
-        loc = await post(admin2, { csrf: admin2Csrf, site: 'themes', kind: 'community_theme', id: 'community-rq-moss', decision: 'rejected', note: 'Down', from: 'approved' });
-        assert.match(loc, /error=This theme was already approved; nothing changed/, loc);
-        assert.deepStrictEqual(await settledRow('community-rq-ember'), emberFirst, 'the first rejection, its reviewer, time and reason are kept');
-        assert.deepStrictEqual(await settledRow('community-rq-moss'), mossFirst, 'the first approval stays public with its reviewer');
-        // The admin tab's route runs the same function: 409, nothing written.
-        const [st409, out409] = await themeSource.reviewTheme(db, 5, 'community-rq-moss', 'reject', 'late');
-        assert.deepStrictEqual([st409, out409.code, out409.review_status], [409, 'theme.already_decided', 'approved']);
-        assert.deepStrictEqual(await settledRow('community-rq-moss'), mossFirst);
-
-        // blank-reason: a reason of only spaces or newlines is no reason; the theme stays pending, untouched.
-        await theme('community-rq-fern', 'Fern', '2026-12-12 08:00:00');
-        r = await page(admin);
-        assert.ok(r.text.includes('pattern=".*\\S.*"'), 'the reject form asks for a reason with words in it');
-        for (const blank of ['   ', '\t\n ', '\u00a0']) {
-            loc = await post(admin, { csrf: adminCsrf, site: 'themes', kind: 'community_theme', id: 'community-rq-fern', decision: 'rejected', note: blank });
-            assert.match(loc, /error=Say why it is rejected/, `a blank reason ${JSON.stringify(blank)} is refused`);
-            const f = await settledRow('community-rq-fern');
-            assert.deepStrictEqual([f.review_status, Number(f.is_public), f.reviewed_by, f.reviewed_at, f.review_note], ['pending', 0, null, null, null], 'pending and unchanged');
-        }
-        const [stBlank] = await themeSource.reviewTheme(db, 3, 'community-rq-fern', 'reject', '  \n ');
-        assert.strictEqual(stBlank, 400, 'the admin tab\'s route refuses it too');
-        loc = await post(admin, { csrf: adminCsrf, site: 'themes', kind: 'community_theme', id: 'community-rq-fern', decision: 'rejected', note: '  Too dim  ' });
-        assert.match(loc, /saved=Rejected: Fern\./);
-        assert.strictEqual((await settledRow('community-rq-fern')).review_note, 'Too dim', 'the reason is kept without its padding');
-
-        // pagination: 201 pending themes are counted as 201, and the one past the first page is one link away.
-        await db.prepare(`INSERT INTO themes (id, name, slug, author_id, mode, variables, is_builtin, is_public, review_status, created_at)
-            SELECT 'community-pg-' || lpad(g::text, 3, '0'), 'Paged ' || lpad(g::text, 3, '0'), 'pg-' || lpad(g::text, 3, '0'), 1, 'dark', '{}', 0, 0, 'pending',
-                CASE WHEN g <= 100 THEN '2026-11-01 08:00:00' ELSE '2026-11-02 08:00:00' END
-            FROM generate_series(1, 201) AS g`).run();
-        const cnt201 = await (await fetch(`${base}/admin/review/count`, { headers: admin })).json();
-        assert.deepStrictEqual([cnt201.total, cnt201.counts.themes], [201, 201], 'the count is the true number pending');
-        r = await page(admin);
-        assert.ok(r.text.includes('This page shows 200 of the 201 waiting.'), 'the page says it shows only part');
-        assert.ok(r.text.includes('201 in all'), 'the section counts every pending theme');
-        const idsOf = (text) => [...new Set([...text.matchAll(/name="id" value="(community-pg-\d+)"/g)].map((m) => m[1]))];
-        const first = idsOf(r.text);
-        assert.strictEqual(first.length, 200);
-        assert.ok(!first.includes('community-pg-201'));
-        const nextHref = (r.text.match(/href="(\/admin\/review\?themes_after=[^"#]+)/) || [])[1];
-        assert.ok(nextHref, 'a link reaches the rest');
-        const r2 = await (await fetch(`${base}${nextHref.replace(/&amp;/g, '&')}`, { headers: admin })).text();
-        const second = idsOf(r2);
-        assert.deepStrictEqual(second, ['community-pg-201'], 'the next page holds the remaining theme');
-        assert.ok(r2.includes('This page shows 1 of the 201 waiting.') && r2.includes('Back to the oldest') && !r2.includes('themes_after='), 'the last page links back, not on');
-        assert.strictEqual(new Set([...first, ...second]).size, 201, 'every pending theme is reachable, none twice');
-        // The admin tab's list pages the same way.
-        const api1 = await themeSource.listForReview(db, 'pending');
-        assert.deepStrictEqual([api1.themes.length, api1.total, api1.next], [200, 201, api1.themes[199].id]);
-        const api2 = await themeSource.listForReview(db, 'pending', { after: api1.next });
-        assert.deepStrictEqual([api2.themes.map((t) => t.id), api2.total, api2.next], [['community-pg-201'], 201, null]);
-
-        // Neither role: no page, no count. And nobody was alerted.
+        const ember = await row('community-rq-ember');
+        const moss = await row('community-rq-moss');
+        assert.deepStrictEqual([ember.review_status, Number(ember.is_public), ember.reviewed_by], ['approved', 1, null]);
+        assert.match(ember.review_note, /automatic/i);
+        assert.deepStrictEqual([moss.review_status, Number(moss.is_public), moss.reviewed_by], ['rejected', 0, null]);
+        assert.ok(moss.review_note, 'invalid legacy values have a recorded reason');
+        const cnt = await (await fetch(`${base}/admin/review/count`, { headers: admin })).json();
+        assert.strictEqual(cnt.total, 0);
+        assert.ok(!r.text.includes('name="id" value="community-rq-ember"'));
+        const csrf = csrfToken({ id: 3 }, 'k');
+        const loc = await post(admin, { csrf, site: 'themes', kind: 'community_theme', id: 'community-rq-ember', decision: 'rejected', note: 'stale form' });
+        assert.match(loc, /already approved/);
+        assert.deepStrictEqual(await row('community-rq-ember'), ember, 'a stale form cannot undo validation');
         assert.strictEqual((await page(nobody)).status, 403);
         assert.strictEqual((await fetch(`${base}/admin/review/count`, { headers: nobody })).status, 403);
-        assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS n FROM notifications').get()).n), notesBefore, 'no alert is sent');
+        const editorPage = await page(editor);
+        assert.ok(!editorPage.text.includes('Wiki page A'), 'automatic publications stay out of the human queue');
+        assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS n FROM notifications').get()).n), notesBefore, 'no approval notification');
     } finally {
         await new Promise((resolve) => server.close(resolve));
         await new Promise((resolve) => wiki.close(resolve));
