@@ -273,7 +273,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
                 ref: { service: read.rows[i].source_service, kind: read.rows[i].source_type, id: String(read.rows[i].source_id),
                     ...(read.rows[i].actor_subject ? { creator: String(read.rows[i].actor_subject) } : {}) },
             }));
-            await require('../views/counts').attachCounts(held, { auth, viewerSubject: auth && viewer ? viewer.subject : null, selfToken: mediaSelfToken });
+            await require('../views/counts').attachCounts(held, { auth, viewerSubject: auth && viewer ? viewer.subject : null, selfToken: mediaSelfToken, timeoutMs: 200 });
             held.forEach((h, i) => {
                 cards[i].counts = h.counts;
                 if (h.liked === true) cards[i].liked = true;
