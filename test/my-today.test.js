@@ -220,6 +220,20 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     p.sandbox.renderMachineSummary({ machines: [{ name: 'Studio PC', online: true }, { name: 'Laptop', online: false }, { id: 'revoked', revoked_at: 'x', online: true }] });
     assert.strictEqual(p.ids['td-machines-count'].textContent, '2 paired');
     assert.strictEqual(p.ids['td-machines-state'].textContent, '1 online now · Studio PC');
+    assert.strictEqual(p.ids['td-machines-summary'].hidden, false);
+    // The list could not be read (OpenVibe.Bot slow or down: the read failed, or a 200 that was not JSON gave {}):
+    // the card goes away, never "0 paired" and an offer to pair.
+    for (const unread of [null, {}, { machines: 'x' }]) {
+        p.sandbox.renderMachineSummary({ machines: [{ name: 'Studio PC', online: true }] });
+        p.sandbox.renderMachineSummary(unread);
+        assert.strictEqual(p.ids['td-machines-summary'].hidden, true, `no card for ${JSON.stringify(unread)}`);
+        assert.doesNotMatch(p.ids['td-machines-count'].textContent, /0 paired/);
+        assert.doesNotMatch(p.ids['td-machines-state'].textContent, /Pair a computer/);
+    }
+    // Truly none: the card says so and offers pairing.
+    p.sandbox.renderMachineSummary({ machines: [] });
+    assert.deepStrictEqual([p.ids['td-machines-summary'].hidden, p.ids['td-machines-count'].textContent], [false, '0 paired']);
+    assert.match(p.ids['td-machines-state'].textContent, /Pair a computer/);
 
     // ── Needs you (plan §4): the Action Center's waiting items, one button each, above the hero ──
     p = page();
