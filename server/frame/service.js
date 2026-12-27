@@ -307,14 +307,16 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
 
     async function refreshRank() {
         const scores = Object.assign({}, rank.scores);
-        // Live runs its own navbar and its own analytics: ask it for totals (live.analytics.read, totals only).
+        // Every site is ranked and summed by the same counter, the browsers' page-view beacon below. Live's own analytics
+        // (live.analytics.read, totals only) counts requests its server answered: it stands in only while the beacon does
+        // not know each of the six full days before today, the rule the stats page follows (server/stats/open.js).
         const liveToken = selfToken('openvibe.live', ['live.analytics.read']);
         const live = liveToken ? await getJson(`${svcUrl('live', 'http://127.0.0.1:3000')}/internal/analytics-summary?days=7`, { Authorization: `Bearer ${liveToken}` }) : null;
         if (live && live.summary) scores.live = Math.round(Number(live.summary.total_pageviews) || 0);
-        // Everything else: the navbar's page-view beacon, summed per site over 7 days.
+        // The navbar's page-view beacon, summed per site over 7 days.
         let tools = rank.tools || [];
         try {
-            const rows = await db.prepare("SELECT host, SUM(hits)::bigint AS n FROM frame_hits WHERE day >= substring(datetime('now', '-7 days'), 1, 10) GROUP BY host").all();
+            const rows = await db.prepare("SELECT host, SUM(hits)::bigint AS n, COUNT(DISTINCT day) FILTER (WHERE day >= substring(datetime('now', '-6 days'), 1, 10) AND day < substring(datetime('now'), 1, 10)) AS full_days FROM frame_hits WHERE day >= substring(datetime('now', '-7 days'), 1, 10) GROUP BY host").all();
             const perSite = {}; const perTool = new Map();
             const { catalog } = toolsCatalog.peek();
             const toolOfHost = new Map();
@@ -325,7 +327,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 perSite[site.id] = (perSite[site.id] || 0) + r.n;
                 const tool = toolOfHost.get(r.host); if (tool) perTool.set(tool, (perTool.get(tool) || 0) + r.n);
             }
-            for (const [id, n] of Object.entries(perSite)) if (id !== 'live') scores[id] = Math.round(id === 'network' ? n * 0.5 : n);   // the account desk is not a destination
+            const liveDays = Math.max(0, ...rows.filter((r) => (siteForHost(r.host) || {}).id === 'live').map((r) => Number(r.full_days) || 0));
+            if (scores.live && live && live.summary && liveDays < 6) delete perSite.live;
+            for (const [id, n] of Object.entries(perSite)) scores[id] = Math.round(id === 'network' ? n * 0.5 : n);   // the account desk is not a destination
             if (perTool.size) tools = [...perTool.entries()].sort((x, y) => y[1] - x[1]).slice(0, 12).map(x => x[0]);
         } catch { /* */ }
         // Signed-in history is a second opinion that also covers hosts without the shared navbar. Service names that
@@ -1533,7 +1537,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
 
     // POST /api/frame/speech — answers read aloud in an OpenVibe voice (Shared 4.308.0 ov-speak.js; server/frame/speech.js):
     // AI's /v1/audio/speech on behalf of the signed-in person, whose allowance pays.
-    const speech = privateKey && issuer ? require('./speech').createSpeech({ privateKey, issuer, aiUrl: aiUrl || 'http://127.0.0.1:4700', log: console }) : null;
+    const speech = privateKey && issuer ? require('./speech').createSpeech({ privateKey, issuer, db, aiUrl: aiUrl || 'http://127.0.0.1:4700', log: console }) : null;
     router.post('/speech', express.json({ limit: '8kb' }), async (req, res) => {
         res.set({ 'Cache-Control': 'private, no-store', Vary: 'Authorization, Origin' });
         const user = /^Bearer [A-Za-z0-9._~+/=-]{20,4096}$/.test(String(req.headers.authorization || '')) ? await personOf(req).catch(() => null) : null;
@@ -1543,7 +1547,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const out = await speech.speak({ subject, text: b.text, voice: b.voice, speed: b.speed });
         if (out.audio) { res.set('Content-Type', out.type); return res.status(200).send(out.audio); }
-        return res.status(out.status).json({ error: out.error });
+        return res.status(out.status).json({ error: out.error, code: out.code, retry_at: out.retry_at });
     });
 
     // GET /api/frame/commands?site=<host>&q= — the composer's slash commands (composer-post-ask-do.md, R3):
@@ -1647,7 +1651,8 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 // left earlier in the window.
                 const ip = req.ip;
                 const dnt = declined(req);
-                if (/^(1|true)$/.test(String(req.query.in || ''))) seen.forgetGuest(ip, ua, at);
+                const member = /^(1|true)$/.test(String(req.query.in || ''));
+                if (member) seen.forgetGuest(ip, ua, at);
                 else {
                     // Passive traffic never creates or refreshes chat identities. A privacy opt-out skips even
                     // the read and leaves this browser counted only under a generic guest label.
@@ -1656,6 +1661,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 }
                 await bump.run(host);
                 await visitors.seen({ ip, ua, host, dnt }).catch(() => {});
+                await visitors.person({ ip, ua, dnt, member }).catch(() => {});
             }
         } catch { /* counting must never fail a page */ }
         res.status(204).end();

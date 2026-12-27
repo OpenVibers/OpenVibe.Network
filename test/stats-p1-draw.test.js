@@ -39,6 +39,8 @@ const { SITES } = require('../server/frame/sites');
     await roll.run(day(0), 'openvibe.wiki', -1, false, 7, 0, 7, 2);
     // The visitors are people, not traffic: three of them are published as three, not hidden by the traffic rule.
     await db.prepare('INSERT INTO frame_visitor_days (day, host, visitors) VALUES (?, ?, ?)').run(day(0), 'openvibe.tools', 3);
+    // The visitor counter ran every day of the window (Blog had visitors on the other days), so the window has a total.
+    for (let back = 1; back < 7; back++) await db.prepare('INSERT INTO frame_visitor_days (day, host, visitors) VALUES (?, ?, ?)').run(day(back), 'openvibe.blog', 2);
 
     const stats = createOpenStats({
         db, selfToken: () => null, statusRows: () => [], now: () => NOW,

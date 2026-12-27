@@ -122,6 +122,14 @@ const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
         const html = await page.text();
         assert.ok(html.includes('<h1>Every OpenVibe site\'s numbers</h1>'));
         assert.ok(html.includes('aria-current="page">7 days</a>'), 'the window is chosen in the address, without script');
+        // The page's own tabs stay three (a phone keeps them on its width); a Report overview window asked for in the
+        // address is one tab more, the current one.
+        const tabsOf = (h) => [...h.match(/<nav class="os-tabs"[^>]*>(.*?)<\/nav>/s)[1].matchAll(/>([^<]+)<\/a>/g)].map((m) => m[1]);
+        assert.deepStrictEqual(tabsOf(html), ['7 days', '30 days', '90 days'], 'the page keeps its three range tabs');
+        const overview = await (await fetch(`${base}/stats?days=28`)).text();
+        assert.deepStrictEqual(tabsOf(overview), ['7 days', '28 days', '30 days', '90 days'], 'an overview window is shown as one tab more');
+        assert.ok(overview.includes('aria-current="page">28 days</a>'), 'and it is the current one');
+        assert.deepStrictEqual(tabsOf(await (await fetch(`${base}/stats?days=1`)).text()), ['Today', '7 days', '30 days', '90 days'], 'a one-day window is today');
         assert.ok(/class="os-site".*<span class="os-pre">OpenVibe.<\/span>Tools<\/b>/s.test(html) && html.includes('openvibe.tools'), 'a card per site');
         assert.ok(html.includes('"@type":"Dataset"'), 'described as a dataset for search engines');
         assert.ok(stats.ttlMs === 5 * 60 * 1000, 'held five minutes (server/index.js keeps the 30-day window warm)');

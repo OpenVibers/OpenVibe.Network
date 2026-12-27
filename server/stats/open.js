@@ -34,6 +34,9 @@ const esc = seo.esc;
 const DAY = 86400000;
 const CHART_PACE_START = 5 * 60 * 60 * 1000;
 const WINDOWS = [1, 7, 28, 30, 90, 365];
+// The page's own range tabs: the other windows are there for the Report overview (JSON), and a page asked for one of
+// them shows it as one tab more, so a phone keeps the row on its width.
+const PAGE_WINDOWS = [7, 30, 90];
 const TTL_MS = 5 * 60 * 1000;
 const LIVE_NUMBER_TTL_MS = DAY;
 // The network's own share card, the one the home page and /sites carry (served at /shared/social/network.jpg).
@@ -483,17 +486,22 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             if (!seen) return null;                         // nothing to show: unknown, never a measured zero
             return hidden && total === 0 ? null : total;       // only hidden days besides the zeros: unknown, not a zero
         };
+        /** Does the browsers' counter know every one of these days of a site? */
+        const covers = (e, days_, list) => !!e && e[days_].size > 0 && list.every((d) => e[days_].has(d));
         const useOfSite = (s) => (uses && uses.sites.get(s.service)) || (uses && uses.sites.get(s.id))
             || (s.id === 'media-hub' && uses && uses.sites.get('video')) || (s.id === 'stream' && uses && uses.sites.get('openre')) || null;
         const sites = openSites.map((s) => {
             const e = pv && pv.get(s.id);
             const isLive = s.id === 'live';
-            // The counts as they are; what the page publishes is decided by one rule, for every source. Live counts
-            // its own visits: its own analytics answers the window when the new source does not fully cover it
-            // (its days are not split out), and the people it counts keep their own numbers either way. Each window
-            // is answered on its own: a source may have the days of this window and not the days of the one before.
-            const liveNow = isLive && livePv ? livePv.total : null;
-            const liveBefore = isLive && livePv ? livePv.prev : null;
+            // The counts as they are; what the page publishes is decided by one rule, for every source. Every site is
+            // counted the same way, Live included: by the browser that opened the page. Live's own analytics counts
+            // requests its server answered (12-27: thirty times the browsers' count, most of it programs and files), so
+            // it stands in only for a window the browsers' counter does not cover day by day, and a window is never
+            // compared with one the other counter answered.
+            const sameNow = isLive && covers(e, 'daily', window.slice(0, -1));   // today may not have had a visit yet
+            const sameBefore = isLive && covers(e, 'prevDaily', prevWindow);
+            const liveNow = isLive && livePv && !sameNow ? livePv.total : null;
+            const liveBefore = isLive && livePv && !sameNow ? livePv.prev : null;
             const ownTotal = e ? sumDays(e.daily, window[0], window[window.length - 1]) : null;
             const ownPrev = e ? sumDays(e.prevDaily, prevWindow[0], prevWindow[prevWindow.length - 1]) : null;
             const fullNow = !!(e && e.p1FullNow);
@@ -501,18 +509,22 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             // A partial new-source window never claims the whole summary: uncovered days are unknown, and for Live
             // the window stays its own analytics total. A fully covered all-hidden window remains unknown (null).
             const rawTotal = isLive ? (fullNow ? ownTotal : (liveNow != null ? liveNow : ownTotal)) : ownTotal;
-            const rawPrev = isLive ? (fullBefore ? ownPrev : (liveBefore != null ? liveBefore : ownPrev)) : ownPrev;
+            const rawPrev = isLive ? (fullBefore ? ownPrev : (liveBefore != null ? liveBefore : (sameNow && !sameBefore ? null : ownPrev))) : ownPrev;
             const total = publish(rawTotal);
             const prev = publish(rawPrev);
             const opens24 = e ? publish(dayValue(e.daily, today)) : null;
-            // The seven days and the seven before them, from the 7-day reading: Live's own week where the new source
-            // does not cover all of it, as on the 7-day view.
+            // The seven days and the seven before them, from the 7-day reading, by the same rule as the window: Live's
+            // own week only where the browsers' counter does not cover the week day by day, and a full week is never
+            // compared with a week the counter saw only part of.
             const e7 = pv7 && pv7.get(s.id);
             const live7 = isLive && livePv7 ? livePv7 : null;
+            const same7Now = isLive && covers(e7, 'daily', daysOf(7, at).slice(0, -1));
+            const same7Before = isLive && covers(e7, 'prevDaily', daysBefore(7, at));
             let opens7 = e7 ? sumDays(e7.daily, sevenFrom, today) : null;
-            if (live7 && !(e7 && e7.p1FullNow) && live7.total != null) opens7 = publish(live7.total);
+            if (live7 && !same7Now && !(e7 && e7.p1FullNow) && live7.total != null) opens7 = publish(live7.total);
             let opensPrev7 = e7 ? sumDays(e7.prevDaily, prevFrom, prevSevenTo) : null;
-            if (live7 && !(e7 && e7.p1FullBefore) && live7.prev != null) opensPrev7 = publish(live7.prev);
+            if (live7 && !same7Now && !(e7 && e7.p1FullBefore) && live7.prev != null) opensPrev7 = publish(live7.prev);
+            if (same7Now && !same7Before) opensPrev7 = null;
             const use = useOfSite(s);
             const t = tr && tr.byJob.get(s.service);
             return {
@@ -525,8 +537,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 ...(opens7 != null || opensPrev7 != null ? { growth_7d_pct: change(opens7, opensPrev7) } : {}),
                 ...(use ? { uses_24h: use.u24, uses_7d: use.u7, uses_prev_7d: use.uPrev } : {}),
                 daily: e ? window.map((d) => ({ day: d, n: publish(dayValue(e.daily, d)) })) : null,
-                ...(isLive && livePv ? { unique_visitors: livePv.visitors, signed_in_people: livePv.people } : {}),
-                ...(!isLive && vis && vis.has(s.id) ? {
+                ...(isLive && livePv ? { ...(sameNow ? {} : { unique_visitors: livePv.visitors }), signed_in_people: livePv.people } : {}),
+                ...((!isLive || sameNow) && vis && vis.has(s.id) ? {
                     unique_visitors: vis.get(s.id).total,
                     visitors_prev: vis.get(s.id).prev,
                     visitors_daily: window.map((d) => ({ day: d, n: vis.get(s.id).daily.get(d) })),
@@ -601,12 +613,14 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const sumPrevTotals = shownPrevTotals.reduce((a, v) => a + v, 0);
         // A total no site may say is unknown, never a measured zero.
         const pvTotal = shownTotals.length ? (sites.some((s) => s.pageviews == null) && sumTotals === 0 ? null : publish(sumTotals)) : null;
-        const pvPrev = shownPrevTotals.length ? (sites.some((s) => s.pageviews_prev == null) && sumPrevTotals === 0 ? null : publish(sumPrevTotals)) : null;
+        // Live counted now and unknown before: the period before is unknown for the whole network too, not smaller by Live.
+        const unpaired = sites.some((s) => s.id === 'live' && s.pageviews != null && s.pageviews_prev == null);
+        const pvPrev = shownPrevTotals.length && !unpaired ? (sites.some((s) => s.pageviews_prev == null) && sumPrevTotals === 0 ? null : publish(sumPrevTotals)) : null;
         const sources = [];
         const from = new Set([...(pv ? pv.values() : [])].flatMap((e) => e.source));
         if (from.has('p1')) sources.push('the P1 rollups');
         if (from.has('beacon')) sources.push("the shared navbar's anonymous counter");
-        if (livePv) sources.push("OpenVibe.Live's own analytics");
+        if (livePv && !covers(pv && pv.get('live'), 'daily', window.slice(0, -1))) sources.push("OpenVibe.Live's own analytics");
         return {
             generated_at: new Date(now()).toISOString(), window_days: days,
             note: `Counts only, never about a person. Page views come from ${sources.join(', ')} (day and site); traffic is Prometheus by route template over 24 hours. A page-view count of one to four is hidden.`,
@@ -786,7 +800,8 @@ const tile = (label, value, sub, extra = '') => `<div class="os-tile"><span clas
 function render(data, days, { releaseId, now = Date.now() } = {}) {
     const d = data || { totals: {}, sites: [] };
     const T = d.totals || {};
-    const tabs = WINDOWS.map((w) => `<a href="/stats${w === 30 ? '' : `?days=${w}`}"${w === days ? ' aria-current="page"' : ''}>${w} days</a>`).join('');
+    const tabs = WINDOWS.filter((w) => PAGE_WINDOWS.includes(w) || w === days)
+        .map((w) => `<a href="/stats${w === 30 ? '' : `?days=${w}`}"${w === days ? ' aria-current="page"' : ''}>${w === 1 ? 'Today' : `${w} days`}</a>`).join('');
     const siteRows = (d.sites || []).map((s) => {
         const t = s.traffic_24h;
         return `<li class="os-site">
