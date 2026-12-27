@@ -11,7 +11,7 @@ function createPaymentsStatus({ billingUrl, fetchImpl = globalThis.fetch, now = 
                 let open = false;
                 try {
                     const res = await fetchImpl(`${String(billingUrl || '').replace(/\/+$/, '')}/api/v1/rates`, {
-                        headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(2000),
+                        headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(2000),
                     });
                     if (res && res.ok) open = (await res.json())?.payments?.open === true;
                 } catch { /* A failed read cannot invite payment. */ }

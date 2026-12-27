@@ -167,6 +167,7 @@ const REVIEWED = {
     'server/domains/catalog.js fetch': [3, 'the tools catalog URL from operator config'],
     'server/today/live-follows.js fetch': [1, 'Live\'s internal URL from config (OV_LIVE_INTERNAL_URL): its public list of live streams, fixed path, 2.5 s timeout, held 10 s; never a request value'],
     'server/money/reasons.js fetch': [1, 'Quest\'s public catalog URL from operator config (QUESTS_URL, default https://openvibe.quest): the fixed /api/v1/quests path, 2.5 s timeout, held 10 minutes; it only names a quest id already in a ledger reason, and no request value names a host'],
+    'server/home/payments.js fetch': [1, 'Billing internal URL from operator config (config.services.billing.internalUrl): fixed /api/v1/rates path to read the payment switch for the front door, no request value names a host, redirects refused, 2 s timeout; an error means closed'],
     'server/coins/routes.js fetch': [1, 'Billing internal URL from config (the person\'s Vibes with their own token, 2 s timeout)'],
     'server/usage/routes.js fetch': [1, 'Codes internal URL from config, fixed path /api/v1/me/spare (the person\'s plan windows with their own token, 2 s timeout); nothing from the request reaches the URL'],
     'server/today/receipts.js fetch': [1, 'Mail\'s internal URL from config (OV_MAIL_INTERNAL_URL, loopback 5250): the person\'s own token to the fixed path /api/v1/me/mail/receipts, 2.5 s timeout; never a request value names a host'],
