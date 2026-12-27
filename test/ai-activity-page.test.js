@@ -26,6 +26,9 @@ async function main() {
     assert.match(html, /A public moment/);
     assert.match(html, /src="https:\/\/openvibe.media\/moment.jpg"/);
     assert.match(html, /max-width:1280px/);
+    // Each area has a colour of its own: no two parts of the chart look the same.
+    const areaColors = [...html.matchAll(/class="aiw-card" style="--site-color:([^;"]+)/g)].map((m) => m[1]);
+    assert.ok(areaColors.length && new Set(areaColors).size === areaColors.length, 'one colour per area: ' + areaColors.join(' | '));
     assert.match(html, /ov-metrics.js/);
     assert.equal((html.match(/<tr>/g) || []).length, 25);
     assert.equal((render(day, { range: '7d' }).match(/<tr>/g) || []).length, 8);
