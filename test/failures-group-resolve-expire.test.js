@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { visibleBuckets } = require('../server/actions/visible');
+const { visibleBuckets, onContract } = require('../server/actions/visible');
 const DAY = 86400000;
 const now = Date.parse('2026-12-26T12:00:00Z');
 const item = (id, ago, extra = {}) => ({ id, service: 'ai', kind: 'ai_run', skill: 'blog.draft_post', title: 'Draft a blog post',
@@ -13,6 +13,10 @@ assert.equal(out.failed.length, 1);
 assert.equal(out.failed[0].failure_count, 19);
 assert.equal(out.failed[0].failures.length, 19);
 assert.equal(out.failed[0].id, 'r0', 'the most recent run is the single retry target');
+const pinned = new Set(Object.keys(require('openvibe-contracts/contracts/common/action-item.v1.json').properties));
+assert.deepEqual(Object.keys(onContract(out.failed[0])).filter((key) => !pinned.has(key)), [], 'the answer carries only fields the pinned contract names');
+const grouped = onContract(out.failed[0], new Set([...pinned, 'failure_count', 'failures']));
+assert.deepEqual([grouped.failure_count, grouped.failures.length], [19, 19], 'a contract that names the group fields gets them');
 out = visibleBuckets({ ...buckets, failed: [...failures, item('different', 1, { run_error: { code: 'output.empty' } }), item('other-work', 1, { skill: 'image.make' })] }, { now });
 assert.equal(out.failed.length, 3, 'different reasons and work kinds stay separate');
 out = visibleBuckets({ ...buckets, failed: failures, done: [item('ok', 3, { bucket: 'done', state: 'succeeded' })] }, { now });

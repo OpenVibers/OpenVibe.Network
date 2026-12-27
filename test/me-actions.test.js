@@ -107,6 +107,7 @@ try {
     const doc = r.body;
     const legacyDoc = { ...doc, buckets: Object.fromEntries(Object.entries(doc.buckets).map(([name, items]) => [name, items.map(({ run_error, skill, subject, model, maker, duration_ms, step, ...legacy }) => legacy)])) };
     assert.ok(validate('network.me-actions-result@1', legacyDoc).valid, JSON.stringify(validate('network.me-actions-result@1', legacyDoc).errors));
+    assert.ok(validate('network.me-actions-result@1', doc).valid, `the whole answer is the pinned contract: ${JSON.stringify(validate('network.me-actions-result@1', doc).errors)}`);
     assert.deepStrictEqual(doc.sources, { network: 'ok', actor: 'ok', codes: 'not_connected', ai: 'timeout', domains: 'ok' });
     assert.strictEqual(doc.partial, true, 'a timeout makes the answer partial');
     assert.deepStrictEqual(doc.counts, { running: 1, waiting: 5, scheduled: 1, done: 0, failed: 1 });

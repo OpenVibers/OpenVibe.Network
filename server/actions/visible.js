@@ -1,6 +1,9 @@
 'use strict';
 
 const DAY = 86_400_000;
+// The fields the pinned common.action-item@1 names. Network answers only these, so a field a newer Contracts release
+// adds (failure_count, failures) reaches the wire when that release is pinned here, never before.
+const ITEM_FIELDS = new Set(Object.keys(require('openvibe-contracts/contracts/common/action-item.v1.json').properties));
 const stamp = (item) => Date.parse(item.updated_at);
 const kind = (item) => JSON.stringify([item.service, item.skill || item.kind]);
 const work = (item) => JSON.stringify([item.service, item.work_key || [item.skill || item.kind, item.title]]);
@@ -30,4 +33,9 @@ function visibleBuckets(buckets, { now, clearedThrough = 0 }) {
         && stamp(item) <= now && item.origin !== 'service') };
 }
 
-module.exports = { visibleBuckets };
+/** One answered item, cut to the fields its pinned contract allows (it forbids any other). */
+function onContract(item, fields = ITEM_FIELDS) {
+    return Object.fromEntries(Object.entries(item).filter(([key]) => fields.has(key)));
+}
+
+module.exports = { visibleBuckets, onContract };

@@ -46,7 +46,7 @@ const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 
 const clip = (s, n) => { const t = String(s == null ? '' : s).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const ERROR_MAP = require('openvibe-contracts/manifests/ai-run-error-codes.v1.json').codes;
-const { visibleBuckets } = require('./visible');
+const { visibleBuckets, onContract } = require('./visible');
 function safeItem(it) {
     const detail = String(it.error || it.summary || '');
     const code = it.run_error && it.run_error.code || (detail.includes('no provider on this route') ? 'route.unavailable'
@@ -126,7 +126,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         buckets = visibleBuckets(buckets, { now: now(), clearedThrough: Number(dismissed && dismissed.cleared_through) || 0 });
         for (const b of BUCKETS) {
             buckets[b].sort((x, y) => (b === 'scheduled' ? String(x.next_run_at || '').localeCompare(String(y.next_run_at || '')) : String(y.updated_at).localeCompare(String(x.updated_at))));
-            buckets[b] = buckets[b].slice(0, PER_BUCKET);
+            buckets[b] = buckets[b].slice(0, PER_BUCKET).map((it) => onContract(it));
         }
         const doc = {
             buckets, counts: Object.fromEntries(BUCKETS.map((b) => [b, buckets[b].length])), sources,
