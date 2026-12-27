@@ -8,7 +8,7 @@ use the Media object ID so a replacement cannot inherit the previous conversatio
 
 ## Publication and removal
 
-Migration 0165 only links existing public feed rows whose picture still matches an
+Migration 0166 only links existing public feed rows whose picture still matches an
 active public account. It never creates a feed row from an account's avatar alone.
 Legacy non-object pictures remain Network-only. The sharing preference defaults to
 on, appears under the avatar field, persists, and is included in account export.

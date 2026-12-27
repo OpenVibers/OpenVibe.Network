@@ -26,7 +26,7 @@ function available(url, fetchImpl = mediaFetch, checked = null) {
 async function ask(url, fetchImpl) {
     if (!objectId(url)) return false;
     try {
-        const r = await fetchImpl(url, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(2500) });
+        const r = await fetchImpl(url, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(1200) });
         if (r.status >= 500 || r.status === 429) return null;
         return r.ok && /^image\//i.test(r.headers.get('content-type') || '');
     } catch { return null; }
@@ -51,7 +51,12 @@ async function filterVisible(db, rows, fetchImpl, checked = null) {
 
 function createPictureRoutes({ db, requireAuth, fetchImpl = mediaFetch }) {
     const r = express.Router();
-    r.use((_req, res, next) => { res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' }); next(); });
+    // Reading is open to every site; a write keeps the allow-list's own answer (a `*` cannot go with a signed-in request).
+    r.use((req, res, next) => {
+        res.set('Cache-Control', 'no-store');
+        if (['GET', 'HEAD'].includes(req.method) && !res.get('Access-Control-Allow-Origin')) res.set('Access-Control-Allow-Origin', '*');
+        next();
+    });
     const select = `SELECT f.id, f.source_id, f.picture_url, f.actor_subject, f.occurred_at, u.display_name, u.username
         FROM feed_items f JOIN users u ON u.subject_id = f.actor_subject WHERE ${PUBLIC}
         AND u.profile_pics_share = true AND f.url LIKE 'https://openvibe.pics/faces/%'`;

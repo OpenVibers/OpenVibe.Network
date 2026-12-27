@@ -175,7 +175,7 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
      * picture became current. The account is read again under its row lock before the row is written (review of
      * 8d94a093, point 3): an opt-out, a private profile, a ban, a test flag or a newer picture that committed after the
      * avatar write is seen here, and one that commits while this runs waits for the lock and its withdrawal trigger
-     * (migrations/0165) then sees this row. An opt-out after the picture became current withdraws it from both places,
+     * (migrations/0166) then sees this row. An opt-out after the picture became current withdraws it from both places,
      * as the trigger does for a row that already existed, so the feed never keeps a card that links to Pics.
      */
     async function feedNote(u, url, before) {

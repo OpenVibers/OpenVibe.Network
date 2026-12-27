@@ -1,10 +1,10 @@
 'use strict';
-// migrations/0165_profile_pictures_on_pics.sql on a database that production already migrated.
+// migrations/0166_profile_pictures_on_pics.sql on a database that production already migrated.
 //
 // Review of 8d94a093, point 2: the file was numbered 0164, beside main's 0164_online_listed.sql, and the openvibe-sdk/db
 // runner refuses two migrations with one number, so the merged tree did not migrate or boot. This test migrates a
-// database with the ledger production has before this change (every file numbered below 0165, main's last being 0164),
-// writes the feed rows that release left, then runs the real directory plus a later migration: 0165 applies on top,
+// database with the ledger production has before this change (every file numbered below 0166, main's last being 0165),
+// writes the feed rows that release left, then runs the real directory plus a later migration: 0166 applies on top,
 // once, and a later valid migration does not break the test (the ledger is pinned by number, not "every file but mine").
 //
 // Review of 8d94a093, point 4: the reads leave a test account (users.is_test) out, but the migration's cleanup and its
@@ -23,14 +23,14 @@ const pictures = require('../server/profile/pictures');
 
 const MIGRATIONS = path.join(__dirname, '..', 'migrations');
 const quiet = { log() {}, warn() {}, error() {} };
-const FIRST = '0165';           // this change's migration
-const MAIN_LAST = '0164';       // main's last migration below it (0164_online_listed.sql): production's ledger before it
+const FIRST = '0166';           // this change's migration
+const MAIN_LAST = '0165';       // main's last migration below it (0165_wiki_feed_reconciliation.sql): production's ledger before it
 
 (async () => {
     const files = fs.readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
     assert.strictEqual(new Set(files.map((f) => f.slice(0, 4))).size, files.length, 'every migration number is unique');
-    assert.ok(files.includes('0165_profile_pictures_on_pics.sql'));
-    assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === '0164'), ['0164_online_listed.sql'], 'this change does not reuse main\'s 0164');
+    assert.ok(files.includes('0166_profile_pictures_on_pics.sql'));
+    assert.deepStrictEqual(files.filter((f) => f.slice(0, 4) === '0165'), ['0165_wiki_feed_reconciliation.sql'], 'this change does not reuse main\'s 0164');
     const before = files.filter((f) => f.slice(0, 4) < FIRST);
     assert.strictEqual(before[before.length - 1].slice(0, 4), MAIN_LAST, 'the fixture is the ledger production had before this change');
 
@@ -69,11 +69,11 @@ const MAIN_LAST = '0164';       // main's last migration below it (0164_online_l
         await upsertItem(db, old(74, tester, media(T)));
         await upsertItem(db, old(75, legacy, legacyUrl));
 
-        // The real directory plus a later migration: 0165 applies on top, and a later number is fine.
+        // The real directory plus a later migration: 0166 applies on top, and a later number is fine.
         const later = { '9999_later_example.sql': '-- phase: expand\nCREATE TABLE IF NOT EXISTS later_example (id integer);\n' };
         const all = dir(files, later);
         const first = await asOwner((o) => o.migrate({ dir: all, log: quiet }));
-        assert.deepStrictEqual(first.applied.slice(0, 1).map((m) => [m.id, m.name, m.phase]), [['0165', 'profile_pictures_on_pics', 'expand']]);
+        assert.deepStrictEqual(first.applied.slice(0, 1).map((m) => [m.id, m.name, m.phase]), [['0166', 'profile_pictures_on_pics', 'expand']]);
         assert.strictEqual(first.applied[first.applied.length - 1].id, '9999', 'a migration after this change applies after it');
         assert.deepStrictEqual(first.held, []);
         assert.deepStrictEqual((await asOwner((o) => o.migrate({ dir: all, log: quiet }))).applied, [], 'already applied');
@@ -105,7 +105,7 @@ const MAIN_LAST = '0164';       // main's last migration below it (0164_online_l
         // A test account flagged before the migration has nothing left to resurrect either.
         await db.prepare('UPDATE users SET is_test = 0 WHERE id = 74').run();
         assert.equal((await get('/pictures/' + T)).status, 404);
-        console.log('0165 applies on the ledger before it, keeps historical keys, and leaves test accounts\' pictures out');
+        console.log('0166 applies on the ledger before it, keeps historical keys, and leaves test accounts\' pictures out');
     } finally {
         if (server) await new Promise((r) => server.close(r));
         await t.close();
