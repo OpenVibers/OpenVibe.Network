@@ -199,7 +199,7 @@ function mount(app, { aiUrl = 'http://127.0.0.1:4700', releaseId = '', fetchImpl
             const [d, results] = await Promise.all([day(), examples()]);
             if (!d) return res.set('Cache-Control', 'no-store').status(503).json({ error: 'Counts unavailable' });
             const latest = Object.entries(results).flatMap(([site, rows]) => rows.map((x) => ({ site, ...x })))
-                .sort((a, b) => (b.published_at || '').localeCompare(a.published_at || ''))[0] || null;
+                .filter((x) => x.published_at).sort((a, b) => (b.published_at || '').localeCompare(a.published_at || ''))[0] || null;
             return res.set('Cache-Control', 'public, max-age=60').json({ as_of: new Date(d.to).toISOString(), total: d.total,
                 previous_total: d.previous?.total ?? null, last_week_total: d.lastWeek?.total ?? null, latest });
         } catch (err) { next(err); }

@@ -6,6 +6,16 @@ async function main() {
     assert.deepEqual(parse('live', { items: [moment, { ...moment, kind: 'paste' }, { ...moment, ai: false }, { ...moment, href: 'https://other.example/private' }] }), [
         { title: 'A public moment', url: 'https://openvibe.live/v/public', published_at: '2026-12-26T12:00:00.000Z', image: 'https://openvibe.media/public.jpg' },
     ]);
+    // producer-clip-destinations: Live's feed links a clip to its OpenVibe.Video page; a missing address is never a link.
+    for (const href of ['https://openvibe.video/c/7', 'https://openvibe.video/watch?v=dQw4w9WgXcQ']) {
+        assert.deepEqual(parse('live', { items: [{ ...moment, href }] }).map((x) => x.url), [href]);
+    }
+    for (const href of [undefined, null, '', '   ']) assert.deepEqual(parse('live', { items: [{ ...moment, href }] }), [], `href ${JSON.stringify(href)}`);
+    for (const href of ['https://openvibe.video/c/7?t=5', 'https://openvibe.video/watch?v=dQw4w9WgXcQ&list=x', 'https://openvibe.video/watch?v=short',
+        'https://openvibe.video/v/12', 'http://openvibe.video/c/7', 'https://evil.openvibe.video/c/7', 'https://u@openvibe.video/c/7']) {
+        assert.deepEqual(parse('live', { items: [{ ...moment, href }] }), [], href);
+    }
+    assert.deepEqual(parse('live', { items: [{ ...moment, ai: false, href: 'https://openvibe.video/c/7' }] }), []);
     assert.equal(parse('rundown', { topics: [{ slug: 'today', title: 'Today' }] })[0].url, 'https://openvibe.live/rundown/t/today');
     assert.equal(parse('food', '<h2><a href="/recipes/library/dinner">Dinner &amp; friends</a></h2>')[0].title, 'Dinner & friends');
     assert.equal(parse('blog', 'Latest: <a href="/desks/dev/a-week">A week</a> (<time datetime="2026-12-26">')[0].url, 'https://openvibe.blog/desks/dev/a-week');

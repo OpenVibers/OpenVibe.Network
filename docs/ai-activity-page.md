@@ -12,7 +12,7 @@ Network reads AI's `/api/v1/work-day` once per five minutes, shares concurrent r
 
 `server/ai-work-examples.js` reads existing anonymous lists, projects only title/link/publication time/image, and keeps results for one minute. It sends no identity, rejects redirects, bounds response size and time, and drops examples on refresh failure. No detail page is fetched. No user-requested outputs or private source APIs are used.
 
-- Live: `/api/content/moments?type=clips&sort=new&limit=2`, only `kind: clip, ai: true`, never personal captures; its source feed checks public stream visibility.
+- Live: `/api/content/moments?type=clips&sort=new&limit=2`, only `kind: clip, ai: true`, never personal captures; links go to the clip's OpenVibe.Video page (`/c/<id>` or `/watch?v=<watch id>`) the feed names, and a clip without one is left out; its source feed checks public stream visibility.
 - The Rundown: `/api/rundown/topics?sort=recent&limit=2`, anonymous topics already restricted to public live segments.
 - Food: `/recipes/library`, newest published AI library dishes, not personal recipe suggestions.
 - Blog: `/desks`, the newest approved published desk results, excluding satire.

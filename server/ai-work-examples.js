@@ -10,7 +10,19 @@ const text = (s) => String(s || '').replace(/<[^>]*>/g, '').replace(/&(?:amp|lt|
     return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
 }).replace(/\s+/g, ' ').trim().slice(0, 180);
 function link(value, origin) {
+    if (typeof value !== 'string' || !value.trim()) return null; // never turn a missing address into the site's home page
     try { const u = new URL(value, origin); return u.origin === origin && !u.username && !u.password && !u.search && !u.hash ? u.href : null; } catch { return null; }
+}
+// Live's moments feed names a clip's canonical OpenVibe.Video page: /c/<id>, or /watch?v=<watch id> when Media minted one.
+function videoLink(value) {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    try {
+        const u = new URL(value);
+        if (u.origin !== 'https://openvibe.video' || u.username || u.password || u.hash) return null;
+        if (/^\/c\/[1-9]\d{0,15}$/.test(u.pathname) && !u.search) return u.href;
+        const keys = [...u.searchParams.keys()];
+        return u.pathname === '/watch' && keys.length === 1 && keys[0] === 'v' && /^[A-Za-z0-9_-]{11}$/.test(u.searchParams.get('v')) ? u.href : null;
+    } catch { return null; }
 }
 function picture(value) {
     try {
@@ -20,7 +32,7 @@ function picture(value) {
     } catch { return null; }
 }
 function item(key, title, url, at, image) {
-    const href = link(url, ORIGINS[key]), name = text(title);
+    const href = (key === 'live' && videoLink(url)) || link(url, ORIGINS[key]), name = text(title);
     if (!href || !name) return null;
     return { title: name, url: href, published_at: Number.isFinite(Date.parse(at)) ? new Date(at).toISOString() : null,
         ...(picture(image) ? { image: picture(image) } : {}) };

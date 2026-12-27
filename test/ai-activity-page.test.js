@@ -44,7 +44,7 @@ async function main() {
     now = 360000; next = () => { throw new Error('away'); };
     assert.equal((await read()).total, 240);
     now = 25 * HOUR; assert.equal(await read(), null);
-    let current = null;
+    let current = null, results = examples;
     const app = express();
     const cors = require('../server/public-cors');
     const guard = cors.originGuard((origin) => origin === 'https://openvibe.live', { log: quiet });
@@ -55,7 +55,7 @@ async function main() {
         descriptor: { id: 'network', name: 'OpenVibe.Network', home: 'https://openvibe.network', forAgents: false },
         render: require('../server/agent-pages').createAgentPages().renderPublicPage,
     });
-    mount(app, { day: async () => current, examples: async () => examples, applyLook: (s) => s });
+    mount(app, { day: async () => current, examples: async () => results, applyLook: (s) => s });
     const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
     try {
         const base = `http://127.0.0.1:${server.address().port}`;
@@ -64,6 +64,16 @@ async function main() {
         const response = await fetch(base + '/api/v1/ai/work', { headers: { Origin: 'https://openvibe.live' } });
         assert.equal(response.headers.get('access-control-allow-origin'), 'https://openvibe.live');
         assert.deepEqual(await response.json(), { as_of: new Date(day.to).toISOString(), total: 240, previous_total: 200, last_week_total: 120, latest: { site: 'live', ...examples.live[0] } });
+        // latest-needs-date: an undated Food dish stays in its card but is never the feed's latest result.
+        const dish = { title: 'An undated dish', url: 'https://openvibe.food/recipes/library/dish', published_at: null };
+        results = { food: [dish] };
+        assert.equal((await (await fetch(base + '/api/v1/ai/work')).json()).latest, null);
+        assert.match(await (await fetch(base + '/ai')).text(), /An undated dish/);
+        results = { food: [dish], live: examples.live };
+        assert.deepEqual((await (await fetch(base + '/api/v1/ai/work')).json()).latest, { site: 'live', ...examples.live[0] });
+        results = {};
+        assert.equal((await (await fetch(base + '/api/v1/ai/work')).json()).latest, null);
+        results = examples;
         const page = await fetch(base + '/ai?range=30d');
         const pageHtml = await page.text(); assert.match(pageHtml, /7,200 finished/); assert.match(pageHtml, /A public moment/);
         const twin = await fetch(base + '/ai.md?range=7d');
