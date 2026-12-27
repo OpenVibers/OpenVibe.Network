@@ -8,6 +8,8 @@
  *   GET  /api/admin/setup?service=<id>    the same, with that one service given its full time (its "Try again")
  *   GET  /api/admin/setup?kept=1          also the rows a service that does not answer now gave last time (kept_at)
  *   POST /api/admin/setup/tasks/:key      { done, evidence } marks one of Network's own to-dos done (or not done)
+ *   POST /api/admin/setup/sign-in-check   "Check all now" under Sign-in apps: the sign-in key watch's check, right away
+ *                                         (server/auth/providers/watch.js checkAll), one answer per switched-on app
  * The GET also carries email_limits: Network's daily email limits and which one applies (../notifications/email-limits.js).
  *
  * Owner only on every route. Setup holds no value: a key row is a field of the owning service's config namespace
@@ -926,6 +928,38 @@ function createSetupRoutes(opts = {}) {
         } catch (err) {
             log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
             send(res, 500, { ok: false, error: 'The to-do could not be saved', code: 'setup.internal' });
+        }
+    });
+
+    // "Check all now" (plan new 31): the very check the sign-in key watch runs on its schedule, Setup's Test on every
+    // sign-in app that is set up and switched on, now, with each app's answer (works, not working, or unknown). Each Test
+    // is recorded as Setup's is (health.js: a confirmed "off" hides the button, a pass brings it back); no switch, key,
+    // row state or alert changes. A second press while one runs gets the same answer, but only while the sign-in settings are the
+    // ones that check started from: a key saved or an app switched since then (the store's revision moved) starts a
+    // check of its own, so the answer is never about keys that are no longer stored.
+    let signinCheck = null;   // { revision, promise }
+    r.post('/sign-in-check', async (req, res) => {
+        try {
+            const db = dbOf(req);
+            const locals = req.app.locals || {};
+            const baseUrl = opts.baseUrl || String((locals.config || {}).baseUrl || 'https://openvibe.network');
+            const fetchImpl = opts.signinFetch || (locals.signIn && locals.signIn.fetch) || null;
+            const revision = (await require('../auth/providers/config').forDb(db, baseUrl)).revision();
+            if (!signinCheck || signinCheck.revision !== revision) {
+                const run = { revision, promise: null };
+                run.promise = require('../auth/providers/watch').checkAll({ db, baseUrl, fetch: fetchImpl, ...(opts.signinTest ? { test: opts.signinTest } : {}) })
+                    .finally(() => { if (signinCheck === run) signinCheck = null; });
+                signinCheck = run;
+            }
+            const out = await signinCheck.promise;
+            try {
+                await db.prepare('INSERT INTO audit_log (user_id, action, details) VALUES (?, ?, ?)')
+                    .run(req.user.id, 'setup_signin_check', JSON.stringify({ checked: out.results.length, failing: out.results.filter((x) => !x.ok && !x.unknown).map((x) => x.id), unknown: out.results.filter((x) => x.unknown).map((x) => x.id) }));
+            } catch (err) { log.warn(`[Setup] audit row failed: ${err.message}`); }
+            send(res, 200, { ok: true, checked_at: new Date(now()).toISOString(), master_on: out.master_on, apps: out.results });
+        } catch (err) {
+            log.error(`[Setup] ${err && err.message ? String(err.message).split('\n')[0].slice(0, 200) : 'failed'}`);
+            send(res, 500, { ok: false, error: 'The sign-in apps could not be checked', code: 'setup.internal' });
         }
     });
 

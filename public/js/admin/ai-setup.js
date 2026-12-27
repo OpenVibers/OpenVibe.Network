@@ -486,7 +486,7 @@ async function saveAiSetupKey(stepId) {
 function aiSetupTestHtml(step, out) {
     const a = out.answer || {};
     let answer = '';
-    if (a.image) answer = `<img class="setup-picture" src="${esc(a.image)}" width="256" height="256" alt="The picture the test made">`;
+    if (a.image) answer = `<img class="setup-picture" src="${esc(a.image)}" ${OpenVibeIconSizes.attrs(256)} alt="The picture the test made">`;
     else if (a.text) answer = `<blockquote>${esc(a.text)}</blockquote>`;
     else if (a.title) answer = `<p><a href="${esc(a.url || '#')}" target="_blank" rel="noopener noreferrer">${esc(a.title)}</a> <span class="muted">· ${Number(a.count) || 0} results</span></p>`;
     else if (step.id === 'embedding') answer = `<p class="setup-vector">${Number(a.dimensions) || 0} numbers: ${(a.sample || []).map((n) => Number(n).toFixed(3)).join(', ')} …</p>`;

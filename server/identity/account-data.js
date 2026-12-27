@@ -248,6 +248,9 @@ async function networkPart(db, userId) {
         // Domains proven for a private network (plan 167): the domain and its state; the TXT value is left out.
         const meshDomains = await rowsOf(db, 'mesh_domains', `subject IN ${inS}`, subjects);
         add('mesh_domains.json', meshDomains.rows, meshDomains.truncated);
+        // The names proposed for their machines under those domains (stored only, never published).
+        const meshNames = await rowsOf(db, 'mesh_names', `subject IN ${inS}`, subjects);
+        add('mesh_names.json', meshNames.rows, meshNames.truncated);
     }
     for (const table of ['user_mfa', 'mfa_recovery_codes', 'mfa_challenges', 'mfa_devices', 'user_passkeys', 'passkey_challenges']) {
         await byUser(`${table}.json`, table, { omit: ['generation', 'challenge', 'binding', 'public_key', 'passkey_handle'] });
@@ -351,6 +354,20 @@ async function networkPart(db, userId) {
     // Presence (plan X9): the chosen state, status line, emoji, switch and the heartbeat times. No last seen
     // beyond the heartbeat the person's own tabs sent.
     add('presence.json', (await rowsFor('presence.json', 'person_presence', 'subject_id = ?', [u.subject_id])).rows);
+    // Sharing (design 2026-11-06): the same rows erasure deletes, for the person and every folded account: what was
+    // shared with them, what they shared and with whom, the ownership transfers either way and their @name checks.
+    const inShare = `(${subjects.map(() => '?').join(',')})`;
+    const shareRows = async (table, where, twice) => subjects.length
+        ? await rowsFor('sharing.json', table, where, twice ? [...subjects, ...subjects] : subjects) : { rows: [], truncated: false };
+    const sharedWithMe = await shareRows('share_grants', `recipient_subject IN ${inShare}`);
+    const sharedByMe = await shareRows('share_grants', `owner_subject IN ${inShare}`);
+    const transfers = await shareRows('share_transfers', `from_subject IN ${inShare} OR to_subject IN ${inShare}`, true);
+    // The @name checks are keyed by account, not subject: every folded account's checks, as erasure deletes them.
+    const accountIds = await foldedAccountIds(db, u.id);
+    const nameChecks = await rowsFor('sharing.json', 'share_name_checks', `user_id IN (${accountIds.map(() => '?').join(',')})`, accountIds);
+    add('sharing.json', {
+        shared_with_me: sharedWithMe.rows, shared_by_me: sharedByMe.rows, transfers: transfers.rows, name_checks: nameChecks.rows,
+    });
     // The latest version Network kept of each of their Today streams (the events consumer's today_event_states).
     add('today_streams.json', (await rowsFor('today_streams.json', 'today_event_states', 'owner_subject = ?', [u.subject_id])).rows);
     add('developer_projects.json', {
@@ -609,6 +626,9 @@ async function eraseOnce(db, candidate, at, now) {
         // Notifications this person sent others stay, without their name or picture.
         if (await tableExists(db, 'notifications')) await db.prepare(`UPDATE notifications SET sender_id = NULL, sender_name = 'Deleted account', sender_avatar = NULL WHERE sender_id IN ${inU}`).run(...userIds);
         if (await tableExists(db, 'analytics_events')) await db.prepare(`UPDATE analytics_events SET user_id = NULL WHERE user_id IN ${inU}`).run(...userIds);
+        // A guest this person joined (POST /api/auth/anon/:token/link) stays a guest, no longer tied to the deleted account,
+        // so the same person signing up again can link it.
+        count('guest_links', (await db.prepare(`UPDATE anon_users SET linked_user_id = NULL, linked_at = NULL WHERE linked_user_id IN ${inU}`).run(...userIds)).changes);
         await del('analytics_p1_events', `account IN ${inS}`, subjects);
         await del('creator_streams', `creator_subject IN ${inS}`, subjects, 'creator_streams');
         await del('user_modules', `subject_id IN ${inS}`, subjects, 'modules');
@@ -618,6 +638,7 @@ async function eraseOnce(db, candidate, at, now) {
         await del('connections', `subject_id IN ${inS}`, subjects, 'connections');
         await del('connection_grants', `subject_id IN ${inS}`, subjects, 'connection_grants');
         // Domains proven for a private network (plan 167): the proof goes with the person.
+        await del('mesh_names', `subject IN ${inS}`, subjects, 'mesh_names');
         await del('mesh_domains', `subject IN ${inS}`, subjects, 'mesh_domains');
         // Connect (server/connect/): the sealed app logins and keys, every caller (its keys and grants: connect_grants
         // cascades), the approvals, standing rules, call log and daily counters of the person and every folded account.
@@ -664,6 +685,12 @@ async function eraseOnce(db, candidate, at, now) {
         // Reports by or about the person go. user_report_intake stays: a count per month and reason naming nobody, which
         // the public transparency counts read, so this erasure cannot be seen there (server/identity/report-transparency.js).
         await del('user_reports', `reporter_subject IN ${inS} OR target_subject IN ${inS}`, [...subjects, ...subjects], 'reports');
+        // Sharing (design 2026-11-06): Network's index of what was shared with or by them, the transfers either way
+        // (a pending offer from or to them no longer waits in anyone's list) and their @name checks. A late share
+        // event naming an erased account is refused (server/sharing/store.anyErased), so none of it comes back.
+        await del('share_grants', `recipient_subject IN ${inS} OR owner_subject IN ${inS}`, [...subjects, ...subjects], 'share_grants');
+        await del('share_transfers', `from_subject IN ${inS} OR to_subject IN ${inS}`, [...subjects, ...subjects], 'share_transfers');
+        await del('share_name_checks', `user_id IN ${inU}`, userIds, 'share_name_checks');
         // The person's agents first (WS-Z2), then the agents of the projects archived below.
         // Their projects' locks first, as agent creation takes them (developer/store.lockProject): no agent of theirs is created after this.
         if (await tableExists(db, 'dev_projects')) {
