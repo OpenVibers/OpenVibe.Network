@@ -26,7 +26,7 @@
  */
 const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
-const { guestsOn } = require('../frame/visitors');
+const peopleCounts = require('../frame/people-counts');
 const { validate } = require('openvibe-contracts');
 const { cardsKnown } = require('./achievement-contract');
 const { laterFrame } = require('./stream-pictures');
@@ -73,8 +73,11 @@ function openSites() {
     } catch { return []; }
 }
 
-function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, selfToken = null } = {}) {
+function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, selfToken = null, people = null } = {}) {
     const feed = config.feed || {};
+    // Every count of people here (the peak, the day's people, who is on now) is the one minute's reading the footer and
+    // the menu show too (frame/people-counts.js).
+    const counts = people || (presence && typeof presence.snapshot === 'function' ? peopleCounts.createPeopleCounts({ db, seen: presence, now }) : null);
     // Today keeps terminal withdrawal status (cancelled/erased) service-only. Network sends its own short-lived
     // service token only to OpenVibe.Today, never to any other site.
     const todayHeaders = () => {
@@ -1072,24 +1075,16 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // ── Report: the online peak and this window's numbers ─────
     async function samplePeak() {
-        if (!presence || typeof presence.snapshot !== 'function') return 0;
-        const snap = presence.snapshot(now());
-        const online = snap.members.size + snap.guests;
-        if (!Number.isFinite(online) || online <= 0) return 0;
-        const day = new Date(now()).toISOString().slice(0, 10);
-        // The day's distinct people beside the peak. The memory's count (seen.today) starts again at every restart, so the
-        // stored ones stand beside it: today's anons (frame/visitors.js) and everyone whose heartbeat came today.
-        const t = typeof presence.today === 'function' ? presence.today(now()) : null;
-        const inMemory = t && t.day === day ? t : { members: 0, guests: 0 };
-        const beat = await db.prepare('SELECT COUNT(*)::int AS n FROM person_presence WHERE last_heartbeat_at >= ?').get(`${day}T00:00:00.000Z`);
-        const dayMembers = Math.max(Number(inMemory.members) || 0, Number(beat && beat.n) || 0);
-        const dayGuests = Math.max(Number(inMemory.guests) || 0, await guestsOn(db, day));
+        if (!counts) return 0;
+        const c = await counts.read(now());
+        // A part that could not be read writes nothing: an error is never a smaller day.
+        if (!c.here_now || !c.today || c.here_now.n <= 0) return 0;
         await db.prepare(`INSERT INTO feed_peaks (day, peak, peak_at, members_day, guests_day) VALUES (?, ?, now(), ?, ?)
             ON CONFLICT (day) DO UPDATE SET peak = GREATEST(feed_peaks.peak, excluded.peak),
                 peak_at = CASE WHEN excluded.peak > feed_peaks.peak THEN excluded.peak_at ELSE feed_peaks.peak_at END,
                 members_day = GREATEST(feed_peaks.members_day, excluded.members_day),
                 guests_day = GREATEST(feed_peaks.guests_day, excluded.guests_day),
-                updated_at = now()`).run(day, online, dayMembers, dayGuests);
+                updated_at = now()`).run(c.day, c.here_now.n, c.today.signed_in, c.today.guests);
         return 1;
     }
 
@@ -1101,40 +1096,35 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         let stats = null;
         try { stats = await getJson(`${urls.report}/api/v1/stats`); } catch (err) { log.warn && log.warn('[Feed sources] Report stats:', err.message); }
         const day = new Date(at).toISOString().slice(0, 10);
-        const peak = await db.prepare('SELECT peak, peak_at, members_day, guests_day FROM feed_peaks WHERE day = ?').get(day);
+        const c = counts ? await counts.read(at) : null;
+        const peak = c && c.today && c.today.peak > 0 ? c.today : null;
         let created = 0;
-        if (peak && Number(peak.peak) > 0) {
+        if (peak) {
             // The time is not in the words: each reader's own clock says it (feed.item@1 1.2.0 stat.at, openvibe-shared
             // 4.248.0). The side numbers are today's: people (signed in and guests), signed in, page views, new
             // accounts, streaming now. Each is there only when its source answered.
             const todayOf = (daily) => { const d = (Array.isArray(daily) ? daily : []).find((x) => x && x.day === day); return d ? countOf(d.n) : null; };
-            const people = Number(peak.members_day || 0) + Number(peak.guests_day || 0);
             const facts = [
-                people > 0 ? { label: 'people today', n: people } : null,
-                Number(peak.members_day) > 0 ? { label: 'signed in today', n: Number(peak.members_day) } : null,
+                ...peopleCounts.todayFacts(peak),
                 stats ? (todayOf(stats.pageviews_daily) != null ? { label: 'page views today', n: todayOf(stats.pageviews_daily) } : null) : null,
                 stats && stats.accounts ? (todayOf(stats.accounts.daily) != null ? { label: 'new accounts today', n: todayOf(stats.accounts.daily) } : null) : null,
                 stats && stats.live && countOf(stats.live.live_now) != null ? { label: 'live now', n: countOf(stats.live.live_now) } : null,
             ].filter(Boolean);
             const key = `peak:${day}`;
             const r = await upsert({ source_service: 'report', source_type: 'peak', source_id: key, kind: 'report',
-                title: `Most at once today: ${Number(peak.peak).toLocaleString('en-US')} ${Number(peak.peak) === 1 ? 'person' : 'people'} online together`,
+                title: peopleCounts.peakTitle(peak.peak),
                 text: 'The most people on OpenVibe at the same moment today', url: `${urls.report}/stats`, site: 'report', site_name: 'Report',
-                actor_subject: null, origin: 'system', label: 'Report', counts: { people: Number(peak.peak) },
+                actor_subject: null, origin: 'system', label: 'Report', counts: { people: peak.peak },
                 occurred_at: new Date(at).toISOString(), touch: true });
             await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'peak' AND source_id = ?")
-                .run(JSON.stringify({ at: new Date(peak.peak_at).toISOString(), facts }), key);
+                .run(JSON.stringify({ at: peak.peak_at, facts, people: 1 }), key);
             if (r.created) created++;
         }
         // Where people are right now (11-14, the owner: "show which sites people are on with this breakdown … across
         // sites"): the online count, and up to six sites with how many are on each (signed-in people and guests, counts
         // only), one card that keeps its place through the day.
-        if (presence && typeof presence.snapshot === 'function') {
-            const snap = presence.snapshot(at);
-            const by = new Map();
-            for (const e of snap.members.values()) { const k = e && e.site ? String(e.site) : ''; by.set(k, (by.get(k) || 0) + 1); }
-            for (const [k, n] of (snap.guestSites || new Map())) by.set(k || '', (by.get(k || '') || 0) + n);
-            const online = snap.members.size + snap.guests;
+        if (c && c.here_now) {
+            const online = c.here_now.n;
             // And the bots (12-11, the owner: "42 online, 20 people, 22 bots … it still counts a bot in the total"): the
             // distinct bots Report saw in its last ten minutes (OpenVibe.Report server/traffic/now.js). People are
             // presence's members and guests, and a bot is never a guest (frame/seen.js), so the total is the sum.
@@ -1143,21 +1133,17 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 const n = await getJson(`${urls.report}/api/v1/traffic/now`);
                 if (n && Array.isArray(n.bots)) botsNow = new Set(n.bots.filter((b) => b && typeof b === 'object').map((b) => `${b.who || ''}\u0001${b.agent || ''}`)).size;
             } catch (err) { log.warn && log.warn('[Feed sources] Report bots now:', err.message); }
-            const SITES = require('../frame/sites').SITES;
-            const named = [...by.entries()].filter(([k]) => k).map(([k, n]) => [k === 'tools' ? 'Tools' : ((SITES.find((x) => x.id === k) || {}).name || ''), n]).filter(([name]) => name)
-                .sort((x, y) => y[1] - x[1]).slice(0, 6);
+            const { facts: named, sites } = peopleCounts.whereOf(c.here_now);
             if (online > 0 && named.length) {
                 const key = `where:${day}`;
                 const r = await upsert({ source_service: 'report', source_type: 'where', source_id: key, kind: 'report',
-                    title: botsNow != null
-                        ? `Online now: ${(online + botsNow).toLocaleString('en-US')} online · ${online.toLocaleString('en-US')} ${online === 1 ? 'person' : 'people'} · ${botsNow.toLocaleString('en-US')} ${botsNow === 1 ? 'bot' : 'bots'}`
-                        : `Online now: ${online.toLocaleString('en-US')} ${online === 1 ? 'person' : 'people'} on ${by.size > 1 ? `${[...by.keys()].filter(Boolean).length} sites` : 'OpenVibe'}`,
+                    title: peopleCounts.whereTitle({ online, bots: botsNow, sites }),
                     text: botsNow != null ? 'People on OpenVibe right now, and the bots of the last ten minutes, counted apart' : 'Where people are on OpenVibe right now',
                     url: `${urls.report}/stats`, site: 'report', site_name: 'Report',
                     actor_subject: null, origin: 'system', label: 'Report', counts: { people: botsNow != null ? online + botsNow : online },
                     occurred_at: new Date(at).toISOString(), touch: true });
                 await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'where' AND source_id = ?")
-                    .run(JSON.stringify({ at: new Date(at).toISOString(), facts: named.map(([name, n]) => ({ label: `on ${name}`, n })) }), key);
+                    .run(JSON.stringify({ at: new Date(at).toISOString(), facts: named, people: 1, bots: botsNow, sites }), key);
                 if (r.created) created++;
             }
         }

@@ -134,7 +134,7 @@ assert.deepStrictEqual(o.counts.filter((c) => c.id !== 'joined').map((c) => [c.i
 // Guests: the same address and user agent twice is one visitor; another browser is another; bots are not counted.
 // Ann goes live meanwhile (11-14: a person who is live says so, and goes first).
 liveRows = [{ username: 'ann', display_name: 'Ann', is_live: 1, total_viewer_count: 5 }, ...liveRows];
-NOW += 31_000;
+NOW += 61_000;
 const a = await resolveAnon(db, '203.0.113.9');
 const b = await resolveAnon(db, '203.0.113.10');
 assert.strictEqual(await lookupAnonNumber(db, '::ffff:203.0.113.9'), a.anon_number, 'exact chat allocator number after mapped IPv4 normalization');
@@ -168,13 +168,13 @@ assert.deepStrictEqual(o.guests_list.map((g) => g.label).sort(), [a, b].map((g) 
 assert.deepStrictEqual(o.people[0], { name: 'Ann', username: 'ann', subject: ANN, avatar: null, site: 'Live', live: true, live_url: 'https://openvibe.live/@ann', viewers: 5 }, 'live now, with her channel');
 
 // A signed-in beacon is a member, not a guest, and it clears the guest entry the same browser left.
-NOW += 31_000;
+NOW += 61_000;
 await beacon('203.0.113.10', 'Mozilla/5.0 (Macintosh) Safari/605', '?in=1');
 o = await svc.online('live');
 assert.strictEqual(o.guests, 1, 'the signed-in browser is not a guest any more');
 
 // Keep counts by browser, but only show a known anon once, on the site of the latest visit.
-NOW += 31_000;
+NOW += 61_000;
 await beacon('203.0.113.9', 'Mozilla/5.0 Other browser', '', { Origin: 'https://openvibe.games' });
 await tick();
 o = await svc.online('live');
@@ -183,7 +183,7 @@ assert.deepStrictEqual(o.guests_list.map((g) => [g.label, g.site]), [['anon' + a
     'the matching chat identity appears once at its newest site');
 
 // Both opt-out headers on repeat traffic strip the known label but leave the generic count intact.
-NOW += 31_000;
+NOW += 61_000;
 await beacon('203.0.113.9', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130', '', { DNT: '1' });
 await beacon('203.0.113.9', 'Mozilla/5.0 Other browser', '', { 'Sec-GPC': '1' });
 await tick();
@@ -210,7 +210,7 @@ assert.deepStrictEqual(await guestLogs(), initialLogs, 'passive hits never add o
 
 // Live empty: no channels, no names, and the strip shows nothing for it.
 liveRows = [];
-NOW += 31_000;
+NOW += 61_000;
 o = await svc.online('live');
 assert.deepStrictEqual(o.live, { channels: 0, watching: 0, first: [] }, 'empty when nobody is live');
 
@@ -229,7 +229,7 @@ live.strip = [
     { label: 'Spoof', icon: 'news', link: 'https://openvibe.live@evil.example/x', count: 1 },
     { label: 'No number', icon: 'news', link: 'https://openvibe.live/x' },
 ];
-NOW += 31_000;
+NOW += 61_000;
 o = await svc.online('live');
 assert.deepStrictEqual(o.items.map((i) => i.label), ['The Rundown', 'Clips', 'Network page'], 'at most the valid ones, and never a fourth');
 assert.deepStrictEqual(o.items[0], { label: 'The Rundown', icon: 'news', link: 'https://openvibe.live/rundown', line: 'Today\'s topics' });
@@ -249,18 +249,18 @@ assert.deepStrictEqual(stripOf([{ label: '<b>Hi</b>', icon: 'news', link: 'https
 assert.deepStrictEqual(stripOf([{ label: 'a', icon: 'news', link: 'https://openvibe.live/', count: -1, line: '' }]), [], 'a negative number is not a count');
 assert.deepStrictEqual(stripOf([{ label: 'a', icon: 'news', link: 'https://openvibe.live/', count: 1.5 }]), [], 'a count is a whole number');
 
-// The route itself: public, CORS *, cached 30 s here and at the edge.
-NOW += 31_000;
+// The route itself: public, CORS *, cached 30 s here and at the edge, and never past the minute its numbers were read in.
+NOW += 61_000;
 const r = await get('/api/frame/online?site=live');
 assert.strictEqual(r.status, 200);
 assert.strictEqual(r.headers['access-control-allow-origin'], '*');
-assert.strictEqual(r.headers['cache-control'], 'public, max-age=30, stale-while-revalidate=120');
+assert.strictEqual(r.headers['cache-control'], `public, max-age=${Math.min(30, Math.ceil((MIN - (NOW % MIN)) / 1000))}`);
 assert.strictEqual(r.json.members, 0);
 assert.strictEqual(r.json.sites > 0, true);
 assert.strictEqual(r.status === 200 && typeof r.json.updated === 'string', true);
 const r2 = await get('/api/frame/online?site=live');
 assert.strictEqual(r2.json.updated, r.json.updated, 'held 30 s in the service');
-NOW += 31_000;
+NOW += 61_000;
 const r3 = await get('/api/frame/online?site=%3Cscript%3E');
 assert.strictEqual(r3.status, 200);
 assert.deepStrictEqual(r3.json.items, [], 'a junk site id is no site');

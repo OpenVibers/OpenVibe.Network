@@ -2,7 +2,7 @@
 
 - `GET` and `PUT /api/v1/me/home-screen` use a user Bearer token. The Network stores the validated `network.home-screen@1` value in `user_preferences.home_screen`; the account export includes `home-screen.json`, and account deletion removes the preferences row.
 - `GET /api/v1/me/menu-feeds` answers `network.menu-feeds@2` `{ order, off, updated_at }`. Every offered card is on unless its id is in `off`. `PUT` accepts v2 or v1 `{ on }`; old stored `on` lists become the start of `order` on read.
-- `GET /api/v1/frame/today` is public, CORS open, and cached for five minutes. It reads Report's `/api/v1/stats?days=30` and selects the latest fourteen UTC dates. `people` is Report's daily **new accounts** count. Report has no daily stream, post or new-video series yet, so those fields are `null`; a future `activity_daily` series can fill them without changing this API.
+- `GET /api/v1/frame/today` is public and CORS open. Report's part (`/api/v1/stats?days=30`, the latest fourteen UTC dates) is kept for five minutes. `people_today` is the UTC day's distinct people (signed in and guests) and `people_here_now` the last 30 minutes', both from `server/frame/people-counts.js`, the reading the footer (`/api/frame/online` `total` and `today`) and the feed's Report cards use: one reading a clock minute, so no two of them differ in a minute, and the answer is kept only to the end of its minute. `series[].people` is each day's people as it ended (`feed_peaks`). Report's daily new accounts are `joined_today` and `series[].joined`. A number that could not be read is `null`, never a zero. Report has no daily stream, post or new-video series yet, so those fields are `null`; a future `activity_daily` series can fill them without changing this API.
 
 ## The Feed's items
 

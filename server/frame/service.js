@@ -43,6 +43,7 @@ const { read: readCommands } = require('./commands');
 const { createFrameMentions } = require('./mentions');
 const { createFrameRuns } = require('./runs');
 const seen = require('./seen');
+const peopleCounts = require('./people-counts');
 const toolsCatalog = require('../domains/catalog');
 
 const RANK_MS = 30 * 60_000, COPY_MS = 24 * 60 * 60_000;
@@ -204,8 +205,10 @@ function aiSiteCopy({ privateKey, issuer, aiUrl }) {
     };
 }
 
-async function createFrameService(db, config, analytics, { privateKey = null, issuer = null, selfToken = () => null, aiUrl = null, requireAuth = null, person = null, today = null, now = Date.now, sites = SITES, places = LISTED, mentionLimit = 120, feed = null } = {}) {
+async function createFrameService(db, config, analytics, { privateKey = null, issuer = null, selfToken = () => null, aiUrl = null, requireAuth = null, person = null, today = null, people = null, now = Date.now, sites = SITES, places = LISTED, mentionLimit = 120, feed = null } = {}) {
     const services = (config && config.services) || {};
+    // The footer's here now and today: the same minute's reading as the menu's and the feed's (frame/people-counts.js).
+    const counts = people || peopleCounts.createPeopleCounts({ db, seen, now });
     aiUrl = aiUrl || (services.ai && services.ai.internalUrl) || process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700';
     const choices = createFrameChoices({
         aiUrl, now,
@@ -674,7 +677,6 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             } catch { rows = []; }
         }
         const bySubject = new Map(rows.map((r) => [r.subject_id, r]));
-        const testSeen = rows.filter((r) => Number(r.is_test)).length;
         const visible = [];
         for (const [subject, entry] of snap.members) {
             const r = bySubject.get(subject);
@@ -716,20 +718,9 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 url: tools ? 'https://openvibe.tools/' : site && site.host ? `https://${site.host}/` : null };
         });
         const views = Object.entries(rank.scores || {}).filter(([k]) => !k.includes(':')).reduce((a, [, n]) => a + (Number(n) || 0), 0);
-        const members = Math.max(0, snap.members.size - testSeen);
-        // Today so far (the feed's peak and the day's distinct people, migration 0082): the footer's "today" line.
-        let todayLine = null;
-        try {
-            const row = await db.prepare('SELECT peak, peak_at, members_day, guests_day FROM feed_peaks WHERE day = ?').get(new Date(nowMs).toISOString().slice(0, 10));
-            if (row && Number(row.peak) > 0) todayLine = { peak: Number(row.peak), peak_at: new Date(row.peak_at).toISOString(), people: Number(row.members_day || 0) + Number(row.guests_day || 0), signed_in: Number(row.members_day || 0) };
-        } catch { todayLine = null; }
         return {
-            members,
-            guests: snap.guests,
             guest_sites: guestSites,
             guests_list: guestsList,
-            today: todayLine,
-            total: members + snap.guests,
             visible,
             counts: await countsOf(nowMs),
             live: live ? { channels: live.channels, watching: live.watching, first: live.list.slice(0, 3).map((s) => ({ name: s.name, url: s.url })) } : { channels: 0, watching: 0, first: [] },
@@ -746,16 +737,21 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     async function onlineFor(asked, nowMs = now()) {
         const base = await readOnlineBase(nowMs);
         const site = siteAsked(asked);
+        // Here now and today are this minute's reading, never the list's older one; a part that failed is null.
+        const c = await counts.read(nowMs);
+        const here = c.here_now;
+        const day = c.today && (c.today.n > 0 || c.today.peak > 0)
+            ? { peak: c.today.peak > 0 ? c.today.peak : null, peak_at: c.today.peak_at, people: c.today.n, signed_in: c.today.signed_in } : null;
         return {
             updated: base.updated,
-            members: base.members,
-            guests: base.guests,
-            total: base.total,
+            members: here ? here.members : null,
+            guests: here ? here.guests : null,
+            total: here ? here.n : null,
             people: base.visible.slice(0, 60).map(({ name, username, subject, avatar, site: at, live, live_url: liveUrl, viewers }) => ({ name, username, ...(subject ? { subject } : {}), avatar, site: at,
                 ...(live ? { live: true, live_url: liveUrl, ...(Number.isSafeInteger(viewers) ? { viewers } : {}) } : {}) })),
             guest_sites: base.guest_sites || [],
             guests_list: base.guests_list || [],
-            today: base.today || null,
+            today: day,
             more: Math.max(0, base.visible.length - 60),
             live: base.live,
             counts: base.counts,
@@ -770,7 +766,8 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const site = (siteAsked(req.query.site) || {}).id || '';
         const nowMs = now();
         let e = onlineCache.get(site);
-        if (!e || nowMs - e.at >= ONLINE_TTL_MS || e.version !== seen.choicesVersion()) {
+        // Never kept past the minute its numbers were read in (frame/people-counts.js).
+        if (!e || nowMs - e.at >= ONLINE_TTL_MS || Math.floor(e.at / peopleCounts.MINUTE) !== Math.floor(nowMs / peopleCounts.MINUTE) || e.version !== seen.choicesVersion()) {
             try {
                 const version = seen.choicesVersion();
                 e = { at: nowMs, version, body: JSON.stringify(await onlineFor(site, nowMs)) };
@@ -782,7 +779,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 onlineCache.set(site, e);
             }
         }
-        res.set({ 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Cache-Control': 'public, max-age=30, stale-while-revalidate=120', 'Content-Type': 'application/json; charset=utf-8' });
+        res.set({ 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Cache-Control': `public, max-age=${Math.min(30, peopleCounts.secondsLeft(nowMs))}`, 'Content-Type': 'application/json; charset=utf-8' });
         res.send(e ? e.body : JSON.stringify({ updated: null, members: null, guests: null, total: null, people: [], more: 0, live: null, counts: [], items: [], sites: LISTED_TOTAL, views_7d: null }));
     });
 
