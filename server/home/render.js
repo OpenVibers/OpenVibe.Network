@@ -97,15 +97,16 @@ const INTENT_SITE = { vibe: null, paste: 'community', video: 'media-hub', pics: 
 const siteOfIntent = (id) => (Object.prototype.hasOwnProperty.call(INTENT_SITE, id) ? INTENT_SITE[id] : id);
 const fmtVisits = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n));
 /** The intents, most visited first this week; the first five say how many visits. Unknown numbers keep the order. */
-function rankedIntents(popularity) {
+function rankedIntents(popularity, paymentsOpen = false) {
+    const available = paymentsOpen ? INTENTS : INTENTS.filter(([id]) => id !== 'tips' && id !== 'vip');
     const visits = (id) => { const s = siteOfIntent(id); const n = s && popularity ? Number(popularity[s]) : NaN; return Number.isFinite(n) && n > 0 ? n : 0; };
-    if (!popularity) return INTENTS.map((it) => ({ it, n: 0 }));
-    return INTENTS.map((it, i) => ({ it, n: visits(it[0]), i })).sort((a, b) => (b.n - a.n) || (a.i - b.i));
+    if (!popularity) return available.map((it) => ({ it, n: 0 }));
+    return available.map((it, i) => ({ it, n: visits(it[0]), i })).sort((a, b) => (b.n - a.n) || (a.i - b.i));
 }
 
-function intents(catalog, popularity = null) {
+function intents(catalog, popularity = null, paymentsOpen = false) {
     const toolsLine = catalog.tools.length ? `Convert, compress, look up or download: ${catalog.tools.length} tools that just open.` : 'Convert, compress, look up or download: free tools that just open.';
-    const ranked = rankedIntents(popularity);
+    const ranked = rankedIntents(popularity, paymentsOpen);
     return `<ul class="intents" data-ovk-scroll aria-label="What you can do here${popularity ? ', most visited this week first' : ''}">${ranked.map(({ it: [id, fa, verb, line, href, k], n }, pos) => `<li><a class="intent" href="${esc(href)}" data-id="${esc(id)}" data-k="${esc(k)}">${intentTile(id)}<span><b>${esc(verb)}</b><small>${esc(line || toolsLine)}</small>${pos < 5 && n >= 10 ? `<em class="intent-n">${esc(fmtVisits(n))} visits this week</em>` : ''}</span></a></li>`).join('')}</ul>`;
 }
 
@@ -639,12 +640,12 @@ function withSameAs(html) {
     return html.replace(/("@id":"https:\/\/openvibe\.network\/#org"[^]*?"sameAs":)\[[^\]]*\]/, (_, head) => `${head}${JSON.stringify(SAME_AS)}`);
 }
 
-function render({ releaseId = '' } = {}) {
+function render({ releaseId = '', paymentsOpen = false } = {}) {
     const { catalog } = toolsCatalog.peek();
     const act = activity.peek();
     const popular = homePopular.peek();
     const stat = fs.statSync(SHELL);
-    const key = `${stat.mtimeMs}:${catalog.updated}:${catalog.tools.length}:${act.version}:${popular.source}:${popular.generated_at || ''}:${(popular.items || []).map((i) => i.id).join(',')}:${releaseId}:${activity.liveNow(act)}`;
+    const key = `${stat.mtimeMs}:${catalog.updated}:${catalog.tools.length}:${act.version}:${popular.source}:${popular.generated_at || ''}:${(popular.items || []).map((i) => i.id).join(',')}:${releaseId}:${activity.liveNow(act)}:${paymentsOpen}`;
     if (pageCache.key === key) return pageCache;
     // The network as one entity (SEO-31): a WebSite whose sitelinks search is the network's own search service, so a
     // search box in a Google result searches OpenVibe rather than the wider web. The description is true of today.
@@ -660,14 +661,14 @@ function render({ releaseId = '' } = {}) {
     // its last cascade position without duplicating that block in every page.
     const appCss = ovIcons.APP_CSS || '', fullCss = ovIcons.CSS || '';
     const iconCss = (appCss && fullCss.startsWith(appCss) ? fullCss.slice(appCss.length) : fullCss) + appCss;
-    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'), { iconSizes: false })).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${iconCss}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
+    const html = withSameAs(lookBoot.apply(fs.readFileSync(SHELL, 'utf8'), { iconSizes: false })).replace('<div id="navbar-mount"></div>', require('openvibe-shared/frame').serverNav({ name: 'OpenVibe.Network', service: 'network', home: '/', links: pageLinks.NETWORK }) + summary.body).replace('<h1>Go live, chat, play<br><span class="grad">and get things done.</span></h1>', () => heroWords()).replace('<!--OV:HOME-->', body(catalog, act)).replace('<!--OV:INTENTS-->', intents(catalog, act.popularity, paymentsOpen)).replace('<!--OV:CONSTELLATION-->', () => heroShowcase(act) + numbers(catalog, act)).replace('<!--OV:BELT-->', () => belt()).replaceAll('__OV_CARD__', card).replace('<!--OV:SITES-->', String(SITE_COUNT)).replace('<!--OV:COUNT-->', catalog.tools.length ? String(catalog.tools.length) : 'free').replace('<div id="ov-footer"></div>', require('openvibe-shared/footer').ssr({ service: 'network', variant: 'full' })).replace('</head>', () => `${ld}\n<style>${iconCss}</style>\n<link rel="stylesheet" href="${require('openvibe-shared/serve').url('kit.css')}"><script src="${require('openvibe-shared/serve').url('kit-web.js')}" defer></script>\n${summary.head}\n${boost.meta(releaseId)}\n</head>`);
     pageCache = { key, html, etag: '"' + crypto.createHash('sha1').update(html).digest('base64url').slice(0, 20) + '"' };
     return pageCache;
 }
 
-function sendHome(req, res, { releaseId = '' } = {}) {
+async function sendHome(req, res, { releaseId = '', paymentsOpen = async () => false } = {}) {
     toolsCatalog.getCatalog().catch(() => {});     // refresh in the background; this response uses what is known now
-    const page = render({ releaseId });
+    const page = render({ releaseId, paymentsOpen: await paymentsOpen() });
     res.set('Content-Type', 'text/html; charset=utf-8');
     res.set('Cache-Control', cache.htmlHeaders({ maxAge: 120 }));
     res.set('ETag', page.etag);
