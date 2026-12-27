@@ -26,6 +26,7 @@
  */
 const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
+const { guestsOn } = require('../frame/visitors');
 const { validate } = require('openvibe-contracts');
 const { cardsKnown } = require('./achievement-contract');
 const { laterFrame } = require('./stream-pictures');
@@ -1068,11 +1069,13 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const online = snap.members.size + snap.guests;
         if (!Number.isFinite(online) || online <= 0) return 0;
         const day = new Date(now()).toISOString().slice(0, 10);
-        // The day's distinct people beside the peak (seen.today: counts only); the larger count wins, so a restart that
-        // empties the memory never lowers it.
+        // The day's distinct people beside the peak. The memory's count (seen.today) starts again at every restart, so the
+        // stored ones stand beside it: today's anons (frame/visitors.js) and everyone whose heartbeat came today.
         const t = typeof presence.today === 'function' ? presence.today(now()) : null;
-        const dayMembers = t && t.day === day ? Number(t.members) || 0 : 0;
-        const dayGuests = t && t.day === day ? Number(t.guests) || 0 : 0;
+        const inMemory = t && t.day === day ? t : { members: 0, guests: 0 };
+        const beat = await db.prepare('SELECT COUNT(*)::int AS n FROM person_presence WHERE last_heartbeat_at >= ?').get(`${day}T00:00:00.000Z`);
+        const dayMembers = Math.max(Number(inMemory.members) || 0, Number(beat && beat.n) || 0);
+        const dayGuests = Math.max(Number(inMemory.guests) || 0, await guestsOn(db, day));
         await db.prepare(`INSERT INTO feed_peaks (day, peak, peak_at, members_day, guests_day) VALUES (?, ?, now(), ?, ?)
             ON CONFLICT (day) DO UPDATE SET peak = GREATEST(feed_peaks.peak, excluded.peak),
                 peak_at = CASE WHEN excluded.peak > feed_peaks.peak THEN excluded.peak_at ELSE feed_peaks.peak_at END,

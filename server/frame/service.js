@@ -1651,7 +1651,8 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 // left earlier in the window.
                 const ip = req.ip;
                 const dnt = declined(req);
-                if (/^(1|true)$/.test(String(req.query.in || ''))) seen.forgetGuest(ip, ua, at);
+                const member = /^(1|true)$/.test(String(req.query.in || ''));
+                if (member) seen.forgetGuest(ip, ua, at);
                 else {
                     // Passive traffic never creates or refreshes chat identities. A privacy opt-out skips even
                     // the read and leaves this browser counted only under a generic guest label.
@@ -1660,6 +1661,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 }
                 await bump.run(host);
                 await visitors.seen({ ip, ua, host, dnt }).catch(() => {});
+                await visitors.person({ ip, ua, dnt, member }).catch(() => {});
             }
         } catch { /* counting must never fail a page */ }
         res.status(204).end();
