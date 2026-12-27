@@ -1050,14 +1050,31 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     // inventory.openvibe.network (4.244.0's names drew CSP refusals on 34 sites). Public data: no credentials, CORS open,
     // a short shared cache per exact request.
     const itemsCache = new Map();
-    async function itemsRelay(res, path, ttl) {
+    async function itemsRelay(res, path, ttl, subjects) {
         res.set({ 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': `public, max-age=${ttl}` });
         const hit = itemsCache.get(path);
         if (hit && hit.until > Date.now()) return res.status(200).send(hit.text);
         try {
             const r = await fetch(new URL(path, svcUrl('inventory', 'http://127.0.0.1:5030')).href, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(6000) });
-            const text = (await r.text()).slice(0, 256 * 1024);
+            let text = (await r.text()).slice(0, 256 * 1024);
             if (!r.ok) return res.status(r.status >= 500 ? 502 : r.status).set('Cache-Control', 'no-store').send(text);
+            if (subjects) {
+                // Public display spelling travels with the equipped set: no extra request from every page.
+                const rows = await db.prepare(`SELECT subject_id, username, display_name FROM users WHERE subject_id IN (${subjects.map(() => '?').join(',')})
+                    AND COALESCE(is_anon, 0) = 0 AND COALESCE(is_banned, 0) = 0 AND COALESCE(deleted_at, '') = '' AND merged_into IS NULL`).all(...subjects);
+                const people = new Map(rows.map((p) => [p.subject_id, p]));
+                const body = JSON.parse(text);
+                for (const set of body.equipped || []) {
+                    const person = people.get(set.subject);
+                    delete set.username;
+                    delete set.display_name;
+                    if (person) {
+                        set.username = person.username;
+                        set.display_name = person.display_name;
+                    }
+                }
+                text = JSON.stringify(body);
+            }
             itemsCache.set(path, { until: Date.now() + ttl * 1000, text });
             if (itemsCache.size > 2000) itemsCache.delete(itemsCache.keys().next().value);
             return res.status(200).send(text);
@@ -1066,7 +1083,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
     router.get('/items/equipped', (req, res) => {
         const subjects = [...new Set(String(req.query.subjects || '').split(',').map((x) => x.trim()).filter((x) => USR.test(x)))].sort().slice(0, 100);
         if (!subjects.length) return res.status(400).set('Access-Control-Allow-Origin', '*').json({ error: 'subjects: 1 to 100 usr_ ids, comma-separated' });
-        return itemsRelay(res, `/api/v1/equipped?subjects=${subjects.join(',')}`, 30);
+        return itemsRelay(res, `/api/v1/equipped?subjects=${subjects.join(',')}`, 30, subjects);
     });
     // 12-16 (the owner: "users are still missing their hats/equips/name effects … applies to user's names everywhere across
     // all sites"): a page that knows a name only by its username marks it data-ov-user, and openvibe-shared items.js asks
