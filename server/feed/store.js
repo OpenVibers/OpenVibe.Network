@@ -694,7 +694,7 @@ const RUN_KINDS = ['deal', 'news', 'event', 'work'];
 const ITEM_DISCUSSION_RE = '/forum/(pastes|clips|videos)/item-[0-9]+(#.*)?$';
 const isItemDiscussionUrl = (url) => new RegExp(ITEM_DISCUSSION_RE).test(String(url || ''));
 
-async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, reach = null, skipBursts = [], runsApart = false } = {}) {
+async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q = '', followed = [], following = false, before = null, viewerSubject = null, limit = 40, since = null, reach = null, skipBursts = [], runsApart = false, grouped = false, groupId = null } = {}) {
     const where = [];
     const args = [];
     // A burst an earlier page showed as one card (its kind, site and UTC hour, no person): its rows are not read again.
@@ -766,6 +766,47 @@ async function listItems(db, { kind = '', site = '', kinds = [], sites = [], q =
     // An erased account's things never show, to anyone (account-data.js erase deletes them; this covers a row a
     // collector wrote before the erasure committed, and one from before this rule).
     where.push('(i.actor_subject IS NULL OR NOT EXISTS (SELECT 1 FROM users u WHERE u.subject_id = i.actor_subject AND u.deleted_at IS NOT NULL))');
+    if (groupId) {
+        // The linked group's anchor is itself subject to every visibility rule above. A direct URL
+        // cannot reveal a blocked, erased or private author's rows.
+        const anchor = await db.prepare(`SELECT i.* FROM feed_items i WHERE ${where.join(' AND ')} AND i.id = ?`).get(...args, groupId);
+        if (!anchor) return { rows: [], hasMore: false };
+        where.push('i.kind = ? AND i.actor_subject IS NOT DISTINCT FROM ?');
+        args.push(anchor.kind, anchor.actor_subject);
+        if (!anchor.actor_subject) { where.push('i.site = ?'); args.push(anchor.site); }
+        where.push("i.occurred_at >= ?::timestamptz - interval '1 hour' AND (i.occurred_at < ? OR (i.occurred_at = ? AND i.id <= ?))");
+        args.push(anchor.occurred_at, anchor.occurred_at, anchor.occurred_at, anchor.id);
+    } else if (grouped) {
+        // Form complete groups before the LIMIT and cursor. Starting at each author's newest row,
+        // a group spans at most one hour, including across clock-hour boundaries. Two stay separate.
+        const edge = before ? 'AND (i.occurred_at < ? OR (i.occurred_at = ? AND i.id < ?))' : '';
+        const rows = await db.prepare(`WITH RECURSIVE eligible AS MATERIALIZED (
+            SELECT i.*, COALESCE('person:' || i.actor_subject, 'site:' || i.site) AS owner_key,
+                ROW_NUMBER() OVER (PARTITION BY i.kind, COALESCE('person:' || i.actor_subject, 'site:' || i.site)
+                    ORDER BY i.occurred_at DESC, i.id DESC) AS position
+            FROM feed_items i WHERE ${where.join(' AND ')}
+        ), batches AS (
+            SELECT id, kind, owner_key, position, id AS anchor_id, occurred_at AS anchor_at FROM eligible WHERE position = 1
+            UNION ALL
+            SELECT e.id, e.kind, e.owner_key, e.position,
+                CASE WHEN e.occurred_at >= b.anchor_at - interval '1 hour' THEN b.anchor_id ELSE e.id END,
+                CASE WHEN e.occurred_at >= b.anchor_at - interval '1 hour' THEN b.anchor_at ELSE e.occurred_at END
+            FROM batches b JOIN eligible e ON e.kind = b.kind AND e.owner_key = b.owner_key AND e.position = b.position + 1
+        ), counted AS (
+            SELECT *, COUNT(*) OVER (PARTITION BY anchor_id) AS batch_count FROM batches
+        ) SELECT ${COLUMNS.split(', ').map((c) => 'i.' + c).join(', ')},
+            CASE WHEN b.batch_count > 2 THEN b.batch_count ELSE 1 END AS group_count,
+            CASE WHEN b.batch_count > 2 THEN (SELECT jsonb_agg(x) FROM (
+                SELECT e.* FROM eligible e JOIN counted c ON c.id = e.id WHERE c.anchor_id = b.anchor_id
+                ORDER BY e.occurred_at DESC, e.id DESC LIMIT 3) x) ELSE NULL END AS group_rows
+        FROM eligible i JOIN counted b ON i.id = b.id
+        WHERE (b.batch_count <= 2 OR b.id = b.anchor_id) ${edge}
+        ORDER BY i.occurred_at DESC, i.id DESC LIMIT ?`).all(...args,
+            ...(before ? [before[0], before[0], Number(before[1])] : []), limit + 1);
+        const hasMore = rows.length > limit;
+        if (hasMore) rows.pop();
+        return { rows, hasMore };
+    }
     if (before) { where.push('(i.occurred_at < ? OR (i.occurred_at = ? AND i.id < ?))'); args.push(before[0], before[0], Number(before[1])); }
     const rows = await db.prepare(`SELECT ${COLUMNS} FROM feed_items i WHERE ${where.join(' AND ')}
         ORDER BY i.occurred_at DESC, i.id DESC LIMIT ?`).all(...args, limit + 1);

@@ -59,30 +59,31 @@ const { cardOf, foldCards } = require('../server/feed/card');
         assert.equal((await collect.run()).changed, 0, 'unchanged response preserves every stored offer');
         for (const query of ['', '?site=coupons', '/search?sites=coupons&q=SAVELOCAL']) {
             const card = couponCard(await get(query));
+            const shown = items.slice(0, 3);
             assert.equal(card.group.count, 4);
-            assert.deepEqual(card.group.items.map(x => x.id), items.map(x => 'f:coupons:coupon:' + x.id), query || 'general feed');
-            assert.deepEqual(card.group.items.map(x => x.url), items.map(x => x.url));
+            assert.deepEqual(card.group.items.map(x => x.id), shown.map(x => 'f:coupons:coupon:' + x.id), query || 'general feed');
+            assert.deepEqual(card.group.items.map(x => x.url), shown.map(x => x.url));
             const field = schema('feed.item@1').properties.group.properties.items.items.properties.text;
             if (field) {
-                assert.deepEqual(card.group.items.map(x => x.text), items.map(x => x.text.trim().slice(0, 280)),
+                assert.deepEqual(card.group.items.map(x => x.text), shown.map(x => x.text.trim().slice(0, 280)),
                     'the declared wire field keeps each offer’s own material terms and source credit');
             } else {
                 assert.ok(card.group.items.every(x => !Object.hasOwn(x, 'text')),
                     'the old closed schema goes out byte-compatible until the pin lands');
             }
-            assert.equal(card.url, 'https://openvibe.coupons/', 'group link is the real Coupons home, not a duplicate of one offer link');
+            assert.ok(card.url.startsWith('https://openvibe.network/api/v1/feed/groups/'), 'the group opens every offer');
             assert.equal(card.text, '', 'one shopper restriction is not presented as applying to the whole group');
         }
         const single = couponCard(await get('?site=coupons&q=branch+2'));
         assert.equal(single.id, 'f:coupons:coupon:' + id(2));
         assert.equal(single.url, items[1].url);
         assert.equal(single.text, items[1].text, 'single kept its own material restrictions and credit');
-        const matched = couponCard(await get('?site=coupons&q=Redeem+online'));
-        assert.equal(matched.group.count, 2, 'an explicit search does not count unrelated offers in the same hour');
-        assert.deepEqual(matched.group.items.map(x => x.url), items.slice(0, 2).map(x => x.url));
+        const matched = await get('?site=coupons&q=Redeem+online');
+        assert.equal(matched.length, 2, 'only more than two matching items are grouped');
+        assert.deepEqual(matched.map(x => x.url), items.slice(0, 2).map(x => x.url));
         const generic = verified((await get('?site=deals')).find(card => card.site === 'deals'));
         assert.equal(generic.group.count, 3);
-        assert.deepEqual(generic.group.items.map(x => x.title), ['Same product', 'Another product'], 'non-Coupons retains title dedupe');
+        assert.deepEqual(generic.group.items.map(x => x.title), ['Same product', 'Same product', 'Another product'], 'distinct items with the same title are kept');
         const cards = items.map(x => cardOf({ source_service: 'coupons', source_type: 'coupon', source_id: x.id, kind: 'deal',
             title: x.title, url: x.url, text: x.text, site: 'coupons', site_name: 'Coupons', occurred_at: x.at }));
         assert.equal(foldCards([cards[0], { ...cards[0] }])[0].group, undefined, 'duplicate receipt is still one offer');

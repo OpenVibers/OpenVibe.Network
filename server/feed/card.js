@@ -642,7 +642,7 @@ function wallItem(card) {
         id: card.id,
         source: { service: card.site, type: card.kind, id: card.id },
         title: card.title,
-        text: card.text,
+        text: card.group?.items?.length ? card.group.items.slice(0, 3).map((item) => item.title).join(' · ') : card.text,
         url: card.url,
         picture_url: card.media ? card.media.thumb : null,
         origin: card.label === 'AI' ? 'ai' : (card.subject ? 'user' : 'system'),
@@ -652,4 +652,4 @@ function wallItem(card) {
     };
 }
 
-module.exports = { bulkId, couponsRun, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };
+module.exports = { groupItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE, SITE_NAMES, kindOf, cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, compareRankedCards, rankCards, spreadCards, capCards, searchMatches, searchExamples, wallItem, titleKey, clean, https };

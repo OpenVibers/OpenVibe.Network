@@ -69,7 +69,7 @@ const MEDIA_STATES = Object.freeze({
 });
 const KIND_LABEL = Object.freeze({
     wiki_page: 'Wiki page', blog_draft: 'Blog draft', blog_post: 'Blog post',
-    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page', community_theme: 'Theme', app_grant: 'App access',
+    ai_brief: 'AI brief', news_story: 'News story', company_page: 'Company page', market_brief: 'Market brief', community_theme: 'Theme', app_grant: 'App access',
     media_image: 'Image',
 });
 const KINDS = new Set(Object.keys(KIND_LABEL).filter((k) => k !== 'community_theme' && k !== 'app_grant' && k !== 'media_image'));   // what a publication may send
@@ -128,8 +128,10 @@ function itemOf(raw, site, now) {
     } : null;
     return {
         site: site.id, kind: raw.kind, id: raw.id, title: raw.title.slice(0, 300),
+        excerpt: String(raw.excerpt || raw.summary || raw.firstLines || '').slice(0, 700),
         revision, state: typeof raw.state === 'string' ? raw.state : null, ref: typeof raw.ref === 'string' ? raw.ref : null,
-        url: safeUrl(raw.url), editUrl: raw.editUrl == null ? null : safeUrl(raw.editUrl),
+        url: safeUrl(raw.url).startsWith('/') ? `https://openvibe.${site.id}${safeUrl(raw.url)}` : safeUrl(raw.url),
+        editUrl: raw.editUrl == null ? null : safeUrl(raw.editUrl).startsWith('/') ? `https://openvibe.${site.id}${safeUrl(raw.editUrl)}` : safeUrl(raw.editUrl),
         createdAt: createdAt.toISOString(), age: ageText(createdAt.toISOString(), now),
         reasons: reasons.length ? reasons : [{ code: 'noindex_requested', text: 'Waiting for a person\'s review.' }],
         reviewed,
@@ -138,7 +140,7 @@ function itemOf(raw, site, now) {
 
 /** One of Media's held images: shown, never decided here; its link is Vision's operator review, not Media's URL. */
 function mediaItemOf(raw, now) {
-    if (!raw || typeof raw !== 'object' || raw.site !== MEDIA.id || raw.kind !== 'media_image') return null;
+    if (!raw || typeof raw !== 'object' || raw.site !== MEDIA.id || raw.kind !== 'media_image' || raw.state === 'pending') return null;
     const state = MEDIA_STATES[raw.state] ? raw.state : null;
     if (!state || typeof raw.id !== 'string' || !raw.id || raw.id.length > 200) return null;
     if (typeof raw.title !== 'string' || !raw.title) return null;
@@ -156,7 +158,7 @@ function mediaItemOf(raw, now) {
 
 /** The true number a read-only source holds (Media lists at most 500), or null when it did not say. */
 function reportedTotal(data, shown) {
-    const c = data && data.counts && typeof data.counts === 'object' ? Object.values(data.counts) : null;
+    const c = data && data.counts && typeof data.counts === 'object' ? Object.entries(data.counts).filter(([state]) => state !== 'pending').map(([, n]) => n) : null;
     if (!c || !c.length || !c.every((n) => Number.isInteger(n) && n >= 0)) return null;
     const sum = c.reduce((a, b) => a + b, 0);
     return sum >= shown ? sum : null;
@@ -180,8 +182,8 @@ async function collect({ token, fetchImpl = globalThis.fetch, now = Date.now(), 
             if (!data || !Array.isArray(data.items)) { errors.push({ site: site.id, name: site.name, status: res.status }); return; }
             const rows = data.items.slice(0, MAX_ITEMS);
             let kept = 0;
-            for (const row of rows) { const item = site.readOnly ? mediaItemOf(row, now) : itemOf(row, site, now); if (item) { items.push(item); kept += 1; } }
-            if (site.readOnly) { const t = reportedTotal(data, kept); if (t != null) totals[site.id] = t; }
+            for (const row of rows) { if (['wiki', 'blog', 'news'].includes(site.id)) continue; const item = site.readOnly ? mediaItemOf(row, now) : itemOf(row, site, now); if (item) { items.push(item); kept += 1; } }
+            if (site.readOnly) totals[site.id] = reportedTotal(data, kept) ?? kept;
         } catch {
             errors.push({ site: site.id, name: site.name, status: 0 });
         }
@@ -287,9 +289,11 @@ function actionForms(item, csrf) {
     // whether it publishes). Approving records a person's review: search engines may index the item; a draft stays a
     // draft until it is published (each product's own review route; publishing is a separate step).
     const draft = item.state === 'draft' || item.state === 'scheduled';
-    const approve = kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'approved' }, label: draft ? 'Approve for search' : 'Approve for search now', icon: 'check', kind: 'primary', small: true });
+    const approve = kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'approved' }, label: item.site === 'trade' ? 'Approve publication' : draft ? 'Approve for search' : 'Approve for search now', icon: 'check', kind: 'primary', small: true });
     const keep = kit.action({ action: '/admin/review/action', hidden: { ...base, decision: 'rejected' }, label: 'Keep hidden', icon: 'ban', kind: 'quiet', small: true });
-    const what = draft
+    const what = item.site === 'trade'
+        ? 'Approving publishes this financial information and opens it to search. Keep hidden leaves it unpublished.'
+        : draft
         ? 'Approving lets search engines index it once it is published. It does not publish it: it stays a draft.'
         : 'Approving lets search engines index it now. Keep hidden keeps it out of search.';
     return `<span class="rq-actions">${approve}${keep}</span><small class="rq-what">${esc(what)}</small>`;
@@ -314,14 +318,11 @@ function itemRow(item, csrf) {
         item.age ? `${item.age} waiting` : '',
         who ? `last review by ${who}` : '',
     ].filter(Boolean).join(' · ');
-    return kit.row({
-        titleHtml: title,
-        badge: kit.badge(kindOf(item.kind)),
-        meta,
-        metaIso: item.createdAt,
-        sub: [why, reviewedText].filter(Boolean).join(' · '),
-        trail: item.readOnly ? decideElsewhere(item) : actionForms(item, csrf),
-    });
+    return `<article class="rq-item" data-review-id="${esc(item.id)}">
+        <div class="rq-content"><h3>${title}</h3><p class="rq-meta">${esc(kindOf(item.kind))} · <time datetime="${esc(item.createdAt)}">${esc(meta)}</time></p>
+        ${item.excerpt ? `<p class="rq-excerpt">${esc(item.excerpt)}</p>` : ''}
+        <p class="rq-reason">${esc(why)}</p>${reviewedText ? `<p>${esc(reviewedText)}</p>` : ''}</div>
+        <div class="rq-controls">${item.readOnly ? decideElsewhere(item) : actionForms(item, csrf)}</div></article>`;
 }
 
 /** Links to the next page of a source longer than one page (themes), and back to its oldest. */
@@ -351,7 +352,7 @@ function siteSection(site, items, csrf, paging = null) {
     }) : '';
     // A read-only source lists only its oldest rows (Media at most 500) and has no next page here.
     const cut = site.readOnly && items.length && count > items.length ? `<p class="rq-pages">${esc(`This shows the oldest ${items.length} of the ${count} waiting.`)}</p>` : '';
-    return kit.section({ id: `rq-${site.id}`, title: site.name, count, note: count ? 'Oldest first' : '', body: list + more + (site.readOnly ? cut : pageLinks(site, items, paging)) });
+    return kit.section({ id: `rq-${site.id}`, title: site.name, count, note: count ? 'Oldest first' : '', body: (items.some((i) => !i.readOnly) ? `<p class="rq-group"><button type="button" class="ovk-btn" data-review-group="approved">Approve this group (${items.length})</button> <button type="button" class="ovk-btn" data-review-group="rejected">Keep this group hidden</button></p>` : '') + list + more + (site.readOnly ? cut : pageLinks(site, items, paging)) });
 }
 
 function renderPage({ items, errors, counts, csrf, config, now = Date.now(), saved = null, sources = SITES, total = items.length, paging = {}, back = { href: '/admin', label: 'Admin' } }) {
@@ -369,10 +370,10 @@ function renderPage({ items, errors, counts, csrf, config, now = Date.now(), sav
         ...errors.map((e) => kit.notice({ kind: 'warn', text: `${e.name} did not answer${e.status ? ` (${e.status})` : ''}; its section is missing.` })),
     ].join('');
     const empty = !total && !errors.length
-        ? kit.empty({ title: 'Nothing is waiting', text: sources.length === 1 && sources[0] === MEDIA ? MEDIA.empty : sources.length === 1 && sources[0] === GRANTS ? 'Every app access request in your projects has a decision.' : sources.includes(THEMES) && sources.length === 1 ? 'Every community theme has a decision.' : 'Every publication has a person\'s decision for its AI-written text.', icon: 'check' })
+        ? kit.empty({ title: 'Nothing is waiting', text: sources.length === 1 && sources[0] === MEDIA ? MEDIA.empty : sources.length === 1 && sources[0] === GRANTS ? 'Every app access request in your projects has a decision.' : sources.includes(THEMES) && sources.length === 1 ? 'Every community theme has a decision.' : 'No decision needs a person. Automatic content checks run in the owning sites.', icon: 'check' })
         : '';
-    const body = `<main class="rq">
-${kit.head({ title: 'Review queue', sub: 'Everything waiting for a person, oldest first.', back })}
+    const body = `<main class="rq"><p id="rq-status" role="status" aria-live="polite"></p>
+${kit.head({ title: 'Review queue', sub: 'Decisions about access, people, law and money. Oldest first.', back })}
 ${notices}
 ${stats}
 ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, paging[site.id] || null)).join('\n')}
@@ -380,13 +381,23 @@ ${empty || grouped.map(({ site, items: rows }) => siteSection(site, rows, csrf, 
     return shell.page({
         name: 'network', service: 'network',
         title: 'Review queue', siteName: 'OpenVibe.Network',
-        description: 'Every Wiki page, Blog draft, AI brief and company page waiting for a person\'s review.',
+        description: 'Legal, financial and account access decisions that need a person.',
         canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
         robots: 'noindex, nofollow',
         head: `<link rel="stylesheet" href="/shared/kit.css">
 <script src="/shared/kit-web.js" defer></script>
+<script src="/js/review-queue.js" defer></script>
 <style>
 .rq{max-width:900px;margin:0 auto;padding:16px}
+.rq-item{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:20px 16px;border-bottom:1px solid var(--ovk-line)}
+.rq-content,.rq-controls{min-width:0;overflow-wrap:anywhere}
+.rq-content h3 a{color:var(--ovk-text);text-decoration:underline;text-underline-offset:3px}
+.rq-content h3{font-size:18px;line-height:1.45;margin:0 0 8px;white-space:normal}
+.rq-content p{margin:8px 0;line-height:1.5;white-space:normal}
+.rq-meta{color:var(--ovk-muted);font-size:13px}
+.rq-controls .rq-actions{justify-content:flex-start}.rq-controls .rq-what{text-align:left;max-width:none}
+.rq-group{display:flex;flex-wrap:wrap;gap:10px;padding:0 16px}.rq-group button{min-height:44px;white-space:normal;border:1px solid var(--ovk-line);background:var(--ovk-input);color:var(--ovk-text);padding:10px 16px;border-radius:24px;font:inherit;cursor:pointer}
+.rq .ovk-list{display:block}.rq-excerpt{max-width:70ch}
 .rq .ovk-head{margin-bottom:12px}
 .rq-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .rq-actions form{margin:0}
@@ -504,7 +515,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             name: 'network', service: 'network', title: 'Staff only', robots: 'noindex, nofollow',
             canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
             head: '<link rel="stylesheet" href="/shared/kit.css">',
-            body: `<main class="rq"><h1>Staff only</h1><p>Only OpenVibe editorial staff, moderators, admins and project owners use the review queue.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
+            body: `<main class="rq"><p id="rq-status" role="status" aria-live="polite"></p><h1>Staff only</h1><p>Only OpenVibe editorial staff, moderators, admins and project owners use the review queue.</p><p><a href="/">OpenVibe.Network</a></p></main>`,
             navLinks: [{ label: 'Admin', href: '/admin' }],
         }));
     };
@@ -514,7 +525,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             name: 'network', service: 'network', title: 'Review queue', robots: 'noindex, nofollow',
             canonical: `${String(config.baseUrl || 'https://openvibe.network').replace(/\/+$/, '')}/admin/review`,
             head: '<link rel="stylesheet" href="/shared/kit.css">',
-            body: `<main class="rq"><h1>Review queue</h1><p>Your projects could not be checked just now. Nothing changed. Reload in a moment.</p><p><a href="/my">Account</a></p></main>`,
+            body: `<main class="rq"><p id="rq-status" role="status" aria-live="polite"></p><h1>Review queue</h1><p>Your projects could not be checked just now. Nothing changed. Reload in a moment.</p><p><a href="/my">Account</a></p></main>`,
             navLinks: [{ label: 'Account', href: '/my' }],
         }));
     };
@@ -615,6 +626,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             if (!site || !KINDS.has(kind) || !id || !DECISIONS.has(decision) || (b.revision !== '' && !Number.isInteger(revision))) {
                 return res.redirect(303, '/admin/review?error=' + encodeURIComponent('That item could not be read. Reload the queue and try again.'));
             }
+            if (['wiki', 'blog', 'news'].includes(site.id)) return back('error', 'This site checks AI text automatically. No manual quality approval is needed.');
             const base = serviceBase(site, env);
             const body = { decision, note: '' };
             let path;
@@ -622,6 +634,7 @@ function createReviewQueueRouter({ requireAuth, config = {}, privateKey, db = nu
             else if (site.id === 'blog' && (kind === 'blog_draft' || kind === 'blog_post') && Number.isInteger(revision)) path = `/api/v1/posts/${encodeURIComponent(id)}/reviews`;
             else if (site.id === 'news' && kind === 'news_story' && Number.isInteger(revision)) path = `/api/v1/stories/${encodeURIComponent(id)}/reviews`;
             else if (site.id === 'news' && kind === 'ai_brief') path = `/api/v1/briefs/${encodeURIComponent(id)}/reviews`;
+            else if (site.id === 'trade' && kind === 'market_brief') path = `/api/v1/market-briefs/${encodeURIComponent(id)}/review`;
             else if (site.id === 'trade' && kind === 'company_page' && Number.isInteger(revision) && ref) path = `/api/v1/instruments/${encodeURIComponent(ref)}/context/revisions/${revision}/review`;
             else return res.redirect(303, '/admin/review?error=' + encodeURIComponent('That item has no action for its kind.'));
 
