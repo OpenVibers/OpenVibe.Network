@@ -186,6 +186,7 @@ const server = http.createServer(app);
         assert.ok(files['README.txt'].toString().includes('media: MISSING'));
         assert.deepStrictEqual(JSON.parse(files['live/follows.json']).map((f) => f.channel), ['xavier', 'yolanda'], 'the replacing part');
         const account = JSON.parse(files['network/account.json']);
+        assert.strictEqual(account.profile_pics_share, true, 'the saved Pics sharing preference is in the account export');
         assert.deepStrictEqual([account.username, account.email, account.subject_id], ['dana', 'dana@example.com', dana.subject_id]);
         const all = Object.values(files).map((b) => b.toString()).join('\n');
         for (const secret of ['password_hash', 'sess-secret-dana', 'rt-secret-dana', hash]) assert.ok(!all.includes(secret), `no ${secret} in the archive`);

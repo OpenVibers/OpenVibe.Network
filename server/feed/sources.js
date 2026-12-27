@@ -26,6 +26,8 @@
  */
 const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
+const { validate } = require('openvibe-contracts');
+const { cardsKnown } = require('./achievement-contract');
 const { laterFrame } = require('./stream-pictures');
 
 const MINUTE = 60_000;
@@ -474,12 +476,40 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                         .filter((b) => b && typeof b.id === 'string' && b.id && typeof b.name === 'string' && b.name.trim())
                         .map((b) => ({ ...b, awarded: Date.parse(String(b.awarded_at || '')) }))
                         .filter((b) => Number.isFinite(b.awarded) && at - b.awarded <= QUEST_RECENT_MS)
-                        .sort((a, b) => b.awarded - a.awarded).slice(0, 2);
+                        .sort((a, b) => b.awarded - a.awarded).slice(0, cardsKnown ? 100 : 2);
+                    const hours = new Map();
                     for (const b of recent) {
-                        const r = await upsert({ source_service: 'quest', source_type: 'badge', source_id: `${who}:${b.id}`, kind: 'quest',
-                            title: `Finished a quest: ${clean(b.name, 90)}`, url: `${urls.quest}/`, site: 'quest', site_name: 'Quest',
-                            actor_subject: who, origin: 'user', occurred_at: new Date(b.awarded).toISOString(), text: '' });
-                        if (r.created) created++;
+                        const group = `${who}~${Math.floor(b.awarded / 3600000)}`;
+                        if (!hours.has(group)) hours.set(group, []);
+                        hours.get(group).push(b);
+                    }
+                    for (const [group, inHour] of hours) {
+                        // Until the pinned Contracts define achievement cards, the two newest badges stay sentences. After,
+                        // a badge is left out only when the stored group represents it (store.upsertAchievement); every
+                        // other badge of the hour, and every badge when Quest's group cannot be read, stays a sentence.
+                        let represented = new Set();
+                        if (cardsKnown) {
+                            const reply = await fetchImpl(`${urls.quest}/api/v1/achievements/${encodeURIComponent(group)}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) }).catch(() => null);
+                            if (reply && reply.ok) {
+                                const card = (await reply.json().catch(() => ({}))).item;
+                                if (card && card.id === `f:quest:achievement:${group}` && card.subject === who && validate('feed.item@1', card).valid && Array.isArray(card.achievements) && card.achievements.length) {
+                                    // Only a catalog badge (Quest names its site) can be one of the group's quests.
+                                    const badges = inHour.filter((b) => typeof b.site === 'string' && b.site).map((b) => ({ source_id: `${who}:${b.id}`, name: b.name }));
+                                    const r = await store.upsertAchievement(db, { source_service: 'quest', source_type: 'achievement', source_id: group,
+                                        kind: 'quest', title: card.title, url: card.url, site: 'quest', site_name: 'Quest', actor_subject: who,
+                                        origin: 'user', visibility: 'public', occurred_at: card.at, achievements: card.achievements }, { badges });
+                                    if (r.created) created++;
+                                    represented = new Set(r.represented || []);
+                                }
+                            }
+                        }
+                        for (const b of inHour) {
+                            if (represented.has(`${who}:${b.id}`)) continue;
+                            const r = await upsert({ source_service: 'quest', source_type: 'badge', source_id: `${who}:${b.id}`, kind: 'quest',
+                                title: `Finished a quest: ${clean(b.name, 90)}`, url: `${urls.quest}/`, site: 'quest', site_name: 'Quest',
+                                actor_subject: who, origin: 'user', occurred_at: new Date(b.awarded).toISOString(), text: '' });
+                            if (r.created) created++;
+                        }
                     }
                 }
             } catch (err) { log.warn && log.warn(`[Feed sources] Quest ${who}:`, err.message); }
