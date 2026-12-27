@@ -451,7 +451,7 @@ function createRouter({ requireAuth, signToken, config = {}, fetch: fetchImpl = 
                 await audit(db, 'signin_refused', { provider: providerId, outcome: 'email_on_another_account' });
                 // Wait for the person's own decision (the page renders "sign in to your account, then link") — the
                 // email is in the page only after this provider verified it, and it is the person's own address.
-                return res.redirect(302, `${baseUrl()}/login?error=${owner === 'shared' ? 'email_shared' : 'email_taken'}&provider=${encodeURIComponent(providerId)}&return=${encodeURIComponent(safeReturn(row.return_to))}`);
+                return res.redirect(302, `${baseUrl()}/login?error=${owner === 'shared' ? 'email_shared' : 'email_taken'}&provider=${encodeURIComponent(providerId)}${owner === 'shared' ? '' : `&email=${encodeURIComponent(identity.email)}`}&return=${encodeURIComponent(safeReturn(row.return_to))}`);
             }
         }
         let user;
