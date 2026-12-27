@@ -863,11 +863,20 @@ async function burstStart(db, { kind, site, before }) {
 module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeByUrl, withdrawItem, relistItem, upsertUnlessWithdrawn, removeMissing, confirmMissing, clearMisses, setSpans, newestUnnamed, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
 Object.assign(module.exports, { removeOwned, confirmOwnedMissing, statedAmount, statedPrice });
 
-/** Append once under the row lock; delivery order never changes the group's source reference. */
-async function upsertAchievement(db, it) {
+/**
+ * Append once under the row lock; delivery order never changes the group's source reference.
+ *
+ * A Quest badge sentence of the same person gives way only to an achievement this row now holds that represents it:
+ * the caller names the candidates (`badges`, `{ source_id, name }` from Quest's public badge list for that hour) and
+ * each stored achievement whose rewards say "Badge: <name>" (Quest's own wording) takes at most one of them. Nothing
+ * else is removed: a quest.completed (one achievement, not the whole hour) names no badges, an achievement the
+ * 100-item cap kept out represents nothing, and a badge no stored achievement names (an app quest's badge, another
+ * wording) stays as its sentence. A duplicate until the next poll is the price; a lost badge is not.
+ */
+async function upsertAchievement(db, it, { badges = [] } = {}) {
     return db.tx(async () => {
         const result = await upsertItem(db, it);
-        if (result.skipped) return result;
+        if (result.skipped) return { ...result, represented: [] };
         const row = await db.prepare('SELECT id, achievements FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? FOR UPDATE')
             .get(it.source_service, it.source_type, it.source_id);
         const items = Array.isArray(row.achievements) ? row.achievements : [];
@@ -875,12 +884,17 @@ async function upsertAchievement(db, it) {
         items.sort((a, b) => a.id.localeCompare(b.id));
         await db.prepare('UPDATE feed_items SET achievements = ?, title = ?, text = ?, updated_at = now() WHERE id = ?')
             .run(JSON.stringify(items), `Finished ${items.length} quest${items.length === 1 ? '' : 's'}`, '', row.id);
-        // Replace the obsolete badge sentences for the same hour, without removing unrelated history.
-        await db.prepare(`DELETE FROM feed_items WHERE source_service = 'quest' AND source_type = 'badge'
-            AND actor_subject = ? AND occurred_at >= ? AND occurred_at < ?`).run(it.actor_subject,
-            new Date(Number(it.source_id.split('~')[1]) * 3600000).toISOString(),
-            new Date((Number(it.source_id.split('~')[1]) + 1) * 3600000).toISOString());
-        return result;
+        const unused = items.slice(), represented = [];
+        for (const b of badges) {
+            if (!b || typeof b.source_id !== 'string' || !b.source_id.startsWith(`${it.actor_subject}:`) || typeof b.name !== 'string' || !b.name) continue;
+            const i = unused.findIndex((x) => x && Array.isArray(x.rewards) && x.rewards.includes(`Badge: ${b.name}`));
+            if (i < 0) continue;
+            unused.splice(i, 1);
+            represented.push(b.source_id);
+            await db.prepare(`DELETE FROM feed_items WHERE source_service = 'quest' AND source_type = 'badge' AND source_id = ? AND actor_subject = ?`)
+                .run(b.source_id, it.actor_subject);
+        }
+        return { ...result, represented };
     });
 }
 module.exports.upsertAchievement = upsertAchievement;

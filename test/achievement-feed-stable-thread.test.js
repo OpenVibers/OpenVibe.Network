@@ -29,7 +29,7 @@ const richKnown = knows('feed.achievement@1') && knows('quest.completed@1') && !
     const at = new Date().toISOString(), hour = Math.floor(Date.parse(at) / 3600000), group = `${person}~${hour}`;
     const achievement = (n) => {
         const completion = `qcp_${ids.ulid()}`;
-        return { id: completion, kind: 'quest', title: `Quest ${n}`, url: `https://openvibe.quest/quests/q${n}?achievement=${group}`, image: null, rewards: ['25 XP', `Badge ${n}`] };
+        return { id: completion, kind: 'quest', title: `Quest ${n}`, url: `https://openvibe.quest/quests/q${n}?achievement=${group}`, image: null, rewards: ['25 XP', `Badge: Old quest ${n}`] };
     };
     const questEvent = (a) => ({ event_id: ids.newId('event'), event_type: 'quest.completed', source: 'quest', visibility: 'public', timestamp: at,
         payload: { person, group_id: group, completion_id: a.id, completed_at: at, achievement: a } });
@@ -66,24 +66,47 @@ const richKnown = knows('feed.achievement@1') && knows('quest.completed@1') && !
         // A quest.completed at a pin without quest.completed@1 maps to nothing; it never throws.
         if (!richKnown) assert.deepStrictEqual(eventToItems(questEvent(achievement(0))), { items: [], remove: [] }, 'an unknown quest.completed is ignored');
 
-        // The store: a group grows under one source reference, a replay adds nothing, and it replaces the hour's badge sentences.
-        await store.upsertItem(db, { source_service: 'quest', source_type: 'badge', source_id: `${person}:old`, kind: 'quest', title: 'Finished a quest: Old',
-            url: 'https://openvibe.quest/', site: 'quest', site_name: 'Quest', actor_subject: person, origin: 'user', occurred_at: at, text: '' });
+        // The store: a group grows under one source reference and a replay adds nothing. A badge sentence of the hour gives
+        // way only to a stored achievement that represents it (12-27 review: a quest.completed, one completion and not
+        // the whole hour, deleted every badge of that hour, so a badge the poll had shown with no event yet was lost).
+        const badgeRow = (id, name, occurred = at) => store.upsertItem(db, { source_service: 'quest', source_type: 'badge', source_id: `${person}:${id}`, kind: 'quest',
+            title: `Finished a quest: ${name}`, url: 'https://openvibe.quest/', site: 'quest', site_name: 'Quest', actor_subject: person, origin: 'user', occurred_at: occurred, text: '' });
+        const badgeIds = async () => (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'quest' AND source_type = 'badge' ORDER BY source_id").all()).map((r) => r.source_id);
+        await badgeRow('old', 'Old');
+        await badgeRow('app', 'Old');
         const first = achievement(1), second = achievement(2);
-        const groupRow = (a) => ({ source_service: 'quest', source_type: 'achievement', source_id: group, kind: 'quest', title: 'Finished a quest',
-            url: `https://openvibe.quest/achievements/${encodeURIComponent(group)}`, site: 'quest', site_name: 'Quest', actor_subject: person,
-            origin: 'user', visibility: 'public', occurred_at: at, achievements: [a] });
-        await store.upsertAchievement(db, groupRow(first));
+        const groupRow = (a, id = group) => ({ source_service: 'quest', source_type: 'achievement', source_id: id, kind: 'quest', title: 'Finished a quest',
+            url: `https://openvibe.quest/achievements/${encodeURIComponent(id)}`, site: 'quest', site_name: 'Quest', actor_subject: person,
+            origin: 'user', visibility: 'public', occurred_at: at, achievements: Array.isArray(a) ? a : [a] });
+        // The incremental path a quest.completed takes (feed/events.js apply → store.upsertAchievement).
+        await apply(db, { items: [groupRow(first)], remove: [] });
         const before = await questRow();
-        await store.upsertAchievement(db, groupRow(second));
-        await store.upsertAchievement(db, groupRow(first));
+        await apply(db, { items: [groupRow(second)], remove: [] });
+        await apply(db, { items: [groupRow(first)], remove: [] });
         const grown = await questRow();
         assert.strictEqual(grown.id, before.id, 'growing the group keeps its row and so its thread ref');
         const stored = typeof grown.achievements === 'string' ? JSON.parse(grown.achievements) : grown.achievements;
         assert.strictEqual(stored.length, 2, 'replay does not duplicate a quest');
         assert.strictEqual(grown.title, 'Finished 2 quests');
-        assert.strictEqual((await db.prepare("SELECT COUNT(*) AS n FROM feed_items WHERE source_service = 'quest' AND source_type = 'badge'").get()).n, 0,
-            'the hour\'s badge sentence gives way to the group');
+        assert.deepStrictEqual(await badgeIds(), [`${person}:app`, `${person}:old`], 'an incremental completion removes no badge of the hour it does not represent');
+        // A group Quest confirmed for the hour: a badge goes only when a stored achievement names it, one badge each.
+        assert.deepStrictEqual((await store.upsertAchievement(db, groupRow(second), { badges: [{ source_id: `${person}:old`, name: 'Old' }] })).represented, [],
+            'a confirmed group whose quests do not name the badge keeps it');
+        assert.deepStrictEqual(await badgeIds(), [`${person}:app`, `${person}:old`]);
+        const oldQuest = { ...achievement(3), rewards: ['25 XP', 'Badge: Old'] };
+        const named = await store.upsertAchievement(db, groupRow([first, second, oldQuest]), { badges: [{ source_id: `${person}:old`, name: 'Old' }, { source_id: `${person}:app`, name: 'Old' }] });
+        assert.deepStrictEqual(named.represented, [`${person}:old`], 'the quest that names the badge replaces it, and only one badge');
+        assert.deepStrictEqual(await badgeIds(), [`${person}:app`], 'the other badge of the same name stays');
+        assert.strictEqual((await questRow()).id, before.id);
+        // The 100-item cap: an achievement the full row could not take represents nothing, so its badge stays.
+        const fullGroup = `${person}~${hour - 1}`, lastHour = new Date((hour - 1) * 3600000 + 60_000).toISOString();
+        await store.upsertAchievement(db, groupRow(Array.from({ length: 100 }, (_, n) => achievement(10 + n)), fullGroup));
+        await badgeRow('late', 'Late', lastHour);
+        const late = { ...achievement(200), rewards: ['Badge: Late'] };
+        assert.deepStrictEqual((await store.upsertAchievement(db, groupRow(late, fullGroup), { badges: [{ source_id: `${person}:late`, name: 'Late' }] })).represented, [],
+            'a quest the full group could not store represents no badge');
+        assert.ok((await badgeIds()).includes(`${person}:late`), 'and the badge stays');
+        await db.prepare("DELETE FROM feed_items WHERE source_service = 'quest' AND source_id = ?").run(fullGroup);
 
         // The item lookup Community shows over a thread: never cached for an achievement card, a minute for anything else.
         for (const [service, type, id] of [['quest', 'achievement', group], ['games', 'level', 'existing-public-item'], ['games', 'achievement', 'existing-public-item'], ['inventory', 'item', 'existing-public-item'], ['quest', 'achievement', `${person}~1`]]) {
@@ -118,7 +141,7 @@ const richKnown = knows('feed.achievement@1') && knows('quest.completed@1') && !
     assert.strictEqual(Number((await db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = 1 AND service = 'community'").get()).n), 4, 'each existing achievement has one burst notification');
 
     // Quest badge polling at a pin without achievement cards: no group read, the two newest badges as before.
-    const badges = [1, 2, 3].map((n) => ({ id: `old-${n}`, name: `Old quest ${n}`, awarded_at: new Date(Date.parse(at) - n * 1000).toISOString() }));
+    const badges = [1, 2, 3].map((n) => ({ id: `old-${n}`, name: `Old quest ${n}`, site: 'live', awarded_at: new Date(Date.parse(at) - n * 1000).toISOString() }));
     const poll = async (mode) => {
         await db.prepare('DELETE FROM feed_quest_people').run();
         await db.prepare("DELETE FROM feed_items WHERE source_service = 'quest' AND source_type = 'badge'").run();
@@ -158,9 +181,68 @@ const richKnown = knows('feed.achievement@1') && knows('quest.completed@1') && !
         for (const mode of ['missing', 'offline', 'invalid', 'rich']) {
             const r = await poll(mode);
             assert.strictEqual(r.groupReads, 1, `${mode}: one group read for the badges in the hour`);
-            assert.strictEqual(r.badges.length, mode === 'rich' ? 0 : 3, `${mode}: retain the legacy badges until a valid rich group replaces them`);
+            assert.strictEqual(r.badges.length, mode === 'rich' ? 1 : 3, `${mode}: retain the legacy badges until a valid rich group represents them`);
         }
     }
+    // ══ Part three, at any pin: the Quest poller with the achievement switch on ══
+    // The real sources.js, loaded with cardsKnown on and feed.item@1 checked without its (not yet pinned) achievements
+    // field; Quest is a stub. 12-27 review: a badge the poll showed (its group unreadable then) and a later incremental
+    // completion of the same hour; the badge must survive it, and give way only to a group that represents it.
+    {
+        const Module = require('module');
+        const contractPath = require.resolve('../server/feed/achievement-contract'), sourcesPath = require.resolve('../server/feed/sources');
+        const fake = new Module(contractPath);
+        fake.filename = contractPath; fake.loaded = true; fake.exports = { ...require('../server/feed/achievement-contract'), cardsKnown: true };
+        const realContract = require.cache[contractPath], realSources = require.cache[sourcesPath], realValidate = contracts.validate;
+        contracts.validate = (name, value) => (name === 'feed.item@1' && value && value.achievements
+            ? realValidate(name, (({ achievements: _a, ...rest }) => rest)(value)) : realValidate(name, value));
+        require.cache[contractPath] = fake;
+        delete require.cache[sourcesPath];
+        const { createFeedSources: switchedOn } = require('../server/feed/sources');
+        contracts.validate = realValidate;
+        require.cache[contractPath] = realContract;
+        if (realSources) require.cache[sourcesPath] = realSources;
+
+        const who = ids.newId('user');
+        await db.prepare("INSERT INTO users (id, username, password_hash, subject_id, is_anon) VALUES (3, 'collector', 'x', ?, 0)").run(who);
+        const h = Math.floor(Date.parse(at) / 3600000), g = `${who}~${h}`, t = (sec) => new Date(h * 3600000 + sec * 1000).toISOString();
+        const quest = (slug, name) => ({ id: `qcp_${ids.ulid()}`, kind: 'quest', title: `Quest ${name}`, url: `https://openvibe.quest/quests/${slug}?achievement=${encodeURIComponent(g)}`,
+            image: null, rewards: ['25 XP', `Badge: ${name}`] });
+        const A = quest('first-follow', 'First Follow'), B = quest('said-hello', 'Said Hello');
+        const badgeA = { id: 'first-follow', name: 'First Follow', site: 'live', awarded_at: t(1) };
+        const badgeB = { id: 'said-hello', name: 'Said Hello', site: 'chat', awarded_at: t(2) };
+        const appBadge = { id: 'app-hello', name: 'Said Hello', awarded_at: t(3) }; // an app quest's badge: no catalog site
+        await store.upsertItem(db, { source_service: 'community', source_type: 'thread', source_id: 'cth_collector', kind: 'thread', title: 'A thread',
+            url: 'https://openvibe.community/t/collector', actor_subject: who, origin: 'user', visibility: 'public', occurred_at: at });
+        const pollWith = async (list, group) => {
+            await db.prepare('DELETE FROM feed_quest_people').run();
+            const sources = switchedOn({ db, now: () => Date.parse(at), config: { feed: {} }, log: { warn() {} }, fetchImpl: async (url) => {
+                if (String(url).endsWith('/badges')) return { ok: true, json: async () => ({ badges: String(url).includes(who) ? list : [] }) };
+                if (!group || !String(url).includes(encodeURIComponent(g))) return { ok: false, json: async () => ({}) };
+                return { ok: true, json: async () => ({ item: { id: `f:quest:achievement:${g}`, kind: 'quest', subject: who, actor: null, site: 'quest', site_name: 'Quest',
+                    at: t(1), title: `Finished ${group.length} quests`, text: '', url: `https://openvibe.quest/achievements/${encodeURIComponent(g)}`, media: null, counts: {}, achievements: group } }) };
+            } });
+            await sources.questBadges();
+        };
+        const mine = async () => (await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'quest' AND source_type = 'badge' AND actor_subject = ? ORDER BY source_id").all(who)).map((r) => r.source_id);
+        const held = async () => {
+            const row = await db.prepare("SELECT achievements FROM feed_items WHERE source_service = 'quest' AND source_type = 'achievement' AND source_id = ?").get(g);
+            const list = row ? (typeof row.achievements === 'string' ? JSON.parse(row.achievements) : row.achievements) : [];
+            return list.map((x) => x.title).sort();
+        };
+
+        await pollWith([badgeA], null);
+        assert.deepStrictEqual(await mine(), [`${who}:first-follow`], 'Quest\'s group unreadable: the poll shows badge A as a sentence');
+        await apply(db, { items: [{ source_service: 'quest', source_type: 'achievement', source_id: g, kind: 'quest', title: 'Finished a quest',
+            url: `https://openvibe.quest/achievements/${encodeURIComponent(g)}`, site: 'quest', site_name: 'Quest', actor_subject: who,
+            origin: 'user', visibility: 'public', occurred_at: t(2), achievements: [B] }], remove: [] });
+        assert.deepStrictEqual(await mine(), [`${who}:first-follow`], 'a later incremental B keeps badge A');
+        assert.deepStrictEqual(await held(), ['Quest Said Hello']);
+        await pollWith([appBadge, badgeB, badgeA], [A, B]);
+        assert.deepStrictEqual(await held(), ['Quest First Follow', 'Quest Said Hello'], 'the confirmed group holds A and B');
+        assert.deepStrictEqual(await mine(), [`${who}:app-hello`], 'A and B give way to the group; the app quest\'s badge of the same name stays');
+    }
+
     console.log(`achievement-feed-stable-thread: one durable group, unique completions, one reply notification per burst; ${richKnown
         ? 'rich cards checked against the pinned Contracts' : 'the pinned Contracts have no achievement cards yet, and the feed keeps its old shape'}`);
     process.exit(0);
