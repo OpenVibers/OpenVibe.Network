@@ -38,6 +38,7 @@ Identity and account service for the OpenVibe network. Manages user accounts, OA
 - **OpenCoins Wallet** — Network-wide currency. User balance/history at `/api/coins/*`; atomic credit/debit/transfer for services at `/internal/coins/*` with idempotency-key dedupe.
 - **User modules** — versioned per-person preferences and summaries in namespaces owned by services (openvibe-contracts `manifests/namespaces`); see [User modules](#user-modules).
 - **Online status** — each person has a presence of online, away, do not disturb or invisible, with an optional status line and one emoji, carried across every site. `POST /api/v1/me/presence/heartbeat` keeps it fresh (the shared navbar sends it every 60 s while the page is visible), `PUT /api/v1/me/presence` sets the chosen state, and `GET /api/v1/presence?subjects=…` answers only for people who follow the caller or are their mutual friends (and themselves), never for someone the caller only follows or only shares a DM conversation with (anyone can open one with anyone), never for a stranger, never for someone who blocked the caller and never for an invisible person; last seen is never returned. `network.presence@1` and `network.presence.changed@1`, contracts 0.318.0, `server/presence/`. Chat reads it through `GET /internal/presence` (`network.presence.read`). Live streaming makes `live: true`. Every row is in the person's export and erased with the account (ADR-033).
+- **Who's online (the footer)** — `GET /api/frame/online` (also `/api/chrome/online`) is public: it counts the signed-in people seen in the last thirty minutes and names only those who turned on "Show me in Who's online" in Edit Profile (`users.online_listed`, off by default, `PUT /api/auth/profile { online_listed }`), with their status shown and not Invisible. The server holds the list 30 s, but never answers from a list read before a change to any of those choices (`server/frame/service.js`, `server/frame/seen.js`); a browser or the edge may still show an older answer until its own cache runs out (`max-age=30, stale-while-revalidate=120`).
 - **The Dock's state** — the little floating surface every OpenVibe site draws (your agent, your chats, your activity) follows the person across every domain, because `localStorage` is per site and the state lives here instead. `GET /api/v1/me/dock` and `PUT /api/v1/me/dock` (`network.dock-state@1`, `network.dock-result@1`, contracts 0.251.0; `server/dock/`). See [docs/dock.md](docs/dock.md).
 
 ## Your account ID
@@ -977,6 +978,7 @@ Accessible to users with `role = 'admin'`. All endpoints under `/api/admin/`.
 | `user_follows` | The follow graph by subject (follower, target type and id, active, notify flags, per-pair revision, source) |
 | `today_event_states` | The latest version of each OpenVibe.Today stream the events consumer heard about (seq, status, title, time, visibility) |
 | `analytics_visitor_days`, `analytics_day_salts` | The current day's salted visitor hashes and salt, deleted after the day's final rollup |
+| `mesh_names` | The name a person proposes for one of their paired machines under a domain they proved (`<machine>.<domain>`), stored only and never published (plan 167; same switch) |
 | `analytics_visitors_unknown` | Days of Network's own analytics rebuilt from the raw requests after their visitor hashes were deleted, so their visitors are shown as not known (a service and a date only) |
 | `mesh_domains` | Domains a person proved with a TXT record at `_openvibe.<domain>`, for a private network on their own domain (plan 167; `NETWORK_MESH_DOMAINS`, off by default; nothing uses them yet) |
 
@@ -1183,7 +1185,7 @@ Every change also sends the person a Network notification, so a swap nobody aske
 MIT (`license` in [package.json](package.json)).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.510.0
-- openvibe-sdk: v0.254.0
-- openvibe-shared: v4.532.0
+- openvibe-contracts: v0.513.0
+- openvibe-sdk: v0.260.0
+- openvibe-shared: v4.551.0
 <!-- versions:end -->

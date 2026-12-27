@@ -11,6 +11,7 @@ const contracts = require('openvibe-contracts');
 const { validate } = contracts;
 const actionsMod = require('../server/actions');
 const sourcesMod = require('../server/actions/sources');
+const { getDb } = require('../server/db/database');
 
 // openvibe-contracts as released, plus whatever capabilities a test adds (a product publishing its queue route).
 const withCaps = (...caps) => {
@@ -29,6 +30,9 @@ const person = { subject: 'usr_01JTESTPERSON0000000000000', type: 'user' };
 const fakeConfirmations = { list: async () => ({ confirmations: [], agents: {} }) };
 
 (async () => {
+    // The queue reads each person's cleared failures (action_failure_dismissals) from the migrated test database.
+    const db = getDb();
+
     // 1. Off by default: the four built-ins, each from its contracts capability and manifest, nothing refused.
     const plain = sourcesMod.sourcesFrom({}, { log: quiet });
     assert.deepStrictEqual(plain.sources.map((s) => [s.service, s.audience, s.cap, s.path]), [
@@ -67,6 +71,7 @@ const fakeConfirmations = { list: async () => ({ confirmations: [], agents: {} }
         const json = (s, b) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
         if (u.pathname === '/run/api/v1/queue') {
             if (runMode === 'missing') return json(404, { code: 'not_found' });
+            if (runMode === 'failed') return json(200, { items: [item({ id: 'job_f1', bucket: 'failed', state: 'failed', error: 'The GPU box went away', actions: ['open'] })] });
             const body = { items: [item(), item({ id: 'job_spoof', service: 'actor' }), item({ id: 'job_bad', href: 'http://openvibe.run/x' })] };
             return runMode === 'slow' ? setTimeout(() => json(200, body), 400) : json(200, body);
         }
@@ -78,7 +83,7 @@ const fakeConfirmations = { list: async () => ({ confirmations: [], agents: {} }
     const env = { OV_ACTOR_INTERNAL_URL: `${base}/actor`, OV_CODES_INTERNAL_URL: `${base}/codes`, OV_AI_INTERNAL_URL: `${base}/ai`, OV_DOMAINS_INTERNAL_URL: `${base}/domains` };
     let clock = T0;
     const make = (set) => actionsMod.createActions({
-        db: null, urls: set.urls, sources: set.sources, refused: set.refused, timeoutMs: 150, now: () => clock,
+        db, urls: set.urls, sources: set.sources, refused: set.refused, timeoutMs: 150, now: () => clock,
         selfToken: (aud, caps) => `tok:${aud}:${caps.join(',')}`, confirmationsImpl: fakeConfirmations, log: quiet,
     });
     const legacy = (doc) => ({ ...doc, buckets: Object.fromEntries(Object.entries(doc.buckets).map(([n, items]) => [n, items.map(({ run_error, skill, subject, model, maker, duration_ms, step, ...rest }) => rest)])) });
@@ -119,11 +124,19 @@ const fakeConfirmations = { list: async () => ({ confirmations: [], agents: {} }
         runMode = 'missing'; clock += actionsMod.CACHE_MS + 1;
         doc = await actions.forPerson(person);
         assert.deepStrictEqual([doc.sources.run, doc.partial], ['not_connected', false]);
+
+        // 7. A new source's failures follow the same rule as the built-ins': shown with their count, and gone once the
+        // person clears their failed work.
+        runMode = 'failed'; clock += actionsMod.CACHE_MS + 1;
+        doc = await actions.forPerson(person);
+        assert.deepStrictEqual([doc.sources.run, doc.counts.failed, doc.buckets.failed[0].id], ['ok', 1, 'job_f1']);
+        doc = await actions.clearFailures(person);
+        assert.deepStrictEqual([doc.sources.run, doc.counts.failed, doc.partial], ['ok', 0, false], 'a cleared failure stays cleared for a new source too');
     } finally {
         svc.close();
     }
 
-    // 7. Something else than a list, or a redirect: a source that answers 200 with a proxy's page, {} or an array did not
+    // 8. Something else than a list, or a redirect: a source that answers 200 with a proxy's page, {} or an array did not
     // answer (unavailable, partial), and no Action Center call follows a redirect. The person's subject goes only to the
     // base the operator named, and another host's answer is never shown, nor taken as an approval, a cancel or a retry.
     const elsewhere = [];
@@ -149,7 +162,7 @@ const fakeConfirmations = { list: async () => ({ confirmations: [], agents: {} }
         assert.deepStrictEqual([doc.sources, doc.partial, doc.counts.running], [{ network: 'ok', actor: 'unavailable', codes: 'unavailable', ai: 'unavailable', domains: 'unavailable' }, true, 0],
             'a page, {}, [] or a redirect is not an empty queue');
         const moved = actionsMod.createActions({
-            db: null, urls: { actor: `${oddBase}/moved`, ai: `${oddBase}/moved`, domains: `${oddBase}/moved` }, timeoutMs: 150, now: () => clock,
+            db, urls: { actor: `${oddBase}/moved`, ai: `${oddBase}/moved`, domains: `${oddBase}/moved` }, timeoutMs: 150, now: () => clock,
             selfToken: (aud, caps) => `tok:${aud}:${caps.join(',')}`, confirmationsImpl: fakeConfirmations, log: quiet,
         });
         await assert.rejects(moved.act(person, 'domains', 'dpr_1', 'approve'), 'an approval answered by another host is not an approval');

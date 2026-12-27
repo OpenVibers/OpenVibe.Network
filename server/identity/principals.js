@@ -502,6 +502,8 @@ const DEFAULT_GRANTS = [
     // (server/domain/notify.js, approvals.js, notices.js, spare.js): it resolves the usr_ subject, then pushes as app
     // 'codes'. Never granted until 11-28, so every one was refused (invalid_scope, Codes' journal 11-21).
     ['codes', 'identity.subject.resolve', SELF_AUDIENCE, []],
+    // The Workbench's notes (staff only, 12-26): Codes asks who is staff now, because the Companion's token carries no role.
+    ['codes', 'network.staff.read', SELF_AUDIENCE, []],
     ['codes', 'network.notifications.push', SELF_AUDIENCE, ['codes']],
     ['actor', 'identity.subject.resolve', SELF_AUDIENCE, []],
     ['actor', 'network.notifications.push', SELF_AUDIENCE, ['actor']],
