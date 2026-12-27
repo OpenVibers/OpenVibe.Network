@@ -6,6 +6,7 @@ const { ids } = require('openvibe-contracts');
 const { getDb } = require('../server/db/database');
 const accountData = require('../server/identity/account-data');
 const subjects = require('../server/identity/subjects');
+const { uniqueResetHolder } = require('../server/auth/routes');
 
 (async () => {
     const db = getDb();
@@ -14,6 +15,10 @@ const subjects = require('../server/identity/subjects');
         VALUES (?, ?, 1, ?, ?) RETURNING *`).get('restart_owner', primary, 'test-hash', subjects.newUserSubjectId());
     const second = await db.prepare(`INSERT INTO users (username, email, password_hash, subject_id)
         VALUES (?, ?, ?, ?) RETURNING *`).get('restart_other', 'restart-other@example.test', 'test-hash', subjects.newUserSubjectId());
+    await db.prepare('INSERT INTO account_emails (id, user_id, email, verified) VALUES (?, ?, ?, 1)')
+        .run('restart_case_variant', first.id, primary.toUpperCase());
+    assert.strictEqual((await uniqueResetHolder(db, primary))?.id, first.id,
+        'primary and additional case variants count as one account for password recovery');
     await db.prepare(`INSERT INTO account_deletions (id, user_id, subject, requested_at, delete_after)
         VALUES (?, ?, ?, ?, ?)`).run('del_' + ids.ulid(), first.id, first.subject_id,
             new Date().toISOString(), new Date(Date.now() + accountData.GRACE_MS).toISOString());
@@ -29,6 +34,7 @@ const subjects = require('../server/identity/subjects');
     assert.strictEqual(await accountData.finishRestart(db, proof), false);
     const released = await db.prepare('SELECT email FROM users WHERE id = ?').get(first.id);
     assert.strictEqual(released.email, null);
+    assert.strictEqual(await uniqueResetHolder(db, primary), null, 'released address no longer recovers the old account');
     await assert.rejects(accountData.cancelDeletion(db, first.id), { code: 'deletion.restart_in_progress' });
     const scheduled = await db.prepare("SELECT status FROM account_deletions WHERE user_id = ?").get(first.id);
     assert.strictEqual(scheduled.status, 'scheduled');

@@ -229,6 +229,17 @@ router.post('/login', async (req, res) => {
 });
 
 // ── Forgot Password ─────────────────────────────────────────
+async function uniqueResetHolder(db, email) {
+    const holders = await db.prepare(`SELECT u.id, u.username, u.display_name,
+        CASE WHEN LOWER(u.email) = LOWER(?) THEN u.email ELSE
+            (SELECT ae.email FROM account_emails ae WHERE ae.user_id = u.id AND LOWER(ae.email) = LOWER(?)
+                AND ae.verified = 1 ORDER BY ae.id LIMIT 1) END AS matched_email
+        FROM users u WHERE u.deleted_at IS NULL AND (LOWER(u.email) = LOWER(?) OR EXISTS (
+            SELECT 1 FROM account_emails ae WHERE ae.user_id = u.id AND LOWER(ae.email) = LOWER(?) AND ae.verified = 1))
+        ORDER BY u.id LIMIT 2`).all(email, email, email, email);
+    return holders.length === 1 ? holders[0] : null;
+}
+
 router.post('/forgot-password', async (req, res) => {
     const db = await getDb(req);
     const emailService = req.app.locals.emailService;
@@ -243,12 +254,7 @@ router.post('/forgot-password', async (req, res) => {
     }
 
     // A historically shared verified address must not choose an arbitrary account for a reset.
-    const holders = await db.prepare(`SELECT u.id, u.username, u.display_name, u.email, u.email AS matched_email FROM users u
-        WHERE LOWER(u.email) = LOWER(?) AND u.deleted_at IS NULL
-        UNION SELECT u.id, u.username, u.display_name, u.email, ae.email AS matched_email FROM account_emails ae
-        JOIN users u ON u.id = ae.user_id WHERE LOWER(ae.email) = LOWER(?) AND ae.verified = 1 AND u.deleted_at IS NULL
-        LIMIT 2`).all(email, email);
-    const user = new Set(holders.map((holder) => holder.id)).size === 1 ? holders[0] : null;
+    const user = await uniqueResetHolder(db, email);
 
     if (!user || !user.matched_email || !emailService?.isEnabled) {
         return res.json(genericResponse);
@@ -1142,3 +1148,4 @@ module.exports.viewerOf = viewerOf;
 // Exported so the admin proxy can re-mint a fresh upstream token that reflects
 // the user's CURRENT role (client tokens can be stale after a role change).
 module.exports.signToken = signToken;
+module.exports.uniqueResetHolder = uniqueResetHolder;
