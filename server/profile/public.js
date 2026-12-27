@@ -700,7 +700,8 @@ const PLACE_ICON = {
     paste: '<path d="M9 8l-4 4 4 4M15 8l4 4-4 4"/>',
     picture: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M5 17l4.5-4.5 3 3 2.5-2.5L20 17"/>',
 };
-const placeIcon = (kind) => `<span class="pf-place-i pf-place-i--${kind}" aria-hidden="true"><svg viewBox="0 0 24 24">${PLACE_ICON[kind]}</svg></span>`;
+const pictureSize = require('../../public/js/icon-sizes');
+const placeIcon = (kind) => `<span class="pf-place-i pf-place-i--${kind}" aria-hidden="true"><svg viewBox="0 0 24 24" ${pictureSize.attrs(24)}>${PLACE_ICON[kind]}</svg></span>`;
 const clock = (sec) => (sec >= 3600 ? `${Math.floor(sec / 3600)}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}` : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`);
 /** One place as a card: what it is (its picture, or the mark of its kind), its name, and a line that says the kind. */
 // A card that names its item (view: "service:kind:id", the one ref every site uses for it) counts its impression once a
@@ -1009,6 +1010,7 @@ ${isPublic ? showcaseHtml(inv, name) + badgesHtml(inv) + gamesHtml(inv) + itemsH
 </main>
 ${require('openvibe-shared/footer').ssr({ service: 'network', variant: 'compact' })}
 ${viewRef ? '<script src="/shared/ov-views.js" defer></script>' : ''}
+<script src="/js/icon-sizes.js"></script>
 <script src="/shared/navbar.js" defer></script>
 <script src="/js/account-safety.js" defer></script>
 ${isPublic && recent.length ? '<script src="/js/profile-pictures.js" defer></script>' : ''}

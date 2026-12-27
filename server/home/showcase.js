@@ -1,4 +1,5 @@
 'use strict';
+const pictureSize = require('../../public/js/icon-sizes');
 /**
  * The home's showcase (the owner, 12-18 23:3x, on the hero: "centers in or zooms on each site or service as they go by
  * and shows some kind of cool animated visual to go with each to show why it's cool or what it has to offer … make
@@ -76,7 +77,7 @@ function showcase({ siteById, tileOf, siteName, hueOf = () => 200, visits = () =
     return `<section class="shw" aria-roledescription="carousel" aria-label="What you can do on OpenVibe">
 <nav class="shw-track" aria-label="Choose a site"><div class="shw-row">${tiles}</div></nav>
 <div class="shw-stage" aria-live="off">${slides.map(slide).join('')}</div>
-<div class="shw-ctl" hidden><button type="button" class="shw-prev" aria-label="Previous site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 4L8 12l8 8"/></svg></button><span class="shw-dots">${slides.map((s, i) => `<i class="shw-dot${i === 0 ? ' is-on' : ''}"></i>`).join('')}</span><button type="button" class="shw-pause" aria-pressed="false" aria-label="Pause the showcase"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ic-pause" d="M7 4v16M17 4v16"/><path class="ic-play" d="M8 5l11 7-11 7z"/></svg></button><button type="button" class="shw-next" aria-label="Next site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4l8 8-8 8"/></svg></button></div>
+<div class="shw-ctl" hidden><button type="button" class="shw-prev" aria-label="Previous site"><svg viewBox="0 0 24 24" ${pictureSize.attrs(18)} aria-hidden="true"><path d="M16 4L8 12l8 8"/></svg></button><span class="shw-dots">${slides.map((s, i) => `<i class="shw-dot${i === 0 ? ' is-on' : ''}"></i>`).join('')}</span><button type="button" class="shw-pause" aria-pressed="false" aria-label="Pause the showcase"><svg viewBox="0 0 24 24" ${pictureSize.attrs(18)} aria-hidden="true"><path class="ic-pause" d="M7 4v16M17 4v16"/><path class="ic-play" d="M8 5l11 7-11 7z"/></svg></button><button type="button" class="shw-next" aria-label="Next site"><svg viewBox="0 0 24 24" ${pictureSize.attrs(18)} aria-hidden="true"><path d="M8 4l8 8-8 8"/></svg></button></div>
 <script id="home-showcase-script">${CLIENT}</script>
 </section>`;
 }

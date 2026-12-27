@@ -328,6 +328,11 @@ assert.ok(/<b>1,234<\/b><span>accounts/.test(html) && /<b>37<\/b><span>services 
         const page = home.render().html;
         const tiles = [...page.matchAll(/<span class="ov-icon"([^>]*)><svg viewBox="0 0 48 48"><use href="#ovi-([a-z0-9-]+)"/g)];
         assert.ok(tiles.length > 20, `tiles drawn: ${tiles.length}`);
+        const head = page.slice(0,page.indexOf('</head>'));
+        assert.match(head,/\.ov-appicon\{[^}]*width:var\(--ova-size\);height:var\(--ova-size\)/,'repeated sprite boxes have their sizes in the first HTML');
+        assert.match(head,/\.ov-appicon>\.ov-icon svg\{[^}]*width:126%;height:126%/,'art fits its sized, clipped app box before external CSS');
+        assert.equal((head.match(/\.ov-appicon\{--ova-h:/g)||[]).length,1,'identical app sizing CSS transmitted once');
+        assert.ok(!head.includes('/js/icon-sizes.js'),'no extra homepage script for server-rendered sprite sizes');
         assert.ok(tiles.every(([, attrs, name]) => attrs.includes(`data-icon="${name}"`) && attrs.includes(`data-ovi="${name}"`)), 'every tile names its own icon');
         const { document } = parseHTML(page);
         const directory = document.querySelector('#network .home-fade');

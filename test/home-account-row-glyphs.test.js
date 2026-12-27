@@ -16,7 +16,8 @@ rows.forEach(([, name, ovi, svg], i) => {
     assert.strictEqual(name, want[i], `row ${i + 1} names its icon "${want[i]}"`);
     assert.strictEqual(ovi, want[i], `row ${i + 1} resolves to the "${want[i]}" glyph, not the OpenVibe V`);
     assert.notStrictEqual(svg, vMark, `row ${i + 1} draws its own glyph, not the V`);
-    assert.strictEqual(svg, icons.svg(want[i]), `row ${i + 1} is the shared "${want[i]}" glyph`);
+    assert.match(svg, /^<svg[^>]* width="22" height="22"/, 'the glyph reserves its 22px box');
+    assert.strictEqual(svg.replace(' width="22" height="22"', ''), icons.svg(want[i]), `row ${i + 1} is the shared "${want[i]}" glyph`);
 });
 assert.ok(!/data-ovi="ov"/.test(section), 'no row in the account section falls back to the V');
 console.log('home account rows: each draws its own glyph');
