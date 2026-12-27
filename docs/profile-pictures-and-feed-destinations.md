@@ -24,8 +24,10 @@ republished by selecting the same object again. Media's public object route is
 checked at its configured origin (not an edge cache) before returning a native
 picture; a Media takedown therefore removes it from both public views. No stale
 picture is served when Media cannot confirm it; the picture API returns 503 and
-Pics shows an unavailable state instead of an empty gallery or a deletion. Network and Pics pages use
-no-store; an already opened browser page is refreshed to see the new state.
+Pics shows an unavailable state instead of an empty gallery or a deletion. The picture API and Pics pages use
+no-store; a signed-out feed, wall, search or examples answer that holds a shared picture is `no-store` too, while one
+without is still `public, max-age=30` and a person's own stays `private, no-store`. An already opened browser page is
+refreshed to see the new state.
 
 Pics and Community consult Network on every read/action. There is no second
 publication flag, delayed privacy mirror, new event bus or second interaction

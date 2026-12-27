@@ -61,7 +61,13 @@ const { upsertItem } = require('../server/feed/store');
             assert.equal(answer.status, 200);
             assert.equal(answer.body.items.length, 1, route);
             assert.equal(answer.body.items[0].url, `https://openvibe.pics/faces/${A}`);
+            // A signed-out answer holding the picture is kept by no cache (withdrawal is immediate); a person's stays private.
+            assert.equal(answer.headers.get('cache-control'), 'no-store', `${route} signed out with a shared picture is no-store`);
+            const own = await call(route, { as: token(72) });
+            assert.equal(own.body.items.length, 1, route);
+            assert.equal(own.headers.get('cache-control'), 'private, no-store', `${route} signed in stays private, no-store`);
         }
+        assert.equal((await call('/feed/examples')).headers.get('cache-control'), 'no-store', 'examples read the picture too');
         assert.equal((await call(`/feed/items/ref?service=network&type=avatar&id=${A}`)).status, 200);
         assert.equal((await call('/pictures?by=usr_01KZK5GRQ088Y3CW1TMEF4Z4RS')).body.pictures.length, 0);
         assert.equal((await call('/pictures?by=bad')).status, 400);
@@ -84,7 +90,11 @@ const { upsertItem } = require('../server/feed/store');
         assert.equal((await call('/avatar/sharing', { method: 'PUT', as: token(71), body: { share: false } })).status, 200);
         assert.equal((await list()).length, 0, 'opting out withdraws the current picture from both places');
         assert.equal((await pictures.filterVisible(db, await cards(), fetchImage)).length, 0);
-        assert.equal((await call('/feed?limit=20')).body.items.length, 0);
+        for (const route of ['/feed?limit=20', '/feed/wall?limit=20', '/feed/search?q=PublicFace', '/feed/examples']) {
+            const answer = await call(route);
+            if (answer.body.items) assert.equal(answer.body.items.length, 0, route);
+            assert.equal(answer.headers.get('cache-control'), 'public, max-age=30', `${route} without a shared picture keeps the feed's public cache`);
+        }
         assert.equal((await call(`/feed/items/ref?service=network&type=avatar&id=${A}`)).status, 404, 'Community sees the same withdrawal');
         await avatar.apply(71, '', media(B), 'network');
         assert.equal((await list()).length, 0, 'the preference persists for the next picture');
