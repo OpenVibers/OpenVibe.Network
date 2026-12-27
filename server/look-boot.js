@@ -26,7 +26,7 @@ function apply(html) {
     // The favicon, touch icon, manifest and share card: Shared's, at their revisions (server/brand-family.js, plan 149).
     html = require('./brand-family').apply(html);
     if (typeof html !== 'string' || !html.includes(MARK)) return html;
-    return html.replace(MARK, () => tag());
+    return html.replace(MARK, () => tag() + (html.includes('/js/icon-sizes.js') ? '' : '<script src="/js/icon-sizes.js"></script>'));
 }
 
 // The public pages that carry the marker, read once at boot: their look-boot is in the bytes from here on.

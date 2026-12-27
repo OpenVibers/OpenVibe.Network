@@ -1,6 +1,7 @@
 'use strict';
 const kit = require('openvibe-shared/kit');
 const glyphs = require('openvibe-shared/glyphs');
+const pictureSize = require('../../public/js/icon-sizes');
 const arrowRight = glyphs.svg('arrow-right', { size: 16 });
 const sectionIcon = (name) => kit.icon(name, { cls: 'ovk-heading-icon' });
 const cache = require('openvibe-shared/cache-policy');
@@ -23,7 +24,7 @@ const lookBoot = require('../look-boot');
 
 const SHELL = path.join(__dirname, '..', '..', 'public', 'index.html');
 const esc = seo.esc;
-const icon = (name, size) => `<span class="ov-icon" data-icon="${esc(name)}" data-ovi="${esc(icons.resolve(name))}" data-fx="none" style="--ovi-size:${size}px" aria-hidden="true">${icons.svg(name)}</span>`;
+const icon = (name, size) => `<span class="ov-icon" data-icon="${esc(name)}" data-ovi="${esc(icons.resolve(name))}" data-fx="none" style="--ovi-size:${size}px" aria-hidden="true">${pictureSize.svg(icons.svg(name), size)}</span>`;
 
 // The sites come from the frame's list (server/frame/sites.js): a site is open only when its service's
 // public domain serves the service itself (Network's exposure overlay), so the home page, the navbar and
@@ -136,7 +137,7 @@ const appIcon = (site) => (site.id === 'media-hub' ? 'video' : site.icon || site
 // a fraction of the bytes (appHtml inlines each SVG: 61 sites twice in the belt made the page 350 KB).
 // 12-18 (the owner: "These look dumb as all Vs no labels"): every tile names its icon (data-icon, data-ovi). ov-icons.js
 // mount() redraws any .ov-icon without a name as the OpenVibe V, so the sprite's own glyph was replaced on every tile.
-const tileName = (name, size) => `<span class="ov-appicon" style="--ova-h:${ovIcons.hue(name)};--ova-size:${size}px" aria-hidden="true"><span class="ov-icon" data-icon="${esc(ovIcons.resolve(name))}" data-ovi="${esc(ovIcons.resolve(name))}"><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(name))}"/></svg></span></span>`;   // the resolved SVG needs no runtime icon attributes
+const tileName = (name, size) => `<span class="ov-appicon" style="--ova-h:${ovIcons.hue(name)};--ova-size:${size}px" aria-hidden="true"><span class="ov-icon" data-icon="${esc(ovIcons.resolve(name))}" data-ovi="${esc(ovIcons.resolve(name))}"><svg viewBox="0 0 48 48" ${pictureSize.attrs(size)}><use href="#ovi-${esc(ovIcons.resolve(name))}"/></svg></span></span>`;   // the resolved SVG needs no runtime icon attributes
 const tileOf = (site, size) => tileName(appIcon(site), size);
 const HERO_WORDS = [
     ['AI', 'expert', '#d9c8ff', '#a77bff', '#6d3fd6'], ['Agents', 'actor', '#c7d2ff', '#7c8cff', '#3f4fd0'],
@@ -574,7 +575,7 @@ function body(catalog, act) {
         const end = html.indexOf('<p class="sc-apps-more">');
         if (heads.length < 3 || end < heads[2]) return html;
         const peek = groups.slice(2, 3).map((g) => {
-            const tiles = g.items.slice(0, 4).map((it) => `<li><svg viewBox="0 0 48 48"><use href="#ovi-${esc(ovIcons.resolve(it.icon.slice(3)))}"/></svg><b>${esc(it.name)}</b></li>`).join('');
+            const tiles = g.items.slice(0, 4).map((it) => `<li><svg viewBox="0 0 48 48" ${pictureSize.attrs(36)}><use href="#ovi-${esc(ovIcons.resolve(it.icon.slice(3)))}"/></svg><b>${esc(it.name)}</b></li>`).join('');
             return `<div class="sc-apps-group">${esc(g.name)}</div><ul class="sc-apps sc-apps--c4">${tiles}</ul>`;
         }).join('');
         return `${html.slice(0, heads[2])}<div class="home-fade home-fold-sites"><details class="home-fade-disclosure"><summary class="home-fade-btn"><span class="hf-more">Show all ${heads.length} neighbourhoods</span><span class="hf-less">Show less</span></summary><div class="home-fade-body">${html.slice(heads[2], end)}</div></details><div class="home-fade-preview" aria-hidden="true" inert>${peek}</div></div>${html.slice(end)}`;

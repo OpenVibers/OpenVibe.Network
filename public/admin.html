@@ -24,14 +24,44 @@
     } catch (_) { /* nothing kept: theme-loader.js paints shortly */ }
 })();
 </script>
-<link rel="stylesheet" href="/css/admin.css">
-<link rel="stylesheet" href="/css/ai-setup.css">
-<link rel="stylesheet" href="/css/guide.css">
-<!-- OpenVibe's own form controls (4.109.0): every select in Platform AI is one, with data-badge/data-desc/data-state. -->
-<link rel="stylesheet" href="/shared/ov-forms.css">
+<!-- Only the small first-paint shell; the full section styles load before the panel draws. -->
+<style>
+*{box-sizing:border-box}
+html[data-admin-boot="loading"] body{margin:0;color:var(--text-primary,#e6edf7);background:var(--bg-primary,#0d131d);font:16px system-ui,sans-serif}
+#admin-style-skeleton{display:none}
+html[data-admin-boot="loading"] #admin-style-skeleton{display:block;position:fixed;inset:0;z-index:10000;margin:0 auto;padding:20px;max-width:1200px;background:var(--bg-primary,#0d131d)}
+html[data-admin-boot="loading"] :is(#navbar-mount,.page,.toast-container){visibility:hidden}
+.admin-style-line{height:20px;max-width:480px;background:var(--bg-secondary,#1c2636);border-radius:8px;margin:12px 0}
+.admin-style-line:nth-child(2){max-width:260px}
+html[data-admin-styles="degraded"] .page{max-width:1200px;margin:0 auto;padding:16px}
+html[data-admin-styles="degraded"] .section:not(.active){display:none}
+html[data-admin-styles="degraded"] .section-tabs{display:flex;overflow-x:auto;gap:6px}
+html[data-admin-styles="degraded"] .admin-tab-btn{flex:none;min-height:44px}
+html[data-admin-styles="degraded"] .page :is(button,input,select,textarea){max-width:100%}
+html[data-admin-styles="degraded"] .admin-table{max-width:100%;display:block;overflow-x:auto}
+html[data-admin-styles="degraded"] .card{margin:12px 0;padding:12px;border:1px solid var(--border,#334155);border-radius:8px}
+html[data-admin-navbar-missing] #navbar-mount{height:56px}
+html[data-admin-navbar-missing] #navbar-mount .openvibe-navbar{display:flex;align-items:center;gap:8px;padding:6px;height:56px;overflow:auto;white-space:nowrap}
+html[data-admin-navbar-missing] #navbar-mount .openvibe-navbar-dropdown.ovnav-account{display:none}
+html[data-admin-navbar-missing] #navbar-mount img{max-width:64px;max-height:64px}
+html[data-admin-navbar-missing] #navbar-mount .openvibe-navbar-avatar{width:44px;height:44px;object-fit:cover;border-radius:50%}
+</style>
+<script src="/js/icon-sizes.js"></script>
+<!-- media=print loads without holding the first-paint shell; the gate activates each loaded sheet. -->
+<link id="admin-layout-css" rel="stylesheet" media="print" data-admin-style href="/css/admin.css">
+<link id="admin-setup-css" rel="stylesheet" media="print" data-admin-style href="/css/ai-setup.css">
+<link id="admin-guide-css" rel="stylesheet" media="print" data-admin-style href="/css/guide.css">
+<link id="ov-forms-css" rel="stylesheet" media="print" data-admin-style href="/shared/ov-forms.css">
+<link id="openvibe-navbar-styles" rel="stylesheet" media="print" data-admin-style href="/shared/navbar.css">
+<link id="ov-glyphs-css" rel="stylesheet" media="print" data-admin-style href="/shared/ov-glyphs.css">
+<link id="ov-icons-css" rel="stylesheet" media="print" data-admin-style href="/shared/ov-icons.css">
+<script src="/js/admin-style-ready.js"></script>
 </head>
 <body>
 
+<div id="admin-style-skeleton" role="status" aria-live="polite">
+    <strong>Loading admin panel…</strong><div class="admin-style-line"></div><div class="admin-style-line"></div><div class="admin-style-line"></div>
+</div>
 <div id="navbar-mount"></div>
 <div class="toast-container" id="toast-container"></div>
 

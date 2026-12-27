@@ -115,13 +115,16 @@ async function loadReviewCount() {
 
 async function init() {
     if (!token) { _adminLoginRedirect(); return; }
+    if (window.OpenVibeAdminStyleReady) await window.OpenVibeAdminStyleReady;
+    const reveal = () => { if (window.OpenVibeAdminStyleReady) document.documentElement.dataset.adminBoot = 'ready'; };
     try {
         await _bootAdmin();
+        reveal();
     } catch (e) {
         // Invalid/expired token → try one silent refresh, then retry; if that fails,
         // send the user through the OAuth login instead of showing a dead-end error.
         if (await _adminTryRefresh()) {
-            try { await _bootAdmin(); return; } catch { /* fall through to login */ }
+            try { await _bootAdmin(); reveal(); return; } catch { /* fall through to login */ }
         }
         _adminLoginRedirect();
     }
