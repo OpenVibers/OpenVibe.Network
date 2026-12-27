@@ -73,6 +73,10 @@ const DEFAULT_GRANTS = [
     ['quest', 'design.glyph.draft', 'openvibe.design', []],
     // They subscribe to network.account.export_requested and network.account.deleted at boot (ADR-033).
     ...['actor', 'food', 'help', 'work', 'rent', 'media-hub', 'today'].map((svc) => [svc, 'events.subscription.manage', 'openvibe.events', []]),
+    // Help sends ticket alerts and reads the staff directory for the queue and its reminder worker.
+    ['help', 'network.notifications.push', SELF_AUDIENCE, ['help']],
+    ['help', 'network.staff.read', SELF_AUDIENCE, []],
+    ['help', 'ai.run.create', 'openvibe.ai', ['ai.complete']],
     // Their pages go into OpenVibe.Search: <svc>.index_document.* through each one's outbox (openvibe-publishing/search-feed,
     // contracts 0.128.0). Inventory publishes already (below).
     ...['work', 'rent', 'help', 'quest'].map((svc) => [svc, 'events.event.publish', 'openvibe.events', []]),
