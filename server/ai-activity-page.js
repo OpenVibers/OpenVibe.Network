@@ -61,6 +61,25 @@ function dayOf(body) {
         lastWeek: period(body.comparisons?.previous_week), week: period(body.periods?.week), month: period(body.periods?.month),
         previousWeek: period(body.periods?.week?.previous), previousMonth: period(body.periods?.month?.previous) };
 }
+// The compact feed groups the very same released area totals as /ai; no extra read or different time window.
+// Every area belongs to exactly one kind, and an incomplete or inconsistent breakdown remains unavailable.
+const WORK_KINDS = [
+    { key: 'stream', label: 'Stream work', areas: ['live', 'rundown'] },
+    { key: 'search', label: 'Pages read', areas: ['search'] },
+    { key: 'writing', label: 'Writing and ideas', areas: ['tours', 'trade', 'blog', 'news', 'food'] },
+];
+function workKinds(day) {
+    if (!day?.values || validCount(day.total) === null) return null;
+    const kinds = [];
+    for (const { key, label, areas } of WORK_KINDS) {
+        const counts = areas.map((area) => validCount(day.values[area]));
+        if (counts.some((n) => n === null)) return null;
+        const count = counts.reduce((sum, n) => sum + n, 0);
+        if (validCount(count) === null) return null;
+        kinds.push({ key, label, count });
+    }
+    return kinds.reduce((sum, k) => sum + k.count, 0) === day.total ? kinds : null;
+}
 const nameOf = (a) => { const site = SITES.find((x) => x.id === a.site); return site ? `OpenVibe.${site.name}` : 'OpenVibe'; };
 const date = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 const difference = (n, old) => old == null ? 'Comparison unavailable' : `${n - old > 0 ? '+' : n - old < 0 ? '−' : ''}${exact(Math.abs(n - old))}${old ? ` (${n - old > 0 ? '+' : ''}${Math.round((n - old) / old * 100)}%)` : ''}`;
@@ -200,11 +219,11 @@ function mount(app, { aiUrl = 'http://127.0.0.1:4700', releaseId = '', fetchImpl
     app.get('/api/v1/ai/work', async (_req, res, next) => {
         try {
             const [d, results] = await Promise.all([day(), examples()]);
-            if (!d) return res.set('Cache-Control', 'no-store').status(503).json({ error: 'Counts unavailable' });
+            if (!d || validCount(d.total) === null || !Number.isFinite(d.to)) return res.set('Cache-Control', 'no-store').status(503).json({ error: 'Counts unavailable' });
             const latest = Object.entries(results).flatMap(([site, rows]) => rows.map((x) => ({ site, ...x })))
-                .filter((x) => x.published_at).sort((a, b) => (b.published_at || '').localeCompare(a.published_at || ''))[0] || null;
+                .filter((x) => Number.isFinite(Date.parse(x.published_at))).sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))[0] || null;
             return res.set('Cache-Control', 'public, max-age=60').json({ as_of: new Date(d.to).toISOString(), total: d.total,
-                previous_total: d.previous?.total ?? null, last_week_total: d.lastWeek?.total ?? null, latest });
+                kinds: workKinds(d), previous_total: validCount(d.previous?.total), last_week_total: validCount(d.lastWeek?.total), latest });
         } catch (err) { next(err); }
     });
     app.get('/ai', async (req, res, next) => {
