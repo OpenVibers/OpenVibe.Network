@@ -116,7 +116,12 @@ async function loadReviewCount() {
 async function init() {
     if (!token) { _adminLoginRedirect(); return; }
     if (window.OpenVibeAdminStyleReady) await window.OpenVibeAdminStyleReady;
-    const reveal = () => { if (window.OpenVibeAdminStyleReady) document.documentElement.dataset.adminBoot = 'ready'; };
+    const reveal = () => {
+        if (!window.OpenVibeAdminStyleReady) return;
+        for (const el of document.querySelectorAll('#navbar-mount,body>.page,#toast-container')) el.style.removeProperty('visibility');
+        document.getElementById('admin-style-skeleton').hidden = true;
+        document.documentElement.dataset.adminBoot = 'ready';
+    };
     try {
         await _bootAdmin();
         reveal();

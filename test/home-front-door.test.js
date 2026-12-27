@@ -326,8 +326,13 @@ assert.ok(/<b>1,234<\/b><span>accounts/.test(html) && /<b>37<\/b><span>services 
         // 12-18 (the owner: "These look dumb as all Vs no labels"): every tile names its icon, so ov-icons' mount() keeps
         // the sprite glyph instead of redrawing an unnamed .ov-icon as the OpenVibe V.
         const page = home.render().html;
-        const tiles = [...page.matchAll(/<span class="ov-icon"([^>]*)><svg viewBox="0 0 48 48" width="\d+" height="\d+"><use href="#ovi-([a-z0-9-]+)"/g)];
+        const tiles = [...page.matchAll(/<span class="ov-icon"([^>]*)><svg viewBox="0 0 48 48"><use href="#ovi-([a-z0-9-]+)"/g)];
         assert.ok(tiles.length > 20, `tiles drawn: ${tiles.length}`);
+        const head = page.slice(0,page.indexOf('</head>'));
+        assert.match(head,/\.ov-appicon\{[^}]*width:var\(--ova-size\);height:var\(--ova-size\)/,'repeated sprite boxes have their sizes in the first HTML');
+        assert.match(head,/\.ov-appicon>\.ov-icon svg\{[^}]*width:126%;height:126%/,'art fits its sized, clipped app box before external CSS');
+        assert.equal((head.match(/\.ov-appicon\{--ova-h:/g)||[]).length,1,'identical app sizing CSS transmitted once');
+        assert.ok(!head.includes('/js/icon-sizes.js'),'no extra homepage script for server-rendered sprite sizes');
         assert.ok(tiles.every(([, attrs, name]) => attrs.includes(`data-icon="${name}"`) && attrs.includes(`data-ovi="${name}"`)), 'every tile names its own icon');
         const { document } = parseHTML(page);
         const directory = document.querySelector('#network .home-fade');
