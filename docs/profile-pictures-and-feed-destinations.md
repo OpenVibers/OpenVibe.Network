@@ -8,7 +8,7 @@ use the Media object ID so a replacement cannot inherit the previous conversatio
 
 ## Publication and removal
 
-Migration 0164 only links existing public feed rows whose picture still matches an
+Migration 0165 only links existing public feed rows whose picture still matches an
 active public account. It never creates a feed row from an account's avatar alone.
 Legacy non-object pictures remain Network-only. The sharing preference defaults to
 on, appears under the avatar field, persists, and is included in account export.
@@ -17,8 +17,14 @@ changes can still appear in Network's feed alone. Turning it on does not republi
 an old picture. A new, different public picture is needed.
 
 Changing/clearing the avatar, making the profile private, banning, merging,
-deleting the account, opting out, or the owner's/staff's Remove action withdraws
-the feed reference. Database triggers cover writers outside the avatar route.
+marking it a test account, deleting the account, opting out, or the owner's/staff's
+Remove action withdraws the feed reference; clearing the test flag does not bring it
+back. Database triggers cover writers outside the avatar route. The avatar route reads
+the account again under its row lock before it writes the feed row, so an opt-out or
+another withdrawal that lands between the avatar write and the feed row withdraws the
+new picture too, and the feed never keeps a card linking to a Pics page that is gone.
+A feed answer asks Media once per picture (it re-reads only the database after its
+other work), so a slow Media costs one 2.5-second timeout, not two.
 Hard account deletion also deletes the feed rows. Withdrawn objects cannot be
 republished by selecting the same object again. Media's public object route is
 checked at its configured origin (not an edge cache) before returning a native

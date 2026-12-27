@@ -169,21 +169,38 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
         return true;
     }
 
-    /** One current public picture, with a per-object discussion; existing keys survive migration. */
+    /**
+     * One current public picture, with a per-object discussion; existing keys survive migration.
+     * `u` is the account as the avatar write returned it, so its profile_pics_share is the choice in force when this
+     * picture became current. The account is read again under its row lock before the row is written (review of
+     * 8d94a093, point 3): an opt-out, a private profile, a ban, a test flag or a newer picture that committed after the
+     * avatar write is seen here, and one that commits while this runs waits for the lock and its withdrawal trigger
+     * (migrations/0165) then sees this row. An opt-out after the picture became current withdraws it from both places,
+     * as the trigger does for a row that already existed, so the feed never keeps a card that links to Pics.
+     */
     async function feedNote(u, url, before) {
         try {
-            const subject = publicSubject(u);
+            if (!publicSubject(u) || !/^https:\/\//.test(String(url))) return;
             const object = require('./pictures').objectId(url);
-            const onPics = object && u.profile_pics_share;
-            if (!subject || !/^https:\/\//.test(String(url))) return;
-            if (object && await db.prepare("SELECT 1 FROM feed_items WHERE source_service = 'network' AND source_type = 'avatar' AND picture_url = ? AND visibility = 'withdrawn'").get(url)) return;
-            const name = canonical(u.display_name) === canonical(u.username) && canonical(u.username) ? u.display_name : u.username;
-            await require('../feed/store').upsertItem(db, {
-                source_service: 'network', source_type: 'avatar', source_id: object || String(u.id), kind: 'pic',
-                title: before ? `${name} has a new profile picture` : `${name} added a profile picture`, text: '',
-                url: onPics ? `https://openvibe.pics/faces/${object}` : `https://openvibe.network/u/${subject}`, site: 'network', site_name: 'Network',
-                picture_url: url, media_ratio: 1, actor_subject: u.subject_id, actor_name: name, origin: 'user',
-                visibility: 'public', counts: {}, occurred_at: new Date().toISOString(), touch: true,
+            await db.tx(async (t) => {
+                const now = await t.prepare(`SELECT id, subject_id, username, display_name, profile_public, profile_pics_share FROM users
+                    WHERE id = ? AND avatar_url = ? AND profile_public = 1 AND deleted_at IS NULL AND merged_into IS NULL
+                    AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0 AND COALESCE(is_test, 0) = 0 FOR UPDATE`).get(u.id, url);
+                const subject = now && publicSubject(now);
+                if (!subject) return;
+                if (object && await t.prepare("SELECT 1 FROM feed_items WHERE source_service = 'network' AND source_type = 'avatar' AND picture_url = ? AND visibility = 'withdrawn'").get(url)) return;
+                const optedOut = !!u.profile_pics_share && !now.profile_pics_share;
+                const onPics = object && u.profile_pics_share && now.profile_pics_share;
+                const name = canonical(now.display_name) === canonical(now.username) && canonical(now.username) ? now.display_name : now.username;
+                const key = object || String(u.id);
+                await require('../feed/store').upsertItem(t, {
+                    source_service: 'network', source_type: 'avatar', source_id: key, kind: 'pic',
+                    title: before ? `${name} has a new profile picture` : `${name} added a profile picture`, text: '',
+                    url: onPics ? `https://openvibe.pics/faces/${object}` : `https://openvibe.network/u/${subject}`, site: 'network', site_name: 'Network',
+                    picture_url: url, media_ratio: 1, actor_subject: now.subject_id, actor_name: name, origin: 'user',
+                    visibility: 'public', counts: {}, occurred_at: new Date().toISOString(), touch: true,
+                });
+                if (optedOut) await t.prepare("UPDATE feed_items SET visibility = 'withdrawn' WHERE source_service = 'network' AND source_type = 'avatar' AND source_id = ?").run(key);
             });
         } catch (err) { if (log && log.warn) log.warn('[avatar] feed card not written:', err.message); }
     }

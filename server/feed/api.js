@@ -130,9 +130,10 @@ async function actorsFor(db, rows) {
 function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true } = {}) {
     // Production avatar checks use Media's origin, not a cached public image URL.
     const avatarFetch = fetchImpl === globalThis.fetch ? undefined : fetchImpl;
-    async function currentAvatars(cards, rows) {
+    // `checked`: the request's Media answers (server/profile/pictures.js), so this second pass re-reads only the database.
+    async function currentAvatars(cards, rows, checked) {
         const publication = require('../profile/pictures');
-        const live = await publication.filterVisible(db, rows.filter(publication.isAvatar), avatarFetch);
+        const live = await publication.filterVisible(db, rows.filter(publication.isAvatar), avatarFetch, checked);
         const ids = new Set(live.map((r) => `f:network:avatar:${r.source_id}`));
         return cards.filter((c) => !String(c.id).startsWith('f:network:avatar:') || ids.has(c.id));
     }
@@ -252,7 +253,8 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         const seenBefore = new Set(before ? before.seen || [] : []);
         const metSeen = seenBefore.size ? read.rows.filter((r) => seenBefore.has(Number(r.id))) : [];
         if (metSeen.length) read = { ...read, rows: read.rows.filter((r) => !seenBefore.has(Number(r.id))) };
-        read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch);
+        const checked = new Map();
+        read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch, checked);
         if (res) avatarAnswer(req, res, read.rows);
         const actors = await actorsFor(db, read.rows);
         // The name effect each of them wears: one Inventory read for the page, kept a minute.
@@ -395,7 +397,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             for (const r of read.rows) if (below(r) && rowShown(r)) seen.push(Number(r.id));
         }
         const next = edge && (read.hasMore || read.rows.some(below)) ? encodeCursor([edge.occurred_at, edge.id], done, [...new Set(seen)]) : null;
-        const current = await currentAvatars(items, read.rows);
+        const current = await currentAvatars(items, read.rows, checked);
         if (wall) return { items: current.map(wallItem), next_cursor: next };
         return { items: current, next_cursor: next };
     }
@@ -413,10 +415,11 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         try {
             headers(req, res);
             const read = await store.listItems(db, { limit: 100, since: new Date(now() - 7 * 86400000).toISOString() });
-            read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch);
+            const checked = new Map();
+            read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch, checked);
             avatarAnswer(req, res, read.rows);
             const actors = await actorsFor(db, read.rows);
-            const current = await currentAvatars(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null)), read.rows);
+            const current = await currentAvatars(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null)), read.rows, checked);
             res.json({ examples: searchExamples(current) });
         } catch (err) { next(err); }
     };
@@ -478,7 +481,8 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (closed) return res.json({ items: [], next_cursor: null });
             const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
             const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, ...scopedWindow() });
-            read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch);
+            const checked = new Map();
+            read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch, checked);
             avatarAnswer(req, res, read.rows);
             const actors = await actorsFor(db, read.rows);
             const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
@@ -488,7 +492,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
                 delete card.bulk;
                 if (bulk && couponsRun(bulk.kind, bulk.site)) await finishCouponRun(card, bulk, q);
             }
-            res.json({ items: (await currentAvatars(kept, read.rows)).map(pictures.card), next_cursor: null });
+            res.json({ items: (await currentAvatars(kept, read.rows, checked)).map(pictures.card), next_cursor: null });
         } catch (err) { next(err); }
     };
     const router = express.Router();

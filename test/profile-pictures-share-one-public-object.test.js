@@ -5,7 +5,6 @@ const { getDb } = require('../server/db/database');
 const { createAvatarService } = require('../server/profile/avatar');
 const pictures = require('../server/profile/pictures');
 const { makeRequireAuth } = require('../server/auth/session');
-const { upsertItem } = require('../server/feed/store');
 
 (async () => {
     const db = getDb();
@@ -19,15 +18,25 @@ const { upsertItem } = require('../server/feed/store');
     const config = { jwt: { issuer: 'https://openvibe.network' }, services: {} };
     const token = (id, extra = {}) => require('jsonwebtoken').sign({ sub: String(id), role: id === 73 ? 'admin' : 'user', ...extra }, keys.privateKey, { algorithm: 'RS256', issuer: config.jwt.issuer, expiresIn: '1h' });
     const requireAuth = makeRequireAuth(async () => ({ db, publicKey, config }));
-    let state = 'image', duringRead = null;
+    let state = 'image', duringRead = null, heads = 0;
     const fetchImage = async (url, opts) => {
         assert.equal(opts.method, 'HEAD', 'publication checks metadata without copying bytes');
+        heads++;
         assert.ok(url.startsWith('https://openvibe.media/o/'));
         if (duringRead) { const fn = duringRead; duringRead = null; await fn(); }
         if (state === 'offline') throw new Error('unavailable');
         return { ok: ['image', 'html'].includes(state), status: state === 'server-error' ? 503 : state === 'gone' ? 404 : 200, headers: new Headers({ 'content-type': state === 'html' ? 'text/html' : 'image/png' }) };
     };
     const avatar = createAvatarService({ db, config, requireAuth });
+    // Review of 8d94a093, point 3: the same avatar route over a database that runs `between` after the avatar write
+    // (the audit row is written between it and the feed row), as a concurrent request would.
+    let between = null;
+    const raced = Object.assign(Object.create(db), { prepare(sql) {
+        const st = db.prepare(sql);
+        if (!/^INSERT INTO audit_log/.test(sql)) return st;
+        return Object.assign(Object.create(st), { run: async (...a) => { const fn = between; between = null; if (fn) await fn(); return st.run(...a); } });
+    } });
+    const racedAvatar = createAvatarService({ db: raced, config, requireAuth });
     const app = express(); app.use(express.json());
     app.use('/pictures', pictures.createPictureRoutes({ db, requireAuth, fetchImpl: fetchImage }));
     app.use('/avatar', avatar.api);
@@ -57,8 +66,11 @@ const { upsertItem } = require('../server/feed/store');
         assert.equal((await cards())[0].source_id, out.body.ref.id, 'feed and Pics share the original interaction ref');
         assert.equal((await list()).length, 1);
         for (const route of ['/feed?limit=20', '/feed/wall?limit=20', '/feed/search?q=PublicFace']) {
+            heads = 0;
             const answer = await call(route);
             assert.equal(answer.status, 200);
+            // Review of 8d94a093, point 5: one Media check per picture per answer, not one per pass.
+            assert.equal(heads, 1, `${route} asks Media once for its one picture`);
             assert.equal(answer.body.items.length, 1, route);
             assert.equal(answer.body.items[0].url, `https://openvibe.pics/faces/${A}`);
             // A signed-out answer holding the picture is kept by no cache (withdrawal is immediate); a person's stays private.
@@ -67,7 +79,9 @@ const { upsertItem } = require('../server/feed/store');
             assert.equal(own.body.items.length, 1, route);
             assert.equal(own.headers.get('cache-control'), 'private, no-store', `${route} signed in stays private, no-store`);
         }
+        heads = 0;
         assert.equal((await call('/feed/examples')).headers.get('cache-control'), 'no-store', 'examples read the picture too');
+        assert.equal(heads, 1, 'examples ask Media once for its one picture');
         assert.equal((await call(`/feed/items/ref?service=network&type=avatar&id=${A}`)).status, 200);
         assert.equal((await call('/pictures?by=usr_01KZK5GRQ088Y3CW1TMEF4Z4RS')).body.pictures.length, 0);
         assert.equal((await call('/pictures?by=bad')).status, 400);
@@ -109,8 +123,34 @@ const { upsertItem } = require('../server/feed/store');
         await avatar.apply(71, '', media(C), 'network');
         assert.equal((await list()).length, 0, 'selecting a withdrawn object again never republishes it');
 
+        // Review of 8d94a093, point 3: an opt-out that lands after the avatar write read "share on" and before the feed
+        // row is written withdraws this picture from both places; the feed keeps no card linking to a Pics page that 404s.
+        const E = 'med_01KZK5GRQ088Y3CW1TMEF4Z4RV';
+        let optedOut = null;
+        between = async () => { optedOut = await call('/avatar/sharing', { method: 'PUT', as: token(71), body: { share: false } }); };
+        await racedAvatar.apply(71, '', media(E), 'network');
+        assert.equal(optedOut && optedOut.status, 200, 'the opt-out ran between the avatar write and the feed row');
+        assert.equal((await list()).length, 0);
+        assert.equal((await call('/pictures/' + E)).status, 404);
+        for (const route of ['/feed?limit=20', '/feed/wall?limit=20', '/feed/search?q=PublicFace']) {
+            assert.deepStrictEqual((await call(route)).body.items, [], `${route} has no card for a picture withdrawn by the opt-out`);
+        }
+        assert.equal((await call(`/feed/items/ref?service=network&type=avatar&id=${E}`)).status, 404);
+        assert.deepStrictEqual((await cards()).filter((c) => c.visibility === 'public'), [], 'no public avatar row is left');
+        await call('/avatar/sharing', { method: 'PUT', as: token(71), body: { share: true } });
+        assert.equal((await list()).length, 0, 'opting back in does not republish it');
+        assert.equal((await pictures.filterVisible(db, await cards(), fetchImage)).length, 0);
+        // The other states the row lock reads again: a private profile between the two writes leaves no row to resurrect.
+        const F = 'med_01KZK5GRQ088Y3CW1TMEF4Z4RY';
+        between = () => db.prepare('UPDATE users SET profile_public = 0 WHERE id = 71').run();
+        await racedAvatar.apply(71, '', media(F), 'network');
+        await db.prepare('UPDATE users SET profile_public = 1 WHERE id = 71').run();
+        assert.equal((await list()).length, 0, 'making the profile public again does not bring the picture back');
+        assert.equal((await pictures.filterVisible(db, await cards(), fetchImage)).length, 0);
+
         // Every account writer reaches the database trigger, not just the profile form.
-        for (const [column, value, reset] of [['profile_public', 0, 1], ['is_banned', 1, 0], ['deleted_at', new Date().toISOString(), null], ['merged_into', 72, null]]) {
+        // Review of 8d94a093, point 4: is_test too; clearing the flag does not bring back the picture.
+        for (const [column, value, reset] of [['profile_public', 0, 1], ['is_banned', 1, 0], ['is_test', 1, 0], ['deleted_at', new Date().toISOString(), null], ['merged_into', 72, null]]) {
             const id = 'med_' + String(Math.random()).slice(2).padEnd(26, '0');
             await avatar.apply(71, '', media(id), 'network');
             assert.equal((await list()).length, 1);
@@ -126,22 +166,15 @@ const { upsertItem } = require('../server/feed/store');
         assert.equal((await call('/pictures/med_01KZK5GRQ088Y3CW1TMEF4Z4RX', { method: 'DELETE', as: token(73) })).status, 200, 'current staff can take down both placements');
         assert.equal((await list()).length, 0);
 
-        // Exercise the migration with a public legacy key and stale/private feed rows.
-        await db.prepare('UPDATE users SET avatar_url = ? WHERE id = 71').run(media(A));
-        await db.prepare("DELETE FROM feed_items WHERE source_service='network' AND source_type='avatar'").run();
-        const old = { source_service: 'network', source_type: 'avatar', source_id: '71', kind: 'pic', title: 'PublicFace has a new profile picture', url: `https://openvibe.network/u/${subject}`, picture_url: media(A), actor_subject: subject, site: 'network', visibility: 'public', occurred_at: new Date().toISOString() };
-        await upsertItem(db, old);
-        await upsertItem(db, { ...old, source_id: 'stale', picture_url: media(B) });
-        await upsertItem(db, { ...old, source_id: 'hidden', actor_subject: 'usr_01KZK5GRQ088Y3CW1TMEF4Z4RS' });
-        await globalThis.__ovNetworkDdl('DROP TRIGGER withdraw_profile_picture ON users');
-        await globalThis.__ovNetworkDdl(require('fs').readFileSync(require('path').join(__dirname, '../migrations/0164_profile_pictures_on_pics.sql'), 'utf8'));
-        out = await call('/pictures/' + A);
-        assert.equal(out.body.ref.id, '71', 'existing likes and comments keep their historical key');
-        assert.equal((await cards()).length, 1, 'migration adds only the currently public feed picture');
+        // The migration itself (legacy keys, stale and private rows) is test/profile-pictures-migration.test.js.
+        const D = 'med_01KZK5GRQ088Y3CW1TMEF4Z4RW';
+        await avatar.apply(71, '', media(D), 'network');
+        out = await call('/pictures/' + D);
+        assert.equal(out.status, 200);
         duringRead = () => db.prepare('UPDATE users SET profile_public = 0 WHERE id = 71').run();
-        assert.equal((await call('/pictures/' + A)).status, 404, 'a withdrawal while Media answers cannot return a stale public snapshot');
+        assert.equal((await call('/pictures/' + D)).status, 404, 'a withdrawal while Media answers cannot return a stale public snapshot');
         await db.prepare('DELETE FROM users WHERE id = 71').run();
         assert.equal((await cards()).length, 0, 'account erasure leaves no avatar feed reference');
-        console.log('One Media object, persistent opt-out, historical interaction keys, session ownership and immediate withdrawal pass');
+        console.log('One Media object, persistent opt-out, session ownership, one Media check per answer and immediate withdrawal pass');
     } finally { feed.stop(); await new Promise((r) => server.close(r)); }
 })().catch((e) => { console.error(e); process.exit(1); });

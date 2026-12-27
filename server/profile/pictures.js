@@ -15,7 +15,15 @@ const isAvatar = (r) => r.source_service === 'network' && r.source_type === 'ava
 // Ask Media's public route at its configured origin, bypassing an edge's cached
 // image after a takedown. No credential or new Media capability is involved.
 const mediaFetch = (url, opts) => globalThis.fetch(`${require('../config').services.media.internalUrl.replace(/\/$/, '')}/o/${objectId(url)}`, opts);
-async function available(url, fetchImpl = mediaFetch) {
+// `checked` (a Map one request owns) keeps Media's answer per picture for that request: a feed answer reads the database
+// again after its other awaits, but asks Media once per picture, so a slow Media costs one timeout, not two (review
+// of 8d94a093, point 5). A new request asks again, so a takedown still shows on the next read.
+function available(url, fetchImpl = mediaFetch, checked = null) {
+    if (!checked) return ask(url, fetchImpl);
+    if (!checked.has(url)) checked.set(url, ask(url, fetchImpl));
+    return checked.get(url);
+}
+async function ask(url, fetchImpl) {
     if (!objectId(url)) return false;
     try {
         const r = await fetchImpl(url, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(2500) });
@@ -24,20 +32,20 @@ async function available(url, fetchImpl = mediaFetch) {
     } catch { return null; }
 }
 
-async function visible(db, row, fetchImpl = mediaFetch) {
+async function visible(db, row, fetchImpl = mediaFetch, checked = null) {
     if (!isAvatar(row)) return true;
     const live = await db.prepare(`SELECT f.id FROM feed_items f JOIN users u ON u.subject_id = f.actor_subject
         WHERE f.id = ? AND ${PUBLIC}`).get(row.id);
     if (!live) return false;
     // Legacy file avatars remain Network-only; native objects also obey Media's
     // current takedown state. A Media outage hides them, never serves stale data.
-    if (objectId(row.picture_url) && !await available(row.picture_url, fetchImpl)) return false;
+    if (objectId(row.picture_url) && !await available(row.picture_url, fetchImpl, checked)) return false;
     return !!await db.prepare(`SELECT f.id FROM feed_items f JOIN users u ON u.subject_id = f.actor_subject
         WHERE f.id = ? AND ${PUBLIC}`).get(row.id);
 }
 
-async function filterVisible(db, rows, fetchImpl) {
-    const keep = await Promise.all(rows.map((row) => visible(db, row, fetchImpl)));
+async function filterVisible(db, rows, fetchImpl, checked = null) {
+    const keep = await Promise.all(rows.map((row) => visible(db, row, fetchImpl, checked)));
     return rows.filter((_, i) => keep[i]);
 }
 
