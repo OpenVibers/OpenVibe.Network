@@ -9,21 +9,21 @@
  *   GET /api/v1/feed/wall?limit=&cursor=          the menu's older wall, the same rows and ids
  *   GET /api/v1/feed/sites                        each site's live line ("79 new today", "3 live now"), kept 5 minutes
  *
- * Signed out returns public items only; signed in reads the person's follows (Following).
- * Every feed is chronological, with complete hour groups formed before pagination. A private or
+ * Signed out returns public items only; signed in reads the person's follows (Following) and ranks
+ * For you by follows, what they open (Network's cross-site history) and freshness. A private or
  * follower-only item never reaches a signed-out answer, and never anyone but its author or a follower.
  * The menu asks the same handler through /api/frame/feed (server/frame/service.js); Community's
  * /api/v1/feed proxies it, so the menu and Pulse show the same ids.
  */
 const express = require('express');
 const store = require('./store');
-const { cardOf, groupItem, searchExamples, wallItem } = require('./card');
+const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
 const { createFeedSources } = require('./sources');
 const { createEffects } = require('./effects');
 const { createEventsPull } = require('./events');
 const session = require('../auth/session');
-const { couponOfferPage } = require('./coupon-offers');
+const { couponOfferPage, couponRunUrl, couponOfferMatches } = require('./coupon-offers');
 const { ACTIVE: LEVELS_ACTIVE } = require('../levels/store');
 
 const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -128,7 +128,6 @@ async function actorsFor(db, rows) {
 }
 
 function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true } = {}) {
-    const router = express.Router();
     const mediaSelfToken = typeof selfToken === 'function' ? selfToken : (privateKey && issuer ? require('../identity/self-token').createSelfTokens({ privateKey, issuer }) : null);
     const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, selfToken: mediaSelfToken });
     const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now });
@@ -145,6 +144,36 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     // only within 30 days, a site's list without `withdrawn` only back to its oldest item), so it stays out.
     const scopedWindow = () => ({ since: daysAgo(60), reach: daysAgo(365) });
     const handleCouponOffers = couponOfferPage({ db });
+    async function finishCouponRun(card, { hour }, q) {
+        let count = card.group ? card.group.count : 1;
+        try { count = Math.max(count, await store.countCouponOffers(db, { hour, q })); } catch { /* the known count */ }
+        if (count < 2) return; // a real singleton keeps its own terms and link
+        if (!card.group) {
+            // The read met one offer of this hour (newer rows filled the rest of it, or a page ended there), but the hour
+            // holds more: the hour's own group, from its first page of matching offers, in this card's place in time.
+            let run = null;
+            try {
+                const { rows } = await store.listCouponOffers(db, { hour, q });
+                [run] = rows.length > 1 ? foldCards(rows.map((r) => cardOf(r, null)), now()) : [];
+            } catch { /* the one offer read */ }
+            const one = { ...card };
+            for (const key of Object.keys(card)) delete card[key];
+            if (run && run.group) {
+                delete run.bulk;
+                Object.assign(card, run, { at: one.at });
+            } else {
+                Object.assign(card, one, {
+                    id: bulkId('deal', 'coupons', hour), url: RUN_PAGE.coupons, text: '', media: null,
+                    group: { count, items: [{ id: one.id, url: one.url, title: one.title, media: one.media }] },
+                });
+            }
+        }
+        card.group.count = count;
+        card.counts = { ...card.counts, people: count };
+        card.title = `${count.toLocaleString('en-US')} new deals this hour`;
+        if (count > card.group.items.length) card.url = couponRunUrl({ hour, q });
+    }
+
     // An answer that can be the person's own (their follows, a follower-only item, their likes, their 401) is never kept
     // by a shared cache: a Bearer, the page's session cookie (viewerOf reads both) or any Following selector makes it
     // private, no-store (the review of #1596: a cookie-signed search or feed went out public, max-age=30).
@@ -161,20 +190,55 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         });
     };
 
-    async function page(req, { wall = false, groupId = null } = {}) {
+    async function page(req, { wall = false } = {}) {
         const { kind, site, kinds, sites, following: followingAsked, closed } = scopeOf(req.query);
         const following = followingAsked === true;
         const q = clean(req.query.q, 80);
         const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
         const viewer = await viewerOf(req, { db, publicKey, config });
         if (following && !viewer) return { error: 'sign_in' };
+        // A filter that was given but names nothing valid answers nothing, never the wider feed (scopeOf), and so does a
+        // malformed Following selector. After the sign-in check, so a signed-out Following stays 401.
         if (closed) return { items: [], next_cursor: null };
-        const followed = viewer?.subject ? await store.followedSubjects(db, viewer.subject) : [];
+        const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
         const before = decodeCursor(String(req.query.cursor || ''));
+
+        // The general feed (no kind, site, search or Following) reads people's things apart from the runs sources post with
+        // no person (store.RUN_KINDS), and adds the newest one or two of those below.
         const general = !kind && !site && !kinds.length && !sites.length && !q && !following;
-        const read = await store.listItems(db, { kind, site, kinds, sites, q, followed, following, before,
-            viewerSubject: viewer?.subject, limit: want, ...(general ? { since: daysAgo(60) } : scopedWindow()),
-            grouped: !groupId, groupId });
+        // Every page reads 60 days. A scoped one (a site's own Feed page, a chip, Following, words) reaches back a year too,
+        // as search does, for the rows their site's latest read still answers for (scopedWindow): a quiet site's things
+        // are older than 60 days (12-22: Tips' two goals from August and Inventory's 50 items from October were stored,
+        // yet ?site=tips and ?site=inventory answered nothing at all).
+        const base = {
+            kind, site, kinds, sites, q, followed, following, before, viewerSubject: viewer && viewer.subject,
+            limit: Math.min(400, want * 6 + 40), ...(general ? { since: daysAgo(60) } : scopedWindow()), runsApart: general,
+        };
+        const skip = before ? burstsOf(before.done || []) : [];
+        let read = await store.listItems(db, { ...base, skipBursts: skip });
+        // Past the bursts (2026-11-20: 397 of the newest 401 public rows were Deals polls, so every page, signed in or
+        // not, read nothing else and folded to five cards). When the rows read fold to fewer things than the page needs,
+        // read the same window again with those bursts left out (listItems leaves out up to eight), at most three times.
+        // The bursts still show, as their one card each; everything else below them now shows too.
+        const hourOf = (r) => (r.occurred_at ? new Date(r.occurred_at).toISOString().slice(0, 13) : '');
+        const burstKey = (r) => (!r.actor_subject && BULK_WORD[r.kind] ? `${r.kind}|${r.site}|${hourOf(r)}` : null);
+        for (let more = 0; more < 3 && read.hasMore; more++) {
+            const things = new Set(read.rows.map((r) => burstKey(r) || `${r.source_service}:${r.source_type}:${r.source_id}`)).size;
+            if (things >= want + 4) break;
+            const skipped = new Set(skip.map((b) => `${b.kind}|${b.site}|${b.hour}`));
+            const found = [...new Set(read.rows.map(burstKey).filter((k) => k && !skipped.has(k)))];
+            if (!found.length || skip.length + found.length > 8) break;
+            skip.push(...burstsOf(found));
+            const again = await store.listItems(db, { ...base, skipBursts: skip });
+            const had = new Set(read.rows.map((r) => r.id));
+            const rows = read.rows.concat(again.rows.filter((r) => !had.has(r.id)));
+            rows.sort((x, y) => (new Date(y.occurred_at) - new Date(x.occurred_at)) || (Number(y.id) - Number(x.id)));
+            read = { rows, hasMore: again.hasMore };
+        }
+        // Rows an earlier page showed are left out (they ride in the cursor until the pages pass them).
+        const seenBefore = new Set(before ? before.seen || [] : []);
+        const metSeen = seenBefore.size ? read.rows.filter((r) => seenBefore.has(Number(r.id))) : [];
+        if (metSeen.length) read = { ...read, rows: read.rows.filter((r) => !seenBefore.has(Number(r.id))) };
         const actors = await actorsFor(db, read.rows);
         // The name effect each of them wears: one Inventory read for the page, kept a minute.
         const tokens = await effects.effects([...actors.keys()]);
@@ -183,6 +247,11 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (token) actor.fx = token;
         }
         let cards = read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null));
+        // One card per page of a site (12-11): a post's publish event and its public-content read are one card. The rows
+        // keep their places for paging; only the cards fold.
+        const onePerPage = new Set(oneCardPerPage(cards));
+        const keepIdx = cards.map((c, i) => (onePerPage.has(c) ? i : -1)).filter((i) => i >= 0);
+        if (keepIdx.length !== cards.length) { read.rows = keepIdx.map((i) => read.rows[i]); cards = keepIdx.map((i) => cards[i]); }
         // The one view store (Media) and the item reactions' likes (Community): counts.views and counts.engaged for
         // every card, counts.likes and liked too, batched, and only here — an outage leaves the source's own counts.
         // The person's Bearer goes to Community as the Frame's comment proxy sends it (never a cookie). The feed.item@1
@@ -201,49 +270,119 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
                 if (h.liked === true) cards[i].liked = true;
             });
         } catch { /* a card without a count */ }
-
-        const words = { wiki: 'pages', news: 'briefs and stories', update: 'posts', pic: 'pictures', clip: 'clips', video: 'videos', quest: 'achievements', deal: 'deals', work: 'jobs', event: 'events' };
-        cards = cards.map((card, i) => {
-            const row = read.rows[i];
-            if (Number(row.group_count) <= 2 || !row.group_rows) return card;
-            const members = typeof row.group_rows === 'string' ? JSON.parse(row.group_rows) : row.group_rows;
-            const params = new URLSearchParams();
-            for (const key of ['kind', 'site', 'kinds', 'sites', 'q', 'following']) if (typeof req.query[key] === 'string') params.set(key, req.query[key]);
-            const url = `https://openvibe.network/api/v1/feed/groups/${row.id}${params.size ? '?' + params : ''}`;
-            delete card.liked;
-            return { ...card, id: `g:items:${row.id}`, counts: { people: Number(row.group_count) }, title: `${row.group_count} ${words[card.kind] || 'items'} ${row.actor_subject ? 'by ' + (card.actor?.name || row.actor_name || 'one author') : 'in OpenVibe.' + (row.site_name || row.site)}`,
-                url, media: null, text: '',
-                group: { count: Number(row.group_count), items: members.map((r) => {
-                    const c = cardOf(r, actors.get(r.actor_subject) || null);
-                    return groupItem(c);
-                }) } };
-        });
-        const groups = cards.filter((card) => card.id.startsWith('g:items:'));
-        if (groups.length) {
+        if (q) cards = cards.filter((c) => couponOfferMatches(c, q, now()));
+        const folded = new Map();   // a watched card → the recording that took it (foldWatched)
+        cards = foldCards(foldEpisodes(foldRestarts(foldWatched(oneCardPerThing(cards), folded), folded), folded), now());
+        // A page is a stretch of time, newest first (11-23, the owner: "Timestamps are still screwed up all over in the
+        // feed": the menu drew Friday's cards, then "6 min ago", then Saturday's). A page used to keep the best-ranked cards
+        // of what it read, and the next began at the newest card it left out, so every later page went back up to minutes
+        // ago under older day lines. Now a page is the newest `want` cards below its cursor, and the next page starts
+        // below its oldest. Nothing is left out to keep a page varied (a per-site cap of three dropped 213 of 242 Live
+        // cards in a month, measured the same day): the folds above (a person's watched stream, episodes, runs of a kind)
+        // and the menu's (back-to-back streams, the day's Report numbers, the same achievement by several people) keep it
+        // varied. What is live now leads the first page whenever it started; later pages leave it out.
+        const stamp = (c) => Date.parse(c.at || '') || 0;
+        const newestFirst = (a, b) => (stamp(b) - stamp(a)) || String(a.id).localeCompare(String(b.id));
+        const liveNow = (c) => c.kind === 'live' && c.live_now === true;
+        cards.sort(newestFirst);
+        const lead = before ? [] : cards.filter(liveNow);
+        const kept = cards.filter((c) => !liveNow(c)).slice(0, want);
+        const full = kept.length >= want;
+        // The general feed's runs (2026-11-20): the newest Math.round(want / 10) (at least one) in the stretch this page
+        // covers, from its top (the cursor, or now) down to its oldest card (or the read's end when there is more), one card
+        // each, counted whole, in their place in time. The ones an earlier page showed ride in the cursor.
+        if (general) {
+            const lastRead = read.rows.length ? Date.parse(read.rows[read.rows.length - 1].occurred_at) : NaN;
+            const from = full ? stamp(kept[kept.length - 1]) : (read.hasMore && Number.isFinite(lastRead) ? lastRead : Date.parse(base.since));
             try {
-                const held = groups.map((card) => ({ ref: { service: 'feed', kind: 'group', id: card.id.slice(2) }, counts: {} }));
-                await require('../views/counts').attachCounts(held, { selfToken: mediaSelfToken, timeoutMs: 200 });
-                held.forEach((h, i) => { if (h.counts.views != null) groups[i].counts.views = h.counts.views; });
-            } catch { /* Groups never borrow one member's views or reactions. */ }
+                const runs = await store.listRuns(db, { from, to: before ? Date.parse(before[0]) : null, skip, limit: Math.max(1, Math.round(want / 10)) });
+                // A run's card takes its hour's newest row's time, which can be after this page's top (the hour began before
+                // the cursor): that one belonged to the page above, and here it would sit above newer cards (production, 11-23:
+                // "61 new deals" at 12:50 under a page that began at 12:38).
+                const top = before ? Date.parse(before[0]) : Infinity;
+                for (const run of runs) {
+                    for (const c of foldCards((await store.runRows(db, run)).map((r) => cardOf(r, null)), now())) {
+                        if (stamp(c) > top) continue;
+                        // A run of jobs counts the whole hour, not the rows drawn (deals, news and events are counted below).
+                        if (/^g:work:/.test(String(c.id || '')) && c.group && run.n > c.group.count) {
+                            c.title = `${run.n.toLocaleString('en-US')} new jobs this hour`;
+                            c.group.count = run.n;
+                            c.counts = { ...c.counts, people: run.n };
+                        }
+                        kept.push(c);
+                    }
+                }
+            } catch { /* people's things alone */ }
+            kept.sort(newestFirst);
         }
-        const edge = read.rows.at(-1);
-        const next = read.hasMore && edge ? encodeCursor([edge.occurred_at, edge.id]) : null;
-        const items = cards.map(pictures.card);
-        return { items: wall ? items.map(wallItem) : items, next_cursor: next };
+        // A burst's card counts the whole hour, not just the rows this page read (11-12: three "112 new deals").
+        for (const card of [...lead, ...kept].filter((c) => c.bulk)) {
+            const b = card.bulk;
+            delete card.bulk;
+            if (couponsRun(b.kind, b.site)) { await finishCouponRun(card, b, q); continue; }
+            let n = card.group ? card.group.count : 1;
+            try { n = Math.max(n, await store.countBulk(db, b)); } catch { /* the page's own count */ }
+            if (n < 2) continue;
+            if (!card.group) card.group = { count: n, items: [{ id: card.id, url: card.url, title: card.title, media: card.media }] };
+            // A run of deals shows each one's picture in its rows; one product's picture over "321 new deals" says nothing.
+            card.media = null;
+            if (RUN_PAGE[b.site]) card.url = RUN_PAGE[b.site];   // the site's list of new ones (plan §AB.46)
+            card.id = bulkId(b.kind, b.site, b.hour);
+            card.title = `${n.toLocaleString('en-US')} new ${b.many} this hour`;   // the run is one UTC hour (12-11: "90 new deals" beside "2,054 new deals today" read as a contradiction)
+            card.group.count = n;
+            card.counts = { ...card.counts, people: n };
+        }
+        const items = [...lead, ...kept].map(pictures.card);
+        // A run's card (g:…, an hour of deals or jobs) counts its own views (11-15, the owner: "why is there no view count
+        // on everything on the feed?"): under feed:group:<id>, the ref the views beacon counts it by. Before, it showed its
+        // first row's views, and nothing counted the run, so it stayed at 0.
+        const runs = items.filter((c) => /^g:[A-Za-z0-9_.:-]{1,80}$/.test(String(c.id || '')));
+        if (runs.length) {
+            try {
+                const held = runs.map((c) => ({ ref: { service: 'feed', kind: 'group', id: c.id.slice(2) }, counts: {} }));
+                await require('../views/counts').attachCounts(held);
+                // Views only: feed.item@1's counts name views, likes, comments, watchers and people (no "engaged").
+                runs.forEach((c, i) => { c.counts = { ...(c.counts || {}), views: Math.max(0, Number(held[i].counts && held[i].counts.views) || 0) }; });
+            } catch { /* the count it had */ }
+        }
+        // The next page starts below the oldest row of a card this page kept, so it never goes back up above it (a page its
+        // read could not fill goes on below everything it read); a row of a shown burst or group counts as shown.
+        const idsOf = (list) => {
+            const ids = new Set();
+            for (const c of list) { ids.add(c.id); for (const it of (c.group && c.group.items) || []) ids.add(it.id); }
+            for (const [watched, recording] of folded) if (ids.has(recording)) ids.add(watched);
+            return ids;
+        };
+        const shown = idsOf(items);
+        const inStretch = idsOf(kept);
+        const rowIn = (ids, r) => {
+            const hour = r.occurred_at ? new Date(r.occurred_at).toISOString().slice(0, 13) : '';
+            return ids.has(`f:${r.source_service}:${r.source_type}:${r.source_id}`)
+                || (!r.actor_subject && BULK_WORD[r.kind] && ids.has(bulkId(r.kind, r.site, hour)))
+                || (r.kind === 'work' && ids.has(`g:work:${hour}`));
+        };
+        const rowShown = (r) => rowIn(shown, r);
+        let edge = null;
+        if (full) for (let i = read.rows.length - 1; i >= 0 && !edge; i--) if (rowIn(inStretch, read.rows[i])) edge = read.rows[i];
+        if (!edge) edge = read.rows[read.rows.length - 1] || null;
+        const below = (r) => { const at = Date.parse(r.occurred_at), e = Date.parse(edge.occurred_at); return at < e || (at === e && Number(r.id) < Number(edge.id)); };
+        // The bursts shown so far ride in the cursor while the next page can still meet their rows (an hour that has not
+        // ended before the cursor's time).
+        const edgeAt = edge ? new Date(edge.occurred_at).toISOString() : '';
+        const done = [...new Set([...(before ? before.done || [] : []),
+            ...items.map((c) => runKeyOf(c.id)).filter(Boolean)])]
+            .filter((k) => BURST_KEY.test(k) && `${k.split('|')[2]}:00:00.000Z` < edgeAt).slice(-8);
+        // Shown rows the next page will still meet (below its start), and earlier pages' ones it has not passed.
+        const seen = [];
+        if (edge) {
+            const passed = new Set(metSeen.filter((r) => !below(r)).map((r) => Number(r.id)));
+            for (const n of seenBefore) if (!passed.has(n)) seen.push(n);
+            for (const r of read.rows) if (below(r) && rowShown(r)) seen.push(Number(r.id));
+        }
+        const next = edge && (read.hasMore || read.rows.some(below)) ? encodeCursor([edge.occurred_at, edge.id], done, [...new Set(seen)]) : null;
+        if (wall) return { items: items.map(wallItem), next_cursor: next };
+        return { items, next_cursor: next };
     }
-
-    router.get('/groups/:id', async (req, res, next) => {
-        try {
-            if (!/^[1-9][0-9]{0,15}$/.test(req.params.id)) return res.sendStatus(404);
-            const out = await page(req, { groupId: Number(req.params.id) });
-            if (out.error) return res.status(401).send('Sign in to see this group.');
-            const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-            const params = new URLSearchParams(req.query);
-            if (out.next_cursor) params.set('cursor', out.next_cursor);
-            const body = `<main style="max-width:760px;margin:auto;padding:24px;overflow-wrap:anywhere"><h1>Feed group</h1>${out.items.length ? '<ul>' + out.items.map((c) => `<li style="margin:20px 0"><a style="display:inline-flex;align-items:center;min-height:44px" href="${esc(c.url)}">${esc(c.title)}</a><p>${esc(c.text)}</p><time>${esc(c.at)}</time></li>`).join('') + '</ul>' : '<p>No items are available in this group.</p>'}${out.next_cursor ? `<a style="display:inline-flex;align-items:center;min-height:44px" href="?${esc(params)}">More items</a>` : ''}</main>`;
-            res.set('Cache-Control', 'private, no-store').type('html').send(require('openvibe-shared/shell').page({ name: 'network', service: 'network', title: 'Feed group', robots: 'noindex, nofollow', body }));
-        } catch (err) { next(err); }
-    });
 
     async function apiPage(req, res, opts) {
         headers(req, res);
@@ -309,9 +448,29 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             headers(req, res);
             const q = clean(req.query.q, 80);
             if (!q) return problem(res, 400, 'feed.search_required', 'Enter a search term');
-            await apiPage(req, res);
+            const want = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 40);
+            // 12-21 (the review of Shared #936: search widened a site's own feed): search keeps the feed's scope by the
+            // feed's own rules (scopeOf): the chip's kind or site, a site's Feed page's kinds and sites, and Following
+            // (people the person follows, a session needed), so searching a tab never answers from the wider feed.
+            const { kind, site, kinds, sites, following: followingAsked, closed } = scopeOf(req.query);
+            const following = followingAsked === true;
+            const viewer = await viewerOf(req, { db, publicKey, config });
+            if (following && !viewer) return problem(res, 401, 'feed.sign_in_required', 'Sign in to see the people you follow');
+            if (closed) return res.json({ items: [], next_cursor: null });
+            const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
+            const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, ...scopedWindow() });
+            const actors = await actorsFor(db, read.rows);
+            const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
+            const kept = spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want);
+            for (const card of kept) {
+                const bulk = card.bulk;
+                delete card.bulk;
+                if (bulk && couponsRun(bulk.kind, bulk.site)) await finishCouponRun(card, bulk, q);
+            }
+            res.json({ items: kept.map(pictures.card), next_cursor: null });
         } catch (err) { next(err); }
     };
+    const router = express.Router();
     router.get('/', handleFeed);
     router.get('/wall', handleWall);
     router.get('/examples', handleExamples);
