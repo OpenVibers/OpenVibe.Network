@@ -465,12 +465,17 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             WHERE i.actor_subject IS NOT NULL AND i.origin = 'user' AND i.occurred_at >= ?
               AND (q.subject IS NULL OR q.checked_at < ?) ORDER BY i.actor_subject LIMIT 25`)
             .all(new Date(at - QUEST_RECENT_MS).toISOString(), new Date(at - QUEST_CHECK_MS).toISOString());
-        let created = 0;
+        let created = 0, read = 0;
         for (const p of people) {
             const who = subject(p.subject);
             if (!who) continue;
+            // Quest answers 429 past its reads a minute: this person and everyone after wait for the next run instead of a
+            // day. The first of a run had the whole allowance, so they are never the one who holds the others up.
+            let busy = false, begun = false;
             try {
                 const res = await fetchImpl(`${urls.quest}/api/v1/profiles/${encodeURIComponent(who)}/badges`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+                busy = res.status === 429;
+                begun = !busy;
                 if (res.ok) {
                     const body = await res.json();
                     const recent = (Array.isArray(body.badges) ? body.badges : [])
@@ -491,6 +496,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                         let represented = new Set();
                         if (cardsKnown) {
                             const reply = await fetchImpl(`${urls.quest}/api/v1/achievements/${encodeURIComponent(group)}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) }).catch(() => null);
+                            if (reply && reply.status === 429) { busy = true; break; }
                             if (reply && reply.ok) {
                                 const card = (await reply.json().catch(() => ({}))).item;
                                 if (card && card.id === `f:quest:achievement:${group}` && card.subject === who && validate('feed.item@1', card).valid && Array.isArray(card.achievements) && card.achievements.length) {
@@ -514,6 +520,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     }
                 }
             } catch (err) { log.warn && log.warn(`[Feed sources] Quest ${who}:`, err.message); }
+            if (busy && (read > 0 || !begun)) break;
+            read++;
             await db.prepare(`INSERT INTO feed_quest_people (subject, checked_at) VALUES (?, now()) ON CONFLICT (subject) DO UPDATE SET checked_at = now()`).run(who);
         }
         return created;
