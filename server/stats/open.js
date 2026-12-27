@@ -11,7 +11,7 @@ const pageLinks = require('../frame/page-links');
  *
  * Counts only, never about a person:
  *   - page views per site and day: the shared navbar's anonymous beacon (frame_hits: day, host, hits), and
- *     OpenVibe.Live's own analytics (live.analytics.read: totals, unique visitors, signed-in people)
+ *     Live uses the same daily page counter as every other site. Its separate analytics answer is labelled separately.
  *   - accounts (Network's users, no guests or banned accounts) and OpenCoins (Network's ledger)
  *   - requests, server errors and response time per service over 24 hours, and the busiest pages (Prometheus, by
  *     route template: never a URL with anyone's data in it)
@@ -71,7 +71,8 @@ const fmt = (n) => {
 };
 const exact = (n) => (n == null ? '—' : Math.round(Number(n)).toLocaleString('en-US'));
 /** Change against the window before, as a percentage, or null when there is nothing to compare with. */
-const change = (now, before) => (before > 0 && now != null ? Math.round(((now - before) / before) * 100) : null);
+const change = (now, before) => (before >= 100 && now != null ? Math.round(((now - before) / before) * 100) : null);
+const counterGap = (days) => days.includes('2026-12-26');
 // An email's kind in words, as Network's Email tab says it (public/js/admin/content.js emailKindWords), never the
 // machine word ("notification:OPERATOR_ALERT" is "Operator alert").
 const EMAIL_KINDS = { email_verification: 'Email check', password_reset: 'Password reset', password_changed: 'Password changed',
@@ -233,7 +234,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         return byTool;
     }
 
-    // ── OpenVibe.Live counts its own page views (its own navbar and analytics): totals for the windows ──
+    // ── Live's separate analytics visits, kept distinct from the page counter ──
     // ── Distinct visitors per site (frame/visitors.js, 11-16): each day's distinct visitors, summed over the window ──
     async function visitorsBySite(days, at) {
         const window = new Set(daysOf(days, at));
@@ -419,6 +420,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         } catch { services = null; }
         const window = daysOf(days, at);
         const prevWindow = daysBefore(days, at);
+        const pageviewsGap = counterGap(window) || counterGap(prevWindow);
+        const pageChange = (nowValue, beforeValue) => pageviewsGap ? null : change(nowValue, beforeValue);
         const today = dayOf(at);
         const sevenFrom = dayOf(at - 6 * DAY);
         const prevFrom = dayOf(at - 13 * DAY);
@@ -447,45 +450,35 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const sites = openSites.map((s) => {
             const e = pv && pv.get(s.id);
             const isLive = s.id === 'live';
-            // The counts as they are; what the page publishes is decided by one rule, for every source. Live counts
-            // its own visits: its own analytics answers the window when the new source does not fully cover it
-            // (its days are not split out), and the people it counts keep their own numbers either way. Each window
-            // is answered on its own: a source may have the days of this window and not the days of the one before.
+            // A total and its daily series must come from the same counter. Live's own analytics has a different
+            // definition and no daily breakdown, so it is kept as a separate labelled measure.
             const liveNow = isLive && livePv ? livePv.total : null;
-            const liveBefore = isLive && livePv ? livePv.prev : null;
             const ownTotal = e ? sumDays(e.daily, window[0], window[window.length - 1]) : null;
             const ownPrev = e ? sumDays(e.prevDaily, prevWindow[0], prevWindow[prevWindow.length - 1]) : null;
-            const fullNow = !!(e && e.p1FullNow);
-            const fullBefore = !!(e && e.p1FullBefore);
-            // A partial new-source window never claims the whole summary: uncovered days are unknown, and for Live
-            // the window stays its own analytics total. A fully covered all-hidden window remains unknown (null).
-            const rawTotal = isLive ? (fullNow ? ownTotal : (liveNow != null ? liveNow : ownTotal)) : ownTotal;
-            const rawPrev = isLive ? (fullBefore ? ownPrev : (liveBefore != null ? liveBefore : ownPrev)) : ownPrev;
-            const total = publish(rawTotal);
-            const prev = publish(rawPrev);
+            const total = publish(ownTotal);
+            const prev = publish(ownPrev);
             const opens24 = e ? publish(dayValue(e.daily, today)) : null;
             // The seven days are the window now, and the seven before them are in the current window on a 14+ day
             // view (30/90) or in the previous window on a 7-day view.
             const prevSevenMap = e ? (days >= 14 ? e.daily : e.prevDaily) : null;
             const opens7Raw = e ? sumDays(e.daily, sevenFrom, today) : null;
-            let opens7 = opens7Raw;
-            if (isLive && days === 7 && !fullNow && liveNow != null) opens7 = publish(liveNow);
-            let opensPrev7 = sumDays(prevSevenMap, prevFrom, prevSevenTo);
-            if (isLive && days === 7 && !fullBefore && liveBefore != null) opensPrev7 = publish(liveBefore);
+            const opens7 = opens7Raw;
+            const opensPrev7 = sumDays(prevSevenMap, prevFrom, prevSevenTo);
             const use = useOfSite(s);
             const t = tr && tr.byJob.get(s.service);
             return {
                 id: s.id, name: `OpenVibe.${s.name}`, short: s.name, host: s.host, url: `https://${s.host}/`, tagline: s.tagline || '',
                 icon: ICON_ALIAS[s.icon] || s.icon,
-                pageviews: total, pageviews_prev: prev, change_pct: change(total, prev),
+                pageviews: total, pageviews_prev: prev, change_pct: pageChange(total, prev),
                 ...(opens24 != null ? { opens_24h: opens24 } : {}),
                 ...(opens7 != null ? { opens_7d: opens7 } : {}),
                 ...(opensPrev7 != null ? { opens_prev_7d: opensPrev7 } : {}),
-                ...(opens7 != null || opensPrev7 != null ? { growth_7d_pct: change(opens7, opensPrev7) } : {}),
+                ...(opens7 != null || opensPrev7 != null ? { growth_7d_pct: counterGap(daysOf(14, at)) ? null : change(opens7, opensPrev7) } : {}),
                 ...(use ? { uses_24h: use.u24, uses_7d: use.u7, uses_prev_7d: use.uPrev } : {}),
-                daily: e ? window.map((d) => ({ day: d, n: publish(dayValue(e.daily, d)) })) : null,
-                ...(isLive && livePv ? { unique_visitors: livePv.visitors, signed_in_people: livePv.people } : {}),
-                ...(!isLive && vis && vis.has(s.id) ? { unique_visitors: vis.get(s.id) } : {}),
+                daily: e ? window.map((d) => ({ day: d, n: d === '2026-12-26' ? null : publish(dayValue(e.daily, d)), ...(d === '2026-12-26' ? { gap: true } : {}) })) : null,
+                ...(vis && vis.has(s.id) ? { unique_visitors: vis.get(s.id) } : {}),
+                ...(isLive && livePv ? { live_analytics: { visits: liveNow, visitors: livePv.visitors,
+                    signed_in_people: livePv.people, source: 'OpenVibe.Live own analytics' } } : {}),
                 traffic_24h: t || null,
             };
         }).sort((a, b) => (b.pageviews || 0) - (a.pageviews || 0) || a.name.localeCompare(b.name));
@@ -537,9 +530,10 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             email = { sent, failed, by_kind: [...kinds.values()].sort((a, b) => (b.sent + b.failed) - (a.sent + a.failed) || a.kind.localeCompare(b.kind)), daily: [...byDay.values()] };
         } catch { email = null; }
         // Network-wide page views per day: every site's own count, the P1 rollups where a service reports and the
-        // navbar beacon for the rest (Live counts its own; its days are not split out). A day a site may not say is
+        // navbar beacon for the rest, including Live. A day a site may not say is
         // not in the day's count either: the page shows what it may show, and nothing else.
         const daily = window.map((d) => {
+            if (d === '2026-12-26') return { day: d, n: null, gap: true };
             const raw = [...(pv ? pv.values() : [])].map((e) => dayValue(e.daily, d));
             const shown = raw.map((v) => publish(v)).filter((v) => v != null);
             const hidden = raw.some((v) => v != null && publish(v) == null);
@@ -561,12 +555,12 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const from = new Set([...(pv ? pv.values() : [])].flatMap((e) => e.source));
         if (from.has('p1')) sources.push('the P1 rollups');
         if (from.has('beacon')) sources.push("the shared navbar's anonymous counter");
-        if (livePv) sources.push("OpenVibe.Live's own analytics");
         return {
             generated_at: new Date(now()).toISOString(), window_days: days,
-            note: `Counts only, never about a person. Page views come from ${sources.join(', ')} (day and site); traffic is Prometheus by route template over 24 hours. A page-view count of one to four is hidden.`,
+            pageviews_gap: pageviewsGap,
+            note: `Counts only, never about a person. Page views come from ${sources.join(', ')} (day and site); traffic is Prometheus by route template over 24 hours. A page-view count of one to four is hidden. December 26, 2026 has a known counter gap, so its chart point is blank and comparisons spanning it are withheld.`,
             totals: {
-                pageviews: pv || livePv ? pvTotal : null, pageviews_prev: pv || livePv ? pvPrev : null, change_pct: change(pvTotal, pvPrev),
+                pageviews: pv ? pvTotal : null, pageviews_prev: pv ? pvPrev : null, change_pct: pageChange(pvTotal, pvPrev),
                 sites_open: sites.length, services, accounts: acc ? acc.total : null,
                 requests_24h: tr ? [...tr.byJob.values()].reduce((a, x) => a + x.requests, 0) : null,
             },
@@ -736,6 +730,8 @@ const mark = (name, size, cls) => `<span class="ov-icon ${cls}" data-icon="${esc
 // A change of 1,000 % or more reads as a multiple ("▲ 109×", not "▲ 10773%": the owner's shot of /stats, 11-15).
 const pillWords = (pct) => (pct >= 1000 ? `${Math.round(pct / 100 + 1)}×` : `${Math.abs(pct)}%`);
 const pill = (pct, days) => (pct == null ? '' : `<span class="os-pill ${pct > 0 ? 'is-up' : pct < 0 ? 'is-down' : 'is-flat'}" title="${pct >= 1000 ? `${Math.round(pct / 100 + 1)} times the ${days} days before` : `Against the ${days} days before`}">${pct > 0 ? '▲' : pct < 0 ? '▼' : '–'} ${pillWords(pct)}</span>`);
+const pagePill = (pct, before, current, gap, days) => gap ? '' : pct == null && current != null && before != null && before < 100
+    ? '<span class="os-pill is-flat" title="The previous period had fewer than 100 page views">new</span>' : pill(pct, days);
 const tile = (label, value, sub, extra = '') => `<div class="os-tile"><span class="os-tile-l">${esc(label)}</span><b class="os-tile-v">${value}</b>${sub ? `<span class="os-tile-s">${sub}</span>` : ''}${extra}</div>`;
 
 function render(data, days, { releaseId, now = Date.now() } = {}) {
@@ -746,14 +742,12 @@ function render(data, days, { releaseId, now = Date.now() } = {}) {
         const t = s.traffic_24h;
         return `<li class="os-site">
 <a class="os-site-head" href="${esc(s.url)}">${mark(s.icon, 34, 'os-site-icon')}<span class="os-site-name"><b><span class="os-pre">OpenVibe.</span>${esc(s.short || s.name)}</b><small>${esc(s.host)}</small></span></a>
-<div class="os-site-main"><span class="os-site-n">${fmt(s.pageviews)}</span><span class="os-site-l">page views</span>${pill(s.change_pct, days)}</div>
-${s.daily ? sparkline(s.pageviews == null ? null : s.daily, { now }) : `<span class="os-site-own">${s.id === 'live' ? 'counts its own visits' : 'no counts in this window'}</span>`}
+<div class="os-site-main"><span class="os-site-n">${fmt(s.pageviews)}</span><span class="os-site-l">page views</span>${pagePill(s.change_pct, s.pageviews_prev, s.pageviews, d.pageviews_gap, days)}</div>
+${s.daily ? sparkline(s.pageviews == null ? null : s.daily, { now }) : '<span class="os-site-own">no page counts in this window</span>'}
 <dl class="os-site-meta">${s.unique_visitors != null ? `<div><dt>Visitors</dt><dd>${fmt(s.unique_visitors)}</dd></div>` : ''}${t ? `<div><dt>Requests, 24 h</dt><dd>${fmt(t.requests)}</dd></div><div><dt>Fast (p95)</dt><dd>${t.p95_ms != null ? `${exact(t.p95_ms)} ms` : '—'}</dd></div><div><dt>Errors</dt><dd>${t.requests ? `${((t.server_errors / t.requests) * 100).toFixed(t.server_errors && t.server_errors / t.requests < 0.001 ? 2 : 1)}%` : '—'}</dd></div>` : ''}</dl>
 </li>`;
     }).join('');
     const L = d.live;
-    // Live is in the bars when a source counts its days, and only in the totals when it counts its own visits.
-    const liveSplit = (d.sites || []).some((s) => s.id === 'live' && s.daily);
     const liveTiles = L ? [
         ['Live now', fmt(L.live_now)], ['Watching', fmt(L.watching)], ['Streamers', fmt(L.streamers)], ['Streams', fmt(L.streams)],
         ['Chatted, 7 days', fmt(L.chatted_7d)], ['Messages', fmt(L.messages)], ['Visitors', fmt(L.visitors)], ['Hours watched', fmt(L.hours_watched)],
@@ -802,14 +796,14 @@ ${require('openvibe-shared/frame').noscriptNav({ name: 'OpenVibe.Network', links
 </header>
 ${data ? '' : '<p class="os-lede">The numbers are being gathered. Try again in a minute.</p>'}
 <section class="os-tiles" aria-label="Across the network">
-${tile(`Page views, ${days} days`, fmt(T.pageviews), pill(T.change_pct, days), sparkline(d.pageviews_daily, { w: 160, h: 36, now }))}
+${tile(`Page views, ${days} days`, fmt(T.pageviews), pagePill(T.change_pct, T.pageviews_prev, T.pageviews, d.pageviews_gap, days), sparkline(d.pageviews_daily, { w: 160, h: 36, now }))}
 ${tile('Accounts', fmt(T.accounts), A ? `+${exact(A.new)} in ${days} days ${pill(change(A.new, A.prev), days)}` : '')}
 ${L ? tile('Live right now', fmt(L.live_now), `${fmt(L.watching)} watching`) : ''}
 ${C ? tile('OpenCoins earned', fmt(C.earned), `+${fmt(C.earned_window)} in ${days} days ${pill(change(C.earned_window, C.earned_prev), days)}`) : ''}
 ${T.services ? tile('Services up', `${exact(T.services.up)}<small> of ${exact(T.services.checked)}</small>`, '<a href="/status">Status</a>') : ''}
 ${T.requests_24h != null ? tile('Requests, 24 h', fmt(T.requests_24h), `${exact(T.sites_open)} sites`) : ''}
 </section>
-${d.pageviews_daily ? `<section class="os-sec" aria-labelledby="h-pv"><h2 id="h-pv">Page views a day</h2><p class="os-fine">Every site, from the shared navbar's counter or the new rollups. A page-view count of one to four is hidden. ${liveSplit ? 'OpenVibe.Live is counted here like every other site.' : "OpenVibe.Live counts its own visits and is in the totals above, not in these bars."}</p>${bars(d.pageviews_daily, 'Page views', '', { now })}</section>` : ''}
+${d.pageviews_daily ? `<section class="os-sec" aria-labelledby="h-pv"><h2 id="h-pv">Page views a day</h2><p class="os-fine">Every site, from the shared navbar's counter or the new rollups. A page-view count of one to four is hidden. Sites without page counts are absent from both the total and chart.</p>${bars(d.pageviews_daily, 'Page views', '', { now })}</section>` : ''}
 <section class="os-sec" aria-labelledby="h-sites"><h2 id="h-sites">Every site</h2><p class="os-fine">Most visited first, over the last ${days} days. Requests, speed (95% of answers were at least this fast) and server errors are over the last 24 hours.</p>
 <ul class="os-sites">${siteRows}</ul></section>
 ${L ? `<section class="os-sec" aria-labelledby="h-live"><h2 id="h-live">${mark('live', 28, 'os-h-icon')}OpenVibe.Live</h2><div class="os-minis">${liveTiles}</div><p class="os-fine"><a href="https://openvibe.live/">openvibe.live</a> has these over time on its home page: tap any number there.</p></section>` : ''}

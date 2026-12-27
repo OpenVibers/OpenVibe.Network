@@ -68,7 +68,7 @@ const { SITES } = require('../server/frame/sites');
     assert.strictEqual(point(site('tools'), day(3)).n, 20);
     assert.strictEqual(site('games').pageviews, 12, 'the P1 rollups count Games');
     assert.strictEqual(site('games').pageviews_prev, 6, 'and the window before');
-    assert.strictEqual(site('games').change_pct, 100);
+    assert.strictEqual(site('games').change_pct, null, 'six page views in the prior period is too few for a percentage');
     assert.strictEqual(point(site('games'), day(0)).n, 12);
     assert.strictEqual(point(site('games'), day(1)).n, null, 'a day no source reported is unknown, not a zero');
     // One rule for both sources: a count of one to four is hidden, never the number and never a zero.
