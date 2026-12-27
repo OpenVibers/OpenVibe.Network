@@ -488,10 +488,22 @@ router.get('/profile/featured', requireAuth, async (req, res) => {
 });
 
 // ── Update Profile ───────────────────────────────────────────
-router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name === undefined
+// expect_user_id: the account the /my page verified as its own (its header). Edit Profile carries "Show me in Who's
+// online": a save from A's page that leaves with B's session (another tab switched accounts) is refused before anything
+// is written, so A's choice never names B to every visitor.
+function profileOwner(req, res, next) {
+    const expected = req.body?.expect_user_id;
+    if (expected === undefined) return next();
+    if (typeof expected !== 'string' && !Number.isSafeInteger(expected)) return res.status(400).json({ error: 'expect_user_id must be an account id' });
+    if (String(expected) !== String(req.user.id)) {
+        return res.status(409).set('Cache-Control', 'private, no-store').json({ error: 'This page belongs to another account. Reload it.', code: 'profile.account_mismatch' });
+    }
+    next();
+}
+router.put('/profile', requireAuth, profileOwner, (req, res, next) => req.body?.display_name === undefined
     ? next() : usernameRoutes.guard(req, res, next), async (req, res) => {
     const db = await getDb(req);
-    const { display_name, bio, avatar_url, email, profile_color, profile_public, public_page_bio, public_page_links, public_page_places, public_page_featured } = req.body;
+    const { display_name, bio, avatar_url, email, profile_color, profile_public, online_listed, public_page_bio, public_page_links, public_page_places, public_page_featured } = req.body;
     const updates = [];
     const params = [];
 
@@ -517,6 +529,12 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
     if (profile_color !== undefined) { updates.push('profile_color = ?'); params.push(profile_color); }
     // openvibe.network/@you (server/profile/public.js): shown to everyone, or only your name and picture.
     if (profile_public !== undefined) { updates.push('profile_public = ?'); params.push(profile_public ? 1 : 0); }
+    // The footer's "who is online" list (server/frame/service.js) names a person to every visitor only after this
+    // opt-in (off by default); only true turns it on.
+    if (online_listed !== undefined) {
+        if (typeof online_listed !== 'boolean') return res.status(400).json({ error: 'online_listed must be true or false' });
+        updates.push('online_listed = ?'); params.push(online_listed ? 1 : 0);
+    }
     if (public_page_bio !== undefined) {
         const text = String(public_page_bio || '').trim();
         if (text.length > 280) return res.status(400).json({ error: 'Your public page bio can be up to 280 characters' });
@@ -578,6 +596,8 @@ router.put('/profile', requireAuth, (req, res, next) => req.body?.display_name =
         if (e.code === '23505' || /UNIQUE/.test(e.message)) return res.status(409).json({ error: 'That email address is already used by another account' });
         throw e;
     }
+    // The footer list read before this write is not used again (it may still name someone who just opted out).
+    if (online_listed !== undefined) require('../frame/seen').choicesChanged();
     // A new address is unverified until confirmed; kick off the confirmation email.
     if (emailChanged) { try { await require('./email-verify').onEmailChanged(req, req.user.id); } catch { /* */ } }
 
