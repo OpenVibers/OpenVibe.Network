@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS action_retry_results (
     subject text COLLATE "C" NOT NULL,
     service text COLLATE "C" NOT NULL,
     item_id text COLLATE "C" NOT NULL,
-    result text NOT NULL,
+    result text,            -- null while the retry is being asked for: the claim one tap holds
     created_at bigint NOT NULL,
     PRIMARY KEY (subject, service, item_id)
 );

@@ -197,16 +197,32 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         return await forPerson(actor);
     }
 
-    async function retryOnce(actor, service, id) {
-        return await db.tx(async () => {
-            await db.prepare('SELECT pg_advisory_xact_lock(hashtext(?)) AS locked').get(`action-retry:${actor.subject}:${service}:${id}`);
-            const saved = await db.prepare('SELECT result FROM action_retry_results WHERE subject = ? AND service = ? AND item_id = ?').get(actor.subject, service, id);
-            if (saved) return JSON.parse(saved.result);
-            const result = await retry(actor, service, id);
-            await db.prepare('INSERT INTO action_retry_results (subject, service, item_id, result, created_at) VALUES (?, ?, ?, ?, ?)')
-                .run(actor.subject, service, id, JSON.stringify(result), now());
-            return result;
-        });
+    // A retry starts one run however often it is tapped: taps in this process share the answer, and a row claimed before the
+    // other service is asked keeps a second process away. No transaction stays open while it is asked. A claim whose
+    // process went away frees itself after CLAIM_MS; a failed retry gives its claim back, so it can be tapped again.
+    const CLAIM_MS = 60_000, RECEIPT_MS = 30 * 24 * 3600_000;
+    const retrying = new Map();
+    function retryOnce(actor, service, id) {
+        const key = `${actor.subject}\n${service}\n${id}`;
+        if (!retrying.has(key)) retrying.set(key, claimedRetry(actor, service, id).finally(() => retrying.delete(key)));
+        return retrying.get(key);
+    }
+    async function claimedRetry(actor, service, id) {
+        const who = [actor.subject, service, id], at = now();
+        await db.prepare('DELETE FROM action_retry_results WHERE subject = ? AND (created_at < ? OR (result IS NULL AND created_at < ?))').run(actor.subject, at - RECEIPT_MS, at - CLAIM_MS);
+        const claimed = await db.prepare('INSERT INTO action_retry_results (subject, service, item_id, result, created_at) VALUES (?, ?, ?, NULL, ?) ON CONFLICT (subject, service, item_id) DO NOTHING').run(...who, at);
+        if (!claimed.changes) {
+            const saved = await db.prepare('SELECT result FROM action_retry_results WHERE subject = ? AND service = ? AND item_id = ?').get(...who);
+            if (saved && saved.result) return JSON.parse(saved.result);
+            throw Object.assign(new Error('This run is starting again already.'), { status: 409, code: 'actions.retry_running' });
+        }
+        let result;
+        try { result = await retry(actor, service, id); } catch (err) {
+            await db.prepare('DELETE FROM action_retry_results WHERE subject = ? AND service = ? AND item_id = ? AND result IS NULL AND created_at = ?').run(...who, at);
+            throw err;
+        }
+        await db.prepare('UPDATE action_retry_results SET result = ? WHERE subject = ? AND service = ? AND item_id = ? AND created_at = ?').run(JSON.stringify(result), ...who, at);
+        return result;
     }
 
     async function retry(actor, service, id) {

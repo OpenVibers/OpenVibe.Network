@@ -309,9 +309,11 @@ async function networkPart(db, userId) {
         add('analytics-requests.json', raw.rows, raw.truncated);
     }
     // The Dock's state (the Dock plan 2026-10-30, K-D1): the little floating surface every OpenVibe site draws.
-    await rowsFor('action-failure-dismissals.json', 'action_failure_dismissals', 'subject = ?', [u.subject_id]);
-    await rowsFor('action-retries.json', 'action_retry_results', 'subject = ?', [u.subject_id]);
-    await rowsFor('speech-allowance.json', 'speech_allowance_pauses', 'subject = ?', [u.subject_id]);
+    for (const [file, table] of [['action-failure-dismissals.json', 'action_failure_dismissals'], ['action-retries.json', 'action_retry_results'],
+        ['speech-allowance.json', 'speech_allowance_pauses']]) {
+        const kept = await rowsFor(file, table, 'subject = ?', [u.subject_id]);
+        add(file, kept.rows, kept.truncated);
+    }
     add('dock.json', await tableExists(db, 'dock_states')
         ? await db.prepare('SELECT subject, state, updated_at FROM dock_states WHERE subject = ?').all(u.subject_id) : []);
     // The consent registry (L24): every choice and every change, the person's own rows (revoked ones included).
