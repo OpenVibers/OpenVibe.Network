@@ -30,7 +30,10 @@ const AREAS = [
     } },
     { site: 'news', name: 'Reading the news', text: 'Stories summed up with their sources, then checked.', href: 'https://openvibe.news/', work: { 'news.summarize_story': 'stories summed up', 'news.review_brief': 'briefs checked' } },
     { site: 'food', name: 'Thinking up dinner', text: 'Recipe ideas from what people cook.', href: 'https://openvibe.food/', work: { 'food.suggest_recipes': 'recipe collections' } },
-].map((a) => ({ ...a, key: a.key || a.site, color: `hsl(${icons.hue(a.site)} 66% ${a.key === 'rundown' ? 67 : 48}%)` }));
+]
+    // Seven colours a stacked chart keeps apart, in the order the areas stand. The sites' own hues put four greens on each
+    // other (12-27: Live, Search, Blog and Food), and the festive look moves them besides.
+    .map((a, i) => ({ ...a, key: a.key || a.site, color: `hsl(${['352 74% 58%', '28 88% 58%', '204 80% 56%', '282 62% 66%', '46 90% 56%', '168 62% 45%', '326 70% 66%', '92 48% 50%', '232 70% 70%'][i % 9]})` }));
 
 const validCount = (n) => Number.isSafeInteger(n) && n >= 0 ? n : null;
 function counts(work) {
