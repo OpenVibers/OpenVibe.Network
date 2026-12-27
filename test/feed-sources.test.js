@@ -140,6 +140,18 @@ function fakeFetch(routes) {
     assert.strictEqual(ended.url, 'https://live.test/replay/9', 'the ended stream opens its replay');
     assert.deepStrictEqual([ended.counts.chats, ended.counts.chatters], [83, 6], 'with its chat\'s numbers');
     assert.strictEqual((await liveRows()).find((r) => r.source_id === '10').url, 'https://live.test/@alex', 'the one on air: its channel');
+    // A later capture stays available to the profile without changing the feed's first-frame rule.
+    const later = `https://live.test/api/thumbnails/stream-10-${NOW - 60_000}.jpg`;
+    const laterRead = make({ '/api/streams': { streams: [
+        { id: 10, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12T08:56:00Z', managed_stream_slug: 'robot', managed_stream_id: 266, thumbnail_url: later },
+    ] }, '/api/content/feed': { items: [], next: null } });
+    await laterRead.publicContent();
+    assert.strictEqual((await liveRows()).find(r => r.source_id === '10').later_picture_url, later);
+    const noLater = make({ '/api/streams': { streams: [
+        { id: 10, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12T08:56:00Z', managed_stream_slug: 'robot', managed_stream_id: 266, thumbnail_url: '/api/thumbnails/stream-10-live.jpg' },
+    ] }, '/api/content/feed': { items: [], next: null } });
+    await noLater.publicContent();
+    assert.strictEqual((await liveRows()).find(r => r.source_id === '10').later_picture_url, later, 'the stable live alias cannot replace the later capture');
     const { cardOf } = require('../server/feed/card');
     assert.deepStrictEqual([cardOf(ended).counts.chats, cardOf(ended).counts.chatters], [83, 6], 'the card passes them on');
     two = make({ '/api/streams': { streams: [
@@ -291,5 +303,13 @@ function fakeFetch(routes) {
     assert.ok(!left.includes('g24'), 'the next hourly run reads it all and removes the old one');
     assert.strictEqual(left.filter((x) => /^g\d+$/.test(x)).length, 22);
 
+    // The watched summary copies only a later image from the exact public stream's retained row.
+    const preserved = (await liveRows()).find(r => r.source_id === '10');
+    assert.strictEqual(preserved.later_picture_url, later);
+    assert.strictEqual(preserved.picture_url, 'https://live.test/api/thumbnails/first-10.jpg');
+    await db.prepare(`INSERT INTO creator_streams (stream_id,creator_subject,title,started_at,ended_at,duration_seconds,peak_viewers,received_at)
+        VALUES (10,?,'a stream','2026-11-12T08:56:00Z','2026-11-12T09:00:00Z',240,2,?)`).run(A, new Date(NOW).toISOString());
+    await two.watchedTogether();
+    assert.strictEqual((await rows()).find(r => r.source_type === 'watched' && r.source_id === '10').later_picture_url, later);
     console.log('feed sources: community, today, quest, play, meme, pics, live, rundown, watch, space, work, deals, news and report map to feed.item@1');
 })().catch((err) => { console.error(err); process.exit(1); });

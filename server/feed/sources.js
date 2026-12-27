@@ -26,6 +26,7 @@
  */
 const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
+const { laterFrame } = require('./stream-pictures');
 
 const MINUTE = 60_000;
 const PICTURE_PAGES = 40;   // 1,000 offers a run at most (Deals answers 25 to a page)
@@ -671,7 +672,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             liveIds.add(String(r.item.source_id));
             const shot = typeof s.thumbnail_url === 'string' && /^\/api\/thumbnails\/[A-Za-z0-9._-]{1,120}$/.test(s.thumbnail_url)
                 ? `${liveBase}${s.thumbnail_url}` : https(s.thumbnail_url);
-            await db.prepare("UPDATE feed_items SET live_now = true, url = ?, picture_url = COALESCE(?, picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(url, shot || null, String(r.item.source_id));
+            const later = laterFrame(shot, r.item.source_id, started, liveBase, now());
+            await db.prepare("UPDATE feed_items SET live_now = true, url = ?, picture_url = COALESCE(?, picture_url), later_picture_url = COALESCE(?, later_picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(url, shot || null, later, String(r.item.source_id));
         }
         // Anything no longer on Live's list is a past broadcast, not "live now".
         const onAirRows = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'live' AND source_type = 'stream' AND live_now = true").all();
@@ -779,6 +781,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 picture_url: `https://openvibe.live/api/thumbnails/first-${Number(s.stream_id)}.jpg`,
                 site: 'live', site_name: 'Live', actor_subject: who, origin: 'user', occurred_at: ended,
                 counts: { watchers: peak } });
+            if (r.item && who) await db.prepare(`UPDATE feed_items w SET later_picture_url = s.later_picture_url FROM feed_items s
+                WHERE w.source_service = 'live' AND w.source_type = 'watched' AND w.source_id = ? AND w.actor_subject = ?
+                  AND s.source_service = 'live' AND s.source_type = 'stream' AND s.source_id = w.source_id AND s.actor_subject = w.actor_subject
+                  AND s.visibility = 'public' AND s.later_picture_url IS NOT NULL`).run(String(s.stream_id), who);
             if (r.created) created++;
         }
         return created;
