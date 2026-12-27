@@ -7,6 +7,7 @@ const http = require('http');
 const express = require('express');
 const { getDb, initDb } = require('../server/db/database');
 const { createOpenStats, render } = require('../server/stats/open');
+const { liveSummaryProducer } = require('./helpers/live-analytics-summary');
 
 (async () => {
     const db = await getDb();
@@ -45,16 +46,16 @@ const { createOpenStats, render } = require('../server/stats/open');
     await mail.run('email_verification', 'b@openvibe.test', 'Confirm', 'failed', at(2));
     await mail.run('password_reset', 'c@openvibe.test', 'Reset', 'sent', at(20));
 
-    // Live's analytics and home numbers; Prometheus down.
-    const asked = [];
+    // Live's analytics (its own endpoint's answer over synthetic rollups: 500 views today, 300 a week ago) and home
+    // numbers; Prometheus down.
+    const liveRows = new Map([[day(0), { pageviews: 500, unique_visitors: 120, unique_users: 30 }], [day(7), { pageviews: 300, unique_visitors: 90, unique_users: 20 }]]);
+    const liveSummary = liveSummaryProducer(liveRows, { now: () => NOW });
     const fetchImpl = async (url, opts) => {
-        asked.push(String(url));
         const u = new URL(url);
         const json = (b, status = 200) => ({ ok: status < 400, status, json: async () => b });
         if (u.pathname === '/internal/analytics-summary') {
             assert.ok(/^Bearer /.test(opts.headers.Authorization), 'Live is asked with a service token');
-            const d = Number(u.searchParams.get('days'));
-            return json({ ok: true, summary: { total_pageviews: d === 7 ? 500 : 800, total_unique_visitors: 120, total_unique_users: 30 } });
+            return liveSummary(url);
         }
         if (u.pathname === '/api/home/hero') return json({ stats: { liveNow: 2, viewersNow: 9, streamers: 127, users: 437, chatMessages: 74680, vods: 829, weeklyActive: null } });
         throw new Error('down');
@@ -178,6 +179,45 @@ const { createOpenStats, render } = require('../server/stats/open');
         assert.ok(calls >= during, 'one recompute at a time');
         // When it was counted is said in the reader's own zone (plan item 13): a <time data-ov-time> the theme loader rewrites.
         if (fresh && fresh.generated_at) assert.match(render(fresh, 7), /Updated every five minutes · <time datetime="[^"]+" data-ov-time="day">[^<]+ UTC<\/time>/);
+    }
+    // The seven-day figures do not depend on the window shown (Tools: 40 today and 20 three days ago; Chat: 15 two
+    // days ago and 30 ten days ago; Live: its own 500 this week and 300 the week before), and every window is one
+    // the page offers.
+    for (const days of [1, 7, 28, 30, 90, 365]) {
+        const w = await stats.collect(days);
+        assert.strictEqual(w.window_days, days);
+        const of = (id) => w.sites.find((s) => s.id === id);
+        assert.deepStrictEqual([of('tools').opens_24h, of('tools').opens_7d, of('tools').opens_prev_7d], [40, 60, undefined], `${days} days: the Tools week is the week`);
+        assert.deepStrictEqual([of('chat').opens_7d, of('chat').opens_prev_7d, of('chat').growth_7d_pct], [15, 30, -50], `${days} days: the week before is seven days`);
+        assert.deepStrictEqual([of('live').opens_7d, of('live').opens_prev_7d], [500, 300], `${days} days: Live's week is its own`);
+    }
+    {
+        // Live's numbers cover exactly the window they are labelled with, or they are unavailable. Synthetic rollups for
+        // Live's own handler: 10 views and 10 visitors today, 20 yesterday, 1 a day before that for 400 days.
+        const rows = new Map();
+        for (let back = 0; back < 400; back++) {
+            const n = back === 0 ? 10 : back === 1 ? 20 : 1;
+            rows.set(day(back), { pageviews: n, unique_visitors: n, unique_users: 1 });
+        }
+        const liveOnly = (producer) => createOpenStats({ db, selfToken: () => 'tok', now: () => NOW, liveUrl: 'http://live.test',
+            fetchImpl: async (url) => (new URL(url).pathname === '/internal/analytics-summary' ? producer(url) : { ok: false, json: async () => null }) });
+        const real = liveOnly(liveSummaryProducer(rows, { now: () => NOW }));
+        const tuple = async (s, days) => { const l = (await s.collect(days)).sites.find((x) => x.id === 'live'); return [l.pageviews, l.unique_visitors, l.pageviews_prev]; };
+        // Live cannot answer one day's visitors (days=0 reads as 7): unavailable, never two days' worth.
+        assert.deepStrictEqual(await tuple(real, 1), [10, null, 20], 'today: today alone, and yesterday before it');
+        assert.deepStrictEqual(await tuple(real, 7), [35, 35, 7], 'seven days, not eight');
+        assert.deepStrictEqual(await tuple(real, 28), [56, 56, 28], 'twenty-eight days, not twenty-nine');
+        assert.deepStrictEqual(await tuple(real, 30), [58, 58, 30], 'thirty days, not thirty-one');
+        assert.deepStrictEqual(await tuple(real, 90), [118, 118, null], 'ninety days; Live has no window before them');
+        assert.deepStrictEqual(await tuple(real, 365), [null, undefined, null], 'Live stops at 90 days: a year is unavailable, not 91 days');
+        // A clock moved on: Live's answer is from the day before (computed before midnight, so without today's row).
+        // The day it did not count is unknown; the window before, which it did count, stays.
+        const yesterdays = new Map([...rows].filter(([d]) => d !== day(0)));
+        const behind = liveOnly(liveSummaryProducer(yesterdays, { now: () => NOW - 86400000 }));
+        assert.deepStrictEqual(await tuple(behind, 7), [null, null, 7], "yesterday's answer is not today's window");
+        // A Live from before the daily series: its days cannot be checked, so nothing is published under a label.
+        const old = liveOnly(liveSummaryProducer(rows, { now: () => NOW, daily: false }));
+        assert.deepStrictEqual(await tuple(old, 7), [null, undefined, null], 'an answer without its days is unavailable');
     }
     // An unobserved day is unknown; the counter may have been silent that day.
     await db.prepare('DELETE FROM frame_visitor_days WHERE day = ? AND host = ?').run(day(5), 'openvibe.chat');
