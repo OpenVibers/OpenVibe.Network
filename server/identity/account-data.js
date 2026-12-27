@@ -309,6 +309,11 @@ async function networkPart(db, userId) {
         add('analytics-requests.json', raw.rows, raw.truncated);
     }
     // The Dock's state (the Dock plan 2026-10-30, K-D1): the little floating surface every OpenVibe site draws.
+    for (const [file, table] of [['action-failure-dismissals.json', 'action_failure_dismissals'], ['action-retries.json', 'action_retry_results'],
+        ['speech-allowance.json', 'speech_allowance_pauses']]) {
+        const kept = await rowsFor(file, table, 'subject = ?', [u.subject_id]);
+        add(file, kept.rows, kept.truncated);
+    }
     add('dock.json', await tableExists(db, 'dock_states')
         ? await db.prepare('SELECT subject, state, updated_at FROM dock_states WHERE subject = ?').all(u.subject_id) : []);
     // The consent registry (L24): every choice and every change, the person's own rows (revoked ones included).
@@ -638,6 +643,9 @@ async function eraseOnce(db, candidate, at, now) {
         // stay as proof of what was allowed and when; they hold no content. The events go out after this commit.
         const consentEvents = await require('../consent').revokeForDeletion(db, subjects, { at });
         // The Dock's state (the Dock plan 2026-10-30, K-D1): the person's own row, gone with them.
+        await del('action_failure_dismissals', `subject IN ${inS}`, subjects, 'action_failure_dismissals');
+        await del('action_retry_results', `subject IN ${inS}`, subjects, 'action_retry_results');
+        await del('speech_allowance_pauses', `subject IN ${inS}`, subjects, 'speech_allowance_pauses');
         await del('dock_states', `subject IN ${inS}`, subjects, 'dock_states');
         // Group conversations (plan §AD.19): their places in groups and the runs kept for them go; what they said is
         // emptied (the thread keeps its order for the others), and agent answers they started no longer name them.

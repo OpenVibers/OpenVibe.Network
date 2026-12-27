@@ -42,7 +42,7 @@ function page() {
     const ids = {};
     for (const [, id] of HTML.matchAll(/id="((?:td-|me-|page-header|user-greeting|needs-you|today|coins|settings)[a-z-]*)"/g)) ids[id] = new Node('div');
     const shown = [];
-    const sandbox = {
+    const sandbox = { setInterval: () => 1,
         document: { addEventListener: () => {}, getElementById: (id) => ids[id] || null, createElement: (t) => new Node(t), createTextNode: (t) => Object.assign(new Node('#text'), { _text: String(t) }), querySelector: () => null },
         console, Date, Number, String, Map, Set, Math, JSON, Promise,
         currentUser: { role: 'user' },
@@ -274,9 +274,9 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
         counts: { running: 9, waiting: 9, scheduled: 9, done: 9, failed: 9 } };
     p.sandbox.renderAgents(queue);
     assert.strictEqual(agents.hidden, false);
-    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running1 waiting3 done1 failed', 'each count is the length of its list, never the answer\'s counts; a zero is left out');
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running1 waiting for you3 done today1 needs a hand', 'each count is the length of its list, never the answer\'s counts; a zero is left out');
     assert.deepStrictEqual(p.ids['me-agents-counts'].children.map((c) => c.getAttribute('data-b')), ['running', 'waiting', 'done', 'failed'], 'each state its own chip');
-    assert.strictEqual(agents.getAttribute('aria-label'), 'Agents: 2 running, 1 waiting, 3 done, 1 failed');
+    assert.strictEqual(agents.getAttribute('aria-label'), 'Agents: 2 running, 1 waiting for you, 3 done today, 1 needs a hand');
     // A tap opens the Action Center with this page's own session, read at the tap. The shared bell's openActions sends
     // the token the bell got in loadUser, and before that (a slow or failed /api/auth/me) it had none: the Action
     // Center opened signed out while this row counted the person's work.
@@ -327,7 +327,7 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     p.sandbox.renderAgents({ buckets: none, partial: true, sources: { network: 'ok', actor: 'timeout', codes: 'unavailable', ai: 'timeout', domains: 'ok' } });
     assert.deepStrictEqual([p.ids['me-agents-counts'].textContent, agents.getAttribute('aria-label')], ['See what your agents are doing', 'Agents: See what your agents are doing'], 'a partial empty answer never reads as nothing running');
     p.sandbox.renderAgents({ buckets: { ...none, waiting: [task('w1')] }, partial: true, sources: { network: 'ok', actor: 'timeout' } });
-    assert.strictEqual(p.ids['me-agents-counts'].textContent, '1 waiting', 'a partial answer still counts what came');
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '1 waiting for you', 'a partial answer still counts what came');
     agents.hidden = true;
     p.sandbox.renderAgents(null);
     assert.deepStrictEqual([agents.hidden, p.ids['me-agents-counts'].textContent], [false, 'See what your agents are doing'], 'no answer: still shown, still opens');
@@ -338,13 +338,13 @@ assert.match(CSS, /@media \(min-width:1000px\)\{[\s\S]*\.settings\{display:grid;
     p.sandbox.renderAgents(queue);
     const retry = { service: 'actor', id: 'w1', kind: 'agent_task', title: 'w1', actions: ['retry', 'open'] };
     await p.sandbox.nyDo(retry, 'retry', Object.assign(new Node('button'), { textContent: 'Try again', closest: () => null }));
-    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running3 done1 failed');
+    assert.strictEqual(p.ids['me-agents-counts'].textContent, '2 running3 done today1 needs a hand');
     // loadToday draws it from the same answer the Needs you list reads.
     p = page();
     p.ids['me-agents'].hidden = true;
     p.sandbox.apiFetch = (url) => url === '/api/v1/me/actions' ? Promise.resolve(queue) : Promise.reject(new Error('down'));
     await p.sandbox.loadToday();
-    assert.deepStrictEqual([p.ids['me-agents'].hidden, p.ids['me-agents-counts'].textContent], [false, '2 running1 waiting3 done1 failed']);
+    assert.deepStrictEqual([p.ids['me-agents'].hidden, p.ids['me-agents-counts'].textContent], [false, '2 running1 waiting for you3 done today1 needs a hand']);
 
     // ── Nothing to show: each block stays out; a new account gets "Start here" ──
     p = page();
