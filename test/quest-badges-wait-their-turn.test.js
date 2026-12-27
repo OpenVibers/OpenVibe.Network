@@ -44,6 +44,19 @@ const { createFeedSources } = require('../server/feed/sources');
     left = 1;
     await sources.questBadges();
     assert.deepStrictEqual(await checked(), [people[0]], 'the first one never holds the others up');
+
+    // Quest refuses the achievement group of the first one's badges: they are read now, so their badges are sentences
+    // at once (as when the group cannot be read), not nothing for a day. Whoever comes after waits whole for the next run.
+    await db.prepare('DELETE FROM feed_quest_people').run();
+    await db.prepare("DELETE FROM feed_items WHERE source_service = 'quest'").run();
+    const groupBusy = createFeedSources({ db, now: () => now, config: { feed: {} }, log: { warn() {} }, fetchImpl: async (url) => {
+        if (!String(url).endsWith('/badges')) return { ok: false, status: 429, json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => ({ badges: [{ id: 'first', name: 'First', site: 'openvibe.live', awarded_at: at }] }) };
+    } });
+    await groupBusy.questBadges();
+    const sentences = async () => (await db.prepare("SELECT actor_subject FROM feed_items WHERE source_service = 'quest' AND source_type = 'badge' ORDER BY actor_subject").all()).map((r) => r.actor_subject);
+    assert.deepStrictEqual(await checked(), [people[0]], 'the first one is read; the next one waits');
+    assert.deepStrictEqual(await sentences(), [people[0]], 'the first one read has its badge as a sentence');
     console.log('quest-badges-wait-their-turn: a refused reading waits for the next run, and nobody blocks the rest');
     process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

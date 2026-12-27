@@ -494,9 +494,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                         // a badge is left out only when the stored group represents it (store.upsertAchievement); every
                         // other badge of the hour, and every badge when Quest's group cannot be read, stays a sentence.
                         let represented = new Set();
-                        if (cardsKnown) {
+                        if (cardsKnown && !busy) {
                             const reply = await fetchImpl(`${urls.quest}/api/v1/achievements/${encodeURIComponent(group)}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) }).catch(() => null);
-                            if (reply && reply.status === 429) { busy = true; break; }
+                            // Someone after the first waits whole for the next run. The first is read now (below), so a
+                            // refused group leaves their badges sentences, as when Quest's group cannot be read, and the
+                            // groups after it are not asked for.
+                            if (reply && reply.status === 429) { busy = true; if (read > 0) break; }
                             if (reply && reply.ok) {
                                 const card = (await reply.json().catch(() => ({}))).item;
                                 if (card && card.id === `f:quest:achievement:${group}` && card.subject === who && validate('feed.item@1', card).valid && Array.isArray(card.achievements) && card.achievements.length) {
@@ -1078,10 +1081,12 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         if (!Number.isFinite(online) || online <= 0) return 0;
         const day = new Date(now()).toISOString().slice(0, 10);
         // The day's distinct people beside the peak. The memory's count (seen.today) starts again at every restart, so the
-        // stored ones stand beside it: today's anons (frame/visitors.js) and everyone whose heartbeat came today.
+        // stored ones stand beside it: today's anons (frame/visitors.js) and everyone whose heartbeat came today. A test
+        // account (the probes, often a headless browser the memory never counts), a banned or an erased one is no one.
         const t = typeof presence.today === 'function' ? presence.today(now()) : null;
         const inMemory = t && t.day === day ? t : { members: 0, guests: 0 };
-        const beat = await db.prepare('SELECT COUNT(*)::int AS n FROM person_presence WHERE last_heartbeat_at >= ?').get(`${day}T00:00:00.000Z`);
+        const beat = await db.prepare(`SELECT COUNT(*)::int AS n FROM person_presence p JOIN users u ON u.subject_id = p.subject_id
+            WHERE p.last_heartbeat_at >= ? AND COALESCE(u.is_test, 0) = 0 AND COALESCE(u.is_banned, 0) = 0 AND COALESCE(u.deleted_at, '') = ''`).get(`${day}T00:00:00.000Z`);
         const dayMembers = Math.max(Number(inMemory.members) || 0, Number(beat && beat.n) || 0);
         const dayGuests = Math.max(Number(inMemory.guests) || 0, await guestsOn(db, day));
         await db.prepare(`INSERT INTO feed_peaks (day, peak, peak_at, members_day, guests_day) VALUES (?, ?, now(), ?, ?)

@@ -224,10 +224,15 @@ function fakeFetch(routes) {
     const TODAY_PERSON = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V8Z';
     await db.prepare("INSERT INTO users (username, password_hash, subject_id) VALUES ('todayperson', 'x', ?)").run(TODAY_PERSON);
     await db.prepare('INSERT INTO person_presence (subject_id, last_heartbeat_at, updated_at) VALUES (?, ?, ?)').run(TODAY_PERSON, beatAt, beatAt);
+    // A probe (a test account, in a headless browser the memory leaves out) and a banned account are not people today.
+    const PROBE = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V9A', BANNED = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V9B';
+    await db.prepare("INSERT INTO users (username, password_hash, subject_id, is_test) VALUES ('todayprobe', 'x', ?, 1)").run(PROBE);
+    await db.prepare("INSERT INTO users (username, password_hash, subject_id, is_banned) VALUES ('todaybanned', 'x', ?, 1)").run(BANNED);
+    for (const s of [PROBE, BANNED]) await db.prepare('INSERT INTO person_presence (subject_id, last_heartbeat_at, updated_at) VALUES (?, ?, ?)').run(s, beatAt, beatAt);
     await createFeedSources({ db, now: () => NEXT, log: { warn() {} }, presence: { snapshot: () => ({ members: new Map(), guests: 1 }), today: () => ({ day: nextDay, members: 0, guests: 1 }) } }).samplePeak();
     assert.deepStrictEqual({ ...(await db.prepare('SELECT members_day, guests_day FROM feed_peaks WHERE day = ?').get(nextDay)) }, { members_day: 1, guests_day: 3 });
     await db.prepare('DELETE FROM feed_peaks WHERE day = ?').run(nextDay);
-    await db.prepare('DELETE FROM users WHERE subject_id = ?').run(TODAY_PERSON);
+    await db.prepare('DELETE FROM users WHERE subject_id IN (?, ?, ?)').run(TODAY_PERSON, PROBE, BANNED);
     assert.ok(await src.reportCard() >= 1);
     const report = (await rows()).find((r) => r.kind === 'report');
     assert.match(report.title, /people online|page views/);
