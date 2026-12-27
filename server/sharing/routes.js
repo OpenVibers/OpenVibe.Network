@@ -160,7 +160,8 @@ function createSharingApi(ctx) {
                 res.set('Retry-After', String(Math.ceil(NAME_CHECK_WINDOW_MS / 1000)));
                 return http.sendProblem(res, 429, 'share.too_many_checks', { detail: 'too many name checks; wait a minute and try again' });
             }
-            await store.recordNameCheck(ctx.db, req.user.id, name);
+            // An account erased while this request waited is not answered, and its check is not kept.
+            if (!await store.recordNameCheck(ctx.db, req.user.id, name)) return http.sendProblem(res, 401, 'auth.account_deleted', { detail: 'this account was deleted' });
             const person = await resolveUsername(ctx.db, name);
             res.set('Cache-Control', 'private, no-store');
             res.json({

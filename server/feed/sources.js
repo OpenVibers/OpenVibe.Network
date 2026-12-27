@@ -26,6 +26,7 @@
  */
 const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
+const { laterFrame } = require('./stream-pictures');
 
 const MINUTE = 60_000;
 const PICTURE_PAGES = 40;   // 1,000 offers a run at most (Deals answers 25 to a page)
@@ -125,8 +126,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
     let timer = null;
     let running = null;
 
-    async function getJson(url, { timeoutMs = 10000, raw = false } = {}) {
-        const res = await fetchImpl(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+    async function getJson(url, { timeoutMs = 10000, raw = false, redirect = 'follow' } = {}) {
+        const res = await fetchImpl(url, { redirect, headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
         if (raw) return res;
         if (!res.ok) throw new Error(`${url} answered ${res.status}`);
         return await res.json();
@@ -671,7 +672,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             liveIds.add(String(r.item.source_id));
             const shot = typeof s.thumbnail_url === 'string' && /^\/api\/thumbnails\/[A-Za-z0-9._-]{1,120}$/.test(s.thumbnail_url)
                 ? `${liveBase}${s.thumbnail_url}` : https(s.thumbnail_url);
-            await db.prepare("UPDATE feed_items SET live_now = true, url = ?, picture_url = COALESCE(?, picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(url, shot || null, String(r.item.source_id));
+            const later = laterFrame(shot, r.item.source_id, started, liveBase, now());
+            await db.prepare("UPDATE feed_items SET live_now = true, url = ?, picture_url = COALESCE(?, picture_url), later_picture_url = COALESCE(?, later_picture_url), updated_at = now() WHERE source_service = 'live' AND source_type = 'stream' AND source_id = ?").run(url, shot || null, later, String(r.item.source_id));
         }
         // Anything no longer on Live's list is a past broadcast, not "live now".
         const onAirRows = await db.prepare("SELECT source_id FROM feed_items WHERE source_service = 'live' AND source_type = 'stream' AND live_now = true").all();
@@ -733,7 +735,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     actor_subject: who, actor_name: clean(v.channel && v.channel.display_name, 80),
                     origin: 'user', occurred_at: at, text: clean(v.excerpt, 280),
                     media_length: Number(v.duration_seconds) > 0 ? Number(v.duration_seconds) : null,
-                    counts: Number(v.view_count) > 0 ? { views: Number(v.view_count) } : {} });
+                    counts: Number(v.views) > 0 ? { views: Number(v.views) } : {} });
                 if (r.created) created++;
                 if (prior) await store.removeItem(db, 'live', 'stream', prior.source_id);
             }
@@ -779,6 +781,10 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                 picture_url: `https://openvibe.live/api/thumbnails/first-${Number(s.stream_id)}.jpg`,
                 site: 'live', site_name: 'Live', actor_subject: who, origin: 'user', occurred_at: ended,
                 counts: { watchers: peak } });
+            if (r.item && who) await db.prepare(`UPDATE feed_items w SET later_picture_url = s.later_picture_url FROM feed_items s
+                WHERE w.source_service = 'live' AND w.source_type = 'watched' AND w.source_id = ? AND w.actor_subject = ?
+                  AND s.source_service = 'live' AND s.source_type = 'stream' AND s.source_id = w.source_id AND s.actor_subject = w.actor_subject
+                  AND s.visibility = 'public' AND s.later_picture_url IS NOT NULL`).run(String(s.stream_id), who);
             if (r.created) created++;
         }
         return created;
@@ -954,7 +960,42 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
 
     // ── Wiki ──────────────────────────────────────────────────
     /** Wiki's public search for a common word, filtered to pages published in the last 30 days. */
+    let wikiReconcileAfter = 0;
+    async function reconcileWikiPages() {
+        const rows = await db.prepare(`SELECT id, source_id, source_type, url, occurred_at FROM feed_items
+            WHERE source_service = 'wiki' AND source_type IN ('page', 'post') AND wiki_reconciled_at IS NULL AND id > ?
+            ORDER BY id LIMIT 100`).all(wikiReconcileAfter);
+        if (!rows.length) wikiReconcileAfter = 0;
+        let corrected = 0;
+        const deadline = Date.now() + 20000;
+        for (const row of rows) {
+            if (Date.now() >= deadline) break;
+            wikiReconcileAfter = row.id;
+            let url;
+            try { url = new URL(row.url); } catch { continue; }
+            if (url.hostname !== 'openvibe.wiki' || !/^\/w\/[^/]+\/[^/]+$/.test(url.pathname)) continue;
+            let page;
+            try { page = await getJson(`${urls.wiki}${url.pathname}.json`, { timeoutMs: Math.min(5000, deadline - Date.now()), redirect: 'error' }); }
+            catch { continue; } // Unknown is not deleted; retry when Wiki answers.
+            if (page.id !== row.source_id || page.url !== `${url.origin}${url.pathname}` || page.state !== 'published' || page.visibility !== 'public') continue;
+            const at = sqlFrom(page.revision_published_at || page.published_at);
+            if (!at) continue;
+            const automated = page.authorship?.mode === 'ai' || page.authorship?.ai_assisted === true;
+            // Compare the fetched row's timestamp: a concurrent genuine publication wins.
+            const result = await db.prepare(`UPDATE feed_items SET occurred_at = ?,
+                actor_subject = CASE WHEN ? THEN NULL ELSE actor_subject END,
+                actor_name = CASE WHEN ? THEN NULL ELSE actor_name END,
+                origin = CASE WHEN ? THEN 'system' ELSE origin END,
+                label = CASE WHEN ? THEN 'Wiki' ELSE label END, wiki_reconciled_at = NOW()
+                WHERE id = ? AND occurred_at = ? AND wiki_reconciled_at IS NULL`)
+                .run(at, automated, automated, automated, automated, row.id, row.occurred_at);
+            corrected += result.changes || 0;
+        }
+        return corrected;
+    }
+
     async function wikiPages() {
+        await reconcileWikiPages();
         const out = await getJson(`${urls.wiki}/api/v1/search?q=the&limit=50`);
         let created = 0;
         const since = now() - 30 * DAY;
@@ -1011,6 +1052,9 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return 1;
     }
 
+    /** A source's count, or null when it does not say one. Number(null) is 0: a number Report withheld was "Page views, 30 days: 0". */
+    const countOf = (v) => (v == null || v === '' || !Number.isSafeInteger(Number(v)) || Number(v) < 0 ? null : Number(v));
+
     async function reportCard() {
         const at = now();
         let stats = null;
@@ -1022,14 +1066,14 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             // The time is not in the words: each reader's own clock says it (feed.item@1 1.2.0 stat.at, openvibe-shared
             // 4.248.0). The side numbers are today's: people (signed in and guests), signed in, page views, new
             // accounts, streaming now. Each is there only when its source answered.
-            const todayOf = (daily) => { const d = (Array.isArray(daily) ? daily : []).find((x) => x && x.day === day); return d && Number.isSafeInteger(Number(d.n)) ? Number(d.n) : null; };
+            const todayOf = (daily) => { const d = (Array.isArray(daily) ? daily : []).find((x) => x && x.day === day); return d ? countOf(d.n) : null; };
             const people = Number(peak.members_day || 0) + Number(peak.guests_day || 0);
             const facts = [
                 people > 0 ? { label: 'people today', n: people } : null,
                 Number(peak.members_day) > 0 ? { label: 'signed in today', n: Number(peak.members_day) } : null,
                 stats ? (todayOf(stats.pageviews_daily) != null ? { label: 'page views today', n: todayOf(stats.pageviews_daily) } : null) : null,
                 stats && stats.accounts ? (todayOf(stats.accounts.daily) != null ? { label: 'new accounts today', n: todayOf(stats.accounts.daily) } : null) : null,
-                stats && stats.live && Number.isSafeInteger(Number(stats.live.live_now)) ? { label: 'live now', n: Number(stats.live.live_now) } : null,
+                stats && stats.live && countOf(stats.live.live_now) != null ? { label: 'live now', n: countOf(stats.live.live_now) } : null,
             ].filter(Boolean);
             const key = `peak:${day}`;
             const r = await upsert({ source_service: 'report', source_type: 'peak', source_id: key, kind: 'report',
@@ -1077,19 +1121,19 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             }
         }
         const totals = stats && stats.totals;
-        if (totals && Number.isSafeInteger(Number(totals.pageviews))) {
-            const pct = Number(totals.change_pct);
-            const views = Number(totals.pageviews);
+        const views = totals ? countOf(totals.pageviews) : null;
+        if (views > 0) {
+            const pct = totals.change_pct == null ? NaN : Number(totals.change_pct);
             const r = await upsert({ source_service: 'report', source_type: 'views', source_id: `views:${day}`, kind: 'report',
                 title: `Page views, 30 days: ${views.toLocaleString('en-US')}`,
-                text: [`${Number(totals.sites_open) || 0} sites open`, `${Number(totals.accounts) || 0} accounts`, Number.isFinite(pct) ? `${pct >= 0 ? '+' : ''}${pct}% on the 30 days before` : ''].filter(Boolean).join(' · '),
+                text: [countOf(totals.sites_open) ? `${countOf(totals.sites_open)} sites open` : '', countOf(totals.accounts) ? `${countOf(totals.accounts)} accounts` : '', Number.isFinite(pct) ? `${pct >= 0 ? '+' : ''}${pct}% on the 30 days before` : ''].filter(Boolean).join(' · '),
                 url: `${urls.report}/`, site: 'report', site_name: 'Report', actor_subject: null, origin: 'system', label: 'Report',
                 counts: { people: views }, trend: Number.isFinite(pct) ? { direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat', pct: Math.abs(pct) } : undefined,
                 occurred_at: new Date(at).toISOString(), touch: true });
             if (r.created) created++;
             // Per site (11-14, the owner: "per site breakdowns … each site tell us how many views it has … what's
             // trending"): the six busiest sites' views on the card, and a Trending card for the ones growing fastest.
-            const sites = (Array.isArray(stats.sites) ? stats.sites : []).filter((x) => x && x.short && Number.isSafeInteger(Number(x.pageviews)) && Number(x.pageviews) > 0);
+            const sites = (Array.isArray(stats.sites) ? stats.sites : []).filter((x) => x && x.short && countOf(x.pageviews) > 0);
             const busiest = sites.slice().sort((a, b) => Number(b.pageviews) - Number(a.pageviews)).slice(0, 6);
             if (busiest.length) {
                 await db.prepare("UPDATE feed_items SET stat = ? WHERE source_service = 'report' AND source_type = 'views' AND source_id = ?")
@@ -1207,7 +1251,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         return { sources: SOURCES.map((s) => s.name), runs: await db.prepare('SELECT * FROM feed_source_runs ORDER BY name').all() };
     }
 
-    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, samplePeak, reportCard };
+    return { runOnce, start, stop, status, SOURCES: SOURCES.map((s) => s.name), communityActivity, todayEvents, networkMembers, questBadges, playAchievements, memeEntries, publicPictures, rundownEpisodes, publicContent, watchedTogether, publicSpaces, dealOffers, dealPictures, newsStories, blogPosts, wikiPages, reconcileWikiPages, samplePeak, reportCard };
 }
 
 module.exports = { createFeedSources };

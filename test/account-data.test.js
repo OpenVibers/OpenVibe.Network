@@ -186,6 +186,9 @@ const server = http.createServer(app);
         assert.ok(files['README.txt'].toString().includes('media: MISSING'));
         assert.deepStrictEqual(JSON.parse(files['live/follows.json']).map((f) => f.channel), ['xavier', 'yolanda'], 'the replacing part');
         const account = JSON.parse(files['network/account.json']);
+        assert.strictEqual(account.profile_pics_share, true, 'the saved Pics sharing preference is in the account export');
+        // The opt-in history AI analysis (plan 372): the switch and when/how many it looked at, beside main's columns.
+        assert.deepStrictEqual([Number(account.history_ai_allowed), account.history_ai_read_at, Number(account.history_ai_read_items)], [0, null, 0], 'the history AI choice is in the account export');
         assert.deepStrictEqual([account.username, account.email, account.subject_id], ['dana', 'dana@example.com', dana.subject_id]);
         const all = Object.values(files).map((b) => b.toString()).join('\n');
         for (const secret of ['password_hash', 'sess-secret-dana', 'rt-secret-dana', hash]) assert.ok(!all.includes(secret), `no ${secret} in the archive`);

@@ -782,7 +782,7 @@ async function unblockPerson(b, btn) {
     btn.disabled = true;
     try {
         await apiFetch('/api/v1/me/blocks/' + encodeURIComponent(b.subject), { method: 'DELETE' });
-        if (status) status.textContent = `Unblocked ${b.username ? '@' + b.username : 'that account'}.`;
+        if (status) status.textContent = `Unblocked ${b.username ? '@' + (b.display_name || b.username) : 'that account'}.`;
     } catch (e) {
         if (status) status.textContent = e.status === 404 ? 'Already unblocked.' : 'Could not unblock. Try again.';
     }

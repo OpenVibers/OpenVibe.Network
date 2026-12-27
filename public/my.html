@@ -216,6 +216,8 @@
                 <input type="url" id="avatar-source" placeholder="Or paste a picture link" aria-label="A picture link" style="flex:1;min-width:200px" autocomplete="off" spellcheck="false">
                 <button type="button" class="btn" id="avatar-save">Use this link</button>
             </div>
+            <label style="display:flex;align-items:center;gap:10px;min-height:44px;margin-top:12px"><input type="checkbox" id="avatar-share-pics" disabled> Also show my new profile pictures on OpenVibe.Pics</label>
+            <p class="muted" style="margin:4px 0">On by default for pictures that already go to the public feed. The same picture, comments, likes and views appear on both sites. Private profile pictures stay private. Switching this off removes the current shared picture from both places.</p>
             <div id="avatar-msg" class="muted" role="status" style="margin-top:8px;min-height:1.2em"></div>
         </div>
         <section class="card" id="username" aria-labelledby="username-title" hidden>
@@ -281,6 +283,12 @@
                         <input type="checkbox" role="switch" class="ovk-switch" id="pf-public" checked>
                         <span class="ovk-set-text">Public profile
                             <small>Show your picture, bio and items at <a id="pf-public-link" href="/my" target="_blank" rel="noopener">openvibe.network/@you</a>. Off shows only your name and picture.</small>
+                        </span>
+                    </label>
+                    <label class="ovk-set-row ovk-set-switch">
+                        <input type="checkbox" role="switch" class="ovk-switch" id="pf-online-listed">
+                        <span class="ovk-set-text">Show me in Who's online
+                            <small>Put your name in the footer's list of who is online, seen by every visitor. Off, you are only counted.</small>
                         </span>
                     </label>
                     <label class="ovk-set-row ovk-set-switch">

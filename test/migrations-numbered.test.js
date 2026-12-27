@@ -16,4 +16,7 @@ for (const f of files) {
 const shared = [...byNumber.values()].filter((names) => names.length > 1);
 assert.deepStrictEqual(shared, [], 'no two migrations share a number');
 assert.ok(files.includes('0151_mesh_domains.sql'), 'the mesh domains migration sits after main\'s 0150');
+assert.ok(files.includes('0162_sharing_erased_accounts.sql'), 'the sharing erasure migration sits after main\'s 0161, not on its 0157');
+assert.ok(files.includes('0167_history_ai_analysis.sql') && files.includes('0168_history_sensitive.sql') && files.includes('0169_history_ai_pending.sql'),
+    'the history AI migrations sit after main\'s 0166, not on its 0159-0161');
 console.log(`migrations: ${files.length} files, each number used once`);
