@@ -1236,6 +1236,7 @@ const avatarService = require('./profile/avatar').createAvatarService({ db, conf
 app.use('/api/profile/avatar', rateLimit({ windowMs: 60_000, max: 20 }), avatarService.api);
 app.use('/avatar', rateLimit({ windowMs: 60_000, max: 600 }), avatarService.pub);
 app.locals.avatarService = avatarService;
+app.use('/api/v1/profile-pictures', rateLimit({ windowMs: 60_000, max: 600 }), require('./profile/pictures').createPictureRoutes({ db, requireAuth }));
 // Public profiles (plan T21 step 3): openvibe.network/@<username> and GET /api/v1/profiles/:username (CORS-open,
 // server/public-cors.js), with the items from OpenVibe.Inventory (server/profile/public.js).
 const userCards = require('./profile/card').createUserCards({ db, profiles: publicProfiles, selfToken, questUrl: process.env.OV_QUEST_INTERNAL_URL || 'http://127.0.0.1:4980', liveUrl: config.services.live.internalUrl, identify: identifyCardViewer });

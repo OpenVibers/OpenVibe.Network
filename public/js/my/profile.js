@@ -314,6 +314,30 @@ function renderAccountId(user) {
 (function () {
     const save = document.getElementById('avatar-save'), clear = document.getElementById('avatar-clear'), src = document.getElementById('avatar-source'), msg = document.getElementById('avatar-msg'), prev = document.getElementById('avatar-preview');
     if (!save) return;
+    const share = document.getElementById('avatar-share-pics');
+    if (share) {
+        apiFetch('/api/profile/avatar/sharing').then((data) => { share.checked = data.share; share.disabled = false; })
+            .catch(() => { msg.textContent = 'Picture sharing could not be loaded. Refresh to change it.'; });
+        share.addEventListener('change', async () => {
+            const chosen = share.checked;
+            share.disabled = true;
+            try {
+                await apiFetch('/api/profile/avatar/sharing', { method: 'PUT', body: JSON.stringify({ share: chosen }) });
+                msg.textContent = chosen ? 'New public profile pictures will also appear on OpenVibe.Pics.' : 'Sharing is off. The current shared picture has left both public pages.';
+            } catch {
+                try {
+                    const confirmed = await apiFetch('/api/profile/avatar/sharing');
+                    share.checked = confirmed.share;
+                    msg.textContent = confirmed.share === chosen ? 'Sharing setting saved.' : 'Sharing could not be saved. Try again.';
+                } catch {
+                    share.indeterminate = true;
+                    msg.textContent = 'Could not confirm the sharing setting. Refresh before changing it again.';
+                    return;
+                }
+            }
+            share.disabled = false;
+        });
+    }
     const paint = () => { if (typeof currentUser !== 'undefined' && currentUser) { prev.src = avatarSrc(currentUser, 96); prev.onerror = () => { prev.src = avatarPlaceholder(currentUser, 96); }; } };
     const refreshSavedAccountPhoto = (url) => {
         try {

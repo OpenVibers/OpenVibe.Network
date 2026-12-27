@@ -109,7 +109,7 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
     const bySubject = db.prepare(publicRead + ' AND u.subject_id = ? AND u.profile_public = 1');
     const setUrl = db.prepare(`UPDATE users SET avatar_url = ? WHERE id = ? AND deleted_at IS NULL
         AND merged_into IS NULL AND COALESCE(is_banned, 0) = 0 AND COALESCE(is_anon, 0) = 0
-        RETURNING id, subject_id, username, display_name, profile_public`);
+        RETURNING id, subject_id, username, display_name, profile_public, profile_pics_share`);
 
     /** Tell the sites that keep their own copy. Fire and forget: they also pick it up at the next sign-in. */
     function pushToSites(userId, subject, url) {
@@ -169,21 +169,19 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
         return true;
     }
 
-    /**
-     * A new picture in the network feed (the owner's register #544, 2026-11-20: "the feed misses avatar uploads"): one
-     * card per person (network:avatar:<id>), moved to the top by each new picture; a removed picture leaves the card as
-     * it was. Do not publish a private profile's subject in the feed.
-     * A feed failure never fails the change.
-     */
+    /** One current public picture, with a per-object discussion; existing keys survive migration. */
     async function feedNote(u, url, before) {
         try {
             const subject = publicSubject(u);
+            const object = require('./pictures').objectId(url);
+            const onPics = object && u.profile_pics_share;
             if (!subject || !/^https:\/\//.test(String(url))) return;
+            if (object && await db.prepare("SELECT 1 FROM feed_items WHERE source_service = 'network' AND source_type = 'avatar' AND picture_url = ? AND visibility = 'withdrawn'").get(url)) return;
             const name = canonical(u.display_name) === canonical(u.username) && canonical(u.username) ? u.display_name : u.username;
             await require('../feed/store').upsertItem(db, {
-                source_service: 'network', source_type: 'avatar', source_id: String(u.id), kind: 'pic',
+                source_service: 'network', source_type: 'avatar', source_id: object || String(u.id), kind: 'pic',
                 title: before ? `${name} has a new profile picture` : `${name} added a profile picture`, text: '',
-                url: `https://openvibe.network/u/${subject}`, site: 'network', site_name: 'Network',
+                url: onPics ? `https://openvibe.pics/faces/${object}` : `https://openvibe.network/u/${subject}`, site: 'network', site_name: 'Network',
                 picture_url: url, media_ratio: 1, actor_subject: u.subject_id, actor_name: name, origin: 'user',
                 visibility: 'public', counts: {}, occurred_at: new Date().toISOString(), touch: true,
             });
@@ -191,6 +189,16 @@ function createAvatarService({ db, config, requireAuth, selfToken = () => null, 
     }
 
     const api = express.Router();
+    api.get('/sharing', requireAuth, async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        const row = await db.prepare('SELECT profile_pics_share FROM users WHERE id = ?').get(req.user.id);
+        res.json({ share: !!row?.profile_pics_share });
+    });
+    api.put('/sharing', requireAuth, async (req, res) => {
+        if (typeof req.body?.share !== 'boolean') return res.status(400).json({ code: 'avatar.sharing_invalid', error: 'Choose whether to share new pictures' });
+        await db.prepare('UPDATE users SET profile_pics_share = ? WHERE id = ?').run(req.body.share, req.user.id);
+        res.set('Cache-Control', 'no-store').json({ share: req.body.share });
+    });
     api.put('/', requireAuth, async (req, res) => {
         const n = normalizeAvatar(req.body && (req.body.source ?? req.body.avatar_url ?? req.body.url));
         if (n.error) return res.status(400).json({ error: n.error });
