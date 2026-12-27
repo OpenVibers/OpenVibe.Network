@@ -128,6 +128,15 @@ async function actorsFor(db, rows) {
 }
 
 function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true, notifications = null } = {}) {
+    // Production avatar checks use Media's origin, not a cached public image URL.
+    const avatarFetch = fetchImpl === globalThis.fetch ? undefined : fetchImpl;
+    // `checked`: the request's Media answers (server/profile/pictures.js), so this second pass re-reads only the database.
+    async function currentAvatars(cards, rows, checked) {
+        const publication = require('../profile/pictures');
+        const live = await publication.filterVisible(db, rows.filter(publication.isAvatar), avatarFetch, checked);
+        const ids = new Set(live.map((r) => `f:network:avatar:${r.source_id}`));
+        return cards.filter((c) => !String(c.id).startsWith('f:network:avatar:') || ids.has(c.id));
+    }
     const mediaSelfToken = typeof selfToken === 'function' ? selfToken : (privateKey && issuer ? require('../identity/self-token').createSelfTokens({ privateKey, issuer }) : null);
     // Topic alerts at publish time (R1220-0931-3): the caller's notification service when given
     // (server/index.js passes its instance where its own wiring allows), else this feed's own —
@@ -193,8 +202,13 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             'Cache-Control': personal(req) ? 'private, no-store' : 'public, max-age=30',
         });
     };
+    // A signed-out answer that may carry a shared profile picture is never kept either: the owner's opt-out, a private
+    // profile, a new picture or a Media takedown withdraws it at once (#1836), so no shared cache may hold it 30 seconds.
+    const avatarAnswer = (req, res, rows) => {
+        if (!personal(req) && rows.some(require('../profile/pictures').isAvatar)) res.set('Cache-Control', 'no-store');
+    };
 
-    async function page(req, { wall = false } = {}) {
+    async function page(req, { wall = false, res = null } = {}) {
         const { kind, site, kinds, sites, following: followingAsked, closed } = scopeOf(req.query);
         const following = followingAsked === true;
         const q = clean(req.query.q, 80);
@@ -243,6 +257,9 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         const seenBefore = new Set(before ? before.seen || [] : []);
         const metSeen = seenBefore.size ? read.rows.filter((r) => seenBefore.has(Number(r.id))) : [];
         if (metSeen.length) read = { ...read, rows: read.rows.filter((r) => !seenBefore.has(Number(r.id))) };
+        const checked = new Map();
+        read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch, checked);
+        if (res) avatarAnswer(req, res, read.rows);
         const actors = await actorsFor(db, read.rows);
         // The name effect each of them wears: one Inventory read for the page, kept a minute.
         const tokens = await effects.effects([...actors.keys()]);
@@ -384,13 +401,14 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             for (const r of read.rows) if (below(r) && rowShown(r)) seen.push(Number(r.id));
         }
         const next = edge && (read.hasMore || read.rows.some(below)) ? encodeCursor([edge.occurred_at, edge.id], done, [...new Set(seen)]) : null;
-        if (wall) return { items: items.map(wallItem), next_cursor: next };
-        return { items, next_cursor: next };
+        const current = await currentAvatars(items, read.rows, checked);
+        if (wall) return { items: current.map(wallItem), next_cursor: next };
+        return { items: current, next_cursor: next };
     }
 
     async function apiPage(req, res, opts) {
         headers(req, res);
-        const out = await page(req, opts);
+        const out = await page(req, { ...opts, res });
         if (out.error === 'sign_in') return problem(res, 401, 'feed.sign_in_required', 'Sign in to see the people you follow');
         return res.json(out);
     }
@@ -401,8 +419,12 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
         try {
             headers(req, res);
             const read = await store.listItems(db, { limit: 100, since: new Date(now() - 7 * 86400000).toISOString() });
+            const checked = new Map();
+            read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch, checked);
+            avatarAnswer(req, res, read.rows);
             const actors = await actorsFor(db, read.rows);
-            res.json({ examples: searchExamples(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))) });
+            const current = await currentAvatars(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null)), read.rows, checked);
+            res.json({ examples: searchExamples(current) });
         } catch (err) { next(err); }
     };
     /**
@@ -463,6 +485,9 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (closed) return res.json({ items: [], next_cursor: null });
             const followed = viewer && viewer.subject ? await store.followedSubjects(db, viewer.subject) : [];
             const read = await store.listItems(db, { q, kind, site, kinds, sites, followed, following, viewerSubject: viewer && viewer.subject, limit: 400, ...scopedWindow() });
+            const checked = new Map();
+            read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch, checked);
+            avatarAnswer(req, res, read.rows);
             const actors = await actorsFor(db, read.rows);
             const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
             const kept = spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want);
@@ -471,7 +496,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
                 delete card.bulk;
                 if (bulk && couponsRun(bulk.kind, bulk.site)) await finishCouponRun(card, bulk, q);
             }
-            res.json({ items: kept.map(pictures.card), next_cursor: null });
+            res.json({ items: (await currentAvatars(kept, read.rows, checked)).map(pictures.card), next_cursor: null });
         } catch (err) { next(err); }
     };
     const router = express.Router();
@@ -493,9 +518,11 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             }
             const row = await db.prepare(`SELECT ${store.COLUMNS} FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? AND visibility = 'public' LIMIT 1`)
                 .get(service, type, id);
-            if (!row) { res.set('Cache-Control', 'public, max-age=60'); return res.status(404).send('{"error":"No such public item","code":"feed.not_found"}'); }
+            const avatar = service === 'network' && type === 'avatar';
+            const cache = avatar ? 'no-store' : 'public, max-age=60';
+            if (!row || !await require('../profile/pictures').visible(db, row, avatarFetch)) { res.set('Cache-Control', cache); return res.status(404).send('{"error":"No such public item","code":"feed.not_found"}'); }
             const card = cardOf(row, null);
-            res.set('Cache-Control', 'public, max-age=60');
+            res.set('Cache-Control', cache);
             return res.json({ item: { id: card.id, title: card.title, url: card.url, site: card.site, site_name: card.site_name, kind: card.kind,
                 picture: card.media && card.media.thumb ? card.media.thumb : null, by: row.actor_name || null, at: card.at } });
         } catch (err) { return next(err); }

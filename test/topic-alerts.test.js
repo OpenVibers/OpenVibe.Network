@@ -53,19 +53,19 @@ const { getDb } = require('../server/db/database');
     const alerts = require('../server/notifications/topic-alerts');
     const events = require('../server/feed/events');
     const { createSiteFeeds } = require('../server/feed/site-feeds');
-    // No ensureSchema call: the tables are migrations/0164-0167, applied by getDb (request-time
+    // No ensureSchema call: the tables are migrations/0167-0170, applied by getDb (request-time
     // DDL fails for the non-owner app role).
     {
         // The topic migrations keep numbers of their own: the runner keys the ledger by the four-digit id, so a number
-        // main already took (0129-0163 went to push channels, stream-live, Today states, analytics, term discovery, Today tombstones, the AI training switch, feed source spans, term request days, the erasure sweeps, per-app coin keys, experience refusals, the feed's content clocks, field clocks, one Wiki row, withdrawals and the site sweep, sign-in provider health, report sites, mesh domains, the digest zone, featured profile items, used connect approvals, Link Send withdrawals, AI activity rollups history agents' forget, linked guests, mesh names, term mentions and their publication, sharing erasure and the feed's later picture) would collide.
+        // main already took (0129-0166 went to push channels, stream-live, Today states, analytics, term discovery, Today tombstones, the AI training switch, feed source spans, term request days, the erasure sweeps, per-app coin keys, experience refusals, the feed's content clocks, field clocks, one Wiki row, withdrawals and the site sweep, sign-in provider health, report sites, mesh domains, the digest zone, featured profile items, used connect approvals, Link Send withdrawals, AI activity rollups history agents' forget, linked guests, mesh names, term mentions and their publication, sharing erasure, the feed's later picture, online listing, the Wiki feed reconciliation and profile pictures on Pics) would collide.
         const fs = require('fs');
         const path = require('path');
         const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4,}_.*\.sql$/.test(f));
         const idOf = (f) => f.slice(0, f.indexOf('_'));
         const dupes = files.map(idOf).filter((id, i, all) => all.indexOf(id) !== i);
         assert.deepStrictEqual(dupes, [], 'every migration id is used once');
-        const topicFiles = ['0164_topic_follows.sql', '0165_topic_alert_sent.sql', '0166_topic_alert_items.sql', '0167_topic_alert_retention.sql'];
-        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0164-0167');
+        const topicFiles = ['0167_topic_follows.sql', '0168_topic_alert_sent.sql', '0169_topic_alert_items.sql', '0170_topic_alert_retention.sql'];
+        assert.ok(topicFiles.every((f) => files.includes(f)), 'the topic migrations are 0167-0170');
         const applied = (await db.prepare('SELECT id FROM ov_migrations').all()).map((r) => String(r.id));
         assert.ok(topicFiles.every((f) => applied.includes(idOf(f))), 'getDb applied every topic migration');
     }
