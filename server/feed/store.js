@@ -20,7 +20,7 @@
  * account's (users.deleted_at), whatever the source said.
  */
 const LIVE_WINDOW_MS = 6 * 60 * 60 * 1000;
-const COLUMNS = 'id, source_service, source_type, source_id, kind, title, text, url, site, site_name, actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, label, starts_at, occurred_at, trend, price_amount, price_currency, was_price, store_name, stat';
+const COLUMNS = 'id, source_service, source_type, source_id, kind, title, text, url, site, site_name, actor_subject, actor_name, origin, visibility, picture_url, preview_url, media_ratio, media_length, counts, live_now, label, starts_at, occurred_at, trend, price_amount, price_currency, was_price, store_name, stat, achievements';
 
 const iso = (v) => {
     if (v == null || v === '') return null;
@@ -862,3 +862,25 @@ async function burstStart(db, { kind, site, before }) {
 
 module.exports = { COLUMNS, readableTitle, isItemDiscussionUrl, upsertItem, applyVideoEvent, applyVideoSiteItem, withdrawVideoItem, upsertLiveItem, removeItem, purgeTodayEvent, removeByUrl, withdrawItem, relistItem, upsertUnlessWithdrawn, removeMissing, confirmMissing, clearMisses, setSpans, newestUnnamed, followedSubjects, affinityServices, listItems, listRuns, runRows, RUN_KINDS, countBulk, countCouponOffers, listCouponOffers, burstStart, iso, ms };
 Object.assign(module.exports, { removeOwned, confirmOwnedMissing, statedAmount, statedPrice });
+
+/** Append once under the row lock; delivery order never changes the group's source reference. */
+async function upsertAchievement(db, it) {
+    return db.tx(async () => {
+        const result = await upsertItem(db, it);
+        if (result.skipped) return result;
+        const row = await db.prepare('SELECT id, achievements FROM feed_items WHERE source_service = ? AND source_type = ? AND source_id = ? FOR UPDATE')
+            .get(it.source_service, it.source_type, it.source_id);
+        const items = Array.isArray(row.achievements) ? row.achievements : [];
+        for (const item of it.achievements || []) if (items.length < 100 && !items.some((x) => x.id === item.id)) items.push(item);
+        items.sort((a, b) => a.id.localeCompare(b.id));
+        await db.prepare('UPDATE feed_items SET achievements = ?, title = ?, text = ?, updated_at = now() WHERE id = ?')
+            .run(JSON.stringify(items), `Finished ${items.length} quest${items.length === 1 ? '' : 's'}`, '', row.id);
+        // Replace the obsolete badge sentences for the same hour, without removing unrelated history.
+        await db.prepare(`DELETE FROM feed_items WHERE source_service = 'quest' AND source_type = 'badge'
+            AND actor_subject = ? AND occurred_at >= ? AND occurred_at < ?`).run(it.actor_subject,
+            new Date(Number(it.source_id.split('~')[1]) * 3600000).toISOString(),
+            new Date((Number(it.source_id.split('~')[1]) + 1) * 3600000).toISOString());
+        return result;
+    });
+}
+module.exports.upsertAchievement = upsertAchievement;
