@@ -790,6 +790,10 @@ if (require('./identity/report-transparency').isEnabled()) {
 // _openvibe.<domain>, the verified domain kept. Nothing uses it yet. Off unless NETWORK_MESH_DOMAINS is on.
 if (require('./link/mesh-domains').isEnabled()) {
     app.use('/api/v1/mesh/domains', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-domains').router(requireAuth));
+    // A name for a paired machine under a verified domain (<machine>.<domain>), stored as a proposal only: nothing
+    // is published. Bot, asked as the person, says the machine is theirs.
+    app.use('/api/v1/mesh/names', rateLimit({ windowMs: 60_000, max: 30 }), require('./link/mesh-names').router(requireAuth,
+        { bot: require('./registry/machines').createBotClient({ baseUrl: config.services.bot.internalUrl, privateKey, issuer: config.jwt.issuer }) }));
 }
 // The follow graph (WS-E task 4, ADR-030): public counts, a person's own follows, and who follows a target
 // (its owner, or network.follows.read, service token only). Every change is network.follow.* (server/identity/follows.js).
@@ -906,9 +910,11 @@ app.use(require('./search-facade').searchFacade({ config, log: console }));
 // A person whose AI training switch is off gets noai, noimageai and ai-train=no on /@name, any Markdown copy of it and its
 // JSON reads; before the agent layer, which sets its own Content-Signal on a copy.
 app.use(require('./identity/ai-training').profileSignals(db));
+// What AI did in the last day, from OpenVibe.AI's own counts: one reader for /ai and its Markdown twin.
+const aiDay = require('./ai-activity-page').createDay({ aiUrl: config.services.ai.internalUrl });
 require('openvibe-shared/agent-layer').mount(app, {
     descriptor: require('./agent-descriptor'),
-    render: require('./agent-pages').createAgentPages({ openStats, release }).renderPublicPage,
+    render: require('./agent-pages').createAgentPages({ openStats, release, aiDay }).renderPublicPage,
 });
 // Hosted agent generators (plan-agent-web item 17): POST a descriptor to /api/v1/agent/generate and get the
 // well-known files for that site back — rate-limited like the other public API surfaces.
@@ -1362,7 +1368,7 @@ app.get(['/', '/index.html'], (req, res) => {
 });
 // The hub of the whole network (SEO-9): every open site, from the same registry the home reads, so the two cannot
 // disagree. Built at boot from the site list, so a deploy is the only thing that changes it.
-require('./ai-activity-page').mount(app);
+require('./ai-activity-page').mount(app, { day: aiDay, releaseId: release.release });
 app.get('/sites', (_req, res) => {
     res.set('Content-Type', 'text/html; charset=utf-8').set('Cache-Control', cache.htmlHeaders({ maxAge: 3600 }));
     res.send(require('./sites/page').render({ releaseId: release.release }));

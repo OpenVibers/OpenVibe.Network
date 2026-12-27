@@ -140,6 +140,18 @@ function fakeFetch(routes) {
     assert.strictEqual(ended.url, 'https://live.test/replay/9', 'the ended stream opens its replay');
     assert.deepStrictEqual([ended.counts.chats, ended.counts.chatters], [83, 6], 'with its chat\'s numbers');
     assert.strictEqual((await liveRows()).find((r) => r.source_id === '10').url, 'https://live.test/@alex', 'the one on air: its channel');
+    // A later capture stays available to the profile without changing the feed's first-frame rule.
+    const later = `https://live.test/api/thumbnails/stream-10-${NOW - 60_000}.jpg`;
+    const laterRead = make({ '/api/streams': { streams: [
+        { id: 10, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12T08:56:00Z', managed_stream_slug: 'robot', managed_stream_id: 266, thumbnail_url: later },
+    ] }, '/api/content/feed': { items: [], next: null } });
+    await laterRead.publicContent();
+    assert.strictEqual((await liveRows()).find(r => r.source_id === '10').later_picture_url, later);
+    const noLater = make({ '/api/streams': { streams: [
+        { id: 10, username: 'alex', display_name: 'Alex', creator_subject_id: A, title: 'a stream', started_at: '2026-11-12T08:56:00Z', managed_stream_slug: 'robot', managed_stream_id: 266, thumbnail_url: '/api/thumbnails/stream-10-live.jpg' },
+    ] }, '/api/content/feed': { items: [], next: null } });
+    await noLater.publicContent();
+    assert.strictEqual((await liveRows()).find(r => r.source_id === '10').later_picture_url, later, 'the stable live alias cannot replace the later capture');
     const { cardOf } = require('../server/feed/card');
     assert.deepStrictEqual([cardOf(ended).counts.chats, cardOf(ended).counts.chatters], [83, 6], 'the card passes them on');
     two = make({ '/api/streams': { streams: [
@@ -226,6 +238,22 @@ function fakeFetch(routes) {
     assert.deepStrictEqual(whereStat.facts[0], { label: 'on Live', n: 1 }, 'a site and how many are on it');
     assert.deepStrictEqual(peakCard.stat.facts[0], { label: 'people today', n: 1240 });
 
+    // 12-26 (the owner: "broke … fix the page views"): Report left its totals empty, and the card said "Page views, 30 days:
+    // 0 · +0% on the 30 days before". A number Report does not say is left out: no zero, no change, and the card keeps the last one.
+    const viewsRow = async () => (await rows()).find((r) => r.source_type === 'views');
+    assert.strictEqual((await viewsRow()).title, 'Page views, 30 days: 363,633');
+    assert.strictEqual((await viewsRow()).text, '56 sites open · 506 accounts · +44% on the 30 days before');
+    const where = { snapshot: () => ({ members: new Map([[A, { at: NOW, site: 'live' }]]), guests: 3 }), today: () => ({ day: DAY, members: 40, guests: 1200 }) };
+    src = make({ '/api/v1/stats': { totals: { pageviews: null, change_pct: null, sites_open: 56, accounts: 506 }, pageviews_daily: [{ day: DAY, n: null }], accounts: { daily: [{ day: DAY, n: 9 }] }, live: { live_now: null }, sites: [{ id: 'live', short: 'Live', pageviews: null }] } }, where);
+    await src.reportCard();
+    assert.strictEqual((await viewsRow()).title, 'Page views, 30 days: 363,633', 'an unknown total never replaces a known one with a zero');
+    const quietPeak = (await rows()).find((r) => r.source_type === 'peak').stat;
+    assert.deepStrictEqual((typeof quietPeak === 'string' ? JSON.parse(quietPeak) : quietPeak).facts.map((f) => f.label), ['people today', 'signed in today', 'new accounts today'], 'no "page views today: 0"');
+    src = make({ '/api/v1/stats': { totals: { pageviews: 312250, change_pct: null, sites_open: 59, accounts: null } } }, where);
+    await src.reportCard();
+    assert.strictEqual((await viewsRow()).title, 'Page views, 30 days: 312,250');
+    assert.strictEqual((await viewsRow()).text, '59 sites open', 'an unknown change or account count is not a zero either');
+
     // 11-20: a recording deleted on Live leaves the feed. Live's list ran past the 20 pages a run reads, so the removal,
     // which waited for its end, never ran (RePlayer009's deleted recording stayed, its preview a 404). A run removes what
     // is missing from the stretch it read; an hourly run reads it all and removes older ones too. Each on the second read
@@ -275,5 +303,13 @@ function fakeFetch(routes) {
     assert.ok(!left.includes('g24'), 'the next hourly run reads it all and removes the old one');
     assert.strictEqual(left.filter((x) => /^g\d+$/.test(x)).length, 22);
 
+    // The watched summary copies only a later image from the exact public stream's retained row.
+    const preserved = (await liveRows()).find(r => r.source_id === '10');
+    assert.strictEqual(preserved.later_picture_url, later);
+    assert.strictEqual(preserved.picture_url, 'https://live.test/api/thumbnails/first-10.jpg');
+    await db.prepare(`INSERT INTO creator_streams (stream_id,creator_subject,title,started_at,ended_at,duration_seconds,peak_viewers,received_at)
+        VALUES (10,?,'a stream','2026-11-12T08:56:00Z','2026-11-12T09:00:00Z',240,2,?)`).run(A, new Date(NOW).toISOString());
+    await two.watchedTogether();
+    assert.strictEqual((await rows()).find(r => r.source_type === 'watched' && r.source_id === '10').later_picture_url, later);
     console.log('feed sources: community, today, quest, play, meme, pics, live, rundown, watch, space, work, deals, news and report map to feed.item@1');
 })().catch((err) => { console.error(err); process.exit(1); });

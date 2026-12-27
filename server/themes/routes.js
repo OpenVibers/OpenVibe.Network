@@ -574,21 +574,26 @@ async function listForReview(db, status = 'pending', { after = null, limit = REV
 }
 
 /**
- * Decide a pending community theme. The first decision stands: a stale form, a second tab or a retry on a theme
- * that is no longer pending changes nothing (409) and keeps the first outcome, its reviewer, time and note. A
- * rejection needs a reason with words in it; a blank one is refused.
+ * Decide a community theme that is in the status the reviewer saw (`from`, 'pending' unless said otherwise). The
+ * first decision stands: a stale form, a second tab or a retry on a theme that is no longer in that status changes
+ * nothing (409) and keeps the first outcome, its reviewer, time and note. Taking an approved theme down again (or
+ * approving a rejected one) is a deliberate act: the admin API says `from: 'approved'` (or 'rejected'); the review
+ * inbox never does. A rejection needs a reason with words in it; a blank one is refused.
  */
-async function reviewTheme(db, reviewerId, id, decision, rawNote) {
+async function reviewTheme(db, reviewerId, id, decision, rawNote, { from = 'pending' } = {}) {
     ensureReview(db);
     if (!['approve', 'reject'].includes(decision)) return [400, { error: 'decision is approve or reject' }];
+    const was = from == null ? 'pending' : from;
+    if (!REVIEW_STATUSES.includes(was)) return [400, { error: 'from is pending, approved or rejected' }];
     const note = String(rawNote == null ? '' : rawNote).trim().slice(0, 300) || null;
     if (decision === 'reject' && !note) return [400, { error: 'Say why it is rejected (note)', code: 'theme.note_required' }];
     const t = await db.prepare('SELECT id, is_builtin, review_status FROM themes WHERE id = ?').get(id);
     if (!t || t.is_builtin) return [404, { error: 'No such community theme' }];
     const settled = (status) => [409, { error: `This theme was already ${status === 'approved' ? 'approved' : status === 'rejected' ? 'rejected' : 'decided'}; nothing changed`, code: 'theme.already_decided', review_status: status }];
-    if (t.review_status !== 'pending') return settled(t.review_status);
-    const done = await db.prepare("UPDATE themes SET review_status = ?, is_public = ?, reviewed_by = ?, reviewed_at = ov_now(), review_note = ?, updated_at = ov_now() WHERE id = ? AND review_status = 'pending'")
-        .run(decision === 'approve' ? 'approved' : 'rejected', decision === 'approve' ? 1 : 0, reviewerId, note, t.id);
+    const to = decision === 'approve' ? 'approved' : 'rejected';
+    if (t.review_status !== was || to === was) return settled(t.review_status);
+    const done = await db.prepare('UPDATE themes SET review_status = ?, is_public = ?, reviewed_by = ?, reviewed_at = ov_now(), review_note = ?, updated_at = ov_now() WHERE id = ? AND review_status = ?')
+        .run(to, decision === 'approve' ? 1 : 0, reviewerId, note, t.id, was);
     if (Number(done.changes) !== 1) {
         // Decided by someone else between the read and the write: theirs stands.
         const now = await db.prepare('SELECT review_status FROM themes WHERE id = ?').get(t.id);
@@ -606,7 +611,7 @@ function reviewRouter() {
         res.set('Cache-Control', cache.htmlHeaders({ private: true })).json({ status, themes, total, next });
     });
     r.post('/:id/review', async (req, res) => {
-        const [status, body] = await reviewTheme(await getDb(req), req.user.id || req.user.sub, req.params.id, req.body && req.body.decision, req.body && req.body.note);
+        const [status, body] = await reviewTheme(await getDb(req), req.user.id || req.user.sub, req.params.id, req.body && req.body.decision, req.body && req.body.note, { from: req.body && req.body.from });
         res.status(status).json(body);
     });
     return r;
