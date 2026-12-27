@@ -1,0 +1,116 @@
+'use strict';
+// Creating an account from an app's sign-in (public/js/login.js handleRegister) finishes the way a sign-in does: when
+// the app asks permission (consent:<purpose>), /oauth/confirm answers { consent } first, the person answers on this
+// page, and the confirm is sent again with that answer and returns the app's redirect. A second press of Create
+// Account after a failed confirm continues as the account just made, without registering it again.
+// Runs the page's own functions with stand-ins for the network and the page.
+//   node test/login-register-app-permissions.test.js
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'login.js'), 'utf8');
+function block(from, fnName) {
+    const start = js.indexOf(from);
+    const fnStart = js.indexOf(`function ${fnName}(`, start);
+    assert.ok(start >= 0 && fnStart > start, `${fnName} exists`);
+    let depth = 0;
+    for (let i = js.indexOf('{', fnStart); i < js.length; i++) {
+        if (js[i] === '{') depth++;
+        else if (js[i] === '}' && --depth === 0) return js.slice(start, i + 1);
+    }
+    throw new Error(`unbalanced ${fnName}`);
+}
+const confirmSrc = block('// ── /oauth/confirm, and the purposes step', 'confirmWithPurposes');
+const registerSrc = block('// ── Register Handler', 'handleRegister');
+
+const CONSENT = { consent: { ask: [{ purpose: 'ai_training', text: 'Use my posts to train' }], granted: [] } };
+const ANSWER = { shown: ['ai_training'], allow: [], adult: false, text_version: 1 };
+
+function harness({ confirm }) {
+    const calls = [];
+    const msgs = [];
+    const asked = [];
+    let left = null;
+    const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+    const ctx = {
+        console, JSON, String, Promise, URLSearchParams, Object, Error,
+        API_BASE: 'https://openvibe.network',
+        params: new URLSearchParams('client_id=app_1&redirect_uri=https%3A%2F%2Fapp.example%2Fcb&scope=profile%20consent%3Aai_training&state=s1'),
+        isOAuth: true,
+        registrationPolicy: {},
+        usernameInput: { problem: () => '' },
+        oauthConfirmInFlight: false,
+        clientName: 'App',
+        fetch: async (url, opts = {}) => {
+            const body = opts.body ? JSON.parse(opts.body) : null;
+            calls.push([String(url).replace('https://openvibe.network', ''), body]);
+            if (/\/api\/auth\/register$/.test(url)) {
+                if (calls.filter((c) => c[0] === '/api/auth/register').length > 1) return json(409, { error: 'That username is taken' });
+                return json(201, { token: 'tok_new', user: { id: 9, username: body.username } });
+            }
+            if (/\/oauth\/confirm$/.test(url)) return json(...confirm(body, calls));
+            return json(404, {});
+        },
+        askPurposes: async (step) => { asked.push(step); return ANSWER; },
+        askEmailAddress: async () => null,
+        setActivePanel: () => {},
+        document: { querySelector: () => null, getElementById: () => ({ classList: { add() {}, remove() {} }, textContent: '', innerHTML: '' }) },
+        FormData: class { constructor(f) { this.f = f; } get(k) { return this.f[k]; } },
+        localStorage: { setItem() {} },
+        setAuthCookie() {}, saveAccount() {}, clearLocalAuthState() {}, ripple() {}, toast() {},
+        showMsg: (id, text) => msgs.push(text),
+        isLoginLikeRedirect: (u) => /\/login/.test(u),
+        viaFanout: (u) => u, oauthClientId: () => 'app_1', getReturnUrl: () => '/',
+        window: { location: { href: '' } },
+        setTimeout: (fn) => { fn(); left = ctx.window.location.href; },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(`${confirmSrc}\n${registerSrc}\nthis.handleRegister = handleRegister;`, ctx);
+    const press = (f = { username: 'newbie', password: 'pw-long-enough', password_confirm: 'pw-long-enough' }) =>
+        ctx.handleRegister({ preventDefault() {}, target: f });
+    return { ctx, calls, msgs, asked, press, left: () => left };
+}
+
+(async () => {
+    // The app asks permission: the person answers, the confirm carries the answer, and the app's redirect is followed.
+    {
+        const h = harness({ confirm: (body) => (body.consent ? [200, { redirect: 'https://app.example/cb?code=c1&state=s1' }] : [200, CONSENT]) });
+        await h.press();
+        assert.deepStrictEqual(h.msgs, [], `no error after the account is made: ${h.msgs.join(' | ')}`);
+        assert.strictEqual(h.asked.length, 1, 'the permission step is shown');
+        assert.deepStrictEqual(h.asked[0], CONSENT.consent);
+        const confirms = h.calls.filter((c) => c[0] === '/oauth/confirm');
+        assert.strictEqual(confirms.length, 2, 'asked, then answered');
+        assert.strictEqual(confirms[0][1].token, 'tok_new', 'confirmed as the new account');
+        assert.deepStrictEqual(confirms[1][1].consent, ANSWER, 'the second confirm carries the person\'s answer');
+        assert.strictEqual(h.left(), 'https://app.example/cb?code=c1&state=s1', 'back to the app');
+    }
+
+    // The confirm fails once after the account exists: pressing again continues as it, not "username taken".
+    {
+        let n = 0;
+        const h = harness({ confirm: () => (++n === 1 ? [500, { error: 'server_error', error_description: 'Try again' }] : [200, { redirect: 'https://app.example/cb?code=c2' }]) });
+        await h.press();
+        assert.deepStrictEqual(h.msgs, ['Try again']);
+        await h.press();
+        assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 1, 'the account is made once');
+        assert.deepStrictEqual(h.msgs, ['Try again'], 'no "username is taken" on the second press');
+        assert.strictEqual(h.left(), 'https://app.example/cb?code=c2');
+        // A different username is a new account.
+        await h.press({ username: 'other', password: 'pw-long-enough', password_confirm: 'pw-long-enough' });
+        assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 2);
+    }
+
+    // A refused session drops the kept account: the next press registers (and the server decides).
+    {
+        const h = harness({ confirm: () => [401, { error: 'invalid_token' }] });
+        await h.press();
+        assert.match(h.msgs[0], /sign in again/);
+        await h.press();
+        assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 2, 'not continued with a refused token');
+    }
+
+    console.log('login-register-app-permissions: a new account answers the app\'s permission step and returns to the app');
+})().catch((e) => { console.error(e); process.exit(1); });

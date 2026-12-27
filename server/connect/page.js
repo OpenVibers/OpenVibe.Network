@@ -65,6 +65,7 @@ html[data-ov-motion="off"] .ovk-connect .ovk-seg-b{transition:none}
    cut line (Notion's 450 px of scopes showed in 288 px on a phone). */
 .ovk-connect .ovk-row-sub>span:first-child{white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;line-height:1.4}
 }
+#ovk-needs-you[hidden]{display:none}
 </style>`;
 
 /** The kit's own muted colour names differ between releases; these are the ones the page uses. */
@@ -249,11 +250,13 @@ async function renderPage(ctx, user) {
         const callersList = await callers.listCallers(ctx.db, subject);
         const pending = (await approvals.list(ctx.db, subject, { state: 'pending' })).filter((a) => a.expires_at > new Date().toISOString());
 
-        const needsYou = pending.length ? kit.section({
+        // Always on the page, hidden while nothing waits: an ask that arrives while the page is open has a place to
+        // appear (public/js/connect.js watchApprovals shows it, and hides the section again at 0).
+        const needsYou = kit.section({
             title: 'Needs you',
             count: pending.length,
             note: 'A send, a delete or a pay action waits for you before it happens.',
-            body: kit.list(pending.map((a) => kit.row({
+            body: pending.length ? kit.list(pending.map((a) => kit.row({
                 mark: kit.mark({ name: a.app, square: true, size: 36 }),
                 title: a.summary || a.action,
                 sub: `${a.action} · asked ${kit.when(a.created_at).text}`,
@@ -261,9 +264,9 @@ async function renderPage(ctx, user) {
                     kit.button({ type: 'button', label: 'Allow', kind: 'primary', small: true, attrs: { 'data-ovk-approval': a.id, 'data-ovk-decision': 'approve' } }),
                     kit.button({ type: 'button', label: 'Deny', kind: 'quiet', small: true, attrs: { 'data-ovk-approval': a.id, 'data-ovk-decision': 'deny' } }),
                 ].join(''),
-            }))),
+            }))) : '<ul class="ovk-list"></ul>',
             id: 'ovk-needs-you',
-        }) : '';
+        }).replace(/^<section /, pending.length ? '<section ' : '<section hidden ');
 
         const tabs = kit.tabs({
             base: '/apps',

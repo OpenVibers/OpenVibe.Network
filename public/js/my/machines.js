@@ -981,6 +981,8 @@ function mcMountPlayer(card, block, m, desk, takeOver) {
         if (stopped) return;
         let s = null;
         try { s = await apiFetch(`/api/v1/machines/${encodeURIComponent(m.id)}/screen`); } catch (e) { say(e.message || 'The screen could not be read.'); }
+        // Stopped while the read was on its way (the card was redrawn, or Stop): start no picture for it.
+        if (stopped) return;
         if (s && s.live && s.signaling_url && !player) { say('Connecting to the screen…'); player = mcPlayStream(video, s.signaling_url, say); }
         else if (player && s && s.state === 'off') { player.stop(); player = null; say('The screen is no longer shown.'); }
         else if (!player) say(s && s.online === false ? 'The machine is offline.' : 'Waiting for the machine…');
@@ -1009,8 +1011,14 @@ function mcUnmountPlayer(card) {
     const p = card && card._mcPlayer;
     if (!p) return;
     p.stop();
-    if (p.figure && p.figure.parent) p.figure.remove();
+    if (p.figure) p.figure.remove();
     card._mcPlayer = null;
+}
+
+/** Draw the machines list anew: every card's live screen stops first, so a card that is gone streams and polls no more. */
+function mcRedrawList(list, kids) {
+    for (const card of list.querySelectorAll('[data-machine]')) mcUnmountPlayer(card);
+    list.replaceChildren(...kids);
 }
 
 /** The owner's mouse and keyboard on the picture, as the removed page's "Take over": positions in picture pixels. */
@@ -1252,14 +1260,14 @@ async function loadMachines() {
         if (!machines.length) {
             const jobsBox = document.getElementById('mc-jobs-all');
             if (jobsBox) { mcJobsRead++; jobsBox.replaceChildren(); jobsBox.hidden = true; }
-            list.replaceChildren(mcEl('div', 'mc-empty', [mcIcon('fa-laptop'), mcEl('p', '', [mcEl('b', '', ['No machines yet.']), ' Pair a computer: you get one command to run on it, and it shows up here.'])]));
+            mcRedrawList(list, [mcEl('div', 'mc-empty', [mcIcon('fa-laptop'), mcEl('p', '', [mcEl('b', '', ['No machines yet.']), ' Pair a computer: you get one command to run on it, and it shows up here.'])])]);
             return;
         }
         // Pools are an extra: when they cannot be read, the machines still show.
         const pools = (await apiFetch('/api/v1/machine-pools').catch(() => null)) || { pools: [], candidates: [] };
         mcNames = new Map(machines.map((m) => [m.id, m.name || MC_KIND[m.kind] || 'A machine']));
         for (const m of machines) m.pools = (pools.pools || []).filter((p) => p.machines.some((x) => x.id === m.id));
-        list.replaceChildren(...machines.map((m) => mcCard(m, t)), ...mcPoolPickers(pools.candidates || []));
+        mcRedrawList(list, [...machines.map((m) => mcCard(m, t)), ...mcPoolPickers(pools.candidates || [])]);
         // A link to one machine (#machine-<id>, from a share on Connect): the cards arrive after the page, so go to it now.
         const wanted = /^#machine-[A-Za-z0-9_-]{1,80}$/.test(location.hash) ? document.getElementById(location.hash.slice(1)) : null;
         // #machine-<id>-you or -others (pairing's line, here or in OpenVibe Link): that card, on that tab.
@@ -1271,7 +1279,7 @@ async function loadMachines() {
         if (count) count.textContent = '';
         const jobsBox = document.getElementById('mc-jobs-all');
         if (jobsBox) { mcJobsRead++; jobsBox.replaceChildren(); jobsBox.hidden = true; }
-        list.replaceChildren(mcEl('p', 'muted', [e.status === 401 ? 'Sign in to see your machines.' : 'Your machines could not be read just now.']));
+        mcRedrawList(list, [mcEl('p', 'muted', [e.status === 401 ? 'Sign in to see your machines.' : 'Your machines could not be read just now.'])]);
     }
 }
 

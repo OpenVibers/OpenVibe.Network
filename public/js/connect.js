@@ -268,29 +268,37 @@
         });
     }
 
-    /** New approvals can arrive while the page is open: look now and then. */
+    /**
+     * New approvals can arrive while the page is open: look now and then. The section is always on the page (hidden
+     * while nothing waits): it shows when something waits, and empties and hides again at 0.
+     */
     function watchApprovals() {
         var section = document.getElementById('ovk-needs-you');
         if (!section) return;
+        var asked = 0, painted = 0;
         setInterval(function () {
+            var mine = ++asked;
             api('/approvals?state=pending').then(function (out) {
-                var pending = (out && out.approvals) || [];
+                // A read that left before the one already shown says nothing newer; a reply without a list is no answer.
+                if (mine <= painted || !out || !Array.isArray(out.approvals)) return;
+                painted = mine;
+                var pending = out.approvals.filter(function (a) { return a && a.state === 'pending'; });
                 var count = section.querySelector('.ovk-count');
                 if (count) count.textContent = String(pending.length);
                 var list = section.querySelector('.ovk-list');
-                if (list && pending.length) {
-                    // 11-18: el() takes its children as a list; these rows passed them one by one and threw, so an
-                    // approval that arrived while the page was open never showed until a reload.
-                    list.replaceChildren.apply(list, pending.map(function (a) {
-                        return el('li', { class: 'ovk-row ovk-row--static' }, [
-                            el('span', { class: 'ovk-row-main' }, [
-                                el('span', { class: 'ovk-row-top' }, [el('strong', { text: a.summary || a.action })]),
-                                el('span', { class: 'ovk-row-sub' }, [el('span', { text: a.action })])]),
-                            el('span', { class: 'ovk-row-trail' }, [
-                                el('button', { class: 'ovk-btn ovk-btn--primary ovk-btn--small', type: 'button', text: 'Allow', onclick: function (ev) { decide(a.id, 'approve', ev.currentTarget); } }),
-                                el('button', { class: 'ovk-btn ovk-btn--quiet ovk-btn--small', type: 'button', text: 'Deny', onclick: function (ev) { decide(a.id, 'deny', ev.currentTarget); } })])]);
-                    }));
-                }
+                if (!list) { list = el('ul', { class: 'ovk-list' }); section.append(list); }
+                // 11-18: el() takes its children as a list; these rows passed them one by one and threw, so an
+                // approval that arrived while the page was open never showed until a reload.
+                list.replaceChildren.apply(list, pending.map(function (a) {
+                    return el('li', { class: 'ovk-row ovk-row--static' }, [
+                        el('span', { class: 'ovk-row-main' }, [
+                            el('span', { class: 'ovk-row-top' }, [el('strong', { text: a.summary || a.action })]),
+                            el('span', { class: 'ovk-row-sub' }, [el('span', { text: a.action })])]),
+                        el('span', { class: 'ovk-row-trail' }, [
+                            el('button', { class: 'ovk-btn ovk-btn--primary ovk-btn--small', type: 'button', text: 'Allow', onclick: function (ev) { decide(a.id, 'approve', ev.currentTarget); } }),
+                            el('button', { class: 'ovk-btn ovk-btn--quiet ovk-btn--small', type: 'button', text: 'Deny', onclick: function (ev) { decide(a.id, 'deny', ev.currentTarget); } })])]);
+                }));
+                section.hidden = !pending.length;
             }).catch(function () { /* offline: the page keeps what it has */ });
         }, 5000);
     }

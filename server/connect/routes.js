@@ -155,7 +155,10 @@ function createConnectRoutes({ db, config, requireAuth, gateway, limiter = null 
 
     // The approvals that wait for the person.
     router.get('/approvals', async (req, res) => {
-        const list = await approvals.list(db, subjectOf(req), { state: req.query.state || null });
+        const state = req.query.state || null;
+        let list = await approvals.list(db, subjectOf(req), { state });
+        // Pending means it can still be decided: one past its time is not offered (as the Apps page leaves it out).
+        if (state === 'pending') { const now = new Date().toISOString(); list = list.filter((a) => a.expires_at > now); }
         res.json({ approvals: list });
     });
 

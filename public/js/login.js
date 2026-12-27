@@ -1004,6 +1004,10 @@ async function finishSignIn(data) {
 }
 
 // ── Register Handler ────────────────────────────────────────
+// The account this page has just made, kept while its app sign-in is still to finish: a second press of Create Account
+// with the same username continues as it, instead of asking the server for a username that is now its own.
+let registeredHere = null;
+
 async function handleRegister(e) {
     e.preventDefault();
     const btn = document.getElementById('register-submit');
@@ -1026,45 +1030,41 @@ async function handleRegister(e) {
     ripple(btn, e);
 
     try {
-        const res = await fetch(API_BASE + '/api/auth/register', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                username: form.get('username'),
-                email: form.get('email') || undefined,
-                password: form.get('password'),
-            }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Registration failed');
-
-        localStorage.setItem('ov_token', data.token);
-        setAuthCookie(data.token);
-        saveAccount(data.user, data.token);
-
-        if (isOAuth) {
-            oauthConfirmInFlight = true;
-            const confirmRes = await fetch(API_BASE + '/oauth/confirm', {
+        let data;
+        const sameName = registeredHere && String(registeredHere.username).toLowerCase() === String(username || '').toLowerCase();
+        if (isOAuth && sameName) {
+            data = registeredHere.data;
+        } else {
+            const res = await fetch(API_BASE + '/api/auth/register', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    token: data.token,
-                    client_id: params.get('client_id'),
-                    redirect_uri: params.get('redirect_uri'),
-                    scope: params.get('scope') || 'profile theme',
-                    state: params.get('state') || '',
-                    code_challenge: params.get('code_challenge') || undefined,
-                    code_challenge_method: params.get('code_challenge_method') || undefined,
-                    nonce: params.get('nonce') || undefined,
+                    username: form.get('username'),
+                    email: form.get('email') || undefined,
+                    password: form.get('password'),
                 }),
             });
-            const confirmData = await confirmRes.json();
+            data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Registration failed');
+
+            localStorage.setItem('ov_token', data.token);
+            setAuthCookie(data.token);
+            saveAccount(data.user, data.token);
+            registeredHere = { username, data };
+        }
+
+        if (isOAuth) {
+            oauthConfirmInFlight = true;
+            // The same confirm as a sign-in (finishSignIn): an app that asks permission (consent:<purpose>) or for one
+            // email address gets the person's answer on this page first, then sends them back with its redirect.
+            const { res: confirmRes, data: confirmData } = await confirmWithPurposes(data.token);
             if (!confirmRes.ok) {
                 if (confirmRes.status === 401 || confirmRes.status === 403) {
+                    registeredHere = null;
                     clearLocalAuthState();
                     throw new Error('Session invalid during redirect. Please sign in again.');
                 }
-                throw new Error(confirmData.error || 'Authorization failed');
+                throw new Error(confirmData.error_description || confirmData.error || 'Authorization failed');
             }
             if (!confirmData.redirect || isLoginLikeRedirect(confirmData.redirect)) {
                 throw new Error('Invalid redirect target returned by OAuth server');
