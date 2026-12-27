@@ -26,6 +26,7 @@
  */
 const { createSiteFeeds } = require('./site-feeds');
 const store = require('./store');
+const { guestsOn } = require('../frame/visitors');
 const { validate } = require('openvibe-contracts');
 const { cardsKnown } = require('./achievement-contract');
 const { laterFrame } = require('./stream-pictures');
@@ -464,12 +465,17 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
             WHERE i.actor_subject IS NOT NULL AND i.origin = 'user' AND i.occurred_at >= ?
               AND (q.subject IS NULL OR q.checked_at < ?) ORDER BY i.actor_subject LIMIT 25`)
             .all(new Date(at - QUEST_RECENT_MS).toISOString(), new Date(at - QUEST_CHECK_MS).toISOString());
-        let created = 0;
+        let created = 0, read = 0;
         for (const p of people) {
             const who = subject(p.subject);
             if (!who) continue;
+            // Quest answers 429 past its reads a minute: this person and everyone after wait for the next run instead of a
+            // day. The first of a run had the whole allowance, so they are never the one who holds the others up.
+            let busy = false, begun = false;
             try {
                 const res = await fetchImpl(`${urls.quest}/api/v1/profiles/${encodeURIComponent(who)}/badges`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+                busy = res.status === 429;
+                begun = !busy;
                 if (res.ok) {
                     const body = await res.json();
                     const recent = (Array.isArray(body.badges) ? body.badges : [])
@@ -490,6 +496,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                         let represented = new Set();
                         if (cardsKnown) {
                             const reply = await fetchImpl(`${urls.quest}/api/v1/achievements/${encodeURIComponent(group)}`, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(8000) }).catch(() => null);
+                            if (reply && reply.status === 429) { busy = true; break; }
                             if (reply && reply.ok) {
                                 const card = (await reply.json().catch(() => ({}))).item;
                                 if (card && card.id === `f:quest:achievement:${group}` && card.subject === who && validate('feed.item@1', card).valid && Array.isArray(card.achievements) && card.achievements.length) {
@@ -513,6 +520,8 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     }
                 }
             } catch (err) { log.warn && log.warn(`[Feed sources] Quest ${who}:`, err.message); }
+            if (busy && (read > 0 || !begun)) break;
+            read++;
             await db.prepare(`INSERT INTO feed_quest_people (subject, checked_at) VALUES (?, now()) ON CONFLICT (subject) DO UPDATE SET checked_at = now()`).run(who);
         }
         return created;
@@ -1068,11 +1077,13 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
         const online = snap.members.size + snap.guests;
         if (!Number.isFinite(online) || online <= 0) return 0;
         const day = new Date(now()).toISOString().slice(0, 10);
-        // The day's distinct people beside the peak (seen.today: counts only); the larger count wins, so a restart that
-        // empties the memory never lowers it.
+        // The day's distinct people beside the peak. The memory's count (seen.today) starts again at every restart, so the
+        // stored ones stand beside it: today's anons (frame/visitors.js) and everyone whose heartbeat came today.
         const t = typeof presence.today === 'function' ? presence.today(now()) : null;
-        const dayMembers = t && t.day === day ? Number(t.members) || 0 : 0;
-        const dayGuests = t && t.day === day ? Number(t.guests) || 0 : 0;
+        const inMemory = t && t.day === day ? t : { members: 0, guests: 0 };
+        const beat = await db.prepare('SELECT COUNT(*)::int AS n FROM person_presence WHERE last_heartbeat_at >= ?').get(`${day}T00:00:00.000Z`);
+        const dayMembers = Math.max(Number(inMemory.members) || 0, Number(beat && beat.n) || 0);
+        const dayGuests = Math.max(Number(inMemory.guests) || 0, await guestsOn(db, day));
         await db.prepare(`INSERT INTO feed_peaks (day, peak, peak_at, members_day, guests_day) VALUES (?, ?, now(), ?, ?)
             ON CONFLICT (day) DO UPDATE SET peak = GREATEST(feed_peaks.peak, excluded.peak),
                 peak_at = CASE WHEN excluded.peak > feed_peaks.peak THEN excluded.peak_at ELSE feed_peaks.peak_at END,
