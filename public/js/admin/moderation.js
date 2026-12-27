@@ -255,7 +255,7 @@ async function loadModerators() {
                 <thead><tr><th>Username</th><th>Display Name</th><th>Last Seen</th><th>Actions</th></tr></thead>
                 <tbody>${mods.map(m => `
                     <tr>
-                        <td><strong data-ov-user="${esc(m.username)}">${esc(m.username)}</strong></td>
+                        <td><strong data-ov-handle data-ov-user="${esc(m.username)}">${esc(m.username)}</strong></td>
                         <td data-ov-user="${esc(m.username)}">${esc(m.display_name || m.username)}</td>
                         <td>${m.last_seen ? timeAgo(m.last_seen) : 'Never'}</td>
                         <td>

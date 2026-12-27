@@ -68,7 +68,7 @@ function liveRows(body) {
 function liveStreams(body) {
     return liveRows(body)
         .map((s) => ({
-            name: '@' + clip(s.username, 39),
+            name: '@' + clip(s.display_name || s.username, 39),
             username: clip(s.username, 40),
             title: clip(s.ai_title || s.title || `${s.display_name || '@' + s.username} is live`, 90),
             url: `${PUBLIC.live}/@${encodeURIComponent(s.username)}`,
