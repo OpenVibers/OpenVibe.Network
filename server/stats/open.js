@@ -243,10 +243,12 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             UNION ALL SELECT day, host, COUNT(*)::bigint AS n FROM frame_visitors WHERE day >= ? GROUP BY day, host`, since, since);
         if (!rows) return null;
         const by = new Map();
+        const covered = new Set();
         for (const r of rows) {
             if (!window.has(r.day) && !before.has(r.day)) continue;
             const site = siteForHost(r.host);
-            if (!site) continue;
+            if (!site || !published.has(site.id)) continue;
+            covered.add(r.day);
             const entry = by.get(site.id) || { total: 0, prev: 0, daily: new Map() };
             const count = Number(r.n) || 0;
             if (window.has(r.day)) {
@@ -254,6 +256,13 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 entry.daily.set(r.day, (entry.daily.get(r.day) || 0) + count);
             } else entry.prev += count;
             by.set(site.id, entry);
+        }
+        for (const entry of by.values()) {
+            // A day without any published site's row can be a silent counter, not a zero.
+            // Within an observed day, a site with no row really had no counted visitors.
+            for (const d of window) if (!entry.daily.has(d)) entry.daily.set(d, covered.has(d) ? 0 : null);
+            if (![...window].every((d) => covered.has(d))) entry.total = null;
+            if (![...before].every((d) => covered.has(d))) entry.prev = null;
         }
         return by;
     }
@@ -496,7 +505,7 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
                 ...(!isLive && vis && vis.has(s.id) ? {
                     unique_visitors: vis.get(s.id).total,
                     visitors_prev: vis.get(s.id).prev,
-                    visitors_daily: window.map((d) => ({ day: d, n: vis.get(s.id).daily.get(d) || 0 })),
+                    visitors_daily: window.map((d) => ({ day: d, n: vis.get(s.id).daily.get(d) })),
                 } : {}),
                 traffic_24h: t || null,
             };

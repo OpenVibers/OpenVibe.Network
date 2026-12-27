@@ -26,6 +26,7 @@ const { createOpenStats, render } = require('../server/stats/open');
     await visitorDay.run(day(3), 'openvibe.tools', 6);
     await visitorDay.run(day(9), 'openvibe.tools', 5);
     await visitorDay.run(day(1), 'evil.example', 100);
+    for (let back = 0; back < 14; back++) await visitorDay.run(day(back), 'openvibe.chat', 1);
     // Accounts: two this week, one the week before; a guest and a banned account never count.
     const user = db.prepare('INSERT INTO users (id, username, password_hash, created_at, is_anon, is_banned) VALUES (?, ?, ?, ?, ?, ?)');
     await user.run(9001, 'osa', 'x', at(1), 0, 0);
@@ -178,6 +179,13 @@ const { createOpenStats, render } = require('../server/stats/open');
         // When it was counted is said in the reader's own zone (plan item 13): a <time data-ov-time> the theme loader rewrites.
         if (fresh && fresh.generated_at) assert.match(render(fresh, 7), /Updated every five minutes · <time datetime="[^"]+" data-ov-time="day">[^<]+ UTC<\/time>/);
     }
+    // An unobserved day is unknown; the counter may have been silent that day.
+    await db.prepare('DELETE FROM frame_visitor_days WHERE day = ? AND host = ?').run(day(5), 'openvibe.chat');
+    const incomplete = await createOpenStats({ db, now: () => NOW, fetchImpl: async () => ({ ok: false }) }).collect(7);
+    const incompleteTools = incomplete.sites.find((s) => s.id === 'tools');
+    assert.strictEqual(incompleteTools.unique_visitors, null, 'a partial visitor window has no total');
+    assert.strictEqual(incompleteTools.visitors_daily[1].n, null, 'the missing day is a gap, not zero');
+    assert.strictEqual(incompleteTools.visitors_prev, 5, 'a complete preceding window remains available');
     // Nothing answered yet: the page still renders, saying so.
     assert.ok(render(null, 30).includes('The numbers are being gathered'));
     // A change of 1,000 % or more reads as a multiple (the owner's shot of /stats, 11-15: "10773%").
