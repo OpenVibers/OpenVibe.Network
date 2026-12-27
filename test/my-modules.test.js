@@ -51,7 +51,10 @@ for (const name of ['loadApprovals', 'decideApproval', 'refreshApprovalsBadge'])
 const bootSrc = fs.readFileSync(path.join(pub, 'js', 'my', 'boot.js'), 'utf8');
 assert.ok(bootSrc.includes('refreshApprovalsBadge()'), 'boot.js shows the waiting count on the tab');
 // Signed out (loadUser() redirects to /login), no section loads and no badge is asked for: each would answer 401.
-assert.match(bootSrc, /if \(_signedIn\) \{\s*loadToday\(\);\s*loadReceipts\(\);\s*openInitialSection\(\);\s*refreshApprovalsBadge\(\);\s*\}/, 'signed out, boot.js asks no API (You, today and Receipts included)');
+// The App access card's read (GET /admin/review/count?only=grants) is one of them, and boot.js asks it nowhere else.
+assert.match(bootSrc, /if \(_signedIn\) \{\s*loadToday\(\);\s*loadReceipts\(\);\s*openInitialSection\(\);\s*refreshApprovalsBadge\(\);\s*refreshAppAccess\(\);\s*\}/, 'signed out, boot.js asks no API (You, today, Receipts and App access included)');
+assert.strictEqual(bootSrc.split('refreshAppAccess(').length - 1, 1, 'boot.js reads the App access count only when signed in');
+assert.strictEqual(owner.get('refreshAppAccess'), 'approvals.js', 'the App access card lives in approvals.js');
 assert.strictEqual(owner.get('loadReceipts'), 'receipts.js', 'the Receipts card lives in receipts.js');
 assert.strictEqual(owner.get('exportStatusLines'), 'export-status.js', "the data export's missing/cut/complete lines live in export-status.js, loaded before profile.js uses them");
 // The host is a SubjectRef object: the row names its id, never "[object Object]"; an anonymous session calls no API.
