@@ -168,6 +168,16 @@ try {
     assert.strictEqual(r.body.item.run.id, 'tsk_retry');
     const retried = calls.find((c) => c.path === '/actor/api/v1/tasks/tsk_old/retry');
     assert.deepStrictEqual([retried.auth, retried.subject.startsWith('usr_')], ['Bearer tok:openvibe.actor:actor.task.create', true]);
+    await Promise.all([call('POST', '/actor/tsk_old/retry'), call('POST', '/actor/tsk_old/retry')]);
+    assert.equal(calls.filter((c) => c.path === '/actor/api/v1/tasks/tsk_old/retry').length, 1, 'repeated taps retry the group once');
+    assert.equal((await call('POST', '/clear', false)).status, 401);
+    r = await call('POST', '/clear');
+    assert.equal(r.body.counts.failed, 0, 'Clear immediately clears list and count');
+    const restarted = actionsMod.createActions({ db, urls: { actor: `${base}/actor` }, timeoutMs: 500, now: () => clock, selfToken: () => 'token', confirmationsImpl: fakeConfirmations, log: { warn() {} } });
+    assert.equal((await restarted.forPerson({ subject: retried.subject })).counts.failed, 0, 'Clear survives a new service instance');
+    assert.equal((await restarted.forPerson({ subject: 'usr_another' })).counts.failed, 1, 'another person keeps their failures');
+    await restarted.act({ subject: retried.subject }, 'actor', 'tsk_old', 'retry');
+    assert.equal(calls.filter((c) => c.path === '/actor/api/v1/tasks/tsk_old/retry').length, 1, 'retry receipt survives restart');
     r = await call('POST', '/skills/skl_example/run', true, { input: {}, choice: { mode: 'balanced' } });
     assert.strictEqual(r.status, 201, JSON.stringify(r.body));
     const started = calls.find((c) => c.path === '/actor/api/v1/runs');

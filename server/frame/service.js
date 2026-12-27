@@ -1497,7 +1497,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
 
     // POST /api/frame/speech — answers read aloud in an OpenVibe voice (Shared 4.308.0 ov-speak.js; server/frame/speech.js):
     // AI's /v1/audio/speech on behalf of the signed-in person, whose allowance pays.
-    const speech = privateKey && issuer ? require('./speech').createSpeech({ privateKey, issuer, aiUrl: aiUrl || 'http://127.0.0.1:4700', log: console }) : null;
+    const speech = privateKey && issuer ? require('./speech').createSpeech({ privateKey, issuer, db, aiUrl: aiUrl || 'http://127.0.0.1:4700', log: console }) : null;
     router.post('/speech', express.json({ limit: '8kb' }), async (req, res) => {
         res.set({ 'Cache-Control': 'private, no-store', Vary: 'Authorization, Origin' });
         const user = /^Bearer [A-Za-z0-9._~+/=-]{20,4096}$/.test(String(req.headers.authorization || '')) ? await personOf(req).catch(() => null) : null;
@@ -1507,7 +1507,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const out = await speech.speak({ subject, text: b.text, voice: b.voice, speed: b.speed });
         if (out.audio) { res.set('Content-Type', out.type); return res.status(200).send(out.audio); }
-        return res.status(out.status).json({ error: out.error });
+        return res.status(out.status).json({ error: out.error, code: out.code, retry_at: out.retry_at });
     });
 
     // GET /api/frame/commands?site=<host>&q= — the composer's slash commands (composer-post-ask-do.md, R3):

@@ -580,6 +580,13 @@ function openAgents(anchor) {
    opened it: this row or the ✦ beside the bell. Only the newest answer draws; a failed one says "See what your agents
    are doing", never the old counts or "nothing". Needs you, the same waiting list, is redrawn from a complete answer. */
 let agAsk = 0, agRowAt = 0, agNyAt = 0, agDialog = null, agConfirm = null;
+let agClock = null;
+function agKeepCurrent() {
+    if (agClock) return;
+    agClock = setInterval(() => {
+        if (!document.hidden && document.getElementById('me-agents') && getAuthToken()) agRefresh();
+    }, 60000);
+}
 async function agRefresh() {
     const mine = ++agAsk;
     const quiet = (p) => p.catch(() => null);
@@ -618,13 +625,14 @@ function renderAgents(doc) {
     const line = document.getElementById('me-agents-counts');
     if (!a || !line) return;
     globalThis.__tdActs = doc || null;
+    agKeepCurrent();
     const n = agentCounts(doc);
-    const shown = AG_BUCKETS.filter((id) => n[id] > 0);
+    const shown = ['running', 'waiting', 'done', 'failed'].filter((id) => n[id] > 0);
     // A partial answer left out a service that was slow or down (sources says which): its empty lists are not "nothing".
     // Nor is an answer without the lists: apiFetch hands back {} for a 200 that was not JSON (a proxy's page).
     const known = !!(doc && doc.buckets && typeof doc.buckets === 'object' && !doc.partial);
-    const words = shown.length ? shown.map((id) => `${tdNum(n[id])} ${id}`).join(', ') : known ? 'Nothing running or waiting' : 'See what your agents are doing';
-    if (doc && shown.length) line.replaceChildren(...shown.map((id) => tdEl('span', 'me-agents-c', [tdEl('b', '', [tdNum(n[id])]), ` ${id}`], { 'data-b': id })));
+    const words = shown.length ? shown.map((id) => `${tdNum(n[id])} ${id === 'done' ? 'done today' : id === 'failed' ? (n[id] === 1 ? 'needs a hand' : 'need a hand') : id === 'waiting' ? 'waiting for you' : id}`).join(', ') : known ? 'Nothing running or waiting' : 'See what your agents are doing';
+    if (doc && shown.length) line.replaceChildren(...shown.map((id) => tdEl('span', 'me-agents-c', [tdEl('b', '', [tdNum(n[id])]), ` ${id === 'done' ? 'done today' : id === 'failed' ? (n[id] === 1 ? 'needs a hand' : 'need a hand') : id === 'waiting' ? 'waiting for you' : id}`], { 'data-b': id })));
     else line.replaceChildren(words);
     a.setAttribute('aria-label', `Agents: ${words}`);
     if (!a.getAttribute('data-wired')) {

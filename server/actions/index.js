@@ -45,23 +45,13 @@ const PER_BUCKET = 50;
 const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 
 const clip = (s, n) => { const t = String(s == null ? '' : s).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
-// The shared code map (Contracts' ai.run-error@1, manifests/ai-run-error-codes.v1.json) is the source of truth; this
-// copy is what Network answers with until the Contracts release that carries the manifest is pinned here.
-const ERROR_MAP = {
-    'route.unavailable': ['No model could take this task.', 'Pick a model or add an AI key, then retry.', 'pick_model'],
-    'provider.unavailable': ['The model provider is unavailable.', 'Retry when it is back.', 'retry'],
-    'provider.rate_limited': ['The model provider reached its limit.', 'Retry after the limit resets.', 'retry_later'],
-    'credentials.unavailable': ['Your AI key is unavailable.', 'Add or check your AI key.', 'add_key'],
-    'quota.refused': ['Your AI allowance is used up.', 'Pick another model or retry when it resets.', 'pick_model'],
-    'queue.full': ['AI is busy right now.', 'Retry in a moment.', 'retry_later'],
-    'run.interrupted': ['This run stopped during a service restart.', 'Retry the task.', 'retry'],
-    'task.failed': ['This task could not finish.', 'Open the task to review it, then retry.', 'open'],
-};
+const ERROR_MAP = require('openvibe-contracts/manifests/ai-run-error-codes.v1.json').codes;
+const { visibleBuckets } = require('./visible');
 function safeItem(it) {
     const detail = String(it.error || it.summary || '');
     const code = it.run_error && it.run_error.code || (detail.includes('no provider on this route') ? 'route.unavailable'
-        : detail.includes('AI is resting') ? 'provider.rate_limited' : it.service === 'actor' ? 'task.failed' : 'unknown');
-    const [words, next, action] = ERROR_MAP[code] || ['This run could not finish.', 'Open its details or retry.', 'open'];
+        : detail.includes('AI is resting') ? 'ai.resting' : it.service === 'actor' ? 'task.failed' : 'unknown');
+    const { words, next, action } = ERROR_MAP[code] || ERROR_MAP.unknown;
     const run_error = it.bucket === 'failed' ? { code, words, next, action } : null;
     return { ...it, error: run_error ? words : it.error, summary: run_error ? words : it.summary, run_error,
         skill: it.skill || null, subject: it.subject || null, model: it.model || null, maker: it.maker || null,
@@ -120,7 +110,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         if (hit && now() - hit.at < CACHE_MS) return hit.doc;
         const results = await Promise.all([local(actor), ...REMOTE.map((s) => remote(s, actor.subject))]);
         const sources = {};
-        const buckets = Object.fromEntries(BUCKETS.map((b) => [b, []]));
+        let buckets = Object.fromEntries(BUCKETS.map((b) => [b, []]));
         ['network', ...REMOTE].forEach((svc, i) => {
             sources[svc] = results[i].status;
             for (const it of results[i].items) {
@@ -132,6 +122,8 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
                 buckets[it.bucket].push(safeItem(it));
             }
         });
+        const dismissed = await db.prepare('SELECT cleared_through FROM action_failure_dismissals WHERE subject = ?').get(actor.subject);
+        buckets = visibleBuckets(buckets, { now: now(), clearedThrough: Number(dismissed && dismissed.cleared_through) || 0 });
         for (const b of BUCKETS) {
             buckets[b].sort((x, y) => (b === 'scheduled' ? String(x.next_run_at || '').localeCompare(String(y.next_run_at || '')) : String(y.updated_at).localeCompare(String(x.updated_at))));
             buckets[b] = buckets[b].slice(0, PER_BUCKET);
@@ -150,7 +142,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         if (!ID_RE.test(String(id))) throw Object.assign(new Error('no such item'), { status: 404, code: 'actions.not_found' });
         if (action !== 'approve' && action !== 'decline' && action !== 'cancel' && action !== 'retry') throw Object.assign(new Error('this item cannot do that here: open it instead'), { status: 422, code: 'actions.unsupported' });
         if (action === 'cancel') return await cancel(actor, service, id, ctx);
-        if (action === 'retry') return await retry(actor, service, id);
+        if (action === 'retry') return await retryOnce(actor, service, id);
         cache.delete(actor.subject);
         if (service === 'network') {
             const out = await confirmationsImpl.decide(db, actor, id, action === 'approve' ? 'approve' : 'deny', {}, { ctx });
@@ -195,6 +187,26 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
             created_at: new Date(now()).toISOString(), updated_at: new Date(now()).toISOString(),
             next_run_at: null, href: null, actions: ['open'],
         };
+    }
+
+    async function clearFailures(actor) {
+        await db.prepare(`INSERT INTO action_failure_dismissals (subject, cleared_through) VALUES (?, ?)
+            ON CONFLICT (subject) DO UPDATE SET cleared_through = GREATEST(action_failure_dismissals.cleared_through, excluded.cleared_through)`)
+            .run(actor.subject, now());
+        cache.delete(actor.subject);
+        return await forPerson(actor);
+    }
+
+    async function retryOnce(actor, service, id) {
+        return await db.tx(async () => {
+            await db.prepare('SELECT pg_advisory_xact_lock(hashtext(?)) AS locked').get(`action-retry:${actor.subject}:${service}:${id}`);
+            const saved = await db.prepare('SELECT result FROM action_retry_results WHERE subject = ? AND service = ? AND item_id = ?').get(actor.subject, service, id);
+            if (saved) return JSON.parse(saved.result);
+            const result = await retry(actor, service, id);
+            await db.prepare('INSERT INTO action_retry_results (subject, service, item_id, result, created_at) VALUES (?, ?, ?, ?, ?)')
+                .run(actor.subject, service, id, JSON.stringify(result), now());
+            return result;
+        });
     }
 
     async function retry(actor, service, id) {
@@ -248,7 +260,7 @@ function createActions({ db, selfToken = () => null, urls = {}, fetchImpl = (...
         return result;
     }
 
-    return { forPerson, act, runSkill, skillCatalogue, _cache: cache };
+    return { forPerson, clearFailures, act, runSkill, skillCatalogue, _cache: cache };
 }
 
 /** The routes, behind Network's session check (cookie on openvibe.network, Bearer elsewhere), like the bell's. */
@@ -273,6 +285,12 @@ function router({ actions, requireAuth, requireDock = () => requireAuth }) {
             const result = await actions.runSkill(actor, req.params.id, req.body || {});
             return res.status(201).json(result);
         } catch (err) { return http.sendProblem(res, err.status || 502, err.code || 'actions.skill_failed', { detail: err.message }); }
+    });
+    r.post('/clear', requireAuth, async (req, res) => {
+        try {
+            const actor = await store.actorOf(req.app.locals.db, req.user);
+            res.json(await actions.clearFailures(actor));
+        } catch (err) { http.sendProblem(res, 500, 'actions.error', { detail: 'Could not clear your failed work.' }); }
     });
     r.post('/:service/:id/:action', requireAuth, async (req, res) => {
         try {
