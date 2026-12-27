@@ -127,8 +127,10 @@ p{color:var(--text-secondary);font-size:14px;line-height:1.6}
   const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 12000);
   fetch('/api/auth/email/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }), signal: ctrl.signal })
     .then(async (r) => { const data = await r.json().catch(() => ({})); return { ok: r.ok, status: r.status, data }; })
-    .then(({ ok, data }) => {
+    .then(({ ok, status, data }) => {
       clearTimeout(timer);
+      // No answer about the link (a server error, a proxy page): nothing says it was used, so offer the retry.
+      if (!ok && status !== 400) throw new Error('no verdict');
       if (ok) {
         const email = data.email ? `<span class="email">${String(data.email).replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))}</span>` : 'Your email';
         show('ok', 'Email confirmed', `${email} is verified. Email alerts you opt into will reach your inbox from now on.`,
@@ -136,9 +138,13 @@ p{color:var(--text-secondary);font-size:14px;line-height:1.6}
           signedIn() ? '' : 'You are not signed in on this device — sign in to change what OpenVibe emails you.');
         return;
       }
+      // The server names the link's state; the sentence match is only for an answer without one.
       const err = String(data.error || 'This verification link could not be used.');
-      const expired = /expired/i.test(err), used = /already used/i.test(err), changed = /changed/i.test(err);
-      show('bad', expired ? 'This link has expired' : used ? 'Already confirmed' : changed ? 'Your email changed' : 'Link not valid',
+      const state = String(data.state || '');
+      const expired = state ? state === 'expired' : /expired/i.test(err);
+      const used = state ? state === 'used' : /already used/i.test(err);
+      const changed = state ? state === 'invalidated' : /changed/i.test(err);
+      show('bad', expired ? 'This link has expired' : used ? 'Already confirmed' : changed ? 'Link no longer works' : 'Link not valid',
         used ? 'That link was used before, so there is nothing left to do — your address is already confirmed.' : err,
         used ? [btn('Notification settings', accountHref('/notifications'), true, 'fa-bell')]
              : [btn('Send a new link', accountHref('/notifications'), true, 'fa-paper-plane'), btn('My account', accountHref('/my'), false, 'fa-user')],

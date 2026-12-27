@@ -218,6 +218,16 @@ function fakeFetch(routes) {
     '/api/v1/stats': { totals: { pageviews: 363633, change_pct: 44, sites_open: 56, accounts: 506 }, pageviews_daily: [{ day: DAY, n: 2031 }], accounts: { daily: [{ day: DAY, n: 9 }] }, live: { live_now: 2 } } },
         { snapshot: () => ({ members: new Map([[A, { at: NOW, site: 'live' }]]), guests: 3 }), today: () => ({ day: DAY, members: 40, guests: 1200 }) });
     assert.strictEqual(await src.samplePeak(), 1);
+    // A restart empties the memory; the stored anons and heartbeats still say how many people came today.
+    const NEXT = NOW + 86400000; const nextDay = new Date(NEXT).toISOString().slice(0, 10); const beatAt = new Date(NEXT).toISOString();
+    await db.prepare("INSERT INTO frame_visitors (day, host, v) VALUES (?, '*guests', 'a'), (?, '*guests', 'b'), (?, '*guests', 'c')").run(nextDay, nextDay, nextDay);
+    const TODAY_PERSON = 'usr_01JQ8Z6K6M0V8Y2Q3R4S5T6V8Z';
+    await db.prepare("INSERT INTO users (username, password_hash, subject_id) VALUES ('todayperson', 'x', ?)").run(TODAY_PERSON);
+    await db.prepare('INSERT INTO person_presence (subject_id, last_heartbeat_at, updated_at) VALUES (?, ?, ?)').run(TODAY_PERSON, beatAt, beatAt);
+    await createFeedSources({ db, now: () => NEXT, log: { warn() {} }, presence: { snapshot: () => ({ members: new Map(), guests: 1 }), today: () => ({ day: nextDay, members: 0, guests: 1 }) } }).samplePeak();
+    assert.deepStrictEqual({ ...(await db.prepare('SELECT members_day, guests_day FROM feed_peaks WHERE day = ?').get(nextDay)) }, { members_day: 1, guests_day: 3 });
+    await db.prepare('DELETE FROM feed_peaks WHERE day = ?').run(nextDay);
+    await db.prepare('DELETE FROM users WHERE subject_id = ?').run(TODAY_PERSON);
     assert.ok(await src.reportCard() >= 1);
     const report = (await rows()).find((r) => r.kind === 'report');
     assert.match(report.title, /people online|page views/);

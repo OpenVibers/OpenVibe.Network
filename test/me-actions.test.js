@@ -107,6 +107,7 @@ try {
     const doc = r.body;
     const legacyDoc = { ...doc, buckets: Object.fromEntries(Object.entries(doc.buckets).map(([name, items]) => [name, items.map(({ run_error, skill, subject, model, maker, duration_ms, step, ...legacy }) => legacy)])) };
     assert.ok(validate('network.me-actions-result@1', legacyDoc).valid, JSON.stringify(validate('network.me-actions-result@1', legacyDoc).errors));
+    assert.ok(validate('network.me-actions-result@1', doc).valid, `the whole answer is the pinned contract: ${JSON.stringify(validate('network.me-actions-result@1', doc).errors)}`);
     assert.deepStrictEqual(doc.sources, { network: 'ok', actor: 'ok', codes: 'not_connected', ai: 'timeout', domains: 'ok' });
     assert.strictEqual(doc.partial, true, 'a timeout makes the answer partial');
     assert.deepStrictEqual(doc.counts, { running: 1, waiting: 5, scheduled: 1, done: 0, failed: 1 });
@@ -168,6 +169,24 @@ try {
     assert.strictEqual(r.body.item.run.id, 'tsk_retry');
     const retried = calls.find((c) => c.path === '/actor/api/v1/tasks/tsk_old/retry');
     assert.deepStrictEqual([retried.auth, retried.subject.startsWith('usr_')], ['Bearer tok:openvibe.actor:actor.task.create', true]);
+    await Promise.all([call('POST', '/actor/tsk_old/retry'), call('POST', '/actor/tsk_old/retry')]);
+    assert.equal(calls.filter((c) => c.path === '/actor/api/v1/tasks/tsk_old/retry').length, 1, 'repeated taps retry the group once');
+    assert.equal((await call('POST', '/clear', false)).status, 401);
+    r = await call('POST', '/clear');
+    assert.equal(r.body.counts.failed, 0, 'Clear immediately clears list and count');
+    const restarted = actionsMod.createActions({ db, urls: { actor: `${base}/actor` }, timeoutMs: 500, now: () => clock, selfToken: () => 'token', confirmationsImpl: fakeConfirmations, log: { warn() {} } });
+    assert.equal((await restarted.forPerson({ subject: retried.subject })).counts.failed, 0, 'Clear survives a new service instance');
+    assert.equal((await restarted.forPerson({ subject: 'usr_another' })).counts.failed, 1, 'another person keeps their failures');
+    await restarted.act({ subject: retried.subject }, 'actor', 'tsk_old', 'retry');
+    assert.equal(calls.filter((c) => c.path === '/actor/api/v1/tasks/tsk_old/retry').length, 1, 'retry receipt survives restart');
+    // A retry that fails gives its place back; one another process is asking for is said, not started twice; one whose process went away frees itself.
+    const receipts = async (id) => (await db.prepare('SELECT result FROM action_retry_results WHERE item_id = ?').all(id)).map((x) => x.result);
+    await assert.rejects(restarted.act({ subject: retried.subject }, 'actor', 'tsk_404', 'retry'), (e) => e.status === 404);
+    assert.deepStrictEqual(await receipts('tsk_404'), [], 'a failed retry can be tapped again');
+    await db.prepare('INSERT INTO action_retry_results (subject, service, item_id, result, created_at) VALUES (?, ?, ?, NULL, ?)').run(retried.subject, 'actor', 'tsk_404', clock);
+    await assert.rejects(restarted.act({ subject: retried.subject }, 'actor', 'tsk_404', 'retry'), (e) => e.status === 409 && e.code === 'actions.retry_running');
+    clock += 61_000;
+    await assert.rejects(restarted.act({ subject: retried.subject }, 'actor', 'tsk_404', 'retry'), (e) => e.status === 404);
     r = await call('POST', '/skills/skl_example/run', true, { input: {}, choice: { mode: 'balanced' } });
     assert.strictEqual(r.status, 201, JSON.stringify(r.body));
     const started = calls.find((c) => c.path === '/actor/api/v1/runs');

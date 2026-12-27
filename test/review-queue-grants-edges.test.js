@@ -62,12 +62,12 @@ const EDITOR_CAPS = contracts.staff.capabilitiesOf({ role: 'admin' });
         req.tokenClaims = { staff_caps: u.caps || [] };
         next();
     };
-    const wiki = { items: [{ site: 'wiki', kind: 'wiki_page', id: 'p1', title: 'A wiki page', revision: 1, createdAt: '2026-12-01T00:00:00Z' }] };
+    const trade = { items: [{ site: 'trade', kind: 'company_page', id: 'p1', title: 'A company page', revision: 1, createdAt: '2026-12-01T00:00:00Z' }] };
     const fetchImpl = async (url) => {
-        if (String(url).startsWith('http://wiki.test/')) return new Response(JSON.stringify(wiki), { status: 200, headers: { 'content-type': 'application/json' } });
+        if (String(url).startsWith('http://trade.test/')) return new Response(JSON.stringify(trade), { status: 200, headers: { 'content-type': 'application/json' } });
         throw new Error('down');
     };
-    const env = { OV_WIKI_INTERNAL_URL: 'http://wiki.test', OV_BLOG_INTERNAL_URL: 'http://down.test', OV_NEWS_INTERNAL_URL: 'http://down.test', OV_TRADE_INTERNAL_URL: 'http://down.test' };
+    const env = { OV_WIKI_INTERNAL_URL: 'http://down.test', OV_BLOG_INTERNAL_URL: 'http://down.test', OV_NEWS_INTERNAL_URL: 'http://down.test', OV_TRADE_INTERNAL_URL: 'http://trade.test' };
     const app = express();
     app.locals.db = flaky;
     app.locals.config = config;
@@ -123,7 +123,7 @@ const EDITOR_CAPS = contracts.staff.capabilitiesOf({ role: 'admin' });
         // For editorial staff: their publications still show, and the app access section is said to be missing.
         r = await get('/admin/review', H.ed);
         assert.strictEqual(r.status, 200, `editorial staff keep their queue: ${r.status} ${r.location || ''}`);
-        assert.ok(r.text.includes('A wiki page'), 'the publications still show');
+        assert.ok(r.text.includes('A company page'), 'the publications still show');
         assert.ok(r.text.includes('App access requests did not answer'), 'the missing section is said');
         r = await get('/admin/review/count', H.ed);
         assert.strictEqual(r.status, 200);

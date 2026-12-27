@@ -121,6 +121,7 @@ for (const [label, href] of [['Network', '/'], ['Link', 'https://openvibe.link/'
 }
 assert.ok(/<form class="intent-bar" action="https:\/\/openvibe.tools\/search" method="get"/.test(html), 'the search works without JavaScript (a tool search)');
 for (const [id, , verb, , href] of home.INTENTS) {
+    if (id === 'tips' || id === 'vip') continue; // Billing did not answer: no invitation to pay.
     assert.ok(html.includes(`href="${href}" data-id="${id}"`), `intent ${id} links to ${href}`);
     assert.ok(html.includes(`<b>${verb}</b>`), `intent ${id} says "${verb}"`);
 }
