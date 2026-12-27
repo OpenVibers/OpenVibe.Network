@@ -38,16 +38,17 @@ const REAL_REF_LIMIT = 12;
 const REAL_CONCURRENCY = 4;
 const MEDIA_OBJECT_SERVICES = new Set(['pics', 'media-hub', 'media', 'download', 'video']);
 const MEDIA_OBJECT_KINDS = new Set(['picture', 'pic', 'image', 'photo', 'file']);
-/** A card's view ref: Media pictures and files are Media's object store ref, whatever site's card names them; every
- *  other card keeps its own. The one rule for reading counts (refOf) and for recording what the feed showed (views-beacon). */
+/** A card's view ref: recordings and clips use Media's playback store; pictures and files use its object store.
+ * The same rule reads counts and records the feed impression (views-beacon). */
 function viewRefOf(service, kind, id) {
+    if (service === 'live' && (kind === 'recording' || kind === 'clip')) return { service: 'media', kind: kind === 'recording' ? 'vod' : 'clip', id };
     if (MEDIA_OBJECT_SERVICES.has(service) && MEDIA_OBJECT_KINDS.has(kind)) return { service: 'media', kind: 'object', id };
     return { service, kind, id };
 }
 const cache = new Map();
 const likesCache = new Map();
 
-function refOf(item) {
+function sourceRefOf(item) {
     if (!item || typeof item !== 'object') return null;
     const src = item.source && typeof item.source === 'object' ? item.source
         : (item.source_service ? { service: item.source_service, type: item.source_type, id: item.source_id } : null);
@@ -57,10 +58,12 @@ function refOf(item) {
     const kind = String(ref.kind || ref.type || '');
     const id = ref.id == null ? '' : String(ref.id);
     if (!/^[a-z][a-z0-9-]{1,39}$/.test(service) || !/^[a-z][a-z0-9_]{1,39}$/.test(kind) || !id) return null;
-    // Media pictures and files are Media's object store (views plan step 5): a picture or file card's view ref is
-    // media:object:<id>, whatever site's card names it (Pics, Video's uploads, Download). Their counts are under that ref.
-    if (MEDIA_OBJECT_SERVICES.has(service) && MEDIA_OBJECT_KINDS.has(kind)) return viewRefOf(service, kind, id);
     return { service, kind, id };
+}
+
+function refOf(item) {
+    const source = sourceRefOf(item);
+    return source ? viewRefOf(source.service, source.kind, source.id) : null;
 }
 
 function mediaUrl() {
@@ -116,7 +119,7 @@ async function fetchLikes(refs, { fetchImpl = globalThis.fetch, auth = '', timeo
 async function attachLikes(items, opts = {}) {
     if (!Array.isArray(items) || !items.length) return items;
     const unique = [...new Map(items.map((item) => {
-        const ref = refOf(item);
+        const ref = sourceRefOf(item);
         const like = ref ? likeRefOf(ref) : null;
         return like ? [`${like.service}:${like.type}:${like.id}`, like] : null;
     }).filter(Boolean)).values()];
@@ -127,7 +130,7 @@ async function attachLikes(items, opts = {}) {
         if (found) Object.assign(counts, found);
     }
     for (const item of items) {
-        const ref = refOf(item);
+        const ref = sourceRefOf(item);
         const like = ref ? likeRefOf(ref) : null;
         if (!like) continue;
         const found = counts[`${like.service}:${like.type}:${like.id}`];
@@ -196,12 +199,13 @@ async function fetchCounts(refs, { fetchImpl = globalThis.fetch, timeoutMs = 300
     const kept = cache.get(key);
     if (kept && Date.now() - kept.at < TTL_MS) return kept.counts;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let timer;
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => { ctrl.abort(); resolve(null); }, timeoutMs); });
     try {
         const url = `${mediaUrl()}/api/v1/views/counts?refs=${encodeURIComponent(JSON.stringify(refs))}`;
-        const res = await fetchImpl(url, { headers: { Accept: 'application/json' }, signal: ctrl.signal });
-        if (!res.ok) return null;
-        const body = await res.json();
+        const res = await Promise.race([fetchImpl(url, { headers: { Accept: 'application/json' }, signal: ctrl.signal }), timeout]);
+        if (!res || !res.ok) return null;
+        const body = await Promise.race([res.json(), timeout]);
         const counts = body && body.counts && typeof body.counts === 'object' ? body.counts : null;
         if (counts) {
             if (cache.size >= 500) cache.clear();

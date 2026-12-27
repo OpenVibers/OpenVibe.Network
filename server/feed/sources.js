@@ -735,7 +735,7 @@ function createFeedSources({ db, config = {}, fetchImpl = globalThis.fetch, now 
                     actor_subject: who, actor_name: clean(v.channel && v.channel.display_name, 80),
                     origin: 'user', occurred_at: at, text: clean(v.excerpt, 280),
                     media_length: Number(v.duration_seconds) > 0 ? Number(v.duration_seconds) : null,
-                    counts: Number(v.view_count) > 0 ? { views: Number(v.view_count) } : {} });
+                    counts: Number(v.views) > 0 ? { views: Number(v.views) } : {} });
                 if (r.created) created++;
                 if (prior) await store.removeItem(db, 'live', 'stream', prior.source_id);
             }
