@@ -6,9 +6,8 @@ const home = require('./home/render');
 const stats = require('./stats/open');
 const bot = require('./bot/page');
 const agentsPage = require('./agents/page');
-const aiPage = require('./ai-activity-page');
 
-function createAgentPages({ openStats, release = null, aiDay = async () => null } = {}) {
+function createAgentPages({ openStats, release = null } = {}) {
     const releaseId = release && release.release;
 
     async function renderPublicPage(path, { query } = {}) {
@@ -19,7 +18,8 @@ function createAgentPages({ openStats, release = null, aiDay = async () => null 
             try { data = await openStats.collect(days); } catch { data = null; }
             return { html: stats.render(data, days, { releaseId }) };
         }
-        if (path === '/ai') return { html: aiPage.render(await aiDay(), { releaseId }) };   // what AI did in the last day
+        // /ai has its own range-aware handler and public examples. The layer's automatic twin reads that same HTML.
+        if (path === '/ai') return null;
         if (path === '/bot') return { html: bot.render({ releaseId }) };
         // /agents (12-17, M19): gathered live per site, cached an hour in the page module; never throws.
         if (path === '/agents') return { html: await agentsPage.renderPage({ releaseId }) };
