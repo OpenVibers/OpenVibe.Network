@@ -442,6 +442,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             if (!seen) return null;                         // nothing to show: unknown, never a measured zero
             return hidden && total === 0 ? null : total;       // only hidden days besides the zeros: unknown, not a zero
         };
+        /** Does the browsers' counter know every one of these days of a site? */
+        const covers = (e, days_, list) => !!e && e[days_].size > 0 && list.every((d) => e[days_].has(d));
         const useOfSite = (s) => (uses && uses.sites.get(s.service)) || (uses && uses.sites.get(s.id))
             || (s.id === 'media-hub' && uses && uses.sites.get('video')) || (s.id === 'stream' && uses && uses.sites.get('openre')) || null;
         const sites = openSites.map((s) => {
@@ -452,8 +454,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             // requests its server answered (12-27: thirty times the browsers' count, most of it programs and files), so
             // it stands in only for a window the browsers' counter does not cover day by day, and a window is never
             // compared with one the other counter answered.
-            const sameNow = isLive && e && e.coveredNow === window.length;
-            const sameBefore = isLive && e && e.coveredBefore === prevWindow.length;
+            const sameNow = isLive && covers(e, 'daily', window.slice(0, -1));   // today may not have had a visit yet
+            const sameBefore = isLive && covers(e, 'prevDaily', prevWindow);
             const liveNow = isLive && livePv && !sameNow ? livePv.total : null;
             const liveBefore = isLive && livePv && !sameNow ? livePv.prev : null;
             const ownTotal = e ? sumDays(e.daily, window[0], window[window.length - 1]) : null;
@@ -475,6 +477,8 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
             if (isLive && days === 7 && !fullNow && liveNow != null) opens7 = publish(liveNow);
             let opensPrev7 = sumDays(prevSevenMap, prevFrom, prevSevenTo);
             if (isLive && days === 7 && !fullBefore && liveBefore != null) opensPrev7 = publish(liveBefore);
+            // A full week is never compared with a week the counter saw only part of.
+            if (sameNow && days < 14 && !sameBefore) opensPrev7 = null;
             const use = useOfSite(s);
             const t = tr && tr.byJob.get(s.service);
             return {
@@ -559,12 +563,14 @@ function createOpenStats({ db, selfToken = () => null, statusRows = () => [], pr
         const sumPrevTotals = shownPrevTotals.reduce((a, v) => a + v, 0);
         // A total no site may say is unknown, never a measured zero.
         const pvTotal = shownTotals.length ? (sites.some((s) => s.pageviews == null) && sumTotals === 0 ? null : publish(sumTotals)) : null;
-        const pvPrev = shownPrevTotals.length ? (sites.some((s) => s.pageviews_prev == null) && sumPrevTotals === 0 ? null : publish(sumPrevTotals)) : null;
+        // Live counted now and unknown before: the period before is unknown for the whole network too, not smaller by Live.
+        const unpaired = sites.some((s) => s.id === 'live' && s.pageviews != null && s.pageviews_prev == null);
+        const pvPrev = shownPrevTotals.length && !unpaired ? (sites.some((s) => s.pageviews_prev == null) && sumPrevTotals === 0 ? null : publish(sumPrevTotals)) : null;
         const sources = [];
         const from = new Set([...(pv ? pv.values() : [])].flatMap((e) => e.source));
         if (from.has('p1')) sources.push('the P1 rollups');
         if (from.has('beacon')) sources.push("the shared navbar's anonymous counter");
-        if (livePv && !(pv && pv.get('live') && pv.get('live').coveredNow === window.length)) sources.push("OpenVibe.Live's own analytics");
+        if (livePv && !covers(pv && pv.get('live'), 'daily', window.slice(0, -1))) sources.push("OpenVibe.Live's own analytics");
         return {
             generated_at: new Date(now()).toISOString(), window_days: days,
             note: `Counts only, never about a person. Page views come from ${sources.join(', ')} (day and site); traffic is Prometheus by route template over 24 hours. A page-view count of one to four is hidden.`,
