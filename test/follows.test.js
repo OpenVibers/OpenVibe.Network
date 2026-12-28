@@ -29,6 +29,8 @@ const CAT = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPC';
 await db.prepare(`INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES
     (1, 'ann', 'Ann', 'x', ?, 'user'), (2, 'bob', 'Bob', 'x', ?, 'streamer'), (3, 'cat', NULL, 'x', ?, 'user')`).run(ANN, BOB, CAT);
 await db.prepare("INSERT INTO users (id, username, password_hash, is_anon) VALUES (5, 'anon1234', 'x', 1)").run();
+const DAN = 'usr_01JAB2C3D4E5F6G7H8J9K0MNPE';
+await db.prepare("INSERT INTO users (id, username, display_name, password_hash, subject_id, role) VALUES (6, 'dan', 'Dan', 'x', ?, 'user')").run(DAN);
 
 const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const config = { jwt: { issuer: 'https://openvibe.network', accessTokenExpiry: '1h' } };
@@ -44,6 +46,7 @@ app.use('/oauth', require('../server/auth/oauth-routes'));
 const routers = follows.routers({ requireAuth, followsGuard: principals.guard('network.follows.read', { legacy: false }) });
 app.use('/api/v1/me/follows', routers.me);
 app.use('/api/v1/follows', routers.pub);
+app.use('/api/v1/me/blocks', require('../server/identity/blocks').userRouter(requireAuth));
 const server = http.createServer(app);
 
 const events = async () => (await db.prepare('SELECT envelope FROM network_event_outbox ORDER BY id').all()).map((r) => r.envelope).filter((e) => e.event_type.startsWith('network.follow.'));
@@ -121,6 +124,39 @@ const valid = (e) => {
         // ── Account removal ──
         assert.strictEqual(await db.tx(async () => await follows.onSubjectRemoved(db, CAT)), 1);
         assert.deepStrictEqual((await events()).pop().payload.reason, 'account_removed');
+
+        // ── A block ends the pair's follows both ways and refuses a new one, from either side ──
+        const following = async (a, b) => !!await db.prepare("SELECT 1 FROM user_follows WHERE follower_subject = ? AND target_type = 'channel' AND target_id = ? AND active = 1").get(a, b);
+        for (const [who, target] of [[6, 'ann'], [1, 'dan'], [2, 'ann']]) assert.ok([200, 201].includes((await call('PUT', `/api/v1/me/follows/channel/${target}`, { headers: await as(who) })).status));
+        const before = (await events()).length;
+        r = await call('PUT', '/api/v1/me/blocks/dan', { headers: await as(1) });
+        assert.strictEqual(r.status, 201, 'Ann blocks Dan');
+        assert.deepStrictEqual([await following(DAN, ANN), await following(ANN, DAN), await following(BOB, ANN)], [false, false, true], 'Dan and Ann follow each other no more; Bob still follows Ann');
+        ev = (await events()).slice(before);
+        assert.deepStrictEqual(ev.map((e) => [e.event_type, e.payload.follower, e.payload.reason, e.actor.type]).sort(),
+            [['network.follow.deleted', ANN, 'unfollowed', 'system'], ['network.follow.deleted', DAN, 'unfollowed', 'system']].sort(), 'each end is announced');
+        ev.forEach(valid);
+        const notified = [];
+        follows.setNotifier(async (_db, n) => { notified.push(n); });
+        r = await call('PUT', '/api/v1/me/follows/channel/ann', { headers: await as(6) });
+        assert.deepStrictEqual([r.status, r.body.code || r.body.error], [409, 'follows.blocked'], 'Dan cannot follow Ann again');
+        assert.strictEqual(r.body.detail, 'you cannot follow this channel', 'and is not told who blocked whom');
+        r = await call('PUT', '/api/v1/me/follows/channel/dan', { headers: await as(1) });
+        assert.strictEqual(r.status, 409, 'nor Ann Dan, while she blocks him');
+        await assert.rejects(follows.setFollow(db, DAN, 'channel', ANN, true), (e) => e.code === 'follows.blocked', 'a product following on his behalf is refused too');
+        // A follow left over from before blocks ended follows: a flag change is refused, an unfollow still works.
+        await db.prepare("UPDATE user_follows SET active = 1 WHERE follower_subject = ? AND target_id = ?").run(DAN, ANN);
+        assert.strictEqual((await call('PUT', '/api/v1/me/follows/channel/ann', { headers: await as(6), body: { notify_email: false } })).status, 409);
+        assert.strictEqual((await call('DELETE', '/api/v1/me/follows/channel/ann', { headers: await as(6) })).status, 200);
+        assert.strictEqual(await following(DAN, ANN), false);
+        assert.deepStrictEqual(notified, [], 'a refused follow tells Ann nothing');
+        follows.setNotifier(null);
+        // Unblocked, Dan may follow again; a block and a follow at the same moment leave no follow.
+        assert.strictEqual((await call('DELETE', '/api/v1/me/blocks/dan', { headers: await as(1) })).status, 200);
+        assert.ok([200, 201].includes((await call('PUT', '/api/v1/me/follows/channel/ann', { headers: await as(6) })).status), 'unblocked: a follow again');
+        assert.strictEqual((await call('DELETE', '/api/v1/me/follows/channel/ann', { headers: await as(6) })).status, 200);
+        await Promise.all([call('PUT', '/api/v1/me/follows/channel/ann', { headers: await as(6) }), call('PUT', '/api/v1/me/blocks/dan', { headers: await as(1) })]);
+        assert.strictEqual(await following(DAN, ANN), false, 'both at once: the block wins');
 
     } finally {
         server.close();

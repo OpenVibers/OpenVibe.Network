@@ -138,7 +138,7 @@ function createConnectRoutes({ db, config, requireAuth, gateway, limiter = null 
     });
 
     router.delete('/callers/:id', async (req, res) => {
-        res.json(await callers.revokeCaller(db, req.params.id));
+        res.json(await callers.revokeCaller(db, req.params.id, subjectOf(req)));
     });
 
     router.put('/callers/:id/grants', async (req, res) => {

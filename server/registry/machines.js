@@ -8,8 +8,10 @@
  *
  *   GET    /api/v1/machines             network.machines.read   → { machines: [machine] }
  *   GET    /api/v1/machines/roles       network.machines.read   → { roles: [role] }          (the catalogue)
+ *   GET    /api/v1/machines/jobs        network.machines.read   → { jobs, machines, unread, days, more } (all of them, own session)
  *   GET    /api/v1/machines/:id         network.machines.read   → { machine }
- *   POST   /api/v1/machines/pairings    network.machines.manage → 201 { pairing }
+ *   POST   /api/v1/machines/pairings    network.machines.manage → 201 { pairing, words }
+ *   GET    /api/v1/machines/pairing-words[?machine=dev_…]  public → { text, links }  (pairing-words.js; Link reads it too)
  *   PATCH  /api/v1/machines/:id         network.machines.manage → { machine }                (a new name)
  *   PUT    /api/v1/machines/:id/roles   network.machines.manage → { machine }                (the whole set)
  *   POST   /api/v1/machines/:id/roles/:role                     → { machine, stale? }  (one role on or off, own session)
@@ -48,6 +50,7 @@ const config = require('../config');
 const { capabilities, http, ids, serviceAuth, validate } = require('openvibe-contracts');
 const eventRelay = require('../developer/event-relay');
 const switchIntents = require('./switch-intents');
+const { pairingWords } = require('./pairing-words');
 
 const READ = 'network.machines.read';
 const MANAGE = 'network.machines.manage';
@@ -108,6 +111,30 @@ function normaliseRoles(list) {
     return want.filter((id) => out.includes(id));
 }
 
+/** The kinds of work a machine reports as running now (network.machine@1's running[].kind). */
+const RUNNING_KINDS = (() => {
+    try { return new Set(require('openvibe-contracts').schema('network.machine@1').properties.running.items.properties.kind.enum); } catch { return new Set(); }
+})();
+
+/**
+ * What the machine is doing right now, as Bot reported it from the Link (its Codes jobs, desks, models, robots):
+ * only the contract's kinds, a whole count above zero and a short label pass. Anything else Bot or a Link adds
+ * (a title, a path, someone's task) stays out of the owner's page.
+ */
+function runningOf(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const r of list.slice(0, 8)) {
+        if (!r || typeof r !== 'object' || !RUNNING_KINDS.has(r.kind) || !Number.isInteger(r.count) || r.count < 1) continue;
+        if (out.some((x) => x.kind === r.kind)) continue;
+        const item = { kind: r.kind, count: Math.min(r.count, 9999) };
+        // 120 characters as the contract counts them (code points): a cut by UTF-16 units splits an emoji in two.
+        if (typeof r.label === 'string' && r.label.trim()) item.label = Array.from(r.label.trim().slice(0, 240)).slice(0, 120).join('');
+        out.push(item);
+    }
+    return out;
+}
+
 /** One machine as the hub shows it (network.machine@1): what Bot said, and nothing else. */
 function machineOf(m) {
     const out = {
@@ -115,7 +142,8 @@ function machineOf(m) {
         kind: KINDS.has(m.kind) ? m.kind : 'onboard',
         online: m.online === true,
         roles: Array.isArray(m.roles) ? m.roles.filter((r) => typeof r === 'string') : [],
-        running: Array.isArray(m.running) ? m.running : [],
+        // An offline machine runs nothing (Bot says so too; a stale report never shows as work in progress).
+        running: m.online === true ? runningOf(m.running) : [],
     };
     if (typeof m.name === 'string' && m.name) out.name = m.name;
     if (typeof m.os === 'string' && m.os) out.os = m.os;
@@ -268,6 +296,27 @@ function createBotClient({ baseUrl, privateKey, issuer, fetchImpl = globalThis.f
         revokeShare: (subject, id, share) => call('DELETE', `/api/v1/machines/${encodeURIComponent(id)}/shares/${encodeURIComponent(share)}`, null, subject),
     };
 }
+
+/**
+ * A machine's jobs as the hub shows them: the fields Bot promises (Bot #639), newest first as Bot sent them, at most 50;
+ * a malformed row is dropped. One machine's Jobs tab and the Jobs on all your machines box both read through this.
+ */
+const JOB_STATES = new Set(['queued', 'placed', 'running', 'succeeded', 'failed', 'cancelled', 'expired']);
+function jobsOf(out) {
+    const when = (v) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : null);
+    return (out && Array.isArray(out.jobs) ? out.jobs : []).slice(0, 50).flatMap((j) => {
+        if (!j || !/^job_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(j.id)) || !JOB_STATES.has(j.state)) return [];
+        return [{
+            id: j.id, state: j.state, class: String(j.class || '').slice(0, 40),
+            created_at: when(j.created_at), finished_at: when(j.finished_at),
+            wall_ms: Number.isFinite(j.wall_ms) ? j.wall_ms : null,
+            exit_code: Number.isInteger(j.exit_code) ? j.exit_code : null,
+            exit_reason: typeof j.exit_reason === 'string' ? j.exit_reason.slice(0, 40) : null,
+        }];
+    });
+}
+/** How many machines the Jobs box asks Bot about at once: a person with more sees the first ones and is told so. */
+const JOBS_MACHINES = 20;
 
 /** The problem a route answers with: the status and the code, in the estate's shape. */
 class MachineError extends Error {
@@ -493,19 +542,55 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
         }
     };
 
+    // What pairing a computer means (change list 13): the same line the pairing step shows, for OpenVibe Link's own
+    // pairing screen, which has no session yet. Words only: the machine id is checked and only echoed into its links.
+    hub.get('/pairing-words', (req, res) => {
+        res.set('Cache-Control', 'public, max-age=300');
+        res.json(pairingWords(typeof req.query.machine === 'string' ? req.query.machine : null));
+    });
+
     // The catalogue, so the page can show what a machine may do for the network.
     hub.get('/roles', read, async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
         res.json({ roles: catalogue() });
     }));
 
-    // The person's machines: Bot's list, as the hub shows them.
+    // The person's machines: Bot's list, as the hub shows them. An answer from Bot without a list is a list not read,
+    // never "no machines": a 503, so My machines on /my stays hidden instead of saying "0 paired" and offering to pair.
+    // Only Bot's own `machines: []` is none.
     hub.get('/', read, async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
         const subject = await subjectOf(req);
         const out = await bot.list(subject);
-        const machines = (out && Array.isArray(out.machines) ? out.machines : []).map(machineOf);
+        if (!out || !Array.isArray(out.machines)) throw new MachineError(503, 'registry.bot_unavailable', 'Bot did not send the machine list');
+        const machines = out.machines.map(machineOf);
         res.json({ machines });
+    }));
+
+    // The jobs on all the person's machines (plan 286: the Link strip's Jobs), newest first: one machine's Jobs tab, for
+    // every machine at once. A machine whose jobs could not be read is named in `unread`, never shown as one with no jobs;
+    // one that is no longer theirs by the time its jobs are asked for (Bot's bot.device_not_found) is left out, and any
+    // other refusal (a Bot without the route answers a plain 404) is unread too. Before /:id, which would
+    // take "jobs" for a machine id. The same rule as the tab: the person's own session.
+    hub.get('/jobs', read, ownSession, async (req, res) => await send(res, async () => {
+        res.set('Cache-Control', 'private, no-store');
+        const subject = await subjectOf(req);
+        const out = await bot.list(subject);
+        const all = (out && Array.isArray(out.machines) ? out.machines : []).map(machineOf).filter((m) => MACHINE.test(m.id));
+        const asked = all.slice(0, JOBS_MACHINES);
+        const reads = await Promise.all(asked.map((m) => bot.jobs(subject, m.id).then((o) => ({ m, o: o || {} }), (e) => ({ m, e }))));
+        const jobs = [], machines = [], unread = [];
+        let days = 30;
+        for (const { m, o, e } of reads) {
+            const named = { id: m.id, ...(m.name ? { name: m.name } : {}) };
+            if (e && e.code === 'bot.device_not_found') continue;
+            if (e) { unread.push(named); continue; }
+            days = Number(o.days) || days;
+            machines.push({ ...named, online: m.online, others: Number.isInteger(o.others) ? o.others : 0 });
+            for (const j of jobsOf(o)) jobs.push({ ...j, machine_id: m.id });
+        }
+        jobs.sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+        res.json({ days, jobs: jobs.slice(0, 100), machines, unread, more: Math.max(0, all.length - asked.length) });
     }));
 
     // Link is the single place to discover where a job can run. The other sources are
@@ -567,7 +652,7 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
             code: String(p.code || ''), expires_at: p.expires_at, installer: String(p.installer || ''),
             qr_data: await QRCode.toDataURL(String(p.code || ''), { width: 220, margin: 1 }),
             ...(p.pairing_id ? { pairing_id: p.pairing_id } : {}),
-        } });
+        }, words: pairingWords(null) });
     }));
 
     // A new name for the machine.
@@ -811,24 +896,12 @@ function routers({ bot, requireAuth, publicKey, issuer, db = (req) => req.app.lo
     }));
     // The jobs that ran on the machine (plan 8.2, Codex's Link hub walk 12-09: the hub had no job history): the owner's
     // own from Bot, newest first, and only how many of other people's ran there. Fields Bot did not promise are dropped.
-    const JOB_STATES = new Set(['queued', 'placed', 'running', 'succeeded', 'failed', 'cancelled', 'expired']);
     hub.get('/:id/jobs', read, ownSession, async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
         const subject = await subjectOf(req);
         const id = machineId(req);
         const out = (await bot.jobs(subject, id)) || {};
-        const when = (v) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : null);
-        const jobs = (Array.isArray(out.jobs) ? out.jobs : []).slice(0, 50).flatMap((j) => {
-            if (!j || !/^job_[0-9A-HJKMNP-TV-Z]{26}$/.test(String(j.id)) || !JOB_STATES.has(j.state)) return [];
-            return [{
-                id: j.id, state: j.state, class: String(j.class || '').slice(0, 40),
-                created_at: when(j.created_at), finished_at: when(j.finished_at),
-                wall_ms: Number.isFinite(j.wall_ms) ? j.wall_ms : null,
-                exit_code: Number.isInteger(j.exit_code) ? j.exit_code : null,
-                exit_reason: typeof j.exit_reason === 'string' ? j.exit_reason.slice(0, 40) : null,
-            }];
-        });
-        res.json({ machine_id: id, days: Number(out.days) || 30, jobs, others: Number.isInteger(out.others) ? out.others : 0 });
+        res.json({ machine_id: id, days: Number(out.days) || 30, jobs: jobsOf(out), others: Number.isInteger(out.others) ? out.others : 0 });
     }));
     hub.delete('/:id/shares/:share', manage, ownSession, async (req, res) => await send(res, async () => {
         res.set('Cache-Control', 'private, no-store');
@@ -872,4 +945,4 @@ function internalRouters({ guard, now = () => Date.now() }) {
     return { internal };
 }
 
-module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, flushOwed, resumeOwed, READ, MANAGE, BOT_CAP, LOCAL_ROLES };
+module.exports = { catalogue, roleIds, isKnownRole, normaliseRoles, machineOf, runningOf, createBotClient, hubGuard, routers, internalRouters, publish, createTeller, flushOwed, resumeOwed, READ, MANAGE, BOT_CAP, LOCAL_ROLES };

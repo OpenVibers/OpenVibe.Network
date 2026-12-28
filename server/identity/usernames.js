@@ -57,7 +57,7 @@ async function lookup(db, name, { profile = false, legacyLink = false, p = defau
     const key = canonical(name);
     if (!key) return null;
     const extra = profile ? `, u.id, lower(u.username) AS username, u.bio, u.public_page_bio, u.public_page_links,
-            u.public_page_places, u.profile_color, u.created_at, u.profile_public, u.is_test, u.card_visibility` : '';
+            u.public_page_places, u.public_page_featured, u.profile_color, u.created_at, u.profile_public, u.is_test, u.card_visibility` : '';
     // Before renames open, existing safe links must work without attestation.
     // Never bypass the per-name guard: rolling back after reuse must not expose B.
     const guard = legacyLink ? `

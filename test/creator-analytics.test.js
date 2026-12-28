@@ -41,11 +41,11 @@ app.use('/internal/events', consumer.router);
 app.use('/api/v1/creators', creators.router({ fullGuard: require('../server/identity/principals').guard('network.analytics.creator.read', { legacy: false }) }));
 const server = http.createServer(app);
 
-const ended = (streamId, startedAt, minutes, stats) => ({
+const ended = (streamId, startedAt, minutes, stats, who = CAROL) => ({
     event_id: ids.newId('event'), event_type: 'live.stream.ended', version: 1, source: 'live',
-    actor: { type: 'user', id: CAROL }, subject: { type: 'stream', id: String(streamId), revision: 2 }, visibility: 'public', priority: 'important',
+    actor: { type: 'user', id: who }, subject: { type: 'stream', id: String(streamId), revision: 2 }, visibility: 'public', priority: 'important',
     occurred_at: new Date().toISOString(),
-    payload: { stream_id: streamId, channel: { username: 'carol', display_name: 'Carol', url: 'https://openvibe.live/@carol', subject: { type: 'user', id: CAROL } }, title: `Stream ${streamId}`, category: null, protocol: 'rtmp', is_nsfw: false,
+    payload: { stream_id: streamId, channel: { username: 'carol', display_name: 'Carol', url: 'https://openvibe.live/@carol', subject: { type: 'user', id: who } }, title: `Stream ${streamId}`, category: null, protocol: 'rtmp', is_nsfw: false,
         started_at: startedAt, ended_at: new Date(Date.parse(startedAt) + minutes * 60000).toISOString(), duration_seconds: minutes * 60, ...(stats ? { stats } : {}) },
 });
 
@@ -92,6 +92,38 @@ const ended = (streamId, startedAt, minutes, stats) => ({
         const cols = (await db.prepare("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?").all('creator_streams')).map((c) => c.name);
         assert.deepStrictEqual(cols, creators.COLUMNS);
         assert.ok(!cols.some((c) => /ip|viewer_id|chatter_id|user_id|follower/.test(c)), 'no viewer, chatter or IP column');
+
+        // A merged account's analytics are not public under its old subject.
+        const ERIN = ids.newId('user');
+        await db.prepare('INSERT INTO users (id, username, password_hash, subject_id, role, merged_into) VALUES (22, ?, ?, ?, ?, 21)').run('erin', 'x', ERIN, 'user');
+        assert.strictEqual((await deliver(ended(601, day(3), 10, { peak_viewers: 3 }, ERIN))).outcome, 'analytics:recorded');
+        assert.strictEqual((await call(`/api/v1/creators/${ERIN}/analytics`)).status, 404, 'a merged subject answers 404');
+
+        // Erasure: the streamer's rows go in the erasure transaction, the old subject answers 404 (also to a service),
+        // and an ended stream that arrives late keeps nothing.
+        const accounts = require('../server/identity/account-data');
+        const carol = await db.prepare('SELECT * FROM users WHERE id = 20').get();
+        const request = await accounts.scheduleDeletion(db, carol, { auth_time: Date.now() / 1000 }, 'carol');
+        const work = await db.prepare('SELECT * FROM account_deletions WHERE id = ?').get(request.body.deletion_id);
+        const erased = await accounts.erase(db, work, { now: Date.parse(work.delete_after) });
+        assert.strictEqual(erased.creator_streams, 3, 'the three streams are erased with the account');
+        assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS n FROM creator_streams WHERE creator_subject = ?').get(CAROL)).n), 0);
+        assert.strictEqual((await call(`/api/v1/creators/${CAROL}/analytics?days=30`)).status, 404, 'the old subject answers 404');
+        assert.strictEqual((await call(`/api/v1/creators/${CAROL}/analytics`, { authorization: `Bearer ${await svc('live')}` })).status, 404);
+        assert.strictEqual((await deliver(ended(505, day(1), 20, { peak_viewers: 7 }))).outcome, 'ignored:erased', 'a late event keeps nothing');
+        assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS n FROM creator_streams WHERE creator_subject = ?').get(CAROL)).n), 0);
+
+        // Rows an older release left for a tombstone (it erased without this table) go: on the next recorded stream,
+        // and by migration 0139 for accounts erased before this release.
+        const leftover = db.prepare(`INSERT INTO creator_streams (stream_id, creator_subject, title, started_at, ended_at, duration_seconds, peak_viewers, received_at)
+            VALUES (?, ?, 'old', ?, ?, 60, 4, ?)`);
+        await leftover.run(701, CAROL, day(5), day(4), day(4));
+        assert.strictEqual((await deliver(ended(602, day(1), 10, { peak_viewers: 2 }, DAVE))).outcome, 'analytics:recorded');
+        assert.strictEqual(Number((await db.prepare('SELECT COUNT(*) AS n FROM creator_streams WHERE creator_subject = ?').get(CAROL)).n), 0, 'the prune takes a tombstone\'s rows');
+        await leftover.run(702, CAROL, day(5), day(4), day(4));
+        await db.exec(fs.readFileSync(path.join(__dirname, '../migrations/0139_creator_streams_erased.sql'), 'utf8'));
+        assert.deepStrictEqual((await db.prepare('SELECT stream_id FROM creator_streams ORDER BY stream_id').all()).map((x) => Number(x.stream_id)), [601, 602],
+            'the migration takes only a tombstone\'s rows');
 
         // The history import from Live's tables used to be exercised here through the one-time
         // scripts/creator-analytics-backfill.js (retired in plan T2); creator_streams is built from
