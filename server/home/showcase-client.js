@@ -1,7 +1,8 @@
 'use strict';
 // The home showcase (server/home/showcase.js): one site on stage at a time, its tile centred and zoomed in the row
-// above, its headline word lit. Advances on its own; a hover, a focus, a touch or the pause button stops it, and it
-// rests while off screen or in a hidden tab. html[data-ov-motion]: calm = slower, off = never on its own.
+// above, its headline word lit. Advances on its own while someone is there (rest-client.js); a hover, a focus, a touch
+// or the pause button stops it, and it rests while off screen, in a hidden tab, or once nobody has been there for a few
+// seconds: then it stays on the app it shows. html[data-ov-motion]: calm = slower, off = never on its own.
 (function () {
     const root = document.querySelector('.shw');
     if (!root || root.dataset.ready) return;
@@ -23,6 +24,7 @@
     };
     const STEP = () => (motion() === 'calm' ? 8000 : 5200);
     let at = 0, timer = 0, held = false, userPaused = false, visible = true, hover = false, resumeAt = 0;
+    let awake = !window.OVHomeRest || window.OVHomeRest.awake();
 
     root.classList.add('is-js');
     ctl.hidden = false;
@@ -57,7 +59,7 @@
         if (user) { resumeAt = Date.now() + 12000; }
         schedule();
     }
-    function running() { return !userPaused && !held && !hover && visible && !document.hidden && motion() !== 'off' && Date.now() >= resumeAt; }
+    function running() { return awake && !userPaused && !held && !hover && visible && !document.hidden && motion() !== 'off' && Date.now() >= resumeAt; }
     function schedule() {
         clearTimeout(timer);
         root.style.setProperty('--shw-step', `${STEP()}ms`);
@@ -101,6 +103,8 @@
     });
     root.addEventListener('pointercancel', () => { x0 = null; });
     document.addEventListener('visibilitychange', schedule);
+    // At rest the stage keeps its app (the timer stops, its loops settle in CSS); the first sign of someone goes on.
+    document.addEventListener('ov:home-rest', (e) => { awake = !!(e.detail && e.detail.awake); schedule(); });
     if ('IntersectionObserver' in window) {
         new IntersectionObserver((es) => { visible = es.some((x) => x.isIntersecting); schedule(); }, { threshold: 0.25 }).observe(root);
     }

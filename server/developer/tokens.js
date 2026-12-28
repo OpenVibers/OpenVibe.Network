@@ -43,19 +43,18 @@ async function usableApp(db, clientId) {
     const app = isAppClient(clientId) ? await db.prepare('SELECT * FROM dev_apps WHERE oauth_client_id = ?').get(String(clientId)) : null;
     if (!app || app.revoked_at) return { error: oauthError(401, 'invalid_client', 'unknown or revoked app') };
     const project = await db.prepare('SELECT * FROM dev_projects WHERE id = ?').get(app.project_id);
-    if (!project || project.archived_at) return { error: oauthError(401, 'invalid_client', 'project archived') };
-    if (!policy.ENVIRONMENT_POLICIES[project.environment_policy].includes(app.environment)) {
-        return { error: oauthError(400, 'unauthorized_client', `${app.environment} apps are not enabled for this project`) };
-    }
+    // The same rule the grant views report as held_back (policy.appHeldBack).
+    const why = policy.appHeldBack(app, project);
+    if (why === 'project.archived') return { error: oauthError(401, 'invalid_client', 'project archived') };
+    if (why) return { error: oauthError(400, 'unauthorized_client', `${app.environment} apps are not enabled for this project`) };
     return { app, project };
 }
 
 /** Capabilities the app holds for an audience right now (sandbox apps: allowance ∪ sandbox allowance). */
 async function effectiveGrants(db, app, project, audience, settings) {
-    const allowance = policy.allowanceFor(project, app, settings);
     return (await db.prepare("SELECT capability FROM dev_grants WHERE app_id = ? AND audience = ? AND status = 'approved' ORDER BY capability")
         .all(app.id, audience)).map(r => r.capability)
-        .filter(c => allowance.has(c) && policy.isGrantable(c) && policy.audienceOf(c) === audience);
+        .filter(c => !policy.capabilityHeldBack(c, audience, project, app, settings));
 }
 
 /** The namespaces an app token names: its project, and the project's app.<project_id>.* namespaces. */
@@ -100,7 +99,7 @@ function consentView(scope) {
 async function mint({ app, project, audience, scope, limit, onBehalfOf, privateKey, issuer, settings, db, allowEmpty, consent }) {
     const aud = String(audience || '').trim();
     if (!aud || !/^[a-z0-9.-]+$/.test(aud)) return oauthError(400, 'invalid_request', 'audience is required');
-    if (app.environment === 'sandbox' && !settings.sandboxAudiences.has(aud)) {
+    if (policy.sandboxAudienceOff(app, aud, settings)) {
         return oauthError(400, 'invalid_target', `${aud} does not accept sandbox tokens`);
     }
     const held = (await effectiveGrants(db, app, project, aud, settings)).filter(c => !limit || limit.includes(c));

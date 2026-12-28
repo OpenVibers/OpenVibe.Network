@@ -46,8 +46,10 @@ async function loadUsers() {
                                     `<option value="${r}" ${r===u.role?'selected':''}>${{user:'Member — standard account',streamer:'Streamer — broadcast access',global_mod:'Global moderator — moderate across channels',admin:'Administrator — manage the network'}[r]}</option>`
                                 ).join('')}
                             </select>
-                            ${u.is_banned ?
-                                `<button class="btn btn-sm btn-success" title="Restore access; ban again to restrict it" aria-label="Unban account" onclick="toggleBan('${u.id}','${esc(u.username)}',false)"><i class="fa-solid fa-user-check" aria-hidden="true"></i> Restore access</button>` :
+                            ${u.is_banned ? (currentUser?.is_owner
+                                ? `<button class="btn btn-sm btn-success" title="Restore access; ban again to restrict it" aria-label="Unban account" onclick="toggleBan('${u.id}','${esc(u.username)}',false)"><i class="fa-solid fa-user-check" aria-hidden="true"></i> Restore access</button>`
+                                : '<span class="badge badge-danger" title="Only the owner can lift a network-wide ban">Banned</span>') :
+                                (u.role === 'admin' && !currentUser?.is_owner) ? '' :
                                 `<button class="btn btn-sm btn-danger" title="Block access; use Unban to restore it" aria-label="Ban account" onclick="toggleBan('${u.id}','${esc(u.username)}',true)"><i class="fa-solid fa-ban" aria-hidden="true"></i> Ban account</button>`
                             }
                             <details class="admin-more">

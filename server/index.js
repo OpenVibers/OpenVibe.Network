@@ -366,6 +366,8 @@ await require('./admin/site-config').init(db);
 await urlRegistry.initializeUrlRegistry(db);
 await urlRegistry.seedBootstrapRegistry(db, process.env, config.bootstrapProfile);
 await ensureAdminUser(db, config);
+// An ownership transfer (OWNER_SUBJECT now names somebody else) is another role for both people: record it before anybody asks.
+await require('./admin/staff-api').recordOwner(db);
 const resolvedRegistry = await urlRegistry.getResolvedRegistry(db, process.env);
 
 // Apply resolved network registry values to runtime config

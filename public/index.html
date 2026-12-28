@@ -66,6 +66,8 @@ a{color:inherit}
 .bg-orbs .orb:nth-child(1){width:440px;height:440px;background:var(--accent);top:-120px;left:-120px}
 .bg-orbs .orb:nth-child(2){width:380px;height:380px;background:var(--secondary);top:30%;right:-140px;animation-delay:-8s}
 .bg-orbs .orb:nth-child(3){width:320px;height:320px;background:var(--accent-dark);bottom:-100px;left:35%;animation-delay:-16s}
+/* At rest the lights hold where they are: a drift has no end to wait for, and pausing it never jumps. */
+body.is-resting .bg-orbs .orb{animation-play-state:paused}
 @keyframes orb-drift{
     0%{transform:translate(0,0) scale(1)}
     50%{transform:translate(-30px,40px) scale(1.08)}
@@ -183,6 +185,10 @@ html[data-theme-mode="light"] .shw-kick{color:hsl(var(--h) 70% 36%)}
 html:is([data-ov-motion="reduced"],[data-ov-motion="calm"]) .shw{--shw-k:1.7}
 @media (prefers-reduced-motion:reduce){html:not([data-ov-motion]) .shw{--shw-k:1.7}}
 html[data-ov-motion="off"] .shw *,html[data-ov-motion="off"] .shw *::before,html[data-ov-motion="off"] .shw *::after{animation:none!important;transition:none!important}
+/* At rest (nobody there for a few seconds: server/home/rest-client.js) the showcase holds still on the app it shows: every
+   loop settles on its finished frame, the one Off shows, with a short glide from where it was (rest-client.js) instead
+   of a jump, as openvibe-shared 4.559.0's heroes rest. The next move, touch, key or scroll starts them again. */
+body.is-resting .shw *,body.is-resting .shw *::before,body.is-resting .shw *::after{animation:none!important}
 /* 12-19 (the owner, phone shot: "these are STILL CUT OFF AND NOT ALLOWING OVERFLOW"): the card clipped the app strip at its
    own border, so the zoomed tile, its badge and glow were cut and the side tiles were chopped. The card no longer
    clips: the strip keeps room above and below, its sides fade out instead of stopping hard, and the slides clip
@@ -333,7 +339,7 @@ html[data-ov-motion="off"] .shw *,html[data-ov-motion="off"] .shw *::before,html
 .belt.is-animated .belt-row{animation:belt-l 120s linear infinite}
 .belt.is-animated .belt-r{animation-name:belt-r}
 .belt.is-animated .belt-track{gap:12px;padding-right:12px}
-.belt.is-animated .belt-window:hover .belt-row{animation-play-state:paused}
+.belt.is-animated .belt-window:hover .belt-row,body.is-resting .belt.is-animated .belt-row{animation-play-state:paused}
 @keyframes belt-l{to{transform:translateX(-50%)}}
 @keyframes belt-r{from{transform:translateX(-50%)}to{transform:translateX(0)}}
 html[data-ov-motion="calm"] .belt.is-animated .belt-row{animation-duration:240s}
@@ -440,6 +446,7 @@ footer{border-top:1px solid var(--border);background:var(--bg-secondary)}
 <body>
 
 <div class="bg-orbs"><div class="orb"></div><div class="orb"></div><div class="orb"></div></div>
+<!--OV:REST-->
 
 <div id="navbar-mount"></div>
 
