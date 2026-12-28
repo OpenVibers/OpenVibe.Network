@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const { getDb } = require('../server/db/database');
 const { createToday } = require('../server/frame/today');
+const { createPeopleCounts } = require('../server/frame/people-counts');
 const seen = require('../server/frame/seen');
 
 (async () => {
@@ -46,9 +47,11 @@ const seen = require('../server/frame/seen');
     await db.prepare('INSERT INTO feed_peaks (day,peak,peak_at,members_day,guests_day) VALUES (?,?,?,?,?)')
         .run('2026-12-19',15,iso(midnight-2*hour),90,22);
     let now=start, dbOffline=false, reportOffline=false, reads=0, requests=0;
-    const stats=createToday({now:()=>now, db:{prepare(sql){return {all(...args){
+    const counts = createPeopleCounts({ db, seen, now: () => now });
+    const people = { daily: (d) => counts.daily(d), read: async (at) => (dbOffline ? { day: iso(at).slice(0, 10), here_now: null, today: null } : counts.read(at)) };
+    const stats=createToday({now:()=>now, people, db:{prepare(sql){return {all(...args){
         reads++; if(dbOffline) throw Error('synthetic database unavailable'); return db.prepare(sql).all(...args);
-    }};}},presence:seen, fetchImpl:async ()=>{
+    }};}}, fetchImpl:async ()=>{
         requests++;
         if(reportOffline) throw Error('synthetic Report unavailable');
         return {ok:true,json:async()=>({accounts:{daily:[{day:'2026-12-20',n:7}]},totals:{pageviews:400,requests_24h:99},live:{messages:50}})};
@@ -58,7 +61,7 @@ const seen = require('../server/frame/seen');
     try {
         const res=await fetch('http://127.0.0.1:'+server.address().port+'/api/v1/frame/today');
         assert.equal(res.status,200); assert.equal(res.headers.get('access-control-allow-origin'),'*');
-        assert.equal(res.headers.get('cache-control'),'public, max-age=300');
+        assert.equal(res.headers.get('cache-control'),'public, max-age=60', 'the people in it are this minute\'s');
         const body=await res.json();
         assert.equal(body.title,'OpenVibe in the last 24 hours');
         assert.deepEqual(body.stats.map(s=>s.id),['now','streams','recordings','clips','posts','videos','stories','deals','jobs']);
@@ -71,16 +74,17 @@ const seen = require('../server/frame/seen');
             assert.deepEqual(Object.keys(stat).sort(),['href','id','label','series','value']);
             assert.ok(stat.label.length<=14 && stat.href.startsWith('https://openvibe.'));
         }
-        assert.equal(body.people_today,7); assert.equal(body.streams_today,null); assert.equal(body.posts_today,null);
+        assert.equal(body.joined_today,7); assert.equal(body.people_here_now,2); assert.equal(body.streams_today,null); assert.equal(body.posts_today,null);
         assert.equal(body.new_videos_today,null); assert.equal(body.series.length,14); assert.equal(body.updated_at,iso(start));
         await stats.get(); assert.equal(reads,1); assert.equal(requests,1);
         now+=5*60000; dbOffline=true;
-        assert.deepEqual((await stats.get()).stats,body.stats);
-        now=start+hour-1; assert.deepEqual((await stats.get()).stats,body.stats);
+        const kept = body.stats.filter(s => s.id !== 'now');   // who is here now is unknown: no card, never an old number
+        assert.deepEqual((await stats.get()).stats,kept);
+        now=start+hour-1; assert.deepEqual((await stats.get()).stats,kept);
         now++; assert.deepEqual((await stats.get()).stats,[]); // failure isn't a measured zero
         now+=5*60000; dbOffline=false; reportOffline=true;
         const recovered=await stats.get(); assert.equal(recovered.stats.find(s=>s.id==='videos').value,0);
-        assert.equal(recovered.people_today,null); assert.equal(recovered.stats.find(s=>s.id==='now').value,0);
+        assert.equal(recovered.joined_today,null); assert.equal(recovered.stats.find(s=>s.id==='now').value,0);
     } finally { await new Promise(resolve => server.close(resolve)); seen.reset(); }
     console.log('frame today stats: passed');
 })().catch(e=>{ console.error(e); process.exitCode=1; });

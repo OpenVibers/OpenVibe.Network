@@ -43,6 +43,7 @@ const { read: readCommands } = require('./commands');
 const { createFrameMentions } = require('./mentions');
 const { createFrameRuns } = require('./runs');
 const seen = require('./seen');
+const peopleCounts = require('./people-counts');
 const toolsCatalog = require('../domains/catalog');
 
 const RANK_MS = 30 * 60_000, COPY_MS = 24 * 60 * 60_000;
@@ -204,8 +205,10 @@ function aiSiteCopy({ privateKey, issuer, aiUrl }) {
     };
 }
 
-async function createFrameService(db, config, analytics, { privateKey = null, issuer = null, selfToken = () => null, aiUrl = null, requireAuth = null, person = null, today = null, now = Date.now, sites = SITES, places = LISTED, mentionLimit = 120, feed = null } = {}) {
+async function createFrameService(db, config, analytics, { privateKey = null, issuer = null, selfToken = () => null, aiUrl = null, requireAuth = null, person = null, today = null, people = null, now = Date.now, sites = SITES, places = LISTED, mentionLimit = 120, feed = null } = {}) {
     const services = (config && config.services) || {};
+    // The footer's here now and today: the same minute's reading as the menu's and the feed's (frame/people-counts.js).
+    const counts = people || peopleCounts.createPeopleCounts({ db, seen, now });
     aiUrl = aiUrl || (services.ai && services.ai.internalUrl) || process.env.OV_AI_INTERNAL_URL || 'http://127.0.0.1:4700';
     const choices = createFrameChoices({
         aiUrl, now,
@@ -636,20 +639,25 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         if (t && Number.isSafeInteger(t.posts_today) && t.posts_today >= 0) out.push({ id: 'posts', label: 'Threads and pastes today', value: t.posts_today, icon: 'clipboard', url: 'https://openvibe.community/' });
         return out;
     }
+    const guestOf = new WeakMap();   // a guest as listed with an anon number → the item of the presence reading it came from
     let onlineBase = null;
     let onlineBaseAt = 0;
     let onlineBaseVersion = -1;
-    let onlineInflight = null;   // { version, promise }: one read at a time per version of people's choices
-    async function readOnlineBase(nowMs) {
-        if (onlineBase && onlineBaseVersion === seen.choicesVersion() && nowMs - onlineBaseAt < ONLINE_TTL_MS) return onlineBase;
+    let onlineBaseSnap = null;   // the presence snapshot the list was made from (the people counts' reading's)
+    let onlineInflight = null;   // { version, snap, promise }: one read at a time per version of people's choices and snapshot
+    /** { base, version }: the list and the version of people's choices it was read under (checked when it was returned).
+     *  `snap`: the snapshot the people counts' reading counted, so the names and the guests' split are of the same people
+     *  as the number beside them (null: the reading's here now failed, the list is of now). */
+    async function readOnlineBase(nowMs, snap = null) {
+        if (onlineBase && onlineBaseVersion === seen.choicesVersion() && onlineBaseSnap === snap && nowMs - onlineBaseAt < ONLINE_TTL_MS) return { base: onlineBase, version: onlineBaseVersion };
         // A list read before someone changed who may see them is never used: it is read again, and after three
         // changes in a row it names nobody rather than someone who has just said no.
         let base = null;
         for (let tries = 0; tries < 3; tries++) {
             const version = seen.choicesVersion();
-            if (!onlineInflight || onlineInflight.version !== version) {
-                const run = { version, promise: null };
-                run.promise = buildOnlineBase(nowMs).finally(() => { if (onlineInflight === run) onlineInflight = null; });
+            if (!onlineInflight || onlineInflight.version !== version || onlineInflight.snap !== snap) {
+                const run = { version, snap, promise: null };
+                run.promise = buildOnlineBase(nowMs, snap).finally(() => { if (onlineInflight === run) onlineInflight = null; });
                 onlineInflight = run;
             }
             base = await onlineInflight.promise;
@@ -657,13 +665,14 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
                 onlineBase = base;
                 onlineBaseAt = nowMs;
                 onlineBaseVersion = version;
-                return base;
+                onlineBaseSnap = snap;
+                return { base, version };
             }
         }
-        return { ...base, visible: [] };
+        return { base: { ...base, visible: [] }, version: null };
     }
-    async function buildOnlineBase(nowMs) {
-        const snap = seen.snapshot(nowMs);
+    async function buildOnlineBase(nowMs, counted = null) {
+        const snap = counted || seen.snapshot(nowMs);
         const subjects = [...snap.members.keys()];
         let rows = [];
         if (subjects.length) {
@@ -674,7 +683,6 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             } catch { rows = []; }
         }
         const bySubject = new Map(rows.map((r) => [r.subject_id, r]));
-        const testSeen = rows.filter((r) => Number(r.is_test)).length;
         const visible = [];
         for (const [subject, entry] of snap.members) {
             const r = bySubject.get(subject);
@@ -711,25 +719,16 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const guestsList = (snap.guestList || []).map((g) => {
             const site = g.site && g.site !== 'tools' ? SITES.find((x) => x.id === g.site) : null;
             const tools = g.site === 'tools';
-            return { label: g.anon ? `anon${g.anon}` : 'A guest', site: tools ? 'Tools' : site ? site.name : null, icon: tools ? 'tools' : site ? site.icon || site.id : 'ov',
+            const said = { label: g.anon ? `anon${g.anon}` : 'A guest', site: tools ? 'Tools' : site ? site.name : null, icon: tools ? 'tools' : site ? site.icon || site.id : 'ov',
                 doing: tools ? GUEST_DOING.tools : site ? GUEST_DOING[site.id] || 'looking around' : 'looking around',
                 url: tools ? 'https://openvibe.tools/' : site && site.host ? `https://${site.host}/` : null };
+            if (g.anon) guestOf.set(said, g);
+            return said;
         });
         const views = Object.entries(rank.scores || {}).filter(([k]) => !k.includes(':')).reduce((a, [, n]) => a + (Number(n) || 0), 0);
-        const members = Math.max(0, snap.members.size - testSeen);
-        // Today so far (the feed's peak and the day's distinct people, migration 0082): the footer's "today" line.
-        let todayLine = null;
-        try {
-            const row = await db.prepare('SELECT peak, peak_at, members_day, guests_day FROM feed_peaks WHERE day = ?').get(new Date(nowMs).toISOString().slice(0, 10));
-            if (row && Number(row.peak) > 0) todayLine = { peak: Number(row.peak), peak_at: new Date(row.peak_at).toISOString(), people: Number(row.members_day || 0) + Number(row.guests_day || 0), signed_in: Number(row.members_day || 0) };
-        } catch { todayLine = null; }
         return {
-            members,
-            guests: snap.guests,
             guest_sites: guestSites,
             guests_list: guestsList,
-            today: todayLine,
-            total: members + snap.guests,
             visible,
             counts: await countsOf(nowMs),
             live: live ? { channels: live.channels, watching: live.watching, first: live.list.slice(0, 3).map((s) => ({ name: s.name, url: s.url })) } : { channels: 0, watching: 0, first: [] },
@@ -743,19 +742,34 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const id = /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(asked || '').toLowerCase()) ? String(asked).toLowerCase() : '';
         return id ? SITES.find((s) => s.id === id || s.service === id) || null : null;
     };
-    async function onlineFor(asked, nowMs = now()) {
-        const base = await readOnlineBase(nowMs);
+    /** The guests with their anon numbers, without a number that may not be shown any more: the list is this minute's reading, an opt-out counts at once. */
+    const labelled = (list) => list.map((said) => (guestOf.has(said) && !seen.labelStands(guestOf.get(said)) ? { ...said, label: 'A guest' } : said));
+    /** The answer as it leaves: checked against people's choices once more, after the caller's own last wait. */
+    const named = (r) => (r.version !== null && r.version === seen.choicesVersion() ? r : { ...r, whole: false, body: { ...r.body, people: [], more: 0, guests_list: labelled(r.body.guests_list) } });
+    const onlineFor = async (asked, nowMs = now()) => named(await onlineRead(asked, nowMs)).body;
+    /** { body, whole }: whole is false when a part of the people counts could not be read just now, or when the names
+     *  were left out because someone changed who may see them while this answer was made. */
+    async function onlineRead(asked, nowMs) {
         const site = siteAsked(asked);
-        return {
+        // Here now and today are this minute's reading, never the list's older one; a part that failed is null.
+        const c = await counts.read(nowMs);
+        // The named list is read after every other wait, and checked again with no wait between the check and the answer:
+        // someone who turns Invisible (or stops being listed) while this answer waited is never named in it.
+        const { base: read, version } = await readOnlineBase(nowMs, typeof counts.snapshotOf === 'function' ? counts.snapshotOf(c) : null);
+        const base = version !== null && version === seen.choicesVersion() ? read : { ...read, visible: [] };
+        const here = c.here_now;
+        const day = c.today && (c.today.n > 0 || c.today.peak > 0)
+            ? { peak: c.today.peak > 0 ? c.today.peak : null, peak_at: c.today.peak_at, people: c.today.n, signed_in: c.today.signed_in } : null;
+        const body = {
             updated: base.updated,
-            members: base.members,
-            guests: base.guests,
-            total: base.total,
+            members: here ? here.members : null,
+            guests: here ? here.guests : null,
+            total: here ? here.n : null,
             people: base.visible.slice(0, 60).map(({ name, username, subject, avatar, site: at, live, live_url: liveUrl, viewers }) => ({ name, username, ...(subject ? { subject } : {}), avatar, site: at,
                 ...(live ? { live: true, live_url: liveUrl, ...(Number.isSafeInteger(viewers) ? { viewers } : {}) } : {}) })),
             guest_sites: base.guest_sites || [],
-            guests_list: base.guests_list || [],
-            today: base.today || null,
+            guests_list: labelled(base.guests_list || []),
+            today: day,
             more: Math.max(0, base.visible.length - 60),
             live: base.live,
             counts: base.counts,
@@ -763,6 +777,7 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
             sites: base.sites,
             views_7d: base.views_7d,
         };
+        return { body, whole: !!(c.here_now && c.today), version: base === read ? version : null };
     }
     const onlineCache = new Map();   // site id ('' for none) → { at, body }
     router.get('/online', async (req, res) => {
@@ -770,19 +785,21 @@ async function createFrameService(db, config, analytics, { privateKey = null, is
         const site = (siteAsked(req.query.site) || {}).id || '';
         const nowMs = now();
         let e = onlineCache.get(site);
-        if (!e || nowMs - e.at >= ONLINE_TTL_MS || e.version !== seen.choicesVersion()) {
+        // Never kept past the minute its numbers were read in (frame/people-counts.js).
+        if (!e || nowMs - e.at >= ONLINE_TTL_MS || Math.floor(e.at / peopleCounts.MINUTE) !== Math.floor(nowMs / peopleCounts.MINUTE) || e.version !== seen.choicesVersion()) {
             try {
-                const version = seen.choicesVersion();
-                e = { at: nowMs, version, body: JSON.stringify(await onlineFor(site, nowMs)) };
+                const { body, whole, version } = named(await onlineRead(site, nowMs));
+                e = { at: nowMs, version, whole, body: JSON.stringify(body) };
             } catch {
                 e = null;
             }
-            if (e) {
+            // An answer with a number missing is said once and kept nowhere: the next footer asks again.
+            if (e && e.whole) {
                 if (onlineCache.size >= 200) onlineCache.clear();
                 onlineCache.set(site, e);
             }
         }
-        res.set({ 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Cache-Control': 'public, max-age=30, stale-while-revalidate=120', 'Content-Type': 'application/json; charset=utf-8' });
+        res.set({ 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Cache-Control': e && e.whole ? `public, max-age=${Math.min(30, peopleCounts.secondsLeft(nowMs))}` : 'no-store', 'Content-Type': 'application/json; charset=utf-8' });
         res.send(e ? e.body : JSON.stringify({ updated: null, members: null, guests: null, total: null, people: [], more: 0, live: null, counts: [], items: [], sites: LISTED_TOTAL, views_7d: null }));
     });
 
