@@ -8,6 +8,7 @@
  *   GET /api/v1/feed/examples
  *   GET /api/v1/feed/wall?limit=&cursor=          the menu's older wall, the same rows and ids
  *   GET /api/v1/feed/sites                        each site's live line ("79 new today", "3 live now"), kept 5 minutes
+ *   GET /api/v1/feed/badges/quests/:id.svg         a square public Quest emblem, from its configured origin
  *
  * Signed out returns public items only; signed in reads the person's follows (Following) and ranks
  * For you by follows, what they open (Network's cross-site history) and freshness. A private or
@@ -20,7 +21,9 @@ const store = require('./store');
 const { isAchievementRef } = require('./achievement-contract');
 const { cardOf, oneCardPerPage, oneCardPerThing, foldWatched, foldRestarts, foldEpisodes, foldCards, rankCards, spreadCards, searchExamples, wallItem, bulkId, couponsRun, BULK_WORD, RUN_PAGE } = require('./card');
 const { createPictures } = require('./pictures');
+const { createQuestBadges } = require('./quest-badges');
 const { createFeedSources } = require('./sources');
+const peopleCounts = require('../frame/people-counts');
 const { createEffects } = require('./effects');
 const { createEventsPull } = require('./events');
 const session = require('../auth/session');
@@ -128,7 +131,7 @@ async function actorsFor(db, rows) {
     }]));
 }
 
-function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, startCollectors = true, notifications = null } = {}) {
+function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publicKey = '', selfToken = null, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, presence = null, people = null, startCollectors = true, notifications = null } = {}) {
     // Production avatar checks use Media's origin, not a cached public image URL.
     const avatarFetch = fetchImpl === globalThis.fetch ? undefined : fetchImpl;
     // `checked`: the request's Media answers (server/profile/pictures.js), so this second pass re-reads only the database.
@@ -143,13 +146,46 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     // (server/index.js passes its instance where its own wiring allows), else this feed's own —
     // the service is stateless over the same db, and alerts must not wait on that wiring.
     const notify = notifications || new (require('../notifications/notification-service').NotificationService)(db);
-    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, notifications: notify, selfToken: mediaSelfToken });
+    const counts = people || (presence && typeof presence.snapshot === 'function' ? peopleCounts.createPeopleCounts({ db, seen: presence, now }) : null);
+    const sources = createFeedSources({ db, config, fetchImpl, now, log, presence, notifications: notify, selfToken: mediaSelfToken, people: counts });
+    // Today's two Report cards say how many people are here now and today. Their row is written every half hour, so the
+    // read puts this minute's numbers in them (the footer's and the menu's): true when a card carries them. A reading that
+    // failed leaves the card as written. A where row from before this change (no stat.people) waits for its next write.
+    async function currentPeople(cards, rows) {
+        const day = new Date(now()).toISOString().slice(0, 10);
+        const ours = cards.map((card, i) => [card, rows[i]]).filter(([, r]) => r && r.source_service === 'report'
+            && (r.source_type === 'peak' || r.source_type === 'where') && r.source_id === `${r.source_type}:${day}`);
+        if (!ours.length || !counts) return false;
+        const c = await counts.read(now());
+        let fresh = false;
+        for (const [card, row] of ours) {
+            let stat = row.stat;
+            try { stat = typeof stat === 'string' ? JSON.parse(stat) : stat; } catch { stat = null; }
+            stat = stat && typeof stat === 'object' ? stat : {};
+            const others = ((card.stat && card.stat.facts) || []).filter((f) => f.label !== peopleCounts.WORDS.today && f.label !== peopleCounts.WORDS.signed_in);
+            if (row.source_type === 'peak' && c.today && c.today.peak > 0) {
+                card.title = peopleCounts.peakTitle(c.today.peak);
+                card.counts = { ...card.counts, people: c.today.peak };
+                card.stat = { ...(c.today.peak_at ? { at: c.today.peak_at } : {}), facts: [...peopleCounts.todayFacts(c.today), ...others].slice(0, 6) };
+                fresh = true;
+            } else if (row.source_type === 'where' && c.here_now && stat.people) {
+                const bots = Number.isSafeInteger(stat.bots) && stat.bots >= 0 ? stat.bots : null;
+                const where = peopleCounts.whereOf(c.here_now);
+                card.title = peopleCounts.whereTitle({ online: c.here_now.n, bots, sites: where.sites });
+                card.counts = { ...card.counts, people: c.here_now.n + (bots || 0) };
+                card.stat = { at: c.at, facts: where.facts };
+                fresh = true;
+            }
+        }
+        return fresh;
+    }
     const events = createEventsPull({ db, eventsUrl: config.eventsInternalUrl, privateKey, issuer, fetchImpl, log, now, notifications: notify });
     // The name effect a person wears (actor.fx): asked of OpenVibe.Inventory by the feed's own server,
     // so no site needs Inventory in its connect-src. Inventory down leaves the cards without one.
     const effects = createEffects({ baseUrl: (config.feed && config.feed.inventoryUrl) || '', fetchImpl, now });
     // A store's picture (Deals) on an address every site's img-src allows: Network's (server/feed/pictures.js).
     const pictures = createPictures({ privateKey, baseUrl: config.baseUrl || issuer || 'https://openvibe.network', now });
+    const questBadges = createQuestBadges({ questUrl: config.feed?.questUrl, fetchImpl });
     let started = false;
     const daysAgo = (n) => new Date(now() - n * 86400000).toISOString();
     // A scoped read (a site's own Feed page, a chip, Following, a search): 60 days of every row, and back a year the rows
@@ -269,6 +305,10 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (token) actor.fx = token;
         }
         let cards = read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null));
+        // A page with this minute's people numbers is kept no longer than the minute (frame/people-counts.js).
+        if (await currentPeople(cards, read.rows) && res && res.get('Cache-Control') === 'public, max-age=30') {
+            res.set('Cache-Control', `public, max-age=${Math.min(30, peopleCounts.secondsLeft(now()))}`);
+        }
         // One card per page of a site (12-11): a post's publish event and its public-content read are one card. The rows
         // keep their places for paging; only the cards fold.
         const onePerPage = new Set(oneCardPerPage(cards));
@@ -490,7 +530,12 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             read.rows = await require('../profile/pictures').filterVisible(db, read.rows, avatarFetch, checked);
             avatarAnswer(req, res, read.rows);
             const actors = await actorsFor(db, read.rows);
-            const cards = foldCards(oneCardPerThing(read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null))).filter((c) => couponOfferMatches(c, q, now())), now());
+            // Today's two Report cards say this minute's people numbers here too, as the feed and the footer do.
+            const found = read.rows.map((r) => cardOf(r, actors.get(r.actor_subject) || null));
+            if (await currentPeople(found, read.rows) && res.get('Cache-Control') === 'public, max-age=30') {
+                res.set('Cache-Control', `public, max-age=${Math.min(30, peopleCounts.secondsLeft(now()))}`);
+            }
+            const cards = foldCards(oneCardPerThing(found).filter((c) => couponOfferMatches(c, q, now())), now());
             const kept = spreadCards(rankCards(cards, { followed: new Set(followed), now: now() })).slice(0, want);
             for (const card of kept) {
                 const bulk = card.bulk;
@@ -507,6 +552,7 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
     router.get('/sites', handleSites);
     router.get('/search', handleSearch);
     router.get('/picture', (req, res, next) => pictures.handle(req, res).catch(next));
+    router.get('/badges/quests/:id.svg', (req, res, next) => questBadges.handle(req, res).catch(next));
     // GET /api/v1/feed/items/ref?service=&type=&id= (12-11): one public item by its source, as a card, for Community's
     // forum (the Around OpenVibe board shows an item's title, picture and link over its thread). 404 for anything not
     // public. Public, cached a minute.
@@ -524,7 +570,8 @@ function createFeedApi({ db, config = {}, privateKey = null, issuer = null, publ
             if (!row || !await require('../profile/pictures').visible(db, row, avatarFetch)) { res.set('Cache-Control', cache); return res.status(404).send('{"error":"No such public item","code":"feed.not_found"}'); }
             const person = row.actor_subject ? await db.prepare('SELECT display_name, username FROM users WHERE subject_id = ? AND deleted_at IS NULL').get(row.actor_subject) : null;
             const card = cardOf(row, null);
-            res.set('Cache-Control', cache);
+            // Today's Report card by its reference says this minute's people numbers, as the feed does, kept no longer.
+            res.set('Cache-Control', await currentPeople([card], [row]) ? `public, max-age=${Math.min(60, peopleCounts.secondsLeft(now()))}` : cache);
             return res.json({ item: { id: card.id, title: card.title, url: card.url, site: card.site, site_name: card.site_name, kind: card.kind,
                 picture: card.media && card.media.thumb ? card.media.thumb : null, by: person?.display_name || person?.username || row.actor_name || null, subject: card.subject, at: card.at, ...(card.achievements ? { achievements: card.achievements } : {}) } });
         } catch (err) { return next(err); }
