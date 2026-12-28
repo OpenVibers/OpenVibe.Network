@@ -244,6 +244,9 @@ async function runBounded(items, limit, fn) {
                 await touchTargets(page, where);
                 if (width > 700) await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
                 await focusView(page, '.shw-pause');
+                // The home rests once nobody has been there for a few seconds (server/home/rest-client.js), and a loaded
+                // machine can take that long to get here: someone moves the pointer, off the card, first.
+                await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
                 const before = await browser.eventually(async () => {
                     const r = await read(page);
                     assert.equal(r.attr, mode.attr, where + ': applied the actual Shared preference');
