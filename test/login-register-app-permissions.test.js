@@ -108,6 +108,26 @@ function harness({ confirm }) {
         assert.strictEqual(h.left(), 'https://app.example/cb?code=c1&state=s1', 'back to the app');
     }
 
+    // The confirm fails, and the person corrects the email (or picks another password) before pressing again: the
+    // account was made with the first ones, so the page says so instead of going on as it with the typo'd address.
+    {
+        let n = 0;
+        const h = harness({ confirm: () => (++n === 1 ? [500, { error: 'server_error', error_description: 'Try again' }] : [200, { redirect: 'https://app.example/cb?code=c4' }]) });
+        const first = { username: 'newbie', email: 'typo@exmaple.com', password: 'pw-long-enough', password_confirm: 'pw-long-enough' };
+        await h.press(first);
+        await h.press({ ...first, email: 'me@example.com' });
+        assert.strictEqual(h.left(), null, 'a corrected email does not go on as the account made with the typo');
+        assert.match(h.msgs[h.msgs.length - 1], /@newbie was made a moment ago with the email and password you typed first/);
+        await h.press({ ...first, password: 'another-password', password_confirm: 'another-password' });
+        assert.strictEqual(h.left(), null, 'nor does another password');
+        assert.deepStrictEqual(h.confirmTokens(), ['tok_new'], 'the kept token is not confirmed for changed details');
+        assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 1, 'and nothing is registered again');
+        // The first details again: it continues as the account just made.
+        await h.press(first);
+        assert.strictEqual(h.left(), 'https://app.example/cb?code=c4');
+        assert.strictEqual(h.calls.filter((c) => c[0] === '/api/auth/register').length, 1);
+    }
+
     // The confirm fails once after the account exists: pressing again continues as it, not "username taken".
     {
         let n = 0;

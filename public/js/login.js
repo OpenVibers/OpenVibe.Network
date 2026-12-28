@@ -1024,12 +1024,17 @@ async function finishSignIn(data) {
 // The account this page has just made, kept while its app sign-in is still to finish: a second press of Create Account
 // with the same username continues as it, instead of asking the server for a username that is now its own. Only while
 // it is still this browser's session: a sign-out, another account or a guest (here or in another tab) drops it, so a
-// retry never sends its token to /oauth/confirm, which would set that account's session cookie again.
+// retry never sends its token to /oauth/confirm, which would set that account's session cookie again. The account was
+// made with the email and password of the first press: a second press that changed either is told so, instead of
+// going on as an account whose address and password are not the ones the person typed last.
 let registeredHere = null;
 function forgetRegistered() { registeredHere = null; }
 
-/** The kept account's sign-in answer for this username, when it is still the active session; null otherwise. */
-function registeredRetry(username) {
+/**
+ * The kept account's sign-in answer for this username, when it is still the active session; null otherwise. Throws
+ * when the username is the kept one but the email or password differs from what the account was made with.
+ */
+function registeredRetry(username, email, password) {
     const kept = registeredHere;
     if (!kept || !kept.data || !kept.data.token || !kept.data.user) return null;
     let stored = null, active = null, cookie = null;
@@ -1037,7 +1042,11 @@ function registeredRetry(username) {
     try { cookie = decodeURIComponent((String(document.cookie || '').match(/(?:^|; )ov_token=([^;]*)/) || [])[1] || ''); } catch { cookie = null; }
     const token = kept.data.token;
     if (stored !== token || cookie !== token || String(active) !== String(kept.data.user.id)) { forgetRegistered(); return null; }
-    return String(kept.username).toLowerCase() === String(username || '').toLowerCase() ? kept.data : null;
+    if (String(kept.username).toLowerCase() !== String(username || '').toLowerCase()) return null;
+    if (kept.email !== String(email || '') || kept.password !== String(password || '')) {
+        throw new Error(`@${kept.data.user.username || kept.username} was made a moment ago with the email and password you typed first. Type those again to continue, or change them on your account page once you are in.`);
+    }
+    return kept.data;
 }
 
 async function handleRegister(e) {
@@ -1062,7 +1071,7 @@ async function handleRegister(e) {
     ripple(btn, e);
 
     try {
-        let data = isOAuth ? registeredRetry(username) : null;
+        let data = isOAuth ? registeredRetry(username, form.get('email'), form.get('password')) : null;
         if (!data) {
             const res = await fetch(API_BASE + '/api/auth/register', {
                 method: 'POST',
@@ -1079,7 +1088,7 @@ async function handleRegister(e) {
             localStorage.setItem('ov_token', data.token);
             setAuthCookie(data.token);
             saveAccount(data.user, data.token);
-            registeredHere = { username, data };
+            registeredHere = { username, email: String(form.get('email') || ''), password: String(form.get('password') || ''), data };
         }
 
         if (isOAuth) {
